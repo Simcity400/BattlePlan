@@ -9,7 +9,7 @@ use widget_data::tooltip::Tooltip;
 
 use super::windows::{Census, clip_of, points, seen, topmost};
 use crate::details::layout::{self, Laid, Part};
-use app_base::draw_pass::PixelClip;
+use app_kit::draw_pass::PixelClip;
 
 struct Shown {
     widget: WidgetId,

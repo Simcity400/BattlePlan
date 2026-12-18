@@ -80,7 +80,7 @@ pub(crate) fn read_row_buffer(
         .ok()
         .filter(|pointer| *pointer != 0)
         .ok_or("production licence parent pointer unreadable or null")?;
-    let parent = engine_native_parts::equipment_variant_identity::identity(memory, base, parent)?;
+    let parent = crate::equipment_variant_identity::identity(memory, base, parent)?;
     let array = Array::from_header(
         head[EQUIPMENT..EQUIPMENT + 16].try_into().unwrap(),
         EQUIPMENT_STRIDE,
@@ -101,7 +101,7 @@ pub(crate) fn read_row_buffer(
             .and_then(|pointer| usize::try_from(pointer).ok())
             .filter(|pointer| *pointer != 0)
             .ok_or("production licence equipment pointer unreadable or null")?;
-        handles[used + index as usize] = engine_native_parts::equipment_variant_identity::identity(memory, base, variant)?;
+        handles[used + index as usize] = crate::equipment_variant_identity::identity(memory, base, variant)?;
     }
     Ok((
         Some(Row {
@@ -173,7 +173,7 @@ mod tests {
         put(
             &mut bytes,
             VARIANT,
-            &(engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes(),
+            &(crate::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes(),
         );
         put(
             &mut bytes,

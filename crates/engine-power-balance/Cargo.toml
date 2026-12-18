@@ -12,7 +12,6 @@ doctest = false
 [features]
 
 [dependencies]
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true
@@ -20,7 +19,6 @@ engine-sites.workspace = true
 game-base.workspace = true
 
 [dev-dependencies]
-engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native-memory = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["test-support"] }
 

@@ -387,6 +387,8 @@ impl Icons {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Icons {}
+
 impl Layer for Icons {
     fn retirement(&self) -> Option<Retirement> {
         Some(self.retiring.handle())

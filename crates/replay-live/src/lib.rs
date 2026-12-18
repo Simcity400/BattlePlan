@@ -1,8 +1,10 @@
 use replay_recording::records::{CaptureStop, Cursor, Records, RecoveryNote};
 use replay_data::{BranchId, Hour, codec::{Decoder, invalid}, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, rows::TableId, scope::CaptureMode};
-use replay_frame::branches::{BranchReason, BranchStart, Gap};
+use replay_recording::branches::{BranchReason, BranchStart, Gap};
 use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
-use replay_recording::{capture::{Capture, Stop}, schema::schema, control::ControlRecord};
+use replay_journal::capture::{Capture, Stop};
+use replay_journal::schema::schema;
+use replay_recording::control::ControlRecord;
 use replay_capture_spool::spool;
 use recorder_derive_framework::framework::{Definitions, Facts, Writers};
 use recording::links::{Clocks, Counters, Evidence as Links, Extent, found_link, run_counters, store_counters};
@@ -545,7 +547,7 @@ impl LiveWriter {
         let derived = writers.tables();
         let mut store = {
             let _label = label("store");
-            Store::new(kinds, replay_recording::schema::keeps_last().to_vec())
+            Store::new(kinds, replay_journal::schema::keeps_last().to_vec())
         };
         store.declare_logs(&replay_data::rows::logs())?;
         let mut live_read = vec![false; columns.len()];
@@ -611,7 +613,7 @@ impl LiveWriter {
             finished: false,
             columns,
             store,
-            adapter: Adapter::leaving(&derived, replay_recording::schema::names()),
+            adapter: Adapter::leaving(&derived, replay_journal::schema::names()),
             writers,
             writer_ns: 0,
             spent: Spent::default(),

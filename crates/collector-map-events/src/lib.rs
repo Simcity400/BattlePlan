@@ -1,6 +1,6 @@
 
 use collector_hooks::hook;
-use collector_lifetime::world_lifetime;
+use collector_primitives::world_lifetime;
 use collector_primitives::shared_lane;
 use collector_status::status;
 use collector_timing::hook_timing;

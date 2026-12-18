@@ -873,7 +873,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
         }
         let pool = self.pool.as_mut().expect("the matching view was built");
         let owners = &mut self.owners;
-        let manager_profile = viewer_runtime::profiling::span("dc_pool_manager");
+        let manager_profile = viewer_gpu::profiling::span("dc_pool_manager");
         owners.clear();
         owners.extend(
             plan.owners
@@ -1183,7 +1183,7 @@ impl<K: Copy + Eq + std::hash::Hash> PoolView<K> {
             }
             let pool = self.pool.as_mut().expect("the matching view was built");
             let owners = &mut self.owners;
-            let manager_profile = viewer_runtime::profiling::span("dc_pool_manager");
+            let manager_profile = viewer_gpu::profiling::span("dc_pool_manager");
             owners.clear();
             owners.extend(
                 plan.owners

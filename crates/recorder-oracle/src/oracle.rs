@@ -81,7 +81,7 @@ use self::core::{
     compare_provinces, compare_state_flags, compare_states,
 };
 
-use self::report::{Report, is_load_hour, last_read_hours};
+use self::report::{Report, is_load_hour};
 
 pub const USAGE: &str = "battleplan-cli dev oracle <campaign.battleplan> <save.hoi4> [--hour n] [--branch id] [--game-dir <directory>] [--user-dir <directory>] [--recounted-country <tag>]\n  Supply a recounted country only for a controlled save taken after its control weights were rebuilt and before any further control or victory-point change.";
 
@@ -985,6 +985,7 @@ fn compare_extended(
             &required_context("country links", &countries)?.links,
             required_context("lexical dictionary", &tokens)?,
             report,
+            recorder_oracle_fuel_demand::fuel_demand::compare,
         )
     });
     report.attempt("politics ledger", |report| {
@@ -1533,7 +1534,7 @@ fn compare_extended(
                         .equipment
                         .get(current)
                         .ok_or_else(|| invalid("volunteer archetype content index invalid"))?;
-                    if database.category(definition) & engine_native_parts::cequipment_type::PLANE_MASK
+                    if database.category(definition) & engine_native::cequipment_type::PLANE_MASK
                         != 0
                     {
                         return Ok(true);
@@ -1567,4 +1568,29 @@ fn recorded_facts(replay: &Recording) -> Result<content_reader_layers::content::
     let length = bytes.len() as u64;
     content_reader_layers::content::facts::Pack::open(std::sync::Arc::new(bytes), 0, length)
         .map_err(|error| error.to_string())
+}
+
+fn last_read_hours(
+    replay: &Recording,
+    branch: BranchId,
+    hour: Hour,
+) -> io::Result<BTreeMap<TableId, Hour>> {
+    let daily = TableId::ALL
+        .into_iter()
+        .filter(|&table| {
+            matches!(
+                replay_data::cadence::cadence(table),
+                replay_data::cadence::Cadence::Daily(_)
+            )
+        })
+        .collect::<Vec<_>>();
+    let mut last = BTreeMap::new();
+    if let replay::campaign::SeekResult::Frame(frame) = replay.seek_selected(branch, hour, Some(&daily))? {
+        for &table in &daily {
+            if let Some(read) = frame.tables[table.index()].sampled_at() {
+                last.insert(table, read);
+            }
+        }
+    }
+    Ok(last)
 }

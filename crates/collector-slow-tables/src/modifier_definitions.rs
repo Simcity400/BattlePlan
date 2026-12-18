@@ -5,7 +5,7 @@ use crate::{
 };
 use engine_allocation::{copy_vec, owned_vec};
 use engine_native_memory::{Memory, walk::Outcome};
-use engine_native_parts::modifier_definition as native;
+use engine_native::modifier_definition as native;
 use replay_data::{
     cadence::SKIPPED_REASON, cadence::should_walk, rows::ModifierDefinitionRow, rows::TableId,
     rows::tables,

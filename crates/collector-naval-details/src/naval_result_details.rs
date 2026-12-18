@@ -115,7 +115,7 @@ impl Capacities {
                     }
                     add(7, 1)?;
                     if let Some(commander) =
-                        engine_native_parts::creference_registry::resolve(memory, base, handle)?
+                        engine_native::creference_registry::resolve(memory, base, handle)?
                     {
                         hq_present |= handle == hq_leader;
                         let timed = engine_native_memory::cpdx_array::Array::read(
@@ -560,7 +560,7 @@ impl Pass<'_> {
         self.commanders_required = end;
         ensure(self.commanders, end)?;
         self.commanders[index] =
-            if engine_native_parts::creference_registry::resolve(memory, base, handle)?.is_some() {
+            if engine_native::creference_registry::resolve(memory, base, handle)?.is_some() {
                 commander::capture(
                     memory,
                     base,
@@ -746,10 +746,8 @@ mod tests {
     #[test]
     fn hq_fault_refuses_only_its_result_beside_good_rows() {
         use engine_native::cgame_state;
-        use engine_native_parts::{
-            creference_registry as registry,
-            reference_bucket as bucket,
-        };
+        use engine_native::creference_registry as registry;
+        use engine_native_parts::reference_bucket as bucket;
         const BASE: usize = 0x1000_0000;
         const STATE: usize = 0x1000;
         const HQ: u64 = 0x1_0000_0001;

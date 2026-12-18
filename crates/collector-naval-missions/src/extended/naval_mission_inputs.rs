@@ -8,7 +8,7 @@ use collector_projection::table_conversion::table;
 use engine_allocation::{copy_vec, filled, owned_vec, reserve, resize_default};
 use engine_native_memory::{Memory, modifier_cache::Value, walk::Outcome};
 use engine_native::{ccountry, cfleet, cweather_manager};
-use engine_native_parts::{creference_registry, modifier_accumulator as accumulator};
+use engine_native::{creference_registry, modifier_accumulator as accumulator};
 use engine_native_naval::{
     cstrategic_navy,
     cstrategic_navy_manager,
@@ -1727,7 +1727,7 @@ impl Captured {
         census_complete: bool,
     ) -> Result<Outcome, &'static str> {
         let count = holder.physical_count()?;
-        let lifetime = collector_lifetime::world_lifetime::token();
+        let lifetime = collector_primitives::world_lifetime::token();
         collector_missions::naval_map_changes::prepare(count);
         let mut mine_session = match self.mine_cache.begin(lifetime, count) {
             Ok(session) => Some(session),

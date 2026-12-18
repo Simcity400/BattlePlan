@@ -14,7 +14,7 @@ bench = false
 [dependencies]
 blake3.workspace = true
 content-reader-abilities.workspace = true
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 content-reader-defines.workspace = true
 content-reader-division-names.workspace = true
 content-reader-events.workspace = true

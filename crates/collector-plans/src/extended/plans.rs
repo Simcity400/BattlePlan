@@ -7,7 +7,7 @@ use engine_allocation::{copy_vec, owned_vec};
 use engine_land_inputs::{cfront, cfront_section};
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::{ccountry, corder_instance, corders_group};
-use engine_native_parts::modifier_definition::DefinitionMemo;
+use engine_native::modifier_definition::DefinitionMemo;
 use engine_native_land::{invasion_preparations, order_execution};
 use replay_data::{
     rows::ArmyOrderPlanRow, rows::FrontRow, rows::InvasionPreparationRow, rows::OrderChildFront,
@@ -419,8 +419,9 @@ impl Captured {
         memory: &impl Memory,
         base: usize,
         game_state: usize,
-        inputs: Option<&collector_divisions::division_census::UnitInputs>,
-        orders: &collector_divisions::orders::Orders,
+        seeds: &[engine_native::carmy::DivisionSeed],
+        seeds_source: Outcome,
+        orders: &collector_orders::orders::Orders,
     ) -> u64 {
         if !self.supplied {
             self.execution
@@ -444,11 +445,8 @@ impl Captured {
             memory,
             base,
             game_state,
-            inputs.map_or(&[], collector_divisions::division_census::UnitInputs::seeds),
-            inputs.map_or(
-                collector_extended_support::outcomes::MISSING,
-                collector_divisions::division_census::UnitInputs::outcome,
-            ),
+            seeds,
+            seeds_source,
             order_execution::Orders {
                 roots: orders.roots(),
                 root_source: orders.root_outcome,
@@ -469,11 +467,8 @@ impl Captured {
         self.execution.fail_units(reason);
     }
 
-    pub fn install_order_transport(
-        &mut self,
-        presentation: &mut collector_divisions::extended::division_presentation::Captured,
-    ) {
-        presentation.install_order_transport(&mut self.execution);
+    pub fn order_execution(&mut self) -> &mut order_execution::Prepared {
+        &mut self.execution
     }
     #[cfg(any(test, feature = "test-support"))]
     #[expect(
@@ -704,12 +699,12 @@ impl Captured {
         self.ticks[0] += census_ticks;
         total + census_ticks
     }
-    pub fn visit_child_fronts(
+    pub fn visit_child_fronts<S: Memory>(
         &mut self,
         memory: &impl Memory,
         base: usize,
         roots: &[corders_group::Root],
-        group_source: Option<&collector_naval_history::extended::naval_history::NavalJob>,
+        group_source: Option<impl FnOnce() -> Result<S, &'static str>>,
     ) -> u64 {
         let Some(areas) = self.child_walk.take() else {
             return 0;
@@ -719,7 +714,7 @@ impl Captured {
         let len = self.plans.outcome.len();
         let group_source = match group_source
             .filter(|_| self.child_scratch.needs_group_source())
-            .map(collector_naval_history::extended::naval_history::OrderGroupSource::new)
+            .map(|source| source())
             .transpose()
         {
             Ok(source) => source,
@@ -1101,10 +1096,8 @@ impl Captured {
 #[cfg(any(test, feature = "test-support"))]
 pub mod tests {
     use super::*;
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use engine_native::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     use std::collections::BTreeMap;
 
     #[test]
@@ -1227,8 +1220,9 @@ pub mod tests {
         groups[..r.root_outcome.len()].to_vec()
     }
     pub fn pass(m: &impl Memory, c: &mut Captured) {
+        use engine_native_memory::memory::SliceMemory;
         let roots = orders_pass(m, c);
-        c.visit_child_fronts(m, 0, &roots, None);
+        c.visit_child_fronts(m, 0, &roots, None::<fn() -> Result<SliceMemory<'static>, _>>);
         c.capture_fronts(m, 0);
     }
 

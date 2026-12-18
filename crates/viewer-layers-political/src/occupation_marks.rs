@@ -162,6 +162,8 @@ fn occupation_of(content: &icons::Content, mirror: &Mirror, columns: Columns, sl
     icons::occupation(content, mirror.number(columns.country, slot).value().unwrap_or(0), number(columns.level), number(columns.speed), number(columns.compliance), &map)
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for OccupationMarks {}
+
 impl Layer for OccupationMarks {
     fn name(&self) -> &'static str {
         NAME

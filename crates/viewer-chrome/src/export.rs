@@ -1,6 +1,6 @@
 use crate::{half, twice};
 use egui::{FontId, Painter, Rect, Stroke, StrokeKind, Ui};
-use viewer_runtime::export_marks::{Look, Marks};
+use viewer_frame::export_marks::{Look, Marks};
 
 pub(crate) fn paint(ctx: &egui::Context, raw: egui::RawInput, marks: &Marks<'_>) -> egui::FullOutput {
     ctx.run_ui(raw, |ui| match *marks {

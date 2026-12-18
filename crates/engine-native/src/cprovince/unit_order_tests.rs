@@ -1,5 +1,6 @@
 use super::*;
-use engine_native_parts::{creference_registry as registry, reference_bucket};
+use crate::creference_registry as registry;
+use engine_native_parts::reference_bucket;
 use crate::cunit;
 use engine_native_memory::memory::SliceMemory;
 use std::cell::RefCell;

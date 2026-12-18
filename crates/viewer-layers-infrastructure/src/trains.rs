@@ -4,6 +4,7 @@ mod store;
 
 pub use maker::PlanRows;
 
+use crate::SceneAssets;
 use viewer_layer_core::{layers::{Change, Settling, Due, Fed, Gpu, Inputs, Layer, List, Num, Published, Text, Upstream, View}, owned::{Delta, Shape, Standing, Tables}};
 use super::rails::Rails;
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
@@ -780,6 +781,45 @@ impl Trains {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Trains
+where
+    S::Content: SceneAssets,
+{
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        let Some(continuity) = self.drawn_stale else { return Ok(()) };
+        if gpu.scene.awaits(viewer_world::scene::parts::Part::Trains) {
+            return Ok(());
+        }
+        let drawn = self.shown && self.refused.is_none();
+        if !drawn && !gpu.content.trains().is_ready() {
+            self.drawn_stale = None;
+            return Ok(());
+        }
+        if !gpu.whole && !gpu.content.trains().is_ready() {
+            gpu.content.trains().warm(|| {});
+            return Ok(());
+        }
+        let plan = match self.to_scene.take() {
+            Some(plan) if drawn => plan,
+            other => {
+                self.trash.extend(other);
+                if drawn { self.plan.clone() } else { TrainPlan::default() }
+            }
+        };
+        let trains = match gpu.content.trains().try_load() {
+            Ok(trains) => trains,
+            Err(_) if plan.counts() == [0; 3] => {
+                self.drawn_stale = None;
+                return Ok(());
+            }
+            Err(why) => return Err(why),
+        };
+        self.trash.extend(gpu.scene.set_trains(Arc::clone(trains), plan, continuity)?);
+        self.drawn_stale = None;
+        Ok(())
+    }
+}
+
 impl Layer for Trains {
     fn held_viewer(&self) -> Option<u32> {
         self.ours().filter(|_| self.shown())
@@ -938,40 +978,6 @@ impl Layer for Trains {
         if self.worker.is_none() {
             return self.compose_with(mirrors, upstream);
         }
-        Ok(())
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        let Some(continuity) = self.drawn_stale else { return Ok(()) };
-        if gpu.scene.awaits(viewer_world::scene::parts::Part::Trains) {
-            return Ok(());
-        }
-        let drawn = self.shown && self.refused.is_none();
-        if !drawn && !gpu.content.trains.is_ready() {
-            self.drawn_stale = None;
-            return Ok(());
-        }
-        if !gpu.whole && !gpu.content.trains.is_ready() {
-            gpu.content.trains.warm(|| {});
-            return Ok(());
-        }
-        let plan = match self.to_scene.take() {
-            Some(plan) if drawn => plan,
-            other => {
-                self.trash.extend(other);
-                if drawn { self.plan.clone() } else { TrainPlan::default() }
-            }
-        };
-        let trains = match gpu.content.trains.try_load() {
-            Ok(trains) => trains,
-            Err(_) if plan.counts() == [0; 3] => {
-                self.drawn_stale = None;
-                return Ok(());
-            }
-            Err(why) => return Err(why),
-        };
-        self.trash.extend(gpu.scene.set_trains(Arc::clone(trains), plan, continuity)?);
-        self.drawn_stale = None;
         Ok(())
     }
 

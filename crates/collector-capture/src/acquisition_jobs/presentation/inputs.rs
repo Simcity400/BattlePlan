@@ -219,7 +219,7 @@ impl PresentationInputs {
             if let Some(store) = request.army_stats.as_deref_mut() {
                 store
                     .observations
-                    .take(&collector_division_parts::army_stat_changes::Observer);
+                    .take(&collector_divisions::army_stat_changes::Observer);
             }
             if request.army_stats.is_some() {
                 request.captured.enable_owned_settlement();

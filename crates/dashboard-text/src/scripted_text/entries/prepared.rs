@@ -192,7 +192,7 @@ impl PreparedContent for ScriptedContent {
                 content_reader_map::terrain::read_default_map(&self.layers.layers)
                     .and_then(|map| self.layers.layers.read(&map.file("continent")?))
                     .and_then(|bytes| {
-                        content_reader_equipment_graphics::equipment_graphics::context::continent_names(
+                        content_reader_map::continents::names(
                             &bytes,
                         )
                     })

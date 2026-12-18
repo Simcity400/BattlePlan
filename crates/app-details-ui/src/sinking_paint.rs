@@ -15,7 +15,7 @@ fn draw_retry_button(
     strong_style: &TypeStyle,
     tokens: &Tokens,
     text: &dyn TextMeasure,
-    nodes: &mut Vec<app_base::access::Node>,
+    nodes: &mut Vec<app_kit::access::Node>,
 ) -> Rect {
     let ink = |role: ColourRole| -> Color { tokens.colour(role).into() };
     let btn = Rect::new(x, y, x + c.battle_retry_width, y + c.battle_retry_height);
@@ -31,7 +31,7 @@ fn draw_retry_button(
         &lbl,
         ink(ColourRole::TextPrimary),
     );
-    nodes.push(app_base::access::Node {
+    nodes.push(app_kit::access::Node {
         key: app_details::details::battle::key(app_details::details::battle::Hit::Retry),
         parent: None,
         role: egui::accesskit::Role::Button,
@@ -78,7 +78,7 @@ pub fn lay(
                 &shaped,
                 ink(ColourRole::TextSecondary),
             );
-            nodes.push(app_base::access::Node {
+            nodes.push(app_kit::access::Node {
                 key: Key::of("sinking loading"),
                 parent: None,
                 role: egui::accesskit::Role::Status,
@@ -125,7 +125,7 @@ pub fn lay(
     } else {
         None
     };
-    nodes.push(app_base::access::Node {
+    nodes.push(app_kit::access::Node {
         key: Key::of("sinking unlinked access"),
         parent: None,
         role: egui::accesskit::Role::Status,
@@ -193,7 +193,7 @@ pub fn lay(
                     ink(if missing { ColourRole::TextTertiary } else { ColourRole::TextPrimary }),
                 );
             }
-            nodes.push(app_base::access::Node {
+            nodes.push(app_kit::access::Node {
                 key: Key::of(("sinking fact access", idx)),
                 parent: None,
                 role: egui::accesskit::Role::ListItem,

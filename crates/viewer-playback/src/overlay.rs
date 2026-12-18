@@ -1,7 +1,7 @@
 use viewer_layer_core::playhead_host::{lock, views::{Need as RowNeed, self}, timeline::{self, Mark}};
 use crate::{document::{Content, OverlayRows, OverlayTables, PreparedOverlay}, map_open::Products, side::{LayInKeys, LayIns}, map_views::{CounterView, Presentation}};
-use viewer_layer_core::{playhead_host::{LayerParts, OverlayStep, Overlaying}, layers::{Layer, Settling}};
-use viewer_layers_counters::counter_kinds;
+use viewer_layer_core::{playhead_host::{LayerParts, OverlayStep, Overlaying}, layers::{Draw, Layer, Layers, Settling}};
+use crate::counter_kinds;
 use viewer_layers_political::left_to_layers::LeftToLayers;
 use replay_data::{BranchId, Hour, rows::TableId};
 use replay_frame::frame::DecodedFrame;
@@ -1787,7 +1787,7 @@ impl Maker {
     fn make_tables(&mut self, want: &Wanted, rows: &Arc<DecodedFrame>, tabled: &Tabled, raids_key: (Option<usize>, RaidAdmission), loading: &mut Vec<String>) -> TablesBuilt {
         let at = crate::document::Hour::new(&self.content, rows, 0.0).with_air_rosters(Some(Arc::clone(&want.ask.rosters)));
         let raids = want.lay_ins.raids.as_ref().map(|icons| Arc::clone(&**icons)).unwrap_or_default();
-        let mut spans = viewer_runtime::profiling::BuilderSpans::new(replay_frame::cpu::enabled());
+        let mut spans = viewer_gpu::profiling::BuilderSpans::new(replay_frame::cpu::enabled());
         let engaged = want.engaged.as_deref();
         let (made, missed) = replay_frame::frame::discovering(|| {
             at.hour_tables_at_head(&want.perspective, Arc::clone(&want.vision), raids, want.raid_admission, engaged, tabled.left_out, want.left, tabled.labels, tabled.need, &mut spans)
@@ -1996,10 +1996,10 @@ impl Overlaying<Products> for Overlay {
         Overlay::ask_step(self, Lend { views, applied, branch, seek, raid_admission, scripts_schema, perspective, vision, engaged, draws_labels, lay_ins, keys, published, draws, left, moved, whole, lay })
     }
 
-    fn join(&mut self, layers: &[Box<dyn Layer>], perspective: &Choice, branch: Option<BranchId>, settling: Settling) -> bool {
+    fn join(&mut self, layers: &[Box<dyn Draw<Products>>], perspective: &Choice, branch: Option<BranchId>, settling: Settling) -> bool {
         let at_hour = Overlay::join(self, settling);
         if let (Some(branch), Some((tables, rosters))) = (branch, self.tables_of(perspective).map(Arc::clone).zip(self.rosters())) {
-            counter_kinds::give(layers, perspective, tables.vision(), tables.counters(), branch, move || rosters as viewer_layers_counters::air_mission_counters::Passes);
+            counter_kinds::give(Layers::of(&layers), perspective, tables.vision(), tables.counters(), branch, move || rosters as viewer_layers_counters::air_mission_counters::Passes);
         }
         at_hour
     }

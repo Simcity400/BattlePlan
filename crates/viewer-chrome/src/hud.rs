@@ -1,7 +1,7 @@
 use crate::{half, twice};
 use chrome_controls::style::MapSizes;
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
-use viewer_runtime::map_frame::{Card, Hud, Key, Look, Row};
+use viewer_frame::map_frame::{Card, Hud, Key, Look, Row};
 
 pub(crate) fn paint(ui: &Ui, rect: Rect, points: f32, hud: &Hud, look: &Look) {
     let painter = ui.painter().with_clip_rect(rect);

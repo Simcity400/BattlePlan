@@ -534,7 +534,7 @@ impl Holder for Content {
     fn events(&self) -> Result<Arc<LazyEvents>, String> {
         let opened = self.opened()?;
         let heavy = self.heavy();
-        Ok(Arc::clone(heavy.events.get_or_init(|| Arc::new(LazyEvents::from_content(Arc::clone(&opened.content))))))
+        Ok(Arc::clone(heavy.events.get_or_init(|| Arc::new(LazyEvents::from_content(Arc::clone(&opened.content), content_reader_key_names::key_name_products::shared_key_names)))))
     }
 
     fn release_if_unheld(&self) {

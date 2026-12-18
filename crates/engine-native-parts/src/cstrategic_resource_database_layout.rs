@@ -1,0 +1,10 @@
+use engine_rva::Rva;
+pub const SINGLETON_RVA: Rva = Rva(0x33dd4d0);
+pub const ITEMS: usize = 0x28;
+pub const ITEM_STRIDE: usize = 0x08;
+pub const COUNT: usize = 0x34;
+pub const KEYS: usize = 0x40;
+pub const KEY_STRIDE: usize = 0x04;
+pub const OIL: usize = 0x60;
+pub const FUEL: usize = 0x68;
+pub const CONSTRUCTOR_RVA: Rva = Rva(0xb13aa0);

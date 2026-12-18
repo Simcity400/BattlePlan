@@ -7,7 +7,7 @@ use super::{
 };
 use super::compose::{disable_by_name, find_direct, hide_by_name, hide_every, set_text_by_name, spell};
 use content_reader_defines::defines;
-use content_reader_equipment_graphics::equipment_graphics::countries as graphics_countries;
+use replay_country_names::equipment_countries as graphics_countries;
 use content_reader_gui::gui::native::{self, Element, Fields, Kind};
 use content_reader_image::native::Decode;
 use content_reader_key_names::{

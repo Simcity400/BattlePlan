@@ -1,14 +1,14 @@
 
 use crate::metadata::recorded_rows_in;
+use replay_data::country_flags::original_tag_of;
 use replay_data::rows::{
-    CountryAppearanceRow, CountryLinkRow, CountryRow, PoliticalPartyRow, PoliticsRow, Recorded,
+    CountryAppearanceRow, CountryLinkRow, CountryRow, PoliticalPartyRow, PoliticsRow,
     TableSchema, mask, tables,
 };
 use replay_frame::frame::{DecodedSource, HourFrame, Rowset};
 use std::{borrow::Cow, collections::BTreeMap, io};
 
-pub use content_reader_country_names::flag_chain::{Appearance, Chain, Operands};
-use content_reader_country_names::flag_chain::original;
+pub use replay_country_names::flag_chain::{Chain, Operands};
 
 const PARTY_TOKEN: u64 = mask::<PoliticalPartyRow>(&["token"]);
 const RULING: u64 = mask::<PoliticsRow>(&["ruling_party"]);
@@ -213,21 +213,11 @@ pub fn choices_in(frame: HourFrame<'_>) -> io::Result<Choices> {
             let (cosmetic, original) = match &appearances {
                 TableRead::Missing(why) => (Err(why.clone()), Err(why.clone())),
                 TableRead::Rows { values, incomplete } => match values.get(&owner) {
-                    Some(row) => {
-                        let appearance = Appearance {
-                            cosmetic: &row.cosmetic_tag,
-                            reference: row.original_tag_reference,
-                            original: match &row.original_tag {
-                                Recorded::NotRecorded => Recorded::NotRecorded,
-                                Recorded::Value(original) => Recorded::Value(original.as_deref()),
-                            },
-                        };
-                        (
-                            std::str::from_utf8(appearance.cosmetic)
-                                .map_err(|_| "country cosmetic tag is not UTF-8".to_owned()),
-                            original(&country.tag, appearance),
-                        )
-                    }
+                    Some(row) => (
+                        std::str::from_utf8(&row.cosmetic_tag)
+                            .map_err(|_| "country cosmetic tag is not UTF-8".to_owned()),
+                        original_tag_of(&row.original_tag_reference, &row.original_tag, &country.tag),
+                    ),
                     None => {
                         let why = incomplete.clone().unwrap_or_else(|| {
                             format!("country {owner} flag needs its country appearance row")

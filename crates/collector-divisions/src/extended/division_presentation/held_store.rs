@@ -1,4 +1,4 @@
-use collector_division_parts::attack_stats::ArmyStatStore;
+use crate::attack_stats::ArmyStatStore;
 use collector_workers::acquisition::lock_unpoisoned;
 use std::{
     ops::{Deref, DerefMut},
@@ -142,7 +142,7 @@ mod tests {
     use super::*;
     #[test]
     fn daily_and_full_revocation_survive_an_older_decode_and_skipped_dispatch() {
-        use collector_division_parts::supply_inputs::Sample;
+        use crate::supply_inputs::Sample;
         use engine_native::carmy::{self, DivisionSeed};
         let seed = DivisionSeed {
             pointer: 0x1000,

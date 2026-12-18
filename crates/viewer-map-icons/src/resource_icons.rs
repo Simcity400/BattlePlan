@@ -19,7 +19,7 @@ use viewer_native_gui::{
     sprites::{self, Batch},
 };
 use viewer_foundation::mode_visibility::{Priorities, PriorityIcon, Visibility};
-use viewer_runtime::resource_origins::{self, Definition, Hour, RowColour, Values, whole};
+use viewer_foundation::resource_origins::{self, Definition, Hour, RowColour, Values, whole};
 
 use viewer_native_gui::native_windows::{
     RESOURCE_ITEM_WINDOW as ITEM_WINDOW,

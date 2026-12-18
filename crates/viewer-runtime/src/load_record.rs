@@ -74,7 +74,7 @@ pub fn stage(name: &'static str) -> Option<Timer> {
     on().then(|| Timer {
         name,
         started: Instant::now(),
-        cpu: crate::profiling::current_thread_cpu_time(),
+        cpu: crate::thread_clock::current(),
     })
 }
 
@@ -89,7 +89,7 @@ impl Drop for Timer {
         let wall = self.started.elapsed();
         let cpu = self
             .cpu
-            .zip(crate::profiling::current_thread_cpu_time())
+            .zip(crate::thread_clock::current())
             .and_then(|(before, after)| after.checked_sub(before));
         let thread = std::thread::current();
         let mut record = record();

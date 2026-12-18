@@ -1,0 +1,12 @@
+use engine_rva::Rva;
+pub const VTABLE_RVA: Rva = Rva(0x029c_da28);
+pub const REFERENCE: usize = 0x08;
+pub const CURRENT_TURN: usize = 0xd8;
+pub const FINALIZED: usize = 0xdd;
+pub const WINNERS: usize = 0x60;
+pub const LOSERS: usize = 0x78;
+pub const WINNER_PARTICIPANTS: usize = 0xf8;
+pub const LIBERATED_PARTICIPANTS: usize = 0x128;
+pub const SUBJECT_PARTICIPANTS: usize = 0x140;
+pub const GOVERNMENT_PARTICIPANTS: usize = 0x158;
+pub const HISTORY: usize = 0x1f8;

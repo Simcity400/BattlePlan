@@ -2,10 +2,10 @@
 use engine_sites::Rva;
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::{Buffer, Outcome}};
 use engine_native::{ccountry, cgame_state};
-use engine_native_intelligence::coperation_instance;
-use engine_native_intelligence::coperation;
+use engine_native::coperation_instance;
+use engine_native::coperation;
 use engine_native::{cprovince, cstate};
-use engine_native_parts::{creference_registry, modifier_definition::NamedKey};
+use engine_native::{creference_registry, modifier_definition::NamedKey};
 
 pub const BUFFER_RVA: Rva = Rva(0x033e_b190);
 pub const BUCKET_OFFSETS: [usize; 5] = [0x00, 0x48, 0x18, 0x30, 0x60];
@@ -250,8 +250,8 @@ fn map_extent(mask: u32, overflow: u8) -> Result<usize, &'static str> {
 }
 
 fn offer_duration<M: Memory>(memory: &M, base: usize, countries: &ccountry::Reader<'_, M>, owner: u32, definition: usize, token: u32, target: u32, speed_key: u32) -> Result<i32, &'static str> {
-    use engine_native_intelligence::cintelligence_agency;
-    use engine_native_parts::modifier_accumulator;
+    use engine_native_parts::cintelligence_agency_layout as cintelligence_agency;
+    use engine_native::modifier_accumulator;
     let owner = countries.resolve(owner)?;
     let speed = modifier_accumulator::lookup_effective_at(memory, base, owner.pointer.checked_add(engine_native_memory::country_identity::MODIFIER_ACCUMULATOR).ok_or("operation owner accumulator overflow")?, speed_key)?.effective;
     let multiplier = if word::<u8>(memory, definition, HAS_TIME_MULTIPLIER)? != 0 {
@@ -265,7 +265,7 @@ fn offer_duration<M: Memory>(memory: &M, base: usize, countries: &ccountry::Read
         i64::from(completed_count(memory, countries, manager, definition, token, target)?).wrapping_mul(multiplier)
     };
     let target = countries.resolve(target)?;
-    let agency = cintelligence_agency::root(memory, base, target)?.ok_or("operation target agency unavailable")?;
+    let agency = engine_native::cintelligence_agency_root::root(memory, base, target)?.ok_or("operation target agency unavailable")?;
     let defense = word::<i64>(memory, agency, cintelligence_agency::DEFENSE)?;
     let defense = defense.wrapping_mul(global::<i64>(memory, base, DEFENSE_COST_FACTOR_RVA)?) / 100_000;
     let factor = defense.wrapping_add(100_000).wrapping_mul(repeated.wrapping_add(100_000)) / 100_000;
@@ -402,7 +402,7 @@ fn walk_buffer(
 mod tests {
     use super::*;
     use engine_native::ccountry::synthetic::World;
-    use engine_native_parts::creference_registry::test_support::Fixture;
+    use engine_native::creference_registry::test_support::Fixture;
 
     fn fixture(buckets: [&[u64]; 4]) -> (World, Fixture) {
         let mut world = World::new(0, 1, ccountry::CAPITAL + 8);

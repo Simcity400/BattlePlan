@@ -12,11 +12,9 @@ test = false
 bench = false
 
 [dependencies]
-content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
-content-reader-defines.workspace = true
 
 [features]
 test-support = ["content-reader-layers/test-support", "content-reader-script/test-support"]

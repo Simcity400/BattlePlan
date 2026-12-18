@@ -1,6 +1,6 @@
 use crate::combat_log_history as layout;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 use crate::{ncombat_log_cequipment_loss as loss, ncombat_log_corders_group_logs as group};
 use engine_sites::Rva;
 

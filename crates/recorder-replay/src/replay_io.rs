@@ -20,8 +20,8 @@ use replay_data::{
     witness::TerminalWitness, witness::UncommittedRange, witness::WITNESS_BYTES,
     witness::WITNESS_FILE_NAME,
 };
+use replay_recording::branches::{BranchStart, BranchTracker, Gap, Parentage};
 use replay_frame::{
-    branches::BranchStart, branches::BranchTracker, branches::Gap, branches::Parentage,
     frame::DecodedFrame, frame::TableView,
 };
 
@@ -935,7 +935,7 @@ fn failure_observation(
     gaps: &[Gap],
     expected: Option<BranchId>,
     bundled: bool,
-) -> Result<replay_frame::branches::Observation> {
+) -> Result<replay_recording::branches::Observation> {
     let signal = signal.and_then(replay_recording::command_packet::load_marker);
     let mut observation = tracker
         .observe(None, hour, signal, gaps)

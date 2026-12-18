@@ -84,14 +84,14 @@ impl LabelTables {
                 let slot = *links.get(&row.country)?;
                 Some((
                     slot,
-                    content_reader_country_names::country_names::original_tag(by_slot.get(&slot)?, row)
+                    replay_country_names::original_tag(by_slot.get(&slot)?, row)
                         .map(str::to_owned),
                 ))
             })
             .collect();
         original_tags.insert(
             0,
-            content_reader_country_names::country_names::reserved_zero_original_tag(frame)
+            replay_country_names::reserved_zero_original_tag(frame)
                 .map(str::to_owned),
         );
         let mut tables = Self {

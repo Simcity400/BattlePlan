@@ -100,24 +100,24 @@ impl Fixture {
         this.inline(TERRAIN + 0xb8 + 0x48, b"terrain");
         this.inline(WEATHER_REGIONS + 0x58 + 0x48, b"weather");
         this.u64(
-            REFERENCE_TABLE + engine_native_parts::creference_registry::ENTRIES,
+            REFERENCE_TABLE + engine_native::creference_registry::ENTRIES,
             REFERENCE_BUCKETS as u64,
         );
         this.u32(
-            REFERENCE_TABLE + engine_native_parts::creference_registry::COUNT,
+            REFERENCE_TABLE + engine_native::creference_registry::COUNT,
             1,
         );
         this.u32(
-            REFERENCE_TABLE + engine_native_parts::creference_registry::MASK,
+            REFERENCE_TABLE + engine_native::creference_registry::MASK,
             7,
         );
         this.put(
-            REFERENCE_TABLE + engine_native_parts::creference_registry::OVERFLOW_DISTANCE,
+            REFERENCE_TABLE + engine_native::creference_registry::OVERFLOW_DISTANCE,
             &[5],
         );
         let hash = CONVOY_HANDLE
             .rotate_left(32)
-            .wrapping_mul(engine_native_parts::creference_registry::HASH_MULTIPLIER);
+            .wrapping_mul(engine_native::creference_registry::HASH_MULTIPLIER);
         let slot = (((hash >> 32) as u32 ^ hash as u32) & 7) as usize;
         let bucket = REFERENCE_BUCKETS + slot * engine_native_parts::reference_bucket::STRIDE;
         this.put(bucket + engine_native_parts::reference_bucket::DISTANCE, &[1]);
@@ -145,22 +145,22 @@ impl Fixture {
         this.u64(CONVOY + 0x28, 70_000);
         this.u64(
             VARIANT,
-            (IMAGE + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0) as u64,
+            (IMAGE + engine_native::equipment_variant_identity::VTABLE_RVA.0) as u64,
         );
         this.u64(VARIANT + 8, (1_u64 << 32) | 42);
         this.u64(VARIANT + 0x208, 24_000);
         this.u64(VARIANT + 0x2e0, 100_000);
         this.u64(VARIANT + 0x2e8, 100_000);
         this.u64(
-            SHIP_TABLE + engine_native_parts::creference_registry::ENTRIES,
+            SHIP_TABLE + engine_native::creference_registry::ENTRIES,
             SHIP_BUCKETS as u64,
         );
         this.u32(
-            SHIP_TABLE + engine_native_parts::creference_registry::MASK,
+            SHIP_TABLE + engine_native::creference_registry::MASK,
             SHIP_MASK as u32,
         );
         this.put(
-            SHIP_TABLE + engine_native_parts::creference_registry::OVERFLOW_DISTANCE,
+            SHIP_TABLE + engine_native::creference_registry::OVERFLOW_DISTANCE,
             &[16],
         );
         this.put(
@@ -186,10 +186,10 @@ impl Fixture {
         );
         this.u64(
             WING + 0x200,
-            (IMAGE + engine_native_parts::csub_unit_definition::VTABLE_RVA.0) as u64,
+            (IMAGE + engine_native::csub_unit_definition::VTABLE_RVA.0) as u64,
         );
         this.u32(
-            WING + 0x200 + engine_native_parts::csub_unit_definition::DATABASE_INDEX,
+            WING + 0x200 + engine_native::csub_unit_definition::DATABASE_INDEX,
             1,
         );
         let mut occupied = vec![false; SHIP_MASK + 1];
@@ -284,7 +284,7 @@ impl Fixture {
             this.u64(province + 0xc8, region as u64);
             this.u64(
                 region,
-                (IMAGE + engine_native_parts::cstrategic_region::VTABLE_RVA.0) as u64,
+                (IMAGE + engine_native::cstrategic_region::VTABLE_RVA.0) as u64,
             );
             this.u64(region + 0x30, terrain_link as u64);
             this.u32(region + 0x58, 0);
@@ -420,7 +420,7 @@ impl Fixture {
             }
         }
         this.u32(
-            SHIP_TABLE + engine_native_parts::creference_registry::COUNT,
+            SHIP_TABLE + engine_native::creference_registry::COUNT,
             (combats * SHIPS_PER_COMBAT + 1) as u32,
         );
         this
@@ -616,7 +616,7 @@ impl Fixture {
     pub fn bucket(handle: u64) -> usize {
         let hash = handle
             .rotate_left(32)
-            .wrapping_mul(engine_native_parts::creference_registry::HASH_MULTIPLIER);
+            .wrapping_mul(engine_native::creference_registry::HASH_MULTIPLIER);
         (((hash >> 32) as u32 ^ hash as u32) as usize) & SHIP_MASK
     }
     pub fn register(&mut self, buckets: usize, handle: u64, pointer: usize, occupied: &mut [bool]) {
@@ -656,7 +656,7 @@ impl Memory for Fixture {
                 .unwrap(),
         ) == LEXER_MARK
         {
-            let witness = IMAGE + engine_native_memory::cpdx_lexer::INITIALIZED_RVA.0;
+            let witness = IMAGE + engine_native::cpdx_lexer::INITIALIZED_RVA.0;
             let served = if (witness..witness + 64).contains(&address) {
                 Some(LEXER + (address - witness))
             } else if address == IMAGE + 0x0343_9158 || address == IMAGE + 0x0343_9150 {
@@ -678,21 +678,21 @@ impl Memory for Fixture {
             destination.copy_from_slice(&(STATE as u64).to_le_bytes());
             return true;
         }
-        if address == IMAGE + engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + 8
+        if address == IMAGE + engine_native::creference_registry::LOW_ROOTS_RVA.0 + 8
             && destination.len() == 8
         {
             destination.copy_from_slice(&(REFERENCE_TABLE as u64).to_le_bytes());
             return true;
         }
         if matches!(address,
-            x if x == IMAGE + engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + 51 * 8
-                || x == IMAGE + engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + 52 * 8)
+            x if x == IMAGE + engine_native::creference_registry::LOW_ROOTS_RVA.0 + 51 * 8
+                || x == IMAGE + engine_native::creference_registry::LOW_ROOTS_RVA.0 + 52 * 8)
             && destination.len() == 8
         {
             destination.copy_from_slice(&(SHIP_TABLE as u64).to_le_bytes());
             return true;
         }
-        if address == IMAGE + engine_native_parts::modifier_definition::TABLE_RVA.0
+        if address == IMAGE + engine_native::modifier_definition::TABLE_RVA.0
             && destination.len() >= 8
         {
             destination.fill(0);
@@ -704,8 +704,8 @@ impl Memory for Fixture {
             return true;
         }
         if matches!(address,
-            x if x == IMAGE + engine_native_parts::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0
-                || x == IMAGE + engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0)
+            x if x == IMAGE + engine_native::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0
+                || x == IMAGE + engine_native::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0)
         {
             destination.fill(0);
             return true;
@@ -737,7 +737,7 @@ pub fn live_shape() -> LiveShape {
     let mut memory = Fixture::new(3);
     let keys = TREE_KEYS;
     memory.u64(
-        WING + 0x200 + engine_native_parts::csub_unit_definition::AIR_FLAGS,
+        WING + 0x200 + engine_native::csub_unit_definition::AIR_FLAGS,
         0x400,
     );
     let weather_provinces = memory.allocate(4 * 0x330);
@@ -851,7 +851,7 @@ pub fn live_shape() -> LiveShape {
         }
     }
     memory.u32(
-        SHIP_TABLE + engine_native_parts::creference_registry::COUNT,
+        SHIP_TABLE + engine_native::creference_registry::COUNT,
         (3 * SHIPS_PER_COMBAT + 1 + 24) as u32,
     );
     for combat in 0..3 {
@@ -915,9 +915,9 @@ pub struct LiveShape(pub Fixture);
 impl Memory for LiveShape {
     fn copy(&self, address: usize, output: &mut [u8]) -> bool {
         if matches!(address,
-                x if x == IMAGE + engine_native_parts::creference_registry::LOW_ROOTS_RVA.0
+                x if x == IMAGE + engine_native::creference_registry::LOW_ROOTS_RVA.0
                     + engine_native_parts::cair_base_layout::TYPE as usize * 8
-                    || x == IMAGE + engine_native_parts::creference_registry::LOW_ROOTS_RVA.0
+                    || x == IMAGE + engine_native::creference_registry::LOW_ROOTS_RVA.0
                         + engine_native_parts::cair_wing_layout::TYPE as usize * 8)
             && output.len() == 8
         {

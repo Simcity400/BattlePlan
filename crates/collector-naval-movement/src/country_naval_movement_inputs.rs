@@ -1,7 +1,7 @@
 use crate::table_capture::Arena;
 use engine_native_memory::Memory;
 use engine_native::ccountry;
-use engine_naval_history::country_naval_movement_inputs as native;
+use engine_native_naval::country_naval_movement_inputs as native;
 use replay_data::rows::PacketHour;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

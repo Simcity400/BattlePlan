@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use map_display_data::landscape::Placements;
-use viewer_runtime::profiling::BuilderSpans;
+use viewer_gpu::profiling::BuilderSpans;
 use viewer_foundation::{perspective, tables::core};
 use viewer_borders::demilitarized::{self, Zone};
 use viewer_map_icons::labels;
@@ -203,7 +203,7 @@ impl ProductHour<'_> {
         mode: &MapMode,
         ours: u32,
     ) -> io::Result<Arc<map_display_data::landscape::ModeProjection>> {
-        let _scope = viewer_runtime::profiling::thread_span("modes");
+        let _scope = viewer_gpu::profiling::thread_span("modes");
         let _cost = replay_frame::cpu::scope("viewer", Some("modes/styles"));
         if *mode == MapMode::default() {
             return Ok(default_mode_projection());
@@ -323,7 +323,7 @@ impl ProductHour<'_> {
     }
 
     pub fn territory(&self) -> io::Result<Arc<map_display_data::landscape::Territory>> {
-        let _scope = viewer_runtime::profiling::thread_span("territory");
+        let _scope = viewer_gpu::profiling::thread_span("territory");
         let _cost = replay_frame::cpu::scope("territory rows", Some("territory"));
         let binding = self
             .content
@@ -398,7 +398,7 @@ impl ProductHour<'_> {
         city: &Arc<viewer_gpu::province_map::BitMask>,
         spans: &mut BuilderSpans,
     ) -> io::Result<(map_display_data::buildings::Buildings, MapBuildingSummary)> {
-        let _scope = viewer_runtime::profiling::thread_span("buildings");
+        let _scope = viewer_gpu::profiling::thread_span("buildings");
         let _cost = replay_frame::cpu::scope("viewer", Some("buildings"));
         let vision = self.vision(choice)?;
         let binding = self.content.reads.dependent_binding(

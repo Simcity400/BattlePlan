@@ -8,7 +8,7 @@ use engine_native_memory::{
     walk::{Buffer, Outcome},
 };
 use engine_native::{cequipment_variant::pool, cgame_state, corders_group};
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 use crate::{ncombat_log_cequipment_loss as loss, ncombat_log_corders_group_logs as logs};
 use engine_sites::Rva;
 
@@ -570,7 +570,7 @@ fn for_each_manager<M: Memory, T>(
         group: relocate(logs::VTABLE_RVA)? as u64,
         entry: relocate(loss::VTABLE_RVA)? as u64,
         pool: relocate(pool::VTABLE_RVA)? as u64,
-        variant: relocate(engine_native_parts::equipment_variant_identity::VTABLE_RVA)?,
+        variant: relocate(engine_native::equipment_variant_identity::VTABLE_RVA)?,
     };
     let managers = game_state
         .checked_add(cgame_state::COMBAT_LOGS)
@@ -899,7 +899,7 @@ fn read_pool(
             if copied < miss + 1 {
                 return Err("combat log pool variant unreadable");
             }
-            let handle = engine_native_parts::equipment_variant_identity::identity_from_header(
+            let handle = engine_native::equipment_variant_identity::identity_from_header(
                 vtables.variant,
                 identities[miss * 16..miss * 16 + 16].try_into().unwrap(),
             )?;
@@ -972,7 +972,7 @@ pub fn countries_with_deleted_groups(
     game_state: usize,
     mut visit: impl FnMut(u32),
 ) -> Result<(), &'static str> {
-    let mut resolver = engine_native_parts::creference_registry::ScopedResolver::new(base);
+    let mut resolver = engine_native::creference_registry::ScopedResolver::new(base);
     for_each_manager(
         memory,
         base,
@@ -1021,7 +1021,7 @@ pub fn deleted_group_with_overflow(
         group: relocate(logs::VTABLE_RVA)? as u64,
         entry: relocate(loss::VTABLE_RVA)? as u64,
         pool: relocate(pool::VTABLE_RVA)? as u64,
-        variant: relocate(engine_native_parts::equipment_variant_identity::VTABLE_RVA)?,
+        variant: relocate(engine_native::equipment_variant_identity::VTABLE_RVA)?,
     };
     let mut header = [0_u8; SIZE];
     if !read_slice(memory, manager, &mut header) {
@@ -1111,7 +1111,7 @@ fn deleted_logs_into(
         group: relocate(logs::VTABLE_RVA)? as u64,
         entry: relocate(loss::VTABLE_RVA)? as u64,
         pool: relocate(pool::VTABLE_RVA)? as u64,
-        variant: relocate(engine_native_parts::equipment_variant_identity::VTABLE_RVA)?,
+        variant: relocate(engine_native::equipment_variant_identity::VTABLE_RVA)?,
     };
     let mut header = [0_u8; SIZE];
     if !read_slice(memory, manager, &mut header) {
@@ -1136,7 +1136,7 @@ fn deleted_logs_into(
             ready: false,
         },
     };
-    let mut resolver = engine_native_parts::creference_registry::ScopedResolver::new(base);
+    let mut resolver = engine_native::creference_registry::ScopedResolver::new(base);
     let mut pointer_bytes = [0_u8; BATCH * 8];
     let mut pointers = [0_usize; BATCH];
     let mut identities = [0_u8; BATCH * 16];

@@ -1,1 +1,1 @@
-pub use viewer_runtime::recorded_labels::RecordedLabels;
+pub use viewer_foundation::recorded_labels::RecordedLabels;

@@ -9,22 +9,12 @@ use engine_native_memory::{
     walk::{Buffer, Outcome},
 };
 use engine_native::{cadvisor, ccharacter, ccountry, crelation, cwar_relation};
-use engine_native_parts::{
-    cattache_relation,
-    cdynamic_modifier,
-    cidea,
-    cideology_group,
-    cstatic_modifier,
-    modifier_accumulator,
-    modifier_definition,
-    modifier_entry,
-};
-use engine_native_politics::{
-    ccountry_characters,
-    cdiplomacy_status,
-    cpolitical_party,
-    cpolitical_status,
-};
+use engine_native_parts::{cattache_relation, cidea, cideology_group, cstatic_modifier, modifier_entry};
+use engine_native::{cdynamic_modifier, modifier_accumulator, modifier_definition};
+use engine_native_parts::ccountry_characters_layout as ccountry_characters;
+use engine_native::cdiplomacy_status;
+use engine_native::cpolitical_party_layout as cpolitical_party;
+use engine_native_parts::cpolitical_status_layout as cpolitical_status;
 use crate::{
     cdynamic_modifier_container,
     cmodifier,
@@ -188,7 +178,7 @@ pub struct Span {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct InputRow {
     pub country: u32,
-    pub manpower: engine_native_parts::ccountry_manpower::Row,
+    pub manpower: engine_native::ccountry_manpower::Row,
     pub stability_raw: i64,
     pub war_support_raw: i64,
     pub at_war: bool,
@@ -916,7 +906,7 @@ fn inputs<M: Memory>(
         InputRow {
             country: country.id,
             manpower: if context.manpower_enabled {
-                engine_native_parts::ccountry_manpower::read_authenticated(memory, c, wars.diplomacy)
+                engine_native::ccountry_manpower::read_authenticated(memory, c, wars.diplomacy)
             } else {
                 Default::default()
             },
@@ -953,7 +943,7 @@ fn popularity(memory: &impl Memory, base: usize, country: usize) -> Result<i64, 
         return Err("political status vtable mismatch");
     }
     let party = pointer(memory, at(status, engine_native_parts::cpolitical_status_layout::RULING_PARTY)?)?;
-    if read::<u64>(memory, party) != Some(site(base, engine_native_parts::cpolitical_party_layout::VTABLE_RVA)? as u64) {
+    if read::<u64>(memory, party) != Some(site(base, engine_native::cpolitical_party_layout::VTABLE_RVA)? as u64) {
         return Err("ruling party vtable mismatch");
     }
     read::<i64>(memory, at(party, cpolitical_party::POPULARITY)?)
@@ -1424,8 +1414,8 @@ fn candidates(
     let mut group = [0_u8; 8];
     if memory.copy_scattered(
         [
-            at(party, engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS)?,
-            at(party, engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP)?,
+            at(party, engine_native::cpolitical_party_layout::COUNTRY_LEADERS)?,
+            at(party, engine_native::cpolitical_party_layout::IDEOLOGY_GROUP)?,
         ],
         &mut [&mut leaders, &mut group],
     ) != 2

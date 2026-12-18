@@ -581,7 +581,7 @@ fn upload_unpacking(
 }
 
 pub fn unpack_pipeline(device: &wgpu::Device) -> std::sync::Arc<wgpu::ComputePipeline> {
-    viewer_runtime::device_shared::shared(device, "BC logical extent unpack", || {
+    crate::device_shared::shared(device, "BC logical extent unpack", || {
         shader_pipeline::gpu::stats::build();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("BC logical extent unpack"),

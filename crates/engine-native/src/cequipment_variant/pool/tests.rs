@@ -63,7 +63,7 @@ fn stockpile_fixture() -> Vec<u8> {
             );
         }
     }
-    p64(&mut bytes, 0xa000, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+    p64(&mut bytes, 0xa000, crate::equipment_variant_identity::VTABLE_RVA.0 as u64);
     p64(&mut bytes, 0xa008, 0xfedc_ba98_0000_0046);
     bytes
 }
@@ -226,7 +226,7 @@ fn bank(entries: usize) -> Vec<u8> {
             slot + equipment_entry::AMOUNT,
             (i64::MIN + entry as i64) as u64,
         );
-        p64(&mut bytes, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        p64(&mut bytes, variant, crate::equipment_variant_identity::VTABLE_RVA.0 as u64);
         p64(
             &mut bytes,
             variant + 8,

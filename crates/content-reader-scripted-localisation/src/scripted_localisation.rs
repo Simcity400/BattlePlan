@@ -1,5 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
-
 use std::{
     collections::{BTreeMap, HashMap},
     io,
@@ -387,9 +385,9 @@ impl Names {
     }
 }
 
-pub fn names(layers: &ResolvedLayers) -> io::Result<Names> {
+pub fn names(layers: &ResolvedLayers, source: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Names> {
     let paths = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?;
-    let key_names = layers.key_names(content_reader_defines::defines::read)?;
+    let key_names = source(layers)?;
     let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
         content_reader_layers::parallel::map(
             &(0..paths.len()).collect::<Vec<_>>(),
@@ -496,6 +494,7 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 struct OnDemand {
     paths: Vec<script_files::ScriptPath>,
     layers: ResolvedLayers,
+    trigger_source: content_reader_script::key_names::TriggerNamesRead<ResolvedLayers>,
     tables: Option<content_reader_script::ExecutableTables>,
     trigger_names: OnceLock<Option<Arc<KeyNames>>>,
     files: Mutex<Vec<Option<Arc<OnDemandFile>>>>,
@@ -649,7 +648,7 @@ fn decode_lazy_spans(bytes: &[u8]) -> Option<HashMap<Vec<u8>, (usize, usize)>> {
 impl OnDemand {
     fn trigger_names(&self) -> Option<Arc<KeyNames>> {
         self.trigger_names
-            .get_or_init(|| self.layers.trigger_key_names(content_reader_defines::defines::read).ok())
+            .get_or_init(|| (self.trigger_source)(&self.layers).ok())
             .as_ref()
             .map(Arc::clone)
     }
@@ -1081,6 +1080,7 @@ pub struct LazyNames {
     spans: BTreeMap<Vec<u8>, (usize, usize, usize)>,
     sources: Vec<Option<LazySource>>,
     layers: Option<ResolvedLayers>,
+    trigger_source: Option<content_reader_script::key_names::TriggerNamesRead<ResolvedLayers>>,
     key_names: OnceLock<Option<Arc<KeyNames>>>,
     tables: Option<content_reader_script::ExecutableTables>,
     cache: RwLock<HashMap<Vec<u8>, Arc<Entry>>>,
@@ -1090,7 +1090,7 @@ pub struct LazyNames {
 impl LazyNames {
     fn load_trigger_names(&self) -> Option<Arc<KeyNames>> {
         self.key_names
-            .get_or_init(|| self.layers.as_ref()?.trigger_key_names(content_reader_defines::defines::read).ok())
+            .get_or_init(|| (self.trigger_source?)(self.layers.as_ref()?).ok())
             .as_ref()
             .map(Arc::clone)
     }
@@ -1201,7 +1201,7 @@ fn decode_lazy_index(bytes: &[u8]) -> Option<Vec<CachedFileIndex>> {
     (input.at() == bytes.len()).then_some(out)
 }
 
-pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
+pub fn lazy_names(layers: &ResolvedLayers, trigger_source: content_reader_script::key_names::TriggerNamesRead<ResolvedLayers>) -> io::Result<LazyNames> {
     let paths = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?;
     let carried = layers.all_carried();
     if carried {
@@ -1217,6 +1217,7 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
                 tables: content_reader_script::current_tables(),
                 sources: vec![None; paths.len()],
                 layers: Some(layers.clone()),
+                trigger_source: Some(trigger_source),
                 ..LazyNames::default()
             };
             let eager_indices: Vec<usize> = cached_files
@@ -1225,7 +1226,7 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
                 .filter_map(|(i, f)| matches!(f, CachedFileIndex::NeedsEager).then_some(i))
                 .collect();
             let eager_key_names = (!eager_indices.is_empty())
-                .then(|| layers.trigger_key_names(content_reader_defines::defines::read))
+                .then(|| trigger_source(layers))
                 .transpose()?;
             let eager_parsed: Vec<io::Result<(usize, File, String)>> =
                 content_reader_layers::parallel::map(&eager_indices, |&idx| {
@@ -1283,6 +1284,7 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
         let on_demand = Arc::new(OnDemand {
             paths,
             layers: layers.clone(),
+            trigger_source,
             tables: content_reader_script::current_tables(),
             trigger_names: OnceLock::new(),
             files: Mutex::new(vec![None; file_count]),
@@ -1292,7 +1294,7 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
             ..LazyNames::default()
         });
     }
-    let key_names = layers.trigger_key_names(content_reader_defines::defines::read)?;
+    let key_names = trigger_source(layers)?;
     let (ordered_res, _witnesses) = layers.witnessed(|layers| {
         let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
             content_reader_layers::parallel::map(

@@ -1,5 +1,5 @@
 
-pub mod availability;
+pub use engine_availability as availability;
 pub mod build;
 pub mod executable_tables;
 pub mod fixed_tokens;

@@ -292,7 +292,7 @@ fn design_state_preserves_ancestry_attribution_role_and_raw_flags() {
     struct StaleReference<'a>(SliceMemory<'a>);
     impl Memory for StaleReference<'_> {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if address == engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + 8 && output.len() == 8 {
+            if address == crate::creference_registry::LOW_ROOTS_RVA.0 + 8 && output.len() == 8 {
                 output.fill(0);
                 true
             } else {
@@ -831,7 +831,7 @@ fn cached_stat_lane_witnesses_reject_mislabeled_and_unverified_values() {
                 output.copy_from_slice(&factor.to_le_bytes());
                 return true;
             }
-            if address == engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0 && output.len() == 4
+            if address == crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0 && output.len() == 4
             {
                 let Some(mask) = self.dlc_mask else {
                     return false;
@@ -1029,7 +1029,7 @@ fn walk_stats_witness_enforces_modified_formula_bba_gate_token_partial_batch_and
                     true
                 });
             }
-            if address == engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0 && output.len() == 4
+            if address == crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0 && output.len() == 4
             {
                 return self.dlc_mask.is_some_and(|value| {
                     output.copy_from_slice(&value.to_le_bytes());
@@ -1331,7 +1331,7 @@ fn organisation_bonuses_multiply_the_lane_their_stat_token_names() {
     }
     impl Memory for World<'_> {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            let block = engine_native_memory::cpdx_lexer::INITIALIZED_RVA.0;
+            let block = crate::cpdx_lexer::INITIALIZED_RVA.0;
             if let Some(mut header) = self.lexer
                 && let Some(at) = address.checked_sub(block).filter(|at| at + output.len() <= header.len())
             {
@@ -1339,7 +1339,7 @@ fn organisation_bonuses_multiply_the_lane_their_stat_token_names() {
                     self.headers.set(self.headers.get() + 1);
                 }
                 if let Some((table, _)) = self.moves.clone().filter(|_| self.headers.get() > 1) {
-                    let at = engine_native_memory::cpdx_lexer::witness_offset(engine_native_memory::cpdx_lexer::TOKEN_NAMES_RVA);
+                    let at = crate::cpdx_lexer::witness_offset(crate::cpdx_lexer::TOKEN_NAMES_RVA);
                     header[at..at + 8].copy_from_slice(&(table as u64).to_le_bytes());
                 }
                 output.copy_from_slice(&header[at..at + output.len()]);
@@ -1405,7 +1405,7 @@ fn organisation_bonuses_multiply_the_lane_their_stat_token_names() {
         bytes[at + 8..at + 16].copy_from_slice(&value.to_le_bytes());
     }
     let names = ["", "", "", "build_cost_ic", "reliability", "soft_attack", "maximum_speed"];
-    for (token, name) in names.into_iter().enumerate().flat_map(|entry| [(names_off, entry), (moved_names_off, entry)]).map(|(table, (token, name))| (table + token * engine_native_memory::cpdx_lexer::TOKEN_NAME_STRIDE, name)) {
+    for (token, name) in names.into_iter().enumerate().flat_map(|entry| [(names_off, entry), (moved_names_off, entry)]).map(|(table, (token, name))| (table + token * crate::cpdx_lexer::TOKEN_NAME_STRIDE, name)) {
         let at = token;
         bytes[at..at + name.len()].copy_from_slice(name.as_bytes());
         bytes[at + 16..at + 24].copy_from_slice(&(name.len() as u64).to_le_bytes());
@@ -1414,20 +1414,20 @@ fn organisation_bonuses_multiply_the_lane_their_stat_token_names() {
     let mut lexer = [0_u8; 64];
     lexer[0] = 1;
     let mut put = |key: Rva, value: &[u8]| {
-        let at = engine_native_memory::cpdx_lexer::witness_offset(key);
+        let at = crate::cpdx_lexer::witness_offset(key);
         lexer[at..at + value.len()].copy_from_slice(value);
     };
     let maximum = (names.len() - 1) as u32;
-    put(engine_native_memory::cpdx_lexer::MAX_TOKEN_ID_RVA, &maximum.to_le_bytes());
-    put(engine_native_memory::cpdx_lexer::STATIC_MAX_TOKEN_ID_RVA, &maximum.to_le_bytes());
-    put(engine_native_memory::cpdx_lexer::TOKEN_NAMES_RVA, &((base_ptr + names_off) as u64).to_le_bytes());
-    put(engine_native_memory::cpdx_lexer::TOKEN_ALLOCATION_RVA, &(names.len() as u32).to_le_bytes());
-    put(engine_native_memory::cpdx_lexer::TOKEN_CAPACITY_RVA, &(names.len() as u32).to_le_bytes());
+    put(crate::cpdx_lexer::MAX_TOKEN_ID_RVA, &maximum.to_le_bytes());
+    put(crate::cpdx_lexer::STATIC_MAX_TOKEN_ID_RVA, &maximum.to_le_bytes());
+    put(crate::cpdx_lexer::TOKEN_NAMES_RVA, &((base_ptr + names_off) as u64).to_le_bytes());
+    put(crate::cpdx_lexer::TOKEN_ALLOCATION_RVA, &(names.len() as u32).to_le_bytes());
+    put(crate::cpdx_lexer::TOKEN_CAPACITY_RVA, &(names.len() as u32).to_le_bytes());
     let row = RegistryRow {
         id: (1_u64 << 32) | u64::from(REFERENCE_TYPE),
         address: base_ptr + variant,
     };
-    let moved = Some((base_ptr + moved_names_off, base_ptr + names_off..base_ptr + names_off + names.len() * engine_native_memory::cpdx_lexer::TOKEN_NAME_STRIDE));
+    let moved = Some((base_ptr + moved_names_off, base_ptr + names_off..base_ptr + names_off + names.len() * crate::cpdx_lexer::TOKEN_NAME_STRIDE));
     let walk_moving = |bytes: &[u8], lexer: Option<[u8; 64]>, moves: Option<(usize, std::ops::Range<usize>)>| {
         let (mut rows, mut witness) = (Vec::new(), Quiet(Vec::new()));
         let world = World { bytes, lexer, moves, headers: Cell::new(0) };
@@ -1626,7 +1626,7 @@ fn walk_stats_witness_checks_timing_after_module_reads_accepts_either_reliabilit
                 output.copy_from_slice(&50_000_i64.to_le_bytes());
                 return true;
             }
-            if address == engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0 && output.len() == 4
+            if address == crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0 && output.len() == 4
             {
                 output.copy_from_slice(&0x100_u32.to_le_bytes());
                 return true;

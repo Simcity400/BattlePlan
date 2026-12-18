@@ -164,7 +164,7 @@ pub unsafe fn capture(
             acquire_with_memory(
                 &shared,
                 Dispatch {
-                    world_generation: collector_lifetime::world_lifetime::generation(),
+                    world_generation: collector_primitives::world_lifetime::generation(),
                     campaign_epoch: 1,
                     index: Some(index),
                     entry: Some(Clock {

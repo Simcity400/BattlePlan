@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-combat-log"
 version.workspace = true
@@ -10,7 +11,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-extended-support/test-support", "collector-observers/test-support"]
+test-support = ["collector-extended-support/test-support"]
 
 [dependencies]
 engine-native-memory.workspace = true
@@ -27,7 +28,6 @@ collector-certificates.workspace = true
 collector-extended-support.workspace = true
 collector-hooks.workspace = true
 collector-memory.workspace = true
-collector-observers.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
 collector-status.workspace = true
@@ -43,7 +43,6 @@ collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
-collector-observers = { workspace = true, features = ["default", "test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 
@@ -55,7 +54,7 @@ workspace = true
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-combat-log = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
@@ -65,7 +64,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-combat-log = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }

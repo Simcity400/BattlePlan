@@ -14,14 +14,9 @@ doctest = false
 [dependencies]
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-air.workspace = true
-engine-native-intelligence.workspace = true
 game-base.workspace = true
 engine-sites.workspace = true
-engine-deployment.workspace = true
 engine-native.workspace = true
-engine-peace.workspace = true
-engine-production.workspace = true
 
 [dev-dependencies]
 engine-native-politics = { workspace = true, features = ["test-support"] }

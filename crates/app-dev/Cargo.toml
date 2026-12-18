@@ -11,7 +11,7 @@ name = "battleplan-dev"
 path = "src/main.rs"
 
 [features]
-link = ["dev-dylib-runtime/link"]
+link = ["dev-dylib-app/link"]
 
 [dependencies]
 app-details-ui.workspace = true
@@ -20,7 +20,7 @@ app-ui.workspace = true
 dashboard-engine.workspace = true
 dashboard-host.workspace = true
 dataset.workspace = true
-dev-dylib-runtime = { path = "../dev-dylib-runtime", optional = true }
+dev-dylib-app = { path = "../dev-dylib-app", optional = true }
 scene-marks.workspace = true
 viewer-chrome.workspace = true
 viewer-tooltip.workspace = true

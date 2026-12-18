@@ -1,6 +1,6 @@
 
 use collector_hooks::hook;
-use collector_lifetime::world_lifetime;
+use collector_primitives::world_lifetime;
 use collector_observers::output_log;
 use collector_primitives::country_slots as country_scale;
 use collector_primitives::raw_memory;

@@ -165,7 +165,7 @@ fn ocean_terrain<const TERMINAL: bool>(
     let key: [u8; 5] = field(memory, site(base, Rva(0x029f_5b58))?, 0)?;
     let root = ptr(
         memory,
-        site(base, engine_native_parts::cterrain_database::SINGLETON_RVA)?,
+        site(base, crate::cterrain_database::SINGLETON_RVA)?,
         0,
     )?;
     let types = array(memory, root, 0x40, 8)?;
@@ -233,7 +233,7 @@ pub fn doctrine_keys<const TERMINAL: bool>(
     base: usize,
     selector: u32,
 ) -> Result<[u32; 2], &'static str> {
-    use engine_native_memory::cpdx_lexer as lexer;
+    use crate::cpdx_lexer as lexer;
     if field::<u32>(memory, site(base, lexer::WRITER_FLAG_RVA)?, 0)? != 0 {
         return Err("naval doctrine lexer writer active");
     }

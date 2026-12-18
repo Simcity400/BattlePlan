@@ -262,10 +262,8 @@ impl Store {
 mod tests {
     use super::*;
     use engine_native::corders_group;
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use engine_native::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     struct Fixture(Vec<u8>);
     impl Memory for Fixture {
         fn copy(&self, at: usize, out: &mut [u8]) -> bool {

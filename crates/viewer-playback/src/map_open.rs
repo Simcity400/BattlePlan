@@ -4,7 +4,7 @@ use viewer_layers_counters::{air_mission_counters, base_counters, counters, gun_
 use viewer_layers_forces::{aircraft, convoys, intel_icons, orders, ships, units as ground_units};
 use viewer_layers_infrastructure::{buildings, intel, radar, rails, snow, sounds, strikes, trains};
 use viewer_layers_political::{labels, map_text, mode_fills, names, naval, occupation_marks, political, resource_icons};
-use viewer_layer_core::{layers::{Layer, SightInputs, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, at_hour::{HourTables, Reading}, combat::Asking, engaged_form::EngagedForm, feed::ReaderClock, keep_registered, views::{self, RowsFrom}}};
+use viewer_layer_core::{layers::{Draw, SightInputs, Stage, View}, playhead_host::{At, MapClock, OrdersPolicy, PlaybackProducts, at_hour::{HourTables, Reading}, combat::Asking, engaged_form::EngagedForm, feed::ReaderClock, keep_registered, views::{self, RowsFrom}}};
 use crate::{document::Content, overlay::{Ask, Made, Overlay}};
 use replay_data::Hour;
 use std::{io, sync::Arc};
@@ -14,14 +14,23 @@ pub type Opening = viewer_layer_core::playhead_host::Opening<Products>;
 
 pub struct Products;
 
+impl Stage for Products {
+    type Scene = viewer_world::scene::Scene;
+    type Content = Content;
+}
+
 impl PlaybackProducts for Products {
-    type Sight = Content;
     type Combat = Combat;
     type OverlayAsk = Ask;
     type OverlayMade = Made;
 
     fn sight(content: &Content) -> SightInputs<'_> {
-        SightInputs { scene: content, state_provinces: &content.icons.raids.trigger_content.state_provinces }
+        SightInputs {
+            size: MapSize::of(&content.map),
+            defines: content.map_defines,
+            bounds: &content.counters.bounds,
+            state_provinces: &content.icons.raids.trigger_content.state_provinces,
+        }
     }
 
     fn overlay_viewer(made: &Made) -> u32 {
@@ -69,7 +78,7 @@ pub struct ForMap {
     hour: Hour,
     at: Option<At>,
     view: View,
-    weather: Box<dyn Layer>,
+    weather: Box<dyn Draw<Products>>,
 }
 
 impl ForMap {
@@ -101,11 +110,11 @@ impl ForMap {
 
 pub fn reading_of(on: &crate::on_reader::OnReader, branch: replay_data::BranchId) -> io::Result<Reading> {
     let line = on.line(branch).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("branch {branch} is not one of this recording's histories")))?;
-    let kinds: Vec<Vec<replay_columnar::state::Kind>> = replay_data::rows::TableId::ALL.iter().map(|table| replay_recording::column_kind::columns(table.schema()).unwrap_or_default()).collect();
+    let kinds: Vec<Vec<replay_columnar::state::Kind>> = replay_data::rows::TableId::ALL.iter().map(|table| replay_journal::column_kind::columns(table.schema()).unwrap_or_default()).collect();
     Ok(Reading::new(on.reader().clone(), line, Arc::new(kinds), Some(on.recorded().capture_mode)))
 }
 
-fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: Box<dyn Layer>, branch: replay_data::BranchId, hour: Hour, at: Option<At>, view: View, policy: OrdersPolicy) -> io::Result<MapSide> {
+fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: Box<dyn Draw<Products>>, branch: replay_data::BranchId, hour: Hour, at: Option<At>, view: View, policy: OrdersPolicy) -> io::Result<MapSide> {
     let _stage = viewer_runtime::load_record::stage("playhead.open");
     let tables: HourTables = {
         let _stage = viewer_runtime::load_record::stage("playhead.tables");
@@ -136,12 +145,12 @@ fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: 
 
 fn layers(
     document: &Arc<Content>,
-    weather: Box<dyn Layer>,
+    weather: Box<dyn Draw<Products>>,
     rows: RowsFrom,
     recording: replay_data::BranchId,
     engaged: Option<Arc<viewer_engagements::engagement_history::History>>,
     policy: OrdersPolicy,
-) -> io::Result<Vec<Box<dyn Layer>>> {
+) -> io::Result<Vec<Box<dyn Draw<Products>>>> {
     let branch = recording;
     {
         let document = Arc::clone(document);
@@ -153,11 +162,11 @@ fn layers(
             .snow_content()
             .map(|content| Arc::new(snow::Content::new(content.cells.clone(), content.winter.clone(), MapSize::of(&document.map), document.map_defines)))
             .map_err(|error| error.to_string());
-        let counters = counters::Content::new(Arc::clone(&document.counters), document.movement.clone(), (MapSize::of(&document.map), document.map_defines), document.tables);
+        let counters = counters::Content::new(&document.counters, document.movement.clone(), (MapSize::of(&document.map), document.map_defines), document.tables);
         let marker_index = || engaged.as_ref().map(|history| engagements::Index { history: Arc::clone(history), branch });
         let (land_index, naval_index) = (marker_index(), marker_index());
-        let guns = gun_counters::Content::new(Arc::clone(&document.counters), Arc::clone(&document.map), document.movement.clone());
-        let mut layers: Vec<Box<dyn Layer>> = vec![
+        let guns = gun_counters::Content::new(&document.counters, Arc::clone(&document.map), document.movement.clone());
+        let mut layers: Vec<Box<dyn Draw<Products>>> = vec![
             Box::new(political::Political::new(content)),
             Box::new(mode_fills::new(Arc::clone(&document) as Arc<dyn mode_fills::Paint>, false)?.in_window(rows.clone(), views::Recording { branch: recording })?),
             Box::new(vision::Vision::new(Arc::new(vision::Content::new(document.products.fog.as_ref().clone())))),

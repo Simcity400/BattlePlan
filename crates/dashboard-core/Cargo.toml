@@ -17,8 +17,6 @@ content-reader-parser.workspace = true
 platform.workspace = true
 replay-settings.workspace = true
 engine-allocation.workspace = true
-engine-executable.workspace = true
-content-reader-settings.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
 

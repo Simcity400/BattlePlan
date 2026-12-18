@@ -84,7 +84,7 @@ fn class_of(key: u128) -> (u32, usize, u32) {
 fn model(view: &TableView<'_>, slot: u32) -> io::Result<(u64, Option<i64>)> {
     let key = view.key(slot).ok_or_else(|| invalid(format!("ShipModels slot {slot} holds no row")))?;
     let format = FormatVersion::CURRENT.version();
-    let row = ShipModelRow::from_wire_fields(key, 1 << MODEL_COLUMNS[0], &mut |column| replay_frame::frame::field(view, slot, column, format))?;
+    let row = ShipModelRow::from_wire_fields(key, 1 << MODEL_COLUMNS[0], &mut |column| recording::columns::field(view, slot, column, format))?;
     Ok((row.ship, row.counter.map(|counter| counter.maximum_strength.max(LEAST_MAXIMUM))))
 }
 

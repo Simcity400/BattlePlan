@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [features]
-test-support = ["dep:replay-spool", "replay-frame/test-support"]
+test-support = ["replay-frame/test-support"]
 
 [dependencies]
 blake3.workspace = true
@@ -32,8 +32,8 @@ dataset.workspace = true
 engine-executable.workspace = true
 recording-facts.workspace = true
 replay-data.workspace = true
+replay-country-names.workspace = true
 replay-frame.workspace = true
-replay-spool = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 content-reader-defines.workspace = true
 

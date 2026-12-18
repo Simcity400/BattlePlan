@@ -10,11 +10,8 @@ use engine_native_memory::{
 };
 use crate::{cevent, event_namespace as namespace};
 use engine_native::{cgame_state, cland_combat, cland_combatant, cnaval_combat};
-use engine_native_parts::{
-    cland_border_war_combat as combat,
-    cland_border_war_combatant as side,
-    creference_registry,
-};
+use engine_native_parts::{cland_border_war_combat as combat, cland_border_war_combatant as side};
+use engine_native::creference_registry;
 
 const EVENT_VTABLE: Rva = Rva(0x02a1_6008);
 const OPTION_VTABLE: Rva = Rva(0x02a1_5f68);

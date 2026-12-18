@@ -1225,6 +1225,8 @@ impl Ships {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Ships {}
+
 impl Layer for Ships {
     fn retirement(&self) -> Option<Retirement> {
         let shared = Arc::clone(&self.rosters.shared);

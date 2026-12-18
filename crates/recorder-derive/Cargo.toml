@@ -15,6 +15,7 @@ bench = false
 memory-labels = ["recorder-derive-equipment/memory-labels", "recorder-derive-framework/memory-labels"]
 
 [dependencies]
+content-reader-province-area.workspace = true
 content-reader-weather.workspace = true
 recorder-derive-air.workspace = true
 recorder-derive-economy.workspace = true

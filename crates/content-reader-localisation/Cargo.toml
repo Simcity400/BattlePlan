@@ -12,6 +12,8 @@ test = false
 bench = false
 
 [dependencies]
+game-base.workspace = true
+localisation-lookup.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 blake3.workspace = true

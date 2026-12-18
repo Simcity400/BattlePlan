@@ -6,8 +6,8 @@ use scene_marks::{Fades, Rect, Scene};
 use scene_render::{GlassTier, Placement, Renderer, RendererOptions, WidgetId};
 use scene_style::{FamilyStyles, Scale, Tokens};
 use scene_text::TextSystem;
-use video_export::readiness::{Readiness, Waiting};
-use video_export::schedule::frame_plan::{Absence, PlacementKey, PlannedFrame};
+use video_plan::readiness::{Readiness, Waiting};
+use video_plan::frame_plan::{Absence, PlacementKey, PlannedFrame};
 use viewer::embed::{self, Shot};
 use widget_core::body::{Body, Span, Subject};
 
@@ -66,7 +66,7 @@ pub(super) struct FollowCamera {
     spec: app_state::export::CameraSpec,
     hours: Vec<i32>,
     still: bool,
-    frames: viewer::embed::reader_frames::Frames,
+    frames: playback_frames::Frames,
     branch: u64,
     radius: usize,
     views: Option<std::collections::BTreeMap<i32, video_export::camera::View>>,
@@ -97,7 +97,7 @@ impl FollowCamera {
         };
         let radius = (FOLLOW_SMOOTH_SECONDS * fps.min(hours_per_second)).round().max(1.0) as usize;
         let native = run.reader.native();
-        let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
+        let frames = playback_frames::Frames::new(native.reader(), native.choices().clone());
         Ok(Some(FollowCamera { spec: (*job.framed.camera).clone(), hours: hours.into_iter().collect(), still, frames, branch: job.branch, radius, views: None, followed: None }))
     }
 
@@ -209,7 +209,7 @@ pub(super) struct Map {
     pending: Option<video_export::camera::View>,
 }
 
-fn named(failed: &[video_export::readiness::Failed]) -> String {
+fn named(failed: &[video_plan::readiness::Failed]) -> String {
     failed.iter().map(|failed| failed.name.as_str()).collect::<Vec<_>>().join("; ")
 }
 
@@ -269,7 +269,7 @@ impl Surface {
                 Readiness::Failed(failed) => return Err(control.stopped(named(&failed))),
                 Readiness::Cancelled => return Err(Stopped::Cancelled),
                 Readiness::Waiting(waiting) => {
-                    if waiting.iter().any(|item| matches!(item.on, video_export::readiness::Wait::Picture { .. }))
+                    if waiting.iter().any(|item| matches!(item.on, video_plan::readiness::Wait::Picture { .. }))
                         && let Some((_, why)) = self.map.frame(self.view).failed
                     {
                         return Err(control.stopped(why));

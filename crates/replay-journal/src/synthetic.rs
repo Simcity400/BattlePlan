@@ -1,5 +1,5 @@
 
-use replay_recording::schema::schema;
+use crate::schema::schema;
 use crate::native_columns::{RowCells, TableInput, table_hour};
 use replay_data::rows::{RowCodec, TABLE_COUNT, TableId, TableRows, capture::Capture};
 use replay_columnar::{

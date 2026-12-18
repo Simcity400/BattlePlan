@@ -7,7 +7,7 @@ use engine_native_memory::{
     walk::Buffer,
 };
 use crate::{cname_group_member::{Names, Span}, cunit};
-use engine_native_parts::creference_registry::ScopedResolver;
+use crate::creference_registry::ScopedResolver;
 
 const SEARCHING: usize = 0x610;
 const ENGAGEMENT_TARGET: usize = super::NAVAL_MISSION + 0xa0;

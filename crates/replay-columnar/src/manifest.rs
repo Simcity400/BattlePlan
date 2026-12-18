@@ -22,7 +22,6 @@ fn within_columns(bits: &[u64], columns: usize) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
 pub enum Status {
     NotRecorded,
     Complete,

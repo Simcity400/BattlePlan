@@ -14,7 +14,7 @@ pub struct MapCombatReference {
 #[derive(Default)]
 pub(crate) struct MapCombatIdentityMemo {
     entries: std::collections::HashMap<(usize, usize), MapCombatReference>,
-    registry: engine_native_parts::creference_registry::HeaderResolver,
+    registry: crate::creference_registry::HeaderResolver,
 }
 
 impl MapCombatIdentityMemo {
@@ -85,7 +85,7 @@ impl<'a> CombatReferencesCapture<'a> {
         memory: &impl Memory,
         base: usize,
         pointer: usize,
-        registry: &mut engine_native_parts::creference_registry::HeaderResolver,
+        registry: &mut crate::creference_registry::HeaderResolver,
     ) {
         if self.failure.is_some() {
             return;

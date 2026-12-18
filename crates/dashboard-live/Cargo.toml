@@ -13,17 +13,22 @@ bench = false
 
 [dependencies]
 dataset.workspace = true
+engine-allocation.workspace = true
 recording-line.workspace = true
 job-priority.workspace = true
+platform.workspace = true
+rayon.workspace = true
 recorder-forms.workspace = true
 recording.workspace = true
 recording-facts.workspace = true
-recording-identities.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
+scene-marks.workspace = true
 timeline.workspace = true
 views.workspace = true
+widget-core.workspace = true
 widget-data.workspace = true
+widget-models.workspace = true
 
 [lints]
 workspace = true

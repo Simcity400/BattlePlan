@@ -16,7 +16,8 @@ use engine_deployment::{
 };
 use engine_equipment::{cequipment_upgrades_instance, equipment_module_container};
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string, walk::Outcome};
-use engine_native_parts::{carmy_manpower_values, cproduction_line, equipment_entry};
+use engine_native_parts::{carmy_manpower_values, cproduction_line};
+use engine_native::equipment_entry;
 use engine_native::{
     ccountry,
     cproduction_status::{
@@ -62,10 +63,7 @@ pub const TABLES: [TableId; N] = [
     TableId::DesignOrganisationLiveness,
 ];
 
-pub struct Sources<'a, T> {
-    pub rows: &'a [T],
-    pub outcome: Outcome,
-}
+pub use crate::table_capture::Sources;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Capacities {

@@ -1008,7 +1008,7 @@ impl PostPass {
     ) -> io::Result<Self> {
         let volumes = assets.volumes.clone();
         let program =
-            viewer_runtime::device_shared::shared(device, ("post copy", format), || {
+            viewer_gpu::device_shared::shared(device, ("post copy", format), || {
                 CopyProgram::new(device, format)
             });
         let luts = luts::LutRenderer::new(device, queue, assets)?;

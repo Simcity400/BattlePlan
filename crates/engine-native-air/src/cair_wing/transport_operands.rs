@@ -1,10 +1,11 @@
 
 use engine_native_memory::{Memory, read};
 use engine_allocation as allocation;
-use engine_native_parts::{cair_wing_pool, csub_unit_definition as definition};
+use engine_native_parts::cair_wing_pool;
+use engine_native::csub_unit_definition as definition;
 use std::{io, mem::size_of};
 
-pub const RAID_REFERENCE: usize = 0xa2c;
+pub use engine_native_parts::cair_wing_layout::RAID_REFERENCE;
 const TRANSPORT: u32 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -146,7 +147,7 @@ pub struct Pass<'a> {
     scratch: &'a mut Scratch,
     database: Option<Result<definition::Database, &'static str>>,
     defs: Vec<(usize, Pool)>,
-    resolver: engine_native_parts::creference_registry::ScopedResolver,
+    resolver: engine_native::creference_registry::ScopedResolver,
     counts: [usize; 3],
     exhausted: bool,
 }
@@ -164,7 +165,7 @@ impl<'a> Pass<'a> {
             scratch,
             database: None,
             defs: Vec::new(),
-            resolver: engine_native_parts::creference_registry::ScopedResolver::new(base),
+            resolver: engine_native::creference_registry::ScopedResolver::new(base),
             counts: [0; 3],
             exhausted: false,
         }

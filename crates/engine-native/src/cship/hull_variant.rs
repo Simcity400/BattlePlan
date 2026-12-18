@@ -2,7 +2,8 @@
 use engine_sites::{Rva, after_strength};
 use super::{ModelMemo, SelectedModelVariant};
 use engine_native_memory::{Memory, cpdx_array::Array, memory::Raw, read};
-use engine_native_parts::{cequipment_database, cequipment_type};
+use engine_native_parts::cequipment_database;
+use crate::cequipment_type;
 use crate::cequipment_variant;
 
 const MODULE_COUNT: usize = 0xc4;
@@ -135,9 +136,9 @@ fn acquire(
     base: usize,
     source: &SelectedModelVariant,
 ) -> Option<HullVariantInputs> {
-    let expected = engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)?;
+    let expected = engine_sites::at(base, crate::equipment_variant_identity::VTABLE_RVA)?;
     let identity = scalar::<[u8; 16]>(memory, source.pointer, 0)?;
-    if engine_native_parts::equipment_variant_identity::identity_from_header(expected, identity).ok()? != source.handle {
+    if crate::equipment_variant_identity::identity_from_header(expected, identity).ok()? != source.handle {
         return None;
     }
     let token = scalar::<[u8; 4]>(memory, source.pointer, cequipment_variant::EQUIPMENT_TOKEN)?;

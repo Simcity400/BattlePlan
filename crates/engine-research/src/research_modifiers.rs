@@ -183,7 +183,7 @@ impl Output<'_> {
         &mut self,
         kind: Kind,
         raw: i64,
-        metadata: Option<engine_native_parts::modifier_definition::Operands>,
+        metadata: Option<engine_native::modifier_definition::Operands>,
         count: u32,
         source_id: u32,
         name: Text,
@@ -628,7 +628,7 @@ fn country_sources(
     memory: &impl Memory,
     base: usize,
     accumulator: usize,
-    speed_operands: &mut Option<engine_native_parts::modifier_definition::Operands>,
+    speed_operands: &mut Option<engine_native::modifier_definition::Operands>,
     out: &mut Output<'_>,
 ) -> Result<(), &'static str> {
     struct Frame {
@@ -783,7 +783,7 @@ fn modifier(
     base: usize,
     accumulator: usize,
     key: u32,
-) -> Result<(i64, Option<engine_native_parts::modifier_definition::Operands>), &'static str> {
+) -> Result<(i64, Option<engine_native::modifier_definition::Operands>), &'static str> {
     let mut cache = None;
     modifier_cached(memory, base, accumulator, key, &mut cache)
 }
@@ -793,8 +793,8 @@ fn modifier_cached(
     base: usize,
     accumulator: usize,
     key: u32,
-    operands_cache: &mut Option<engine_native_parts::modifier_definition::Operands>,
-) -> Result<(i64, Option<engine_native_parts::modifier_definition::Operands>), &'static str> {
+    operands_cache: &mut Option<engine_native::modifier_definition::Operands>,
+) -> Result<(i64, Option<engine_native::modifier_definition::Operands>), &'static str> {
     let entries = array_at(memory, accumulator, 16)?;
     modifier_entries(memory, base, entries, key, operands_cache)
 }
@@ -804,8 +804,8 @@ fn modifier_entries(
     base: usize,
     entries: Array,
     key: u32,
-    operands_cache: &mut Option<engine_native_parts::modifier_definition::Operands>,
-) -> Result<(i64, Option<engine_native_parts::modifier_definition::Operands>), &'static str> {
+    operands_cache: &mut Option<engine_native::modifier_definition::Operands>,
+) -> Result<(i64, Option<engine_native::modifier_definition::Operands>), &'static str> {
     if entries.count == 0 {
         return Ok((0, None));
     }
@@ -871,7 +871,7 @@ fn modifier_entries(
     let metadata = match *operands_cache {
         Some(operands) => operands,
         None => {
-            let operands = engine_native_parts::modifier_definition::operands(memory, base, key)?;
+            let operands = engine_native::modifier_definition::operands(memory, base, key)?;
             *operands_cache = Some(operands);
             operands
         }

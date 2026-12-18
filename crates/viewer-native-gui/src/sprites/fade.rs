@@ -168,7 +168,7 @@ impl Pages {
         let limit = device.limits().max_texture_dimension_2d;
         let side = PAGE_SIDE.min(limit);
         let program =
-            viewer_runtime::device_shared::shared(device, ("sprite fade composite", format), || {
+            viewer_gpu::device_shared::shared(device, ("sprite fade composite", format), || {
                 Program::new(device, format)
             });
         Self {
@@ -202,7 +202,7 @@ impl Pages {
             if current == Some(size) {
                 continue;
             }
-            let allocation = viewer_runtime::profiling::thread_span("sprite_fade_allocate");
+            let allocation = viewer_gpu::profiling::thread_span("sprite_fade_allocate");
             let page = self.page(device, size);
             allocation.finish();
             if index < self.pages.len() {

@@ -1,7 +1,7 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use crate::cfront_section;
 use engine_native::corder_instance;
-use engine_native_parts::creference_registry;
+use engine_native::creference_registry;
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029f_23b0);
@@ -197,10 +197,8 @@ fn grow_payload<T: Default>(
 mod tests {
     use super::*;
     use engine_native::cprovince;
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use engine_native::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     use std::collections::BTreeMap;
     #[derive(Default)]
     struct Image(BTreeMap<usize, u8>, std::cell::RefCell<Vec<(usize, usize)>>);

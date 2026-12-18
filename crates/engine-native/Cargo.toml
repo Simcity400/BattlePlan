@@ -13,7 +13,7 @@ doctest = false
 acquisition_profile = ["engine-native-memory/acquisition_profile"]
 order_membership_oracle = ["acquisition_profile"]
 batch-fallback-test-counts = ["engine-native-memory/batch-fallback-test-counts"]
-layout-fixtures = ["engine-native-parts/layout-fixtures"]
+layout-fixtures = []
 test-support = ["batch-fallback-test-counts", "engine-native-memory/test-support", "layout-fixtures", "engine-native-parts/test-support"]
 
 [dependencies]
@@ -23,6 +23,7 @@ game-base.workspace = true
 engine-sites.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
+engine-reference-values.workspace = true
 
 [dev-dependencies]
 engine-native-politics = { workspace = true, features = ["test-support"] }
@@ -32,6 +33,7 @@ engine-native-intelligence = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 engine-native-memory = { workspace = true, features = ["test-support"] }
 engine-allocation = { workspace = true, features = ["test-support"] }
+synthetic-game.workspace = true
 
 [lints]
 workspace = true

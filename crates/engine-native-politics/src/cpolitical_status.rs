@@ -1,27 +1,14 @@
-use engine_native_parts::cpolitical_status_layout::{COUNTRY, RULING_PARTY, VTABLE_RVA};
+pub use engine_native_parts::cpolitical_status_layout::*;
 
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string, read, walk::Outcome};
 use engine_native::{ccharacter, ccountry};
 use crate::{ccountry_leader, cpolitical_party};
 use engine_native_parts::{cidea, cideology_group};
-use engine_sites::Rva;
 
-
-pub const PARTIES: usize = 0x20;
-pub const PARTY_COUNT: usize = 0x2c;
-pub const IDEAS: usize = 0x50;
-pub const IDEA_COUNT: usize = 0x5c;
-pub const TIMED_IDEAS: usize = 0x68;
-pub const TIMED_IDEA_STRIDE: usize = 0x18;
-pub const TIMED_IDEA_VTABLE_RVA: Rva = Rva(0x029c_cab8);
-pub const LAST_ELECTION: usize = 0xa0;
-pub const NEXT_ELECTION_CACHE: usize = 0xb8;
 pub const RESET_LAST_ELECTION: i32 = 43_800_000 - 365 * 24;
 pub fn needs_election_cache(last: i32) -> bool {
     matches!(last, engine_native_memory::cgame_date::NULL_RAW_HOUR | RESET_LAST_ELECTION)
 }
-pub const ELECTION_FREQUENCY: usize = 0xe8;
-pub const ELECTIONS_ALLOWED: usize = 0xec;
 const RULING_SPAN: usize = ELECTIONS_ALLOWED + 1 - RULING_PARTY;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -276,7 +263,7 @@ impl<'a, M: Memory> Reader<'a, M> {
         let ruling_party = if pointer == 0 {
             None
         } else {
-            Some(engine_native_parts::cpolitical_party_layout::identity(self.memory, self.base, pointer)?.0)
+            Some(engine_native::cpolitical_party_layout::identity(self.memory, self.base, pointer)?.0)
         };
         let next_election_cache =
             (capture_cache && has_elections && needs_election_cache(last_election))
@@ -395,7 +382,7 @@ impl<'a, M: Memory> Reader<'a, M> {
                     .ok_or("political party pointer unreadable or null")?;
                 found_ruling |= pointer == ruling;
                 carry.party(token, pointer);
-                let (id, ideology) = engine_native_parts::cpolitical_party_layout::identity(self.memory, self.base, pointer)?;
+                let (id, ideology) = engine_native::cpolitical_party_layout::identity(self.memory, self.base, pointer)?;
                 let token = ideology
                     .checked_add(cideology_group::TOKEN)
                     .ok_or("ideology token overflow")?;
@@ -549,9 +536,9 @@ impl<'a, M: Memory> Reader<'a, M> {
                     .filter(|&p| p != 0)
                     .ok_or("political party pointer unreadable or null")?;
                 carry.party(token, pointer);
-                let (party, _) = engine_native_parts::cpolitical_party_layout::identity(self.memory, self.base, pointer)?;
+                let (party, _) = engine_native::cpolitical_party_layout::identity(self.memory, self.base, pointer)?;
                 let leaders = pointer
-                    .checked_add(engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS)
+                    .checked_add(engine_native::cpolitical_party_layout::COUNTRY_LEADERS)
                     .and_then(|address| Array::read(self.memory, address, 8))
                     .ok_or("country leader vector header invalid")?;
                 output.ensure(

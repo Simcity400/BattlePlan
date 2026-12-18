@@ -1,7 +1,8 @@
 use super::*;
 use engine_map_air::map_air_base_reference::BaseReference;
 use engine_native_air::{air_mission, cair_base, ccountry_air_container};
-use engine_native_parts::{cair_wing_pool, cstrategic_region, csub_unit_definition};
+use engine_native_parts::cair_wing_pool;
+use engine_native::{cstrategic_region, csub_unit_definition};
 use engine_native::{
     cgame_state,
     cweather_manager::{self, region_weather as sweather_per_region},

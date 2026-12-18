@@ -8,13 +8,13 @@ use engine_native::{ccountry, ccountry_supply_system, ccountry_supply_system::wo
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{PosternLayout, RecordField, RecordSources, postern_fields},
+    memory::{RecordField, RecordSources, postern_fields},
     read, read_slice,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::{
-    cconvoys, cequipment_database as database, cequipment_type, supply_companion,
-};
+use engine_native::postern_layout::PosternLayout;
+use engine_native_parts::{cconvoys, cequipment_database as database, supply_companion};
+use engine_native::cequipment_type;
 use engine_sites::Rva;
 
 pub const AVAILABLE: u8 = 1;

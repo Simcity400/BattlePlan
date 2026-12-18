@@ -9,7 +9,7 @@ use engine_native_memory::{
 };
 use engine_native::{ccountry, cequipment_variant, creferenced_division_template::Span};
 use crate::cdeployment_status;
-use engine_native_parts::csub_unit_definition;
+use engine_native::csub_unit_definition;
 use engine_sites::Rva;
 
 pub const STRIDE: usize = 0x70;

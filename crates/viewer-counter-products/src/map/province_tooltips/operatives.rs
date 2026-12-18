@@ -1,6 +1,6 @@
 use viewer_foundation::tables::whole_rows;
 use super::{Arg, Context, Tooltip, line};
-use content_reader_parser::fixed5::fixed5_to_string;
+use game_base::fixed5::fixed5_to_string;
 use replay_data::{rows::IntelNetworkRow, rows::tables};
 use viewer_native_gui::native_text::{COLOR, FLAG};
 

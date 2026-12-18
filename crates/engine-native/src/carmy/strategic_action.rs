@@ -81,7 +81,7 @@ pub fn read_inputs(
 ) -> Result<StrategicRedeploymentInputs, StrategicActionFailure> {
     let country_modifier = movement_address(owner, engine_native_memory::country_identity::MODIFIER_ACCUMULATOR)
         .and_then(|at| {
-            engine_native_parts::modifier_accumulator::requested_effective_at(
+            crate::modifier_accumulator::requested_effective_at(
                 memory,
                 base,
                 at,
@@ -106,7 +106,7 @@ pub fn read_inputs(
         crate::cstate::country_modifier_accumulator(memory, game_state, state, roster)
     })()
     .map_err(|_| StrategicActionFailure::StateModifier)?;
-    let state_modifier = engine_native_parts::modifier_accumulator::requested_effective_at(
+    let state_modifier = crate::modifier_accumulator::requested_effective_at(
         memory,
         base,
         accumulator,
@@ -124,7 +124,7 @@ pub fn read_inputs(
         .map_err(|_| StrategicActionFailure::Friendly)?;
     if friendly {
         inputs.friendly_state_modifier = Some(
-            engine_native_parts::modifier_accumulator::requested_effective_at(
+            crate::modifier_accumulator::requested_effective_at(
                 memory,
                 base,
                 accumulator,

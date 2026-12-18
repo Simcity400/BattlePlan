@@ -3,8 +3,8 @@ use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use content_reader_country_names::country_names::{CountryName, CountryNames};
-use content_reader_country_names::flag_chain::{self, Chain};
+use replay_country_names::country_names::{CountryName, CountryNames};
+use replay_country_names::flag_chain::{self, Chain};
 use content_reader_localisation::localisation::{Localisation, plain_text};
 use dataset::{Identities, Identity};
 use replay_data::rows::{Recorded, TagHolderRow};
@@ -109,14 +109,7 @@ pub fn flag_chain(tag: &str, look: &Look) -> Chain {
     if (look.id as i32) <= 0 {
         return Chain { candidates: Vec::new(), refusal: Some(format!("country {} names no country object", look.id)) };
     }
-    let appearance = look.flag.appearance.as_ref().map(|(cosmetic, reference, original)| flag_chain::Appearance {
-        cosmetic,
-        reference: *reference,
-        original: match original {
-            Recorded::NotRecorded => Recorded::NotRecorded,
-            Recorded::Value(original) => Recorded::Value(original.as_deref()),
-        },
-    });
+    let appearance = look.flag.appearance.as_ref().map(|(cosmetic, reference, original)| (cosmetic.as_slice(), reference, original));
     flag_chain::Operands::of(look.id, tag.as_bytes(), appearance, look.flag.ruling, look.flag.group.as_deref()).chain()
 }
 

@@ -1,6 +1,6 @@
 
 pub const ID: usize = 0x10;
-pub const DATABASE_INDEX: usize = 0x38;
+pub use engine_native_parts::ctechnology_template_layout::DATABASE_INDEX;
 pub const TECHNOLOGY_HANDLE: usize = 0x3c;
 pub const YEAR: usize = 0x3d8;
 pub const MAX_LEVEL: usize = 0x3dc;

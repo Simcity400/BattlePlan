@@ -1,4 +1,5 @@
-use crate::{hook::Hook, opinion_changes::Padded};
+use crate::hook::Hook;
+use collector_primitives::padded::Padded;
 use collector_primitives::{
     asymmetric::{CallCounters, FlightGate},
     spill_stack::SpillStack,

@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-operation-outcomes"
 version.workspace = true
@@ -18,7 +19,6 @@ engine-native-memory.workspace = true
 engine-native-intelligence.workspace = true
 collector-test-support = { workspace = true, optional = true }
 collector-hooks.workspace = true
-collector-lifetime.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
 collector-timing.workspace = true
@@ -31,7 +31,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-test-support.workspace = true
 collector-timing = { workspace = true, features = ["test-support"] }

@@ -607,7 +607,7 @@ pub struct Characters {
 }
 
 #[derive(
-    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, replay_spool::Spooled,
+    Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize,
 )]
 pub struct BuiltTemplate {
     pub tag: String,

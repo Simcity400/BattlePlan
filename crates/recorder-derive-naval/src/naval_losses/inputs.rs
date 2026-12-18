@@ -24,7 +24,7 @@ pub(super) fn sunk_ships(hour: &Hour<'_>) -> io::Result<Vec<SunkShipEntry>> {
     let Some(slot) = view.rows().next() else { return Ok(Vec::new()) };
     let key = view.key(slot).ok_or_else(|| invalid("SunkShips holds no row in its slot"))?;
     let format = FormatVersion::CURRENT.version();
-    Ok(SunkShipsRow::from_wire_fields(key, u64::MAX, &mut |column| replay_frame::frame::field(&view, slot, column, format))?.entries)
+    Ok(SunkShipsRow::from_wire_fields(key, u64::MAX, &mut |column| recording::columns::field(&view, slot, column, format))?.entries)
 }
 
 pub(super) fn convoy(view: &TableView<'_>, slot: u32) -> io::Result<(u128, u32, u32, i32)> {

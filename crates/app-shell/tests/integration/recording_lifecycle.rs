@@ -62,7 +62,7 @@ fn a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_
 
     let settings = root.0.join("recorder-settings.json");
     let naming = recorder_replay::replay_io::Naming { localisation: None, settings: &settings, report: None };
-    let mut live = recorder_replay::replay_io::Live::default();
+    let mut live = recorder_replay::replay_io::Live::new(recorder_derive::writers);
     live.cadence(4, 1);
     let taken = Cell::new(0_usize);
     let stop = || {

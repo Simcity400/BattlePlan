@@ -80,7 +80,7 @@ pub struct Wing {
     pub reason: Option<&'static str>,
 }
 
-pub use engine_native_parts::modifier_accumulator::RequestedOperand as Modifier;
+pub use engine_native::modifier_accumulator::RequestedOperand as Modifier;
 
 pub use game_base::fuel_demand::{AirInputs, Weather};
 

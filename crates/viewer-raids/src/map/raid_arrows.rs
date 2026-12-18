@@ -1,5 +1,5 @@
 
-use content_reader_equipment_graphics::equipment_graphics::countries as model_countries;
+use replay_country_names::equipment_countries as model_countries;
 use std::collections::BTreeMap;
 use viewer_unit_reads::aircraft_model;
 use viewer_gpu::ribbon_content::RaidArrowReport;

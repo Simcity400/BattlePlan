@@ -1,7 +1,7 @@
 use engine_focus::cnational_focus_progress as focus;
 use engine_native_memory::Memory;
 use engine_native::{ccountry, cgame_state};
-use engine_native_parts::modifier_definition;
+use engine_native::modifier_definition;
 use engine_native_memory::memory::{RecordLayout, RecordSources};
 use engine_research::{
     climited_use_tech_bonus as bonus, cresearch_slot as slot, ctechnology as tech,

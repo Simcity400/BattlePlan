@@ -18,7 +18,6 @@ mod original_tags;
 pub use original_tags::OriginalTagLists;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Target {
     Country(u32),
     State(u32),
@@ -51,7 +50,6 @@ impl std::fmt::Display for Unresolved {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Context {
     pub root: Option<Target>,
     pub this: Option<Target>,
@@ -197,7 +195,6 @@ pub fn valid_saved_target(r: &replay_data::rows::GlobalSavedEventTargetRow) -> b
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Query {
     SavedTarget(Vec<u8>),
     SavedSelection(Vec<u8>, crate::triggers::saved_event_targets::Reader),
@@ -294,7 +291,6 @@ impl Query {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct ScopeKey(Scope);
 
 impl std::hash::Hash for ScopeKey {

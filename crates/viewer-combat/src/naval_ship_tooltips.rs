@@ -669,7 +669,7 @@ fn evacuation_names(
     let links = rows::<tables::CountryLinks>(frame).map_err(|error| error.to_string())?;
     let owner = country_slot(&links, row.owner)?
         .ok_or_else(|| format!("evacuation state {id} has null country owner"))?;
-    let names = content_reader_country_names::country_names::CountryNames::read(frame, loc);
+    let names = replay_country_names::read(frame, loc);
     let country = names.name(owner)?;
     Ok((displayable(icons, state)?, displayable(icons, country)?))
 }

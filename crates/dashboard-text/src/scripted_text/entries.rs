@@ -610,7 +610,7 @@ impl<'a> ScriptedText<'a> {
                     }
                 };
                 let tag =
-                    content_reader_country_names::country_names::original_or_own_tag_in(&self.frame, owner)?;
+                    replay_country_names::original_or_own_tag_in(&self.frame, owner)?;
                 victory_point_name(self.localisation, id, &tag)
             },
         )

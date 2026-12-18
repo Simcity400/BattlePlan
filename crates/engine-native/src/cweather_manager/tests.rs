@@ -229,16 +229,16 @@ fn movement_weather_uses_authored_region_id_and_native_absence() {
     put(
         &mut bytes,
         region,
-        &(engine_native_parts::cstrategic_region::VTABLE_RVA.0 as u64).to_le_bytes(),
+        &(crate::cstrategic_region::VTABLE_RVA.0 as u64).to_le_bytes(),
     );
     put(
         &mut bytes,
-        region + engine_native_parts::cstrategic_region::ID,
+        region + crate::cstrategic_region::ID,
         &1_i32.to_le_bytes(),
     );
     put(
         &mut bytes,
-        region + engine_native_parts::cstrategic_region::RUNTIME_SLOT,
+        region + crate::cstrategic_region::RUNTIME_SLOT,
         &99_i32.to_le_bytes(),
     );
     assert_eq!(
@@ -261,7 +261,7 @@ fn movement_weather_uses_authored_region_id_and_native_absence() {
         );
         put(
             &mut bytes,
-            region + engine_native_parts::cstrategic_region::ID,
+            region + crate::cstrategic_region::ID,
             &2_i32.to_le_bytes(),
         );
         let memory = SliceMemory {

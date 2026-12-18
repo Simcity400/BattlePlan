@@ -1,7 +1,8 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native_air::cstrategic_air;
-use engine_native_parts::{cair_wing_pool, csub_unit_definition};
+use engine_native::cstrategic_air;
+use engine_native_parts::cair_wing_pool;
+use engine_native::csub_unit_definition;
 use engine_native::ccountry;
 use crate::{cloop_history, loop_history_record_fields, loop_history_window};
 use engine_sites::Rva;
@@ -290,7 +291,7 @@ pub fn gather(
     let copied = memory.copy_scattered(
         [
             region,
-            region.checked_add(engine_native_parts::cstrategic_region::ID)?,
+            region.checked_add(engine_native::cstrategic_region::ID)?,
             singleton,
             wing,
             wing.checked_add(engine_native_parts::cair_wing_layout::POOL)?,
@@ -311,7 +312,7 @@ pub fn gather(
             &mut tag,
         ],
     );
-    if copied != 9 || word(&region_vtable) != vtable(engine_native_parts::cstrategic_region::VTABLE_RVA)? {
+    if copied != 9 || word(&region_vtable) != vtable(engine_native::cstrategic_region::VTABLE_RVA)? {
         return None;
     }
     let region_id = half(&region_id);

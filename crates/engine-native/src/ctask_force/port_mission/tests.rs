@@ -1,5 +1,5 @@
 use super::*;
-use engine_native_parts::creference_registry::test_support::Fixture;
+use crate::creference_registry::test_support::Fixture;
 use std::cell::{Cell, RefCell};
 
 const TASK: usize = 0x5000;

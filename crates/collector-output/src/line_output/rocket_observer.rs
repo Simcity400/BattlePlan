@@ -238,7 +238,7 @@ unsafe extern "system-unwind" fn before(
         } else {
             let scope = SCOPE.try_with(|scope| scope.get()).unwrap_or_default();
             let variant =
-                engine_native_parts::equipment_variant_identity::identity(&memory, base, second).unwrap_or(0);
+                engine_native::equipment_variant_identity::identity(&memory, base, second).unwrap_or(0);
             if let crate::rocket_output::Entry::Delivery {
                 country,
                 variant,

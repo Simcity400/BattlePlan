@@ -296,5 +296,5 @@ pub fn current(
 }
 
 pub fn target_state(world: &World<'_>, scope: &RaidScope) -> Result<Option<u32>, String> {
-    content_reader_raids::raids::target::state(world.frame(), scope)
+    crate::raid_target::state(world.frame(), scope)
 }

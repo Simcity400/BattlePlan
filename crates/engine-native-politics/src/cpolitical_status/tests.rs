@@ -182,12 +182,12 @@ fn party(bytes: &mut [u8], index: u32, token: &[u8]) {
     put(
         bytes,
         pointer,
-        ((BASE + engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0) as u64).to_le_bytes(),
+        ((BASE + engine_native::cpolitical_party_layout::VTABLE_RVA.0) as u64).to_le_bytes(),
     );
-    put(bytes, pointer + engine_native_parts::cpolitical_party_layout::ID, id.to_le_bytes());
+    put(bytes, pointer + engine_native::cpolitical_party_layout::ID, id.to_le_bytes());
     put(
         bytes,
-        pointer + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP,
+        pointer + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP,
         (ideology as u64).to_le_bytes(),
     );
     put(
@@ -208,7 +208,7 @@ fn party(bytes: &mut [u8], index: u32, token: &[u8]) {
         ideology,
         ((BASE + cideology_group::VTABLE_RVA.0) as u64).to_le_bytes(),
     );
-    put(bytes, ideology + engine_native_parts::cpolitical_party_layout::ID, id.to_le_bytes());
+    put(bytes, ideology + engine_native::cpolitical_party_layout::ID, id.to_le_bytes());
     inline(bytes, ideology + cideology_group::TOKEN, token);
 }
 
@@ -423,14 +423,14 @@ fn leader_fixture() -> Vec<u8> {
     party(&mut bytes, 1, b"b");
     array(
         &mut bytes,
-        0x4000 + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS,
+        0x4000 + engine_native::cpolitical_party_layout::COUNTRY_LEADERS,
         0x6000,
         2,
         2,
     );
     array(
         &mut bytes,
-        0x4100 + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS,
+        0x4100 + engine_native::cpolitical_party_layout::COUNTRY_LEADERS,
         0x6040,
         1,
         1,
@@ -549,14 +549,14 @@ fn party_leaders_keep_party_and_vector_order_null_parents_and_ids() {
     let mut bytes = leader_fixture();
     array(
         &mut bytes,
-        0x4000 + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS,
+        0x4000 + engine_native::cpolitical_party_layout::COUNTRY_LEADERS,
         0,
         0,
         0,
     );
     array(
         &mut bytes,
-        0x4100 + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS,
+        0x4100 + engine_native::cpolitical_party_layout::COUNTRY_LEADERS,
         0,
         0,
         0,
@@ -578,7 +578,7 @@ fn unauthenticated_party_leaders_fail_the_table() {
         (0x7080 + 0x20, 6),
         (0x7080 + 8, 0x9_0000),
         (0x4100, 7),
-        (0x4000 + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS, 0x9_0000),
+        (0x4000 + engine_native::cpolitical_party_layout::COUNTRY_LEADERS, 0x9_0000),
     ] {
         let mut bytes = leader_fixture();
         put(&mut bytes, address, value.to_le_bytes());

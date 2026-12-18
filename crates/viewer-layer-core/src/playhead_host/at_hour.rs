@@ -12,7 +12,7 @@ use viewer_unit_reads::counter_move::MovedHours;
 pub use playback_frames::Unread;
 
 use super::mirror::{Marks, Mirror, Mirrors, Names, Notes, Touched, Visited};
-use crate::layers::{Layer, Moving, Read};
+use crate::layers::{Layers, Moving, Read};
 
 pub enum Moved {
     Whole { behind: BTreeSet<usize> },
@@ -1348,7 +1348,7 @@ impl HourTables {
 }
 
 #[expect(clippy::too_many_arguments, reason = "the layers' three parallel lists, the tables and the span are one ask")]
-pub fn moves_between(layers: &[Box<dyn Layer>], reads: &[Result<BTreeSet<usize>, String>], ready: &[bool], tables: &HourTables, from: Hour, to: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<MovedHours, Unread> {
+pub fn moves_between(layers: Layers<'_>, reads: &[Result<BTreeSet<usize>, String>], ready: &[bool], tables: &HourTables, from: Hour, to: Hour, generation: &Generation, deadline: Option<Instant>) -> Result<MovedHours, Unread> {
     let mut moving: Vec<Moving> = Vec::new();
     for (at, layer) in layers.iter().enumerate() {
         if reads[at].is_ok()

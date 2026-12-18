@@ -202,7 +202,7 @@ pub struct GroupKeys {
     templates: Vec<Entry<u64>>,
     keys: Vec<Entry<usize>>,
     generation: u32,
-    registry: engine_native_parts::creference_registry::HeaderResolver,
+    registry: crate::creference_registry::HeaderResolver,
 }
 
 #[derive(Clone, Copy, Default)]

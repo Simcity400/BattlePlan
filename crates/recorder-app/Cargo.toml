@@ -23,9 +23,10 @@ replay.workspace = true
 replay-files = { workspace = true, features = ["recording"] }
 replay-settings.workspace = true
 app-update.workspace = true
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 replay-data.workspace = true
 recorder.workspace = true
+recorder-oracle.workspace = true
 content-reader-image.workspace = true
 app-state.workspace = true
 chrome-controls.workspace = true

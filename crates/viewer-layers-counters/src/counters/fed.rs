@@ -68,7 +68,7 @@ impl Work {
         let Changes { steps, sight, relating, viewing, given, .. } = changes;
         for step in steps {
             self.mirrors.apply(&step);
-            self.model.apply_with(&step, &self.mirrors, &Upstream::new(&[]));
+            self.model.apply_with(&step, &self.mirrors, &Upstream::none());
         }
         self.relate(relating);
         if let Some((choice, vision)) = given {
@@ -328,6 +328,8 @@ impl Fed {
         }
     }
 }
+
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Fed {}
 
 impl Layer for Fed {
     fn held_viewer(&self) -> Option<u32> {

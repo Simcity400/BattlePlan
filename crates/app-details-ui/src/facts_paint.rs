@@ -1,5 +1,5 @@
-use app_base::access::Node;
-use app_base::details_layout::{CLOSE, Laid, Paint, Part, dated, key, value_text};
+use app_kit::access::Node;
+use app_kit::details_layout::{CLOSE, Laid, Paint, Part, dated, key, value_text};
 use scene_marks::{ClipId, Key, Point, Rect, RectStyle, SceneBuilder, ShapedText};
 use scene_style::{ColourRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline};

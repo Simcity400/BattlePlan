@@ -2,7 +2,8 @@ use std::io;
 use std::sync::Arc;
 
 use replay_columnar::store::Value;
-use replay_frame::frame::{DecodedFrame, Metrics, OperandStatus, Rowset, SharedView, TableView, Tables, check_table_field, not_selected, rows_of_fields, value_field};
+use replay_frame::frame::{DecodedFrame, Metrics, OperandStatus, Rowset, SharedView, TableView, Tables, not_selected};
+use crate::columns::{check_table_field, rows_of_fields, value_field};
 use replay_frame::rows::{Field as RowField, TableSchema};
 
 use crate::batch::{Ctx, Needs, Placed, has_values, plane};

@@ -3,7 +3,7 @@ use collector_observers::country_input_changes as changes;
 use engine_allocation as allocation;
 use engine_native_memory::{Memory, modifier_cache::Value};
 use engine_native::ccountry;
-use engine_native_parts::{modifier_accumulator, modifier_definition::Operands};
+use engine_native::{modifier_accumulator, modifier_definition::Operands};
 const SUBJECT_GAIN: u32 = 0x288;
 const POPULATION_GROWTH: u32 = 0x48;
 const KEYS: [u32; 2] = [SUBJECT_GAIN, POPULATION_GROWTH];
@@ -99,7 +99,7 @@ impl Store {
         let before = changes::accumulator_quiet();
         let mut metadata = std::array::from_fn::<_, 2, _>(|i| {
             self.has_present[i]
-                .then(|| engine_native_parts::modifier_definition::operands(memory, base, KEYS[i]))
+                .then(|| engine_native::modifier_definition::operands(memory, base, KEYS[i]))
         });
         let current = std::array::from_fn(|i| metadata[i].as_ref().and_then(signature));
         if before == self.quiet
@@ -181,7 +181,7 @@ impl Store {
                         self.has_present[i] = true;
                         metadata[i]
                             .get_or_insert_with(|| {
-                                engine_native_parts::modifier_definition::operands(memory, base, KEYS[i])
+                                engine_native::modifier_definition::operands(memory, base, KEYS[i])
                             })
                             .as_ref()
                             .ok()

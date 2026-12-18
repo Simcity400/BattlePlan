@@ -119,7 +119,7 @@ impl Census {
             memory.word(TASK + offset, pointer as u64);
             memory.word(
                 pointer,
-                engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64,
+                engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64,
             );
             memory.word(
                 pointer + engine_native::cequipment_variant::TYPE,
@@ -156,7 +156,7 @@ impl Census {
         memory.word(SHIP + engine_native::cship::HANDLE, SHIP_ID);
         memory.word(SHIP + native::SHIP_REFIT_LINE, LINE_ID);
         memory.word(
-            engine_native_parts::creference_registry::INVALID_REFERENCE_RVA.0,
+            engine_native::creference_registry::INVALID_REFERENCE_RVA.0,
             0,
         );
         memory.refit_registry();
@@ -174,10 +174,8 @@ impl Census {
         memory
     }
     fn refit_registry(&mut self) {
-        use engine_native_parts::{
-            creference_registry as registry,
-            reference_bucket as bucket,
-        };
+        use engine_native::creference_registry as registry;
+        use engine_native_parts::reference_bucket as bucket;
         const TABLE: usize = LISTS + 0x1000;
         const BUCKETS: usize = LISTS + 0x1100;
         self.word(

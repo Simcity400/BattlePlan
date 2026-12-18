@@ -1,4 +1,4 @@
-use collector_divisions::orders::Orders;
+use collector_orders::orders::Orders;
 use collector_primitives::clock::qpc;
 use collector_primitives::table_capture::{CaptureRows, grow_capacity, grow_vec};
 use collector_raw::raw::RawLog;
@@ -71,7 +71,7 @@ impl Default for MapCapacities {
         Self {
             rows: [0; MAP_TABLES],
             player_names: 0,
-            air_wing_names: collector_air::sizing::air_wing_name_bytes(),
+            air_wing_names: collector_primitives::sizing_hints::air_wing_name_bytes(),
             land_participants: 0,
             order_geometry: 0,
             order_groups: 0,
@@ -227,7 +227,7 @@ impl ShipCensus {
         memory: &impl Memory,
         base: usize,
         state: usize,
-        models: &mut collector_ship_models::ship_models::Captured,
+        models: &mut impl collector_extended_support::map_visitors::ShipSources,
     ) {
         let tables = [TableId::Fleets, TableId::TaskForces, TableId::Ships];
         let mut reads = collector_memory::read_accounting::table(tables[0]);
@@ -323,6 +323,15 @@ impl ShipCensus {
     }
 }
 
+pub struct OwnedAirWings<'a> {
+    pub map_outcome: Outcome,
+    pub map_rows: &'a mut Vec<cair_wing::Row>,
+    pub names: &'a mut Vec<u8>,
+    pub names_len: usize,
+    pub names_required: usize,
+    pub name_failures: usize,
+}
+
 pub struct MapCaptured {
     pub players: CaptureRows<chuman::Row>,
     pub human_controllers: CaptureRows<chuman::ControllerRow>,
@@ -361,23 +370,20 @@ impl MapCaptured {
     /// # Safety
     /// Install once into the originating frame, using the completed job that owns the matching wing
     /// and name buffers. Do not reuse the job without refreshing its lengths.
-    pub unsafe fn install_owned_air(
-        &mut self,
-        job: &mut collector_air::extended::air::AirWingJob,
-    ) -> u64 {
+    pub unsafe fn install_owned_air(&mut self, job: OwnedAirWings<'_>) -> u64 {
         if self.air_capture_failure.is_some() {
             return 0;
         }
         let begin = qpc();
         let len = job.map_outcome.len();
         if len > self.air_wings.rows.len() {
-            std::mem::swap(&mut self.air_wings.rows, &mut job.map_rows);
+            std::mem::swap(&mut self.air_wings.rows, &mut *job.map_rows);
         } else {
             self.air_wings.rows[..len].copy_from_slice(&job.map_rows[..len]);
         }
         let names_swapped = job.names_len > self.air_wing_names.len();
         if names_swapped {
-            std::mem::swap(&mut self.air_wing_names, &mut job.names);
+            std::mem::swap(&mut self.air_wing_names, &mut *job.names);
             self.air_wing_names_len = job.names_len;
         }
         let names_fit = job.names_len <= self.air_wing_names.len();
@@ -541,7 +547,7 @@ impl MapCaptured {
         grow_capacity(
             &mut capacities.air_wing_names,
             self.air_wing_names_required
-                .max(collector_air::sizing::air_wing_name_bytes()),
+                .max(collector_primitives::sizing_hints::air_wing_name_bytes()),
         );
         grow_vec(&mut self.air_wing_names, capacities.air_wing_names);
         // SAFETY: Caller holds exclusive `&mut` access to this map frame at the frame-growth boundary.
@@ -723,7 +729,7 @@ fn copy_player(
     let Some(key_address) = pointer.checked_add(chuman::PLAYER_KEY) else {
         return false;
     };
-    let Some(country_address) = pointer.checked_add(engine_native_parts::chuman_layout::COUNTRY_TAG) else {
+    let Some(country_address) = pointer.checked_add(engine_native::chuman_layout::COUNTRY_TAG) else {
         return false;
     };
     let Some(flags_address) = pointer.checked_add(chuman::FLAGS) else {
@@ -833,11 +839,11 @@ fn copy_player_roster(
     };
     let mut raw = [0u8; 16];
     raw.copy_from_slice(&log.bytes[roster_start..roster_start + 16]);
-    let roster = match Array::from_header(raw, engine_native_parts::chuman_layout::STRIDE) {
+    let roster = match Array::from_header(raw, engine_native::chuman_layout::STRIDE) {
         Some(a) => a,
         None => return,
     };
-    let Some(vtable) = engine_sites::at(base, engine_native_parts::chuman_layout::VTABLE_RVA) else {
+    let Some(vtable) = engine_sites::at(base, engine_native::chuman_layout::VTABLE_RVA) else {
         return;
     };
     let Ok(mut keys) = engine_allocation::vec(roster.count as usize) else {
@@ -847,7 +853,7 @@ fn copy_player_roster(
         return;
     }
     for index in 0..roster.count {
-        let Some(address) = roster.element(index, engine_native_parts::chuman_layout::STRIDE) else {
+        let Some(address) = roster.element(index, engine_native::chuman_layout::STRIDE) else {
             return;
         };
         if !copy_player(log, memory, address, vtable, &mut keys, unset_names) {
@@ -1015,7 +1021,7 @@ mod players_split_tests {
         put(
             &mut bytes,
             ROSTER,
-            &(engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64).to_le_bytes(),
+            &(engine_native::chuman_layout::VTABLE_RVA.0 as u64).to_le_bytes(),
         );
         put(
             &mut bytes,
@@ -1024,7 +1030,7 @@ mod players_split_tests {
         );
         put(
             &mut bytes,
-            ROSTER + engine_native_parts::chuman_layout::COUNTRY_TAG,
+            ROSTER + engine_native::chuman_layout::COUNTRY_TAG,
             &1_u32.to_le_bytes(),
         );
         put(&mut bytes, ROSTER + chuman::FLAGS, &[3]);
@@ -1196,7 +1202,7 @@ mod tests {
         // SAFETY: The test process has no live attachment and uses fixture-owned capacities.
         let mut parted = unsafe { MapCapacities::default().orders() };
         parted.begin_parts(
-            collector_divisions::orders_parts::Split::default(),
+            collector_orders::orders_parts::Split::default(),
             10_000_000,
         );
         parted.fail_roots(reason);

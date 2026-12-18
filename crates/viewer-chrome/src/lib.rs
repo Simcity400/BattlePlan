@@ -1,5 +1,5 @@
 use egui::{Sense, Ui, UiBuilder};
-use viewer_runtime::map_frame::{self, Ended, Lay, Shown, Slot, Surface};
+use viewer_frame::map_frame::{self, Ended, Lay, Shown, Slot, Surface};
 
 mod export;
 mod frame;
@@ -16,7 +16,7 @@ fn twice(value: f32) -> f32 {
 
 pub fn install() {
     map_frame::register(run);
-    viewer_runtime::export_marks::register(export::paint);
+    viewer_frame::export_marks::register(export::paint);
 }
 
 fn run(ctx: &egui::Context, raw: egui::RawInput, surface: &mut dyn Surface) -> egui::FullOutput {

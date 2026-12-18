@@ -1,4 +1,5 @@
 
+use crate::SceneAssets;
 use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Layer, Num, Upstream, View};
 use viewer_layer_core::{vision::{Vision, complete}, playhead_host::mirror::{Mirror, Mirrors}};
 use playhead::Step;
@@ -189,6 +190,27 @@ impl Radar {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Radar
+where
+    S::Content: SceneAssets,
+{
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        if self.uploaded() {
+            return Ok(());
+        }
+        let heights = gpu.content.heights();
+        let mut field = viewer_aircraft::radar_symbols::Field::default();
+        match (self.ours, self.groups(self.ours.unwrap_or(u32::MAX))) {
+            (Some(ours), Ok(groups)) => field.groups(groups, ours, heights, gpu.content.radar_centers()),
+            (_, Err(why)) => *field.refused.entry(why).or_default() += 1,
+            (None, Ok(_)) => {}
+        }
+        self.field = Some(Arc::new(field));
+        self.field_dirty = false;
+        Ok(())
+    }
+}
+
 impl Layer for Radar {
     fn held_viewer(&self) -> Option<u32> {
         self.ours()
@@ -246,23 +268,6 @@ impl Layer for Radar {
                 _ => {}
             }
         }
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        if self.uploaded() {
-            return Ok(());
-        }
-        let assets = &gpu.content.assets;
-        let heights = viewer_gpu::province_map::HeightField { width: assets.heightmap.width, height: assets.heightmap.height, values: assets.heightmap_texels() };
-        let mut field = viewer_aircraft::radar_symbols::Field::default();
-        match (self.ours, self.groups(self.ours.unwrap_or(u32::MAX))) {
-            (Some(ours), Ok(groups)) => field.groups(groups, ours, heights, &gpu.content.radar_centers),
-            (_, Err(why)) => *field.refused.entry(why).or_default() += 1,
-            (None, Ok(_)) => {}
-        }
-        self.field = Some(Arc::new(field));
-        self.field_dirty = false;
-        Ok(())
     }
 
     fn uploaded(&self) -> bool {

@@ -1,11 +1,12 @@
+pub use engine_native_parts::cintelligence_agency_layout::*;
+pub use engine_native::cintelligence_agency_root::root;
+use engine_native::cintelligence_agency_root::{agency_link, at, authenticate, field};
 
-use engine_sites::Rva;
 use engine_native_memory::{
     Memory,
     batch_fallback::{Batch, Link},
     cpdx_array::Array,
     memory::{
-        Raw,
         RecordField,
         RecordLayout,
         RecordSources,
@@ -16,24 +17,8 @@ use engine_native_memory::{
 };
 use engine_native::ccountry::{self, Ahead};
 
-pub const VTABLE_RVA: Rva = Rva(0x029f_e450);
-pub const RECRUITMENT: usize = 0x08;
-pub const OWNER_COUNTRY: usize = 0x78;
-pub const NAME: usize = 0x80;
-pub const ICON: usize = 0xa0;
-pub const CREATED: usize = 0xc0;
-pub const UPGRADE_PROGRESS: usize = 0xc8;
-pub const CURRENT_UPGRADE: usize = 0xd0;
-pub const OPERATIVES: usize = 0xf0;
 #[cfg(test)]
 pub const OPERATIVE_COUNT: usize = 0xfc;
-pub const UNKNOWN_F0: usize = 0x108;
-pub const OPERATIVE_ADMISSION_CEILING: usize = 0x10c;
-pub const CAPTURED_OPERATIVE_REFERENCES: usize = 0x120;
-pub const CRYPTOLOGY: usize = 0x138;
-pub const DEFENSE: usize = 0x140;
-pub const CONSTRUCTOR_RVA: Rva = Rva(0x0105_bdb0);
-pub const ADMISSION_OVERRIDE_RVA: Rva = Rva(0x033d_da9e);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -266,7 +251,7 @@ pub fn walk_captured_operatives_buffer(
     mut output: engine_native_memory::walk::Buffer<'_, CapturedOperativeRow>,
 ) -> Outcome {
     use crate::{ccaptured_operative_reference as captured, coperative_leader};
-    use engine_native_parts::creference_registry;
+    use engine_native::creference_registry;
     const BATCH: usize = 64;
     const COUNTRY_AGENCY_FIELDS: [RecordField; 1] =
         packed_fields([(ccountry::INTELLIGENCE_AGENCY, 8)]);
@@ -477,70 +462,6 @@ fn root_block(
     Ok(Some((pointer, true)))
 }
 
-fn agency_link(
-    memory: &impl Memory,
-    country: engine_native_memory::country_identity::Country,
-    link: Link,
-) -> Result<usize, &'static str> {
-    let link = link
-        .resolve(
-            memory,
-            country,
-            ccountry::INTELLIGENCE_AGENCY,
-            Batch::IntelligenceAgencies,
-        )
-        .ok_or("agency field unreadable")?;
-    usize::try_from(link).map_err(|_| "agency pointer overflow")
-}
-
-pub fn root(
-    memory: &impl Memory,
-    base: usize,
-    country: engine_native_memory::country_identity::Country,
-) -> Result<Option<usize>, &'static str> {
-    let pointer = agency_link(memory, country, Link::Unread)?;
-    if pointer == 0 {
-        return Ok(None);
-    }
-    authenticate(memory, base, country, pointer)
-}
-
-fn authenticate(
-    memory: &impl Memory,
-    base: usize,
-    country: engine_native_memory::country_identity::Country,
-    pointer: usize,
-) -> Result<Option<usize>, &'static str> {
-    let expected = engine_sites::at(base, VTABLE_RVA)
-        .ok_or("agency vtable address overflow")?;
-    const FIELDS: [RecordField; 2] = packed_fields([(0, 8), (OWNER_COUNTRY, 8)]);
-    const LAYOUT: RecordLayout<'static> = RecordLayout::new(&FIELDS, 16).unwrap();
-    if pointer.checked_add(OWNER_COUNTRY + 8).is_none() {
-        if read::<u64>(memory, pointer) != Some(expected as u64) {
-            return Err("agency vtable mismatch");
-        }
-        if field::<u64>(memory, pointer, OWNER_COUNTRY)? != country.pointer as u64 {
-            return Err("agency owner pointer mismatch");
-        }
-        return Ok(Some(pointer));
-    }
-    let mut bytes = [0_u8; 16];
-    let copied = memory.copy_records(RecordSources::Pointers(&[pointer]), &LAYOUT, &mut bytes);
-    if copied < 1 {
-        return Err("agency vtable mismatch");
-    }
-    if u64::from_le_bytes(bytes[..8].try_into().unwrap()) != expected as u64 {
-        return Err("agency vtable mismatch");
-    }
-    if copied < 2 {
-        return Err("agency field unreadable");
-    }
-    if u64::from_le_bytes(bytes[8..].try_into().unwrap()) != country.pointer as u64 {
-        return Err("agency owner pointer mismatch");
-    }
-    Ok(Some(pointer))
-}
-
 struct Scalars {
     upgrade_progress_raw: i64,
     defense_raw: i64,
@@ -594,14 +515,6 @@ fn scalars(memory: &impl Memory, pointer: usize) -> Result<Scalars, &'static str
     })
 }
 
-fn at(pointer: usize, offset: usize) -> Result<usize, &'static str> {
-    pointer.checked_add(offset).ok_or("agency address overflow")
-}
-
-fn field<T: Raw>(memory: &impl Memory, pointer: usize, offset: usize) -> Result<T, &'static str> {
-    read(memory, at(pointer, offset)?).ok_or("agency field unreadable")
-}
-
 #[cfg(test)]
 #[path = "cintelligence_agency_cost_baseline.rs"]
 mod baseline;
@@ -609,6 +522,7 @@ mod baseline;
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use engine_sites::Rva;
     use engine_native::ccountry::synthetic::World;
     use crate::{ccountry_decryption_state as state, ccryptology};
     use engine_native_memory::msvc_string;
@@ -726,8 +640,6 @@ mod tests {
         [(new, new_rows, new_names), (old, old_rows, old_names)]
     }
 
-
-
     fn edge_world() -> engine_native::ccountry::synthetic::World {
         use engine_native_memory::msvc_string;
         let mut w = test_support::intel_world(8, 2);
@@ -828,7 +740,8 @@ mod tests {
     #[test]
     fn captured_roster_preserves_nulls_order_and_resolved_owner_without_active_membership() {
         use crate::{ccaptured_operative_reference as captured, coperative_leader};
-        use engine_native_parts::{creference_registry as registry, reference_bucket};
+        use engine_native::creference_registry as registry;
+        use engine_native_parts::reference_bucket;
         let handle = (17_u64 << 32) | 54;
         let mut bytes = fixture();
         bytes.resize(0x7000, 0);

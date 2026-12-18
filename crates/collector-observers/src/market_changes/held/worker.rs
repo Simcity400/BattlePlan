@@ -178,11 +178,11 @@ pub(super) fn read_cost(
     )?;
     let mut total = 0_i64;
     for index in 0..items.count {
-        let item = engine_native_parts::equipment_entry::read(
+        let item = engine_native::equipment_entry::read(
             memory,
             base,
             items
-                .element(index, engine_native_parts::equipment_entry::STRIDE)
+                .element(index, engine_native::equipment_entry::STRIDE)
                 .ok_or("market cost item address overflow")?,
             index,
         )?;
@@ -657,7 +657,7 @@ mod tests {
         let pointer = world.alloc(0x400);
         let definition = pointer + market::DRAFT;
         let model = world.alloc(0x400);
-        world.u64(model, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        world.u64(model, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         let reference = (31_u64 << 32) | variant::REFERENCE_TYPE as u64;
         world.u64(model + 8, reference);
         world.u64(model + market::VARIANT_MARKET_PRICE, 200_000);
@@ -815,7 +815,7 @@ mod tests {
         let entries = world.alloc(5000 * 16);
         for index in 0..5000 {
             let model = world.alloc(16);
-            world.u64(model, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+            world.u64(model, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
             world.u64(
                 model + 8,
                 ((index as u64 + 1) << 32) | variant::REFERENCE_TYPE as u64,

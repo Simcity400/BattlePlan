@@ -1,13 +1,11 @@
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[derive(replay_spool_derive::Spooled)]
 pub struct Contribution {
     pub country: u32,
     pub amount: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[derive(replay_spool_derive::Spooled)]
 pub struct Menu {
     pub coverage: i64,
     pub reductions: [i64; 4],

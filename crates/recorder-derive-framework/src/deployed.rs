@@ -20,7 +20,7 @@ pub fn row<R: RowCodec>(view: &TableView<'_>, slot: u32, columns: &[usize]) -> i
     let key = view.key(slot).ok_or_else(|| invalid(format!("Slot {slot} holds no row")))?;
     let mask = columns.iter().fold(0_u64, |mask, &column| mask | 1 << column);
     let format = FormatVersion::CURRENT.version();
-    R::from_wire_fields(key, mask, &mut |column| replay_frame::frame::field(view, slot, column, format))
+    R::from_wire_fields(key, mask, &mut |column| recording::columns::field(view, slot, column, format))
 }
 
 pub fn number(view: &TableView<'_>, column: usize, slot: u32) -> Option<u64> {

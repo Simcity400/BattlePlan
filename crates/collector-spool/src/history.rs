@@ -3,7 +3,7 @@ use replay::campaign::recorded::Recorded;
 use replay_files::recording_files;
 use replay_data::rows::TableId;
 use replay_data::{codec::invalid, identity::Identity, identity::SessionStart};
-use replay_frame::branches::BranchTracker;
+use replay_recording::branches::BranchTracker;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
     fs::{self, File, OpenOptions},

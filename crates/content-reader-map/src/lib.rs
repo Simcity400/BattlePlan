@@ -2,6 +2,7 @@ pub mod adjacencies;
 pub mod adjacency_rules;
 pub mod ambient;
 pub mod cities;
+pub mod continents;
 pub mod map;
 pub mod movement;
 pub mod positions;

@@ -4,7 +4,7 @@ use engine_land_inputs::{
     ncombat_log_corders_group_logs as group,
 };
 use engine_native::cequipment_variant::{self as variant, pool as pool};
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 use std::cell::Cell;
 
 
@@ -116,7 +116,7 @@ impl Fixture {
     }
     fn equipment(&mut self, owner: usize, amounts: &[i64]) {
         let v = self.alloc(16);
-        self.word(v, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        self.word(v, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         self.word(
             v + 8,
             u64::from(variant::REFERENCE_TYPE) | (u64::from(u32::MAX) << 32),

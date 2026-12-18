@@ -167,7 +167,7 @@ impl TempWeightsPart {
         {
             let _reads = crate::read_accounting::table(TABLES[3]);
             let world_key = collector_observers::world_input_changes::map_content_stable()
-                .then(collector_lifetime::world_lifetime::token)
+                .then(collector_primitives::world_lifetime::token)
                 .flatten()
                 .map(|tok| (self.base, tok));
             let descriptors = if !self.force_full
@@ -463,7 +463,7 @@ impl Captured {
         {
             let _reads = crate::read_accounting::table(TABLES[3]);
             let world_key = collector_observers::world_input_changes::map_content_stable()
-                .then(collector_lifetime::world_lifetime::token)
+                .then(collector_primitives::world_lifetime::token)
                 .flatten()
                 .map(|tok| (base, tok));
             let descriptors = if !force_full

@@ -34,7 +34,7 @@ pub fn presented(
     origin: [f32; 2],
     quads: &[sprites::Quad],
 ) -> Presented {
-    let _observe_profile = viewer_runtime::profiling::span("dc_observe");
+    let _observe_profile = viewer_gpu::profiling::span("dc_observe");
     let railway_gun = stack.gun.is_some();
     let window = if railway_gun { GUN_WINDOW } else { LAND_WINDOW };
     let Some(root) = inputs.windows.guis.template(window) else {

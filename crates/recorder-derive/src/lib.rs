@@ -18,7 +18,7 @@ fn reading(mut writers: Writers) -> Writers {
 }
 
 fn read_definitions(facts: &Facts, identity: &Identity, wanted: &[Definition]) -> Definitions {
-    definitions::read_with(facts, identity, wanted, |layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()))
+    definitions::read_with(facts, identity, wanted, |layers| content_reader_weather::weather::temperature::read(layers).map_err(|error| error.to_string()), |layers| content_reader_province_area::province_area::ProvinceAreas::read(layers).map(|areas| areas.land))
 }
 
 pub fn writers_within(columns: &[usize], current: &[usize]) -> Writers {

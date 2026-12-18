@@ -90,7 +90,7 @@ pub fn read_member_observed_stats(
     original_header: Option<Result<[u8; 16], &'static str>>,
     original_stats: Option<Result<usize, &'static str>>,
     convoy_demand: bool,
-    resolver: &mut engine_native_parts::creference_registry::ScopedResolver,
+    resolver: &mut engine_native::creference_registry::ScopedResolver,
 ) -> Operands {
     read_with(
         memory,
@@ -278,14 +278,14 @@ pub fn read_context_with_location(
                 let region = location
                     .checked_add(engine_native::cprovince::STRATEGIC_REGION)
                     .and_then(|at| read::<u64>(memory, at))?;
-                engine_native_parts::cstrategic_region::id(memory, base, region as usize)
+                engine_native::cstrategic_region::id(memory, base, region as usize)
                     .ok()
                     .flatten()
             })();
             let mut value = [engine_native_memory::modifier_cache::Value::default(); 1];
             result.local_detection = at(engine_native::ctask_force::mission_layout::LOCAL_MODIFIERS)
                 .and_then(|at| {
-                    engine_native_parts::modifier_accumulator::lookup_many_at(
+                    engine_native::modifier_accumulator::lookup_many_at(
                         memory,
                         at,
                         &[engine_executable::modifier_keys::NAVAL_DETECTION],

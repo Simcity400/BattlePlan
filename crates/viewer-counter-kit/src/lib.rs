@@ -28,7 +28,7 @@ use crate::layouts::window;
 use content_reader_gui::gui::native;
 use content_reader_map::map::MapData;
 use content_reader_map::map::ProvinceKind;
-use dashboard_text::table_access::TokenKeys;
+use dashboard_tables::table_access::TokenKeys;
 use replay_data::rows::tables;
 use replay_frame::frame::DecodedFrame;
 use std::borrow::Cow;
@@ -83,7 +83,7 @@ use viewer_native_gui::sprites::SpriteSheet;
 use viewer_native_gui::sprites::icon_offset;
 use viewer_native_gui::sprites::layer;
 use viewer_native_gui::text;
-use viewer_runtime::label_reads::VICTORY_POINT;
+use viewer_foundation::label_reads::VICTORY_POINT;
 use viewer_runtime::unit_handle::Unit;
 use viewer_unit_reads::counter_action;
 use viewer_unit_reads::counter_anchors::stack_anchor;
@@ -1829,7 +1829,7 @@ impl Countries {
         let (cosmetic, original) = self.flag_tags_map().get(&slot)?;
         let cosmetic = cosmetic.as_ref().ok()?;
         let group = self.groups.get(&slot)?.as_ref().ok()?;
-        let keys = content_reader_country_names::country_names::flag_keys(
+        let keys = replay_country_names::country_names::flag_keys(
             original.as_deref().ok(),
             cosmetic,
             group.as_deref(),
@@ -2485,7 +2485,7 @@ pub struct CounterMap {
     pub naval_mission_allegiance_group_cutoff: Result<f32, String>,
     pub terrain: Arc<TerrainContent>,
     pub wing_types: Result<Arc<content_reader_script::sub_units::SubUnits>, String>,
-    pub recorded_labels: Option<Arc<viewer_runtime::recorded_labels::RecordedLabels>>,
+    pub recorded_labels: Option<Arc<viewer_foundation::recorded_labels::RecordedLabels>>,
     pub port_mission_defines: viewer_unit_reads::port_mission_defines::Defines,
     pub anchors: Arc<BTreeMap<(u32, u32), [f32; 3]>>,
     pub stack_scales: BTreeMap<(u32, u32), f32>,

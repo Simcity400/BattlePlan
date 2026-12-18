@@ -5,7 +5,7 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, read_slice};
 use engine_native::{carmy, cunit};
-use engine_native_parts::csub_unit_definition;
+use engine_native::csub_unit_definition;
 
 pub const MODIFIER_LIMIT: usize = 256;
 pub const ARMOUR: usize = 0x298;
@@ -239,7 +239,7 @@ pub fn capture_context(
     modifiers: &mut ContextModifiers,
 ) -> Result<ContextRow, &'static str> {
     use engine_native::creferenced_division_template as template;
-    use engine_native_parts::modifier_definition as metadata;
+    use engine_native::modifier_definition as metadata;
     let identity = bytes::<8>(memory, pointer, 0)?;
     let handle = bytes::<8>(memory, pointer, cunit::HANDLE)?;
     if expected_handle == 0

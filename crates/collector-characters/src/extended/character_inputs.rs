@@ -466,58 +466,6 @@ impl Captured {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-pub fn allocation_failure_exercise() {
-    let _home = collector_intel::daily_intel::Home::try_new(2, 16);
-    if collector_memory::terminal::failed() {
-        return;
-    }
-    let _roles = super::characters::census::RoleCensus::new(2);
-    if collector_memory::terminal::failed() {
-        return;
-    }
-    let mut captured = Captured::with_capacities(&Capacities {
-        traits: 1,
-        values: 2,
-        operatives: 1,
-        definitions: 2,
-        bytes: 32,
-    });
-    if collector_memory::terminal::failed() {
-        return;
-    }
-    captured.values.first[..2].copy_from_slice(&[
-        native::Trait {
-            token: 11,
-            ordinal: Some(21),
-        },
-        native::Trait {
-            token: 12,
-            ordinal: None,
-        },
-    ]);
-    captured.values.len = 2;
-    captured.traits.rows[0] = native::TraitRow {
-        character: 1,
-        role: Role::CountryLeader(0),
-        start: 0,
-        len: 2,
-    };
-    captured.traits.outcome = Outcome::Rows { len: 1 };
-    captured.definitions.first[..2].copy_from_slice(&[31, 32]);
-    captured.definitions.len = 2;
-    captured.operatives.rows[0] = native::OperativeRow {
-        character: 1,
-        reference: 1,
-        leader: None,
-        start: 0,
-        len: 2,
-        ..Default::default()
-    };
-    captured.operatives.outcome = Outcome::Rows { len: 1 };
-    let _ = captured.tables();
-}
-
 pub(super) fn operands(
     name: engine_native::cname_group_member::Inputs,
     bytes: &[u8],

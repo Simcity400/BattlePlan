@@ -16,7 +16,7 @@ test-support = ["collector-primitives/test-support"]
 engine-native-memory.workspace = true
 engine-allocation.workspace = true
 engine-native.workspace = true
-engine-naval-history.workspace = true
+engine-native-naval.workspace = true
 replay-data.workspace = true
 serde = { workspace = true, features = ["derive"] }
 collector-primitives.workspace = true

@@ -7,8 +7,8 @@ use app_shell::map::{Folders, Host, MapView, NO_MAP_OPEN};
 use app_state::map::{Camera, Kept, Showing};
 use app_state::session::RecordingId;
 use replay::campaign::recorded::{Recorded, Threads};
-use video_export::readiness::{Failed, Missing, Readiness};
-use video_export::schedule::frame_plan::{
+use video_plan::readiness::{Failed, Missing, Readiness};
+use video_plan::frame_plan::{
     Absence, EffectiveTimeMode, HourWindow, MotionIntent, ParticipantAbsence, ParticipantSample, ParticipantState, PlacementKey, PlannedFrame, PlannedParticipant, TrackId, ViewWindowPolicy, VirtualTime,
 };
 use video_export::schedule::{FrameKind, ScheduledFrame};

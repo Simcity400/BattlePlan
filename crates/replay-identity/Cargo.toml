@@ -16,8 +16,6 @@ test-support = []
 
 [dependencies]
 engine-allocation.workspace = true
-replay-spool-core.workspace = true
-replay-spool-derive.workspace = true
 
 [lints]
 workspace = true

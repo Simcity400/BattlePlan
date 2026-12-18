@@ -662,7 +662,7 @@ impl<'a, M: Memory> Session<'a, M> {
 
     fn observe_line(&mut self, handle: u64) -> Result<(), &'static str> {
         let Some(object) =
-            engine_native_parts::creference_registry::resolve(self.memory, self.base, handle)?
+            engine_native::creference_registry::resolve(self.memory, self.base, handle)?
         else {
             return Ok(());
         };
@@ -925,10 +925,8 @@ mod tests {
             self.put(pointer + native::SHIP_REFIT_LINE, &line.to_le_bytes());
         }
         fn refit(&mut self, pointer: usize, handle: u64) {
-            use engine_native_parts::{
-                creference_registry as registry,
-                reference_bucket as bucket,
-            };
+            use engine_native::creference_registry as registry;
+            use engine_native_parts::reference_bucket as bucket;
             const TABLE: usize = 0x40000;
             const BUCKETS: usize = 0x41000;
             self.put(
@@ -1071,12 +1069,12 @@ mod tests {
         const LINE: usize = 0x30000;
         let line =
             u64::from(engine_native_parts::cship_refit_production_line::REFERENCE_TYPE) | (7_u64 << 32);
-        let root = engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + line as u32 as usize * 8;
+        let root = engine_native::creference_registry::LOW_ROOTS_RVA.0 + line as u32 as usize * 8;
         for cancel_clears_ship in [true, false] {
             changes::fixture::prepare();
             let mut memory = MemoryFixture::default();
             memory.put(
-                engine_native_parts::creference_registry::INVALID_REFERENCE_RVA.0,
+                engine_native::creference_registry::INVALID_REFERENCE_RVA.0,
                 &0_u64.to_le_bytes(),
             );
             memory.refit(LINE, line);
@@ -1150,7 +1148,7 @@ mod tests {
         changes::fixture::prepare();
         let mut memory = MemoryFixture::default();
         memory.put(
-            engine_native_parts::creference_registry::INVALID_REFERENCE_RVA.0,
+            engine_native::creference_registry::INVALID_REFERENCE_RVA.0,
             &0_u64.to_le_bytes(),
         );
         let line =

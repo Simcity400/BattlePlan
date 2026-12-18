@@ -20,7 +20,6 @@ mod template_facts;
 use std::{collections::BTreeMap, sync::Arc};
 use viewer_native_gui::counter_hovers::{land::Timing, refuse};
 
-use content_reader_country_names::country_names::CountryNames;
 use content_reader_localisation::{localisation::Argument as Arg, localisation::Localisation};
 use replay_data::{
     rows::CountryLinkRow, rows::DivisionMovementRow, rows::DivisionRow, rows::DivisionStatusRow,
@@ -353,7 +352,7 @@ impl<'a> Context<'a> {
     }
 
     fn country_name(&self, slot: u32) -> Result<String, String> {
-        CountryNames::read_selected(self.frame, self.loc, [slot]).name(slot)
+        replay_country_names::read_selected(self.frame, self.loc, [slot]).name(slot)
     }
 
     fn division(&self, id: u64) -> Result<&'a DivisionRow, String> {

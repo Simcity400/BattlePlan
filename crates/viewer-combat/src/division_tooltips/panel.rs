@@ -112,7 +112,7 @@ pub(super) fn text(
         Ok(format!(
             "{}: {}",
             builtin(icons, loc, "COMBAT_WIDTH", &[])?,
-            content_reader_parser::fixed5::fixed5_to_string(value, 2)
+            game_base::fixed5::fixed5_to_string(value, 2)
         ))
     }) {
         Ok(line) => {

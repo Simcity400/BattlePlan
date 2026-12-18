@@ -12,7 +12,7 @@ use engine_native::{
     cship,
 };
 use collector_projection::projection::{Projection, project_table, scalar_table};
-use engine_native_parts::creference_registry;
+use engine_native::creference_registry;
 use replay_data::rows::{
     CountryAttackModifiers, CountryCivilWarRow, CountryCounterInputRow, CountryMovementModifiers,
     ManpowerReferences, Recorded, Retired, RowCodec, TableId, Witnessed, tables,

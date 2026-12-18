@@ -607,10 +607,8 @@ struct AttackWeatherMemory {
 }
 impl AttackWeatherMemory {
     fn new(fault: Option<usize>) -> Self {
-        use engine_native_parts::{
-            modifier_definition as definition,
-            modifier_entry as entry,
-        };
+        use engine_native::modifier_definition as definition;
+        use engine_native_parts::modifier_entry as entry;
         let mut bytes = fixture();
         let root = 0x3000 + sweather_per_region::MODIFIERS;
         const VALUES: usize = 0x4a00;
@@ -908,7 +906,7 @@ fn weather_regions_record_raw_combat_entries_and_no_witness() {
         2
     );
     assert_eq!(
-        source.attempts(engine_native_parts::modifier_definition::TABLE_RVA.0),
+        source.attempts(engine_native::modifier_definition::TABLE_RVA.0),
         0
     );
     let typed_source = AttackWeatherMemory::new(None);

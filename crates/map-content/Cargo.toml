@@ -24,7 +24,6 @@ viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 content-witness.workspace = true
 dashboard-text.workspace = true
-content-reader-equipment-graphics.workspace = true
 content-reader-image.workspace = true
 content-reader-localisation.workspace = true
 content-reader-sound.workspace = true

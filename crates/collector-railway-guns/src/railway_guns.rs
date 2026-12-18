@@ -205,7 +205,7 @@ pub struct Captured {
     required_named_bonuses: usize,
     fixed_layout: Option<engine_fixed_layout::fixed_layout::Report>,
     fixed_layout_buffer: Vec<u8>,
-    supply_origins: Arena<engine_native_parts::cunit_supply_inputs::Origin>,
+    supply_origins: Arena<engine_native::cunit_supply_inputs::Origin>,
     combats: FirstCombatMemo,
     regions: Vec<engine_naval_history::cnaval_unit_transfer::TransportRegion>,
     owners: Vec<u32>,
@@ -657,7 +657,7 @@ impl Captured {
     fn supply_origins(
         &self,
         row: &railway_gun_counter_inputs::Row,
-    ) -> Option<&[engine_native_parts::cunit_supply_inputs::Origin]> {
+    ) -> Option<&[engine_native::cunit_supply_inputs::Origin]> {
         let len = row.supply?.origins_len.ok()?;
         let end = row.supply_origins_start.checked_add(len)?;
         self.supply_origins
@@ -918,7 +918,7 @@ mod tests {
 
     #[test]
     fn supply_origin_refusals_preserve_exact_scalars_and_other_tooltip_suffixes() {
-        use engine_native_parts::cunit_supply_inputs::{Failure, Inputs, Origin};
+        use engine_native::cunit_supply_inputs::{Failure, Inputs, Origin};
         let mut capture = Captured::with_capacities(&Capacities {
             rows: 1,
             paths: 3,

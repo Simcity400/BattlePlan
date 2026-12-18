@@ -1,5 +1,6 @@
 use super::*;
-use engine_native_parts::{creference_registry as registry, reference_bucket as bucket};
+use crate::creference_registry as registry;
+use engine_native_parts::reference_bucket as bucket;
 use std::collections::BTreeMap;
 
 mod batched_orders {

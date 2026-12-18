@@ -191,7 +191,7 @@ fn hourly_rows_keep_the_counter_choice_and_the_stored_model_results() {
     memory.text(0x5000 + MODEL_ENTITY, b"GER_x_entity");
     memory.array(0x5000 + EXCLUDED_VARIANT_DATA, 0x8100, 1);
     memory.word(0x8100, 0x8200);
-    memory.word(0x8200, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+    memory.word(0x8200, crate::equipment_variant_identity::VTABLE_RVA.0 as u64);
     memory.word(0x8208, 0x0000_0009_0000_0046);
     let mut rows = vec![IconRow::default(); 2];
     let (walk, bytes, counts, variants) = icons_all(&memory, &mut rows);
@@ -459,7 +459,7 @@ fn model_fixture() -> Fixture {
     memory.put(0x8018, &1_i32.to_le_bytes());
     memory.array(0x5000 + EXCLUDED_VARIANT_DATA, 0x8100, 1);
     memory.word(0x8100, 0x8200);
-    memory.word(0x8200, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+    memory.word(0x8200, crate::equipment_variant_identity::VTABLE_RVA.0 as u64);
     memory.word(0x8208, 0x0000_0009_0000_0046);
     memory
 }
@@ -658,7 +658,7 @@ fn spatial_cells_keep_holes_dimensions_null_objects_and_native_settings() {
     memory.array(0x5000 + FORBIDDEN_EQUIPMENT, 0x8100, 2);
     memory.word(0x8100, 0x8200);
     memory.word(0x8108, 0x8200);
-    memory.word(0x8200, engine_native_parts::cequipment_type::VTABLE_RVA.0 as u64);
+    memory.word(0x8200, crate::cequipment_type::VTABLE_RVA.0 as u64);
     memory.put(0x8208, &4294967294_u32.to_le_bytes());
     let mut rows = vec![IconRow::default(); 1];
     let (walk, _, counts, variants) = icons_all(&memory, &mut rows);

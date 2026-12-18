@@ -1,19 +1,12 @@
 use super::capture::{identity, name};
 use super::*;
-use engine_native_parts::{
-    air_fuel_defines as defines,
-    cair_wing_pool,
-    creference_registry,
-    csub_unit_definition,
-    modifier_accumulator,
-};
-use engine_native_air::{
-    cair_base,
-    cair_wing,
-    ccountry_air_container as container,
-    cstrategic_air,
-    cstrategic_air_manager,
-};
+use engine_native_parts::{air_fuel_defines as defines, cair_wing_pool};
+use engine_native::{creference_registry, csub_unit_definition, modifier_accumulator};
+use engine_native_parts::cair_base_layout as cair_base;
+use engine_native_parts::cair_wing_layout as cair_wing;
+use engine_native_parts::ccountry_air_container as container;
+use engine_native::cstrategic_air;
+use engine_native_parts::cstrategic_air_manager;
 use engine_native::{ccountry, cship};
 use engine_sites::after_strength;
 use engine_native_memory::cpdx_array::{self, Array};
@@ -146,7 +139,7 @@ pub(super) fn capacity(
     if field::<u64>(memory, definition, flags)? & (1 << 33) != 0 {
         field(memory, air_base, cair_base::CAPACITY)
     } else {
-        let capacities = after_strength(engine_native_air::air_fuel_inputs::SUBTYPE_CAPACITIES);
+        let capacities = after_strength(engine_native_parts::air_fuel_inputs_layout::SUBTYPE_CAPACITIES);
         field(memory, definition, capacities + kind * 4)
     }
 }
@@ -199,9 +192,9 @@ pub(super) fn context(
             bucket = (bucket + 1) & mask;
         }
     }
-    vtable(memory, base, region, engine_native_parts::cstrategic_region::VTABLE_RVA)?;
+    vtable(memory, base, region, engine_native::cstrategic_region::VTABLE_RVA)?;
     let mut result = Context {
-        region: field(memory, region, engine_native_parts::cstrategic_region::ID)?,
+        region: field(memory, region, engine_native::cstrategic_region::ID)?,
         pointer: region,
         ..Default::default()
     };
@@ -213,7 +206,7 @@ pub(super) fn context(
         let count = field::<i32>(
             memory,
             region,
-            engine_native_parts::cstrategic_region::PROVINCES_COUNT,
+            engine_native::cstrategic_region::PROVINCES_COUNT,
         )?;
         result.counts = [count; 24];
         if count > 0 {
@@ -221,7 +214,7 @@ pub(super) fn context(
             let provinces = array(
                 memory,
                 region,
-                engine_native_parts::cstrategic_region::PROVINCES,
+                engine_native::cstrategic_region::PROVINCES,
                 8,
             )?;
             if provinces.count != count as u32 {
@@ -327,7 +320,7 @@ fn inputs<M: Memory>(
     };
     if result.mission_first == 0 {
         result.mask = field(memory, wing, 0xa0)?;
-        if result.mask & engine_native_air::air_mission::TRAINING_MASK == 0 {
+        if result.mask & engine_native_parts::air_mission::TRAINING_MASK == 0 {
             return Ok((result, Span::default(), None, None));
         }
         result.veto = field(memory, wing, cair_wing::ELIGIBILITY_VETO)?;
@@ -355,7 +348,7 @@ fn inputs<M: Memory>(
         let class = field::<i32>(
             memory,
             wing,
-            cair_wing::MISSION + engine_native_air::air_mission::CAPACITY_CLASS,
+            cair_wing::MISSION + engine_native_parts::air_mission::CAPACITY_CLASS,
         )?;
         let thresholds = global::<u64>(memory, base, defines::CAPACITY_THRESHOLDS_RVA)? as usize;
         let selected = thresholds
@@ -392,11 +385,11 @@ fn inputs<M: Memory>(
     if result.ace != 0
         && let Some(ace) = registry.resolve(memory, base, result.ace)?
     {
-        vtable(memory, base, ace, engine_native_air::cace::VTABLE_RVA)?;
-        result.ace_alive = field(memory, ace, engine_native_air::cace::ALIVE)?;
+        vtable(memory, base, ace, engine_native_parts::cace_layout::VTABLE_RVA)?;
+        result.ace_alive = field(memory, ace, engine_native_parts::cace_layout::ALIVE)?;
         if result.ace_alive != 0 {
-            result.ace_modifier = modifier(memory, base, ace, engine_native_air::cace::MODIFIERS, 0x19e)?;
-            result.ace_assigned_wing = field(memory, ace, engine_native_air::cace::ASSIGNED_WING_REFERENCE)?;
+            result.ace_modifier = modifier(memory, base, ace, engine_native_parts::cace_layout::MODIFIERS, 0x19e)?;
+            result.ace_assigned_wing = field(memory, ace, engine_native_parts::cace_layout::ASSIGNED_WING_REFERENCE)?;
             if result.ace_assigned_wing != 0
                 && let Some(assigned) = registry.resolve(memory, base, result.ace_assigned_wing)?
                 && assigned != 0x10
@@ -411,10 +404,10 @@ fn inputs<M: Memory>(
                     result.ace_cap = global(memory, base, defines::ACE_CAP_RVA)?;
                 }
             }
-            let owner = field::<u64>(memory, ace, engine_native_air::cace::OWNER_COUNTRY)? as usize;
+            let owner = field::<u64>(memory, ace, engine_native_parts::cace_layout::OWNER_COUNTRY)? as usize;
             if field::<u32>(memory, owner, ccountry::ID)? == 0 {
                 let reserved =
-                    engine_native_air::game_score_inputs::read_slot_zero(memory, base, countries.arrays()[0])?
+                    engine_native::game_score_country::read_slot_zero(memory, base, countries.arrays()[0])?
                         .ok_or("fuel demand ace reserved country object is null")?;
                 if reserved.pointer != owner {
                     return Err("fuel demand ace reserved country identity mismatch");
@@ -437,7 +430,7 @@ fn inputs<M: Memory>(
         field(memory, owner, cstrategic_air::COUNTRY)?
     };
     let owner = if raw == 0 {
-        engine_native_air::game_score_inputs::read_slot_zero(memory, base, countries.arrays()[0])?
+        engine_native::game_score_country::read_slot_zero(memory, base, countries.arrays()[0])?
             .ok_or("fuel demand reserved country object is null")?
     } else {
         countries.resolve(raw)?
@@ -454,13 +447,13 @@ fn inputs<M: Memory>(
     let region = field::<u64>(
         memory,
         wing,
-        cair_wing::MISSION + engine_native_air::air_mission::REGION,
+        cair_wing::MISSION + engine_native_parts::air_mission::REGION,
     )? as usize;
     let mut weather = Span::default();
     let mut context_index = None;
     if region != 0 {
-        vtable(memory, base, region, engine_native_parts::cstrategic_region::VTABLE_RVA)?;
-        result.region = Some(field(memory, region, engine_native_parts::cstrategic_region::ID)?);
+        vtable(memory, base, region, engine_native::cstrategic_region::VTABLE_RVA)?;
+        result.region = Some(field(memory, region, engine_native::cstrategic_region::ID)?);
         if result.period != 2 {
             let (index, sampled) = context(memory, base, state, region, out)?;
             context_index = Some(index);

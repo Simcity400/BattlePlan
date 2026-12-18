@@ -1,6 +1,5 @@
 
 use recorder_derive_framework::framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns};
-use content_reader_country_names::country_names::CountryNames;
 use replay_columnar::leaf::Writer as Bytes;
 use replay_data::{
     format::FormatVersion,
@@ -75,7 +74,7 @@ fn row<R: RowCodec>(hour: &Hour<'_>, table: TableId, key: u128, mask: u64) -> io
     let held = hour.table(table);
     let Some(slot) = held.slot(key) else { return Ok(None) };
     let format = FormatVersion::CURRENT.version();
-    R::from_wire_fields(key, mask, &mut |column| replay_frame::frame::field(&held, slot, column, format)).map(Some)
+    R::from_wire_fields(key, mask, &mut |column| recording::columns::field(&held, slot, column, format)).map(Some)
 }
 
 fn span_key(number: u32, fact: u32, epoch: u32) -> u128 {
@@ -106,7 +105,7 @@ impl Looks {
             if stale {
                 let held = hour.table(table);
                 self.cached_views[slot] = Some(
-                    replay_frame::frame::cells_view(table, &held, held.status(), held.view(), CaptureMode::Full, format)?.into(),
+                    recording::columns::cells_view(table, &held, held.status(), held.view(), CaptureMode::Full, format)?.into(),
                 );
             }
             if let Some(view) = &self.cached_views[slot] {
@@ -119,7 +118,7 @@ impl Looks {
             tables: views,
             metrics: Default::default(),
         };
-        let (operands, built) = CountryNames::recorded_operands(&frame);
+        let (operands, built) = replay_country_names::recorded_operands(&frame);
         let mut out = Vec::new();
         for (number, slot, id) in Self::holders(hour)? {
             let mut chain = Vec::new();

@@ -919,6 +919,8 @@ impl Scripts {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Scripts {}
+
 impl Layer for Scripts {
     fn retirement(&self) -> Option<Retirement> {
         self.campaign().then(|| self.retiring.handle())

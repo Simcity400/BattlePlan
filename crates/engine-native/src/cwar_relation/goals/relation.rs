@@ -1,6 +1,6 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use crate::{ccountry, cstate};
-use engine_native_parts::{creference_registry, cwar_goal_type};
+use crate::{creference_registry, cwar_goal_type};
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x02a5_9250);
@@ -91,10 +91,8 @@ mod tests {
 
     #[test]
     fn resolved_goal_authenticates_registry_type_state_and_country_operands() {
-        use engine_native_parts::{
-            creference_registry as registry,
-            reference_bucket as bucket,
-        };
+        use crate::creference_registry as registry;
+        use engine_native_parts::reference_bucket as bucket;
         let mut world = World::new(0, 2, 0x1600);
         let goal = world.alloc(0x90);
         let definition = world.alloc(0x10);

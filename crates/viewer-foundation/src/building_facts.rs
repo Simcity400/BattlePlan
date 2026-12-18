@@ -1,4 +1,4 @@
-use dashboard_text::table_access::TokenKeys;
+use dashboard_tables::table_access::TokenKeys;
 use content_reader_key_names::buildings::{BuildingType, Buildings, Slot, SpawnPoint};
 use content_reader_map::{map::{MapData, ProvinceKind}, positions::BuildingPosition};
 use content_reader_mesh::mesh::Roster;

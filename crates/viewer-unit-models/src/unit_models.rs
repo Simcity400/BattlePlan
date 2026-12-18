@@ -19,7 +19,7 @@ use viewer_gpu::province_admission::province_boxes;
 use viewer_gpu::province_map::HeightField;
 use viewer_gpu::province_map::ProvinceMap;
 use viewer_foundation::movement_timing::Etas;
-use viewer_runtime::profiling::BuilderSpans;
+use viewer_gpu::profiling::BuilderSpans;
 use dashboard_text::table_access::TokenNames;
 
 use content_reader_layers::ResolvedLayers;
@@ -62,10 +62,8 @@ use crate::{
     model_multi_fallback,
     model_selection::{self, Definition, SelectedPair, SubUnit, Template},
 };
-use content_reader_equipment_graphics::equipment_graphics::{
-    context,
-    countries::{self as model_countries, ModelCountry},
-};
+use content_reader_equipment_graphics::equipment_graphics::context;
+use replay_country_names::equipment_countries::{self, ModelCountry};
 use replay_frame::frame::kept;
 use viewer_models::{ModelField, ModelInstance, ModelLibrary, hash_rotation};
 use viewer_unit_history::unit_history::{Field, Kind, NavalSources, Target, Targets};
@@ -708,7 +706,7 @@ impl UnitModelAssets {
         if let Some(reason) = &self.disabled {
             return Err(reason.clone());
         }
-        let countries = model_countries::read(frame).map_err(|error| error.to_string())?;
+        let countries = equipment_countries::read(frame).map_err(|error| error.to_string())?;
         let country = countries.get(&ours).ok_or_else(|| {
             format!("the viewing country (slot {ours}) has no recorded tag or appearance this hour")
         })?;
@@ -802,9 +800,9 @@ impl UnitModelAssets {
     pub fn aircraft_geography(
         &self,
         frame: &DecodedFrame,
-    ) -> Result<context::Prepared, String> {
+    ) -> Result<equipment_countries::Prepared, String> {
         replay_frame::frame::view_reads::unrecorded(|| {
-            context::Prepared::read(frame, &self.geography)
+            equipment_countries::Prepared::read(frame, |state| self.geography.state_continent(state))
         })
     }
 
@@ -2021,7 +2019,7 @@ impl<'a> Hour<'a> {
         })
     }
 
-    fn geography(&self) -> Result<&context::Prepared, String> {
+    fn geography(&self) -> Result<&equipment_countries::Prepared, String> {
         self.country
             .geography
             .get_or_init(|| {
@@ -2030,7 +2028,7 @@ impl<'a> Hour<'a> {
                     .measure("units.selection.geography_read", |_| {
                         view_reads::unrecorded(|| {
                             view_reads::record(|| {
-                                context::Prepared::read(self.frame, &self.assets.geography)
+                                equipment_countries::Prepared::read(self.frame, |state| self.assets.geography.state_continent(state))
                             })
                         })
                     })
@@ -2092,7 +2090,7 @@ struct CountryContext {
     links: BTreeMap<u32, u32>,
     countries: BTreeMap<u32, ModelCountry>,
     views: Vec<ViewIdentity>,
-    geography: OnceLock<(Result<context::Prepared, String>, Vec<ViewIdentity>)>,
+    geography: OnceLock<(Result<equipment_countries::Prepared, String>, Vec<ViewIdentity>)>,
 }
 
 impl CountryContext {
@@ -2102,7 +2100,7 @@ impl CountryContext {
                 .iter()
                 .map(|link| (link.id, link.canonical_slot))
                 .collect();
-            Ok((links, model_countries::read(frame)?))
+            Ok((links, equipment_countries::read(frame)?))
         });
         let (links, countries) = read?;
         Ok(Self {
@@ -2113,7 +2111,7 @@ impl CountryContext {
         })
     }
 
-    fn joined(&self) -> Option<Result<&context::Prepared, &str>> {
+    fn joined(&self) -> Option<Result<&equipment_countries::Prepared, &str>> {
         self.geography
             .get()
             .map(|(geography, _)| geography.as_ref().map_err(String::as_str))

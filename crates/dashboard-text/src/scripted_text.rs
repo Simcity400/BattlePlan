@@ -4,7 +4,6 @@ use job_priority::SpawnCarried as _;
 use replay_frame::frame::DecodedFrame;
 
 use crate::scope::{RecordedScopes, table_in as rows};
-use content_reader_country_names::country_names::CountryNames;
 use content_reader_localisation::{localisation::Localisation, localisation::crt_case_text};
 use replay_data::rows::{
     CharacterRow, CountryAppearanceRow, CountryLinkRow, CountryRow, FactionRow,
@@ -120,7 +119,6 @@ fn nesting_refusal(name: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Object {
     FactionEnvironment(Option<u64>),
     Faction(Option<u64>),
@@ -138,7 +136,6 @@ pub enum Link {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum EventObject {
     Country(u32),
     Combat,
@@ -611,6 +608,7 @@ impl ScriptedContent {
             .get_or_init(|| {
                 content_reader_scripted_localisation::scripted_localisation::lazy_names(
                     &self.layers.layers,
+                    content_reader_key_names::key_name_products::trigger_names,
                 )
                 .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
             })
@@ -638,7 +636,7 @@ impl ScriptedContent {
             });
             let t_names = allow_names.then(|| {
                 spawn(scope, || {
-                    content_reader_scripted_localisation::scripted_localisation::lazy_names(layers)
+                    content_reader_scripted_localisation::scripted_localisation::lazy_names(layers, content_reader_key_names::key_name_products::trigger_names)
                         .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
                 })
             });
@@ -699,7 +697,7 @@ impl ScriptedContent {
 
     pub fn event_index(&self) -> &content_reader_events::events::LazyEvents {
         self.event_index.get_or_init(|| {
-            content_reader_events::events::LazyEvents::from_content(std::sync::Arc::clone(&self.layers))
+            content_reader_events::events::LazyEvents::from_content(std::sync::Arc::clone(&self.layers), content_reader_key_names::key_name_products::shared_key_names)
         })
     }
 
@@ -714,26 +712,7 @@ impl ScriptedContent {
     }
 }
 
-pub fn stored_text(
-    localisation: &Localisation,
-    recorded: &str,
-    bytes: &[u8],
-    what: &str,
-) -> Result<String, String> {
-    if !bytes.is_empty() && localisation.language.is_empty() {
-        return Err(format!(
-            "{what} is text the game stored in {recorded} without its key, and the game language \
-             it would be shown in is unknown"
-        ));
-    }
-    if !bytes.is_empty() && recorded != localisation.language {
-        return Err(format!(
-            "{what} is text the game stored in {recorded} without its key, and the viewer's language is {}",
-            localisation.language
-        ));
-    }
-    String::from_utf8(bytes.to_vec()).map_err(|_| format!("{what} is not UTF-8"))
-}
+pub use dashboard_tables::stored_text;
 
 pub struct ScriptedText<'a> {
     localisation: &'a Localisation,
@@ -762,7 +741,6 @@ fn complete<T: TableSchema>(frame: HourFrame<'_>) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum TextQuery {
     CountryName(u32, bool),
     CountryTag(u32),
@@ -856,13 +834,13 @@ impl<'a> ScriptedText<'a> {
             reserved_tag: std::sync::OnceLock::new(),
             root,
             viewer: None,
-            nato_counters: content_reader_settings::settings::MapOptions::DEFAULT.nato_counters,
+            nato_counters: dashboard_core::map_display::option_defaults::NATO_COUNTERS,
             world: std::sync::Arc::default(),
             accepted_projects: None,
         };
         if crate::triggers::inputs::recording() {
             text.names
-                .get_or_init(|| recorded_names::RecordedNames(CountryNames::read(&frame, localisation)));
+                .get_or_init(|| recorded_names::RecordedNames(replay_country_names::read(&frame, localisation)));
             text.lexical_names
                 .get_or_init(|| crate::faction_names::LexicalNames::from_tables(frame));
         }
@@ -872,7 +850,7 @@ impl<'a> ScriptedText<'a> {
     fn names(&self) -> &recorded_names::RecordedNames<'a> {
         self.names.get_or_init(|| {
             crate::triggers::inputs::unrecorded(|| {
-                recorded_names::RecordedNames(CountryNames::read(&self.frame, self.localisation))
+                recorded_names::RecordedNames(replay_country_names::read(&self.frame, self.localisation))
             })
         })
     }
@@ -1124,7 +1102,7 @@ impl<'a> ScriptedText<'a> {
     pub fn country_name_operands(
         &self,
         slot: u32,
-    ) -> Option<&Result<content_reader_country_names::country_names::Operands, String>> {
+    ) -> Option<&Result<replay_country_names::country_names::Operands, String>> {
         self.country_names().operands(slot)
     }
 
@@ -1155,7 +1133,7 @@ impl<'a> ScriptedText<'a> {
                 if country == 0 {
                     self.reserved_tag
                         .get_or_init(|| {
-                            content_reader_country_names::country_names::reserved_zero_tag_in(&self.frame)
+                            replay_country_names::reserved_zero_tag_in(&self.frame)
                                 .map(Cow::into_owned)
                         })
                         .as_deref()
@@ -2200,7 +2178,7 @@ impl<'a> ScriptedText<'a> {
             None => {
                 crate::party_names::party_key_with_selected_tag(
                     &naming,
-                    &content_reader_country_names::country_names::original_or_own_tag_in(
+                    &replay_country_names::original_or_own_tag_in(
                         &self.frame,
                         slot,
                     )?,

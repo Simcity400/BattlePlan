@@ -13,7 +13,7 @@ use replay_data::{
 use replay_frame::frame::{
     FrameEncoder, FrameInput, Metrics, TRUNCATED_KEYFRAME_REASON, TableInput, TableView,
 };
-use replay_recording::schema::LAST_COMPLETE;
+use crate::schema::LAST_COMPLETE;
 use replay_columnar::{
     manifest::{self, Manifest, ManifestHeader, SectionRef, Status},
     state::Cell,
@@ -265,7 +265,7 @@ impl FrameWriter {
         let mut absent = Vec::new();
         engine_allocation::reserve(&mut absent, TABLE_COUNT)?;
         for id in TableId::ALL {
-            let kinds = replay_recording::column_kind::columns(id.schema())?;
+            let kinds = crate::column_kind::columns(id.schema())?;
             columns.push(kinds.len());
             let mut writer = TableWriter::new(&kinds)?;
             if LAST_COMPLETE.contains(&id) {

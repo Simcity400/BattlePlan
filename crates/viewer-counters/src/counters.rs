@@ -1266,7 +1266,7 @@ pub fn hour_tables_profiled(
     need: Need,
     carry: &Carry,
     deferred_passes: Option<Arc<dyn AirPasses + Send + Sync>>,
-    spans: &mut viewer_runtime::profiling::BuilderSpans,
+    spans: &mut viewer_gpu::profiling::BuilderSpans,
 ) -> io::Result<HourTables> {
     let carry = need.by_key.then_some(carry);
     let ours = vision.ours();
@@ -1777,13 +1777,13 @@ fn prepare_with(
     let land = tables.land();
 
     faction_pings::faction_pings(inputs, &tables.pings, &mut out);
-    let span = viewer_runtime::profiling::span("pc_bases");
+    let span = viewer_gpu::profiling::span("pc_bases");
     match retained.as_deref_mut() {
         Some(retained) => retained.bases(inputs, frame, tables, &mut out)?,
         None => bases::bases(inputs, frame, &tables.base_hour(), None, &mut out)?,
     }
     drop(span);
-    let span = viewer_runtime::profiling::span("pc_air");
+    let span = viewer_gpu::profiling::span("pc_air");
     if inputs.visibility.priorities == PriorityTable::StrategicAir {
         out.native_air = Some(match &layered.air {
             Some(values) => {
@@ -1815,7 +1815,7 @@ fn prepare_with(
         aggression: &inputs.content.aggression,
         ideology: &ideology,
     };
-    let span = viewer_runtime::profiling::span("pc_naval_context");
+    let span = viewer_gpu::profiling::span("pc_naval_context");
     let context = if units_shown(inputs, tables.peace_conference) {
         Some(NavalContext::cached(frame, sources, &tables.naval)?)
     } else {
@@ -1830,7 +1830,7 @@ fn prepare_with(
         });
     }
     out.naval.countries = Some(Arc::clone(&tables.countries));
-    let span = viewer_runtime::profiling::span("pc_land");
+    let span = viewer_gpu::profiling::span("pc_land");
     let layered_divisions = layered.land.as_ref().map(|stacks| match retained.as_deref_mut() {
         Some(retained) => retained.divisions(stacks),
         None => Arc::new(land::division_counters_of(stacks)),
@@ -1875,7 +1875,7 @@ fn prepare_with(
         }
     }
     out.report.grouping_gaps = grouping_gaps.into_inner();
-    let span = viewer_runtime::profiling::span("pc_ports");
+    let span = viewer_gpu::profiling::span("pc_ports");
     if let Some(retained) = retained {
         retained.ports(
             inputs,
@@ -2084,12 +2084,12 @@ impl PreparedCounters {
         &mut self,
         inputs: &CounterInputs<'_>,
         time: f32,
-        owners: viewer_runtime::profiling::FrameOwners,
+        owners: viewer_gpu::profiling::FrameOwners,
         naval: &mut naval_windows::Windows,
         pings: &mut PoolView,
         bases: &mut BaseView,
         land_combats: &mut land_windows::View,
-    ) -> io::Result<Option<viewer_runtime::profiling::OwnerSample>> {
+    ) -> io::Result<Option<viewer_gpu::profiling::OwnerSample>> {
         let Self {
             fixed,
             land,
@@ -2137,13 +2137,13 @@ impl PreparedCounters {
             let report = &mut *report;
             move || {
                 owners.measure("counters_branch", || {
-                    let span = viewer_runtime::profiling::span("dc_pings");
+                    let span = viewer_gpu::profiling::span("dc_pings");
                     native_pings.draw(inputs, pings, time, countries, ping_batch, report);
                     drop(span);
-                    let span = viewer_runtime::profiling::span("dc_bases");
+                    let span = viewer_gpu::profiling::span("dc_bases");
                     native_bases.draw(inputs, bases, time, held_countries, base_batch, report);
                     drop(span);
-                    let _span = viewer_runtime::profiling::span("dc_land_combats");
+                    let _span = viewer_gpu::profiling::span("dc_land_combats");
                     native_land_combats.draw(
                         inputs,
                         land_combats,
@@ -2162,7 +2162,7 @@ impl PreparedCounters {
             let missing_owners = &mut *missing_owners;
             let at_sea = &mut at_sea;
             move || {
-                let _span = viewer_runtime::profiling::span("dc_land");
+                let _span = viewer_gpu::profiling::span("dc_land");
                 match land.as_mut() {
                     Some(land) => land.draw(inputs, batch, land_report, missing_owners, at_sea),
                     None => Ok(Vec::new()),
@@ -2174,7 +2174,7 @@ impl PreparedCounters {
         let columns = columns?;
         drawn_columns.clone_from(&columns);
         {
-            let _span = viewer_runtime::profiling::span("dc_naval");
+            let _span = viewer_gpu::profiling::span("dc_naval");
             let plates: Vec<_> = at_sea
                 .iter()
                 .filter_map(|plate| {
@@ -2215,7 +2215,7 @@ impl PreparedCounters {
         }
         *drawn_at_sea = at_sea;
         batch.quads.extend_from_slice(&fixed.counters.quads);
-        let span = viewer_runtime::profiling::span("dc_air");
+        let span = viewer_gpu::profiling::span("dc_air");
         let empty_air = air_missions::Prepared::default();
         fixed.native_air.as_deref().unwrap_or(&empty_air).draw(
             inputs,

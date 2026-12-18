@@ -2,8 +2,7 @@
 use engine_sites::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029f_1810);
 pub const TECHNOLOGY_HANDLE: usize = 0x08;
-pub const STATUS: usize = 0x10;
-pub const TECHNOLOGY: usize = 0x18;
+pub use engine_native_parts::cresearch_slot_layout::{STATUS, TECHNOLOGY};
 pub const BANKED_DAYS: usize = 0x20;
 pub const APPLIED_DAYS: usize = 0x28;
 pub const RESEARCH_SPEED: usize = 0x38;

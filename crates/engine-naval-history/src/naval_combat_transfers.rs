@@ -2,7 +2,8 @@
 use engine_sites::Rva;
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use engine_native::{cgame_state, cland_combat, cnaval_combat};
-use engine_native_parts::{cland_border_war_combat, creference_registry::HeaderResolver};
+use engine_native_parts::cland_border_war_combat;
+use engine_native::creference_registry::HeaderResolver;
 use crate::cnaval_unit_transfer;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -280,10 +281,8 @@ fn walk_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use engine_native::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     use engine_native_memory::memory::SliceMemory;
 
     const STATE: usize = 0x1000;

@@ -10,6 +10,8 @@ use crate::{cair_base, cair_wing, cstrategic_air, cstrategic_air_manager};
 use engine_native_parts::cair_wing_pool;
 use engine_native::{ccountry, cfleet};
 use engine_sites::Rva;
+pub use engine_native::game_score_country::read_slot_zero;
+use engine_native::game_score_country::{field, vtable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AirState {
@@ -66,32 +68,6 @@ pub struct CountryCapture {
     pub fleet_required: usize,
     pub slot_zero_null: bool,
     pub slot_zero_refusal: Option<&'static str>,
-}
-
-fn field<T: engine_native_memory::memory::Raw>(
-    memory: &impl Memory,
-    pointer: usize,
-    offset: usize,
-    error: &'static str,
-) -> Result<T, &'static str> {
-    pointer
-        .checked_add(offset)
-        .and_then(|at| read(memory, at))
-        .ok_or(error)
-}
-
-fn vtable(
-    memory: &impl Memory,
-    base: usize,
-    pointer: usize,
-    rva: Rva,
-    error: &'static str,
-) -> Result<(), &'static str> {
-    let expected = engine_sites::at(base, rva).ok_or(error)?;
-    if pointer == 0 || read::<u64>(memory, pointer) != Some(expected as u64) {
-        return Err(error);
-    }
-    Ok(())
 }
 
 pub fn walk_country_inputs(
@@ -228,39 +204,6 @@ fn walk_country_inputs_buffer(
         slot_zero_null,
         slot_zero_refusal,
     }
-}
-
-pub fn read_slot_zero(
-    memory: &impl Memory,
-    base: usize,
-    countries: Array,
-) -> Result<Option<engine_native_memory::country_identity::Country>, &'static str> {
-    let pointer = countries
-        .element(0, 8)
-        .and_then(|at| read::<u64>(memory, at))
-        .and_then(|pointer| usize::try_from(pointer).ok())
-        .ok_or("game score country slot zero pointer unreadable")?;
-    if pointer == 0 {
-        return Ok(None);
-    }
-    vtable(
-        memory,
-        base,
-        pointer,
-        ccountry::VTABLE_RVA,
-        "game score country slot zero vtable mismatch",
-    )?;
-    let id = field(
-        memory,
-        pointer,
-        ccountry::ID,
-        "game score country slot zero identity unreadable",
-    )?;
-    Ok(Some(engine_native_memory::country_identity::Country {
-        pointer,
-        canonical_slot: 0,
-        id,
-    }))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

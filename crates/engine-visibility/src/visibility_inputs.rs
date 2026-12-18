@@ -8,7 +8,7 @@ use engine_native_memory::{
 };
 use engine_native::{ccountry, cgame_state, cstate};
 use crate::dlc_feature_state;
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 use engine_sites::Rva;
 
 pub const UNIT_MODIFIER: u32 = crate::modifier_keys::INTEL_FROM_COMBAT_FACTOR;
@@ -87,7 +87,7 @@ pub fn countries_buffer_with(
                 .ok_or("country modifier address overflow")?;
             let raw = lookup(country, accumulator)?;
             let value = if raw.present {
-                engine_native_parts::modifier_definition::effective(memory, base, UNIT_MODIFIER, raw.raw)?
+                engine_native::modifier_definition::effective(memory, base, UNIT_MODIFIER, raw.raw)?
             } else {
                 0
             };

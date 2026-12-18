@@ -34,7 +34,7 @@ pub fn fixture() -> Vec<u8> {
         ccountry,
         cequipment_variant::{self, pool as cequipment_variant_pool},
     };
-    use engine_native_parts::equipment_entry;
+    use engine_native::equipment_entry;
     let mut bytes = vec![0; 0x40000];
     header(
         &mut bytes,
@@ -176,7 +176,7 @@ pub fn fixture() -> Vec<u8> {
         }
     }
     for (variant, id) in [(VARIANT, 11u32), (VARIANT2, 12u32)] {
-        p64(&mut bytes, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        p64(&mut bytes, variant, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         p64(
             &mut bytes,
             variant + 8,

@@ -248,6 +248,14 @@ pub fn key_names_source(defines: DefinesRead) -> impl Fn(&ResolvedLayers) -> io:
     move |layers: &ResolvedLayers| Ok(layers.key_names(defines)? as SharedKeyNames)
 }
 
+pub fn shared_key_names(layers: &ResolvedLayers) -> io::Result<SharedKeyNames> {
+    Ok(layers.key_names(content_reader_defines::defines::read)? as SharedKeyNames)
+}
+
+pub fn trigger_names(layers: &ResolvedLayers) -> io::Result<Arc<KeyNames>> {
+    layers.trigger_key_names(content_reader_defines::defines::read)
+}
+
 pub trait KeyNamesExt {
     fn key_names(&self, defines: DefinesRead) -> io::Result<Arc<KeyNameProducts>>;
     fn key_name_products(&self, defines: DefinesRead) -> io::Result<Arc<KeyNameProducts>>;

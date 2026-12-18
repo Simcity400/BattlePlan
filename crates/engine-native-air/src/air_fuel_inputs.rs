@@ -1,3 +1,4 @@
+pub use engine_native_parts::air_fuel_inputs_layout::*;
 
 use engine_native_memory::{
     Memory,
@@ -7,14 +8,8 @@ use engine_native_memory::{
     read_slice,
     walk::Buffer,
 };
-use engine_native_parts::{
-    air_fuel_defines as defines,
-    cequipment_module,
-    creference_registry::ScopedResolver,
-    cstrategic_region,
-    csub_unit_definition,
-    modifier_accumulator,
-};
+use engine_native_parts::{air_fuel_defines as defines, cequipment_module};
+use engine_native::{creference_registry::ScopedResolver, cstrategic_region, csub_unit_definition, modifier_accumulator};
 use crate::{air_mission, cace, cair_base, cair_wing, cstrategic_air};
 use engine_native::{
     ccountry,
@@ -63,7 +58,6 @@ const FUEL_KEY: u32 = 0x19e;
 const ACE_KEY: u32 = engine_executable::modifier_keys::ACE_EFFECTIVENESS_FACTOR;
 const MAXIMUM_MISSIONS: usize = 18;
 const MISSION_PLANES: usize = 0x170;
-pub const SUBTYPE_CAPACITIES: usize = 0x600;
 #[cfg(test)]
 const SHIP_CARRIER_CACHE: usize = cship::MODULE_PREDICATE;
 const MODULE_CARRIER_FLAG: usize = 0x2d0;
@@ -657,7 +651,7 @@ impl<'a, M: Memory> Reader<'a, M> {
                 .element(index, 16)
                 .ok_or("carrier host variant address overflow")?;
             let variant = pointer(self.memory, entry, 0)?;
-            engine_native_parts::equipment_variant_identity::identity(self.memory, self.base, variant)?;
+            engine_native::equipment_variant_identity::identity(self.memory, self.base, variant)?;
             let modules = array(self.memory, variant, cequipment_variant::MODULES + 8, 16)?;
             for index in 0..modules.count {
                 let entry = modules

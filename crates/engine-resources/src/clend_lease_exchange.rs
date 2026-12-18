@@ -8,7 +8,7 @@ use engine_native_memory::{
 };
 use crate::{allocation, ccountry_resources};
 use engine_native::{ccountry, cequipment_variant::pool};
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x02a9_9cf8);
@@ -290,7 +290,7 @@ fn walk_inner(
     };
     let exchange_vtable = relocate(VTABLE_RVA)?;
     let pool_vtable = relocate(pool::VTABLE_RVA)?;
-    let variant_vtable = relocate(engine_native_parts::equipment_variant_identity::VTABLE_RVA)? as usize;
+    let variant_vtable = relocate(engine_native::equipment_variant_identity::VTABLE_RVA)? as usize;
     let countries = ccountry::Reader::new(memory, base, game_state)?;
     let mut found = false;
     let mut pointer_bytes = [0_u8; BATCH * 8];
@@ -371,7 +371,7 @@ fn walk_inner(
                             return Err("lend-lease pool variant unreadable");
                         }
                         let handle =
-                            engine_native_parts::equipment_variant_identity::identity_from_header(variant_vtable, identity)?;
+                            engine_native::equipment_variant_identity::identity_from_header(variant_vtable, identity)?;
                         rows[*len] = Row {
                             giver: country.id,
                             exchange,

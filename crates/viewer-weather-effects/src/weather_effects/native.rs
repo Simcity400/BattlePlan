@@ -164,14 +164,14 @@ impl EntitySimulations {
         entities: &BTreeMap<String, (f32, Vec<Emitter>)>,
         events: &[viewer_models::entity_animation::Event],
     ) -> io::Result<()> {
-        let reset_span = viewer_runtime::profiling::span("entity_reset");
+        let reset_span = viewer_gpu::profiling::span("entity_reset");
         for runtimes in self.0.values_mut() {
             for runtime in runtimes.values_mut() {
                 runtime.seen = None;
             }
         }
         drop(reset_span);
-        let register_span = viewer_runtime::profiling::span("entity_register");
+        let register_span = viewer_gpu::profiling::span("entity_register");
         let mut failure = None;
         'events: for (at, event) in events.iter().enumerate() {
             let Some(name) = &event.definition.particle else {
@@ -211,7 +211,7 @@ impl EntitySimulations {
             }
         }
         drop(register_span);
-        let advance_span = viewer_runtime::profiling::span("entity_advance");
+        let advance_span = viewer_gpu::profiling::span("entity_advance");
         {
             for (name, runtimes) in self.0.iter_mut() {
                 let Some((scale, emitters)) = entities.get(name) else {
@@ -275,7 +275,7 @@ impl EntitySimulations {
         if let Some(error) = failure {
             return Err(error);
         }
-        let _retire_span = viewer_runtime::profiling::span("entity_retire");
+        let _retire_span = viewer_gpu::profiling::span("entity_retire");
         let alive = |runtime: &EntityRuntime| {
             runtime.seen.is_some()
                 && (runtime.simulation.emitting || !runtime.simulation.particles.is_empty())
@@ -838,7 +838,7 @@ impl Renderer {
         inputs: Inputs<'_>,
         packets: &[DrawPacket],
     ) -> io::Result<()> {
-        let _profile = viewer_runtime::profiling::thread_span("weather_prepare_lower");
+        let _profile = viewer_gpu::profiling::thread_span("weather_prepare_lower");
         let mut planned_uploads = std::mem::take(&mut self.packing);
         planned_uploads.clear_view();
         let mut applied = Applied::default();
@@ -898,7 +898,7 @@ impl Renderer {
             if packet.instances.is_empty() {
                 cached_ids.push(0);
             } else {
-                let _profile = viewer_runtime::profiling::thread_span("weather_technique");
+                let _profile = viewer_gpu::profiling::thread_span("weather_technique");
                 cached_ids.push(self.techniques.get(&self.effect, &packet.descriptor)?);
             }
         }
@@ -1106,7 +1106,7 @@ impl Renderer {
                 })
                 .map(|last| &last.pass);
             let template = if trail.is_some() { &strip } else { &list };
-            let profile = viewer_runtime::profiling::thread_span("weather_native_draw_setup");
+            let profile = viewer_gpu::profiling::thread_span("weather_native_draw_setup");
             let submission = self.retained.prepare_with_cache(
                 arena,
                 format_args!("particle {name}"),

@@ -63,7 +63,7 @@ fn parked_callback_handoff(unwind: PublicationUnwind) {
     executor.set_on_completed(super::super::completed);
     let inputs = Arc::new(PresentationInputs::new(&executor, &Arc::default()));
     let store = division_presentation::held_store::Slot::new(Box::new(
-        collector_division_parts::attack_stats::ArmyStatStore::new(),
+        collector_divisions::attack_stats::ArmyStatStore::new(),
     ))
     .unwrap();
     let older = store.take().unwrap();

@@ -589,7 +589,7 @@ impl engine_native_memory::Memory for ScalarBatchMemory<'_> {
 
 fn presentation_fixture() -> PresentationMemory {
     use crate::{cgame_state, cunit, cprovince::definition as definition};
-    use engine_native_parts::csub_unit_definition as stats;
+    use crate::csub_unit_definition as stats;
     let mut bytes = fixture();
     bytes.resize(0x20000, 0);
     for army in [A1, A2, A3] {
@@ -699,13 +699,13 @@ fn normal_route_fixture() -> PresentationMemory {
         T1 + creferenced_division_template::PRIORITY_UNIT,
         0x1a000,
     );
-    p64(b, 0x1a000, engine_native_parts::csub_unit_definition::VTABLE_RVA.0 as u64);
+    p64(b, 0x1a000, crate::csub_unit_definition::VTABLE_RVA.0 as u64);
     p64(b, C1 + ccountry::DIPLOMACY_STATUS, 0x1b000);
     array(b, C1 + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, 0x1c000, 1);
     p32(b, 0x1c000, 0x2b);
     p64(b, 0x1c008, 10_001);
     memory.globals.insert(
-        engine_native_parts::modifier_definition::TABLE_RVA.0,
+        crate::modifier_definition::TABLE_RVA.0,
         0x1d000_u64.to_le_bytes().to_vec(),
     );
     memory.globals.insert(
@@ -1288,7 +1288,7 @@ fn owned_movement_admits_every_route_and_ignores_private_status_fault() {
 
 #[test]
 fn only_moving_divisions_read_their_authenticated_stat_block_base_speed() {
-    use engine_native_parts::csub_unit_definition as stats;
+    use crate::csub_unit_definition as stats;
     const STATIONARY: usize = 0x19000;
     const STATS: usize = 0x11000;
     const FOREIGN_STATS: usize = 0x1b000;
@@ -1523,7 +1523,8 @@ fn movement_routes_are_whole_and_keep_whole_row_capacity() {
 
 #[test]
 fn division_status_keeps_the_model_number_and_camouflage_and_fails_only_that_field() {
-    use engine_native_parts::{acclimatization_category, acclimatization_data};
+    use crate::acclimatization_category;
+    use engine_native_parts::acclimatization_data;
     let mut memory = presentation_fixture();
     p32(
         &mut memory.bytes,
@@ -1609,7 +1610,7 @@ fn division_status_keeps_the_model_number_and_camouflage_and_fails_only_that_fie
     entry(&mut memory, 0, 0x16100, 7_499_999);
     entry(&mut memory, 1, 0x16200, 7_000_000);
     let mut unread = super::StatusPacket::with_capacities(super::StatusCapacities {
-        modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity {
+        modifiers: crate::modifier_accumulator::SnapshotCapacity {
             nodes: 1,
             entries: 1,
         },
@@ -1652,7 +1653,7 @@ fn division_status_keeps_the_model_number_and_camouflage_and_fails_only_that_fie
 #[test]
 fn division_status_move_flags_read_exile_and_exfiltration_and_bans_are_their_own_read() {
     use crate::{carmy_leader, cunit, cunit_leader};
-    use engine_native_parts::csub_unit_definition as stats;
+    use crate::csub_unit_definition as stats;
     const LEADER: usize = 0x20000;
     let mut memory = presentation_fixture();
     memory.bytes.resize(0x40000, 0);
@@ -1738,7 +1739,7 @@ fn division_status_move_flags_read_exile_and_exfiltration_and_bans_are_their_own
         p64(b, data + 40, 0);
     }
     memory.globals.insert(
-        engine_native_parts::modifier_definition::TABLE_RVA.0,
+        crate::modifier_definition::TABLE_RVA.0,
         0x22000_u64.to_le_bytes().to_vec(),
     );
     assert_eq!(run(&memory), (rows, base_flags));
@@ -2179,7 +2180,7 @@ fn status_packet_preserves_raw_maxima_through_owned_projection() {
     let source = presentation_source()[0];
     p64(
         &mut memory.bytes,
-        0x11000 + engine_native_parts::csub_unit_definition::MAXIMUM_STRENGTH,
+        0x11000 + crate::csub_unit_definition::MAXIMUM_STRENGTH,
         99,
     );
     let mut seeds = [super::DivisionSeed {
@@ -2189,7 +2190,7 @@ fn status_packet_preserves_raw_maxima_through_owned_projection() {
     }];
     super::capture_division_seeds(&memory, &mut seeds);
     let mut first = super::StatusPacket::with_capacities(super::StatusCapacities {
-        modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity {
+        modifiers: crate::modifier_accumulator::SnapshotCapacity {
             nodes: 1,
             entries: 1,
         },
@@ -2205,11 +2206,11 @@ fn status_packet_preserves_raw_maxima_through_owned_projection() {
     assert_eq!(first.project(&mut first_rows), first.outcome());
     p64(
         &mut memory.bytes,
-        0x11000 + engine_native_parts::csub_unit_definition::MAXIMUM_STRENGTH,
+        0x11000 + crate::csub_unit_definition::MAXIMUM_STRENGTH,
         50,
     );
     let mut second = super::StatusPacket::with_capacities(super::StatusCapacities {
-        modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity {
+        modifiers: crate::modifier_accumulator::SnapshotCapacity {
             nodes: 1,
             entries: 1,
         },
@@ -2389,7 +2390,8 @@ fn exercise_level_gates_honor_ai_stop_at_maximum_and_wrapping_manpower() {
 
 #[test]
 fn attrition_counter_uses_effective_country_modifier_and_rejects_unknown_feature_gates() {
-    use engine_native_parts::{modifier_definition as metadata, modifier_entry};
+    use crate::modifier_definition as metadata;
+    use engine_native_parts::modifier_entry;
     let mut memory = presentation_fixture();
     array(
         &mut memory.bytes,
@@ -2483,7 +2485,7 @@ fn attrition_counter_uses_effective_country_modifier_and_rejects_unknown_feature
 #[test]
 fn presentation_supporting_reads_authenticate_maxima_country_sets_and_player_fallback() {
     use crate::{cgame_state, cland_combatant};
-    use engine_native_parts::csub_unit_definition as stats;
+    use crate::csub_unit_definition as stats;
         let mut memory = presentation_fixture();
     p64(
         &mut memory.bytes,
@@ -2516,8 +2518,8 @@ fn presentation_supporting_reads_authenticate_maxima_country_sets_and_player_fal
     assert!(cland_combatant::contains_country(&memory, 0, GS, 0x17000, 2).is_err());
     array(&mut memory.bytes, GS + cgame_state::HUMAN_STATUS, 0, 0);
     array(&mut memory.bytes, GS + 0xf8, 0x19000, 1);
-    p64(&mut memory.bytes, 0x19000, engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64);
-    p32(&mut memory.bytes, 0x19000 + engine_native_parts::chuman_layout::COUNTRY_TAG, 3);
+    p64(&mut memory.bytes, 0x19000, crate::chuman_layout::VTABLE_RVA.0 as u64);
+    p32(&mut memory.bytes, 0x19000 + crate::chuman_layout::COUNTRY_TAG, 3);
     assert_eq!(
         cgame_state::autonomous_country(&memory, 0, GS, 1),
         Ok(false)
@@ -2610,7 +2612,7 @@ fn division_seeds_gather_supply_days_bypass_and_fuel() {
 #[test]
 fn strategic_action_owned_movement_matches_direct_and_withholds_only_the_glyph() {
     use crate::{cstate, cunit};
-    use engine_native_parts::modifier_definition;
+    use crate::modifier_definition;
     use engine_executable::modifier_keys as keys;
     const STATE: usize = 0x1a000;
     const BUCKET: usize = 0x1b000;
@@ -2713,7 +2715,7 @@ mod unit_combat_reference_tests;
 
 #[test]
 fn movement_speed_keys_read_the_priority_sub_unit_then_its_categories_in_order() {
-    use engine_native_parts::csub_unit_definition as unit;
+    use crate::csub_unit_definition as unit;
     const UNIT: usize = 0x1a000;
     const CATEGORIES: usize = 0x2c000;
     let mut memory = normal_route_fixture();
@@ -2812,7 +2814,7 @@ fn exact_organisation_capture_keeps_hostile_later_land_edges_and_independent_ref
     packet.units.push(StatusUnitInputs::default());
     packet
         .maxima
-        .push(engine_native_parts::csub_unit_definition::DivisionMaxima {
+        .push(crate::csub_unit_definition::DivisionMaxima {
             organisation: 1_000_000,
             ..Default::default()
         });
@@ -2930,7 +2932,8 @@ fn status_model_columns(memory: &PresentationMemory) -> Option<super::ModelInput
 
 #[test]
 fn model_inputs_equal_division_status_and_fail_only_their_own_field() {
-    use engine_native_parts::{acclimatization_category, acclimatization_data};
+    use crate::acclimatization_category;
+    use engine_native_parts::acclimatization_data;
     let mut memory = presentation_fixture();
     p32(
         &mut memory.bytes,

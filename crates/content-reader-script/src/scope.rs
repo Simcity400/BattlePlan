@@ -2,7 +2,6 @@
 use content_reader_parser::fixed5::decimal_i32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(replay_spool::Spooled)]
 pub enum Keyword {
     Root,
     This,
@@ -66,7 +65,6 @@ impl Keyword {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
 pub enum Scope {
     State(i32),
     Variable(String),

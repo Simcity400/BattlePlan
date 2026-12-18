@@ -149,16 +149,16 @@ fn demand_advisory(
         let province = pointer(memory, combat, cnaval_combat::PROVINCE)?;
         let region = pointer(memory, province, engine_native::cprovince::STRATEGIC_REGION)?;
         if region != 0 {
-            let template = pointer(memory, region, engine_native_parts::cstrategic_region::TEMPLATE)?;
+            let template = pointer(memory, region, engine_native::cstrategic_region::TEMPLATE)?;
             let capacity = field::<i32>(
                 memory,
                 template,
-                engine_native_parts::cstrategic_region::TEMPLATE_MODIFIERS_CAPACITY,
+                engine_native::cstrategic_region::TEMPLATE_MODIFIERS_CAPACITY,
             )?;
             let count = field::<i32>(
                 memory,
                 template,
-                engine_native_parts::cstrategic_region::TEMPLATE_MODIFIERS_COUNT,
+                engine_native::cstrategic_region::TEMPLATE_MODIFIERS_COUNT,
             )?;
             if count < 0 || capacity < count {
                 return Err("naval demand custom sea count invalid");
@@ -173,11 +173,11 @@ fn demand_advisory(
             )?;
             add(
                 &mut demand.damage_sources,
-                engine_native_naval::naval_side_details::damage_source_demand(memory, side)?,
+                engine_native::naval_side_details::damage_source_demand(memory, side)?,
             )?;
             for offset in [
                 engine_native_parts::naval_side_layout::COUNTRY_COUNT,
-                engine_native_naval::naval_combat_summary_inputs::SECONDARY_COUNTRIES + 0x10,
+                engine_native::naval_combat_summary_inputs::SECONDARY_COUNTRIES + 0x10,
             ] {
                 let count = usize::try_from(field::<i32>(memory, side, offset)?)
                     .map_err(|_| "naval demand country count negative")?;
@@ -245,8 +245,8 @@ fn demand_advisory(
                         )?;
                     }
                     let handle = field(memory, member, engine_native::cfex_member::SHIP_HANDLE)?;
-                    if let Some(ship) = engine_native_parts::creference_registry::resolve(memory, base, handle)? {
-                        use engine_native_naval::naval_ship_modifier_inputs::visit_sources;
+                    if let Some(ship) = engine_native::creference_registry::resolve(memory, base, handle)? {
+                        use engine_native::naval_ship_modifier_inputs::visit_sources;
                         let context = visit_sources::<false>(
                             memory,
                             base,
@@ -307,7 +307,7 @@ fn count_planes(
                     .ok_or("naval demand wing address overflow")?,
                 0,
             )?;
-            if let Some(wing) = engine_native_naval::naval_air_efficiency_inputs::wing(memory, base, handle)? {
+            if let Some(wing) = engine_native::naval_air_efficiency_inputs::wing(memory, base, handle)? {
                 let kills = Array::read(memory, at(wing, engine_sites::after_strength(0x9f8))?, 16)
                     .ok_or("naval demand wing kills invalid")?;
                 add(&mut demand.plane_kills, kills.count as usize)?;
@@ -340,7 +340,7 @@ fn count_base(
     if handle == 0 {
         return Ok(());
     }
-    let Some(pointer) = engine_native_parts::creference_registry::resolve(memory, base, handle)? else {
+    let Some(pointer) = engine_native::creference_registry::resolve(memory, base, handle)? else {
         return Ok(());
     };
     if field::<u64>(memory, pointer, 0)? != key(base, engine_native_parts::cair_base_layout::VTABLE_RVA)? as u64
@@ -349,10 +349,10 @@ fn count_base(
         return Err("naval demand dense base identity mismatch");
     }
     add(&mut demand.dense_bases, 1)?;
-    let containers = array(memory, pointer, engine_native_air::cair_base::REGISTERED_CONTAINERS)?;
+    let containers = array(memory, pointer, engine_native_parts::cair_base_layout::REGISTERED_CONTAINERS)?;
     for index in 0..containers.count {
         let container = element(memory, containers, index)?;
-        let pools = array(memory, container, engine_native_air::ccountry_air_container::POOLS)?;
+        let pools = array(memory, container, engine_native_parts::ccountry_air_container::POOLS)?;
         for index in 0..pools.count {
             let pool = element(memory, pools, index)?;
             add(

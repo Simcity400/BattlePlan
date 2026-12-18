@@ -29,8 +29,8 @@ pub struct Input<'a> {
 pub struct Out {
     pub content_height: f32,
     pub hits: Vec<(Rect, Hit)>,
-    pub nodes: Vec<app_base::access::Node>,
-    pub controls: Vec<app_base::access::Control>,
+    pub nodes: Vec<app_kit::access::Node>,
+    pub controls: Vec<app_kit::access::Control>,
     pub wants: Vec<(Arc<str>, ArtSize)>,
     pub folds: Vec<(Section, f32)>,
 }
@@ -76,7 +76,7 @@ struct Pen<'a, 'b> {
     view: Rect,
     pointer: Option<Spot>,
     hits: Vec<(Rect, Hit)>,
-    nodes: Vec<app_base::access::Node>,
+    nodes: Vec<app_kit::access::Node>,
     wants: Vec<(Arc<str>, ArtSize)>,
     card: Option<Card>,
     sides: Sides<Color>,
@@ -84,7 +84,7 @@ struct Pen<'a, 'b> {
     expanded: &'b BTreeSet<(Section, u8)>,
     menu: Option<Overflow>,
     kit: crate::parts::Kit<'b>,
-    states: Vec<app_base::access::Control>,
+    states: Vec<app_kit::access::Control>,
     clip: ClipId,
     shares: &'b BTreeMap<Section, f32>,
     heights: &'b BTreeMap<Section, f32>,
@@ -175,7 +175,7 @@ impl Pen<'_, '_> {
     }
 
     fn node(&mut self, key: Key, role: egui::accesskit::Role, name: &str, value: Option<String>, bounds: Rect) {
-        self.nodes.push(app_base::access::Node { key, parent: None, role, actionable: matches!(role, egui::accesskit::Role::Button | egui::accesskit::Role::Tab), name: name.to_owned(), value, bounds });
+        self.nodes.push(app_kit::access::Node { key, parent: None, role, actionable: matches!(role, egui::accesskit::Role::Button | egui::accesskit::Role::Tab), name: name.to_owned(), value, bounds });
     }
 
     fn row(&mut self, key: Key, label: &str, values: Sides<String>) {

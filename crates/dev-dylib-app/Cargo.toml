@@ -1,0 +1,26 @@
+[package]
+name = "dev-dylib-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["dylib"]
+doctest = false
+test = false
+bench = false
+
+[features]
+link = [
+    "dev-dylib-viewer/link",
+    "dep:app-runtime",
+]
+
+[dependencies]
+dev-dylib-viewer = { path = "../dev-dylib-viewer", optional = true }
+app-runtime = { workspace = true, optional = true }
+
+[lints]
+workspace = true

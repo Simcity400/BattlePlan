@@ -9,13 +9,9 @@ fn instances<M: Memory + 'static>() {
     );
     black_box(
         crate::extended::plans::Captured::capture_unit_transports
-            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _, _) -> _,
+            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _, _, _) -> _,
     );
     black_box(crate::extended::plans::Fronts::capture as fn(&mut _, &M, _) -> _);
-    black_box(
-        crate::extended::plans::Captured::visit_child_fronts
-            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _) -> _,
-    );
 }
 
 #[cfg(feature = "test-support")]
@@ -23,7 +19,7 @@ fn tested<M: Memory + 'static>() {
     black_box(crate::extended::plans::Capacities::presize_execution as fn(&mut _, &M, _, _) -> _);
     black_box(
         crate::extended::plans::Captured::capture_unit_transports
-            as fn(&mut _, &M, _, _, _, _) -> _,
+            as fn(&mut _, &M, _, _, _, _, _) -> _,
     );
 }
 

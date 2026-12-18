@@ -1125,7 +1125,7 @@ impl SpritePass {
         lazy: &Arc<LazyTextures>,
         format: wgpu::TextureFormat,
     ) -> io::Result<Self> {
-        let pipelines = viewer_runtime::device_shared::shared(device, ("sprites", format), || {
+        let pipelines = viewer_gpu::device_shared::shared(device, ("sprites", format), || {
             SpritePipelines::new(device, format)
         });
         let layout = pipelines.layout.clone();
@@ -1515,7 +1515,7 @@ impl SpritePass {
                 .as_ref()
                 .is_some_and(|retained| retained.matches(batch, size, ui_scale, self.synced));
         let reordered = current && !same && self.retained.is_some() && {
-            let _order = viewer_runtime::profiling::span("sprite_order");
+            let _order = viewer_gpu::profiling::span("sprite_order");
             sort_order(batch, &mut self.scratch.order);
             self.retained.as_ref().is_some_and(|retained| {
                 retained.matches_in_order(batch, &self.scratch.order, size, ui_scale, self.synced)
@@ -1559,7 +1559,7 @@ impl SpritePass {
         self.lazy.mark_drawn(self.drawn_dynamic.iter().copied());
         let moved = (!same && !reordered && current)
             .then(|| {
-                let _span = viewer_runtime::profiling::span("sprite_moved_windows");
+                let _span = viewer_gpu::profiling::span("sprite_moved_windows");
                 self.retained
                     .as_ref()
                     .and_then(|retained| retained.moved_windows(batch, size, ui_scale, self.synced))
@@ -1774,12 +1774,12 @@ impl SpritePass {
         }
         self.window_packets = prev_windows;
         {
-            let _order = viewer_runtime::profiling::span("sprite_order");
+            let _order = viewer_gpu::profiling::span("sprite_order");
             sort_order(batch, &mut order);
         }
-        let emit = viewer_runtime::profiling::span("sprite_emit");
+        let emit = viewer_gpu::profiling::span("sprite_emit");
         if keeps.is_none() {
-            let _warm = viewer_runtime::profiling::thread_span("sprite_warm_static");
+            let _warm = viewer_gpu::profiling::thread_span("sprite_warm_static");
             self.textures.warm_pages(&batch.static_texture_indices());
         }
         frame.clear();
@@ -1838,7 +1838,7 @@ impl SpritePass {
             });
         }
         let screen = at;
-        let fade_pages = viewer_runtime::profiling::thread_span("sprite_fade_pages");
+        let fade_pages = viewer_gpu::profiling::thread_span("sprite_fade_pages");
         let largest = icons
             .iter()
             .filter_map(|icon| icon.fading)
@@ -1854,7 +1854,7 @@ impl SpritePass {
         self.fade.fit(device, &shelves.extents);
         self.fade_pages = shelves.pages;
         fade_pages.finish();
-        let world_icons = viewer_runtime::profiling::thread_span("sprite_emit_world");
+        let world_icons = viewer_gpu::profiling::thread_span("sprite_emit_world");
         for icon in &icons {
             let (placement, target) = match icon.fading {
                 Some(([x, y, width, height], alpha)) => {
@@ -1899,7 +1899,7 @@ impl SpritePass {
             }
         }
         world_icons.finish();
-        let screen_icons = viewer_runtime::profiling::thread_span("sprite_emit_screen");
+        let screen_icons = viewer_gpu::profiling::thread_span("sprite_emit_screen");
         for &index in &order[screen..] {
             let placement = batch.quads[index].zoom.map_or_else(
                 || fade::Placement::identity(size),
@@ -1943,7 +1943,7 @@ impl SpritePass {
             note("sprite.packets_batched", self.prepared[1]);
             self.prepared = [0; 2];
         }
-        let batching = viewer_runtime::profiling::span("sprite_batch");
+        let batching = viewer_gpu::profiling::span("sprite_batch");
         if reuse_kept_windows {
             let stands = keeps.as_deref().expect("keeps is some");
             for now in batch.windows() {
@@ -2033,7 +2033,7 @@ impl SpritePass {
             self.packets.finish();
         }
         drop(batching);
-        let _write = viewer_runtime::profiling::span("sprite_write");
+        let _write = viewer_gpu::profiling::span("sprite_write");
         self.count = frame.len() as u32;
         self.written += self.vertices.write(device, queue, &frame)
             + self.fade_vertices.write(device, queue, &pages)
@@ -2567,7 +2567,7 @@ impl SpritePass {
         (size, scale, clip): ([u32; 2], f32, Option<fade::ClipAffine>),
         page: Option<wgpu::TextureFormat>,
     ) -> Result<shader_pipeline::gpu::batch::Packet, String> {
-        let _span = viewer_runtime::profiling::span("sprite_native");
+        let _span = viewer_gpu::profiling::span("sprite_native");
         let baked = draw.bake.as_ref().map(|bake| {
             self.prepare_bake(device, queue, arena, bake)
                 .map(|view| shader_pipeline::gpu::TextureBinding {
@@ -2688,7 +2688,7 @@ impl SpritePass {
         arena: &shader_pipeline::gpu::Arena,
         bake: &Arc<super::native_shader::draw::Bake>,
     ) -> Result<wgpu::TextureView, String> {
-        let _span = viewer_runtime::profiling::span("sprite_bake");
+        let _span = viewer_gpu::profiling::span("sprite_bake");
         let revision = self.lazy.version();
         let stable = bake.draws.iter().all(self_contained);
         if stable
@@ -2701,7 +2701,7 @@ impl SpritePass {
             cached.diagnostics.credit();
             return Ok(cached.view.clone());
         }
-        let _made = viewer_runtime::profiling::span("sprite_bake_made");
+        let _made = viewer_gpu::profiling::span("sprite_bake_made");
         let [width, height] = bake.size;
         if width == 0 || height == 0 || width.max(height) > device.limits().max_texture_dimension_2d
         {

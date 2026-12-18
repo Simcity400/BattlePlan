@@ -55,7 +55,7 @@ pub(crate) const DOCKYARD_READS: &[Read] = &[
     Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes"))] },
     Read { dataset: &REPAIRS, params: &[] },
     Read { dataset: &LINES, params: &[] },
-    Read { dataset: &native_naval::refit_history::REFIT_HISTORY, params: &[] },
+    Read { dataset: &dataset::refit_history::REFIT_HISTORY, params: &[] },
     Read { dataset: &SPENDING, params: &[("scope", Param::Fixed("dockyard-purposes")), ("at", Param::RangeStart)] },
     Read { dataset: &REPAIRS, params: &[("at", Param::RangeStart)] },
 ];
@@ -440,8 +440,8 @@ fn conversion_moves(beside: &Beside<'_>, owner: &str) -> Moves {
 }
 
 fn refit_moves(beside: &Beside<'_>, owner: &str) -> Moves {
-    use native_naval::refit_history::{FROM, PARENT, SHIPS, SPENT, TO};
-    let Some(Side::Read(state)) = beside.of(&native_naval::refit_history::REFIT_HISTORY) else { return Moves { read: false, by_type: HashMap::new() } };
+    use dataset::refit_history::{FROM, PARENT, SHIPS, SPENT, TO};
+    let Some(Side::Read(state)) = beside.of(&dataset::refit_history::REFIT_HISTORY) else { return Moves { read: false, by_type: HashMap::new() } };
     let t = &state.table;
     let (Some(from), Some(to), Some(ic), Some(parent)) = (t.column(FROM.key), t.column(TO.key), t.column(SPENT.key), t.column(PARENT.key)) else { return Moves { read: false, by_type: HashMap::new() } };
     let ships = t.column(SHIPS.key);

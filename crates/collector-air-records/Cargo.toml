@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-air-records"
 version.workspace = true
@@ -10,7 +11,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-hooks/test-support", "collector-lifetime/test-support", "collector-memory/test-support", "collector-primitives/test-support", "collector-timing/test-support"]
+test-support = ["collector-hooks/test-support", "collector-primitives/test-support", "collector-memory/test-support", "collector-timing/test-support"]
 default = ["air_record_changes"]
 air_record_changes = []
 
@@ -24,7 +25,6 @@ replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
 collector-hooks.workspace = true
-collector-lifetime.workspace = true
 collector-memory.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
@@ -34,7 +34,6 @@ collector-timing.workspace = true
 collector-test-support.workspace = true
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }

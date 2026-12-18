@@ -18,7 +18,7 @@ use std::io;
 pub use replay_data::rows::capture::Pair;
 
 #[cfg(test)]
-use replay_recording::column_kind::columns;
+use crate::column_kind::columns;
 
 #[cfg(test)]
 #[path = "tests.rs"]

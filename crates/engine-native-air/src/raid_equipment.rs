@@ -1,6 +1,6 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
-use engine_native_parts::{allocation_equipment_row, cequipment_type};
+use engine_native::{allocation_equipment_row, cequipment_type};
 use engine_native::cequipment_variant::pool as cequipment_variant_pool;
 use crate::{craid_instance, raid_speed_inputs::{self, Raid}};
 
@@ -160,7 +160,7 @@ pub fn walk_buffer(
                 let variant = if pointer == 0 {
                     0
                 } else {
-                    engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)?
+                    engine_native::equipment_variant_identity::identity(memory, base, pointer)?
                 };
                 let at = start + index as usize;
                 variants[at] = variant;

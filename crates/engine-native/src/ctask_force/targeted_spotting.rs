@@ -5,7 +5,7 @@ use engine_native_memory::{
     read as native_read,
 };
 use crate::{ccountry, cprovince, crelation::status as crelation_status};
-use engine_native_parts::modifier_accumulator;
+use crate::modifier_accumulator;
 use engine_executable::modifier_keys;
 use engine_sites::Rva;
 

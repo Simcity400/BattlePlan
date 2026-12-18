@@ -60,7 +60,7 @@ impl ObserverBoundaryRequest {
                 collector_missions::mission_changes::boundary(invalidate);
                 collector_observers::rail_changes::boundary(invalidate);
                 collector_observers::territory_changes::boundary(invalidate);
-                collector_division_parts::army_stat_changes::boundary(invalidate);
+                collector_divisions::army_stat_changes::boundary(invalidate);
                 collector_observers::country_input_changes::boundary(invalidate);
                 collector_observers::raid_changes::boundary(invalidate);
                 collector_observers::naval_tree_changes::boundary(invalidate);
@@ -151,7 +151,7 @@ impl ObserverBoundaryRequest {
             collector_missions::mission_changes::boundary(true);
             collector_observers::rail_changes::boundary(true);
             collector_observers::territory_changes::boundary(true);
-            collector_division_parts::army_stat_changes::boundary(true);
+            collector_divisions::army_stat_changes::boundary(true);
             collector_observers::country_input_changes::boundary(true);
             collector_observers::raid_changes::boundary(true);
             collector_observers::naval_tree_changes::boundary(true);

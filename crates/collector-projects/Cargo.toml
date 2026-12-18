@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-projects"
 version.workspace = true
@@ -16,7 +17,6 @@ raid_intel_changes = []
 
 [dependencies]
 engine-native-intelligence.workspace = true
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-native-politics.workspace = true
 engine-native-air.workspace = true
@@ -60,7 +60,7 @@ workspace = true
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 collector-projects = { workspace = true, features = ["default", "raid_intel_changes", "test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
@@ -72,7 +72,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 collector-projects = { workspace = true, features = ["default", "raid_intel_changes", "test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }

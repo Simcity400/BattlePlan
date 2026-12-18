@@ -47,8 +47,8 @@ use viewer_unit_reads::railway_gun_counter as guns;
 use viewer_native_gui::sprites::DISABLED;
 use viewer_native_gui::sprites::hovered_layer;
 use viewer_foundation::templates::counter_custom_icon;
-use dashboard_text::table_access::TokenKeys;
-use dashboard_text::table_access::TokenNames;
+use dashboard_tables::table_access::TokenKeys;
+use dashboard_tables::table_access::TokenNames;
 use viewer_runtime::unit_handle::Unit;
 
 fn column_holder(
@@ -259,7 +259,7 @@ impl PreparedLand {
         at_sea: &mut Vec<AtSeaPlate>,
     ) -> io::Result<Vec<Arc<ColumnPlacement>>> {
         {
-            let _span = viewer_runtime::profiling::span("land_tracks");
+            let _span = viewer_gpu::profiling::span("land_tracks");
             let mut history = inputs
                 .movement_history
                 .lock()
@@ -338,7 +338,7 @@ impl PreparedLand {
             count_noted(gaps, STACK_WINDOW, &diagnostics);
         }
         {
-            let _span = viewer_runtime::profiling::span("land_column_order");
+            let _span = viewer_gpu::profiling::span("land_column_order");
             let camera = &inputs.camera;
             let view_projection = camera.view_projection(inputs.viewport);
             let groups = &self.groups;
@@ -359,7 +359,7 @@ impl PreparedLand {
                     .then_with(|| a.cmp(b))
             });
         }
-        let _span = viewer_runtime::profiling::span("land_visible_columns");
+        let _span = viewer_gpu::profiling::span("land_visible_columns");
         let mut ordinal = 0;
         let land_size = inputs
             .assets

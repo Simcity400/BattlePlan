@@ -1,4 +1,4 @@
-use engine_native_parts::cpolitical_party_layout as political_party_layout;
+use crate::cpolitical_party_layout as political_party_layout;
 use engine_native_parts::ccountry_leader_layout as country_leader_layout;
 use engine_native_parts::cpolitical_status_layout as political_status_layout;
 use engine_native_memory::country_identity::{MANPOWER};
@@ -2294,7 +2294,7 @@ pub fn river_crossing_against_with(
     let accumulator = relation
         .checked_add(crate::crelation::status::MODIFIER_ACCUMULATOR)
         .ok_or("movement relation accumulator overflow")?;
-    let value = engine_native_parts::modifier_accumulator::lookup_requested_at(
+    let value = crate::modifier_accumulator::lookup_requested_at(
         memory,
         accumulator,
         engine_executable::modifier_keys::RIVER_CROSSING_FACTOR_AGAINST,
@@ -3359,7 +3359,7 @@ fn volunteer_air_modifier(
     let accumulator = relation
         .checked_add(crate::crelation::status::MODIFIER_ACCUMULATOR)
         .ok_or("volunteer relation modifier address overflow")?;
-    engine_native_parts::modifier_accumulator::requested_effective_at(
+    crate::modifier_accumulator::requested_effective_at(
         memory,
         base,
         accumulator,
@@ -3671,7 +3671,7 @@ fn walk_counter_inputs_inner<'a, M: Memory>(
             }
             let mut merged =
                 [engine_native_memory::modifier_cache::Value::default(); COUNTER_MODIFIER_KEYS.len()];
-            let merged = engine_native_parts::modifier_accumulator::lookup_many(
+            let merged = crate::modifier_accumulator::lookup_many(
                 memory,
                 country.pointer,
                 &COUNTER_MODIFIER_KEYS,

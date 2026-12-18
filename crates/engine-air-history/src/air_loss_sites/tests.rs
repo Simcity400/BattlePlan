@@ -1,7 +1,7 @@
 use super::*;
 use engine_native::cgame_state;
 use engine_native_air::cstrategic_air_manager;
-use engine_native_parts::cstrategic_region;
+use engine_native::cstrategic_region;
 use engine_native_memory::memory::SliceMemory;
 
 const BASE: usize = 0x0001_4000_0000;

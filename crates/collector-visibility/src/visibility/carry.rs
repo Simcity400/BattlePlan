@@ -6,7 +6,7 @@ use engine_native_memory::{
     modifier_cache::Value,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 use engine_visibility::visibility_inputs as native;
 
 #[derive(Clone, Copy)]

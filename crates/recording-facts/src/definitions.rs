@@ -23,7 +23,8 @@ use content_reader_politics::idea_names::{self, CountryLook, IdeaCountry};
 use content_reader_politics::ideas::{IdeaCategory as AuthoredCategory, IdeaContent, IdeaTags, StaticIdea, StaticIdeas};
 use content_reader_politics::names::NameLists;
 use content_reader_script::sub_units::{SubUnit as UnitIndex, SubUnits};
-use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, naming_operands};
+use replay_country_names::country_names::CountryNames;
+use replay_country_names::{NamingAppearance, NamingRows, naming_operands};
 use content_reader_division_names::division_names::Database as DivisionNames;
 use content_reader_events::events::LazyEvents;
 use content_reader_events::on_actions::AceEvents;
@@ -587,13 +588,13 @@ impl Decoded {
         if continuous {
             loaded(from, &self.continuous_focuses, || {
                 let layers = from.layers()?;
-                scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::Continuous))?
+                scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::Continuous, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)))?
                     .map_err(|error| format!("The recording's continuous focuses are unreadable: {error}"))
             })
         } else {
             loaded(from, &self.focuses, || {
                 let layers = from.layers()?;
-                scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::National))?
+                scripted(from, || content_reader_focus::focus::read_static(&layers, FocusDatabase::National, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)))?
                     .map_err(|error| format!("The recording's national focuses are unreadable: {error}"))
             })
         }
@@ -1197,7 +1198,7 @@ impl Decoded {
     }
 
     fn ace_events(&self, from: &dyn Holder) -> Result<&AceEvents, String> {
-        self.read(from, &self.ace_events, "air ace on_actions", AceEvents::load)
+        self.read(from, &self.ace_events, "air ace on_actions", |layers| AceEvents::load(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)))
     }
 
     pub fn focus(&self, from: &dyn Holder, token: &str) -> Result<Option<dataset::definitions::Focus>, String> {
@@ -1722,7 +1723,7 @@ impl Decoded {
     pub fn war_goal_name_prefix(&self, from: &dyn Holder, goal_type: &str) -> Result<String, String> {
         let names = loaded(from, &self.war_names, || {
             let layers = from.layers()?;
-            scripted(from, || content_reader_wargoals::wargoals::read_names(&layers))?.map_err(|error| error.to_string())
+            scripted(from, || content_reader_wargoals::wargoals::read_names(&layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)))?.map_err(|error| error.to_string())
         })?;
         names.prefix(goal_type).map(str::to_owned)
     }

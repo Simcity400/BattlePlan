@@ -153,7 +153,7 @@ pub fn walk_buffer(
         let mut quiet_map = [u8::MAX; BATCH];
         let mut quiet_rosters = [0_u8; BATCH * ROSTER_BYTES];
         let mut single_rosters = [0_u8; ROSTER_BYTES];
-        let mut resolver = engine_native_parts::creference_registry::ScopedResolver::new(base);
+        let mut resolver = engine_native::creference_registry::ScopedResolver::new(base);
         let mut next = 1_u32;
         while next < countries.count() {
             let chunk_start = next;
@@ -458,7 +458,7 @@ pub fn walk_buffer(
                                         || field::<u64>(
                                             memory,
                                             pointer,
-                                            engine_native_intelligence::coperative_leader::IDENTITY,
+                                            engine_native_parts::coperative_leader_layout::IDENTITY,
                                         )? != handle
                                     {
                                         return Err(

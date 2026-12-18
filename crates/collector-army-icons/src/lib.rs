@@ -5,7 +5,6 @@ use collector_extended_support::outcomes::truncated_source;
 use collector_memory::read_accounting;
 use collector_primitives::clock;
 use collector_primitives::table_capture;
-use collector_production::production;
 use collector_projection::table_conversion;
 #[cfg(test)]
 use collector_test_support as _;

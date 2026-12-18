@@ -45,7 +45,7 @@ pub struct Native {
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
     show_hidden: bool,
     memberships: Mutex<HashMap<u64, crate::groups::Held>>,
-    map: Mutex<Option<Result<Arc<viewer::embed::on_reader::OnReader>, String>>>,
+    map: Mutex<Option<Result<Arc<viewer_playback::on_reader::OnReader>, String>>>,
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
 }
 
@@ -330,13 +330,13 @@ impl Native {
         self.tables.run(work)
     }
 
-    pub fn on_reader(&self) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
+    pub fn on_reader(&self) -> Result<Arc<viewer_playback::on_reader::OnReader>, String> {
         let mut slot = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = slot.as_ref() {
             return held.clone();
         }
         let made = match self.main {
-            Some(main) => viewer::embed::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), main)
+            Some(main) => viewer_playback::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), main)
                 .map(Arc::new)
                 .map_err(|why| format!("The map couldn’t read this recording: {why}")),
             None => Err(NO_HISTORY.to_owned()),
@@ -405,11 +405,11 @@ impl Native {
         self.map.lock().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
-    pub fn map_reader(&self, branch: u64) -> Result<Arc<viewer::embed::on_reader::OnReader>, String> {
+    pub fn map_reader(&self, branch: u64) -> Result<Arc<viewer_playback::on_reader::OnReader>, String> {
         if self.main == Some(branch) {
             return self.on_reader();
         }
-        viewer::embed::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), branch).map(Arc::new).map_err(|why| format!("The map couldn’t read this recording: {why}"))
+        viewer_playback::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), branch).map(Arc::new).map_err(|why| format!("The map couldn’t read this recording: {why}"))
     }
 
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {
@@ -455,7 +455,7 @@ impl Native {
     fn make_live(&self, branch: u64) -> Result<(Arc<Live>, dataset::Facts), String> {
         let reader = self.reader().clone();
         let line = reader.line(branch, &self.choices).map_err(|refused| format!("Couldn’t read the recording’s history {branch}: {refused}"))?;
-        let mut facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_base::products::equipment_icon::recorded_pictures(dashboard_live::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands())));
+        let mut facts = dashboard_base::stamps::span("open: recorded facts", || dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(&reader, &line, Some(&self.recorded.identity), self.withheld.as_deref(), self.commands())));
         facts.definitions.hold_caches();
         facts.show_hidden = self.show_hidden;
         let on = Arc::new(OnReader::new(reader, line, facts.clone()));

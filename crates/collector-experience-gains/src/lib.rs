@@ -1,6 +1,6 @@
 
 use collector_hooks::hook;
-use collector_lifetime::world_lifetime;
+use collector_primitives::world_lifetime;
 use collector_memory::read_accounting;
 use collector_memory::terminal as allocation;
 use collector_primitives::clock;

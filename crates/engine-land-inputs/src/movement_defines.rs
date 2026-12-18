@@ -36,11 +36,11 @@ pub const DEFINES: [Define; 11] = [
     wide("air_speed", AIR_SPEED_RVA),
     wide(
         "air_defense_denominator",
-        engine_native_parts::csub_unit_definition::AIR_DEFENSE_DENOMINATOR_RVA,
+        engine_native::csub_unit_definition::AIR_DEFENSE_DENOMINATOR_RVA,
     ),
     wide(
         "air_defense_reduction",
-        engine_native_parts::csub_unit_definition::AIR_DEFENSE_REDUCTION_RVA,
+        engine_native::csub_unit_definition::AIR_DEFENSE_REDUCTION_RVA,
     ),
     wide(
         "out_of_supply_attrition",

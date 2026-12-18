@@ -48,8 +48,8 @@ pub fn accounts(memory: &impl Memory, base: usize, state: usize) -> Result<Array
         return Err("faction account system vtable mismatch");
     }
     system
-        .checked_add(engine_native_parts::cfaction_member_status::ACCOUNTS)
-        .and_then(|at| Array::read(memory, at, engine_native_parts::cfaction_member_status::STRIDE))
+        .checked_add(crate::cfaction_member_status::ACCOUNTS)
+        .and_then(|at| Array::read(memory, at, crate::cfaction_member_status::STRIDE))
         .ok_or("faction account array invalid")
 }
 

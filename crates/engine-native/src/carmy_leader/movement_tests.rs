@@ -134,7 +134,7 @@ impl Fixture {
 }
 impl Memory for Fixture {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-        if address == engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0
+        if address == crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0
             && destination.len() == 4
         {
             destination.copy_from_slice(&self.flags.to_le_bytes());
@@ -214,7 +214,7 @@ fn memoized_selection_matches_seeded_and_reads_group_inputs_once_a_pass() {
             for address in [
                 GROUP + group::LEADER,
                 GROUP + group::HQ_PROVIDER,
-                engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
+                crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
             ] {
                 assert!(memoized.count(address) <= 1, "{fault:?} {address:#x}");
             }
@@ -333,7 +333,7 @@ fn counter_dig_in_factor_keeps_native_one_and_wrapping_commander_modifier() {
     struct Definitions<'a>(&'a Fixture);
     impl Memory for Definitions<'_> {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if address == engine_native_parts::modifier_definition::TABLE_RVA.0 && output.len() == 8 {
+            if address == crate::modifier_definition::TABLE_RVA.0 && output.len() == 8 {
                 output.copy_from_slice(&0x3000_0000_u64.to_le_bytes());
                 return true;
             }
@@ -401,7 +401,7 @@ fn prepared_movement_ranges_preserve_serial_faults_and_shared_admission() {
         Some(GROUP),
         Some(GROUP + group::LEADER),
         Some(LEADER),
-        Some(engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0),
+        Some(crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0),
         Some(GROUP + group::HQ_PROVIDER),
         Some(ROOTS),
         Some(MEMBERS),

@@ -333,7 +333,7 @@ impl CachedContent {
         let state_categories = alongside(threads, || {
             content_reader_state_categories::state_categories::read(layers)
         });
-        let wargoals = alongside(threads, || content_reader_wargoals::wargoals::read(layers));
+        let wargoals = alongside(threads, || content_reader_wargoals::wargoals::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)));
         let name_lists = alongside(threads, || content_reader_politics::names::read(layers));
         let named = alongside(threads, || {
             let key_names = layers.key_names(content_reader_defines::defines::read);

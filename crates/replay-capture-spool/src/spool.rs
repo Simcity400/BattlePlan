@@ -12,7 +12,8 @@ use std::{
 };
 
 use replay_data::{BranchId, Hour, codec::{Decoder, invalid, invalid_static}, format::FormatVersion, identity::SessionStart, rows::{TABLE_COUNT, TableId}};
-use replay_frame::{branches::{BranchStart, Gap}, frame::{Frame, Metrics, TableUpdate}};
+use replay_recording::branches::{BranchStart, Gap};
+use replay_frame::frame::{Frame, Metrics, TableUpdate};
 #[cfg(feature = "journal")]
 use engine_allocation::allocation_error;
 

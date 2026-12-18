@@ -1,6 +1,6 @@
 use crate::map_open::MapSide;
 use viewer_layer_core::playhead_host::{details, mirror::{Mirror, Mirrors}};
-use viewer_layer_core::{layers::Layer, vision::Vision};
+use viewer_layer_core::{layers::Layers, vision::Vision};
 use viewer_layers_forces::{aircraft::Aircraft, orders::Orders, units::Units};
 use viewer_layers_infrastructure::{intel::Intel, strikes::Strikes, trains::Trains};
 use viewer_layers_political::labels::Labels;
@@ -114,7 +114,7 @@ fn facts(side: &MapSide) -> (RowFacts, Vec<String>) {
     (facts, missing)
 }
 
-fn drawn<'a, T: 'static>(side: &MapSide, layers: &'a [Box<dyn Layer>], name: &str) -> Option<&'a T> {
+fn drawn<'a, T: 'static>(side: &MapSide, layers: Layers<'a>, name: &str) -> Option<&'a T> {
     if !side.draws(name) {
         return None;
     }

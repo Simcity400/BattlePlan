@@ -1,6 +1,6 @@
 use super::*;
 use engine_native::cgame_state;
-use engine_native_parts::modifier_definition;
+use engine_native::modifier_definition;
 use std::collections::BTreeMap;
 
 #[derive(Default)]

@@ -461,7 +461,7 @@ fn region_combat(
         .and_then(|accumulator| {
             let mut values =
                 [engine_native_memory::modifier_cache::Value::default(); COMBAT_KEYS.len()];
-            engine_native_parts::modifier_accumulator::lookup_many_at(
+            engine_native::modifier_accumulator::lookup_many_at(
                 memory,
                 accumulator,
                 &COMBAT_KEYS,

@@ -88,7 +88,7 @@ fn shown() -> Option<f64> {
         if fresh(at) {
             return hz;
         }
-        let hz = u64::from(content_reader_settings::settings::display_refresh_hz(None).unwrap_or(0));
+        let hz = u64::from(display_refresh_hz(None).unwrap_or(0));
         UNFOLLOWED.set((hz, now));
         hz
     });
@@ -128,4 +128,39 @@ pub fn fastest() -> f64 {
 
 fn fastest_read(windows: &[(usize, u64)]) -> Option<f64> {
     windows.iter().map(|&(_, read)| read).max().filter(|&read| read != 0).map(|read| read as f64)
+}
+
+#[cfg(windows)]
+pub fn display_refresh_hz(window: Option<usize>) -> Option<u32> {
+    use windows_sys::Win32::Graphics::Gdi::{
+        DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, MONITORINFOEXW,
+        MONITOR_DEFAULTTONEAREST, MonitorFromWindow,
+    };
+    let device = window.and_then(|window| {
+        let mut info = MONITORINFOEXW {
+            monitorInfo: windows_sys::Win32::Graphics::Gdi::MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32,
+                ..Default::default()
+            },
+            szDevice: [0; 32],
+        };
+        let found = unsafe {
+            let monitor = MonitorFromWindow(window as _, MONITOR_DEFAULTTONEAREST);
+            !monitor.is_null()
+                && GetMonitorInfoW(monitor, std::ptr::from_mut(&mut info).cast()) != 0
+        };
+        found.then_some(info.szDevice)
+    });
+    let mut mode = DEVMODEW {
+        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    let name = device.as_ref().map_or(std::ptr::null(), |device| device.as_ptr());
+    let found = unsafe { EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &raw mut mode) } != 0;
+    (found && mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency)
+}
+
+#[cfg(not(windows))]
+pub fn display_refresh_hz(_window: Option<usize>) -> Option<u32> {
+    None
 }

@@ -395,7 +395,7 @@ fn country_policies_keep_cached_names_context_and_selection_score() {
 
 #[test]
 fn policy_cost_modifier_is_the_country_accumulators_effective_entry() {
-    use engine_native_parts::modifier_definition as definitions;
+    use engine_native::modifier_definition as definitions;
     use crate::modifier_keys::MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST as KEY;
     use std::collections::BTreeMap;
     const COUNTRY: usize = 0x1_0000;

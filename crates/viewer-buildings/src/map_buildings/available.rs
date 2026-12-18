@@ -395,7 +395,7 @@ impl AvailableRows {
             let reason = match name {
                 Some(name) => name.reason.clone(),
                 None => {
-                    use dashboard_text::table_access::TokenError;
+                    use dashboard_tables::table_access::TokenError;
                     Retained::new(
                         if row.building_type == 0 {
                             TokenError::Rejected

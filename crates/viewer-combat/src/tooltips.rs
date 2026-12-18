@@ -1153,7 +1153,7 @@ fn naval_flag_hovers(
         .iter()
         .map(|row| (row.id, row.canonical_slot))
         .collect();
-    let names = content_reader_country_names::country_names::CountryNames::read(
+    let names = replay_country_names::read(
         frame,
         &static_content.localisation,
     );

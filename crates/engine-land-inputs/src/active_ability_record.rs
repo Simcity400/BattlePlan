@@ -22,7 +22,8 @@ use engine_native_memory::{
 };
 use crate::cability;
 use engine_native::{carmy_leader, cunit_leader};
-use engine_native_parts::{cnavy_leader, cstrategic_region};
+use engine_native_parts::cnavy_leader;
+use engine_native::cstrategic_region;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

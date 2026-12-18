@@ -15,8 +15,8 @@ use scene_marks::Rect;
 use scene_render::{GlassTier, Renderer, RendererOptions};
 use scene_style::{FamilyStyles, Mode, Scale, Theme, Tokens};
 use scene_text::TextSystem;
-use video_export::readiness::{Readiness, Waiting};
-use video_export::schedule::frame_plan::{
+use video_plan::readiness::{Readiness, Waiting};
+use video_plan::frame_plan::{
     CoverageScope, FramePlan, HourWindow, ParticipantBinding, ParticipantTime, PinSpec, PlacementKey, PlannedFrame, PreviewTarget, RangeSpec, SourceTrack, StillPlanRequest, TrackId, ValidationProfile, VideoPlanRequest, ViewWindowPolicy,
 };
 use video_export::schedule::ScheduleRequest;
@@ -991,7 +991,7 @@ impl FrameCountries {
     }
 
     fn update(&mut self, catalogue: &Catalogue, frame: &PlannedFrame) -> bool {
-        use video_export::schedule::frame_plan::ParticipantState;
+        use video_plan::frame_plan::ParticipantState;
 
         let mut changed = false;
         let countries = self.countries.as_deref();
@@ -1251,7 +1251,7 @@ pub fn need(run: &Run<'_>) -> Result<app_base::export_plan::Need, String> {
 
 pub fn units_of(reader: &crate::io::Reader, branch: u64, slot: u32, from: i32, to: i32) -> Vec<app_base::ui_types::UnitChoice> {
     let native = reader.native();
-    let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
+    let frames = playback_frames::Frames::new(native.reader(), native.choices().clone());
     follow::units(&frames, branch, &follow::unit_hours(from, to), slot)
 }
 
@@ -1952,7 +1952,7 @@ impl SessionProfile {
         settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
         let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
         let pages = app_state::pages::Pages::new(app_state::layout::Catalogue { widgets: settings.widgets.clone(), ..crate::catalogue::build() }, saved);
-        let game = settings.folders.user.as_deref().and_then(|user| dashboard_core::map_settings::read_installed(user, settings.folders.game.as_deref()).ok()).unwrap_or_default();
+        let game = settings.folders.user.as_deref().and_then(|user| content_reader_settings::map_settings::read_installed(user, settings.folders.game.as_deref()).ok()).unwrap_or_default();
         let map = crate::map_settings::resolve(&game, &settings.map.choices);
         let mode = crate::style::theme_mode(&settings, true);
         let protection = crate::publish::Protection::of(Vec::new(), &settings.folders, &app_state::settings::Folders::default());

@@ -47,23 +47,23 @@ fn world() -> Vec<u8> {
         );
         let (party, leader, character) = objects(index);
         word(b, at + 0x1400, party as u64);
-        word(b, party, engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0 as u64);
-        word(b, party + engine_native_parts::cpolitical_party_layout::ID, 7);
+        word(b, party, engine_native::cpolitical_party_layout::VTABLE_RVA.0 as u64);
+        word(b, party + engine_native::cpolitical_party_layout::ID, 7);
         word(
             b,
-            party + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP,
+            party + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP,
             (at + 0x1600) as u64,
         );
         word(b, at + 0x1600, cideology_group::VTABLE_RVA.0 as u64);
         word(b, at + 0x1600 + cideology_group::ID, 7);
         word(
             b,
-            party + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS,
+            party + engine_native::cpolitical_party_layout::COUNTRY_LEADERS,
             (at + 0x1700) as u64,
         );
         word(
             b,
-            party + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS + 8,
+            party + engine_native::cpolitical_party_layout::COUNTRY_LEADERS + 8,
             (1 << 32) | 1,
         );
         word(b, at + 0x1700, leader as u64);

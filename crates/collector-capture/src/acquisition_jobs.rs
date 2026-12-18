@@ -1002,6 +1002,38 @@ pub(crate) struct ShipModelsRequest {
     pub census: collector_map_capture::map_capture::ShipCensus,
     pub details: Option<Arc<ShipDetailsDispatch>>,
 }
+struct TemplateChanges;
+impl collector_divisions::extended::division_presentation::speed_terms::TemplateSequences
+    for TemplateChanges
+{
+    fn core_dependencies(&self) -> Option<(u64, u64)> {
+        collector_division_templates::template_changes::Changes::core_dependencies(
+            &collector_division_templates::template_changes::Observer,
+        )
+    }
+    fn sequence(&self, template: usize) -> Option<(u64, u64)> {
+        collector_division_templates::template_changes::Changes::sequence(
+            &collector_division_templates::template_changes::Observer,
+            template,
+        )
+    }
+}
+
+pub(crate) struct IntelEmbedded;
+impl collector_production_daily::industrial_organisations::EmbeddedCertificates for IntelEmbedded {
+    fn offer(&self, organisations: usize) {
+        collector_intel::variable_changes::offer_embedded(organisations);
+        collector_intel::flag_changes::offer_embedded(organisations);
+    }
+    fn variables(&self, store: usize) -> Option<(u64, u64, u64)> {
+        collector_intel::variable_changes::embedded_certificate(store)
+    }
+    fn flags(&self, store: usize) -> Option<(u64, u64)> {
+        use collector_intel::flag_changes::Changes;
+        collector_intel::flag_changes::Observer.sequence(store)
+    }
+}
+
 pub(crate) struct ShipModelDetailsRequest {
     pub countries: engine_allocation::SharedBox<engine_native_intelligence::country_memory::Cache>,
     pub context: ship_models::CaptureContext,
@@ -1187,7 +1219,9 @@ pub(crate) enum Job {
     Session(SessionRequest),
     Weather(WeatherRequest),
     Radar(RadarRequest),
-    MapCombats(map_capture::CombatRequest),
+    MapCombats(
+        map_capture::CombatRequest<collector_land_events::extended::combat_progress::Captured>,
+    ),
     ObserverBoundary(crate::extended::observer_boundary::ObserverBoundaryRequest),
     EventFeedSeal(collector_ledger_tables::event_feed::Captured),
     FinalInputs(crate::extended::FinalInputsRequest),
@@ -2937,6 +2971,7 @@ fn run_with_memory(
                 request.hour,
                 request.force_full,
                 lanes,
+                &IntelEmbedded,
                 &mut |parts| workers.industrial_organisations(parts, memory, base, countries),
             );
             Report::IndustrialOrganisations(IndustrialOrganisationsReport { ticks })
@@ -3207,11 +3242,16 @@ fn run_with_memory(
                 None,
                 None,
             );
+            let inputs = request.inputs.as_deref();
             let cost = request.plans.capture_unit_transports(
                 &cached,
                 request.base,
                 request.game_state,
-                request.inputs.as_deref(),
+                inputs.map_or(&[], collector_divisions::division_census::UnitInputs::seeds),
+                inputs.map_or(
+                    collector_extended_support::outcomes::MISSING,
+                    collector_divisions::division_census::UnitInputs::outcome,
+                ),
                 &request.packs.orders,
             );
             request.packs.ticks[replay_data::rows::TableId::DivisionMovement.index()] += cost;
@@ -3309,7 +3349,10 @@ fn run_with_memory(
                 &cached,
                 request.base,
                 request.orders.roots(),
-                request.group_source.as_ref(),
+                request
+                    .group_source
+                    .as_ref()
+                    .map(|job| move || naval_history::OrderGroupSource::new(job)),
             );
             Report::ChildFronts(OrdersReport)
         }
@@ -3487,7 +3530,7 @@ fn run_with_memory(
                         .inputs
                         .as_deref()
                         .map_or(&[], |inputs| inputs.seeds()),
-                    &collector_division_parts::army_stat_changes::Observer,
+                    &collector_divisions::army_stat_changes::Observer,
                 );
             Report::PresentationStatus(
                 collector_primitives::clock::qpc()
@@ -3547,6 +3590,7 @@ fn run_with_memory(
                     ),
                 },
                 None,
+                &TemplateChanges,
             ))
         }
         Job::PresentationMovement(request) => {

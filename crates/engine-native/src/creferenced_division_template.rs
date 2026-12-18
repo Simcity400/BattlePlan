@@ -72,14 +72,15 @@ pub struct Settings {
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
+    memory::{RecordField, RecordLayout, RecordSources, postern_fields},
     msvc_string::{self, Descriptor},
     read,
     read_slice,
     walk::{Buffer, Outcome},
 };
+use crate::postern_layout::PosternLayout;
 use crate::ccountry;
-use engine_native_parts::csub_unit_definition as subunit;
+use crate::csub_unit_definition as subunit;
 
 pub const PRIORITY_UNIT: usize = COMPOSITION + 0x190;
 pub const CATEGORY_UNIT: usize = COMPOSITION + 0x198;
@@ -2215,7 +2216,7 @@ fn walk_icons_scoped(
                     pointers(memory, exclusions, first, &mut excluded[..batch])?;
                     for &variant in &excluded[..batch] {
                         variants[result.variants_len] =
-                            engine_native_parts::equipment_variant_identity::identity(memory, base, variant)?;
+                            crate::equipment_variant_identity::identity(memory, base, variant)?;
                         result.variants_len += 1;
                     }
                 }
@@ -2297,8 +2298,8 @@ fn walk_icons_scoped(
                         let vtable = word(&identity, 0);
                         let is =
                             |rva| engine_sites::at(base, rva).map(|p| p as u64) == Some(vtable);
-                        if !is(engine_native_parts::cequipment_type::VTABLE_RVA)
-                            && !is(engine_native_parts::cequipment_type::NULL_VTABLE_RVA)
+                        if !is(crate::cequipment_type::VTABLE_RVA)
+                            && !is(crate::cequipment_type::NULL_VTABLE_RVA)
                         {
                             return Err("template forbidden equipment identity mismatch");
                         }

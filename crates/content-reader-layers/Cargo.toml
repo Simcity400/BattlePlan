@@ -23,7 +23,6 @@ engine-executable.workspace = true
 job-priority.workspace = true
 miniz_oxide = "0.9"
 replay-identity.workspace = true
-replay-spool.workspace = true
 rmp-serde.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

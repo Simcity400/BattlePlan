@@ -15,10 +15,10 @@ bench = false
 workspace = true
 
 [dependencies]
+game-base.workspace = true
 serde = { workspace = true, features = ["derive"] }
 content-reader-parser.workspace = true
 engine-executable.workspace = true
-replay-spool.workspace = true
 synthetic-game = { workspace = true, optional = true }
 
 [features]

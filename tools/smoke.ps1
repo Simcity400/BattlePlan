@@ -188,7 +188,7 @@ function Get-GameBuildDefinition([string]$Source, [string]$Constant) {
     $name = if ($alias.Success) { $alias.Groups[1].Value } else { $Constant }
     $declaration = [regex]::Escape("pub const ${name}: Build = Build {")
     $build = [regex]::Match($Source, "(?m)^$declaration" + '\s*version: "([^"]+)",\s*exe_size: ([\d_]+),\s*exe_sha256: \[([^\]]+)\]')
-    if (-not $build.Success) { throw "$Constant not found in crates/engine-executable/src/build.rs." }
+    if (-not $build.Success) { throw "$Constant not found in crates/engine-build/src/lib.rs." }
     [pscustomobject]@{
         Version = $build.Groups[1].Value
         Size = [int64]($build.Groups[2].Value -replace '_', '')
@@ -197,7 +197,7 @@ function Get-GameBuildDefinition([string]$Source, [string]$Constant) {
 }
 
 function Get-GameBuild([string]$Path) {
-    $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\engine-executable\src\build.rs'))
+    $source = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent $PSScriptRoot) 'crates\engine-build\src\lib.rs'))
     Resolve-GameBuild $source ([IO.File]::ReadAllBytes($Path))
 }
 

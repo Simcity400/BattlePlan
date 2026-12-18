@@ -12,8 +12,9 @@ use engine_native::{
     cstate,
     cweather_manager::{self, province_weather as sweather_per_province},
 };
-use engine_native_politics::cdiplomacy_status;
-use engine_native_parts::{csub_unit_definition, cterrain_type, modifier_accumulator};
+use engine_native::cdiplomacy_status;
+use engine_native::{csub_unit_definition, modifier_accumulator};
+use engine_native_parts::cterrain_type;
 use crate::modifier_keys;
 use engine_sites::{Rva, after_strength};
 
@@ -782,7 +783,7 @@ fn terrain(
                 continue;
             }
             let variant = field::<u64>(memory, entry, 0)? as usize;
-            identity(memory, base, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA)?;
+            identity(memory, base, variant, engine_native::equipment_variant_identity::VTABLE_RVA)?;
             let values = field::<u64>(
                 memory,
                 variant,

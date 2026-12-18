@@ -1,4 +1,4 @@
-use replay_recording::capture::{Capture, Stop};
+use replay_journal::capture::{Capture, Stop};
 use replay_journal::columnar_journal::{JournalWriter, Witness, segment_of};
 use std::{
     collections::VecDeque,

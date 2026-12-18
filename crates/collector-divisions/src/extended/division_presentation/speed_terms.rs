@@ -6,7 +6,7 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use engine_native::{carmy::DivisionSeed, ccountry, cprovince};
-use engine_native_parts::modifier_accumulator as accumulator;
+use engine_native::modifier_accumulator as accumulator;
 use engine_naval_history::{
     cnaval_unit_transfer::SpeedCache, cnaval_unit_transfer::TransportRegion,
 };
@@ -22,6 +22,21 @@ use collector_observers::{
     country_input_changes as changes,
     country_input_changes::{Changes, Counts, Table},
 };
+
+pub trait TemplateSequences {
+    fn core_dependencies(&self) -> Option<(u64, u64)>;
+    fn sequence(&self, template: usize) -> Option<(u64, u64)>;
+}
+
+pub struct Unobserved;
+impl TemplateSequences for Unobserved {
+    fn core_dependencies(&self) -> Option<(u64, u64)> {
+        None
+    }
+    fn sequence(&self, _: usize) -> Option<(u64, u64)> {
+        None
+    }
+}
 
 mod owned;
 
@@ -700,6 +715,7 @@ impl SpeedTerms {
         rows: &[DivisionSeed],
         outcome: Outcome,
         parallel: Option<ParallelRunner<'_>>,
+        templates: &dyn TemplateSequences,
     ) -> [u64; N] {
         self.reset();
         match owned::Loan::take() {
@@ -710,7 +726,7 @@ impl SpeedTerms {
             }
         }
         self.settle_pending = true;
-        self.capture_current_with(memory, base, game, rows, outcome, parallel)
+        self.capture_current_with(memory, base, game, rows, outcome, parallel, templates)
     }
 
     pub(super) fn decode(&mut self) -> u64 {
@@ -750,6 +766,7 @@ impl SpeedTerms {
         rows: &[DivisionSeed],
         outcome: Outcome,
         parallel: Option<ParallelRunner<'_>>,
+        templates: &dyn TemplateSequences,
     ) -> [u64; N] {
         use collector_primitives::clock::qpc;
         let mut ticks = [0_u64; N];
@@ -775,7 +792,7 @@ impl SpeedTerms {
         let mut countries = None;
         let prepared = {
             let _reads = collector_memory::read_accounting::table(TABLES[0]);
-            self.prepare_with(memory, base, game, &mut countries, seeds)
+            self.prepare_with(memory, base, game, &mut countries, seeds, templates)
         };
         if let Err(reason) = prepared {
             self.outcomes = [Outcome::Unavailable { reason }; N];
@@ -1115,6 +1132,7 @@ impl SpeedTerms {
         game: usize,
         countries: &mut Option<Result<ccountry::Reader<'a, M>, &'static str>>,
         seeds: &[DivisionSeed],
+        template_sequences: &dyn TemplateSequences,
     ) -> Result<(), &'static str> {
         self.movers.clear();
         self.route.clear();
@@ -1235,7 +1253,7 @@ impl SpeedTerms {
             .ok_or("movement province array invalid");
         match provinces {
             Ok(provinces) => {
-                let world = collector_lifetime::world_lifetime::token()
+                let world = collector_primitives::world_lifetime::token()
                     .filter(|_| collector_observers::world_input_changes::map_content_stable());
                 if let Some(world) = world {
                     let missing_ids = &mut self.scratch.missing_ids;
@@ -1360,10 +1378,7 @@ impl SpeedTerms {
         templates.sort_unstable();
         templates.dedup();
         reserve(&mut self.templates, templates.len())?;
-        let template_deps = collector_division_templates::template_changes::Changes::core_dependencies(
-            &collector_division_templates::template_changes::Observer,
-        )
-        .map(|d| (d, base));
+        let template_deps = template_sequences.core_dependencies().map(|d| (d, base));
         if template_deps.is_none() || self.held.template_deps != template_deps {
             self.held.template_deps = template_deps;
             self.held.template_spans.clear();
@@ -1381,10 +1396,7 @@ impl SpeedTerms {
                 None
             };
             let current_seq = if template_deps.is_some() {
-                collector_division_templates::template_changes::Changes::sequence(
-                    &collector_division_templates::template_changes::Observer,
-                    template,
-                )
+                template_sequences.sequence(template)
             } else {
                 None
             };
@@ -2103,7 +2115,7 @@ impl SpeedTerms {
         let mut crossings = std::mem::take(&mut self.crossings);
         let mut ready: Option<Result<(), &'static str>> = None;
         let result = held_crossings(cache, |held| {
-            let world = collector_lifetime::world_lifetime::generation();
+            let world = collector_primitives::world_lifetime::generation();
             if held.world != Some(world) || world == u64::MAX {
                 held.answers.clear();
                 held.world = (world != u64::MAX).then_some(world);
@@ -2201,7 +2213,7 @@ impl SpeedTerms {
             let located = &mut self.scratch.located;
             located.clear();
             reserve(located, pointers.len())?;
-            let world = collector_lifetime::world_lifetime::token()
+            let world = collector_primitives::world_lifetime::token()
                 .filter(|_| collector_observers::world_input_changes::map_content_stable());
             if let Some(world) = world {
                 let key = (world, base);
@@ -2217,7 +2229,7 @@ impl SpeedTerms {
                             located.push((pointer, id));
                             continue;
                         }
-                        match engine_native_parts::cstrategic_region::id(memory, base, pointer) {
+                        match engine_native::cstrategic_region::id(memory, base, pointer) {
                             Ok(Some(id)) => {
                                 if engine_allocation::advisory(|| {
                                     engine_allocation::reserve_map(&mut held.regions, 1)
@@ -2239,7 +2251,7 @@ impl SpeedTerms {
                 });
             } else {
                 for &pointer in pointers.iter() {
-                    match engine_native_parts::cstrategic_region::id(memory, base, pointer) {
+                    match engine_native::cstrategic_region::id(memory, base, pointer) {
                         Ok(Some(id)) => {
                             self.regions.push(TransportRegion { id, pointer });
                             located.push((pointer, id));
@@ -2863,7 +2875,7 @@ fn capture_rivers_into(
     }
     let mut ready: Option<Result<(), &'static str>> = None;
     let result = held_crossings(&HELD_CROSSINGS, |held| {
-        let world = collector_lifetime::world_lifetime::generation();
+        let world = collector_primitives::world_lifetime::generation();
         if held.world != Some(world) || world == u64::MAX {
             held.answers.clear();
             held.world = (world != u64::MAX).then_some(world);
@@ -3112,7 +3124,7 @@ fn capture_transport_into(
         reserve(parts.regions, parts.pointers.len())?;
         parts.located.clear();
         reserve(parts.located, parts.pointers.len())?;
-        let world = collector_lifetime::world_lifetime::token()
+        let world = collector_primitives::world_lifetime::token()
             .filter(|_| collector_observers::world_input_changes::map_content_stable());
         if let Some(world) = world {
             let key = (world, base);
@@ -3128,7 +3140,7 @@ fn capture_transport_into(
                         parts.located.push((pointer, id));
                         continue;
                     }
-                    match engine_native_parts::cstrategic_region::id(memory, base, pointer) {
+                    match engine_native::cstrategic_region::id(memory, base, pointer) {
                         Ok(Some(id)) => {
                             if engine_allocation::advisory(|| {
                                 engine_allocation::reserve_map(&mut held.regions, 1)
@@ -3150,7 +3162,7 @@ fn capture_transport_into(
             });
         } else {
             for &pointer in parts.pointers.iter() {
-                match engine_native_parts::cstrategic_region::id(memory, base, pointer) {
+                match engine_native::cstrategic_region::id(memory, base, pointer) {
                     Ok(Some(id)) => {
                         parts.regions.push(TransportRegion { id, pointer });
                         parts.located.push((pointer, id));

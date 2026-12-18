@@ -8,7 +8,8 @@ use engine_native::{
     cgame_state as gs,
     cunit_leader,
 };
-use engine_native_parts::{character_advisor_node, creference_registry};
+use engine_native_parts::character_advisor_node;
+use engine_native::creference_registry;
 use engine_native_politics::{ccountry_characters, ccountry_leader, character_leader_node};
 use replay_frame::frame::TableView;
 use std::collections::BTreeMap;

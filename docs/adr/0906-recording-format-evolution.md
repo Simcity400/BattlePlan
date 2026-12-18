@@ -20,4 +20,4 @@ Retired tables keep their identifiers and type framing reserved and are refused 
 
 The table registry points to typed operations compiled by the table owners. Each row crate compiles the operations of its own tables, so no crate instantiates every table's operations. The dispatch is once per table and operation, with the row loop inside the typed function.
 
-[Packet codec](../../crates/replay-rows/src/extended_rows/packet_hour.rs) · [Retired row fields](../../crates/replay-rows/src/rows/retired.rs) · [Reserved split rows](../../crates/replay-rows-naval/src/reserved_split.rs) · [Table operations](../../crates/replay-rows/src/rows/ops.rs)
+[Packet codec](../../crates/replay-data/src/kit/extended_rows/packet_hour.rs) · [Retired row fields](../../crates/replay-data/src/kit/rows/retired.rs) · [Reserved split rows](../../crates/replay-data/src/naval/reserved_split.rs) · [Table operations](../../crates/replay-data/src/kit/rows/ops.rs)

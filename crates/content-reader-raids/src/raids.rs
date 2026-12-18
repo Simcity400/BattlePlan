@@ -3,7 +3,6 @@ use std::{collections::BTreeMap, io};
 
 pub mod names;
 mod reader;
-pub mod target;
 pub mod tooltips;
 
 use content_reader_key_names::key_name_products::KeyNamesExt as _;

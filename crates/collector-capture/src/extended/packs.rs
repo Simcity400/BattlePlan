@@ -20,6 +20,16 @@ use replay_data::rows::TABLE_COUNT;
 use replay_data::rows::TableId;
 use std::mem::size_of;
 
+struct ReserveTreeWatch;
+impl combat_details::ReserveTrees for ReserveTreeWatch {
+    fn reserve(&self, receivers: usize) {
+        collector_observers::naval_tree_changes::reserve_trees(receivers);
+    }
+    fn sequence(&self, receiver: usize) -> Option<(u64, u64)> {
+        collector_observers::naval_tree_changes::sequence(receiver)
+    }
+}
+
 impl Captured {
     pub(super) fn fail_missing_slow(&mut self, hour: i32, force_full: bool) {
         let mut packs = self.slow_spare.take().expect("slow spare present");
@@ -1060,8 +1070,8 @@ impl Captured {
     }
 
     pub(crate) fn install_order_transport(&mut self) {
-        self.plans
-            .install_order_transport(&mut self.division_presentation);
+        self.division_presentation
+            .install_order_transport(self.plans.order_execution());
     }
 
     pub(crate) fn take_gated_request(
@@ -1632,9 +1642,12 @@ impl OrdinaryPart {
             Self::Combat(packs) => {
                 scatter(
                     &combat_details::TABLES,
-                    packs
-                        .combat_details
-                        .capture_deferred(memory, base, game_state),
+                    packs.combat_details.capture_deferred(
+                        memory,
+                        base,
+                        game_state,
+                        &ReserveTreeWatch,
+                    ),
                     &mut ticks,
                 );
             }
@@ -1685,7 +1698,7 @@ impl OrdinaryPart {
                             hour,
                             fresh_modifier_guard,
                             naval_counters::Holds {
-                                world: collector_lifetime::world_lifetime::token().filter(|_| {
+                                world: collector_primitives::world_lifetime::token().filter(|_| {
                                     collector_observers::world_input_changes::map_content_stable()
                                 }),
                                 fleets: |fleet| {

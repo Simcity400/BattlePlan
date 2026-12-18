@@ -1,5 +1,5 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Installs, Layer, Num, Scope, Scoped, Shown, Sight, Text, Upstream, View, Wrote};
+use viewer_layer_core::layers::{Carried, Settling, Dirty, Gpu, Inputs, Installs, Layer, Num, Scope, Scoped, Shown, Sight, Stage, Text, Upstream, View, Wrote};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use content_reader_map::map::{MapData, ProvinceKind};
 use playhead::{Step, changes::Changes};
@@ -1299,6 +1299,20 @@ impl Political {
 
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Political {
+    fn installs(&mut self) -> Option<Box<dyn Installs<S>>> {
+        if self.sets.is_some() {
+            return None;
+        }
+        let taken = Arc::new(Handover::default());
+        self.sets = Some(Arc::clone(&taken));
+        self.fill_changed = true;
+        let mut installer = Installer::new(taken, Arc::clone(&self.shown), Arc::clone(&self.asks_whole), Arc::clone(&self.live), Arc::clone(&self.generation));
+        installer.plans_shown = Arc::clone(&self.plans_shown);
+        Some(Box::new(installer))
+    }
+}
+
 impl Layer for Political {
     fn set_naval(&mut self, attributes: &BTreeMap<u32, Attributes>) {
         Self::set_naval(self, attributes);
@@ -1546,18 +1560,6 @@ impl Layer for Political {
         Ok(())
     }
 
-    fn installs(&mut self) -> Option<Box<dyn Installs>> {
-        if self.sets.is_some() {
-            return None;
-        }
-        let taken = Arc::new(Handover::default());
-        self.sets = Some(Arc::clone(&taken));
-        self.fill_changed = true;
-        let mut installer = Installer::new(taken, Arc::clone(&self.shown), Arc::clone(&self.asks_whole), Arc::clone(&self.live), Arc::clone(&self.generation));
-        installer.plans_shown = Arc::clone(&self.plans_shown);
-        Some(Box::new(installer))
-    }
-
     fn shown_through(&self) -> Option<Hour> {
         self.shown.get().filter(|_| self.columns.is_some())
     }
@@ -1722,9 +1724,9 @@ trait Sink {
     fn set_border_plans(&mut self, classes: &ClassPlan, zone: &ZonePlan) -> io::Result<()>;
 }
 
-struct Scene<'a, 'b>(&'a mut Gpu<'b>);
+struct Scene<'a, 'b, S: Stage>(&'a mut Gpu<'b, S>);
 
-impl Sink for Scene<'_, '_> {
+impl<S: Stage<Scene = viewer_world::scene::Scene>> Sink for Scene<'_, '_, S> {
     fn set_political(&mut self, regions: &Arc<Regions>) -> io::Result<()> {
         self.0.scene.set_political(self.0.device, self.0.queue, regions)
     }
@@ -1818,12 +1820,12 @@ impl Installer {
     }
 }
 
-impl Installs for Installer {
+impl<S: Stage<Scene = viewer_world::scene::Scene>> Installs<S> for Installer {
     fn name(&self) -> &'static str {
         "political"
     }
 
-    fn install(&mut self, gpu: &mut Gpu<'_>, through: Option<Hour>, _composed: u64) -> io::Result<()> {
+    fn install(&mut self, gpu: &mut Gpu<'_, S>, through: Option<Hour>, _composed: u64) -> io::Result<()> {
         if !self.live.load(Ordering::Acquire) {
             self.sets.clear();
             (self.at, self.dated, self.owed, self.refused) = (None, None, false, false);
@@ -1860,7 +1862,7 @@ impl Installs for Installer {
         self.wrote
     }
 
-    fn reassert(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
+    fn reassert(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
         if let Some((classes, zone)) = &self.last_plans {
             Scene(gpu).set_border_plans(classes, zone)?;
         }

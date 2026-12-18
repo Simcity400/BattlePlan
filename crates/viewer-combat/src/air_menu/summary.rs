@@ -360,7 +360,7 @@ fn cipher(
 
 struct MarkedCountries<'a> {
     content: &'a Content,
-    names: content_reader_country_names::country_names::CountryNames<'a>,
+    names: replay_country_names::country_names::CountryNames<'a>,
     raw: BTreeMap<u32, u32>,
     flags: crate::binding::Flags,
 }
@@ -372,7 +372,7 @@ impl<'a> MarkedCountries<'a> {
             .collect();
         Ok(Self {
             content,
-            names: content_reader_country_names::country_names::CountryNames::read(
+            names: replay_country_names::read(
                 frame,
                 &content.localisation,
             ),

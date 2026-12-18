@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-ledger-tables"
 version.workspace = true
@@ -10,7 +11,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-extended-support/test-support", "collector-lifetime/test-support", "collector-observers/test-support", "collector-primitives/test-support"]
+test-support = ["collector-extended-support/test-support", "collector-primitives/test-support", "collector-observers/test-support"]
 
 [dependencies]
 engine-native-intelligence.workspace = true
@@ -23,7 +24,6 @@ replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
 collector-extended-support.workspace = true
-collector-lifetime.workspace = true
 collector-observers.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true

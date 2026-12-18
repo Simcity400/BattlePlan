@@ -1,8 +1,8 @@
 pub mod cadence {
     pub use dashboard_live::cadence::*;
 }
-pub use dashboard_live::{core, facts, given, live, on_reader, reader_windows, retire, store, walked, windows};
-pub mod hosted;
+pub mod facts;
+pub use dashboard_live::{core, given, hosted, live, on_reader, reader_windows, retire, store, walked, windows};
 pub mod page;
 
 pub use cadence::{Cadence, Clock, STRIDES, cadence, on_grid, stride};

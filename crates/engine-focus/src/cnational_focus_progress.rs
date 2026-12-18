@@ -1,3 +1,4 @@
+pub use engine_native_parts::cnational_focus_progress_layout::*;
 
 use engine_native_memory::{
     Memory,
@@ -9,23 +10,10 @@ use engine_native_memory::{
 };
 use crate::{ccontinuous_national_focus, cnational_focus, cnational_focus_tree};
 use engine_native::ccountry;
-use engine_sites::Rva;
 
-pub const VTABLE_RVA: Rva = Rva(0x027b_7ad8);
-pub const COUNTRY: usize = 0x08;
-pub const CURRENT: usize = 0x10;
-pub const CONTINUOUS: usize = 0x18;
-pub const PROGRESS: usize = 0x38;
-pub const COMPLETED_DATA: usize = 0x40;
 #[cfg(test)]
 pub const COMPLETED_CAPACITY: usize = 0x48;
-pub const COMPLETED_COUNT: usize = 0x4c;
-pub const COMPLETED_STRIDE: usize = 8;
-pub const PAUSED: usize = 0xb0;
 
-pub const DAILY_UPDATE_RVA: Rva = Rva(0x002e_8bd0);
-
-pub const COMPLETED_RVA: Rva = Rva(0x002e_7d00);
 pub const COMPLETED_SENTINEL: [u8; 16] = [
     0x4c, 0x89, 0x4c, 0x24, 0x20, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41,
 ];

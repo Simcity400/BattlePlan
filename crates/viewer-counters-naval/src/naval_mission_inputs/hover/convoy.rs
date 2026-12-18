@@ -565,9 +565,9 @@ fn float(raw: i64, multiplier: f32) -> Value {
 }
 fn coloured(raw: i64, precision: i32, percent: bool) -> String {
     let number = if percent {
-        content_reader_parser::fixed5::fixed5_percent(raw, precision, true)
+        game_base::fixed5::fixed5_percent(raw, precision, true)
     } else {
-        content_reader_parser::fixed5::fixed5_to_string(raw, precision)
+        game_base::fixed5::fixed5_to_string(raw, precision)
     };
     format!(
         "\u{11}{}{number}\u{11}!",

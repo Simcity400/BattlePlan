@@ -16,3 +16,6 @@ pub mod tooltip_text;
 pub mod trigger_content;
 pub use viewer_runtime::unit_rules;
 pub mod visibility;
+pub mod label_reads;
+pub mod recorded_labels;
+pub mod resource_origins;

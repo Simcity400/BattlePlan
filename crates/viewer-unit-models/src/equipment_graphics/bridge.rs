@@ -14,7 +14,7 @@ use replay_frame::frame::DecodedFrame;
 use content_reader_equipment_graphics::equipment_graphics::Candidate;
 use super::legacy;
 use crate::model_selection::{Content, EquipmentModel, SubUnit, model_facts};
-use content_reader_equipment_graphics::equipment_graphics::countries::ModelCountry;
+use replay_country_names::equipment_countries::ModelCountry;
 use viewer_foundation::tables::rows;
 
 pub struct Prepared<'a> {

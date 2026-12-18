@@ -37,7 +37,7 @@ impl Work {
     fn take(&mut self, steps: Vec<Arc<Step>>, given: Option<(Choice, Arc<Vision>)>) {
         for step in steps {
             self.mirrors.apply(&step);
-            self.model.apply_with(&step, &self.mirrors, &Upstream::new(&[]));
+            self.model.apply_with(&step, &self.mirrors, &Upstream::none());
         }
         if let Some((choice, vision)) = given {
             self.model.set_vision(choice, vision);
@@ -207,6 +207,8 @@ impl BaseCountersFed {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for BaseCountersFed {}
+
 impl Layer for BaseCountersFed {
     fn held_viewer(&self) -> Option<u32> {
         self.perspective().map(|(_, vision)| vision.ours())
@@ -246,7 +248,7 @@ impl Layer for BaseCountersFed {
         self.owed = 0;
         self.products.compose(mirrors.get(TableId::Provinces).and_then(Mirror::head));
         self.waiting.clear();
-        let _ = model.compose_with(&copies, &Upstream::new(&[]));
+        let _ = model.compose_with(&copies, &Upstream::none());
         let work = Work { model, mirrors: copies };
         let made = work.made(self.epoch, None, 0);
         if let Some(jobs) = &self.jobs {

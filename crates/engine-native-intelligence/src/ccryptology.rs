@@ -1,3 +1,4 @@
+pub use engine_native_parts::ccryptology_layout::*;
 
 use engine_native_memory::{
     Memory,
@@ -17,13 +18,10 @@ use engine_native::ccountry::{self, Ahead};
 use crate::{ccountry_decryption_state as state, cintelligence_agency as agency};
 use engine_sites::Rva;
 
-pub const VTABLE_RVA: Rva = Rva(0x02a3_7ef0);
-pub const DECRYPTION_STATES: usize = 0x28;
 #[cfg(test)]
 pub const DECRYPTION_STATE_COUNT: usize = 0x34;
 #[cfg(test)]
 pub const DECRYPTION_STATE_CAPACITY: usize = 0x30;
-pub const OWNER_COUNTRY: usize = 0x08;
 #[cfg(test)]
 pub const SAVE_RVA: usize = 0x0149_4e50;
 
@@ -345,7 +343,6 @@ mod tests {
         let rows = read::<u64>(&memory, crypto + DECRYPTION_STATES).unwrap() as usize;
         rows + index * state::STRIDE
     }
-
 
     fn fallbacks() -> u64 {
         engine_native_memory::batch_fallback::count(engine_native_memory::batch_fallback::Batch::Cryptology)

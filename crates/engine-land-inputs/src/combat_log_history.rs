@@ -5,7 +5,7 @@ use crate::{
     ncombat_log_corders_group_logs as group,
 };
 use engine_native::cequipment_variant::pool as pool;
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 use engine_sites::Rva;
 
 pub const ENEMY_KIND: u8 = 5;
@@ -640,7 +640,7 @@ mod tests {
         let variant = f.alloc(16);
         f.u64(
             variant,
-            (BASE + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0) as u64,
+            (BASE + engine_native::equipment_variant_identity::VTABLE_RVA.0) as u64,
         );
         let handle =
             u64::from(u32::MAX) << 32 | u64::from(engine_native::cequipment_variant::REFERENCE_TYPE);

@@ -27,13 +27,8 @@ mod tests {
     use super::*;
     use collector_stability::country_stability::{Capacities, Captured, TABLES};
     use engine_native_memory::{Memory, cpdx_array::Array, msvc_string};
-    use engine_native_parts::{
-        cattache_relation,
-        cidea,
-        cideology_group,
-        cstatic_modifier,
-        modifier_definition,
-    };
+    use engine_native_parts::{cattache_relation, cidea, cideology_group, cstatic_modifier};
+    use engine_native::modifier_definition;
     use engine_native::{ccountry, cgame_state, crelation};
     use engine_native_politics::cpolitical_status;
     use engine_stability::{cmodifier, country_stability as native, cworld_threat};
@@ -121,8 +116,8 @@ mod tests {
         memory.word(COUNTRY + ccountry::POLITICAL_STATUS, STATUS as u64);
         memory.word(STATUS, (BASE + engine_native_parts::cpolitical_status_layout::VTABLE_RVA.0) as u64);
         memory.word(STATUS + engine_native_parts::cpolitical_status_layout::RULING_PARTY, PARTY as u64);
-        memory.word(PARTY, (BASE + engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0) as u64);
-        memory.word(PARTY + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP, GROUP as u64);
+        memory.word(PARTY, (BASE + engine_native::cpolitical_party_layout::VTABLE_RVA.0) as u64);
+        memory.word(PARTY + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP, GROUP as u64);
         memory.word(GROUP, (BASE + cideology_group::VTABLE_RVA.0) as u64);
         memory.string(
             GROUP + native::IDEOLOGY_GROUP_MODIFIER + cmodifier::DISPLAY_NAME,

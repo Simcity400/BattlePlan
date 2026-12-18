@@ -5,7 +5,7 @@ use engine_native_memory::{
     msvc_string,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::creference_registry;
+use engine_native::creference_registry;
 
 pub struct Rows<'a, T> {
     pub rows: Buffer<'a, T>,

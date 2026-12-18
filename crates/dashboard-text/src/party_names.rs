@@ -2,7 +2,6 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct PartyNaming {
     pub token: String,
     pub tag: Option<String>,

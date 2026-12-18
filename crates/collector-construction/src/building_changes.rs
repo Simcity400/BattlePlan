@@ -119,7 +119,7 @@ fn status_of(receiver: Receiver, first: usize) -> Option<usize> {
         Receiver::Building => {
             let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
             first
-                .checked_add(engine_native_parts::cbuilding::BUILDING_STATUS)
+                .checked_add(engine_native::cbuilding::BUILDING_STATUS)
                 .and_then(|address| engine_native_memory::read::<u64>(&memory, address))
                 .and_then(|status| usize::try_from(status).ok())
                 .filter(|&status| status != 0)
@@ -356,9 +356,9 @@ mod tests {
 
     #[test]
     fn a_building_writer_names_its_backlinked_status() {
-        let mut building = vec![0_u8; engine_native_parts::cbuilding::TEMPLATE + 8];
+        let mut building = vec![0_u8; engine_native::cbuilding::TEMPLATE + 8];
         let status = 0x7654_3210_usize;
-        let at = engine_native_parts::cbuilding::BUILDING_STATUS;
+        let at = engine_native::cbuilding::BUILDING_STATUS;
         building[at..at + 8].copy_from_slice(&(status as u64).to_le_bytes());
         let address = building.as_ptr() as usize;
         assert_eq!(status_of(Receiver::Building, address), Some(status));

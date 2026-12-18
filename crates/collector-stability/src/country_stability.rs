@@ -1130,12 +1130,8 @@ mod tests {
     fn failed_static_witness_read_keeps_both_stability_tables_available() {
         use engine_native_politics::{cdiplomacy_status, cpolitical_status};
         use engine_native::cgame_state;
-        use engine_native_parts::{
-            cidea,
-            cideology_group,
-            cstatic_modifier,
-            modifier_definition,
-        };
+        use engine_native_parts::{cidea, cideology_group, cstatic_modifier};
+        use engine_native::modifier_definition;
         use engine_native_memory::{cpdx_array::Array, msvc_string};
         use engine_stability::{cmodifier, cworld_threat};
         use std::{cell::Cell, collections::BTreeMap};
@@ -1220,8 +1216,8 @@ mod tests {
         memory.word(COUNTRY + ccountry::POLITICAL_STATUS, STATUS as u64);
         memory.word(STATUS, (BASE + engine_native_parts::cpolitical_status_layout::VTABLE_RVA.0) as u64);
         memory.word(STATUS + engine_native_parts::cpolitical_status_layout::RULING_PARTY, PARTY as u64);
-        memory.word(PARTY, (BASE + engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0) as u64);
-        memory.word(PARTY + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP, GROUP as u64);
+        memory.word(PARTY, (BASE + engine_native::cpolitical_party_layout::VTABLE_RVA.0) as u64);
+        memory.word(PARTY + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP, GROUP as u64);
         memory.word(GROUP, (BASE + cideology_group::VTABLE_RVA.0) as u64);
         memory.string(
             GROUP + native::IDEOLOGY_GROUP_MODIFIER + cmodifier::DISPLAY_NAME,
@@ -1392,7 +1388,8 @@ mod tests {
     fn scalar_only_stability_updates_carry_lines_without_walking_modifier_children() {
         use engine_native::cgame_state;
         use engine_native_memory::{cpdx_array::Array, msvc_string};
-        use engine_native_parts::{cidea, cideology_group, cstatic_modifier, modifier_definition};
+        use engine_native_parts::{cidea, cideology_group, cstatic_modifier};
+        use engine_native::modifier_definition;
         use engine_native_politics::cpolitical_status;
         use engine_stability::{cmodifier, cworld_threat};
         use std::{cell::Cell, collections::BTreeMap};
@@ -1489,10 +1486,10 @@ mod tests {
         );
         memory.word(
             PARTY,
-            (BASE + engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0) as u64,
+            (BASE + engine_native::cpolitical_party_layout::VTABLE_RVA.0) as u64,
         );
         memory.word(
-            PARTY + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP,
+            PARTY + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP,
             GROUP as u64,
         );
         memory.word(GROUP, (BASE + cideology_group::VTABLE_RVA.0) as u64);

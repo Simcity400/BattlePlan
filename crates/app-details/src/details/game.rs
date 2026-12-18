@@ -8,15 +8,15 @@ use app_state::details::{Area, DetailId, Details, Fit, Window};
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{FamilyStyles, Tokens};
-use viewer::game_windows::{
+use viewer_game_windows::{
     self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
 };
 
 use super::leaders::contains;
 use super::windows::{clip_of, points, seen, topmost};
 use super::{Census, Spec};
-use app_base::draw_pass::PixelClip;
-use viewer::embed::reader_frames::Frames;
+use app_kit::draw_pass::PixelClip;
+use playback_frames::Frames;
 
 pub const READING: &str = crate::missing::BUSY;
 pub const WINDOW: &str = "Game Window";
@@ -1193,8 +1193,8 @@ pub struct Pass<'a> {
     pub failed: &'a mut Option<String>,
 }
 
-impl app_base::draw_pass::PreparedPass for Pass<'_> {
-    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target_size: [u32; 2], _layout: &app_base::draw_pass::DrawLayout) -> Vec<wgpu::CommandBuffer> {
+impl app_kit::draw_pass::PreparedPass for Pass<'_> {
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target_size: [u32; 2], _layout: &app_kit::draw_pass::DrawLayout) -> Vec<wgpu::CommandBuffer> {
         match self.panel.prepare(device, queue, self.scale) {
             Ok(made) => made,
             Err(why) => {
@@ -1222,8 +1222,8 @@ pub struct TipPass<'a> {
     pub scale: f32,
 }
 
-impl app_base::draw_pass::PreparedPass for TipPass<'_> {
-    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target_size: [u32; 2], _layout: &app_base::draw_pass::DrawLayout) -> Vec<wgpu::CommandBuffer> {
+impl app_kit::draw_pass::PreparedPass for TipPass<'_> {
+    fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, _encoder: &mut wgpu::CommandEncoder, _target_size: [u32; 2], _layout: &app_kit::draw_pass::DrawLayout) -> Vec<wgpu::CommandBuffer> {
         match self.panel.prepare(device, queue, &self.tip, self.scale) {
             Ok(made) => made,
             Err(why) => {
@@ -1343,7 +1343,7 @@ pub struct ArtKey {
 }
 
 pub struct Inputs {
-    pub reading: Arc<viewer::embed::on_reader::OnReader>,
+    pub reading: Arc<viewer_playback::on_reader::OnReader>,
     pub game: PathBuf,
     pub user: PathBuf,
     pub cache: PathBuf,

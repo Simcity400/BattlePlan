@@ -24,6 +24,7 @@ viewer-gpu.workspace = true
 viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 content-reader-equipment-graphics.workspace = true
+replay-country-names.workspace = true
 content-reader-image.workspace = true
 content-reader-localisation.workspace = true
 content-reader-raids.workspace = true

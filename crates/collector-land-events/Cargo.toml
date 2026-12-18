@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-land-events"
 version.workspace = true
@@ -16,29 +17,29 @@ test-support = ["collector-hooks/test-support", "dep:collector-test-support"]
 
 [dependencies]
 engine-native-intelligence.workspace = true
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 collector-test-support = { workspace = true, optional = true }
 collector-combat-log.workspace = true
 collector-hooks.workspace = true
 collector-memory.workspace = true
-collector-observers.workspace = true
+collector-extended-support.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
 collector-timing.workspace = true
 engine-allocation.workspace = true
 engine-land-inputs.workspace = true
 engine-native.workspace = true
+engine-native-parts.workspace = true
 engine-sites.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_SystemServices"] }
 
 [dev-dependencies]
+engine-native-parts = { workspace = true, features = ["test-support"] }
 collector-combat-log = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
-collector-observers = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-test-support.workspace = true
 collector-timing = { workspace = true, features = ["test-support"] }
@@ -52,7 +53,7 @@ workspace = true
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-land-events = { workspace = true, features = ["default", "test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
@@ -63,7 +64,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-land-events = { workspace = true, features = ["default", "test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 collector-observers = { workspace = true, features = ["advisor_pool_changes", "air_base_carry_changes", "appearance_changes", "census_changes", "character_changes", "counter_changes", "country_input_changes", "default", "focus_changes", "naval_tree_changes", "opinion_changes", "order_membership_changes", "political_status_changes", "projects_changes", "province_combat_changes", "raid_changes", "rail_changes", "retreat_ban_changes", "roster_changes", "technology_changes", "territory_changes", "test-support", "unit_leader_changes", "unit_leader_trait_changes", "visibility_changes", "war_changes", "weather_changes", "wing_changes", "world_input_changes"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }

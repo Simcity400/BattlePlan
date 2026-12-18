@@ -17,6 +17,7 @@ content-reader-image.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
+dashboard-core.workspace = true
 engine-executable.workspace = true
 serde = { workspace = true, features = ["derive"] }
 

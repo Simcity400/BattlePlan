@@ -26,9 +26,10 @@ use replay_data::{
     rows::ProvinceRow, rows::StateRow, rows::TableId, rows::TableRows, rows::WarRelationRow,
     rows::tables,
 };
+use replay_recording::branches::{BranchStart, BranchTracker, Gap};
 use replay_frame::{
-    branches::BranchStart, branches::BranchTracker, branches::Gap, frame::BaselineToken,
-    frame::FrameEncoder, frame::FrameInput, frame::Metrics, frame::TableInput, frame::TableView,
+    frame::BaselineToken, frame::FrameEncoder, frame::FrameInput, frame::Metrics, frame::TableInput,
+    frame::TableView,
 };
 use serde::Serialize;
 #[cfg(test)]
@@ -6402,7 +6403,7 @@ mod tests {
                 &folder,
                 &target,
                 &|| Ok(()),
-                replay_io::Live::default(),
+                replay_io::Live::new(recorder_derive::writers),
                 naming,
                 &|_| replay_io::Destination::Unsaved,
             )
@@ -6487,7 +6488,7 @@ mod tests {
         // closed.
         unsafe { processor.detach() }.unwrap();
         drop(processor);
-        let recording = end(replay_io::Live::default(), &earlier);
+        let recording = end(replay_io::Live::new(recorder_derive::writers), &earlier);
         let session = SessionStart {
             id: 2,
             process_start_time: 2000,
@@ -6514,7 +6515,7 @@ mod tests {
             .share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ)
             .open(&recording)
             .unwrap();
-        let mut writers = replay_io::Live::default();
+        let mut writers = replay_io::Live::new(recorder_derive::writers);
         assert!(
             save(&mut writers, &folder).is_err(),
             "the restrictive reader keeps the writer out"
@@ -6999,7 +7000,7 @@ mod tests {
 
     use engine_native_memory::msvc_string::Text;
     use replay_capture_spool::spool::{SegmentSink, recover_prefix};
-    use replay_frame::{branches::BranchReason, branches::Parentage};
+    use replay_recording::branches::{BranchReason, Parentage};
     use std::{cell::RefCell, io::Write, rc::Rc};
 
     fn text<const N: usize>(value: &[u8]) -> Text<N> {

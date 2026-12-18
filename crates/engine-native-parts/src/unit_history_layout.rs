@@ -1,0 +1,14 @@
+use engine_rva::Rva;
+pub const DIVISION_HISTORY: usize = 0x638;
+pub const HISTORY_VTABLE_RVA: Rva = Rva(0x2a3bcf8);
+pub const STORE_VTABLE_RVA: Rva = Rva(0x2a3bca8);
+pub const ENTRY_VTABLE_RVA: Rva = Rva(0x2a3c018);
+pub const MEDAL_VTABLE_RVA: Rva = Rva(0x2a3bc58);
+pub const NULL_MEDAL_VTABLE_RVA: Rva = Rva(0x29c27b0);
+pub const UNIT_BACKLINK: usize = 8;
+pub const MEDAL_STORE: usize = 0x20;
+pub const HISTORY_ENTRIES: usize = 0x28;
+pub const AWARD_ENTRIES: usize = 8;
+pub const AWARD_AMOUNT: usize = 0x260;
+pub const OFFICER: usize = 0x4f8;
+pub const CAREER_COUNTER: usize = 0x678;

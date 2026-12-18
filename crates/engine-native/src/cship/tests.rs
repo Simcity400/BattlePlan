@@ -1,5 +1,5 @@
 use super::*;
-use engine_native_parts::equipment_entry;
+use crate::equipment_entry;
 use engine_native_memory::memory::SliceMemory;
 use std::cell::{Cell, RefCell};
 
@@ -59,7 +59,7 @@ fn fixture() -> Vec<u8> {
     for index in 0..2 {
         let variant = VARIANTS[index];
         let definition = DEFINITIONS[index];
-        word(&mut bytes, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        word(&mut bytes, variant, crate::equipment_variant_identity::VTABLE_RVA.0 as u64);
         word(&mut bytes, variant + 8, ((index as u64 + 1) << 32) | 70);
         dword(
             &mut bytes,
@@ -422,7 +422,7 @@ fn subunit_index_preserves_signed_words_and_authenticates_the_embedded_copy() {
         word(
             &mut bytes,
             SUBUNIT_DEFINITION,
-            engine_native_parts::csub_unit_definition::VTABLE_RVA.0 as u64,
+            crate::csub_unit_definition::VTABLE_RVA.0 as u64,
         );
         dword(&mut bytes, CLASS_DATABASE_ID, token);
         bytes[DEFINITION_VALID] = valid;

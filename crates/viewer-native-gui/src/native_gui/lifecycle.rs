@@ -3215,7 +3215,7 @@ impl Instance {
         pointer: Option<Pointer>,
         regions: bool,
     ) -> Result<Option<Layout>, Refusals> {
-        let _profile = viewer_runtime::profiling::span("dc_layout");
+        let _profile = viewer_gpu::profiling::span("dc_layout");
         let mut bindings = self
             .bindings_for(root, resources, root.kind != Kind::Window)
             .map_err(|why| vec![Refusal::new(&root.path, RefusalKind::MissingInput, why)])?;
@@ -3697,7 +3697,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         resources: &dyn Resources,
         tick: Tick,
     ) -> Result<(), String> {
-        let _profile = viewer_runtime::profiling::span("dc_pool_tick");
+        let _profile = viewer_gpu::profiling::span("dc_pool_tick");
         self.tick_clocks(template, resources, tick)?;
         self.tick_transitions(template)?;
         self.tick_draws(template, resources)
@@ -3710,7 +3710,7 @@ impl<K: Clone + Eq + std::hash::Hash> Pool<K> {
         tick: Tick,
         slots: &mut Vec<SlotId>,
     ) -> Result<(), String> {
-        let _profile = viewer_runtime::profiling::span("dc_pool_tick");
+        let _profile = viewer_gpu::profiling::span("dc_pool_tick");
         self.retrying = std::mem::take(&mut self.missed);
         if std::mem::take(&mut self.growing) {
             let from = self.slots.len();
@@ -4102,17 +4102,17 @@ impl Instance {
         if calls.peek().is_none() {
             return Ok(());
         }
-        let copy_profile = viewer_runtime::profiling::span("dc_nu_tx_copy");
+        let copy_profile = viewer_gpu::profiling::span("dc_nu_tx_copy");
         let mut next = self.clone();
         drop(copy_profile);
-        let setters_profile = viewer_runtime::profiling::span("dc_nu_tx_setters");
+        let setters_profile = viewer_gpu::profiling::span("dc_nu_tx_setters");
         let mut authored = CallElements::default();
         for (path, call) in calls {
             let element = self.element_at_path(root, path)?;
             call.apply_with_elements(root, element, &mut next, resources, &mut authored)?;
         }
         drop(setters_profile);
-        let _commit_profile = viewer_runtime::profiling::span("dc_nu_tx_commit");
+        let _commit_profile = viewer_gpu::profiling::span("dc_nu_tx_commit");
         *self = next;
         Ok(())
     }

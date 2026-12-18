@@ -141,7 +141,6 @@ pub fn text(bytes: &[u8], what: &str) -> Result<String, String> {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RawVariant {
     pub id: u64,
     pub first_hour: i32,

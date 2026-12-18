@@ -107,6 +107,21 @@ pub struct Captured {
     observer_cursor: usize,
 }
 
+impl collector_extended_support::map_visitors::CombatProgress for Captured {
+    #[inline]
+    unsafe fn begin(&mut self) {
+        unsafe { Captured::begin(self) }
+    }
+    #[inline]
+    fn visit(&mut self, memory: &impl Memory, base: usize, source: cland_combat::Source) {
+        Captured::visit(self, memory, base, source);
+    }
+    #[inline]
+    unsafe fn finish(&mut self, parent: Outcome) {
+        unsafe { Captured::finish(self, parent) }
+    }
+}
+
 impl Captured {
     pub fn with_capacities(capacity: &Capacities) -> Self {
         Self {

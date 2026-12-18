@@ -1,6 +1,7 @@
 
-use viewer_layer_core::rebuilt::{Build, Seen, Whole};
-use viewer_layer_core::scene_content::SceneContent;
+use crate::SceneAssets;
+use viewer_layer_core::layers::{Gpu, Stage};
+use viewer_layer_core::rebuilt::{Build, Install, Seen, Whole};
 use replay_data::rows::{TableId, TaskForceRow};
 use replay_frame::frame::DecodedFrame;
 use std::{
@@ -10,7 +11,7 @@ use std::{
 use viewer_unit_reads::{counter_move::RouteWorld, task_force_visual::TaskForceMotions};
 use viewer_runtime::presentation::Continuity;
 use viewer_gpu::province_map::HeightField;
-use viewer_aircraft::aircraft::{AircraftPlan, Kept};
+use viewer_aircraft::aircraft::{AircraftPlan, AircraftScene, Kept};
 use viewer_unit_models::kept_models::{KeptModels, ModelsMade};
 use viewer_unit_models::equipment_graphics::{Decided, LimitValues, Limits};
 
@@ -72,8 +73,15 @@ impl std::ops::Deref for Flown {
     }
 }
 
-pub trait Source: Send + Sync {
-    fn scene(&self) -> &SceneContent;
+pub trait Source: SceneAssets {
+    fn heights(&self) -> HeightField<'_>;
+    fn movement(&self) -> Option<&viewer_foundation::movement_timing::MovementContent>;
+    fn map(&self) -> &content_reader_map::map::MapData;
+    fn map_defines(&self) -> viewer_gpu::camera::MapDefines;
+    fn anchor(&self, province: u32, kind: u32) -> Option<[f32; 3]>;
+    fn region_of(&self) -> &std::collections::BTreeMap<u32, u32>;
+    fn province_geometry(&self) -> &viewer_gpu::province_geometry::ProvinceGeometry;
+    fn impact_place(&self, province: u32) -> Option<([f32; 3], [f32; 4])>;
     fn tables(&self) -> Option<engine_executable::executable_tables::Tables>;
     fn hour<'a>(&'a self, frame: &'a DecodedFrame) -> map_products::ProductHour<'a>;
 }
@@ -85,31 +93,31 @@ pub struct Flights {
 
 impl Flights {
     fn make(&self, frame: &DecodedFrame, choice: &viewer_foundation::perspective::Choice, (kept, models): &mut (Kept, KeptModels)) -> io::Result<Flown> {
-        let content = self.content.scene();
+        let content = &*self.content;
         let hour = self.content.hour(frame);
         let ours = super::intel_icons::ours(frame, choice)?;
-        let heights = HeightField { width: content.assets.heightmap.width, height: content.assets.heightmap.height, values: content.assets.heightmap_texels() };
-        let movement = content.movement.as_deref();
-        let world = movement.map(|movement| RouteWorld { map: &movement.map, heights: content.heights(), width: content.map.width as f32 });
+        let heights = content.heights();
+        let movement = content.movement();
+        let world = movement.map(|movement| RouteWorld { map: &movement.map, heights: content.heights(), width: content.map().width as f32 });
         let motions = TaskForceMotions::read(frame)?;
         let land = |province| {
             movement.and_then(|movement| movement.map.terrain(province)).map_or_else(
-                || content.map.definitions.get(&province).is_some_and(|definition| definition.kind == content_reader_map::map::ProvinceKind::Land),
+                || content.map().definitions.get(&province).is_some_and(|definition| definition.kind == content_reader_map::map::ProvinceKind::Land),
                 |terrain| terrain.flags & 1 != 0,
             )
         };
-        let origin = |force: &TaskForceRow| motions.settled_origin(force, movement, world.as_ref(), &|province, slot| content.counters.anchor(province, slot), &land);
+        let origin = |force: &TaskForceRow| motions.settled_origin(force, movement, world.as_ref(), &|province, slot| content.anchor(province, slot), &land);
         let evaluate = |items: &[content_reader_parser::parser::Item], scopes| hour.trigger_world().evaluate(items, scopes);
         let values = LimitValues::default();
-        let aircraft = match content.aircraft.try_load() {
+        let aircraft = match content.aircraft().try_load() {
             Ok(aircraft) => aircraft,
             Err(_) if frame.complete::<replay_data::rows::tables::AirWings>().is_ok_and(<[_]>::is_empty) => {
                 return Ok(Flown { plan: AircraftPlan::default(), decided: Decided::new(), models: ModelsMade::default() });
             }
             Err(why) => return Err(why),
         };
-        let (plan, decided, made) = models.session(&content.unit_models, frame, Limits::new(&values, &evaluate), |model| {
-            AircraftPlan::make(frame, aircraft, &content.counters.region_of, &content.province_geometry, &heights, ours, model, &origin, &|province| content.products.impact_place(province), kept)
+        let (plan, decided, made) = models.session(content.unit_models(), frame, Limits::new(&values, &evaluate), |model| {
+            AircraftPlan::make(frame, aircraft, content.region_of(), content.province_geometry(), &heights, ours, model, &origin, &|province| content.impact_place(province), kept)
         });
         Ok(Flown { plan: plan?, decided, models: made })
     }
@@ -169,12 +177,18 @@ impl Build for Flights {
             each(name, count as u64);
         }
     }
+}
 
-    fn install(&self, gpu: &mut viewer_layer_core::layers::Gpu<'_>, flown: Option<&Flown>, continuity: Continuity) -> io::Result<Option<Flown>> {
-        if flown.is_none() && !gpu.content.aircraft.is_ready() {
+impl<S: Stage> Install<S> for Flights
+where
+    S::Scene: AircraftScene,
+    S::Content: SceneAssets,
+{
+    fn install(&self, gpu: &mut Gpu<'_, S>, flown: Option<&Flown>, continuity: Continuity) -> io::Result<Option<Flown>> {
+        if flown.is_none() && !gpu.content.aircraft().is_ready() {
             return Ok(None);
         }
-        let aircraft = match gpu.content.aircraft.try_load() {
+        let aircraft = match gpu.content.aircraft().try_load() {
             Ok(aircraft) => aircraft,
             Err(_) if flown.is_none_or(|flown| flown.counts()[..2] == [0, 0]) => return Ok(None),
             Err(why) => return Err(why),
@@ -187,7 +201,7 @@ impl Build for Flights {
 }
 
 fn drawn(flights: &Flights, view: &viewer_layer_core::layers::View) -> bool {
-    view.camera.is_none_or(|camera| camera.height < flights.content.scene().map_defines.map_objects_cutoff)
+    view.camera.is_none_or(|camera| camera.height < flights.content.map_defines().map_objects_cutoff)
 }
 
 pub fn new(content: Arc<dyn Source>, timed: bool) -> io::Result<Aircraft> {

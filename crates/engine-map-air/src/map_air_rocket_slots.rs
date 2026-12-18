@@ -1,7 +1,8 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native_air::cair_base;
-use engine_native_parts::{cbuilding, cbuilding_template};
+use engine_native_parts::cair_base_layout as cair_base;
+use engine_native::cbuilding;
+use engine_native_parts::cbuilding_template;
 use engine_native::{cprovince::buildings as cbuilding_status, cstate};
 use engine_sites::Rva;
 

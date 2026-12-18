@@ -1,17 +1,8 @@
 use super::{BASE_FUEL, MISSION, Row};
 use engine_native_memory::{Memory, memory::Raw, read};
 use crate::air_mission;
-use engine_native_parts::creference_registry::ScopedResolver;
-
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Inputs {
-    pub base_fuel: Option<i64>,
-    pub current_type: Option<i32>,
-    pub effective_aircraft: Option<i32>,
-    pub context_mode: Option<u8>,
-    pub capacity_class: Option<i32>,
-    pub override_resolved: Option<bool>,
-}
+use engine_native::creference_registry::ScopedResolver;
+pub use engine_native::air_wing_fuel_inputs::Inputs;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Gathered {

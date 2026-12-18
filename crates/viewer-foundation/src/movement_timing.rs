@@ -1,9 +1,8 @@
 use crate::tables::rows;
-use dashboard_text::table_access::TokenKeys;
+use dashboard_tables::table_access::TokenKeys;
 use content_reader_map::movement::{MovementDefines, MovementMap, RailMovementDefines};
 use content_reader_key_names::terrain::TerrainDefinitions;
 use content_reader_regions::regions::StrategicRegion;
-use content_reader_unit_path::unit_path::Fact;
 use replay_data::{rows::DivisionMovementRow, rows::DivisionRow, rows::tables};
 use replay_derive::{
     eta_derive, eta_derive::Defines, eta_derive::OrganisationDefines, eta_derive::ProvinceOperands,
@@ -225,14 +224,14 @@ impl MovementContent {
 pub struct TerrainSpeedContent {
     terrain: Arc<TerrainDefinitions>,
     regions: BTreeMap<u32, Option<usize>>,
-    subunits: Fact<TokenKeys>,
+    subunits: Result<TokenKeys, String>,
 }
 
 impl TerrainSpeedContent {
     pub fn new(
         terrain: Arc<TerrainDefinitions>,
         regions: &BTreeMap<u32, StrategicRegion>,
-        subunits: Fact<TokenKeys>,
+        subunits: Result<TokenKeys, String>,
     ) -> Self {
         let fallback = terrain.category(b"ocean");
         let regions = regions
@@ -256,8 +255,8 @@ impl TerrainSpeedContent {
     pub fn movement<'a>(
         &self,
         region: u32,
-        class_name: impl FnOnce() -> Fact<Option<&'a str>>,
-    ) -> Fact<i64> {
+        class_name: impl FnOnce() -> Result<Option<&'a str>, String>,
+    ) -> Result<i64, String> {
         let selected = self
             .regions
             .get(&region)

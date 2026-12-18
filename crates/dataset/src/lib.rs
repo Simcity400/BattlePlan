@@ -31,6 +31,7 @@ pub mod log_sift;
 pub mod modifier_values;
 mod names;
 pub mod parts;
+pub mod refit_history;
 pub mod resources;
 pub mod rows;
 pub mod sided;

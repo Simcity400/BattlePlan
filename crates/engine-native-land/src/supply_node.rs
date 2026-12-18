@@ -1,20 +1,9 @@
-use engine_native_parts::supply_node_layout::{STRIDE, PROVINCE};
-
-use engine_sites::Rva;
-pub const INDEX: usize = 0;
-pub const KIND: usize = 0x08;
-pub const FLAG: usize = 0x0c;
-pub const AVAILABLE: usize = 0x38;
-pub const CONSUMED: usize = 0x40;
-pub const ROUTE_VALUE: usize = 0x78;
-pub const CONSTRUCTOR_RVA: Rva = Rva(0x012a_6a60);
+pub use engine_native_parts::supply_node_layout::*;
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use engine_native::ccountry_supply_system::world as csupply_system;
 use engine_native_parts::supply_companion;
 use crate::{supply_parent_map, supply_route};
-
-pub const VERTEX: u32 = 1 << 31;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

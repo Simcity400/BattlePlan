@@ -127,7 +127,7 @@ fn fixture(count: usize) -> (PresentationMemory, Vec<DivisionSeed>) {
     let mut source = normal_route_fixture();
     p64(
         &mut source.bytes,
-        0x11000 + engine_native_parts::csub_unit_definition::MAXIMUM_ORGANISATION,
+        0x11000 + crate::csub_unit_definition::MAXIMUM_ORGANISATION,
         1_000_000,
     );
     p64(&mut source.bytes, A1 + ORGANISATION, 1_000_000);

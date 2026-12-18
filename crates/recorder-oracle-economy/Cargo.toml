@@ -15,7 +15,6 @@ bench = false
 replay-data.workspace = true
 replay-frame.workspace = true
 content-reader-save.workspace = true
-recorder-oracle-fuel-demand.workspace = true
 recorder-oracle-support.workspace = true
 [lints]
 workspace = true

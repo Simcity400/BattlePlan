@@ -283,7 +283,7 @@ impl Live {
         let roster = Array::read(
             memory,
             state.saturating_add(cgame_state::PLAYER_RECORDS),
-            engine_native_parts::chuman_layout::STRIDE,
+            engine_native::chuman_layout::STRIDE,
         );
         let count = roster.map_or(0, |array| array.count as usize);
         let slots = count
@@ -295,7 +295,7 @@ impl Live {
         if let Some(roster) = roster {
             for index in 0..roster.count {
                 let at = roster
-                    .element(index, engine_native_parts::chuman_layout::STRIDE)
+                    .element(index, engine_native::chuman_layout::STRIDE)
                     .ok_or(io::ErrorKind::InvalidData)?;
                 if let Ok(player) = native::player_at(memory, base, at) {
                     let tag = native::country_tag(memory, base, state, player.country)
@@ -480,7 +480,7 @@ impl Live {
         let rows = Array::read(
             memory,
             producer.state + cgame_state::PLAYER_RECORDS,
-            engine_native_parts::chuman_layout::STRIDE,
+            engine_native::chuman_layout::STRIDE,
         )
         .ok_or("command roster invalid")?;
         if !producer.dirty && producer.roster == (rows.data, rows.count) {
@@ -494,7 +494,7 @@ impl Live {
         producer.previous_players.fill(CachedPlayer::default());
         for index in 0..rows.count {
             let pointer = rows
-                .element(index, engine_native_parts::chuman_layout::STRIDE)
+                .element(index, engine_native::chuman_layout::STRIDE)
                 .ok_or("command player offset overflow")?;
             let player = native::player_at(memory, self.base, pointer)?;
             let key = player.key;
@@ -794,7 +794,7 @@ impl Live {
     fn observe(&self, registers: &Registers, site: usize) -> Result<(), &'static str> {
         let memory = unsafe { LiveMemory::new() };
         let time = u64::try_from(qpc()).map_err(|_| "command clock negative")?;
-        let world = collector_lifetime::world_lifetime::observed_generation().unwrap_or(0);
+        let world = collector_primitives::world_lifetime::observed_generation().unwrap_or(0);
         self.observe_at(&memory, registers, site, world, time, |state| {
             // SAFETY: The installed command callback uses this session's live shared roster.
             unsafe { (self.sample_roster)(&memory, state) }
@@ -2097,7 +2097,7 @@ pub mod tests {
         use replay_recording::command_packet::{Packet, Phase};
         use replay_recording::control::ControlRecord;
         use replay_capture_spool::spool::{Record, decode_record, encode_record};
-        use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+        use replay_recording::branches::{BranchReason, BranchStart, Parentage};
         if ordinal == 0 {
             group.batch.kinds = vec![Kind {
                 id: 1,

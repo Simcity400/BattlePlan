@@ -142,7 +142,7 @@ fn a_land_battle_row_opens_a_window_that_finds_its_battle_and_plays_it_as_the_le
     assert_eq!((selection.combat, selection.province, selection.playback_span), (Some(42), Some(9), HourSpan::new(100, 131)));
     let clock = held.clock.as_ref().expect("a playable battle has its own clock");
     assert_eq!(clock.hour(), 100, "the window opens at the battle's first hour, not the campaign's");
-    let request = battle::request(selection, clock, held.ending.as_ref()).unwrap();
+    let request = app_shell::map::battle_request(selection, clock, held.ending.as_ref()).unwrap();
     assert_eq!((request.lead_slot, request.lead_tag.as_str(), request.hour), (3, "ATT", 100));
     assert_eq!(request.live, vec![[100, 110], [116, 130]]);
     assert!(held.wants_view());

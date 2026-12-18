@@ -307,10 +307,10 @@ fn world() -> World {
         w.u32(diplomacy + cdiplomacy_status::ENEMY_COUNTRY_COUNT, 0);
         w.put(country + PRIDE_OF_THE_FLEET_SUNK_ACTIVE, &[0]);
         w.i64(
-            country + engine_native_memory::country_identity::MANPOWER + engine_native_parts::ccountry_manpower::MOBILIZATION,
+            country + engine_native_memory::country_identity::MANPOWER + engine_native::ccountry_manpower::MOBILIZATION,
             250_000,
         );
-        w.u32(diplomacy + engine_native_parts::ccountry_manpower::HOST, 0);
+        w.u32(diplomacy + engine_native::ccountry_manpower::HOST, 0);
     }
     w.u32(D2 + DIPLOMACY_HOSTING, 0);
     w.array(D1 + engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS, RELATIONS, 1);
@@ -366,10 +366,10 @@ fn world() -> World {
         w.string(idea + cidea::TOKEN, token);
         w.modifier(idea + IDEA_MODIFIER, &entries, b"built label");
     }
-    w.vtable(PARTY, engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0);
+    w.vtable(PARTY, engine_native::cpolitical_party_layout::VTABLE_RVA.0);
     w.i64(PARTY + cpolitical_party::POPULARITY, 4_500_000);
-    w.u64(PARTY + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP, GROUP as u64);
-    w.array(PARTY + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS, LEADER - 0x100, 1);
+    w.u64(PARTY + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP, GROUP as u64);
+    w.array(PARTY + engine_native::cpolitical_party_layout::COUNTRY_LEADERS, LEADER - 0x100, 1);
     w.u64(LEADER - 0x100, LEADER as u64);
     w.vtable(LEADER, engine_native_parts::ccountry_leader_layout::VTABLE_RVA.0);
     w.u64(LEADER + engine_native_parts::ccountry_leader_layout::CHARACTER, CHARACTER_77 as u64);
@@ -1216,15 +1216,15 @@ fn manpower_refusals_preserve_stability_and_the_other_scalar() {
     let w = world();
     for (address, expected) in [
         (
-            C1 + engine_native_memory::country_identity::MANPOWER + engine_native_parts::ccountry_manpower::MOBILIZATION,
-            engine_native_parts::ccountry_manpower::Row {
+            C1 + engine_native_memory::country_identity::MANPOWER + engine_native::ccountry_manpower::MOBILIZATION,
+            engine_native::ccountry_manpower::Row {
                 host: Some(0),
                 ..Default::default()
             },
         ),
         (
-            D1 + engine_native_parts::ccountry_manpower::HOST,
-            engine_native_parts::ccountry_manpower::Row {
+            D1 + engine_native::ccountry_manpower::HOST,
+            engine_native::ccountry_manpower::Row {
                 ratio: Some(250_000),
                 ..Default::default()
             },

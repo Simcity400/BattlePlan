@@ -1,5 +1,5 @@
 
-use engine_sites::Rva;
+use engine_rva::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029d_2760);
 pub const SECONDARY_VTABLE_RVA: Rva = Rva(0x029d_2878);
 pub const SECONDARY_BASE: usize = 0xf58;

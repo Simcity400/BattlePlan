@@ -6,7 +6,6 @@ use engine_native_memory::{
         FieldBatch,
         Raw,
         RecordField,
-        PosternLayout,
         postern_fields,
         gather_records_once,
         scalar_from_bytes,
@@ -15,6 +14,7 @@ use engine_native_memory::{
     read,
     recent::Recent,
 };
+use crate::postern_layout::PosternLayout;
 use crate::{
     ccountry,
     cfleet,
@@ -23,7 +23,7 @@ use crate::{
     cunit,
     cweather_manager,
 };
-use engine_native_parts::{
+use crate::{
     creference_registry::ScopedResolver,
     csub_unit_definition,
     modifier_accumulator as accumulator,
@@ -106,8 +106,8 @@ const STAT_FIELDS: [(usize, usize); 3] = [(0, 8), (8, 4), (0x1a8, 16)];
 const PROVINCE_FIELDS: [(usize, usize); 2] = [(0, 8), (crate::cprovince::STRATEGIC_REGION, 8)];
 const REGION_FIELDS: [(usize, usize); 3] = [
     (0, 8),
-    (engine_native_parts::cstrategic_region::TEMPLATE, 8),
-    (engine_native_parts::cstrategic_region::ID, 4),
+    (crate::cstrategic_region::TEMPLATE, 8),
+    (crate::cstrategic_region::ID, 4),
 ];
 const TEMPLATE_FIELDS: [(usize, usize); 2] = [(0, 8), (0x130, 8)];
 const FLEET_FIELDS: [(usize, usize); 2] = [(0, 8), (cfleet::LEADER, 8)];
@@ -959,20 +959,20 @@ impl<'a, M: Memory> Reader<'a, M> {
             field::<u64>(&province, location, crate::cprovince::STRATEGIC_REGION)? as usize;
         let region_fields = gather(self.memory, region, REGION_FIELDS);
         let region_memory = region_fields.memory(self.memory);
-        let id = engine_native_parts::cstrategic_region::id(&region_memory, self.base, region)?
+        let id = crate::cstrategic_region::id(&region_memory, self.base, region)?
             .ok_or("fresh task-force location region absent")?;
         if risk {
             self.context.region = Ok(Some(id));
         }
         let template =
-            field::<u64>(&region_memory, region, engine_native_parts::cstrategic_region::TEMPLATE)? as usize;
+            field::<u64>(&region_memory, region, crate::cstrategic_region::TEMPLATE)? as usize;
         let template_fields = gather(self.memory, template, TEMPLATE_FIELDS);
         let template_memory = template_fields.memory(self.memory);
         auth(
             &template_memory,
             self.base,
             template,
-            engine_native_parts::cstrategic_region::TEMPLATE_VTABLE_RVA,
+            crate::cstrategic_region::TEMPLATE_VTABLE_RVA,
         )?;
         let terrain = naval::terrain_from_template_kept(
             &template_memory,
@@ -1261,10 +1261,10 @@ impl<'a, M: Memory> Reader<'a, M> {
         }
         if mixed {
             self.context.terrain_speed =
-                speed.and_then(|value| engine_native_memory::fixed5::fraction(value, i64::from(ships.count) * P));
+                speed.and_then(|value| game_base::fixed5::fraction(value, i64::from(ships.count) * P));
         }
         *total = (*total).map(|value| {
-            value.and_then(|value| engine_native_memory::fixed5::fraction(value, i64::from(ships.count) * P))
+            value.and_then(|value| game_base::fixed5::fraction(value, i64::from(ships.count) * P))
         });
         Ok(())
     }

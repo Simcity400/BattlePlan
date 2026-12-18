@@ -1,6 +1,6 @@
 use super::*;
 use engine_native::{ccountry, cgame_state};
-use engine_native_parts::cstrategic_region;
+use engine_native::cstrategic_region;
 use engine_native_memory::memory::SliceMemory;
 
 const TASK: usize = 0x1000;
@@ -667,7 +667,7 @@ fn regional_raiding_packet_is_kind_and_activation_demanded() {
     }
     let mut bytes = task_force();
     let mission = TASK + MISSION;
-    let mut resolver = engine_native_parts::creference_registry::ScopedResolver::new(0);
+    let mut resolver = engine_native::creference_registry::ScopedResolver::new(0);
     let trace = Trace {
         memory: SliceMemory {
             base: 0,
@@ -729,7 +729,7 @@ fn active_raider_spotting_refusal_preserves_region_and_target_observations() {
         }),
         0,
         visit(RAIDING),
-        &mut engine_native_parts::creference_registry::ScopedResolver::new(0),
+        &mut engine_native::creference_registry::ScopedResolver::new(0),
     )
     .unwrap();
     assert_eq!(row.spotting, None);

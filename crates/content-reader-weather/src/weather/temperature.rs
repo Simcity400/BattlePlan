@@ -1,7 +1,7 @@
 
 use std::{collections::BTreeMap, io};
 
-use replay_data::{
+use replay_rows_weather::{
     temperature::Content, temperature::Province, temperature::Settings,
     temperature::TerrainModifier,
 };

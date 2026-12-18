@@ -829,7 +829,7 @@ fn mark_design(memory: &impl Memory, base: usize, pointer: usize, published: boo
         if !published {
             return;
         }
-        let identity = match engine_native_parts::equipment_variant_identity::identity(memory, base, pointer) {
+        let identity = match engine_native::equipment_variant_identity::identity(memory, base, pointer) {
             Ok(identity) => identity,
             Err(reason) => {
                 store.batch.failure = Some(reason);
@@ -1140,7 +1140,7 @@ fn target(
                 unknown_receiver!();
                 return 0;
             };
-            match engine_native_parts::creference_registry::resolve(memory, base, handle) {
+            match engine_native::creference_registry::resolve(memory, base, handle) {
                 Ok(pointer) => pointer.unwrap_or(0),
                 Err(_) => {
                     unknown_receiver!();

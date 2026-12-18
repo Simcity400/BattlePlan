@@ -170,7 +170,7 @@ fn unit_order(
         let mut missing = 0u32;
         let vtable = engine_sites::at(base, VTABLE_RVA)
             .ok_or("module address overflow")? as u64;
-        let mut registry = engine_native_parts::creference_registry::HeaderResolver::default();
+        let mut registry = crate::creference_registry::HeaderResolver::default();
         let mut pointer_bytes = [0u8; BATCH_ROWS * 8];
         let mut pointers = [0usize; BATCH_ROWS];
         let mut fields = [0u8; BATCH_ROWS * UNIT_ORDER_ROW_BYTES];
@@ -1386,12 +1386,12 @@ const DEFINITION_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&DEFINITION_FIELDS, 24).expect("valid record layout");
 const BUILDING_FIELDS: [RecordField; 2] = [
     RecordField {
-        source_offset: engine_native_parts::cbuilding::HEALTHY_LEVEL,
+        source_offset: crate::cbuilding::HEALTHY_LEVEL,
         destination_offset: 0,
         len: 2,
     },
     RecordField {
-        source_offset: engine_native_parts::cbuilding::TEMPLATE,
+        source_offset: crate::cbuilding::TEMPLATE,
         destination_offset: 8,
         len: 8,
     },
@@ -1779,7 +1779,7 @@ fn border_conflict_groups(
             }
             let reference = read::<u64>(memory, at(side, BORDER_WAR_SIDE_GROUP)?)
                 .ok_or("border conflict side reference unreadable")?;
-            let Some(group) = engine_native_parts::creference_registry::resolve(memory, base, reference)? else {
+            let Some(group) = crate::creference_registry::resolve(memory, base, reference)? else {
                 continue;
             };
             let vtable =

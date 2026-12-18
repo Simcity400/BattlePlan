@@ -37,6 +37,10 @@ impl ModelSet<'_> {
     }
 }
 
+pub trait UnitScene {
+    fn set_unit_models(&mut self, device: &wgpu::Device, assets: ModelSet<'_>, field: Field, steady: bool) -> std::io::Result<()>;
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Kind {
     Land,
@@ -914,7 +918,7 @@ impl History {
             .ensure(sources.candidates.iter().map(|candidate| candidate.province));
         self.naval.install(sources);
         {
-            let _join_span = viewer_runtime::profiling::span("units_join_naval");
+            let _join_span = viewer_gpu::profiling::span("units_join_naval");
             self.provinces.prepare_inputs(&self.targets, &self.naval);
         }
         if changed {
@@ -967,7 +971,7 @@ impl History {
         changed |= self.provinces.install_targets(&self.targets, &targets);
         self.targets = targets;
         if join {
-            let _join_span = viewer_runtime::profiling::span("units_join_prepared");
+            let _join_span = viewer_gpu::profiling::span("units_join_prepared");
             self.provinces.prepare_inputs(&self.targets, &self.naval);
         }
         self.steady = steady;
@@ -1091,7 +1095,7 @@ impl History {
         buildings: impl FnOnce(f32, bool) -> B,
         frame: Option<&ProvinceFrame>,
     ) -> FrameModels {
-        let _update_span = viewer_runtime::profiling::span("step_update_models");
+        let _update_span = viewer_gpu::profiling::span("step_update_models");
         if self.bounds_ptr != Arc::as_ptr(&self.bounds) as usize {
             self.prepare_province_bounds();
         }
@@ -1233,7 +1237,7 @@ impl History {
             ..frame
         };
         self.combats.begin_frame(frame.delta);
-        let schedule_span = viewer_runtime::profiling::span("units_schedule");
+        let schedule_span = viewer_gpu::profiling::span("units_schedule");
         self.queued.clear();
         self.updates.clear();
         match province_frame {
@@ -1261,7 +1265,7 @@ impl History {
             }
         }
         drop(schedule_span);
-        let provinces_span = viewer_runtime::profiling::span("units_provinces");
+        let provinces_span = viewer_gpu::profiling::span("units_provinces");
         let mut counts = WalkCounts::default();
         let judged = viewer_scene_base::actor_check::due(&mut self.checks);
         let mut judged_before = Vec::new();
@@ -1381,7 +1385,7 @@ impl History {
         }
         drop(provinces_span);
         buildings(u32::MAX, budget);
-        let deferred_span = viewer_runtime::profiling::span("units_deferred");
+        let deferred_span = viewer_gpu::profiling::span("units_deferred");
         for (id, slot, shown) in self.queued.drain(..) {
             let dense = &mut self.provinces;
             let at = dense.indices[&id];
@@ -1427,7 +1431,7 @@ impl History {
         counts.record();
         self.combats.advance(frame.delta);
         let raid_epoch = self.raid_epoch;
-        let _collect_span = viewer_runtime::profiling::span("units_collect");
+        let _collect_span = viewer_gpu::profiling::span("units_collect");
         let mut next = std::mem::take(&mut self.standing_next);
         let mut moving = std::mem::take(&mut self.moving);
         next.clear();

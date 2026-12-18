@@ -1183,7 +1183,7 @@ fn finish(
 }
 
 pub fn target_country(world: &World<'_>, scope: &RaidScope) -> Result<Option<u32>, String> {
-    content_reader_raids::raids::target::country(world.frame(), scope)?
+    crate::raid_target::country(world.frame(), scope)?
         .map(|raw| {
             world
                 .slot(raw)

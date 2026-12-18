@@ -1618,7 +1618,7 @@ impl MovementHistory {
         width: f32,
     ) -> Result<viewer_gpu::icon_tracks::Track, TrackRefusal> {
         let refused = |why: TrackRefusal| {
-            if viewer_runtime::profiling::counting() {
+            if viewer_gpu::profiling::counting() {
                 viewer_runtime::view_record::add("track refused", why.reason(), 1);
             }
             Err(why)

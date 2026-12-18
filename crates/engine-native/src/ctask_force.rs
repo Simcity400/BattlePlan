@@ -168,14 +168,14 @@ pub struct CounterRow {
     pub received_supply_ratio: i64,
     pub attached_headquarters: i32,
     pub name: Option<crate::cname_group_member::Span>,
-    pub supply: Option<engine_native_parts::cunit_supply_inputs::Inputs>,
+    pub supply: Option<crate::cunit_supply_inputs::Inputs>,
     pub supply_origins_start: usize,
-    pub supply_failure: Option<engine_native_parts::cunit_supply_inputs::Failure>,
+    pub supply_failure: Option<crate::cunit_supply_inputs::Failure>,
     pub port_mission: Option<port_mission::Inputs>,
 }
 
 pub struct SupplyOrigins<'a> {
-    pub origins: Buffer<'a, engine_native_parts::cunit_supply_inputs::Origin>,
+    pub origins: Buffer<'a, crate::cunit_supply_inputs::Origin>,
     pub len: usize,
     pub required: usize,
 }
@@ -183,7 +183,8 @@ pub struct SupplyOrigins<'a> {
 pub const ATTACHED_HEADQUARTERS: usize = 0x728;
 
 pub const TASK_FIELDS: [(usize, usize); 30] = {
-    use engine_native_parts::{cnaval_mission as mission, cunit_supply_inputs as supply};
+    use engine_native_parts::cnaval_mission as mission;
+    use crate::cunit_supply_inputs as supply;
     [
         (0, 32),
         (supply::ASKED, 16),
@@ -243,7 +244,8 @@ pub(crate) fn read_counter_inputs(
     task: usize,
     id: u64,
 ) -> Result<CounterRow, &'static str> {
-    use engine_native_parts::{cnaval_mission as mission, cstrategic_region};
+    use engine_native_parts::cnaval_mission as mission;
+    use crate::cstrategic_region;
     let at = |offset| {
         task.checked_add(offset)
             .ok_or("task force address overflow")
@@ -412,7 +414,7 @@ pub struct MapMotionCollector<'a, M: Memory> {
     rows: Buffer<'a, MapMotionRow>,
     paths: Buffer<'a, u32>,
     combats: &'a mut cunit::FirstCombatMemo,
-    combat_registry: engine_native_parts::creference_registry::HeaderResolver,
+    combat_registry: crate::creference_registry::HeaderResolver,
     len: usize,
     paths_len: usize,
     required_paths: usize,
@@ -461,7 +463,7 @@ impl<'a, M: Memory> MapMotionCollector<'a, M> {
             rows,
             paths,
             combats,
-            combat_registry: engine_native_parts::creference_registry::HeaderResolver::default(),
+            combat_registry: crate::creference_registry::HeaderResolver::default(),
             len: 0,
             paths_len: 0,
             required_paths: 0,
@@ -860,7 +862,7 @@ pub struct WorldTerrainCache {
         (usize, [u32; fresh_eta::CENSUS_KEYS]),
         [engine_native_memory::modifier_cache::Value; fresh_eta::CENSUS_KEYS],
     >,
-    definitions: [Option<engine_native_parts::modifier_definition::Operands>; fresh_eta::CENSUS_KEYS + 1],
+    definitions: [Option<crate::modifier_definition::Operands>; fresh_eta::CENSUS_KEYS + 1],
 }
 
 impl WorldTerrainCache {
@@ -932,14 +934,14 @@ impl WorldTerrainCache {
     pub(crate) fn get_definition(
         &self,
         index: usize,
-    ) -> Option<engine_native_parts::modifier_definition::Operands> {
+    ) -> Option<crate::modifier_definition::Operands> {
         self.definitions.get(index).copied().flatten()
     }
 
     pub(crate) fn hold_definition(
         &mut self,
         index: usize,
-        value: engine_native_parts::modifier_definition::Operands,
+        value: crate::modifier_definition::Operands,
     ) {
         if self.world.is_some()
             && let Some(slot) = self.definitions.get_mut(index)
@@ -1012,7 +1014,7 @@ fn mission_region_id(
     held: &mut Option<&mut WorldIds>,
     region: usize,
 ) -> Result<u32, &'static str> {
-    use engine_native_parts::cstrategic_region as sr;
+    use crate::cstrategic_region as sr;
     if let Some(id) = held.as_deref_mut().and_then(|held| held.get(region)) {
         return Ok(id);
     }

@@ -135,9 +135,9 @@ impl World {
             let party = party(index, which);
             let ideology = ideology(index, which);
             self.word(party_array(index) + which * 8, party as u64);
-            self.word(party, engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0 as u64);
-            self.word(party + engine_native_parts::cpolitical_party_layout::ID, id);
-            self.word(party + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP, ideology as u64);
+            self.word(party, engine_native::cpolitical_party_layout::VTABLE_RVA.0 as u64);
+            self.word(party + engine_native::cpolitical_party_layout::ID, id);
+            self.word(party + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP, ideology as u64);
             self.word(ideology, cideology_group::VTABLE_RVA.0 as u64);
             self.word(ideology + cideology_group::ID, id);
             self.string(
@@ -155,8 +155,8 @@ impl World {
                 character(index, which),
             );
             let (head, node) = (map(index, which), map(index, which) + 0x40);
-            self.word(party + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS, vector as u64);
-            self.word(party + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS + 8, (1 << 32) | 1);
+            self.word(party + engine_native::cpolitical_party_layout::COUNTRY_LEADERS, vector as u64);
+            self.word(party + engine_native::cpolitical_party_layout::COUNTRY_LEADERS + 8, (1 << 32) | 1);
             self.word(vector, leader as u64);
             self.word(leader, engine_native_parts::ccountry_leader_layout::VTABLE_RVA.0 as u64);
             self.word(leader + engine_native_parts::ccountry_leader_layout::CHARACTER, character as u64);

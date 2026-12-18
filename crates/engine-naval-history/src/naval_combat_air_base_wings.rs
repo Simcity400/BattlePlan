@@ -1,8 +1,10 @@
 
 use engine_sites::Rva;
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
-use engine_native_air::{cair_base, ccountry_air_container};
-use engine_native_parts::{cair_wing_pool, creference_registry};
+use engine_native_parts::cair_base_layout as cair_base;
+use engine_native_parts::ccountry_air_container;
+use engine_native_parts::cair_wing_pool;
+use engine_native::creference_registry;
 use std::{
     collections::HashSet,
     hash::{BuildHasherDefault, Hasher},

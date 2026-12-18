@@ -1,5 +1,5 @@
+pub use engine_native_parts::cequipment_upgrades_instance_layout::*;
 
-use engine_sites::Rva;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
@@ -8,10 +8,7 @@ use engine_native_memory::{
 };
 use engine_native_parts::cequipment_upgrade;
 use engine_native::cequipment_variant;
-use engine_native_politics::equipment_upgrade_entry;
-
-pub const VTABLE_RVA: Rva = Rva(0x0283_f1b0);
-pub const ENTRIES: usize = 0x08;
+use engine_native_parts::equipment_upgrade_entry;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
@@ -170,7 +167,7 @@ mod tests {
 
     fn fixture() -> Vec<u8> {
         let mut bytes = vec![0; 0x300];
-        bytes[..8].copy_from_slice(&(engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes());
+        bytes[..8].copy_from_slice(&(engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes());
         bytes[8..16].copy_from_slice(&0x8000_0000_0000_0046_u64.to_le_bytes());
         bytes[0x68..0x70].copy_from_slice(&(VTABLE_RVA.0 as u64).to_le_bytes());
         bytes[0x70..0x78].copy_from_slice(&0x1180_u64.to_le_bytes());

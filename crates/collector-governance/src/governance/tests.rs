@@ -170,14 +170,14 @@ fn party_leader_role_identity_survives_capture_at_country_scale() {
     word(0x1200 + cpolitical_status::PARTIES, 0x1400);
     word(0x1200 + cpolitical_status::PARTIES + 8, (1 << 32) | 1);
     word(0x1400, 0x1500);
-    word(0x1500, engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0 as u64);
-    word(0x1500 + engine_native_parts::cpolitical_party_layout::ID, 7);
-    word(0x1500 + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP, 0x1600);
+    word(0x1500, engine_native::cpolitical_party_layout::VTABLE_RVA.0 as u64);
+    word(0x1500 + engine_native::cpolitical_party_layout::ID, 7);
+    word(0x1500 + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP, 0x1600);
     word(0x1600, cideology_group::VTABLE_RVA.0 as u64);
     word(0x1600 + cideology_group::ID, 7);
-    word(0x1500 + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS, 0x1700);
+    word(0x1500 + engine_native::cpolitical_party_layout::COUNTRY_LEADERS, 0x1700);
     word(
-        0x1500 + engine_native_parts::cpolitical_party_layout::COUNTRY_LEADERS + 8,
+        0x1500 + engine_native::cpolitical_party_layout::COUNTRY_LEADERS + 8,
         (1 << 32) | 1,
     );
     word(0x1700, 0x1800);

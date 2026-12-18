@@ -3,7 +3,7 @@ use app_state::app::AppEvent;
 use app_state::map::{AircraftState, AircraftStatus, Camera, MapEvent, MapSurface};
 use egui::{Id, Pos2, Rect, Vec2, WidgetInfo, WidgetType};
 use taffy::prelude::*;
-use native_air::aircraft_catalogue::{
+use aircraft_catalogue::{
     AircraftEntry, AircraftKind, CatalogueIndex, CataloguePage, CatalogueQuery, Origin, OriginFilter, UNKNOWN_ORIGIN_TEXT, model_label,
 };
 use scene_style::{SpaceRole, TypeRole};
@@ -131,7 +131,7 @@ pub fn status_line(chosen_name: Option<&str>, chosen_title: Option<&str>, status
     }
 }
 
-pub use app_base::aircraft_state::{AircraftPicker, BuiltCatalogue, JobResult, JobSpec, LoadedCatalogue, Scope, distinct_tags, load_catalogue};
+pub use app_base::aircraft_state::{AircraftPicker, BuiltCatalogue, JobResult, JobSpec, LoadedCatalogue, Scope, distinct_tags};
 pub use app_base::ui_types::{AircraftAction as Action, AircraftView as View};
 
 fn chosen_title(camera: &Camera, catalogue: Option<&CatalogueIndex>) -> Option<String> {
@@ -339,7 +339,7 @@ fn catalogue_list(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, index: &Ca
     let visible_tags = slice.as_ref().map(|page| distinct_tags(&page.entries)).unwrap_or_default();
     m.list(list, total_rows, row_height, c.picker_height, |m, virtual_row| match entry_index(virtual_row) {
         None => {
-            let heading = if meta.refusals.len() == 1 && meta.refusals[0].kind == native_air::aircraft_catalogue::RefusalKind::OutsideReplay {
+            let heading = if meta.refusals.len() == 1 && meta.refusals[0].kind == aircraft_catalogue::RefusalKind::OutsideReplay {
                 "Installed outside this replay"
             } else {
                 CANT_BE_FLOWN
@@ -405,7 +405,7 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
         m.boxed(build::grow(build::column(0.0)), |m| {
             m.label(&title, c.button_font, if flyable { c.row_ink } else { c.overlay_quiet_ink }, false);
             if let Some(refusal) = refused.filter(|refusal| {
-                refusal.kind != native_air::aircraft_catalogue::RefusalKind::OutsideReplay
+                refusal.kind != aircraft_catalogue::RefusalKind::OutsideReplay
             }) {
                 m.label(refusal.kind.picker_text(), TypeRole::Label, c.overlay_quiet_ink, false);
             } else if let Some(detail) = detail {
@@ -426,14 +426,14 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
         tips.push(CLICK_TO_EJECT.to_owned());
     }
     if let Some(refusal) = refused.filter(|refusal| {
-        refusal.kind == native_air::aircraft_catalogue::RefusalKind::OutsideReplay
+        refusal.kind == aircraft_catalogue::RefusalKind::OutsideReplay
     }) {
         tips.push(refusal.kind.picker_text().to_owned());
     }
     if let Some(origin_tip) = origin_tip {
         tips.push(origin_tip);
     } else if entry.origin.is_none() {
-        tips.push(native_air::aircraft_catalogue::UNKNOWN_ORIGIN_TOOLTIP.to_owned());
+        tips.push(aircraft_catalogue::UNKNOWN_ORIGIN_TOOLTIP.to_owned());
     }
     if !also.is_empty() {
         tips.push(format!("Also {}", also.join(", ")));

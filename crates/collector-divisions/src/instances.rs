@@ -3,13 +3,14 @@ use engine_native_memory::Memory;
 use std::hint::black_box;
 
 fn instances<M: Memory + 'static>() {
+    black_box(crate::division_land::Captured::capture as fn(&mut _, &M, _, _, _) -> _);
     black_box(
         crate::extended::division_presentation::Captured::capture_status_holding
             as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _) -> _,
     );
     black_box(
         crate::extended::division_presentation::SpeedTermsPass::capture_with_parallel
-            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _, _) -> _,
+            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _, _, _) -> _,
     );
     black_box(
         crate::extended::division_presentation::StatusWork::capture

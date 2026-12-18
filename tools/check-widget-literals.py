@@ -2,8 +2,8 @@
 
 usage: python tools/check-widget-literals.py [--colour-roles] [--root DIR]
 
-The dev-app visual packages in Cargo.toml, every widget-* crate and the three legacy app-base
-chrome modules take their visual values from scene-style or the data. NON_VISUAL names the
+The dev-app visual packages in Cargo.toml, every widget-* crate and the legacy chrome modules of app-base,
+app-content and app-kit take their visual values from scene-style or the data. NON_VISUAL names the
 widget-data modules concerned with value semantics, formatting and arithmetic. They re-enter
 the check when they use a drawing type.
 
@@ -61,8 +61,9 @@ LENGTH_END = re.compile(r"\s*\]")
 CFG_TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 DRAWS = re.compile(r"\b(?:Out|SceneBuilder|Ctx|Rect|RectStyle)\b")
 LEGACY_CHROME = (
-    "crates/app-base/src/details_layout.rs",
+    "crates/app-kit/src/details_layout.rs",
     "crates/app-base/src/shield_flag.rs",
+    "crates/app-content/src/shield_flag.rs",
     "crates/app-base/src/style.rs",
 )
 NON_VISUAL = {
@@ -81,7 +82,7 @@ KIT = {
     "crates/app-ui/src/menu/paint.rs": "the kit's retained painter, which hands each look to chrome-controls",
     "crates/app-ui/src/menu/mod.rs": "declares the looks and marks the kit draws",
 }
-CONTROL_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-details-ui", "recorder-app")
+CONTROL_CRATES = ("app-ui", "app-base", "app-content", "app-kit", "app-shell", "app-details", "app-details-ui", "recorder-app")
 CONTROL_HELP = "draw it with the controls kit (scene-controls and chrome-controls, or the retained adapter in crates/app-ui/src/menu/controls.rs)"
 CONTROL_CALL = re.compile(
     r"\bui\.(?:button|small_button|menu_button|checkbox|radio|radio_value|selectable_label|selectable_value|toggle_value)\s*\("
@@ -137,15 +138,15 @@ def control_scan(root, problems):
         problems += [f"{name}:{line}: {what}: {CONTROL_HELP}" for line, what in control_findings(path.read_text(encoding="utf-8"))]
 
 
-KEY_CRATES = ("app-ui", "app-base", "app-shell", "app-details", "app-runtime", "app-state", "viewer", "viewer-combat")
+KEY_CRATES = ("app-ui", "app-base", "app-content", "app-kit", "app-shell", "app-details", "app-runtime", "app-state", "map-keys", "viewer", "viewer-combat")
 KEY_HOMES = {
     "crates/app-state/src/keys.rs": "the keymap: every action's default chords",
     "crates/app-base/src/input.rs": "the translation between egui's keys and the keymap's",
-    "crates/viewer/src/keys.rs": "the map's bindings, as the host hands them",
+    "crates/map-keys/src/lib.rs": "the map's bindings, as the host hands them",
     "crates/viewer/src/controls/walker.rs": "a scripted walk names held keys in its start file",
 }
 BINDABLE = re.compile(r"\bKey::(?:F1|F3|F4|F5|F7|F8|F9|F11|F12|F13|Slash|Plus|Minus|Equals)\b|\bKey::Char\('/'\)")
-DEFINES_CRATES = ("app-state", "app-base", "app-details", "app-runtime", "app-ui")
+DEFINES_CRATES = ("app-state", "app-base", "app-content", "app-kit", "app-details", "app-runtime", "app-ui")
 INSTALLED_DEFINES = re.compile(r"\bGameSpeeds\b|Loader::defines|loader\.defines\(\)")
 
 

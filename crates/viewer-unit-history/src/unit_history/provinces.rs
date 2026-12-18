@@ -173,7 +173,7 @@ impl Provinces {
     }
 
     pub fn prepare_inputs(&mut self, targets: &Targets, naval: &naval::History) {
-        let _join_span = viewer_runtime::profiling::span("units_prepare_inputs");
+        let _join_span = viewer_gpu::profiling::span("units_prepare_inputs");
         self.join_sparse(targets, naval);
     }
 

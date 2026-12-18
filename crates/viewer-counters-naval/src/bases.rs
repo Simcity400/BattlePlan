@@ -21,7 +21,7 @@ use viewer_foundation::unit_rules::STANDSTILL;
 use viewer_native_gui::native_windows::{
     AIR_BASE_WINDOW, GUN_EMPLACEMENT_WINDOW, RADAR_WINDOW, ROCKET_SITE_WINDOW,
 };
-use viewer_runtime::label_reads::VICTORY_POINT;
+use viewer_foundation::label_reads::VICTORY_POINT;
 use viewer_unit_reads::counter_order;
 use content_reader_key_names::buildings::{BuildingType, Buildings, SpawnPoint};
 use replay_data::{rows::BuildingRow, rows::ProvinceRow};
@@ -622,7 +622,7 @@ impl BaseIcons {
     pub fn read_profiled(
         frame: &DecodedFrame,
         context: &BaseContext<'_>,
-        spans: &mut viewer_runtime::profiling::BuilderSpans,
+        spans: &mut viewer_gpu::profiling::BuilderSpans,
     ) -> io::Result<Self> {
         let provinces = spans.measure(
             "overlay.tables.counters.native_base_icons.base.provinces",

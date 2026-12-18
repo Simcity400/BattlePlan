@@ -12,8 +12,6 @@ bench = false
 doctest = false
 
 [dependencies]
-playback-clock.workspace = true
-recording.workspace = true
 serde = { workspace = true, features = ["derive"] }
 gif.workspace = true
 color_quant.workspace = true

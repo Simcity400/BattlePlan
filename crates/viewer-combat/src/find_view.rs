@@ -658,7 +658,7 @@ pub fn countries_and_states(
         .filter(|row| row.capital > 0)
         .map(|row| (row.country, row.capital as u32))
         .collect();
-    let names = content_reader_country_names::country_names::CountryNames::read(
+    let names = replay_country_names::read(
         frame,
         &content.localisation,
     );

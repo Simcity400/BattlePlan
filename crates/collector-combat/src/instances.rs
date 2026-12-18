@@ -5,13 +5,13 @@ use std::hint::black_box;
 fn instances<M: Memory + 'static>() {
     black_box(
         crate::combat_details::Captured::capture_deferred
-            as fn(&mut _, &CountryMemory<'static, M, false>, _, _) -> _,
+            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _) -> _,
     );
 }
 
 #[cfg(feature = "test-support")]
 fn tested<M: Memory + 'static>() {
-    black_box(crate::combat_details::Captured::capture_deferred as fn(&mut _, &M, _, _) -> _);
+    black_box(crate::combat_details::Captured::capture_deferred as fn(&mut _, &M, _, _, _) -> _);
 }
 
 pub fn shared() {

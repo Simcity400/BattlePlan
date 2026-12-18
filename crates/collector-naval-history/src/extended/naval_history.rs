@@ -9,18 +9,12 @@ use collector_raw::raw::RawLog;
 use engine_allocation::{collect_vec, copy_vec, default_vec, owned_vec, resize_default};
 use engine_native_memory::{
     Memory,
-    cgame_date,
     cpdx_array::Array,
     msvc_string,
     walk::Outcome,
 };
-use engine_native_parts::{
-    cair_group,
-    cair_theatre,
-    cstrategic_region,
-    csub_unit_definition,
-    ctheater_group,
-};
+use engine_native_parts::{cair_group, cair_theatre, ctheater_group};
+use engine_native::{cstrategic_region, csub_unit_definition};
 use engine_native::{cgame_state, corders_group, cprovince, ctheatre};
 use engine_native_air::cair_wing;
 use engine_naval_history::{
@@ -1227,28 +1221,6 @@ impl Captured {
         self.add_wing_source_ticks(elapsed(begin));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn install_map_wings(&mut self, job: &collector_air::extended::air::AirWingJob) {
-        if !job.theatres_active {
-            self.wing_sources.outcome = SKIPPED;
-            self.wings_finished = true;
-            return;
-        }
-        let begin = qpc();
-        let sources = job.map_memberships();
-        let (output, outcome) = (&mut self.wing_sources.rows, &mut self.wing_sources.outcome);
-        *outcome = Outcome::Rows { len: 0 };
-        for source in sources.iter().take(job.map_outcome.len()) {
-            let row = match source.error {
-                Some(reason) if outcome.len() < output.len() => Err(reason),
-                _ => Ok(source.value),
-            };
-            push(output, outcome, row);
-        }
-        self.add_wing_source_ticks(job.membership_ticks.saturating_add(elapsed(begin)));
-        self.finish_wings(job.map_outcome);
-    }
-
     pub fn add_wing_source_ticks(&mut self, ticks: u64) {
         self.source_ticks[1] = self.source_ticks[1].saturating_add(ticks);
     }
@@ -2135,8 +2107,8 @@ pub const NAVAL_PACK_N: usize = 9;
 
 mod theatres;
 pub use theatres::{
-    NavalCopyContext, NavalCopyReport, NavalJob, OrderGroupSource, copy_naval_refresh,
-    decode_naval_payload,
+    NavalCopyContext, NavalCopyReport, NavalJob, OrderGroupSource, WingMemberships,
+    copy_naval_refresh, decode_naval_payload,
 };
 #[cfg(test)]
 pub use theatres::{copy_naval_oob, copy_naval_theatres, dedup_first_seen};

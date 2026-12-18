@@ -27,6 +27,7 @@ use super::{
     world::{NULL_STATE, fixed_round},
 };
 use crate::state_resources::ONE;
+use dashboard_tables::Store;
 
 mod random;
 pub(super) mod temps;
@@ -65,30 +66,14 @@ pub(super) fn inherited_temps_failure() -> Failure {
     "force_update_map_mode caller temporary variables are not recorded".into()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
-pub enum Store {
-    Global,
-    Country(u32),
-    State(u32),
-    Character(u32),
-    Project {
-        owner: u32,
-        id: u32,
-    },
-    IndustrialOrganisation(u64),
-}
-
-impl Store {
-    fn builtins(self) -> &'static engine_executable::executable_tables::RuntimeTable<&'static [&'static str]> {
-        match self {
-            Self::Global => &variable_builtins::GLOBAL,
-            Self::Country(_) => &variable_builtins::COUNTRY,
-            Self::State(_) => &variable_builtins::STATE,
-            Self::Character(_) => &variable_builtins::CHARACTER,
-            Self::IndustrialOrganisation(_) => &variable_builtins::ORGANISATION,
-            Self::Project { .. } => &variable_builtins::PROJECT,
-        }
+fn builtins(store: Store) -> &'static engine_executable::executable_tables::RuntimeTable<&'static [&'static str]> {
+    match store {
+        Store::Global => &variable_builtins::GLOBAL,
+        Store::Country(_) => &variable_builtins::COUNTRY,
+        Store::State(_) => &variable_builtins::STATE,
+        Store::Character(_) => &variable_builtins::CHARACTER,
+        Store::IndustrialOrganisation(_) => &variable_builtins::ORGANISATION,
+        Store::Project { .. } => &variable_builtins::PROJECT,
     }
 }
 
@@ -184,7 +169,7 @@ impl<'e, 'a> Evaluator<'e, 'a> {
             }
             return Ok((id, token));
         }
-        let constant = content_reader_parser::fixed5::fixed5_to_string(value, 5);
+        let constant = game_base::fixed5::fixed5_to_string(value, 5);
         let Some(country) = self.scoped_country(constant.as_bytes(), scopes)? else {
             return Err(Self::NULL_IDEOLOGY.into());
         };
@@ -665,7 +650,7 @@ impl<'e, 'a> Evaluator<'e, 'a> {
             if operand.random {
                 return self.next_variable_random(scopes).map(Value::Raw);
             }
-            let builtin = variable_builtins::contains(store.builtins(), &operand.name).map_err(|why| {
+            let builtin = variable_builtins::contains(builtins(store), &operand.name).map_err(|why| {
                 Failure::from(format!(
                     "whether {} is a built-in game variable of {} is unknown: {why}",
                     String::from_utf8_lossy(&operand.name),

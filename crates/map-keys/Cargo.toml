@@ -1,0 +1,18 @@
+[package]
+name = "map-keys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+egui.workspace = true
+
+[lints]
+workspace = true

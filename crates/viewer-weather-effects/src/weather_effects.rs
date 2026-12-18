@@ -1783,7 +1783,7 @@ impl Drawn {
     ) -> &[Option<((usize, bool), usize, i32)>] {
         let at = (field.branch, field.hour, changes);
         let walk = |into: &mut Vec<Option<((usize, bool), usize, i32)>>| {
-            let _span = viewer_runtime::profiling::span("weather_pairs");
+            let _span = viewer_gpu::profiling::span("weather_pairs");
             into.clear();
             let mut selectors = BTreeMap::new();
             for a in anchors {
@@ -2076,7 +2076,7 @@ fn weather_packets(
 ) -> bool {
     let (camera, views, time) = frame;
     let rate = gates(camera.height, &assets.graphics).2;
-    let visible_span = viewer_runtime::profiling::span("weather_visible");
+    let visible_span = viewer_gpu::profiling::span("weather_visible");
     let seen = visible_emitters(assets, |region| fades.members(region), views, drawn);
     drop(visible_span);
     viewer_runtime::view_record::add("weather packets", "anchors", assets.anchors.len() as u64);
@@ -2087,7 +2087,7 @@ fn weather_packets(
         });
     }
     debug_assert!(seen.windows(2).all(|pair| pair[0].key < pair[1].key));
-    let advance_span = viewer_runtime::profiling::span("weather_advance");
+    let advance_span = viewer_gpu::profiling::span("weather_advance");
     let eye = sort::Eye::of(camera);
     let mut seen = seen.into_iter().peekable();
     let tasks: Vec<_> = simulations
@@ -2483,12 +2483,12 @@ impl Pass {
     }
 
     pub fn finish_frame(&mut self, camera: Camera) -> Packets {
-        let _profile = viewer_runtime::profiling::thread_span("weather_packets");
+        let _profile = viewer_gpu::profiling::thread_span("weather_packets");
         let Packets {
             draws: mut packets,
             mut moving,
         } = self.settle();
-        let entity_span = viewer_runtime::profiling::span("weather_entity_packets");
+        let entity_span = viewer_gpu::profiling::span("weather_entity_packets");
         let before = packets.len();
         self.entity_simulations.sort(sort::Eye::of(camera));
         self.entity_simulations.packets(&self.assets.entities, &self.events, &mut packets);
@@ -2505,7 +2505,7 @@ impl Pass {
                 packets[before..].iter().map(|packet| packet.instances.len() as u64).sum(),
             );
         }
-        let _order_span = viewer_runtime::profiling::span("weather_order");
+        let _order_span = viewer_gpu::profiling::span("weather_order");
         native::order(&mut packets);
         Packets {
             draws: packets,
@@ -2566,10 +2566,10 @@ pub fn advance_entity_effects(
     Vec<viewer_models::entity_animation::Event>,
     Vec<viewer_scene_base::pointlights::Light>,
 )> {
-    let prepare_span = viewer_runtime::profiling::span("entity_prepare");
+    let prepare_span = viewer_gpu::profiling::span("entity_prepare");
     simulations.prepare(entities, &events)?;
     drop(prepare_span);
-    let _lights_span = viewer_runtime::profiling::span("entity_lights");
+    let _lights_span = viewer_gpu::profiling::span("entity_lights");
     for event in &mut events {
         if event.emission_end.is_some() && !simulations.living(event) {
             event.definition.light = None;

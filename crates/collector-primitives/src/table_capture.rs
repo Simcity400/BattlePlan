@@ -20,6 +20,11 @@ pub fn bounded(outcome: Outcome, capacity: usize) -> Outcome {
     }
 }
 
+pub struct Sources<'a, T> {
+    pub rows: &'a [T],
+    pub outcome: Outcome,
+}
+
 pub struct CaptureRows<R> {
     pub rows: Vec<R>,
     pub outcome: Outcome,

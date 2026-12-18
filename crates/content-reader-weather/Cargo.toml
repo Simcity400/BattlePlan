@@ -21,7 +21,7 @@ content-reader-map.workspace = true
 content-reader-mesh.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
-replay-data.workspace = true
+replay-rows-weather.workspace = true
 content-reader-regions.workspace = true
 content-reader-defines.workspace = true
 [lints]

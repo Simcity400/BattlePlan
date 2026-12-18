@@ -20,7 +20,7 @@ pub mod lend_lease_balance;
 pub mod lend_lease_balance_view;
 pub mod licences;
 pub mod licences_view;
-pub mod totals;
+pub use views::totals;
 pub mod resource_series;
 pub mod resource_names;
 pub mod resource_time_view;

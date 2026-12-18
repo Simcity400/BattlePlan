@@ -37,7 +37,7 @@ use viewer_native_gui::gui_resources::count_refused;
 use viewer_native_gui::gui_resources::viewport as gui_resources_viewport;
 use viewer_native_gui::icon_windows::PoolView;
 use viewer_native_gui::icon_windows::Retry;
-use viewer_runtime::label_reads::{label_anchors, label_name, overrides_ladder, unreadable};
+use viewer_foundation::label_reads::{label_anchors, label_name, overrides_ladder, unreadable};
 use viewer_foundation::mode_visibility::{Priorities, PriorityIcon, Visibility};
 use viewer_native_gui::native_resources::Context;
 use viewer_gpu::province_schedule::Schedule;
@@ -107,7 +107,7 @@ impl LabelDefines {
 
 const FRAMES_PER_SHAPE: u32 = 5;
 
-pub const ANCHOR_STACK: u32 = viewer_runtime::label_reads::VICTORY_POINT;
+pub const ANCHOR_STACK: u32 = viewer_foundation::label_reads::VICTORY_POINT;
 
 use viewer_native_gui::native_windows::CAPITAL_WINDOW;
 use viewer_native_gui::native_windows::VICTORY_POINT_WINDOW;

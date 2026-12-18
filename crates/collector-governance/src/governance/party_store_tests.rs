@@ -92,9 +92,9 @@ fn world() -> Vec<u8> {
             let party = party(index, which);
             let ideology = at + 0x700 + which * 0x80;
             word(b, at + 0x400 + which * 8, party as u64);
-            word(b, party, engine_native_parts::cpolitical_party_layout::VTABLE_RVA.0 as u64);
-            word(b, party + engine_native_parts::cpolitical_party_layout::ID, id);
-            word(b, party + engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP, ideology as u64);
+            word(b, party, engine_native::cpolitical_party_layout::VTABLE_RVA.0 as u64);
+            word(b, party + engine_native::cpolitical_party_layout::ID, id);
+            word(b, party + engine_native::cpolitical_party_layout::IDEOLOGY_GROUP, ideology as u64);
             word(b, ideology, cideology_group::VTABLE_RVA.0 as u64);
             word(b, ideology + cideology_group::ID, id);
             string(

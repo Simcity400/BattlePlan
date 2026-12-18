@@ -10,7 +10,7 @@ pub mod cgeneral_production_line;
 pub mod construction_ic_sites;
 pub mod cpurchase_contract;
 pub mod crailway_production_line;
-pub mod industrial_organisation_line_entry;
+pub use engine_native_parts::industrial_organisation_line_entry;
 pub mod line_output_sites;
 pub mod market_contract_manager;
 pub mod market_ledger;

@@ -5,9 +5,9 @@ use replay_data::{
     identity::SessionStart, identity::Verification, rows::CampaignRow, rows::CountryLinkRow,
     rows::CountryRow, rows::TableId, rows::TableRows,
 };
+use replay_recording::branches::{BranchReason, BranchStart, Parentage};
 use replay_frame::{
-    branches::BranchReason, branches::BranchStart, branches::Parentage, frame::DecodedFrame,
-    frame::Frame, frame::FrameEncoder, frame::FrameInput, frame::Metrics,
+    frame::DecodedFrame, frame::Frame, frame::FrameEncoder, frame::FrameInput, frame::Metrics,
     frame::TableView,
 };
 

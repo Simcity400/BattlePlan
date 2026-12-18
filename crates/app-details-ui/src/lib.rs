@@ -9,7 +9,7 @@ pub mod plate;
 pub mod sinking_paint;
 
 pub fn install() {
-    app_base::details_layout::register(facts_paint::lay);
+    app_kit::details_layout::register(facts_paint::lay);
     app_details::details::battle::register_lay(battle_paint::lay);
     app_details::details::battle::register_style(battle_paint::style);
     app_details::details::game::register_lay(game_paint::lay);

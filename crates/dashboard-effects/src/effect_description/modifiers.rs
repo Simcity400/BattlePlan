@@ -163,7 +163,7 @@ impl<'r, 'c, 'f> Renderer<'r, 'c, 'f> {
         let frame = world.tables();
         let civil = identity::civil_war(&frame, country);
         let original_or_own_tag =
-            content_reader_country_names::country_names::original_or_own_tag_in(&frame, country);
+            replay_country_names::original_or_own_tag_in(&frame, country);
         let reserved;
         let appearance;
         let look = if country == 0 {

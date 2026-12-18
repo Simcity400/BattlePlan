@@ -1,5 +1,7 @@
 
-use viewer_layer_core::rebuilt::{Build, Seen, Whole};
+use crate::SceneAssets;
+use viewer_layer_core::layers::{Gpu, Stage};
+use viewer_layer_core::rebuilt::{Build, Install, Seen, Whole};
 use engine_executable::executable_tables::Tables;
 use map_display_data::{
     landscape::Regions,
@@ -107,14 +109,20 @@ impl Build for Fills {
         true
     }
 
-    fn install(&self, gpu: &mut viewer_layer_core::layers::Gpu<'_>, fill: Option<&Fill>, _continuity: Continuity) -> io::Result<Option<Fill>> {
+}
+
+impl<S: Stage<Scene = viewer_world::scene::Scene>> Install<S> for Fills
+where
+    S::Content: SceneAssets,
+{
+    fn install(&self, gpu: &mut Gpu<'_, S>, fill: Option<&Fill>, _continuity: Continuity) -> io::Result<Option<Fill>> {
         match fill {
             Some(fill) => {
                 gpu.scene.set_political(gpu.device, gpu.queue, &fill.regions)?;
                 gpu.scene.set_border_plans(gpu.device, &fill.classes, &fill.highlighted)?;
             }
             None if draws(&self.asked().0) => {
-                let map = &gpu.content.map;
+                let map = gpu.content.map();
                 let count = map.definitions.last_key_value().map_or(0, |(&id, _)| id as usize) + 1;
                 let field = || ProvinceField(Arc::new(Storage::Dense(Arc::new(vec![0; count]))));
                 let regions = Arc::new(Regions {
@@ -127,7 +135,7 @@ impl Build for Fills {
                     mode: None,
                 });
                 let zone = Zone::new(map, &regions, &Default::default());
-                let meshes = &gpu.content.border_meshes;
+                let meshes = gpu.content.border_meshes();
                 gpu.scene.set_political(gpu.device, gpu.queue, &regions)?;
                 gpu.scene.set_border_plans(gpu.device, &ClassPlan::new(meshes, &regions, &zone), &ZonePlan::new(meshes, &regions, &zone))?;
             }

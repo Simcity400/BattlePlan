@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-naval-results"
 version.workspace = true
@@ -16,10 +17,8 @@ test-support = ["collector-hooks/test-support"]
 
 [dependencies]
 engine-native-intelligence.workspace = true
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 collector-hooks.workspace = true
-collector-lifetime.workspace = true
 collector-memory.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
@@ -35,7 +34,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 engine-native-parts = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 collector-test-support.workspace = true

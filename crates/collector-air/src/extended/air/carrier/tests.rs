@@ -318,15 +318,15 @@ impl<'a> CoherentCarrierMemory<'a> {
         let mut globals = std::collections::BTreeMap::new();
         for (address, pointer) in [
             (
-                engine_native_parts::csub_unit_definition::DATABASE_RVA.0,
+                engine_native::csub_unit_definition::DATABASE_RVA.0,
                 COHERENT_DATABASE,
             ),
             (
-                engine_native_parts::csub_unit_definition::NULL_OBJECT_RVA.0,
+                engine_native::csub_unit_definition::NULL_OBJECT_RVA.0,
                 COHERENT_NULL,
             ),
             (
-                engine_native_parts::creference_registry::LOW_ROOTS_RVA.0
+                engine_native::creference_registry::LOW_ROOTS_RVA.0
                     + engine_native::cship::HANDLE_TYPE as usize * 8,
                 COHERENT_REGISTRY,
             ),
@@ -390,12 +390,8 @@ pub fn coherent_carrier_fixture() -> Vec<u8> {
         ccountry_air_container as container,
         cstrategic_air,
     };
-    use engine_native_parts::{
-        cair_wing_pool,
-        creference_registry as registry,
-        csub_unit_definition as definition,
-        reference_bucket as bucket,
-    };
+    use engine_native_parts::{cair_wing_pool, reference_bucket as bucket};
+    use engine_native::{creference_registry as registry, csub_unit_definition as definition};
     use engine_native::{cname_group_member, cship};
     let mut bytes = kit::fixture();
     coherent_header(

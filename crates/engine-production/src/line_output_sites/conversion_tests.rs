@@ -1,5 +1,5 @@
 use super::*;
-use engine_native_parts::cequipment_type;
+use engine_native::cequipment_type;
 use engine_native_memory::memory::SliceMemory;
 
 const LINE: usize = 0x100;

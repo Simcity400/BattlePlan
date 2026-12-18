@@ -1,5 +1,5 @@
 
-use collector_lifetime::world_lifetime;
+use collector_primitives::world_lifetime;
 use collector_primitives::clock;
 use collector_primitives::table_capture;
 use collector_projection::table_conversion;

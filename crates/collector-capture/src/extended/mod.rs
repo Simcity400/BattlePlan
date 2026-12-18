@@ -3596,6 +3596,7 @@ impl Captured {
                 game_state,
                 current_hour,
                 force_full,
+                &crate::acquisition_jobs::IntelEmbedded,
             );
             scatter(&industrial_organisations::TABLES, cost, ticks);
             let cost = self.production_modifiers.capture(

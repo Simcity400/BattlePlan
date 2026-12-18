@@ -282,14 +282,12 @@ fn linked(links: &Rowset<'_, CountryLinkRow>, raw: u32, table: TableId) -> Resul
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct NamingCountry {
     pub slot: u32,
     pub look: Option<Look>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Look {
     pub name_tag: String,
     pub original_or_own_tag: Result<String, String>,
@@ -317,10 +315,10 @@ impl Look {
         Some(Self {
             name_tag: name_tag.to_owned(),
             original_or_own_tag: if row.canonical_slot == 0 {
-                content_reader_country_names::country_names::reserved_zero_original_tag_in(frame)
+                replay_country_names::reserved_zero_original_tag_in(frame)
                     .map(Cow::into_owned)
             } else {
-                content_reader_country_names::country_names::original_tag(row, appearance)
+                replay_country_names::original_tag(row, appearance)
                     .map(str::to_owned)
             },
             cosmetic_tag: cosmetic_tag.to_owned(),

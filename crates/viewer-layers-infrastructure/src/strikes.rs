@@ -189,6 +189,20 @@ impl Strikes {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Strikes {
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        use viewer_runtime::presentation::Continuity;
+        if std::mem::take(&mut self.reset) {
+            gpu.scene.set_nuclear_impacts([&self.product()], Continuity::Reset);
+        }
+        let (impacts, _) = self.take_events();
+        if !impacts.is_empty() {
+            gpu.scene.set_nuclear_impacts([&Impacts { impacts, refused: Vec::new() }], Continuity::Continue);
+        }
+        Ok(())
+    }
+}
+
 impl Layer for Strikes {
     fn name(&self) -> &'static str {
         "strikes"
@@ -258,18 +272,6 @@ impl Layer for Strikes {
         self.dirty = dirty;
         self.note();
         settled
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        use viewer_runtime::presentation::Continuity;
-        if std::mem::take(&mut self.reset) {
-            gpu.scene.set_nuclear_impacts([&self.product()], Continuity::Reset);
-        }
-        let (impacts, _) = self.take_events();
-        if !impacts.is_empty() {
-            gpu.scene.set_nuclear_impacts([&Impacts { impacts, refused: Vec::new() }], Continuity::Continue);
-        }
-        Ok(())
     }
 
     fn carried(&self) -> Carried {

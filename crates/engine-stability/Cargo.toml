@@ -15,7 +15,6 @@ doctest = false
 engine-allocation.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-politics.workspace = true
 engine-sites.workspace = true
 engine-native.workspace = true
 

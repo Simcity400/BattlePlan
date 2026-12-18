@@ -239,7 +239,7 @@ fn region_weather(content: &super::Content, frame: &DecodedFrame, province: u32)
 fn province(content: &super::Content, frame: &DecodedFrame, facts: &Facts) -> Result<String, String> {
     let controller = facts.slot(facts.province.controller)?;
     let key = if facts.slot(facts.state.owner)? == controller { "STATE_PROVINCE_DESC" } else { "STATE_PROVINCE_OCCUPIED_DESC" };
-    let names = content_reader_country_names::country_names::CountryNames::read(frame, &content.localisation);
+    let names = replay_country_names::read(frame, &content.localisation);
     loc(content, key, &[("CONTROLLER", Argument::Text(&names.name(controller)?))])
 }
 

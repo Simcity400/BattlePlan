@@ -1,6 +1,6 @@
 use super::{block, bytes, field, keyed, integer, invalid, null_permitted_handle, scalar};
 use content_reader_parser::parser::Item;
-use replay_data::rows::GlobalSavedEventTargetRow as Row;
+use replay_rows_politics::GlobalSavedEventTargetRow as Row;
 use std::io;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Target {

@@ -9,7 +9,7 @@ use super::perspective::Resolution;
 
 const CORE: &str = "Provinces, CountryLinks and Countries";
 
-pub use dashboard_text::table_access::{Available, rows, rows_fields};
+pub use dashboard_tables::table_access::{Available, rows, rows_fields};
 
 pub fn core<T: TableSchema>(frame: &DecodedFrame) -> io::Result<&[T::Row]> {
     let table = T::ID;
@@ -29,6 +29,46 @@ pub fn core<T: TableSchema>(frame: &DecodedFrame) -> io::Result<&[T::Row]> {
              carry the political map itself, so this hour cannot be drawn"
         ))),
     }
+}
+
+pub fn note_truncated_perspective(out: &mut Limitations, table: &str) {
+    out.note_field(
+        &format!("{table} (perspective)"),
+        if table == "UnitIntel" {
+            "the rows this hour did not reach may hold any unit's detection, so a foreign \
+             unit without a recorded row is drawn in full, as with fog of war off, \
+             including where the game hid it or drew its question mark"
+        } else {
+            "the rows this hour did not reach are not read as an absent value, so the \
+             intel they would decide is withheld"
+        },
+    );
+}
+
+pub fn note_unreadable_names(out: &mut Limitations, unreadable: &[u32]) {
+    if unreadable.is_empty() {
+        return;
+    }
+    out.note_field(
+        "ProvinceNames.name",
+        &format!(
+            "the recorded name of {} {} ({}) is not text this port can lay out, so {} \
+             keeps the static localised name of its province",
+            unreadable.len(),
+            if unreadable.len() == 1 {
+                "province"
+            } else {
+                "provinces"
+            },
+            unreadable
+                .iter()
+                .take(8)
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            if unreadable.len() == 1 { "it" } else { "each" },
+        ),
+    );
 }
 
 pub fn whole_rows<T: TableSchema>(frame: &dyn DecodedSource) -> Result<&[T::Row], String> {

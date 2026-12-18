@@ -1,17 +1,7 @@
+pub use engine_native_parts::carmy_upgrades_requests_layout::*;
 
-use engine_sites::Rva;
-pub const VTABLE_RVA: Rva = Rva(0x2a4b9a0);
-pub const PRIORITY: usize = 0x08;
-pub const PERSISTENT_SUBOBJECT: usize = 0x18;
-pub const PERSISTENT_VTABLE_RVA: Rva = Rva(0x2a4b9d8);
-pub const ARMY: usize = 0x20;
-pub const STATUS: usize = 0x28;
-pub const REQUESTS_DATA: usize = 0x30;
 #[cfg(test)]
 pub const REQUESTS_CAPACITY: usize = 0x38;
-pub const DELIVERIES_DATA: usize = 0x48;
-pub const DELIVERY_ENTRY_STRIDE: usize = 0x08;
-pub const IN_ARMY_REQUESTS: usize = 0x70;
 
 use engine_native_memory::{Memory, read};
 use engine_native::cequipment_variant::pool::DivisionSource;

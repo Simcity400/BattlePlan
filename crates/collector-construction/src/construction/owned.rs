@@ -1165,7 +1165,7 @@ fn copy_garrison_equipment(
     garrison: usize,
     required: &mut usize,
 ) {
-    use engine_native_parts::{
+    use engine_native::{
         allocation_equipment_row as allocation,
         cequipment_type as ty,
     };

@@ -236,7 +236,6 @@ fn scripted(
 pub use content_reader_localisation::localisation::{display_text, plain_text};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Refusals(BTreeMap<String, BTreeSet<String>>);
 
 impl Refusals {
@@ -296,7 +295,6 @@ impl Refusals {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Reader {
     Scripted,
     States,
@@ -304,7 +302,6 @@ pub enum Reader {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct OwnRefusals {
     texts: Refusals,
     readers: BTreeSet<Reader>,
@@ -474,19 +471,6 @@ fn reporting<T>(read: impl FnOnce(&OwnRefusals) -> T) -> Option<T> {
 
 
 
-#[cfg(feature = "test-support")]
-impl replay_spool::Spooled for Catalogue {
-    const RESIDENT: bool = true;
-
-    fn spool(&self, _: &mut replay_spool::Writer<'_>) -> std::io::Result<()> {
-        Err(replay_spool::invalid("Content is resident, never written"))
-    }
-
-    fn unspool(_: &mut replay_spool::Reader<'_>) -> std::io::Result<Self> {
-        Err(replay_spool::invalid("Content is resident, never read"))
-    }
-}
-
 pub use content_reader_defines::defines::for_layers as defines_for_layers;
 
 pub struct Catalogue {
@@ -563,7 +547,7 @@ impl Catalogue {
     pub fn war_names(&self) -> Result<&content_reader_wargoals::wargoals::Names, String> {
         self.war_names
             .get_or_init(|| {
-                content_reader_wargoals::wargoals::read_names(&self.content.layers)
+                content_reader_wargoals::wargoals::read_names(&self.content.layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
                     .map_err(|e| e.to_string())
             })
             .as_ref()
@@ -727,7 +711,7 @@ impl Catalogue {
 
     pub fn event_index(&self) -> &content_reader_events::events::LazyEvents {
         self.events.get_or_init(|| {
-            content_reader_events::events::LazyEvents::from_content(Arc::clone(&self.content))
+            content_reader_events::events::LazyEvents::from_content(Arc::clone(&self.content), content_reader_key_names::key_name_products::shared_key_names)
         })
     }
 

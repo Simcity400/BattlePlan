@@ -443,7 +443,7 @@ fn source_failures_and_primary_arena_capacity_are_explicit() {
         base: 0,
         bytes: &[],
     };
-    captured.capture(&memory, 0, 0);
+    captured.capture(&memory, 0, 0, &Unwatched);
     assert!(
         captured
             .tables()
@@ -667,7 +667,7 @@ struct ReserveWorld(Vec<u8>);
 
 impl Memory for ReserveWorld {
     fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-        if address == engine_native_parts::modifier_definition::TABLE_RVA.0 && output.len() == 8 {
+        if address == engine_native::modifier_definition::TABLE_RVA.0 && output.len() == 8 {
             output.copy_from_slice(&0x3000_0000_u64.to_le_bytes());
             return true;
         }
@@ -705,7 +705,8 @@ impl ReserveWorld {
 #[test]
 fn reserve_trees_refuse_per_row_and_carry_certified_trees() {
     struct Fixed(std::cell::Cell<(u64, u64)>);
-    impl naval_tree_changes::Changes for Fixed {
+    impl ReserveTrees for Fixed {
+        fn reserve(&self, _: usize) {}
         fn sequence(&self, _receiver: usize) -> Option<(u64, u64)> {
             Some(self.0.get())
         }

@@ -445,6 +445,8 @@ fn zero_shared(mirrors: &Mirrors, links: &BTreeMap<u32, u32>, ours: u32, columns
     forward_zero_shared_of(links, &forward, &zero_war, &zero_subject, faction, reserved).map_err(str::to_owned)
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Relations {}
+
 impl Layer for Relations {
     fn name(&self) -> &'static str {
         "relations"

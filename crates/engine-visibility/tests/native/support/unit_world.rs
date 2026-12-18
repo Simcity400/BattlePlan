@@ -5,7 +5,8 @@ use engine_native_air::{
     cstrategic_air,
     cstrategic_air_manager as air_manager,
 };
-use engine_native_parts::{cair_wing_pool, csub_unit_definition as stats};
+use engine_native_parts::cair_wing_pool;
+use engine_native::csub_unit_definition as stats;
 use engine_native::{
     carmy,
     ccountry,
@@ -89,7 +90,7 @@ pub fn build_with_activity(shape: Shape, active: bool) -> World {
     let variants: Vec<_> = (1..=3)
         .map(|id| {
             let p = h.alloc(16);
-            h.ptr(p, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0);
+            h.ptr(p, engine_native::equipment_variant_identity::VTABLE_RVA.0);
             h.u64(
                 p + variant::TYPE,
                 (id << 32) | variant::REFERENCE_TYPE as u64,

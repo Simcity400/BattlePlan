@@ -1,5 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
-
 use crate::{ResolvedLayers, defines, parser, sound::Notes, sound::registered};
 use content_reader_script::native::{self, Shape};
 use std::{collections::BTreeMap, io, path::Path};
@@ -29,7 +27,7 @@ pub struct Music {
 }
 
 impl Music {
-    pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+    pub fn read(layers: &ResolvedLayers, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Self> {
         let mut music = Self::default();
         let assets = layers.descriptor_paths("music", &[".asset"])?;
         for file in defines::load_order("music/", ".asset", &assets) {
@@ -42,7 +40,7 @@ impl Music {
                     .note(format!("{path}: unreadable music asset ({error})")),
             }
         }
-        let names = layers.key_names(content_reader_defines::defines::read)?;
+        let names = names(layers)?;
         let lists = layers.descriptor_paths("music", &[".txt"])?;
         for file in defines::load_order("music/", ".txt", &lists) {
             let bytes = file.read_uncovered(layers)?;

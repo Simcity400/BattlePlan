@@ -15,12 +15,10 @@ doctest = false
 engine-allocation.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-politics.workspace = true
 engine-sites.workspace = true
 engine-native.workspace = true
 
 [dev-dependencies]
-engine-native-politics = { workspace = true, features = ["test-support"] }
 engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native-memory = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["test-support"] }

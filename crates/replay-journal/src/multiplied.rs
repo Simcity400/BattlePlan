@@ -1,5 +1,5 @@
 
-use replay_recording::schema::schema;
+use crate::schema::schema;
 use crate::columnar_journal::{Journal, Record, Sections, Source};
 use replay_columnar::{
     leaf::Reader,
@@ -1682,7 +1682,7 @@ mod tests {
     fn journal(folder: &Path, digest: Option<[u8; 32]>, removed: bool) -> Vec<(usize, Vec<u8>)> {
         let before = before();
         let identity = Identity { schema: digest.unwrap_or_else(|| schema_digest(&before)), campaign: b"campaign".to_vec(), content: Vec::new(), capture_mode: 0 }.chain_bytes().unwrap();
-        let capture = replay_recording::capture::Capture {
+        let capture = crate::capture::Capture {
             campaign_id: b"campaign".to_vec(),
             content: Vec::new(),
             capture_mode: 0,
@@ -1797,8 +1797,8 @@ mod tests {
         assert!(refused.contains("The journal holds a section of Removed, a table removed from this schema since it was written"), "{refused}");
     }
 
-    fn test_capture() -> replay_recording::capture::Capture {
-        replay_recording::capture::Capture {
+    fn test_capture() -> crate::capture::Capture {
+        crate::capture::Capture {
             campaign_id: b"campaign".to_vec(),
             content: Vec::new(),
             capture_mode: 0,
@@ -2088,9 +2088,9 @@ mod tests {
         use replay_columnar::store::{Store, journal::Journal as Adapter};
         let columns: Vec<usize> = kinds.iter().map(Vec::len).collect();
         let derived = recorder_derive::writers().tables();
-        let mut store = Store::new(kinds.to_vec(), replay_recording::schema::keeps_last().to_vec());
+        let mut store = Store::new(kinds.to_vec(), crate::schema::keeps_last().to_vec());
         store.declare_logs(&replay_data::rows::logs())?;
-        let mut adapter = Adapter::leaving(&derived, replay_recording::schema::names());
+        let mut adapter = Adapter::leaving(&derived, crate::schema::names());
         while let Some(record) = source.record()? {
             match record {
                 Record::Run { first_hour, .. } => store.begin_run(first_hour),

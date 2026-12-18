@@ -1,9 +1,9 @@
 use super::*;
 use cname_group_member::{GroupKeys, INPUT_SPAN, Span};
-use collector_division_parts::army_stat_changes::Changes;
+use crate::army_stat_changes::Changes;
 use engine_allocation::SharedBox;
 
-type Store = collector_division_parts::attack_stats::ArmyStatStore;
+type Store = crate::attack_stats::ArmyStatStore;
 
 #[derive(Default)]
 pub struct NamingCarry {
@@ -27,7 +27,7 @@ impl NamingCarry {
 
     pub(super) fn stage_attack(
         &self,
-        attack: &mut collector_division_parts::attack_stats::AttackPart,
+        attack: &mut crate::attack_stats::AttackPart,
         seeds: &[DivisionSeed],
         store: Option<&Store>,
         prepared: &carmy::StatusPacket,
@@ -675,7 +675,7 @@ impl Captured {
                         &self.names.first[inputs.group.0..inputs.group.0 + inputs.group.1],
                     )
                 });
-                store.keep_name_with_inputs(collector_division_parts::attack_stats::KeptName {
+                store.keep_name_with_inputs(crate::attack_stats::KeptName {
                     division: keep.division,
                     member: keep.member,
                     span: &keep.span,
@@ -696,7 +696,7 @@ impl Captured {
                             &part.names.first[inputs.group.0..inputs.group.0 + inputs.group.1],
                         )
                     });
-                    store.keep_name_with_inputs(collector_division_parts::attack_stats::KeptName {
+                    store.keep_name_with_inputs(crate::attack_stats::KeptName {
                         division: keep.division,
                         member: keep.member,
                         span: &keep.span,

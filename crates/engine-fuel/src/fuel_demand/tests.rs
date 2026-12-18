@@ -29,11 +29,8 @@ impl Memory for Map {
 #[test]
 fn carrier_capacity_acquires_primary_ship_formation_and_reached_module_paths() {
     use engine_native_air::cair_base;
-    use engine_native_parts::{
-        cair_wing_pool,
-        creference_registry as registry,
-        csub_unit_definition,
-    };
+    use engine_native_parts::cair_wing_pool;
+    use engine_native::{creference_registry as registry, csub_unit_definition};
     use engine_native::cship;
     const WING: usize = 0x10000;
     const POOL: usize = 0x20000;
@@ -114,7 +111,7 @@ fn carrier_capacity_acquires_primary_ship_formation_and_reached_module_paths() {
             self.0.copy(address, output) || self.1.copy(address, output)
         }
     }
-    let mut registry = engine_native_parts::creference_registry::HeaderResolver::default();
+    let mut registry = engine_native::creference_registry::HeaderResolver::default();
     for (formation, cached, module, expected) in [
         (0x80, 0, 0, 128),
         (0, 1, 0, 64),

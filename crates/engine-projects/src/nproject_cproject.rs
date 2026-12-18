@@ -1,3 +1,4 @@
+pub use engine_native_parts::nproject_cproject_layout::*;
 
 use engine_native_memory::{
     Memory,
@@ -14,24 +15,7 @@ use crate::{
 };
 use engine_sites::Rva;
 
-pub const VTABLE_RVA: Rva = Rva(0x029f_f400);
 pub use engine_reference_values::native_values::project::REFERENCE_TYPE;
-pub const POOL_STRIDE: usize = 0x1c0;
-pub const TYPE: usize = 0x08;
-pub const ID: usize = 0x0c;
-pub const DEFINITION_HANDLE: usize = 0x18;
-pub const OWNER: usize = 0x1c;
-pub const STATE_MACHINE: usize = 0x28;
-pub const PROGRAM_REFERENCE_TYPE: usize = 0x60;
-pub const HISTORY: usize = 0x68;
-pub const HISTORY_CAPACITY: usize = 0x70;
-pub const HISTORY_COUNT: usize = 0x74;
-pub const STARTED: usize = 0x1bc;
-pub const COMPLETED: usize = 0x1bd;
-pub const VARIABLES: usize = 0x138;
-pub const PENDING_REWARD: usize = 0x190;
-pub const REWARD_TOKEN: usize = 0x08;
-pub const REWARD_VTABLE_RVA: Rva = Rva(0x2799268);
 const DEFINITION_DATA: usize = 0x20;
 const TEMPLATE_DATA: usize = 0x18;
 const TEMPLATE_VTABLE_RVA: Rva = Rva(0x29b_dee8);

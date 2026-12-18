@@ -1,7 +1,7 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use crate::allocation;
 use engine_native_memory::{cgame_date, msvc_tree_node::Cursor};
-use engine_scripts::{cflag_manager, cscript_flag, cvariables};
+use engine_native::{cflag_manager, cscript_flag, cvariables};
 use engine_sites::Rva;
 
 pub const RESEARCH_BONUS: usize = 0xa0;
@@ -183,7 +183,7 @@ pub fn policy_cost_modifier(
     base: usize,
     country: usize,
 ) -> Result<i64, &'static str> {
-    engine_native_parts::modifier_accumulator::requested_effective_at(
+    engine_native::modifier_accumulator::requested_effective_at(
         memory,
         base,
         at(country, engine_native_memory::country_identity::MODIFIER_ACCUMULATOR)?,

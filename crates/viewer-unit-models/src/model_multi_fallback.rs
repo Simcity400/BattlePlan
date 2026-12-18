@@ -12,7 +12,8 @@ use super::{
     model_labels::{self, Label},
     model_selection::{self, Group, Template},
 };
-use content_reader_equipment_graphics::equipment_graphics::{Candidate, context, countries::ModelCountry};
+use content_reader_equipment_graphics::equipment_graphics::Candidate;
+use replay_country_names::equipment_countries::{self, ModelCountry};
 
 pub const LABEL_ORDERING: &str = "equipment model option labels unavailable";
 
@@ -28,7 +29,7 @@ pub struct Inputs<'a, 'b> {
     pub composition: &'a Template<'b>,
     pub content: &'b model_selection::Content,
     pub graphics: &'a content_reader_equipment_graphics::equipment_graphics::Content,
-    pub geography: &'a context::Prepared,
+    pub geography: &'a equipment_countries::Prepared,
     pub conventional: &'a bridge::Prepared<'b>,
     pub countries: &'a BTreeMap<u32, ModelCountry>,
     pub links: &'a BTreeMap<u32, u32>,

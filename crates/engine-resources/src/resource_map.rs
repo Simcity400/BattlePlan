@@ -1,15 +1,17 @@
+pub use engine_native_parts::resource_map_layout::*;
 
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
+    memory::{RecordField, RecordLayout, RecordSources, postern_fields},
     read,
     walk::{Buffer, Outcome},
 };
+use engine_native::postern_layout::PosternLayout;
 use crate::{allocation, ccountry_resources, cresource_exchange, cstrategic_resource};
 use engine_native::{ccountry, cgame_state, cstate};
-use engine_native_parts::modifier_accumulator;
-use engine_native_parts::modifier_definition;
+use engine_native::modifier_accumulator;
+use engine_native::modifier_definition;
 use engine_native_parts::modifier_entry;
 use engine_sites::Rva;
 
@@ -48,78 +50,21 @@ fn effective(
     effective_raw(memory, base, key, value.raw, metadata)
 }
 
-pub const BAD_EFFICIENCY_THRESHOLD_RVA: Rva = Rva(0x33e_3598);
-
 #[cfg(test)]
 pub const CLIENT_HANDLE_TYPE: usize = 0x08;
-pub const CLIENT_HANDLE_ID: usize = 0x0c;
-pub const CLIENT_CONVOYS: usize = 0x28;
-pub const CLIENT_EFFICIENCY_A: usize = 0x48;
 #[cfg(test)]
 pub const CLIENT_EFFICIENCY_B: usize = 0x50;
-pub const CLIENT_CONVOYS_BASE: usize = 0x78;
 
-pub const ORIGIN_VTABLE_RVA: Rva = Rva(0x29d_8dc0);
-pub const ORIGIN_ROUTE: usize = 0x350;
-pub const ORIGIN_STATE: usize = 0x80;
-pub const ORIGIN_EFFICIENCY: usize = 0x348;
-pub const ORIGIN_ROUTE_FACTOR: usize = 0x3d8;
-pub const ORIGIN_RIGHTS: usize = 0x3e0;
-pub const RIGHTS_STRIDE: usize = 8;
-pub const RIGHTS_ORIGINS: usize = 0x7b8;
-pub const RIGHTS_ORIGIN_STRIDE: usize = 0x10;
 pub const EXCHANGE_VTABLE_RVA: Rva = cresource_exchange::VTABLE_RVA;
-pub const DELIVERY_ROUTES: usize = 0x788;
-pub const LEND_LEASE_VTABLE_RVA: Rva = Rva(0x2a9_9cf8);
-pub const LEND_LEASE_ROUTE: usize = 0xc0;
-pub const LEND_LEASE_RECEIVER: usize = 0xb8;
-pub const LEND_LEASE_GIVEN: usize = 0x758;
-pub const LEND_LEASE_RECEIVED: usize = 0x770;
 const MARKET_STATUS_MANAGER: usize = 0x70;
 const MARKET_SELLERS: usize = 0x30;
 const MARKET_BUYERS: usize = 0x48;
 const MARKET_COUNTRY_STRIDE: usize = 0x18;
-pub const CONTRACT_CLIENT: usize = 0xf0;
-pub const CONTRACT_CLIENT_VTABLE_RVA: Rva = Rva(0x29e_8330);
-pub const CONTRACT_CLIENT_ROUTE: usize = 0xc8;
-pub const CONTRACT_SELLER: usize = 0x58;
 #[cfg(test)]
 pub const CONTRACT_BUYER: usize = 0x5c;
-pub const MARKET_OWNED_CONTRACTS: usize = 0;
-pub const SUPPLY_VTABLE_RVA: Rva = Rva(0x2a1_eb80);
-pub const SUPPLY_ROUTE: usize = 0xa0;
-pub const SUPPLY_COUNTRY_SYSTEMS: usize = 0x108;
-pub const SUPPLY_TRANSFERS: usize = 0xd0;
-pub const SUPPLY_TRANSFER_STRIDE: usize = 40;
-pub const SUPPLY_TRANSFER_CLIENT: usize = 0x20;
 
-pub const ROUTE_VTABLE_RVA: Rva = Rva(0x29d_8d70);
-pub const ROUTE_KIND: usize = 0x08;
-pub const ROUTE_FROM: usize = 0x10;
-pub const ROUTE_TO: usize = 0x18;
-pub const ROUTE_FROM_PORT: usize = 0x20;
-pub const ROUTE_TO_PORT: usize = 0x28;
-pub const ROUTE_LINKS: [usize; 3] = [0x30, 0x34, 0x38];
-pub const ROUTE_LAND_STATES: usize = 0x48;
-pub const ROUTE_SEA_REGIONS: usize = 0x60;
-pub const NAVAL: u8 = 2;
 const PROVINCE_ID: usize = 0xa4;
 const REGION_ID: usize = 0x58;
-
-pub const STATE_TEMPORARY_LIST_COUNT: usize = 0x8bc;
-pub const STATE_TEMPORARY_FLAG: usize = 0x1b5;
-
-pub const LOCAL_RESOURCES_FACTOR: u32 = 0x39;
-pub const PRODUCTION_OIL_FACTOR: u32 = 0xdd;
-
-pub const SUPPLY_TRANSFER: u8 = 1;
-pub const IMPORT: u8 = 2;
-pub const LEND_LEASE: u8 = 4;
-pub const MARKET: u8 = 6;
-
-pub const ORIGIN_ROUTE_CLASS: u8 = 0;
-pub const DELIVERY_ROUTE_CLASS: u8 = 1;
-pub const SUPPLY_ROUTE_CLASS: u8 = 2;
 
 const ONE: i128 = 100_000;
 
@@ -364,11 +309,6 @@ pub fn client_bad(
     let factors = client_efficiency(memory, client)?;
     Ok(efficiency_product(factors[0], factors[1]) < i128::from(threshold))
 }
-
-
-
-
-
 
 fn delivery_route(
     memory: &impl Memory,
@@ -734,8 +674,6 @@ impl<M: Memory> Walk<'_, M> {
         )?;
         Ok((bytes, route, ends.exporter_country.id))
     }
-
-
 
 }
 
@@ -2831,11 +2769,11 @@ pub fn walk_regional(
             let country = scratch[start].0;
             let end = start + scratch[start..].partition_point(|&(id, _)| id == country);
             let resolved = countries.resolve(country)?;
-            let navy = engine_native_naval::cstrategic_navy_manager::navy(memory, base, game_state, resolved)?;
-            let records = engine_native_naval::cstrategic_navy::regional_convoys(memory, base, navy)?;
+            let navy = engine_native::cstrategic_navy_manager::navy(memory, base, game_state, resolved)?;
+            let records = engine_native::cstrategic_navy::regional_convoys(memory, base, navy)?;
             for &(_, region) in &scratch[start..end] {
                 let efficiency =
-                    engine_native_naval::cstrategic_navy::regional_convoy_efficiency(memory, records, region)?;
+                    engine_native::cstrategic_navy::regional_convoy_efficiency(memory, records, region)?;
                 push(
                     &mut output,
                     &mut len,
@@ -2863,7 +2801,7 @@ pub fn walk_region_weights(
     game_state: usize,
     mut output: Buffer<'_, RegionWeightRow>,
 ) -> Outcome {
-    use engine_native_parts::cstrategic_region as region;
+    use engine_native::cstrategic_region as region;
     const BATCH: usize = 64;
     const FIELDS: [RecordField; 3] = [
         RecordField {

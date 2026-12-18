@@ -1,8 +1,8 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
-use engine_native_air::cair_wing;
+use engine_native_parts::cair_wing_layout as cair_wing;
 use engine_native::{carmy, cequipment_variant::pool as cequipment_variant_pool};
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 use engine_sites::Rva;
 
 pub struct Site {

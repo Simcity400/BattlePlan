@@ -637,11 +637,11 @@ fn final_pools(memory: &impl Memory, base: usize, pointer: usize) -> Result<(), 
     append(MarketEventRow { flags, ..event })?;
     for (mode, header) in headers.into_iter().enumerate() {
         for ordinal in 0..header.count {
-            let item = engine_native_parts::equipment_entry::read(
+            let item = engine_native::equipment_entry::read(
                 memory,
                 base,
                 header
-                    .element(ordinal, engine_native_parts::equipment_entry::STRIDE)
+                    .element(ordinal, engine_native::equipment_entry::STRIDE)
                     .ok_or("market final entry address overflow")?,
                 ordinal,
             )?;
@@ -774,11 +774,11 @@ fn request_terms(
         .ok_or("market request terms address overflow")?;
     let header = engine_native::cequipment_variant::pool::entries(memory, base, pool)?;
     for ordinal in 0..header.count {
-        let item = engine_native_parts::equipment_entry::read(
+        let item = engine_native::equipment_entry::read(
             memory,
             base,
             header
-                .element(ordinal, engine_native_parts::equipment_entry::STRIDE)
+                .element(ordinal, engine_native::equipment_entry::STRIDE)
                 .ok_or("market request terms entry address overflow")?,
             ordinal,
         )?;

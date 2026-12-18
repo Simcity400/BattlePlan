@@ -1,8 +1,8 @@
-pub use replay_rows::checkpoint::{rows, values};
+pub use crate::kit::checkpoint::{rows, values};
 
 pub mod endpoint {
     use crate::rows::TableRows;
-    pub use replay_rows::checkpoint::endpoint::*;
+    pub use crate::kit::checkpoint::endpoint::*;
     use std::fmt;
 
     pub struct EndpointRows {

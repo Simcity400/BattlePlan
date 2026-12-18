@@ -1,7 +1,8 @@
 
 use engine_sites::Rva;
 use super::LEADER;
-use engine_native_memory::{Memory, cgame_date, fixed5, read};
+use engine_native_memory::{Memory, cgame_date, read};
+use game_base::fixed5;
 use crate::{
     carmy_leader,
     cgame_state,
@@ -9,7 +10,7 @@ use crate::{
     creferenced_division_template,
     cunit_leader,
 };
-use engine_native_parts::creference_registry::HeaderResolver;
+use crate::creference_registry::HeaderResolver;
 
 const COOLDOWN_TYPE: usize = 0xe84;
 const COOLDOWN_END: usize = 0xea0;
@@ -48,7 +49,7 @@ fn field<T: engine_native_memory::memory::Raw>(
 }
 
 fn date(memory: &impl Memory, base: usize, pointer: usize) -> Result<i32, &'static str> {
-    if field::<u64>(memory, pointer, 0)? != site(base, cgame_date::VTABLE_RVA)? as u64 {
+    if field::<u64>(memory, pointer, 0)? != site(base, engine_native_parts::cgame_date_layout::VTABLE_RVA)? as u64 {
         return Err("HQ cooldown date identity mismatch");
     }
     field(memory, pointer, cgame_date::DATE_BASE)

@@ -24,7 +24,7 @@ fn header(bytes: &mut [u8], at: usize, data: usize, count: u32) {
 
 pub fn fixture() -> Vec<u8> {
     use engine_native::cgame_state;
-    use engine_native_parts::cstrategic_region;
+    use engine_native::cstrategic_region;
     use engine_naval_history::{cdominance_values, cnaval_region_dominance, naval_dominance_entry};
     let mut bytes = vec![0; 0x4000];
     header(

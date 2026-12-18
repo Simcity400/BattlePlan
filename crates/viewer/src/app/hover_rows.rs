@@ -351,10 +351,10 @@ impl HoverRows {
     }
 
     fn timed_ask(&mut self, family: Family, ask: impl FnOnce(&mut Self) -> Option<Arc<Tooltip>>) -> Option<Arc<Tooltip>> {
-        let before = self.timed.is_some().then(viewer_runtime::profiling::current_thread_cpu_time).flatten();
+        let before = self.timed.is_some().then(viewer_gpu::profiling::current_thread_cpu_time).flatten();
         let text = ask(self);
         if let (Some((spent, shown, loading)), Some(before)) = (&mut self.timed, before) {
-            *spent += viewer_runtime::profiling::current_thread_cpu_time().map_or(Duration::ZERO, |now| now.saturating_sub(before));
+            *spent += viewer_gpu::profiling::current_thread_cpu_time().map_or(Duration::ZERO, |now| now.saturating_sub(before));
             let hover = &self.hovers[family as usize];
             *shown = text.as_ref().and(hover.newest()).map(|made| made.hour);
             *loading = hover.loading.state().map(str::to_owned);

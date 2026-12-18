@@ -16,7 +16,7 @@ use std::{
 };
 use viewer_unit_reads::aircraft_model;
 use viewer_gpu::camera::Camera;
-use dashboard_text::table_access::{TokenKeys, TokenNames};
+use dashboard_tables::table_access::{TokenKeys, TokenNames};
 
 use game_base::air_statistics::window_sum;
 mod launches;
@@ -361,6 +361,11 @@ impl Band {
                 )? as f32,
         })
     }
+}
+
+pub trait AircraftScene {
+    fn set_aircraft(&mut self, assets: Arc<AircraftAssets>, plan: AircraftPlan, continuity: viewer_runtime::presentation::Continuity) -> io::Result<Option<AircraftPlan>>;
+    fn warm_added_aircraft(&mut self, device: &wgpu::Device) -> io::Result<()>;
 }
 
 #[derive(Debug)]

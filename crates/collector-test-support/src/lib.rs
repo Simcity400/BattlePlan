@@ -2,7 +2,7 @@ use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
     ptr,
-    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::atomic::Ordering,
 };
 
 pub struct FailingAllocator;
@@ -104,15 +104,6 @@ pub unsafe extern "C" fn reserve_test_stack() {
         unsafe { std::env::set_var("RUST_MIN_STACK", "33554432") };
     }
 }
-pub static TARGET_PHASE: AtomicU8 = AtomicU8::new(0);
-pub static REACHED: AtomicBool = AtomicBool::new(false);
-
-pub fn phase_enter(phase: u8) {
-    if TARGET_PHASE.load(Ordering::Relaxed) == phase {
-        REACHED.store(true, Ordering::Relaxed);
-    }
-}
-
 pub const TEST_HANG_GUARD: std::time::Duration = std::time::Duration::from_secs(120);
 
 pub fn watched(state: impl Fn() -> String, scenario: impl FnOnce(&Steps) + Send + 'static) {

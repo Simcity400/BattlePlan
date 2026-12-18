@@ -161,22 +161,22 @@ pub fn fixture() -> Vec<u8> {
     put(
         &mut bytes,
         EQUIPMENT_TYPE,
-        &(engine_native_parts::cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes(),
+        &(engine_native::cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes(),
     );
     put(
         &mut bytes,
-        EQUIPMENT_TYPE + engine_native_parts::cequipment_type::ARCHETYPE,
+        EQUIPMENT_TYPE + engine_native::cequipment_type::ARCHETYPE,
         &(EQUIPMENT_TYPE as u64).to_le_bytes(),
     );
     put(
         &mut bytes,
-        EQUIPMENT_TYPE + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES,
+        EQUIPMENT_TYPE + engine_native::cequipment_type::MAX_MIL_FACTORIES,
         &[150, 0, 0, 0, 1],
     );
     put(
         &mut bytes,
         VARIANT,
-        &(engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes(),
+        &(engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes(),
     );
     put(
         &mut bytes,

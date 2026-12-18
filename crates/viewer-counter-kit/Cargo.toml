@@ -27,7 +27,7 @@ viewer-native-gui.workspace = true
 viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 content-reader-abilities.workspace = true
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 content-reader-gfx.workspace = true
 content-reader-image.workspace = true
 content-reader-localisation.workspace = true
@@ -35,6 +35,6 @@ replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
 dashboard-core.workspace = true
-dashboard-text.workspace = true
+dashboard-tables.workspace = true
 [lints]
 workspace = true

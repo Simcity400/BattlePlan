@@ -1,0 +1,17 @@
+use engine_rva::Rva;
+pub const VTABLE_RVA: Rva = Rva(0x029f_e450);
+pub const RECRUITMENT: usize = 0x08;
+pub const OWNER_COUNTRY: usize = 0x78;
+pub const NAME: usize = 0x80;
+pub const ICON: usize = 0xa0;
+pub const CREATED: usize = 0xc0;
+pub const UPGRADE_PROGRESS: usize = 0xc8;
+pub const CURRENT_UPGRADE: usize = 0xd0;
+pub const OPERATIVES: usize = 0xf0;
+pub const UNKNOWN_F0: usize = 0x108;
+pub const OPERATIVE_ADMISSION_CEILING: usize = 0x10c;
+pub const CAPTURED_OPERATIVE_REFERENCES: usize = 0x120;
+pub const CRYPTOLOGY: usize = 0x138;
+pub const DEFENSE: usize = 0x140;
+pub const CONSTRUCTOR_RVA: Rva = Rva(0x0105_bdb0);
+pub const ADMISSION_OVERRIDE_RVA: Rva = Rva(0x033d_da9e);

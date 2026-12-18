@@ -194,7 +194,7 @@ fn frame(branch: u64, hour: i32) -> FrameInput {
 
 fn start(columnar: &mut Columnar, branch: u64, first_hour: i32) {
     use replay_capture_spool::spool::Record;
-    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     let reason = match branch {
         1 => BranchReason::SessionStart,
         _ => BranchReason::LoadSignal,
@@ -374,7 +374,7 @@ fn queued_hours_wait_for_their_rows_and_a_failure_drops_them() {
 fn the_capture_keeps_a_context_given_again_once_and_every_gap_summary() {
     use replay_recording::control::ControlRecord;
     use replay_capture_spool::spool::Record;
-    use replay_frame::branches::{BranchReason, BranchStart, Parentage};
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
     let folder = Folder::new("controls");
     let mut columnar = Columnar::open(&folder.0, "campaign", &session(), &journal_thread());
     let start = Record::BranchStart(BranchStart {
@@ -464,7 +464,7 @@ fn an_hour_s_journal_record_carries_the_clock_witness_given_with_it() {
 #[test]
 fn records_no_hour_followed_reach_a_journal_when_the_recording_finishes() {
     use replay_capture_spool::spool::Record;
-    use replay_frame::branches::{BranchReason, BranchStart, Gap, Parentage};
+    use replay_recording::branches::{BranchReason, BranchStart, Gap, Parentage};
     let folder = Folder::new("records-alone");
     let mut columnar = Columnar::open(&folder.0, "campaign", &session(), &journal_thread());
     let start = Record::BranchStart(BranchStart {

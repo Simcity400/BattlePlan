@@ -705,7 +705,7 @@ fn production_rest_split_copy_stages_line_maximums_defines_and_efficiencies() {
         let mut updated = bytes.clone();
         for (object, insert, end) in [
             (kit::VARIANT, cequipment_variant::MAXIMUM_SPEED_STAT, 0x500),
-            (kit::EQUIPMENT_TYPE, engine_native_parts::cequipment_type::STATS_BASE + 62 * 8, 0x628),
+            (kit::EQUIPMENT_TYPE, engine_native::cequipment_type::STATS_BASE + 62 * 8, 0x628),
         ] {
             let start = at(object + insert);
             updated.copy_within(start..at(object + end), start + 8);
@@ -715,7 +715,7 @@ fn production_rest_split_copy_stages_line_maximums_defines_and_efficiencies() {
         assert_eq!(outcome, Outcome::Rows { len: 1 });
         assert_eq!(line.max_factories, 150);
     });
-    let flag = at(kit::EQUIPMENT_TYPE + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES + 4);
+    let flag = at(kit::EQUIPMENT_TYPE + engine_native::cequipment_type::MAX_MIL_FACTORIES + 4);
     bytes[flag] = 0;
     let (_, line) = row(&bytes);
     assert_eq!(line.max_factories, 3);

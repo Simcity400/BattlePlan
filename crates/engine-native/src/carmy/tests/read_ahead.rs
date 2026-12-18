@@ -96,7 +96,7 @@ fn status_holding(
     memory: &impl Memory,
     seeds: &[carmy::DivisionSeed],
     admitted: usize,
-    held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+    held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
 ) -> (Outcome, Vec<carmy::StatusRow>) {
     let mut packet = status_packet(seeds.len());
     let allocated = packet.allocated_bytes();
@@ -124,7 +124,7 @@ fn status_packet(count: usize) -> carmy::StatusPacket {
             roots: 2,
             chunks: 2,
         },
-        modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity {
+        modifiers: crate::modifier_accumulator::SnapshotCapacity {
             nodes: count,
             entries: count,
         },
@@ -209,9 +209,9 @@ fn distinct_status_world(
 ) -> (
     PresentationMemory,
     Vec<carmy::DivisionSeed>,
-    Vec<Option<engine_native_parts::csub_unit_definition::DivisionMaxima>>,
+    Vec<Option<crate::csub_unit_definition::DivisionMaxima>>,
 ) {
-    use engine_native_parts::csub_unit_definition as stats;
+    use crate::csub_unit_definition as stats;
     let (mut source, mut seeds) = status_world(count);
     let start = source.bytes.len();
     source.bytes.resize(start + count * 0x600, 0);
@@ -293,8 +293,8 @@ fn batched_status_persistent_faults_equal_serial() {
     let stats = seeds[20].stat_block.unwrap();
     for fault in [
         stats,
-        stats + engine_native_parts::csub_unit_definition::MAXIMUM_STRENGTH,
-        stats + engine_native_parts::csub_unit_definition::CAN_EXFILTRATE_FROM_COAST,
+        stats + crate::csub_unit_definition::MAXIMUM_STRENGTH,
+        stats + crate::csub_unit_definition::CAN_EXFILTRATE_FROM_COAST,
         0x20000 + 20 * 0x300 + 7,
         0x20000 + 20 * 0x300 + 32 * 16 + 7,
     ] {
@@ -348,7 +348,7 @@ fn status_maxima_collisions_use_serial_slots_and_values() {
         seeds.len()
     );
     for (index, seed) in seeds.iter().enumerate() {
-        let expected = engine_native_parts::csub_unit_definition::capture_division_maxima(
+        let expected = crate::csub_unit_definition::capture_division_maxima(
             &source,
             0,
             seed.stat_block.unwrap(),
@@ -455,11 +455,11 @@ fn movement_world(count: usize) -> (PresentationMemory, Vec<carmy::DivisionSeed>
             p64(
                 &mut source.bytes,
                 stat,
-                engine_native_parts::csub_unit_definition::VTABLE_RVA.0 as u64,
+                crate::csub_unit_definition::VTABLE_RVA.0 as u64,
             );
             p64(
                 &mut source.bytes,
-                stat + engine_native_parts::csub_unit_definition::MAXIMUM_SPEED,
+                stat + crate::csub_unit_definition::MAXIMUM_SPEED,
                 400_000 + index as u64,
             );
             for (offset, id) in [(0x800, 2 + index * 2), (0x900, 3 + index * 2)] {
@@ -612,7 +612,7 @@ impl Memory for MovementReads<'_, '_> {
         if N == 2 {
             if addresses[0].checked_add(cprovince::ID) == Some(addresses[1]) && out[1].len() == 4 {
                 self.province.set(self.province.get() + 1);
-            } else if addresses[0].checked_add(engine_native_parts::csub_unit_definition::MAXIMUM_SPEED)
+            } else if addresses[0].checked_add(crate::csub_unit_definition::MAXIMUM_SPEED)
                 == Some(addresses[1])
                 && out[1].len() == 8
             {
@@ -644,7 +644,7 @@ fn batched_movement_persistent_faults_keep_serial_prefix_and_optional_speed() {
         seeds[20].movement_target.unwrap(),
         seeds[20].movement_source.unwrap() + cprovince::ID,
         BATCHED_PROVINCE_SLOTS + 42 * 8,
-        seeds[20].stat_block.unwrap() + engine_native_parts::csub_unit_definition::MAXIMUM_SPEED,
+        seeds[20].stat_block.unwrap() + crate::csub_unit_definition::MAXIMUM_SPEED,
     ] {
         let actual = HintedMemory::new(&source, Some(fault), false);
         let direct = HintedMemory::new(&source, Some(fault), false);

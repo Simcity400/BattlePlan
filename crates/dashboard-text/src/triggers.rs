@@ -20,7 +20,7 @@ mod map_scripts;
 mod operands;
 mod organisations;
 pub use organisations::{OrganisationCondition, Undecided};
-pub mod refusal;
+pub use dashboard_tables::refusal;
 pub use refusal::Failure;
 pub mod saved_event_targets;
 mod scientists;
@@ -31,7 +31,8 @@ pub mod world;
 pub use crate::surrender::SurrenderLimits;
 pub use eval::{Combat, Evaluator, VariableSession};
 pub use operands::{Selected, Selector, compare, scope_selector, shown, trigger_boolean};
-pub use variables::{Store, Temps};
+pub use dashboard_tables::Store;
+pub use variables::Temps;
 pub(crate) use world::{AuthoredStates, GeographyInputs, PreparedContent};
 pub use world::{
     AcceptedProjects, ContentFacts, LeaderRoles, NULL_STATE, PartyLeader, PartyLeaders, ProjectReads, ProjectScope, RecordedTemplate, World,
@@ -39,7 +40,7 @@ pub use world::{
 };
 pub use world::{LeaderVisibility, core_gap, fixed_round};
 
-pub const REFUSED: &str = "refused token: ";
+pub use dashboard_tables::REFUSED;
 
 pub const RECORDED_TABLES: &[replay_data::rows::TableId] = &[
     replay_data::rows::TableId::ActiveIdeas,
@@ -147,12 +148,9 @@ pub fn ongoing(start_hour: i32, end_hour: i32, hour: Hour) -> bool {
     end_hour <= start_hour || hour < end_hour
 }
 
-pub fn fold_token(key: &str) -> String {
-    key.to_ascii_lowercase()
-}
+pub use dashboard_tables::fold_token;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Eval {
     True,
     False,
@@ -242,7 +240,6 @@ impl Eval {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Scope {
     Country(u32),
     State(u32),

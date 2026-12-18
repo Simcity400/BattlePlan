@@ -16,14 +16,13 @@ content-reader-map.workspace = true
 viewer-counter-kit.workspace = true
 viewer-counters-land.workspace = true
 viewer-counters-naval.workspace = true
-dashboard-text = { workspace = true }
+dashboard-tables = { workspace = true }
 engine-executable = { workspace = true }
 playhead = { path = "../playhead" }
 replay-columnar = { workspace = true }
 replay-data = { workspace = true }
 replay-derive = { workspace = true }
 serde_json = { workspace = true }
-viewer-counters.workspace = true
 viewer-engagements = { workspace = true }
 viewer-foundation = { workspace = true }
 viewer-gpu = { workspace = true }

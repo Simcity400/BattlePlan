@@ -25,12 +25,12 @@ ROOT = Path(__file__).resolve().parents[1]
 OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-text"}
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
-LONGEST = 23
-DEPTH = {"app-shell": 22, "viewer": 18, "viewer-foundation": 11, "views": 7, "dataset": 6, "native-*": 10}
-NATIVE_TEST_CLOSURE = {"native-*": 39, "native-air": 50}
+LONGEST = 17
+DEPTH = {"app-shell": 17, "viewer": 14, "viewer-foundation": 8, "views": 5, "dataset": 4, "native-*": 10}
+NATIVE_TEST_CLOSURE = {"native-*": 25, "native-air": 17}
 VISITORS = {"dashboard-text": 1, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
-ENGINE_LEAVES = {"engine-allocation", "engine-executable", "engine-heap", "engine-reference-values"}
+ENGINE_LEAVES = {"engine-allocation", "engine-availability", "engine-build", "engine-executable", "engine-heap", "engine-reference-values"}
 APP_SIDE = {"replay-derive", "dataset", "recorder-derive"}
 APP_SIDE_PREFIXES = ("dashboard", "viewer", "native-", "widget-", "app-", "recorder-derive-")
 
@@ -54,7 +54,6 @@ def check(normal, all_targets):
     failures = []
     layers = {
         "replay-data": {"replay-frame", "replay-derive", "replay"},
-        "replay-rows": {"replay-frame", "replay-derive", "replay"},
         "replay-frame": {"replay-derive", "replay"},
         "replay-derive": {"replay"},
     }

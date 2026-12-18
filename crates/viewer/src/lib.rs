@@ -23,7 +23,7 @@ pub mod battle;
 pub mod embed;
 pub use viewer_game_windows as game_windows;
 pub mod host;
-pub mod keys;
+pub use map_keys as keys;
 use viewer_playback::map_views;
 use viewer_playback::perf_log;
 mod playback_cost;
@@ -38,6 +38,7 @@ use viewer_playback::render;
 mod renderer_host;
 mod screen_count;
 mod suite_input;
+mod ui_scale;
 pub mod video_export;
 pub use viewer_layer_core::playhead_host::whole_picture_drawn;
 use viewer_playback::visual_fallback;
@@ -1162,7 +1163,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         render::probe_dump_device()?;
         let graphics =
             engine_executable::executable_tables::or_installed(&config.game_dir, || {
-                dashboard_core::map_settings::read_game(&config.user_dir)
+                content_reader_settings::map_settings::read_game(&config.user_dir)
             })?
             .graphics;
         let mut document = document::Document::load(

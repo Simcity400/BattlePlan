@@ -1,6 +1,6 @@
 
 use replay_data::BranchId;
-use replay_frame::branches::Gap;
+use replay_recording::branches::Gap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Continuity {

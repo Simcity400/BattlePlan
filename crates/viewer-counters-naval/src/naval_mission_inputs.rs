@@ -940,7 +940,7 @@ impl<'a> Hour<'a> {
 
 pub fn decorate_profiled_with_hovers<'a>(
     icons: &mut MissionIcons,
-    spans: &mut viewer_runtime::profiling::BuilderSpans,
+    spans: &mut viewer_gpu::profiling::BuilderSpans,
     prepare_hovers: bool,
     hour: impl FnOnce() -> Fact<Hour<'a>>,
 ) {

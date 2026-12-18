@@ -8,15 +8,7 @@ fn instances<M: Memory + 'static>() {
             as fn(&mut _, &CountryMemory<'static, M>, _, _, _, _) -> _,
     );
     black_box(
-        crate::industrial_organisations::Captured::capture
-            as fn(&mut _, &CountryMemory<'static, M>, _, _, _, _) -> _,
-    );
-    black_box(
         crate::production_modifiers::Captured::capture
-            as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _, _) -> _,
-    );
-    black_box(
-        crate::industrial_organisations::Captured::capture
             as fn(&mut _, &CountryMemory<'static, M, false>, _, _, _, _) -> _,
     );
     black_box(crate::production_modifiers::Captured::prepare_parts as fn(&mut _, &M, _, _) -> _);
@@ -29,12 +21,6 @@ fn instances<M: Memory + 'static>() {
 #[cfg(feature = "test-support")]
 fn tested<M: Memory + 'static>() {
     black_box(crate::production_modifiers::Captured::capture as fn(&mut _, &M, _, _, _, _) -> _);
-    black_box(
-        crate::industrial_organisations::Captured::capture as fn(&mut _, &M, _, _, _, _) -> _,
-    );
-    black_box(
-        crate::industrial_organisations::Capacities::presize as unsafe fn(&mut _, &M, _, _) -> _,
-    );
 }
 
 pub fn shared() {

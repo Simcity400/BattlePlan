@@ -1,7 +1,4 @@
 
-#[cfg(any(test, feature = "test-support"))]
-use collector_test_support as test_support;
-
 pub mod read_accounting;
 #[cfg(feature = "acquisition_profile")]
 pub mod acquisition_profile;

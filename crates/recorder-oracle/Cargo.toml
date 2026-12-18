@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-engine-native-parts.workspace = true
+engine-native.workspace = true
 content-reader-defines.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
@@ -57,6 +57,7 @@ recorder-oracle-faction-theatres.workspace = true
 recorder-oracle-event-feed.workspace = true
 recorder-oracle-equipment-destruction.workspace = true
 recorder-oracle-economy.workspace = true
+recorder-oracle-fuel-demand.workspace = true
 recorder-oracle-counters.workspace = true
 recorder-oracle-construction.workspace = true
 recorder-oracle-combat-log.workspace = true

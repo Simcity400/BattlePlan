@@ -1,7 +1,5 @@
+pub use engine_native_parts::craid_system_layout::*;
 
-use engine_sites::Rva;
-pub const VTABLE_RVA: Rva = Rva(0x029e_e798);
-pub const COUNTRY_STATUSES: usize = 0xd8;
 #[cfg(test)]
 pub const COUNTRY_STATUSES_CAPACITY: usize = 0xe0;
 

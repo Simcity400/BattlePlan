@@ -165,7 +165,7 @@ fn frame(hour: &Hour<'_>, reserved: bool) -> io::Result<DecodedFrame> {
     if reserved {
         tables.push(TableId::CountryCounterInputs);
     }
-    let mut frame = replay_frame::frame::stored_frame(
+    let mut frame = recording::columns::stored_frame(
         tables.iter().map(|&table| (table, hour.table(table))),
         (hour.branch, hour.hour),
         CaptureMode::Full,

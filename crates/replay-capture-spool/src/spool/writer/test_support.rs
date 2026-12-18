@@ -1,5 +1,6 @@
 use super::*;
-use replay_frame::{branches::{BranchReason, Parentage}, frame::{Metrics, TableUpdate}};
+use replay_recording::branches::{BranchReason, Parentage};
+use replay_frame::frame::{Metrics, TableUpdate};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub fn session() -> Record {

@@ -1,4 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use content_reader_script::native::{self, Shape};
 use crate::{
     ResolvedLayers,
@@ -45,8 +44,8 @@ fn is_event(id: &[u8]) -> bool {
 }
 
 impl AceEvents {
-    pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
-        let names = layers.key_names(content_reader_defines::defines::read)?;
+    pub fn load(layers: &ResolvedLayers, names: content_reader_script::key_names::KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Self> {
+        let names = names(layers)?;
         let mut aces = Self::default();
         for path in script_files::paths(layers, "common/on_actions/", Some(".txt"))? {
             aces.read(&path.text(), &path.read(layers)?, &names);

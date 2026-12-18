@@ -56,7 +56,7 @@ fn damage(
     item: Item,
 ) -> Result<Values, String> {
     let amount = match item.cause {
-        0 | 1 | 2 | 6 | 7 => content_reader_parser::fixed5::fixed5_to_string(item.amount, 2),
+        0 | 1 | 2 | 6 | 7 => game_base::fixed5::fixed5_to_string(item.amount, 2),
         3 => loc(
             content,
             "AIRWING_DISRUPTED_VAL",

@@ -10,18 +10,15 @@ license.workspace = true
 doctest = false
 
 [features]
-acquisition_profile = ["engine-native-memory/acquisition_profile", "dep:collector-status", "dep:serde"]
-test-support = ["dep:collector-test-support"]
+acquisition_profile = ["engine-native-memory/acquisition_profile"]
+test-support = []
 
 [dependencies]
 engine-native-memory.workspace = true
-collector-status = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
 engine-sites.workspace = true
 engine-allocation.workspace = true
 replay-data.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
-collector-test-support = { workspace = true, optional = true }
 
 [dev-dependencies]
 collector-test-support.workspace = true

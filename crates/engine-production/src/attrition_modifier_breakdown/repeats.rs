@@ -4,7 +4,7 @@ use engine_native_memory::{
     memory::{RecordLayout, RecordSources},
     modifier_cache::Value,
 };
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 use std::cell::RefCell;
 
 #[derive(Clone, Copy, Default)]

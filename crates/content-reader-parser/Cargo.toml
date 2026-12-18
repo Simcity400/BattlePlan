@@ -15,7 +15,6 @@ bench = false
 workspace = true
 
 [dependencies]
-game-base.workspace = true
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
 

@@ -1,12 +1,14 @@
 
 use engine_native_memory::Memory;
 
-pub const TAG: usize = 0x20;
-pub const NAME: usize = 0x28;
-pub const LONG_NAME: usize = 0x48;
-pub const NAME_DEFAULT: usize = 0x68;
-pub const COUNTRY_LEADER_CAPACITY: usize = 0x78;
-pub const POPULARITY: usize = 0x88;
+pub use engine_native::cpolitical_party_layout::{
+    COUNTRY_LEADER_CAPACITY,
+    LONG_NAME,
+    NAME,
+    NAME_DEFAULT,
+    POPULARITY,
+    TAG,
+};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LeaderRow {

@@ -6,8 +6,6 @@ use recorder_derived::derived;
 use recorder_metrics::metrics;
 #[cfg(feature = "oracle")]
 use recorder_movement_oracle::movement_oracle;
-#[cfg(feature = "oracle")]
-use recorder_oracle::oracle;
 use recorder_platform::directories;
 mod player_commands;
 pub mod recording;

@@ -18,7 +18,7 @@ pub const DISMISS: &str = "Dismiss";
 pub const CANCEL: &str = "Cancel";
 pub const RESET: &str = "Reset";
 pub const OPEN_RECORDING: &str = "Open A Recording…";
-pub const WRONG_FILE_TYPE: &str = "This file isn’t a BattlePlan recording.";
+pub use app_kit::recorded::WRONG_FILE_TYPE;
 pub use recording_format::refused::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING};
 pub const RECORDING_GAPS: &str = "Recording Gaps";
 pub const IMPORT_THEME: &str = "Import A Theme…";

@@ -29,7 +29,6 @@ pub fn display_name(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum TemplateNaming {
     Text(String),
     Localised { tag: String, key: String },
@@ -283,7 +282,7 @@ pub fn template_with(
             out.text,
             "Cached manpower: {}\nHQ command power: {}\nTraining time: {}",
             settings.total_manpower,
-            content_reader_parser::fixed5::fixed5_to_string(settings.command_power_cost, -1),
+            game_base::fixed5::fixed5_to_string(settings.command_power_cost, -1),
             settings.training_time
         )
         .unwrap();
@@ -536,7 +535,7 @@ pub fn hq_with(
                 out.text,
                 "Assembled variant {}: {}",
                 equipment.variant,
-                content_reader_parser::fixed5::fixed5_to_string(equipment.amount, -1)
+                game_base::fixed5::fixed5_to_string(equipment.amount, -1)
             )
             .unwrap();
         }
@@ -549,7 +548,7 @@ pub fn hq_with(
             writeln!(
                 out.text,
                 "Required {name}: {}",
-                content_reader_parser::fixed5::fixed5_to_string(required.amount, -1)
+                game_base::fixed5::fixed5_to_string(required.amount, -1)
             )
             .unwrap();
         }

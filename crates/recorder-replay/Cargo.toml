@@ -13,7 +13,7 @@ bench = false
 
 [features]
 keep-journal = ["replay-journal/keep-journal"]
-memory-labels = ["replay-journal/memory-labels", "recorder-derive/memory-labels"]
+memory-labels = ["replay-journal/memory-labels"]
 multiplied = ["replay-journal/multiplied"]
 
 [dependencies]
@@ -25,14 +25,15 @@ replay-journal = { workspace = true, features = ["recording"] }
 replay-recording.workspace = true
 replay-settings.workspace = true
 blake3.workspace = true
-recorder-derive.workspace = true
+recorder-derive-framework.workspace = true
 replay-columnar.workspace = true
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 content-reader-localisation.workspace = true
 weather-period.workspace = true
 engine-allocation.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+recording.workspace = true
 serde_json.workspace = true
 recorder-platform.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

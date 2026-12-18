@@ -1,5 +1,5 @@
 use super::*;
-use collector_division_parts::{
+use crate::{
     attack_stats::{ArmyStatStore, ScalarOrder},
     supply_inputs::Sample,
 };

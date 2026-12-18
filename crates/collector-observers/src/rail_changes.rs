@@ -355,7 +355,7 @@ mod tests {
         let mut definition = vec![0_u8; 0x100];
         let id = engine_native::cprovince::definition::ID;
         definition[id..id + 4].copy_from_slice(&517_u32.to_le_bytes());
-        let at = engine_railways::cprovince_railway_info::PROVINCE_RECORD;
+        let at = engine_native_parts::cprovince_railway_info_layout::PROVINCE_RECORD;
         info[at..at + 8].copy_from_slice(&(definition.as_ptr() as u64).to_le_bytes());
         assert_eq!(
             target(Receiver::Info, info.as_ptr() as usize, 7),

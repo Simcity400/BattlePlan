@@ -1,7 +1,7 @@
 
 use engine_native_memory::{Memory, read};
 use engine_native::ccountry;
-use engine_native_parts::{cstrategic_region, modifier_accumulator};
+use engine_native::{cstrategic_region, modifier_accumulator};
 use engine_sites::Rva;
 
 const COUNTRY_REGION_MAP: usize = 0x4d8;

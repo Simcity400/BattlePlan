@@ -553,7 +553,7 @@ pub fn observe_politics(
         collector_characters::extended::characters::advisors::live_modifier_demand();
     let mut pride_name_bytes = 0_usize;
     let mut pride_name_failure = None;
-    let mut references = engine_native_parts::creference_registry::ScopedResolver::new(base);
+    let mut references = engine_native::creference_registry::ScopedResolver::new(base);
     let country_rosters = engine_native::ccountry::counter_roster_demand_with_pride_observer(
         memory,
         base,
@@ -644,7 +644,7 @@ fn pride_name_demand(
     memory: &impl Memory,
     base: usize,
     handle: u64,
-    references: &mut engine_native_parts::creference_registry::ScopedResolver,
+    references: &mut engine_native::creference_registry::ScopedResolver,
 ) -> Result<usize, &'static str> {
     if handle == 0 {
         return Ok(0);
@@ -778,7 +778,7 @@ mod tests {
     impl World {
         fn tactic_byte(&self, address: usize) -> Option<u8> {
             use engine_land_inputs::country_tactic_unlocks as doctrine;
-            use engine_native_parts::ccombat_tactic as tactic;
+            use engine_native::ccombat_tactic as tactic;
             let word = |at: usize, value: u64| (value >> ((address - at) * 8)) as u8;
             let header = |at: usize, pointer: usize, count: usize| match address - at {
                 0..8 => word(at, pointer as u64),

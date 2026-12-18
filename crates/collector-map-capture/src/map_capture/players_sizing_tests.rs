@@ -15,7 +15,7 @@ struct World {
 impl World {
     fn new(country_count: u32, player_count: u32, platform_len: usize) -> Self {
         let slots = country_count as usize + 1;
-        let countries = ROSTER + player_count as usize * engine_native_parts::chuman_layout::STRIDE;
+        let countries = ROSTER + player_count as usize * engine_native::chuman_layout::STRIDE;
         let links = countries + slots * 8;
         let counts = links + slots * 4;
         let objects = (counts + slots + 7) & !7;
@@ -41,12 +41,12 @@ impl World {
             world.put(counts + slot as usize, &[slot as u8]);
         }
         for index in 0..player_count {
-            let address = ROSTER + index as usize * engine_native_parts::chuman_layout::STRIDE;
+            let address = ROSTER + index as usize * engine_native::chuman_layout::STRIDE;
             let text = heap + index as usize * (platform_len + 20);
-            world.put(address, &(engine_native_parts::chuman_layout::VTABLE_RVA.0 as u64).to_le_bytes());
+            world.put(address, &(engine_native::chuman_layout::VTABLE_RVA.0 as u64).to_le_bytes());
             world.put(address + chuman::PLAYER_KEY, &(index as i32).to_le_bytes());
             world.put(
-                address + engine_native_parts::chuman_layout::COUNTRY_TAG,
+                address + engine_native::chuman_layout::COUNTRY_TAG,
                 &(index % country_count + 1).to_le_bytes(),
             );
             world.put(address + chuman::FLAGS, &[index as u8]);

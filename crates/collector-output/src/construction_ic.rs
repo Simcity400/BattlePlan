@@ -954,7 +954,7 @@ mod tests {
             owner.state[cgame_state::COUNTRY_LINKS / 8] = owner.links.as_ptr() as u64;
             owner.state[cgame_state::COUNTRY_LINKS / 8 + 1] = 8 | 8 << 32;
             owner.state[cgame_state::LOCAL_PLAYER_COUNTRY / 8] = u64::from(playing);
-            use engine_native_parts::cbuilding;
+            use engine_native::cbuilding;
             use engine_native::{cprovince::buildings as cbuilding_status, cstate};
             owner.map[1] = owner.map_state.as_ptr() as u64;
             for field in [cgame_state::STATES, cgame_state::PROVINCES] {
@@ -1183,7 +1183,7 @@ mod tests {
     }
 
     fn set_levels(owner: &mut Owner, level: i16, healthy: i16) {
-        use engine_native_parts::cbuilding;
+        use engine_native::cbuilding;
         let word = &mut owner.building[cbuilding::LEVEL / 8];
         *word = (*word & !0xffff_ffff) | u64::from(level as u16) | u64::from(healthy as u16) << 16;
     }
@@ -1242,7 +1242,7 @@ mod tests {
 
     #[test]
     fn a_linked_advance_credits_its_partner_no_more_than_the_partner_held() {
-        use engine_native_parts::cbuilding;
+        use engine_native::cbuilding;
         let _lock = test_lock();
         let mut image = Image::new();
         observe_for_test(true, image.base());

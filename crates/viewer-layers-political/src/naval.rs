@@ -596,6 +596,8 @@ impl Naval {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Naval {}
+
 impl Layer for Naval {
     fn take_naval_changed(&mut self) -> Option<Arc<BTreeMap<u32, Attributes>>> {
         self.take_changed()

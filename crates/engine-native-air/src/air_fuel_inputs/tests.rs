@@ -1,9 +1,6 @@
 use super::*;
-use engine_native_parts::{
-    creference_registry as registry,
-    modifier_definition,
-    reference_bucket,
-};
+use engine_native::{creference_registry as registry, modifier_definition};
+use engine_native_parts::reference_bucket;
 use std::{cell::RefCell, collections::BTreeMap};
 
 const MODULE: usize = 0x140000000;
@@ -402,7 +399,7 @@ fn dirty_host(memory: &mut Synthetic) {
     for index in 0..2 {
         let variant = 0x650000 + index * 0x1000;
         memory.u64(0x640000 + index * 16, variant as u64);
-        memory.object(variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0);
+        memory.object(variant, engine_native::equipment_variant_identity::VTABLE_RVA.0);
         memory.u64(
             variant + cequipment_variant::TYPE,
             (21 + index as u64) << 32 | 70,

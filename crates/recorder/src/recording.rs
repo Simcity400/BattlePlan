@@ -507,7 +507,7 @@ impl FinalizingAhead {
                 let mut localisation: Option<Arc<Localisation>> = None;
                 let mut loc_ready = loc_thread.is_none();
                 let stopped = || stopping.load(Ordering::Acquire);
-                let mut live = replay_io::Live::default();
+                let mut live = replay_io::Live::new(recorder_derive::writers);
                 live.wait_for_facts(facts_packing);
                 live.paced(pace);
                 live.cycle_hours(24 * 7);
@@ -671,7 +671,7 @@ impl FinalizingAhead {
                 );
                 (live, localisation)
             }
-            _ => (replay_io::Live::default(), None),
+            _ => (replay_io::Live::new(recorder_derive::writers), None),
         }
     }
 }
@@ -1015,9 +1015,20 @@ fn worker_sampler_config(mut config: Value, requested: Option<String>) -> Value 
     config
 }
 
+pub struct Oracle {
+    pub usage: &'static str,
+    pub command: fn(Vec<OsString>) -> std::io::Result<()>,
+}
+
+static ORACLE: std::sync::OnceLock<Oracle> = std::sync::OnceLock::new();
+
+pub fn register_oracle(oracle: Oracle) {
+    let _ = ORACLE.set(oracle);
+}
+
 #[cfg(feature = "oracle")]
 fn oracle_usage() -> (&'static str, &'static str) {
-    (crate::oracle::USAGE, crate::movement_oracle::USAGE)
+    (ORACLE.get().map_or("", |oracle| oracle.usage), crate::movement_oracle::USAGE)
 }
 
 #[cfg(not(feature = "oracle"))]
@@ -1149,10 +1160,8 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
         return inspect_characters(&args);
     }
     if command == "oracle" {
-        #[cfg(feature = "oracle")]
-        return crate::oracle::command(args).map_err(|error| error.to_string());
-        #[cfg(not(feature = "oracle"))]
-        return Err("oracle requires the `recorder/oracle` feature".into());
+        let Some(oracle) = ORACLE.get() else { return Err("oracle requires the `recorder/oracle` feature".into()) };
+        return (oracle.command)(args).map_err(|error| error.to_string());
     }
     if command == "movement-oracle" {
         #[cfg(feature = "oracle")]
@@ -1256,7 +1265,7 @@ fn finalize_cli_session(
             publish_failure_status(session, witness)?;
         }
         let packed = packed_waiting(session, output)?;
-        let finalized = match replay_io::finalize_session_outcome(session, output) {
+        let finalized = match replay_io::finalize_session_outcome(session, output, recorder_derive::writers) {
             Ok(mut finalized) => {
                 for campaign in packed {
                     match replay_io::save_recovered(session, terminal.session, output, &campaign) {
@@ -5150,7 +5159,7 @@ fn end_session(
             directory,
             &target,
             &|| Ok(()),
-            replay_io::Live::default(),
+            replay_io::Live::new(recorder_derive::writers),
             replay_io::Naming {
                 localisation: None,
                 settings: &settings,

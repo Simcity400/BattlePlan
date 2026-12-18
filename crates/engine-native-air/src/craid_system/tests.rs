@@ -456,7 +456,6 @@ fn cooldowns_keep_owner_order_and_type_and_grow_with_demand() {
 
 #[test]
 fn raid_completion_fields_record_presence_and_withhold_independently_on_failure() {
-    use engine_native_memory::cgame_date;
     let mut bytes = fixture();
     let mut parents = vec![ccountry_raid_status::Row::default(); 2];
     let mut children = vec![craid_instance::Row::default(); 1];
@@ -469,9 +468,9 @@ fn raid_completion_fields_record_presence_and_withhold_independently_on_failure(
 
     put(&mut bytes, INSTANCE + craid_instance::PHASE, &craid_instance::PHASE_ENDED.to_le_bytes());
     put(&mut bytes, INSTANCE + craid_instance::OUTCOME, &craid_instance::OUTCOME_SUCCESS.to_le_bytes());
-    put(&mut bytes, INSTANCE + craid_instance::END_DATE, &(cgame_date::VTABLE_RVA.0 as u64).to_le_bytes());
+    put(&mut bytes, INSTANCE + craid_instance::END_DATE, &(engine_native_parts::cgame_date_layout::VTABLE_RVA.0 as u64).to_le_bytes());
     put(&mut bytes, INSTANCE + craid_instance::END_HOUR, &42_000_i32.to_le_bytes());
-    put(&mut bytes, INSTANCE + craid_instance::END_PERSISTENT_VTABLE, &(cgame_date::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes());
+    put(&mut bytes, INSTANCE + craid_instance::END_PERSISTENT_VTABLE, &(engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes());
     put(&mut bytes, INSTANCE + craid_instance::END_PRESENT, &[1]);
     put(&mut bytes, INSTANCE + craid_instance::COMPLETION_COUNTRY, &3_i32.to_le_bytes());
     let (po, io) = read_fixture(&bytes, &mut parents, &mut children);
@@ -497,7 +496,7 @@ fn raid_completion_fields_record_presence_and_withhold_independently_on_failure(
     assert_eq!(children[0].end_hour_refusal, Some(craid_instance::END_DATE_VTABLE_MISMATCH));
     assert_eq!(children[0].completion_country, Some(Some(3)));
 
-    let withheld = engine_sites::with_synthetic_withheld(cgame_date::VTABLE_RVA, || {
+    let withheld = engine_sites::with_synthetic_withheld(engine_native_parts::cgame_date_layout::VTABLE_RVA, || {
         read_fixture(&bytes, &mut parents, &mut children)
     });
     assert_eq!(withheld.1, Outcome::Rows { len: 1 });

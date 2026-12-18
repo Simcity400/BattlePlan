@@ -81,7 +81,7 @@ impl Renderer<'_, '_, '_> {
                 } else {
                     'Y'
                 };
-                let number = content_reader_parser::fixed5::fixed5_to_string(scaled, 1);
+                let number = game_base::fixed5::fixed5_to_string(scaled, 1);
                 let value = format!(
                     "\u{11}{colour}{}{number}%\u{11}!",
                     if scaled < 0 { "" } else { "+" }
@@ -270,7 +270,7 @@ impl Renderer<'_, '_, '_> {
                 values.push(format!(
                     "\n{}: {}",
                     self.char_native_text(key, &[], scopes, false)?,
-                    content_reader_parser::fixed5::fixed5_percent(value, -1, false)
+                    game_base::fixed5::fixed5_percent(value, -1, false)
                 ));
             }
         }

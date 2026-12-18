@@ -104,7 +104,7 @@ fn worker_power_fields_invalidate_variant_reuse_without_widening_ordinary_gather
     let pointer = 0x1000;
     let mut bytes = vec![0; 0x2000];
     bytes[pointer..pointer + 8]
-        .copy_from_slice(&(engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes());
+        .copy_from_slice(&(crate::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes());
     bytes[pointer + 8..pointer + 16].copy_from_slice(
         &((1_u64 << 32) | u64::from(cequipment_variant::REFERENCE_TYPE)).to_le_bytes(),
     );

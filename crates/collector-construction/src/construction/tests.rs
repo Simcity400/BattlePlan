@@ -431,7 +431,7 @@ const GARRISON_OPERANDS: usize = 5;
 
 fn garrison_equipment_fixture(extra: usize) -> Vec<u8> {
     use super::construction_rest_test_kit as kit;
-    use engine_native_parts::cequipment_type as ty;
+    use engine_native::cequipment_type as ty;
     use engine_native::cequipment_variant::pool as pool;
     use engine_occupation::garrison_equipment_pool;
     let mut bytes = kit::fixture();
@@ -528,7 +528,7 @@ fn failed_garrison_equipment_read_keeps_scalar_siblings_and_names_the_local_refu
     impl engine_native_memory::Memory for MissingWeight<'_> {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
             const EQUIPMENT: usize = 0x18000 + GARRISON_OPERANDS * 16 + 24;
-            if address == EQUIPMENT + engine_native_parts::cequipment_type::BUILD_COST_IC {
+            if address == EQUIPMENT + engine_native::cequipment_type::BUILD_COST_IC {
                 return false;
             }
             engine_native_memory::memory::SliceMemory {

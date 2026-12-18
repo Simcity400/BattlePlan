@@ -5,10 +5,8 @@ use content_reader_key_names::equipment::Database;
 use dataset::definitions::{Continent, ContinentFact, IconPlace, RecordedIcon, VariantIconQuery};
 use dataset::variant_icons::{IconFacts, Original, Variant};
 use content_reader_military::technology::Enablers;
-use content_reader_equipment_graphics::{
-    equipment_graphics, equipment_graphics::Context, equipment_graphics::context::Prepared,
-    equipment_graphics::countries::ModelCountry,
-};
+use content_reader_equipment_graphics::{equipment_graphics, equipment_graphics::Context};
+use replay_country_names::equipment_countries::{ModelCountry, Prepared};
 use replay_data::{
     rows::CountryLinkRow, rows::Recorded, rows::VariantDefinitionRow, rows::tables,
 };
@@ -912,7 +910,6 @@ fn art_file_present(layers: &content_reader_layers::ResolvedLayers, path: &str) 
     }
 }
 
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct IconHour {
     links: BTreeMap<u32, u32>,
     countries: BTreeMap<u32, ModelCountry>,
@@ -985,7 +982,7 @@ impl IconHour {
             .iter()
             .map(|row: &CountryLinkRow| (row.id, row.canonical_slot))
             .collect();
-        let countries = equipment_graphics::countries::read(frame).map_err(failed)?;
+        let countries = replay_country_names::equipment_countries::read(frame).map_err(failed)?;
         let country_rows = frame.complete::<tables::Countries>().map_err(failed)?;
         let mut slot_own_handles: BTreeMap<u32, u32> = BTreeMap::new();
         let mut handle_tags: BTreeMap<u32, String> = BTreeMap::new();
@@ -1082,7 +1079,7 @@ impl IconHour {
             prepared: content
                 .geography
                 .get()
-                .and_then(|geo| Prepared::read(frame, geo))
+                .and_then(|geo| Prepared::read(frame, |state| geo.state_continent(state)))
                 .map_err(|why| undated(frame, why)),
             links,
             countries,

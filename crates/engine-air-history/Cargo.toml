@@ -12,10 +12,10 @@ doctest = false
 [features]
 
 [dependencies]
+engine-reference-values.workspace = true
 engine-allocation.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-air.workspace = true
 engine-executable.workspace = true
 game-base.workspace = true
 engine-sites.workspace = true

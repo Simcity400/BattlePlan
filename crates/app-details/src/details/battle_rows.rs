@@ -8,7 +8,7 @@ use native_naval::battle_ships::NavalShips;
 use native_world::battle_weather::{self, BattleWeather};
 use replay_data::rows::{TableId, TableSchema, tables};
 use replay_frame::frame::{DecodedFrame, TableView};
-use viewer::embed::reader_frames::{Framed, Frames};
+use playback_frames::{Framed, Frames};
 
 pub const CHUNK: i32 = 48;
 pub const REGION_UNKNOWN: &str = "The battle's strategic region is not in the recording's map definitions";

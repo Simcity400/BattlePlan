@@ -2,7 +2,7 @@ use crate::{
     equipment_graphics::{Decided, Limits, bridge::{CensusRead, Retained}},
     unit_models::UnitModelAssets,
 };
-use content_reader_equipment_graphics::equipment_graphics::context;
+use replay_country_names::equipment_countries;
 use replay_frame::frame::{DecodedFrame, kept};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -19,7 +19,7 @@ pub struct KeptModels {
 struct Held {
     frame: Arc<DecodedFrame>,
     decided: Decided,
-    geography: Result<context::Prepared, String>,
+    geography: Result<equipment_countries::Prepared, String>,
     census: Option<Result<Arc<Retained>, String>>,
     models: kept::Kept<(u64, u32), Option<String>, CensusRead>,
 }

@@ -9,7 +9,6 @@ use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{MotionRole, Motions, Tokens};
 use std::time::Instant;
-use viewer::battle as surface;
 use widget_data::art::ArtAtlas;
 
 use super::battle_layout::{self, Arranged, Form, Metrics};
@@ -17,7 +16,7 @@ use super::battle_rows::BattleRows;
 use super::leaders::contains;
 use super::windows::{clip_of, points, seen, topmost};
 use super::{Census, Spec, land_battle, naval_battle};
-use app_base::draw_pass::PixelClip;
+use app_kit::draw_pass::PixelClip;
 
 pub const LAND: &str = native_land::battles_log_view::DETAIL;
 pub const NAVAL: &str = native_naval::battles_log_view::DETAIL;
@@ -563,31 +562,6 @@ pub struct Lend {
     pub naval: bool,
 }
 
-pub fn request(selection: &BattleSelection, clock: &Local, ending: Option<&Ending>) -> Result<surface::Request, String> {
-    let observer = selection.observer().map_err(str::to_owned)?;
-    let hour = match ending {
-        Some(ending) if clock.hour() >= ending.from => clock.hour().min(ending.until),
-        _ => clock.hour(),
-    };
-    Ok(surface::Request {
-        branch: selection.scope.branch,
-        hour,
-        jump: clock.jumps(),
-        sequence: clock.sequence(),
-        played_from: clock.resume_from(),
-        lead_slot: observer.slot,
-        lead_tag: observer.tag,
-        live: selection.live_spans.iter().map(|span| [span.first, span.last]).collect(),
-    })
-}
-
-pub fn battle_of(selection: &BattleSelection) -> Option<surface::Battle> {
-    match selection.kind {
-        BattleKind::Land => selection.combat.map(surface::Battle::land),
-        BattleKind::Naval => surface::Battle::naval(selection.combat, selection.result.map(|result| (result.id, result.from_hour))),
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowsState {
     Wanted,
@@ -694,11 +668,10 @@ pub struct Held {
     pub clock: Option<Local>,
     pub ending: Option<Ending>,
     pub gaps: Vec<HourSpan>,
-    pub view: Option<surface::View>,
+    pub view: Option<Box<dyn Picture>>,
     pub presented: Option<(i32, u64)>,
     pub note: Option<String>,
     pub notes: Vec<String>,
-    pub hover: Option<surface::Hover>,
     pub pane_pointer: Option<[f32; 2]>,
     pub native: Option<[f32; 2]>,
     pub reached: bool,
@@ -706,7 +679,7 @@ pub struct Held {
     pub focus: Option<Hit>,
     pub keys: bool,
     pub scrubbing: bool,
-    pub pointer: Option<surface::Pointer>,
+    pub pointer: Option<Pointer>,
     pub arranged: Option<Arranged>,
     pub backdrop: Option<Backdrop>,
     backdrop_asked: Option<BackdropKey>,
@@ -758,7 +731,6 @@ impl Held {
             presented: None,
             note: None,
             notes: Vec::new(),
-            hover: None,
             pane_pointer: None,
             native: None,
             reached: false,
@@ -1190,7 +1162,7 @@ pub struct Pane<'a> {
     pub id: DetailId,
     pub widget: WidgetId,
     pub clip: PixelClip,
-    pub game: Option<(&'a mut surface::View, Rect, PixelClip, f32)>,
+    pub game: Option<(&'a mut (dyn Picture + 'static), Rect, PixelClip, f32)>,
     pub map: Option<PixelClip>,
 }
 
@@ -1415,8 +1387,8 @@ impl Battles {
         self.held.values().any(|held| !held.showing_unlinked_sinking())
     }
 
-    pub fn waiting(&self) -> bool {
-        self.held.values().any(|held| held.view.is_none() && held.note.as_deref() == Some(viewer::embed::BATTLE_WAITS))
+    pub fn waiting(&self, note: &str) -> bool {
+        self.held.values().any(|held| held.view.is_none() && held.note.as_deref() == Some(note))
     }
 
     pub fn lend(&self, details: &Details) -> Option<Lend> {
@@ -1588,7 +1560,7 @@ impl Battles {
             let showing = held.note_free();
             let scale = held.arranged.map_or(1.0, |arranged| arranged.scale);
             let game = match (held.body(), shown) {
-                (Some(origin), Some(shown)) if showing => clip_of(shown, size).and_then(|clip| held.view.as_mut().map(|view| (view, origin, clip, scale))),
+                (Some(origin), Some(shown)) if showing => clip_of(shown, size).and_then(|clip| held.view.as_deref_mut().map(|view| (view, origin, clip, scale))),
                 _ => None,
             };
             out.push(Pane { id, widget, clip, game, map });
@@ -1685,10 +1657,7 @@ impl Held {
 
     pub fn point(&mut self, at: Option<[f32; 2]>, press: Option<bool>, wheel: f32, modifiers: egui::Modifiers) {
         let local = self.body().zip(at).map(|(body, at)| [at[0] - body.x0, at[1] - body.y0]);
-        if at.is_none() {
-            self.hover = None;
-        }
-        let pointer = self.pointer.get_or_insert_with(surface::Pointer::default);
+        let pointer = self.pointer.get_or_insert_with(Pointer::default);
         if let Some(local) = local {
             pointer.at = Some(local);
             if let Some(down) = press {
@@ -1704,14 +1673,36 @@ impl Held {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cost {
+    pub targets: usize,
+    pub gpu_bytes: u64,
+}
+
+pub trait Picture: std::any::Any {
+    fn cost(&self) -> Cost;
+    fn prepare(&mut self, encoder: &mut wgpu::CommandEncoder, target: [u32; 2], origin: [f32; 2], scale: f32) -> Vec<wgpu::CommandBuffer>;
+    fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, clip: [u32; 4]);
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Pointer {
+    pub at: Option<[f32; 2]>,
+    pub presses: Vec<(bool, [f32; 2])>,
+    pub held: bool,
+    pub wheel: f32,
+    pub shift: bool,
+    pub ctrl: bool,
+}
+
 pub struct Pass<'a> {
-    pub view: &'a mut surface::View,
+    pub view: &'a mut (dyn Picture + 'static),
     pub origin: [f32; 2],
     pub ppp: f32,
 }
 
-impl app_base::draw_pass::PreparedPass for Pass<'_> {
-    fn prepare(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target_size: [u32; 2], _layout: &app_base::draw_pass::DrawLayout) -> Vec<wgpu::CommandBuffer> {
+impl app_kit::draw_pass::PreparedPass for Pass<'_> {
+    fn prepare(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target_size: [u32; 2], _layout: &app_kit::draw_pass::DrawLayout) -> Vec<wgpu::CommandBuffer> {
         self.view.prepare(encoder, target_size, self.origin, self.ppp)
     }
 

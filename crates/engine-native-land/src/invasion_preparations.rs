@@ -13,7 +13,7 @@ use engine_native::{
     ctheatre,
     cunit,
 };
-use engine_native_parts::{
+use engine_native::{
     modifier_accumulator,
     modifier_definition::{DefinitionMemo, effective_memo},
 };

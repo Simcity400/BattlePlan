@@ -120,7 +120,7 @@ pub(super) fn finalizers(hour: &Hour<'_>) -> io::Result<Vec<Finalizer>> {
     let mut out = Vec::with_capacity(slots.len());
     for slot in slots {
         let key = view.key(slot).ok_or_else(|| invalid(format!("LandCombatResults slot {slot} holds no row")))?;
-        let row = LandCombatResultsRow::from_wire_fields(key, mask, &mut |column| replay_frame::frame::field(&view, slot, column, format))?;
+        let row = LandCombatResultsRow::from_wire_fields(key, mask, &mut |column| recording::columns::field(&view, slot, column, format))?;
         out.push(Finalizer {
             id: row.id,
             combat: row.combat,

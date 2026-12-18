@@ -1,12 +1,9 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use crate::nproject_cprogram as program;
-use engine_characters::{cscientist, scientist_skill_entry};
-use engine_native_parts::{
-    cbuilding,
-    cbuilding_template,
-    creference_registry,
-    modifier_accumulator,
-};
+use engine_native::cscientist;
+use engine_native_parts::scientist_skill_entry;
+use engine_native::{cbuilding, creference_registry, modifier_accumulator};
+use engine_native_parts::cbuilding_template;
 use engine_native::{
     cprovince::{buildings as cbuilding_status, self},
     ccharacter,

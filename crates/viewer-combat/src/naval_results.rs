@@ -406,7 +406,7 @@ struct Content<'a> {
     tokens: Result<TokenNames<'a>, String>,
     variants: BTreeMap<u64, &'a VariantDefinitionRow>,
     names: super::naval_variants::Names<'a>,
-    country_names: content_reader_country_names::country_names::CountryNames<'a>,
+    country_names: replay_country_names::country_names::CountryNames<'a>,
     viewer_tag: Result<&'a str, String>,
 }
 impl Content<'_> {
@@ -1085,7 +1085,7 @@ pub(super) fn bind(
         tokens: TokenNames::new(frame).map_err(|error| error.to_string()),
         variants: variants.rows().iter().map(|row| (row.id, row)).collect(),
         names: super::naval_variants::Names::new(static_content, frame),
-        country_names: content_reader_country_names::country_names::CountryNames::read(
+        country_names: replay_country_names::read(
             frame,
             &static_content.localisation,
         ),

@@ -1,6 +1,6 @@
 use super::*;
-use collector_division_parts::army_stat_changes::Watches;
-use engine_native_parts::cunit_supply_inputs as supply;
+use crate::army_stat_changes::Watches;
+use engine_native::cunit_supply_inputs as supply;
 
 struct NoFooter<'a, M> {
     memory: &'a M,
@@ -60,7 +60,7 @@ fn daily_status_owned_ranges_carry_footer_and_xp_but_keep_ratio_hourly() {
     let mut rows = original.seeds().to_vec();
     let changes = Watches::enabled(2 * rows.len());
     let slot = held_store::Slot::new(Box::new(
-        collector_division_parts::attack_stats::ArmyStatStore::new(),
+        crate::attack_stats::ArmyStatStore::new(),
     )).unwrap();
     let mut capture = populated.capture();
     capture.status_packet = carmy::StatusPacket::vacant();
@@ -200,7 +200,7 @@ fn an_hour_never_waits_for_the_store_the_hour_before_still_settles() {
     };
     let new_slot = || {
         held_store::Slot::new(Box::new(
-            collector_division_parts::attack_stats::ArmyStatStore::new(),
+            crate::attack_stats::ArmyStatStore::new(),
         )).unwrap()
     };
     let reference_slot = new_slot();

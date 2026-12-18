@@ -1,19 +1,7 @@
+pub use engine_native_parts::cstrategic_resource_layout::*;
 
 use engine_native_memory::{Memory, read, walk::Outcome};
 use crate::cstrategic_resource_database;
-use engine_sites::Rva;
-
-pub const VTABLE_RVA: Rva = Rva(0x29ce150);
-
-pub const TOKEN_ID: usize = 0x08;
-pub const ACTIVE: usize = 0x10;
-pub const INDEX: usize = 0xd8;
-pub const FACTORY_COST: usize = 0xe0;
-pub const STATE_ADDITIVE_KEY: usize = 0xf0;
-pub const STATE_FACTOR_KEY: usize = 0xf4;
-pub const TEMPORARY_KEY: usize = 0xf8;
-pub const MODIFIER_KEY: usize = 0xfc;
-pub const CONSTRUCTOR_RVA: Rva = Rva(0xc1ff60);
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

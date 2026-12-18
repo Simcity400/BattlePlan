@@ -120,7 +120,7 @@ fn run_with(request: &mut Request, memory: &impl Memory) -> Report {
             collector_observers::country_input_changes::accumulator_install_growth();
         }
         let changes = collector_factions::faction_goal_changes::Observer;
-        let companions = collector_factions::faction_companion_changes::Observer;
+        let companions = collector_factions::faction_companion_changes::Observer(IntelVariables);
         if let Some(store) = request.goal_store.as_mut() {
             store.begin(&changes, request.force_full);
         }
@@ -187,6 +187,19 @@ fn run_with(request: &mut Request, memory: &impl Memory) -> Report {
         ticks: [faction_ticks, members_ticks],
         goal_ticks,
         companion_ticks,
+    }
+}
+
+struct IntelVariables;
+impl collector_factions::faction_companion_changes::EmbeddedVariables for IntelVariables {
+    fn quiet(&self) -> Option<(u64, u64, u64)> {
+        collector_intel::variable_changes::Observer.embedded_quiet()
+    }
+    fn sequence(&self, store: usize) -> Option<(u64, u64, u64)> {
+        collector_intel::variable_changes::Observer.embedded_sequence(store)
+    }
+    fn demand(&self, count: usize) {
+        collector_intel::variable_changes::Observer.demand_embedded(count);
     }
 }
 
@@ -412,3 +425,4 @@ mod tests {
         }
     }
 }
+

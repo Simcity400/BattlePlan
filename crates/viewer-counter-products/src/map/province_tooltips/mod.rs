@@ -40,7 +40,7 @@ use viewer_foundation::{perspective::Vision, tooltip_text::Tooltip};
 use viewer_runtime::unit_handle::Unit;
 
 pub struct Content {
-    labels: Arc<viewer_runtime::recorded_labels::RecordedLabels>,
+    labels: Arc<viewer_foundation::recorded_labels::RecordedLabels>,
     members: BTreeMap<u32, Vec<u32>>,
     impassable: BTreeSet<u32>,
     neighbors: Result<BTreeMap<u32, Vec<u32>>, String>,
@@ -56,7 +56,7 @@ pub struct Content {
     navy: strategic_navy::Defines,
     occupation: Result<mode_lines::OccupationDefines, String>,
     network_base_target: Result<i64, String>,
-    resources: Result<viewer_runtime::resource_origins::Content, String>,
+    resources: Result<viewer_foundation::resource_origins::Content, String>,
 }
 
 impl Content {
@@ -64,7 +64,7 @@ impl Content {
         self.impassable.contains(&state)
     }
 
-    pub fn resources(&self) -> Result<&viewer_runtime::resource_origins::Content, &str> {
+    pub fn resources(&self) -> Result<&viewer_foundation::resource_origins::Content, &str> {
         self.resources.as_ref().map_err(String::as_str)
     }
 }
@@ -79,7 +79,7 @@ impl Content {
         states: &BTreeMap<u32, StateDefinition>,
         temperature: &Result<content_reader_weather::weather::TemperatureRanges, String>,
         subunits: Result<&content_reader_script::sub_units::SubUnits, &str>,
-        labels: Arc<viewer_runtime::recorded_labels::RecordedLabels>,
+        labels: Arc<viewer_foundation::recorded_labels::RecordedLabels>,
     ) -> Self {
         let members = states
             .iter()
@@ -131,7 +131,7 @@ impl Content {
                     "INTEL_NETWORK_BASE_STRENGTH_TARGET_COUNTERINTELLIGENCE_OFFSET",
                 )
                 .map_err(|e| e.to_string()),
-            resources: viewer_runtime::resource_origins::Content::load(layers, defines)
+            resources: viewer_foundation::resource_origins::Content::load(layers, defines)
                 .map_err(|e| e.to_string()),
         }
     }
@@ -181,7 +181,7 @@ impl Content {
         rows: &[replay_data::rows::WeatherProvinceRow],
         province: u32,
     ) -> Result<i64, String> {
-        let _weather_span = viewer_runtime::profiling::span("pt_weather_states");
+        let _weather_span = viewer_gpu::profiling::span("pt_weather_states");
         self.derived.at(
             frame,
             rows,
@@ -679,7 +679,7 @@ fn build(
     rosters: &dyn air_region::Rosters,
     mode: &ModeHover,
 ) -> Tooltip {
-    let sources_span = viewer_runtime::profiling::span("pt_sources");
+    let sources_span = viewer_gpu::profiling::span("pt_sources");
     let mut out = Tooltip::default();
     let provinces_read = frame.complete::<tables::Provinces>();
     let links_read = frame.complete::<tables::CountryLinks>();
@@ -725,7 +725,7 @@ fn build(
     if province.state != 0 {
         context.location(&mut out, *category);
     }
-    let units_span = viewer_runtime::profiling::span("pt_units");
+    let units_span = viewer_gpu::profiling::span("pt_units");
     let composition = content
         .province_hover
         .units
@@ -762,10 +762,10 @@ fn build(
         }
     }
     {
-        let _rosters_span = viewer_runtime::profiling::span("pt_rosters");
+        let _rosters_span = viewer_gpu::profiling::span("pt_rosters");
         air_region::append(&context, &mut out);
     }
-    let _selection_span = viewer_runtime::profiling::span("pt_selection");
+    let _selection_span = viewer_gpu::profiling::span("pt_selection");
     let selected = selection::build(&context, selected, nato);
     selection::append(&mut out, selected, &content.localisation);
     click_footer(&content.localisation, content.kinds.get(&id).copied(), &mut out);

@@ -17,7 +17,7 @@ use viewer_gpu::province_map::ProvinceMap;
 use viewer_gpu::province_schedule::{FrameRestore, ProvinceFrame, Shared};
 use viewer_gpu::textures::fow_size;
 use viewer_runtime::profile_writer::profiling;
-use viewer_runtime::profiling::CpuLaps;
+use viewer_gpu::profiling::CpuLaps;
 
 use viewer_gpu::gpu_contract::{
     DEPTH_FORMAT,
@@ -205,7 +205,7 @@ impl<'a> ShaderFrame<'a> {
 
 impl Drop for ShaderFrame<'_> {
     fn drop(&mut self) {
-        let _span = viewer_runtime::profiling::thread_span("scene_shader_frame_drop");
+        let _span = viewer_gpu::profiling::thread_span("scene_shader_frame_drop");
         let mut state = self.0.borrow_mut();
         state.stream.cache.release_bind_groups();
         state.begin_frame();
@@ -1649,26 +1649,6 @@ impl Scene {
         Ok(())
     }
 
-    pub fn set_unit_models(
-        &mut self,
-        device: &wgpu::Device,
-        assets: ModelSet<'_>,
-        field: viewer_unit_history::unit_history::Field,
-        steady: bool,
-    ) -> io::Result<()> {
-        Self::install_unit_models(
-            (
-                &mut self.unit_models,
-                &mut self.unit_gates,
-                &mut self.unit_history,
-            ),
-            device,
-            assets,
-            (field, steady),
-            (self.map_size, self.graphics.samples),
-        )
-    }
-
     fn install_unit_models(
         (models, gates, history): (
             &mut Option<ModelPass>,
@@ -1843,35 +1823,6 @@ impl Scene {
 
     pub fn player_play_position(&self, key: (usize, u32, u32)) -> Option<Option<(f32, f32)>> {
         self.player.as_ref()?.pass.root_play_position(key)
-    }
-
-    pub fn set_aircraft(
-        &mut self,
-        assets: Arc<viewer_aircraft::aircraft::AircraftAssets>,
-        mut plan: viewer_aircraft::aircraft::AircraftPlan,
-        continuity: Continuity,
-    ) -> io::Result<Option<viewer_aircraft::aircraft::AircraftPlan>> {
-        if let Some((pass, _, current)) = &mut self.aircraft {
-            plan.carry_presentation(current, continuity)?;
-            viewer_runtime::view_record::add("flights", "installs", 1);
-            viewer_runtime::view_record::add("flights", "restarts", plan.restarts() as u64);
-            if continuity == Continuity::Reset {
-                pass.reset_animation();
-            }
-            Ok(Some(std::mem::replace(current, plan)))
-        } else {
-            let pass = ModelPass::new(&assets.library(), "flying aircraft");
-            self.aircraft = Some((pass, assets, plan));
-            Ok(None)
-        }
-    }
-
-    pub fn warm_added_aircraft(&mut self, device: &wgpu::Device) -> io::Result<()> {
-        if let Some((pass, assets, _)) = &mut self.aircraft {
-            pass.sync_library(&assets.library());
-            pass.warm_added(device, self.map_size, self.graphics.samples)?;
-        }
-        Ok(())
     }
 
     pub fn set_trains(
@@ -2767,11 +2718,11 @@ impl Scene {
         zone: &viewer_borders::demilitarized::ZonePlan,
     ) -> io::Result<()> {
         if let Some(pass) = borders {
-            let _border_span = viewer_runtime::profiling::span("ordinary_border_install");
+            let _border_span = viewer_gpu::profiling::span("ordinary_border_install");
             pass.set_plan(device, classes)?;
         }
         if let Some(pass) = demilitarized {
-            let _zone_span = viewer_runtime::profiling::span("dmz_install");
+            let _zone_span = viewer_gpu::profiling::span("dmz_install");
             pass.set_plan(device, zone)?;
             pass.clear_hover();
             pass.set_selection(device, None)?;
@@ -3096,7 +3047,7 @@ impl Scene {
         queue: &wgpu::Queue,
         request: Request<'_>,
     ) -> io::Result<()> {
-        let submit_pending = viewer_runtime::profiling::thread_span("scene_flush_prior_submit");
+        let submit_pending = viewer_gpu::profiling::thread_span("scene_flush_prior_submit");
         self.flush_pending_submit();
         submit_pending.finish();
         let _cost = replay_frame::cpu::scope("viewer", Some("render-submit"));
@@ -3105,7 +3056,7 @@ impl Scene {
         if timer.is_none() && viewer_gpu::gpu_passes::recorded() {
             PassTimer::unavailable();
         }
-        let render_all = viewer_runtime::profiling::thread_span("scene_render_and_join");
+        let render_all = viewer_gpu::profiling::thread_span("scene_render_and_join");
         let rendered = viewer_scene_base::lane::Frame::new(self, Self::join_lanes).render_frame(
             device,
             queue,
@@ -3127,13 +3078,13 @@ impl Scene {
         }
         render_all.finish();
         self.pass_timer = timer;
-        let _restore = viewer_runtime::profiling::thread_span("scene_restore_provinces");
+        let _restore = viewer_gpu::profiling::thread_span("scene_restore_provinces");
         self.restore_province_frame();
         rendered
     }
 
     fn join_lanes(&mut self) {
-        let _span = viewer_runtime::profiling::thread_span("scene_join_lanes");
+        let _span = viewer_gpu::profiling::thread_span("scene_join_lanes");
         drop(self.encode_lane.take());
         drop(self.models_lane.take());
         if let Some(beside) = self.beside_lane.take() {
@@ -3163,7 +3114,7 @@ impl Scene {
         if let Some(held) = beside.city_presentation {
             *city_presentation = Some(held);
         }
-        viewer_runtime::profiling::adopt_thread_records(beside.records);
+        viewer_gpu::profiling::adopt_thread_records(beside.records);
     }
 
     fn count_shown_actors(
@@ -3198,7 +3149,7 @@ impl Scene {
         timer: &mut Option<PassTimer>,
     ) -> io::Result<()> {
         let drop_tail;
-        let setup = viewer_runtime::profiling::thread_span("scene_setup_before_clock");
+        let setup = viewer_gpu::profiling::thread_span("scene_setup_before_clock");
         let Request {
             size,
             camera,
@@ -3222,12 +3173,12 @@ impl Scene {
         let no_trees = no_trees || !self.graphics.trees;
         let no_shadows = no_shadows || !self.graphics.shadows;
         camera.validate()?;
-        let snow = viewer_runtime::profiling::thread_span("scene_snow_advance");
+        let snow = viewer_gpu::profiling::thread_span("scene_snow_advance");
         let weather_delta = self.snow_render_delta.advance(transition_clock);
         let changed = self.snow_presentation.advance(transition_clock, weather_delta)?;
         snow.finish();
         if changed {
-            let _snow_upload = viewer_runtime::profiling::thread_span("scene_snow_upload");
+            let _snow_upload = viewer_gpu::profiling::thread_span("scene_snow_upload");
             Self::upload_snow(
                 device,
                 queue,
@@ -3235,14 +3186,14 @@ impl Scene {
                 &mut self.snow_presentation,
             )?;
         }
-        let hatch = viewer_runtime::profiling::thread_span("scene_snow_hatch");
+        let hatch = viewer_gpu::profiling::thread_span("scene_snow_hatch");
         Self::update_hatch(device, queue, &mut self.snow_unknown, &mut self.snow_presentation)?;
         hatch.finish();
         let snow_mud_fade = self.snow_presentation.fade();
         for model in model_passes!(self).into_iter().flatten() {
             model.settle_builds(self.settled_builds);
         }
-        let terrain = viewer_runtime::profiling::thread_span("scene_terrain_warm");
+        let terrain = viewer_gpu::profiling::thread_span("scene_terrain_warm");
         self.compiled_terrain.warm(
             device,
             &viewer_terrain::terrain_shader::terrain_readers(self.graphics.high_gfx_shaders),
@@ -3251,7 +3202,7 @@ impl Scene {
         let [shadow_casters, shadow_receivers] = viewer_gpu::shadow::stages(&camera, !no_shadows);
         let shadow_screen = self.shadow_screen_wanted(device);
         let mut passes = passes::Frame::new(&mut self.pass_diagnostics);
-        let reset = viewer_runtime::profiling::thread_span("scene_arena_reset");
+        let reset = viewer_gpu::profiling::thread_span("scene_arena_reset");
         self.arena.reset();
         reset.finish();
         let arena = &self.arena;
@@ -3442,7 +3393,7 @@ impl Scene {
             missiles_active
                 .then(|| {
                     aircraft.as_mut().map(|(_, _, plan)| {
-                        let _missiles_span = viewer_runtime::profiling::span("step_missiles");
+                        let _missiles_span = viewer_gpu::profiling::span("step_missiles");
                         plan.missile_explosions(from, animation_time)
                     })
                 })
@@ -3571,7 +3522,7 @@ impl Scene {
                 self.interaction_hour.is_some(),
             );
         let targets = self.targets.as_ref().expect("created above");
-        let events_copy_span = viewer_runtime::profiling::span("frame_events");
+        let events_copy_span = viewer_gpu::profiling::span("frame_events");
         let events = step::frame_events(
             step::EventSources {
                 map_frame: self.native_map_frame.as_ref(),
@@ -3643,8 +3594,8 @@ impl Scene {
         }
         self.detail_laps.lap("events");
         let events_count = events.len() as u64;
-        let lights_profile = viewer_runtime::profiling::thread_span("lights");
-        let events_span = viewer_runtime::profiling::span("lights_set_events");
+        let lights_profile = viewer_gpu::profiling::thread_span("lights");
+        let events_span = viewer_gpu::profiling::span("lights_set_events");
         let lights = match self.weather_effects.as_mut() {
             Some(pass) => pass.set_events(events)?,
             None => {
@@ -3655,7 +3606,7 @@ impl Scene {
             }
         };
         drop(events_span);
-        let grid_span = viewer_runtime::profiling::span("point_light_grid");
+        let grid_span = viewer_gpu::profiling::span("point_light_grid");
         self.point_light_tiles.rebuild(camera, &lights);
         self.point_light_maps.write(queue, &self.point_light_tiles);
         drop(grid_span);
@@ -3783,13 +3734,13 @@ impl Scene {
             transfers.advance(frame_interval);
         }
         self.detail_laps.lap("sprite_sync");
-        let sprite_cpu = viewer_runtime::profiling::thread_span("sprite_upload");
+        let sprite_cpu = viewer_gpu::profiling::thread_span("sprite_upload");
         let draw_cursor = std::cell::Cell::new(clock.map(|_| shader_pipeline::gpu::stats::draws()));
         let sprites = overlay.sprites.unwrap_or(&self.empty_batch);
         self.sprite_pass.upload(device, queue, arena, sprites, size, overlay.ui_scale);
         if let Some(previous) = draw_cursor.get() {
             let now = shader_pipeline::gpu::stats::draws();
-            viewer_runtime::profiling::record_count("draws_gui_bake", now - previous);
+            viewer_gpu::profiling::record_count("draws_gui_bake", now - previous);
             draw_cursor.set(Some(now));
         }
         sprite_cpu.finish();
@@ -3798,12 +3749,12 @@ impl Scene {
         self.pass_cpu_laps.start(clock.map(|_| Instant::now()));
         let pass_cpu_laps = RefCell::new(&mut self.pass_cpu_laps);
         let lap_clock = std::cell::Cell::new(viewer_runtime::view_record::on().then(|| {
-            (std::time::Instant::now(), viewer_runtime::profiling::current_thread_cpu_time())
+            (std::time::Instant::now(), viewer_gpu::profiling::current_thread_cpu_time())
         }));
         let cpu_mark = |label: &'static str| {
             pass_cpu_laps.borrow_mut().lap_sum(label);
             if let Some((wall, cpu)) = lap_clock.get() {
-                let (now, now_cpu) = (std::time::Instant::now(), viewer_runtime::profiling::current_thread_cpu_time());
+                let (now, now_cpu) = (std::time::Instant::now(), viewer_gpu::profiling::current_thread_cpu_time());
                 viewer_runtime::view_record::add("render_wall_us", label, (now - wall).as_micros() as u64);
                 if let (Some(cpu), Some(now_cpu)) = (cpu, now_cpu) {
                     viewer_runtime::view_record::add("render_cpu_us", label, now_cpu.saturating_sub(cpu).as_micros() as u64);
@@ -3837,7 +3788,7 @@ impl Scene {
                     name if name.starts_with("post") => "draws_post",
                     _ => "draws_other",
                 };
-                viewer_runtime::profiling::record_count(scope, now - previous);
+                viewer_gpu::profiling::record_count(scope, now - previous);
                 draw_cursor.set(Some(now));
             }
         };
@@ -5155,7 +5106,7 @@ impl Scene {
                 ms(clock.elapsed() - encoded),
             ];
         }
-        drop_tail = viewer_runtime::profiling::thread_span("scene_drop_frame_tail");
+        drop_tail = viewer_gpu::profiling::thread_span("scene_drop_frame_tail");
         let _ = &drop_tail;
         Ok(())
     }
@@ -5246,7 +5197,7 @@ impl Scene {
             rivers.warm(device, high);
         }
         if let Some(railways) = self.railways.as_ref().filter(|_| self.graphics.rails()) {
-            let _warm = viewer_runtime::profiling::thread_span("scene_rail_pipeline");
+            let _warm = viewer_gpu::profiling::thread_span("scene_rail_pipeline");
             railways.warm(device);
         }
         if let Some(trees) = self.trees.as_ref().filter(|_| self.graphics.trees) {
@@ -5627,5 +5578,58 @@ fn shows_impact(
         Effect::CriticalBombardment => graphics.bombardment_explosions,
         Effect::MissileExplosion => graphics.missile_explosions,
         Effect::Nuclear | Effect::Thermonuclear => graphics.nuclear_strikes,
+    }
+}
+
+impl viewer_unit_history::unit_history::UnitScene for Scene {
+    fn set_unit_models(
+        &mut self,
+        device: &wgpu::Device,
+        assets: ModelSet<'_>,
+        field: viewer_unit_history::unit_history::Field,
+        steady: bool,
+    ) -> io::Result<()> {
+        Self::install_unit_models(
+            (
+                &mut self.unit_models,
+                &mut self.unit_gates,
+                &mut self.unit_history,
+            ),
+            device,
+            assets,
+            (field, steady),
+            (self.map_size, self.graphics.samples),
+        )
+    }
+}
+
+impl viewer_aircraft::aircraft::AircraftScene for Scene {
+    fn set_aircraft(
+        &mut self,
+        assets: Arc<viewer_aircraft::aircraft::AircraftAssets>,
+        mut plan: viewer_aircraft::aircraft::AircraftPlan,
+        continuity: Continuity,
+    ) -> io::Result<Option<viewer_aircraft::aircraft::AircraftPlan>> {
+        if let Some((pass, _, current)) = &mut self.aircraft {
+            plan.carry_presentation(current, continuity)?;
+            viewer_runtime::view_record::add("flights", "installs", 1);
+            viewer_runtime::view_record::add("flights", "restarts", plan.restarts() as u64);
+            if continuity == Continuity::Reset {
+                pass.reset_animation();
+            }
+            Ok(Some(std::mem::replace(current, plan)))
+        } else {
+            let pass = ModelPass::new(&assets.library(), "flying aircraft");
+            self.aircraft = Some((pass, assets, plan));
+            Ok(None)
+        }
+    }
+
+    fn warm_added_aircraft(&mut self, device: &wgpu::Device) -> io::Result<()> {
+        if let Some((pass, assets, _)) = &mut self.aircraft {
+            pass.sync_library(&assets.library());
+            pass.warm_added(device, self.map_size, self.graphics.samples)?;
+        }
+        Ok(())
     }
 }

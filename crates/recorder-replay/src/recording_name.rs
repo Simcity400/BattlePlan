@@ -1,5 +1,5 @@
 
-use content_reader_country_names::country_names::{self, CountryNames, Operands};
+use replay_country_names::country_names::{CountryNames, Operands};
 use content_reader_localisation::localisation::Localisation;
 use replay::campaign::{SeekResult, recorded::{Recorded, Span}};
 use replay_files::recording_files;
@@ -63,7 +63,7 @@ pub fn name_tables() -> Vec<TableId> {
 }
 
 fn country_tables() -> Vec<TableId> {
-    let mut tables = country_names::TABLES.to_vec();
+    let mut tables = replay_country_names::TABLES.to_vec();
     tables.push(TableId::LocalPlayer);
     tables
 }
@@ -98,7 +98,7 @@ impl Country {
             .find(|country| country.canonical_slot == slot)
             .and_then(|country| String::from_utf8(country.tag.clone()).ok());
         let empty = Localisation::default();
-        let names = CountryNames::read_selected(frame, &empty, [slot]);
+        let names = replay_country_names::read_selected(frame, &empty, [slot]);
         let mut operands = BTreeMap::new();
         let mut pending = vec![slot];
         while let Some(next) = pending.pop() {

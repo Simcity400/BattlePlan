@@ -826,11 +826,11 @@ unsafe extern "system-unwind" fn completion(instance: usize) -> usize {
     );
     let mut active = Call::enter();
     let original: NativeFunction = unsafe { std::mem::transmute(ORIGINAL.load(Ordering::Acquire)) };
-    let generation = collector_lifetime::world_lifetime::generation();
+    let generation = collector_primitives::world_lifetime::generation();
     let result = timing.original(|| unsafe { original(instance) });
     if result as u8 != 0 && ENABLED.load(Ordering::Acquire) {
-        if generation != collector_lifetime::world_lifetime::generation()
-            || collector_lifetime::world_lifetime::invalidating()
+        if generation != collector_primitives::world_lifetime::generation()
+            || collector_primitives::world_lifetime::invalidating()
         {
             restart();
             active.returned = true;

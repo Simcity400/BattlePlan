@@ -21,7 +21,7 @@ pub struct ProvinceColors {
 
 impl ProvinceColors {
     pub(super) fn pipeline(device: &wgpu::Device) -> Arc<wgpu::ComputePipeline> {
-        viewer_runtime::device_shared::shared(device, "province stripe pixels", || {
+        viewer_gpu::device_shared::shared(device, "province stripe pixels", || {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("province stripe pixels"),
                 source: wgpu::ShaderSource::Wgsl(SHADER.into()),

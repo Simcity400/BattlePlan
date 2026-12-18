@@ -2850,7 +2850,7 @@ unsafe fn writer(
         cause = PowerCause::AirAction;
         identity.set(
             4,
-            at(b, engine_native_parts::cstrategic_region::ID).and_then(read::<u32>),
+            at(b, engine_native::cstrategic_region::ID).and_then(read::<u32>),
         );
         identity.action = if d as i64 > 0 {
             PowerAction::Start

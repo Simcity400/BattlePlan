@@ -311,11 +311,11 @@ pub fn movement_modifiers(
         0
     } else {
         let region = usize::try_from(region).map_err(|_| "movement region pointer invalid")?;
-        let expected = engine_sites::at(base, engine_native_parts::cstrategic_region::VTABLE_RVA)
+        let expected = engine_sites::at(base, crate::cstrategic_region::VTABLE_RVA)
             .ok_or("movement region vtable withheld")?;
         let fields = FieldBatch::gather(
             memory,
-            movement_fields(region, [(0, 8), (engine_native_parts::cstrategic_region::ID, 4)]),
+            movement_fields(region, [(0, 8), (crate::cstrategic_region::ID, 4)]),
         );
         if movement_batched::<u64, 2>(memory, &fields, 0, region)? != expected as u64 {
             return Err("movement region vtable mismatch");

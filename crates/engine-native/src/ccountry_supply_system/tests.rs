@@ -476,7 +476,7 @@ impl Memory for TrainMemory<'_> {
             destination.fill(0);
             return true;
         }
-        if address == engine_native_parts::creference_registry::LOW_ROOTS_RVA.0 + 70 * 8 {
+        if address == crate::creference_registry::LOW_ROOTS_RVA.0 + 70 * 8 {
             destination.copy_from_slice(&0x11000_u64.to_le_bytes());
             return true;
         }
@@ -1241,7 +1241,7 @@ fn supply_vehicle_faults_keep_inventory_payloads_and_independent_scalars() {
 #[test]
 fn allocated_trains_authenticate_full_variants_and_keep_duplicate_entry_order() {
     use crate::cequipment_variant as variant;
-    use engine_native_parts::creference_registry as registry;
+    use crate::creference_registry as registry;
     let mut bytes = train_fixture();
     let handle = (1234_u64 << 32) | 70;
     for entry in [0xf000, 0xf018] {
@@ -1263,7 +1263,7 @@ fn allocated_trains_authenticate_full_variants_and_keep_duplicate_entry_order() 
     put(
         &mut bytes,
         0x14000,
-        &(engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes(),
+        &(crate::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes(),
     );
     put(&mut bytes, 0x14008, &handle.to_le_bytes());
     put(

@@ -1,6 +1,7 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
-use engine_native_parts::{cbuilding, cproduction_line};
+use engine_native::cbuilding;
+use engine_native_parts::cproduction_line;
 use engine_native::{
     cprovince::buildings as cbuilding_status,
     ccountry,

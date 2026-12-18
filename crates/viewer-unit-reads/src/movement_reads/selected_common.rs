@@ -1042,7 +1042,7 @@ impl CommonMoveText for CommonText<'_> {
                 .map_err(|_| "selected warning owner has no CountryLinks row")?;
             rows[at].canonical_slot
         };
-        let name = content_reader_country_names::country_names::CountryNames::read_selected(
+        let name = replay_country_names::read_selected(
             self.frame,
             self.loc,
             [slot],
@@ -1073,7 +1073,7 @@ impl CommonMoveText for CommonText<'_> {
         )
     }
     fn warning(&self, key: &str, raw: i64) -> Fact<String> {
-        let value = content_reader_parser::fixed5::fixed5_to_string(raw, 0);
+        let value = game_base::fixed5::fixed5_to_string(raw, 0);
         localise(
             self.loc,
             key,

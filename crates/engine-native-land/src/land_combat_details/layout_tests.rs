@@ -251,7 +251,7 @@ impl Memory for DetailMemory<'_> {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
         self.copies.set(self.copies.get() + 1);
         self.bytes.set(self.bytes.get() + destination.len());
-        use engine_native_parts::modifier_definition as md;
+        use engine_native::modifier_definition as md;
         if address == BASE + md::TABLE_RVA.0 && destination.len() == 8 {
             destination.copy_from_slice(&0x200000_u64.to_le_bytes());
             return true;
@@ -271,13 +271,13 @@ impl Memory for DetailMemory<'_> {
             }
             return true;
         }
-        if address == BASE + engine_native_naval::naval_commander_inputs::SKILL_DATABASE_RVA.0
+        if address == BASE + engine_native::naval_commander_inputs::SKILL_DATABASE_RVA.0
             && destination.len() == 8
         {
             destination.copy_from_slice(&0x11000_u64.to_le_bytes());
             return true;
         }
-        if address == BASE + engine_native_naval::naval_commander_inputs::LEARNING_THRESHOLD_RVA.0
+        if address == BASE + engine_native::naval_commander_inputs::LEARNING_THRESHOLD_RVA.0
             && destination.len() == 8
         {
             destination.copy_from_slice(&5_000_i64.to_le_bytes());
@@ -295,12 +295,12 @@ fn detail_fixture() -> Fixture {
     fixture.u64(0x8200 + engine_native_parts::cterrain_type::NAME, 0x6e69616c70);
     fixture.u64(0x8200 + engine_native_parts::cterrain_type::NAME + 16, 5);
     fixture.u64(0x8200 + engine_native_parts::cterrain_type::NAME + 24, 15);
-    fixture.u64(0x8600, (BASE + engine_native_parts::ccombat_tactic::VTABLE_RVA.0) as u64);
-    fixture.u32(0x8600 + engine_native_parts::ccombat_tactic::ID, 8);
-    fixture.u32(0x8600 + engine_native_parts::ccombat_tactic::COUNTER_ID, 9);
-    fixture.u64(0x8600 + engine_native_parts::ccombat_tactic::TOKEN, 0xff61);
-    fixture.u64(0x8600 + engine_native_parts::ccombat_tactic::TOKEN + 16, 2);
-    fixture.u64(0x8600 + engine_native_parts::ccombat_tactic::TOKEN + 24, 15);
+    fixture.u64(0x8600, (BASE + engine_native::ccombat_tactic::VTABLE_RVA.0) as u64);
+    fixture.u32(0x8600 + engine_native::ccombat_tactic::ID, 8);
+    fixture.u32(0x8600 + engine_native::ccombat_tactic::COUNTER_ID, 9);
+    fixture.u64(0x8600 + engine_native::ccombat_tactic::TOKEN, 0xff61);
+    fixture.u64(0x8600 + engine_native::ccombat_tactic::TOKEN + 16, 2);
+    fixture.u64(0x8600 + engine_native::ccombat_tactic::TOKEN + 24, 15);
     for side in [ATTACK, DEFEND] {
         fixture.u64(side + cland_combatant::TACTIC, 0x8600);
     }

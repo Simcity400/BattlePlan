@@ -620,7 +620,7 @@ pub fn format_scripted_variable(value: i64, format: Option<&[u8]>) -> String {
             return out.finish().expect("fixed5 formatter writes only ASCII");
         }
     }
-    crate::fixed5::fixed5_to_string(value, -1)
+    game_base::fixed5::fixed5_to_string(value, -1)
 }
 
 pub fn format_argument(value: Argument<'_>, format: &[u8]) -> Result<String, Cause> {
@@ -803,7 +803,7 @@ fn formatted(value: Argument<'_>, format: &[u8], out: &mut Output) {
                 Some(suffixes) => {
                     let whole = (value / 100_000) as i32;
                     if whole.wrapping_abs() < 1000 {
-                        crate::fixed5::format_fixed5(value, false, read.precision)
+                        game_base::fixed5::format_fixed5(value, false, read.precision)
                     } else {
                         scaled(whole, suffixes, read.precision)
                     }
@@ -814,7 +814,7 @@ fn formatted(value: Argument<'_>, format: &[u8], out: &mut Output) {
                     } else {
                         value
                     };
-                    crate::fixed5::format_fixed5(shown, read.trim, read.precision)
+                    game_base::fixed5::format_fixed5(shown, read.trim, read.precision)
                 }
             };
             (Some(shown), value > 0, value < 0)
@@ -1892,4 +1892,28 @@ pub fn icon_lookup(name: &str) -> ([Vec<u8>; 2], Option<i32>) {
         [format!("GFX_{stem}").into_bytes(), stem.as_bytes().to_vec()],
         frame,
     )
+}
+
+impl localisation_lookup::Lookup for Localisation {
+    fn defines(&self, key: &str) -> bool {
+        Localisation::defines(self, key)
+    }
+    fn withheld(&self, key: &str) -> Option<&str> {
+        Localisation::withheld(self, key)
+    }
+    fn is_empty(&self) -> bool {
+        Localisation::is_empty(self)
+    }
+    fn localise(&self, key: &[u8]) -> Result<String, String> {
+        Localisation::localise(self, key).map_err(|why| why.to_string())
+    }
+    fn localise_texts(
+        &self,
+        key: &[u8],
+        texts: &[(&str, &str)],
+        deferred: &[&str],
+    ) -> Result<Result<String, String>, usize> {
+        let arguments: Vec<_> = texts.iter().map(|&(name, value)| (name, Argument::Text(value))).collect();
+        Localisation::localise_with_deferred(self, key, &arguments, deferred).map(|text| text.map_err(|why| why.to_string()))
+    }
 }

@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, io, sync::Arc};
 use replay_frame::frame::DecodedFrame;
 use viewer_counter_kit::CounterDisplay;
-use viewer_gpu::{layers::Omissions, province_map::HeightField};
+use viewer_gpu::layers::Omissions;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OverlayLayers {
@@ -81,37 +81,4 @@ pub fn links_of(frame: &DecodedFrame) -> io::Result<BTreeMap<u32, u32>> {
         .iter()
         .map(|link| (link.id, link.canonical_slot))
         .collect())
-}
-
-pub struct SceneContent {
-    pub tables: Option<engine_executable::executable_tables::Tables>,
-    pub products: map_products::ProductContent,
-    pub map: Arc<content_reader_map::map::MapData>,
-    pub map_defines: viewer_gpu::camera::MapDefines,
-    pub assets: Arc<viewer_world::scene_content::MapAssets>,
-    pub border_meshes: Arc<viewer_borders::borders::BorderMeshes>,
-    pub counters: Arc<dyn std::ops::Deref<Target = viewer_counter_kit::CounterMap> + Send + Sync>,
-    pub radar_centers: viewer_aircraft::radar_symbols::Centers,
-    pub map_buildings: viewer_runtime::deferred::Deferred<io::Result<viewer_buildings::map_buildings::MapBuildingAssets>>,
-    pub building_shrink_distance: f32,
-    pub rail_assets: viewer_runtime::deferred::Deferred<io::Result<viewer_rail::railways::RailAssets>>,
-    pub aircraft: viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_aircraft::aircraft::AircraftAssets>>>,
-    pub trains: viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_rail::trains::TrainAssets>>>,
-    pub bridges: viewer_runtime::deferred::Deferred<io::Result<viewer_rail::railways::Bridges>>,
-    pub unit_models: viewer_runtime::deferred::Deferred<viewer_unit_models::unit_models::UnitModelAssets>,
-    pub unit_model_gates: viewer_unit_reads::model_admission::Gates,
-    pub weather_effects: viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_weather_effects::weather_effects::Assets>>>,
-    pub weather_distance_cutoff: f32,
-    pub movement: Option<Arc<viewer_foundation::movement_timing::MovementContent>>,
-    pub province_geometry: Arc<viewer_gpu::province_geometry::ProvinceGeometry>,
-}
-
-impl SceneContent {
-    pub fn heights(&self) -> HeightField<'_> {
-        HeightField {
-            width: self.assets.heightmap.width,
-            height: self.assets.heightmap.height,
-            values: self.assets.heightmap_texels(),
-        }
-    }
 }

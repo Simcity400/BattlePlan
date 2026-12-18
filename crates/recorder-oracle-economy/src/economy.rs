@@ -11,18 +11,21 @@ use replay_frame::frame::DecodedFrame;
 
 use super::{Report, TokenNames, compare_text, complete, equal, invalid, required_country_tag, FixedToken, fixed};
 
+pub type FuelDemand = fn(&DecodedFrame, &Save, &BTreeMap<u32, &CountryRow>, &mut Report) -> io::Result<()>;
+
 pub fn compare(
     frame: &DecodedFrame,
     saved: &Save,
     links: &BTreeMap<u32, &CountryRow>,
     tokens: &TokenNames<'_>,
     report: &mut Report,
+    fuel_demand: FuelDemand,
 ) -> io::Result<()> {
     let market_complete = market::compare(frame, saved, links, tokens, report).is_ok();
     let mut all_complete = market_complete
         & report.attempt("economy CountryFuel", |report| {
             compare_fuel(frame, &saved.economy, links, report)?;
-            super::fuel_demand::compare(frame, saved, links, report)
+            fuel_demand(frame, saved, links, report)
         });
     all_complete &= report.attempt("economy CountryFuelConsumers", |report| {
         compare_fuel_consumers(frame, &saved.economy, links, report)

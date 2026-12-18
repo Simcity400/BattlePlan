@@ -1,6 +1,7 @@
 use engine_native_memory::{Memory, read};
 use engine_allocation as allocation;
-use engine_native_parts::{cconvoys, equipment_entry};
+use engine_native_parts::cconvoys;
+use engine_native::equipment_entry;
 use engine_native::{
     ccountry,
     cequipment_variant::pool as cequipment_variant_pool,
@@ -148,7 +149,7 @@ fn first_design(
         }
         let pointer = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap()))
             .map_err(|_| "convoy target variant pointer overflow")?;
-        let variant = engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)?;
+        let variant = engine_native::equipment_variant_identity::identity(memory, base, pointer)?;
         return Ok(ConvoyDesign {
             variant: Some(variant),
             surface_detection: word(memory, pointer, SURFACE_DETECTION),
@@ -207,7 +208,7 @@ mod tests {
             entries,
             amounts.len() as u32,
         );
-        world.u64(variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        world.u64(variant, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         world.u64(
             variant + 8,
             (7_u64 << 32) | u64::from(cequipment_variant::REFERENCE_TYPE),

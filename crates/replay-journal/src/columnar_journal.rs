@@ -1,5 +1,5 @@
 
-use replay_recording::capture::{Capture, Stop};
+use crate::capture::{Capture, Stop};
 use replay_columnar::leaf::Reader;
 use std::{
     ffi::OsStr,

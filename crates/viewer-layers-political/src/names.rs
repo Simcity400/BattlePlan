@@ -1,9 +1,10 @@
 
-use viewer_layer_core::{layers::{Settling, Dirty, Due, Fed, Gpu, Inputs, Layer, Num, Published, Text, Upstream, View}, owned::{Shape, Table, Tables}, rebuilt::{Build, Built, Seen, Whole}};
+use viewer_layer_core::{layers::{Settling, Dirty, Due, Fed, Gpu, Inputs, Layer, Num, Published, Stage, Text, Upstream, View}, owned::{Shape, Table, Tables}, rebuilt::{Build, Built, Seen, Whole}};
 use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::Recording};
 use engine_executable::executable_tables::Tables as Executable;
 use replay_frame::frame::DecodedFrame;
-use content_reader_country_names::country_names::{CountryNames, NamingAppearance, NamingRows, Operands, naming_operands};
+use replay_country_names::country_names::{CountryNames, Operands};
+use replay_country_names::{NamingAppearance, NamingRows, naming_operands};
 use content_reader_localisation::localisation::Localisation;
 use map_display_data::landscape::{Placements, WorldName};
 use playhead::Step;
@@ -70,9 +71,9 @@ trait Target {
     fn holds(&self, placements: &Placements) -> bool;
 }
 
-struct OnScene<'a, 'b>(&'a mut Gpu<'b>);
+struct OnScene<'a, 'b, S: Stage>(&'a mut Gpu<'b, S>);
 
-impl Target for OnScene<'_, '_> {
+impl<S: Stage<Scene = viewer_world::scene::Scene>> Target for OnScene<'_, '_, S> {
     fn keyed(&self) -> Option<u64> {
         self.0.scene.country_names_keyed()
     }
@@ -1330,6 +1331,27 @@ impl Names {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Names {
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        if self.kind == Kind::Countries {
+            self.exchange(ExchangeWait::None);
+        }
+        let pushed = self.push_any(&mut OnScene(gpu));
+        if viewer_runtime::view_record::on() {
+            let kind = match self.kind {
+                Kind::Nothing => 0,
+                Kind::Countries => 1,
+                Kind::Whole => 2,
+            };
+            viewer_runtime::view_record::set("names layer", "kind", kind);
+            viewer_runtime::view_record::set("names layer", "drawn_generation", self.drawn.generation);
+            viewer_runtime::view_record::set("names layer", "drawn_names", self.drawn.country.len() as u64);
+            viewer_runtime::view_record::set("names layer", "pending", u64::from(self.whole_pending.is_some()));
+        }
+        pushed
+    }
+}
+
 impl Layer for Names {
     fn retirement(&self) -> Option<viewer_layer_core::layers::Retirement> {
         self.modes.as_ref().and_then(Layer::retirement)
@@ -1492,25 +1514,6 @@ impl Layer for Names {
             Kind::Nothing => {}
         }
         Ok(())
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        if self.kind == Kind::Countries {
-            self.exchange(ExchangeWait::None);
-        }
-        let pushed = self.push_any(&mut OnScene(gpu));
-        if viewer_runtime::view_record::on() {
-            let kind = match self.kind {
-                Kind::Nothing => 0,
-                Kind::Countries => 1,
-                Kind::Whole => 2,
-            };
-            viewer_runtime::view_record::set("names layer", "kind", kind);
-            viewer_runtime::view_record::set("names layer", "drawn_generation", self.drawn.generation);
-            viewer_runtime::view_record::set("names layer", "drawn_names", self.drawn.country.len() as u64);
-            viewer_runtime::view_record::set("names layer", "pending", u64::from(self.whole_pending.is_some()));
-        }
-        pushed
     }
 
     fn uploaded(&self) -> bool {

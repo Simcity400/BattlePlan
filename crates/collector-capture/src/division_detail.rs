@@ -365,7 +365,7 @@ mod tests {
     fn live_pool_and_delivery_headers_grow_before_first_capture_and_installation() {
         use engine_native::{ccountry, cequipment_variant, cgame_state};
         use engine_native_memory::cpdx_array;
-        use engine_native_parts::equipment_entry;
+        use engine_native::equipment_entry;
         let (mut bytes, sources) = fixture();
         let equipment_rows = 40_000_usize;
         let delivery_rows = 5_000_usize;
@@ -394,7 +394,7 @@ mod tests {
             pointers,
             delivery_rows,
         );
-        word(&mut bytes, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        word(&mut bytes, variant, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         word(
             &mut bytes,
             variant + cequipment_variant::TYPE,

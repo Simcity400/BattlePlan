@@ -140,7 +140,7 @@ const BARS: [(&str, &str); 2] = [
 fn bar_values(percent: i32) -> crate::Values {
     let mut values = crate::Values::new();
     values.entry("progress".into()).or_default().frame = Some(percent.max(1) as u32 - 1);
-    binding::text(&mut values, "progress_text", content_reader_parser::fixed5::fixed5_percent(i64::from(percent) * 100_000, 0, false));
+    binding::text(&mut values, "progress_text", game_base::fixed5::fixed5_percent(i64::from(percent) * 100_000, 0, false));
     values
 }
 
@@ -370,6 +370,6 @@ fn need_text(amount: i64) -> String {
     match amount {
         ..0 => "\u{11}R ! \u{11}!".into(),
         0 => " - ".into(),
-        _ => content_reader_parser::fixed5::fixed5_to_string(amount, 2),
+        _ => game_base::fixed5::fixed5_to_string(amount, 2),
     }
 }

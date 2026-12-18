@@ -13,7 +13,9 @@ pub mod bench_world;
 pub mod demand;
 pub mod distribution;
 pub mod hourly;
+pub mod map_visitors;
 pub mod outcomes;
+pub mod roster_replay;
 
 #[cfg(test)]
 #[global_allocator]

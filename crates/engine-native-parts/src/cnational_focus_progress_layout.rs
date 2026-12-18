@@ -1,0 +1,12 @@
+use engine_rva::Rva;
+pub const VTABLE_RVA: Rva = Rva(0x027b_7ad8);
+pub const COUNTRY: usize = 0x08;
+pub const CURRENT: usize = 0x10;
+pub const CONTINUOUS: usize = 0x18;
+pub const PROGRESS: usize = 0x38;
+pub const COMPLETED_DATA: usize = 0x40;
+pub const COMPLETED_COUNT: usize = 0x4c;
+pub const COMPLETED_STRIDE: usize = 8;
+pub const PAUSED: usize = 0xb0;
+pub const DAILY_UPDATE_RVA: Rva = Rva(0x002e_8bd0);
+pub const COMPLETED_RVA: Rva = Rva(0x002e_7d00);

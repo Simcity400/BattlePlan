@@ -1,6 +1,7 @@
 use super::*;
 use engine_native::cequipment_variant::pool as cequipment_variant_pool;
-use engine_native_parts::{creference_registry as registry, reference_bucket as bucket};
+use engine_native::creference_registry as registry;
+use engine_native_parts::reference_bucket as bucket;
 use engine_native_land::template_hq_context as hq;
 use replay_capture_spool::spool::{Record, encode_record};
 use replay_frame::{

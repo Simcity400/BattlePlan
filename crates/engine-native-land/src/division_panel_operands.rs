@@ -10,7 +10,7 @@ use engine_native::{
     cprovince,
     cstate,
 };
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 pub const VARIANT_TERRAIN_ATTRITION: usize = engine_native::cequipment_variant::TERRAIN_ATTRITION;
 const VARIANT_HEADER_FIELDS: [RecordField; 1] = [RecordField {
     source_offset: 0,
@@ -31,7 +31,7 @@ pub fn held_variants(
         .checked_add(carmy::EQUIPMENT_POOL)
         .ok_or("attrition membership pool overflow")?;
     let entries = cequipment_variant_pool::entries(memory, base, pool)?;
-    let expected = engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA);
+    let expected = engine_sites::at(base, engine_native::equipment_variant_identity::VTABLE_RVA);
     const BATCH: usize = 64;
     let mut raw = [0u8; BATCH * 16];
     let mut pointers = [0usize; BATCH];
@@ -55,7 +55,7 @@ pub fn held_variants(
                 let amount_raw = i64::from_le_bytes(entry[8..].try_into().unwrap());
                 if amount_raw != 0 {
                     let variant_pointer = u64::from_le_bytes(entry[..8].try_into().unwrap()) as usize;
-                    let variant_handle = engine_native_parts::equipment_variant_identity::identity(memory, base, variant_pointer)?;
+                    let variant_handle = engine_native::equipment_variant_identity::identity(memory, base, variant_pointer)?;
                     visit(equipment_entry::Row {
                         source_ordinal: ordinal,
                         variant_handle,
@@ -86,12 +86,12 @@ pub fn held_variants(
             );
             for slot in 0..live {
                 let variant_handle = if slot < copied {
-                    engine_native_parts::equipment_variant_identity::identity_from_header(
+                    engine_native::equipment_variant_identity::identity_from_header(
                         expected,
                         headers[slot * 16..slot * 16 + 16].try_into().unwrap(),
                     )?
                 } else {
-                    engine_native_parts::equipment_variant_identity::identity(
+                    engine_native::equipment_variant_identity::identity(
                         memory,
                         base,
                         pointers[slot],
@@ -116,7 +116,7 @@ pub fn terrain(
     handle: u64,
     mut visit: impl FnMut(u32, i64) -> Result<(), &'static str>,
 ) -> Result<u32, &'static str> {
-    if engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)? != handle {
+    if engine_native::equipment_variant_identity::identity(memory, base, pointer)? != handle {
         return Err("attrition variant identity changed");
     }
     let array = Array::read(
@@ -291,7 +291,7 @@ mod tests {
         put(&mut bytes, entries, u64::MAX);
         put(&mut bytes, entries + 16, variant as u64);
         put(&mut bytes, entries + 24, (-2i64) as u64);
-        put(&mut bytes, variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        put(&mut bytes, variant, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         put(
             &mut bytes,
             variant + 8,

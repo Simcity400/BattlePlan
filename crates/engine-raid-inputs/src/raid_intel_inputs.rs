@@ -5,18 +5,16 @@ use engine_native_memory::{
     read, read_slice, walk::Outcome,
 };
 use engine_native::{ccountry, cgame_state};
-use engine_native_intelligence::{
-    ccryptology,
-    cintelligence_agency as agency,
-    coperative_leader as operative,
-    operative_action as action,
-};
+use engine_native_parts::ccryptology_layout as ccryptology;
+use engine_native_parts::cintelligence_agency_layout as agency;
+use engine_native_parts::coperative_leader_layout as operative;
+use engine_native::operative_action as action;
 use crate::{
     cstrategic_operative as strategic,
     cstrategic_operative_manager as manager,
     modifier_keys,
 };
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 use engine_sites::Rva;
 
 const MISSIONS: usize = 0x28;
@@ -195,7 +193,7 @@ impl<'b> Accumulator<'b> {
         base: usize,
         key: usize,
         carry: &mut impl Carry,
-        defs: &mut [Option<engine_native_parts::modifier_definition::Operands>; 2],
+        defs: &mut [Option<engine_native::modifier_definition::Operands>; 2],
     ) -> Result<i64, &'static str> {
         let loaded = match self.loaded {
             Some(loaded) => loaded,
@@ -219,7 +217,7 @@ impl<'b> Accumulator<'b> {
                 let operands = match defs[key] {
                     Some(operands) => operands,
                     None => {
-                        let operands = engine_native_parts::modifier_definition::operands(memory, base, KEYS[key])?;
+                        let operands = engine_native::modifier_definition::operands(memory, base, KEYS[key])?;
                         defs[key] = Some(operands);
                         operands
                     }
@@ -278,7 +276,7 @@ fn contribution(
     memory: &impl Memory,
     base: usize,
     countries: &ccountry::Reader<'_, impl Memory>,
-    resolver: &mut engine_native_parts::creference_registry::HeaderResolver,
+    resolver: &mut engine_native::creference_registry::HeaderResolver,
     country: u32,
     handle: u64,
 ) -> Result<Option<Operative>, &'static str> {
@@ -337,7 +335,7 @@ fn contribution(
             implementation,
             at(
                 implementation,
-                engine_native_intelligence::operative_action_implementation::TARGET_COUNTRY,
+                engine_native_parts::operative_action_implementation_layout::TARGET_COUNTRY,
             )?,
         ],
         &mut [&mut mission_vtable, &mut target_bytes],
@@ -579,7 +577,7 @@ fn walk_carrying(
         let mut len = 0usize;
         let mut entries = [0_u8; ACCUMULATOR_ENTRIES * STRIDE];
         let mut defs = [None; 2];
-        let mut resolver = engine_native_parts::creference_registry::HeaderResolver::default();
+        let mut resolver = engine_native::creference_registry::HeaderResolver::default();
         let expected_agency = engine_sites::at(base, agency::VTABLE_RVA).map(|v| v as u64);
         let expected_crypto = site(base, ccryptology::VTABLE_RVA)? as u64;
         let expected_strategic = site(base, strategic::VTABLE_RVA)? as u64;
@@ -768,13 +766,13 @@ fn walk_carrying(
                             }
                             usize::try_from(u64::from_le_bytes(rec[16..24].try_into().unwrap()))
                                 .map_err(|_| "raid intel pointer overflow")?
-                        } else if let Some(agency) = agency::root(memory, base, country)? {
+                        } else if let Some(agency) = engine_native::cintelligence_agency_root::root(memory, base, country)? {
                             pointer(memory, agency, agency::CRYPTOLOGY)?
                         } else {
                             0
                         }
                     }
-                } else if let Some(agency) = agency::root(memory, base, country)? {
+                } else if let Some(agency) = engine_native::cintelligence_agency_root::root(memory, base, country)? {
                     pointer(memory, agency, agency::CRYPTOLOGY)?
                 } else {
                     0
@@ -984,11 +982,8 @@ fn walk_carrying(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native_parts::{
-        creference_registry as registry,
-        modifier_definition as definition,
-        reference_bucket as bucket,
-    };
+    use engine_native::{creference_registry as registry, modifier_definition as definition};
+    use engine_native_parts::reference_bucket as bucket;
     use std::collections::BTreeMap;
 
     const GAME: usize = 0x1000;
@@ -1122,7 +1117,7 @@ mod tests {
             );
             f.u64(f.mission, MISSION_VTABLE_RVA.0 as u64);
             f.u32(
-                f.mission + engine_native_intelligence::operative_action_implementation::TARGET_COUNTRY,
+                f.mission + engine_native_parts::operative_action_implementation_layout::TARGET_COUNTRY,
                 slots as u32,
             );
             f.accumulator(

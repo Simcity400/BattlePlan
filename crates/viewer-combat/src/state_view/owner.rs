@@ -2,7 +2,7 @@ use viewer_foundation::tables::whole_rows;
 use super::{loc, province::Facts};
 use crate::content::Content;
 use crate::modifier_text::{Block, Definitions};
-use content_reader_country_names::country_names::CountryNames;
+use replay_country_names::country_names::CountryNames;
 use content_reader_localisation::localisation::{Argument, crt_case_text};
 use replay_data::rows::{Recorded, tables};
 use replay_frame::frame::DecodedFrame;
@@ -174,7 +174,7 @@ fn breakdown(content: &Content, facts: &Facts<'_>, names: &CountryNames<'_>, wei
 }
 
 pub(super) fn controller_hover(content: &Content, frame: &DecodedFrame, facts: &Facts<'_>, weights: &ControllerWeights) -> Result<String, String> {
-    let names = CountryNames::read(frame, &content.localisation);
+    let names = replay_country_names::read(frame, &content.localisation);
     let controller = facts.state.controller;
     let slot = facts.slot(controller)?;
     let tag = tag(&names, slot)?;

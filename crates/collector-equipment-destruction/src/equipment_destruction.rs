@@ -3,7 +3,7 @@ type Clock = engine_native::cgame_state::Clock<u64>;
 use collector_primitives::spill_stack::{Reserved, SpillStack};
 use engine_events::equipment_destruction as native;
 use engine_native_memory::Memory;
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 use native::SiteId;
 mod queue_index;
 mod transfers;
@@ -1928,7 +1928,7 @@ pub fn boundary(clock: Option<Clock>) {
         lost_drain();
         return;
     };
-    let generation = collector_lifetime::world_lifetime::generation();
+    let generation = collector_primitives::world_lifetime::generation();
     let old_generation = WORLD_GENERATION.swap(generation, Ordering::SeqCst);
     let world_changed = old_generation != 0 && old_generation != generation;
     let transition = world_changed
@@ -2129,8 +2129,8 @@ fn observe_native<T, C>(
     original: impl FnOnce() -> T,
     post: impl FnOnce(C) -> Post,
 ) -> T {
-    let generation = collector_lifetime::world_lifetime::generation();
-    if collector_lifetime::world_lifetime::invalidating() {
+    let generation = collector_primitives::world_lifetime::generation();
+    if collector_primitives::world_lifetime::invalidating() {
         observation_failed(
             site,
             "equipment destruction native world awaits hourly boundary",
@@ -2186,7 +2186,7 @@ fn observe_native<T, C>(
     }
     basis.push();
     let result = original();
-    let read = if generation != collector_lifetime::world_lifetime::generation() {
+    let read = if generation != collector_primitives::world_lifetime::generation() {
         Post::WorldChanged
     } else {
         post(context)
@@ -2205,7 +2205,7 @@ fn observation_failed(site: SiteId, reason: &'static str) {
 
 fn recording() -> bool {
     let admitted = ENABLED.load(Ordering::SeqCst)
-        && !collector_lifetime::world_lifetime::invalidating()
+        && !collector_primitives::world_lifetime::invalidating()
         && SUPPLEMENTAL_ENABLED.load(Ordering::SeqCst)
         && !collector_memory::terminal::failed();
     if !admitted {
@@ -2450,7 +2450,7 @@ unsafe extern "system-unwind" fn land(
     caller: usize,
 ) {
     let _call = Call::enter(SiteId::Land);
-    let _experience = collector_division_parts::army_stat_changes::experience_damage(a);
+    let _experience = collector_observers::army_stat_changes::experience_damage(a);
     let _strike = (b != 0)
         .then(|| collector_observers::nuclear_strikes::equipment_call(None))
         .flatten();
@@ -2542,7 +2542,7 @@ unsafe extern "system-unwind" fn attrition(pool: usize, variant: usize, quantity
                 owner: army.map_or(Err("attrition army address underflow"), |army| {
                     native::army_owner(&memory, army)
                 }),
-                design: engine_native_parts::equipment_variant_identity::identity(&memory, base, variant),
+                design: engine_native::equipment_variant_identity::identity(&memory, base, variant),
                 amount: variant_amount(&memory, base, pool, variant),
             };
             (Pre::Variant(pre), ())
@@ -3496,7 +3496,7 @@ impl Hooks {
     pub fn set_enabled(&mut self, enabled: bool) -> Result<bool, String> {
         self.publication_attempted |= enabled;
         if !enabled {
-            collector_division_parts::army_stat_changes::experience_forwarder(false);
+            collector_observers::army_stat_changes::experience_forwarder(false);
             collector_observers::wing_changes::observe_kills(false);
             collector_observers::nuclear_strikes::forwarder(
                 replay_data::rows::NuclearStrikePart::Equipment,
@@ -3514,7 +3514,7 @@ impl Hooks {
         if !set_sites_enabled(&mut self.original, enabled)? {
             return Ok(false);
         }
-        collector_division_parts::army_stat_changes::experience_forwarder(
+        collector_observers::army_stat_changes::experience_forwarder(
             self.original.iter().any(|(id, _)| *id == SiteId::Land),
         );
         collector_observers::wing_changes::observe_kills(

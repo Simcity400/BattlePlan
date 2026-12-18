@@ -132,7 +132,7 @@ impl World {
             world.word(0x600 + d * 16, v as u64);
             world.word(
                 0x600 + designs * 16 + d * 0x30,
-                engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64,
+                engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64,
             );
             world.word(
                 0x600 + designs * 16 + d * 0x30 + 8,
@@ -169,7 +169,7 @@ impl World {
         for d in 0..self.designs {
             self.word(
                 0x600 + self.designs * 16 + d * 0x30,
-                (base + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0) as u64,
+                (base + engine_native::equipment_variant_identity::VTABLE_RVA.0) as u64,
             );
         }
     }

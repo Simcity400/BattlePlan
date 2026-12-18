@@ -40,7 +40,7 @@ fn terrain(content: &Content, frame: &DecodedFrame, vision: &Vision, region: u32
 }
 
 fn marked(content: &Content, frame: &DecodedFrame, raw: u32, slot: u32) -> Result<String, String> {
-    let names = content_reader_country_names::country_names::CountryNames::read(frame, &content.localisation);
+    let names = replay_country_names::read(frame, &content.localisation);
     let name = crt_case_text(&names.name_with(slot, "_DEF")?, true, true);
     let flags = binding::flags(content, frame).map_err(|e| e.to_string())?;
     Ok(format!("{}{} {name}", crate::INLINE_FLAG, binding::country_flag(&flags, raw)?))

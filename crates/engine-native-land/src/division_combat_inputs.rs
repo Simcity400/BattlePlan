@@ -2,7 +2,7 @@ use engine_native::carmy_combat_inputs::{EXILE_ORIGIN, NAME_GROUP_MEMBER};
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, read_slice};
 use engine_native::{carmy, cunit};
-use engine_native_parts::csub_unit_definition;
+use engine_native::csub_unit_definition;
 use engine_sites::after_strength;
 
 pub const ARMOUR: usize = 0x298;
@@ -532,7 +532,7 @@ pub fn capture_context_buffer(
 }
 
 fn context_metadata(memory: &impl Memory, base: usize) -> Result<ContextMetadata, &'static str> {
-    use engine_native_parts::modifier_definition as metadata;
+    use engine_native::modifier_definition as metadata;
     let table = u64::from_le_bytes(global_bytes(memory, base, metadata::TABLE_RVA)?) as usize;
     if table == 0 {
         return Err("land combat context metadata table null");

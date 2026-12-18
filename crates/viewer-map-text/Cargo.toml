@@ -18,13 +18,13 @@ content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
-dashboard-text.workspace = true
+dashboard-tables.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 viewer-native-gui.workspace = true
 viewer-runtime.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 content-reader-image.workspace = true
 content-reader-localisation.workspace = true
 content-reader-regions.workspace = true

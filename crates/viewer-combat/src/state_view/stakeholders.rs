@@ -62,7 +62,7 @@ pub(super) fn bind(
     state_name: &Result<String, String>,
 ) {
     let state = facts.state;
-    let names = content_reader_country_names::country_names::CountryNames::read(frame, &content.localisation);
+    let names = replay_country_names::read(frame, &content.localisation);
     let mut refused = Vec::new();
     let claims = (|| -> Result<Vec<crate::Values>, String> {
         let rows = whole_rows::<tables::StateCores>(frame)?;

@@ -12,20 +12,12 @@ test = false
 bench = false
 
 [dependencies]
-content-reader-equipment-graphics.workspace = true
-content-reader-key-names.workspace = true
-content-reader-layers.workspace = true
-content-reader-localisation.workspace = true
-content-reader-mesh.workspace = true
-content-reader-parser.workspace = true
 dataset.workspace = true
 game-model.workspace = true
 replay-data.workspace = true
 views.workspace = true
 widget-data.workspace = true
 widget-models.workspace = true
-content-reader-defines.workspace = true
-content-reader-map.workspace = true
 
 [lints]
 workspace = true

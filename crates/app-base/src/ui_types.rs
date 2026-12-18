@@ -7,9 +7,10 @@ use app_state::layout::{Cell, PlacementId, ViewRef};
 use app_state::map::AircraftStatus;
 use app_state::session::Role;
 use content_reader_layers::content::visual::InstalledMod;
-use native_air::aircraft_catalogue::{CatalogueIndex, OriginFilter};
+use aircraft_catalogue::{CatalogueIndex, OriginFilter};
 use video_export::schedule::ScheduleSummary;
 
+pub use app_kit::recorded::RecordedWith;
 pub use chrome_controls::status::Tone;
 
 pub fn app_name() -> &'static str {
@@ -326,16 +327,6 @@ pub struct Band {
     pub last: i32,
     pub kind: BandKind,
     pub said: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RecordedWith {
-    pub game_version: String,
-    pub format: Option<u32>,
-    pub recorder: Option<String>,
-    pub mods: Vec<String>,
-    pub dlc: Vec<String>,
-    pub histories: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

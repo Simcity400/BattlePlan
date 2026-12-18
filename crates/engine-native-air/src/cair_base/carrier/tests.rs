@@ -1,6 +1,6 @@
 use super::*;
 use engine_native::cgame_state;
-use engine_native_parts::creference_registry as registry;
+use engine_native::creference_registry as registry;
 use std::{cell::RefCell, collections::BTreeMap};
 
 const GAME: usize = 0x10000;

@@ -15,18 +15,46 @@ bench = false
 [features]
 link = [
     "dev-dylib-engine/link",
+    "dep:app-agent",
+    "dep:app-base",
+    "dep:app-capture",
+    "dep:app-content",
+    "dep:app-details",
+    "dep:catalogue",
+    "dep:dashboard-base",
+    "dep:dashboard-engine",
+    "dep:dashboard-live",
     "dep:map-products",
-    "dep:viewer-counters",
+    "dep:recorder-forms",
+    "dep:recording-identities",
+    "dep:replay-files",
+    "dep:video-export",
+    "dep:viewer",
     "dep:viewer-raids",
     "dep:viewer-world",
+    "dep:widget-core",
 ]
 
 [dependencies]
 dev-dylib-engine = { path = "../dev-dylib-engine", optional = true }
+app-agent = { workspace = true, optional = true }
+app-base = { workspace = true, optional = true }
+app-capture = { workspace = true, optional = true }
+app-content = { workspace = true, optional = true }
+app-details = { workspace = true, optional = true }
+catalogue = { workspace = true, optional = true }
+dashboard-base = { workspace = true, optional = true }
+dashboard-engine = { workspace = true, optional = true }
+dashboard-live = { workspace = true, optional = true }
 map-products = { workspace = true, optional = true }
-viewer-counters = { workspace = true, optional = true }
+recorder-forms = { workspace = true, optional = true }
+recording-identities = { workspace = true, optional = true }
+replay-files = { workspace = true, optional = true }
+video-export = { workspace = true, optional = true }
+viewer = { path = "../viewer", optional = true }
 viewer-raids = { path = "../viewer-raids", optional = true }
 viewer-world = { workspace = true, optional = true }
+widget-core = { workspace = true, optional = true }
 
 [lints]
 workspace = true

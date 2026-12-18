@@ -6,13 +6,14 @@ use engine_native_memory::{
     read,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::cbuilding;
+use engine_native::cbuilding;
 use engine_native::{
     cprovince::{buildings as cbuilding_status, self},
     cgame_state,
     cstate,
 };
-use engine_native_air::{craid_system, craid_target};
+use engine_native_parts::craid_system_layout as craid_system;
+use engine_native::craid_target;
 
 pub const TARGETS: usize = 0x08;
 pub const SCOPE: usize = 0x08;

@@ -27,8 +27,8 @@ struct Pen<'a> {
     b: SceneBuilder,
     hits: Vec<(Rect, Hit)>,
     hints: Vec<(Rect, String)>,
-    nodes: Vec<app_base::access::Node>,
-    states: Vec<app_base::access::Control>,
+    nodes: Vec<app_kit::access::Node>,
+    states: Vec<app_kit::access::Control>,
     kit: Kit<'a>,
     wants: Vec<(Arc<str>, scene_marks::ArtSize)>,
     tokens: &'a Tokens,
@@ -88,7 +88,7 @@ impl Pen<'_> {
     }
 
     fn node(&mut self, k: Key, role: egui::accesskit::Role, actionable: bool, name: &str, value: Option<String>, bounds: Rect) {
-        self.nodes.push(app_base::access::Node { key: k, parent: None, role, actionable, name: name.to_owned(), value, bounds });
+        self.nodes.push(app_kit::access::Node { key: k, parent: None, role, actionable, name: name.to_owned(), value, bounds });
     }
 }
 
@@ -109,7 +109,7 @@ impl Frame {
 }
 
 #[expect(clippy::too_many_arguments, reason = "draws one header icon button through the kit from its hit, place, glyph and state")]
-fn icon_button(pen: &mut Pen<'_>, frame: &Frame, hit: Hit, rect: Rect, icon: Icon, name: &str, on: bool, enabled: bool) -> app_base::access::Node {
+fn icon_button(pen: &mut Pen<'_>, frame: &Frame, hit: Hit, rect: Rect, icon: Icon, name: &str, on: bool, enabled: bool) -> app_kit::access::Node {
     let kit = pen.kit;
     pen.hints.push((rect, name.to_owned()));
     kit.icon_button(&mut pen.b, key(hit), rect, icon, name, enabled, frame.ring(hit), Pointer { hovered: frame.hovered(rect), pressed: on })
@@ -147,7 +147,7 @@ fn header(pen: &mut Pen<'_>, frame: &Frame, styles: &FamilyStyles, held: &leader
     let gear = place(&mut right);
     let node = icon_button(pen, frame, Hit::Gear, gear, Icon::Sliders, SETTINGS_NAME, held.menu == Some(Menu::Gear), true);
     pen.nodes.push(node);
-    pen.states.push(app_base::access::Control::pressed(key(Hit::Gear), held.menu == Some(Menu::Gear)));
+    pen.states.push(app_kit::access::Control::pressed(key(Hit::Gear), held.menu == Some(Menu::Gear)));
     pen.hits.push((gear, Hit::Gear));
     let pin = place(&mut right);
     let pin_name = pin_refused.map_or_else(|| PIN_NAME.to_owned(), |why| format!("Can’t pin: {why}"));

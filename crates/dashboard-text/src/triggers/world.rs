@@ -22,7 +22,7 @@ use replay_data::{
 use replay_frame::frame::{HourFrame, KeyedNumber, Leader, OperandStatus, Province, Rowset};
 use replay_frame::{frame::DecodedFrame, frame::TableView, frame::ViewIdentity};
 
-use super::{Eval, Scope, SurrenderLimits, ongoing, variables::Store};
+use super::{Eval, Scope, Store, SurrenderLimits, ongoing};
 use crate::{
     character_scope,
     scope::RecordedScopes,
@@ -907,7 +907,6 @@ fn recorded_template(character: &CharacterRow) -> Option<RecordedTemplate> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum LeaderVisibility {
     Decided(Eval),
     Unconditioned,
@@ -1006,7 +1005,6 @@ fn required_row<'a, T: TableSchema>(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Query {
     TableStatus(replay_data::rows::TableId),
     TableFresh(replay_data::rows::TableId),
@@ -4925,13 +4923,7 @@ pub fn required_invasion_hours(row: &InvasionPreparationRow, prepare_days: i32) 
     ((factor.wrapping_mul(days) / 10_000_000_000) as i32).wrapping_mul(24)
 }
 
-pub fn fixed_round(value: i64) -> i64 {
-    if value < 0 {
-        value.wrapping_sub(50_000) / ONE
-    } else {
-        value.wrapping_add(50_000) / ONE
-    }
-}
+pub use dashboard_tables::fixed_round;
 
 impl Links for World<'_> {
     fn slot(&self, raw: u32) -> Option<u32> {

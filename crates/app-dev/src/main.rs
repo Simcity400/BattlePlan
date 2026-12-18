@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 
 #[cfg(feature = "link")]
-extern crate dev_dylib_runtime as _;
+extern crate dev_dylib_app as _;
 
 #[path = "../../dashboard-host/src/widgets.rs"]
 mod widgets;

@@ -9,7 +9,7 @@ use std::{
     io,
     sync::Arc,
 };
-use viewer_runtime::resource_origins::{
+use viewer_foundation::resource_origins::{
     self,
     Definition,
     Folds,
@@ -587,6 +587,8 @@ impl Values for At<'_> {
         ))
     }
 }
+
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for ResourceIcons {}
 
 impl Layer for ResourceIcons {
     fn name(&self) -> &'static str {

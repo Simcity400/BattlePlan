@@ -6,7 +6,7 @@ use engine_native::{
     crelation::status as crelation_status,
     cship,
 };
-use engine_native_parts::{creference_registry};
+use engine_native::{creference_registry};
 use engine_native_memory::memory::SliceMemory;
 use replay_frame::frame::TableView;
 use std::cell::RefCell;
@@ -345,7 +345,8 @@ fn a_failed_read_holds_nothing_and_an_uncertified_take_reads_every_country() {
 
 #[test]
 fn air_modifier_packet_is_carried_under_the_existing_country_certificate() {
-    use engine_native_parts::{modifier_accumulator, modifier_entry};
+    use engine_native::modifier_accumulator;
+    use engine_native_parts::modifier_entry;
     use replay_data::rows::Recorded;
     let mut world = World::new(2);
     let data = world.pride + 0x100;

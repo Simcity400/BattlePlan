@@ -13,7 +13,7 @@ use super::at_hour::{HourTables, Moved, Unread};
 use viewer_engagements::engaged_form::EngagedForm;
 use super::mirror::{Mirrors, Notes};
 use super::{Anchors, Clocks, MapClock, lock, step_rate};
-use crate::layers::{Layer, Read};
+use crate::layers::{Layers, Read};
 
 pub struct ReaderClock {
     clock: Mutex<Clock>,
@@ -202,7 +202,7 @@ impl MapClock for ReaderClock {
     }
 }
 
-pub type Moving<'a> = (&'a [Box<dyn Layer>], &'a [Result<BTreeSet<usize>, String>], &'a [bool]);
+pub type Moving<'a> = (Layers<'a>, &'a [Result<BTreeSet<usize>, String>], &'a [bool]);
 
 #[derive(Clone, Copy)]
 pub struct Scope<'a> {

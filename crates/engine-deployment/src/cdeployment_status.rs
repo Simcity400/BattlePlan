@@ -1,29 +1,21 @@
+pub use engine_native_parts::cdeployment_status_layout::*;
 
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{PosternLayout, RecordField, RecordSources, postern_fields},
+    memory::{RecordField, RecordSources, postern_fields},
     read,
     read_slice,
     walk::Outcome,
 };
+use engine_native::postern_layout::PosternLayout;
 use engine_native::ccountry;
-use engine_native_parts::{cequipment_type, csub_unit_definition, equipment_entry};
+use engine_native::{cequipment_type, csub_unit_definition, equipment_entry};
 use crate::{
     cmilitary_deployment,
     cmilitary_deployment_conveyor,
     cmilitary_deployment_line,
 };
-use engine_sites::Rva;
-
-pub const VTABLE_RVA: Rva = Rva(0x29dc598);
-pub const CONVEYORS: usize = 0x48;
-pub const CONVEYOR_STRIDE: usize = 0x08;
-pub const OWNER: usize = 0x118;
-pub const UNIT_BONUSES: usize = 0x08;
-
-pub const SELECTED_STAFF_TEMPLATE: usize = 0xac;
-pub const NEXT_HQ_ORDER: usize = 0xa8;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TemplateState {
@@ -356,8 +348,6 @@ impl<'a, R: Default> Sink<'a, R> {
         }
     }
 }
-
-pub const LOCAL_SUBUNITS: usize = 0x20;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LocalSubunitRow {

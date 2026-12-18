@@ -3,7 +3,6 @@ use crate::{
     table_capture::{Arena, CaptureRows, grow_capacity, grow_vec},
     table_conversion::{table, table_iter, unavailable},
 };
-use collector_observers::naval_tree_changes;
 use collector_projection::projection::{Projection, project_table, scalar_table};
 use engine_allocation as allocation;
 use engine_native_land::land_tactic_inputs;
@@ -803,6 +802,21 @@ impl Destination<'_> {
     }
 }
 
+pub trait ReserveTrees {
+    fn reserve(&self, receivers: usize);
+    fn sequence(&self, receiver: usize) -> Option<(u64, u64)>;
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub struct Unwatched;
+#[cfg(any(test, feature = "test-support"))]
+impl ReserveTrees for Unwatched {
+    fn reserve(&self, _: usize) {}
+    fn sequence(&self, _: usize) -> Option<(u64, u64)> {
+        None
+    }
+}
+
 pub struct MemberReads<'a> {
     pub naming: engine_native::cname_group_member::Inputs,
     pub custom: &'a [u8],
@@ -1257,9 +1271,15 @@ impl Captured {
         self.country_tags.required = country_tags.required;
         (outcomes, ticks)
     }
-    pub fn capture(&mut self, memory: &impl Memory, base: usize, state: usize) -> [u64; N] {
+    pub fn capture(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        trees: &dyn ReserveTrees,
+    ) -> [u64; N] {
         self.scratch.defer_speed = false;
-        let mut ticks = self.capture_observed(memory, base, state);
+        let mut ticks = self.capture_observed(memory, base, state, trees);
         let start = qpc();
         self.settle_owned();
         ticks[0] += elapsed(start);
@@ -1271,14 +1291,21 @@ impl Captured {
         memory: &impl Memory,
         base: usize,
         state: usize,
+        trees: &dyn ReserveTrees,
     ) -> [u64; N] {
         self.scratch.defer_speed = true;
-        let ticks = self.capture_observed(memory, base, state);
+        let ticks = self.capture_observed(memory, base, state, trees);
         self.scratch.defer_speed = false;
         ticks
     }
 
-    fn capture_observed(&mut self, memory: &impl Memory, base: usize, state: usize) -> [u64; N] {
+    fn capture_observed(
+        &mut self,
+        memory: &impl Memory,
+        base: usize,
+        state: usize,
+        trees: &dyn ReserveTrees,
+    ) -> [u64; N] {
         if self.pending_owned {
             self.held_reserve_trees = HeldReserveTrees::default();
             self.pending_owned = false;
@@ -1291,12 +1318,12 @@ impl Captured {
         self.sides.outcome = outcomes[2];
         self.combat_sides.outcome = outcomes[3];
         self.pending_owned = true;
-        let trees = qpc();
+        let trees_begin = qpc();
         {
             let _reads = crate::read_accounting::table(TABLES[5]);
-            self.capture_reserve_trees(memory, base, &naval_tree_changes::Observer);
+            self.capture_reserve_trees(memory, base, trees);
         }
-        ticks[5] = elapsed(trees);
+        ticks[5] = elapsed(trees_begin);
         if crate::allocation::failed() {
             self.settle_owned();
             self.fail("collector allocation failed");
@@ -1362,7 +1389,7 @@ impl Captured {
         &mut self,
         memory: &impl Memory,
         base: usize,
-        changes: &impl naval_tree_changes::Changes,
+        changes: &(impl ReserveTrees + ?Sized),
     ) {
         self.reserve_trees.clear();
         let result = self.reserve_tree_rows(memory, base, changes);
@@ -1378,7 +1405,7 @@ impl Captured {
         &mut self,
         memory: &impl Memory,
         base: usize,
-        changes: &impl naval_tree_changes::Changes,
+        changes: &(impl ReserveTrees + ?Sized),
     ) -> Result<Outcome, &'static str> {
         const ALLOCATION: &str = "collector allocation failed";
         let (len, unread) = match self.divisions.outcome {
@@ -1424,7 +1451,7 @@ impl Captured {
         }
         sources.sort_unstable_by_key(|source| (source.kind as u128) << 64 | source.owner as u128);
         sources.dedup_by_key(|source| (source.kind, source.owner));
-        naval_tree_changes::reserve_trees(sources.len());
+        changes.reserve(sources.len());
         self.reserve_trees
             .try_reserve(sources.len())
             .map_err(|_| ALLOCATION)?;

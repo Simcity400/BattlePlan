@@ -17,7 +17,7 @@ use engine_native_memory::{
     walk::{Buffer, Outcome},
 };
 use crate::{ccountry, cgame_state, cproduction_status};
-use engine_native_parts::{modifier_accumulator, modifier_definition};
+use crate::{modifier_accumulator, modifier_definition};
 
 pub const NAMES: [&[u8]; 8] = [
     b"local_building_slots",

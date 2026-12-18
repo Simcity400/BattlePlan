@@ -1,5 +1,5 @@
 use viewer_foundation::tables::whole_rows;
-use content_reader_country_names::country_names::CountryNames;
+use replay_country_names::country_names::CountryNames;
 use content_reader_localisation::localisation::Localisation;
 use replay_data::{
     rows::WeatherProvinceRow,
@@ -24,8 +24,8 @@ impl<'a> Names<'a> {
 
     fn with<T>(&self, slot: u32, read: impl FnOnce(&CountryNames<'_>) -> T) -> T {
         let names = {
-            let _span = viewer_runtime::profiling::span("pt_country_names");
-            CountryNames::read_selected(self.frame, self.localisation, [slot])
+            let _span = viewer_gpu::profiling::span("pt_country_names");
+            replay_country_names::read_selected(self.frame, self.localisation, [slot])
         };
         read(&names)
     }

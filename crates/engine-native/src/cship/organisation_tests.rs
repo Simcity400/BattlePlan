@@ -1,6 +1,6 @@
 use super::*;
 use crate::{ccountry, cgame_state};
-use engine_native_parts::{modifier_accumulator, modifier_definition as md};
+use crate::{modifier_accumulator, modifier_definition as md};
 use engine_native_memory::modifier_cache::Value;
 use std::{
     cell::{Cell, RefCell},
@@ -128,10 +128,8 @@ fn fixture() -> Fixture {
 }
 
 fn support_fixture() -> Fixture {
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use crate::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     let mut f = fixture();
     let handle = (2_u64 << 32) | 7;
     f.array(TASK + 0x728, 0x12000, 1);
@@ -180,10 +178,8 @@ const LEADER: usize = 0x2e000;
 const CLASS_ROWS: usize = 0x30000;
 
 fn shared_sources_fixture() -> Fixture {
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use crate::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     let mut f = fixture();
     f.put(PROVINCE, &vec![0; 0x20000]);
     f.word(TASK + cunit::LOCATION, PROVINCE as u64);
@@ -597,7 +593,7 @@ fn organisation_batch_preserves_metadata_rules_and_full_graph_fixed5_results() {
                 &f,
                 IMAGE,
                 ACCUMULATOR,
-                &engine_native_parts::modifier_definition::DefinitionMemo::default()
+                &crate::modifier_definition::DefinitionMemo::default()
             ),
             Ok([100000, if enabled { -1 } else { 0 }, 20000, -50000])
         );
@@ -606,7 +602,7 @@ fn organisation_batch_preserves_metadata_rules_and_full_graph_fixed5_results() {
                 &f,
                 IMAGE,
                 ACCUMULATOR,
-                &engine_native_parts::modifier_definition::DefinitionMemo::default()
+                &crate::modifier_definition::DefinitionMemo::default()
             ),
             scalar_values(&f)
         );

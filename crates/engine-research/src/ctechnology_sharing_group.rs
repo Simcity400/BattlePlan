@@ -1,12 +1,10 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use engine_native::{ccountry, cgame_state};
-use engine_sites::Rva;
 
-pub const VTABLE_RVA: Rva = Rva(0x0279_f740);
+pub use engine_native_parts::ctechnology_sharing_group_layout::{MEMBERS, VTABLE_RVA};
 pub const ID_TOKEN: usize = 0x08;
 pub const BASE_BONUS: usize = 0x10;
-pub const MEMBERS: usize = 0x18;
 pub const MEMBER_CAPACITY: usize = 0x20;
 pub const MEMBER_COUNT: usize = 0x24;
 pub const BONUSES: usize = 0x30;

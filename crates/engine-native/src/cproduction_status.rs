@@ -575,7 +575,7 @@ fn walk_available_equipment_buffer(
                     };
                 let expected_vtable = engine_sites::at(
                     base,
-                    engine_native_parts::equipment_variant_identity::VTABLE_RVA,
+                    crate::equipment_variant_identity::VTABLE_RVA,
                 )
                 .ok_or("variant module address overflow")?;
                 let mut pointers = [0_u8; SPAN * 8];
@@ -611,7 +611,7 @@ fn walk_available_equipment_buffer(
                             country: country.id,
                             roster_kind,
                             ordinal: (first + index) as u32,
-                            variant: engine_native_parts::equipment_variant_identity::identity_from_header(
+                            variant: crate::equipment_variant_identity::identity_from_header(
                                 expected_vtable,
                                 header,
                             )?,
@@ -740,7 +740,7 @@ pub fn walk_licenses_buffer(
                 output[len] = LicenseRow {
                     country: country.id,
                     ordinal,
-                    variant: engine_native_parts::equipment_variant_identity::identity(memory, base, pointer)?,
+                    variant: crate::equipment_variant_identity::identity(memory, base, pointer)?,
                 };
                 len += 1;
             }
@@ -905,7 +905,7 @@ mod tests {
             (STATUS + COUNTRY, COUNTRY_POINTER as u64),
             (0x6000, FIRST_LINE as u64),
             (0x6008, SECOND_LINE as u64),
-            (VARIANT, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64),
+            (VARIANT, crate::equipment_variant_identity::VTABLE_RVA.0 as u64),
             (VARIANT + cequipment_variant::TYPE, 0xfedc_ba98_0000_0046),
         ] {
             put(&mut bytes, address, &value.to_le_bytes());
@@ -1026,16 +1026,16 @@ mod tests {
         put(
             &mut bytes,
             EQUIPMENT,
-            &(engine_native_parts::cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes(),
+            &(crate::cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes(),
         );
         put(
             &mut bytes,
-            EQUIPMENT + engine_native_parts::cequipment_type::ARCHETYPE,
+            EQUIPMENT + crate::cequipment_type::ARCHETYPE,
             &(EQUIPMENT as u64).to_le_bytes(),
         );
         for (offset, value) in [
-            (engine_native_parts::cequipment_type::MAX_MIL_FACTORIES, 150_i32),
-            (engine_native_parts::cequipment_type::MAX_NAV_FACTORIES, 15),
+            (crate::cequipment_type::MAX_MIL_FACTORIES, 150_i32),
+            (crate::cequipment_type::MAX_NAV_FACTORIES, 15),
         ] {
             put(&mut bytes, EQUIPMENT + offset, &value.to_le_bytes());
             put(&mut bytes, EQUIPMENT + offset + 4, &[1]);
@@ -1110,7 +1110,7 @@ mod tests {
         );
         put(
             &mut bytes,
-            EQUIPMENT + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES,
+            EQUIPMENT + crate::cequipment_type::MAX_MIL_FACTORIES,
             &20_i32.to_le_bytes(),
         );
         let row = walk_first(&bytes, None).unwrap();
@@ -1136,29 +1136,29 @@ mod tests {
         let mut bytes = fixture();
         let archetype = BASE + bytes.len();
         bytes.resize(
-            bytes.len() + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES + 16,
+            bytes.len() + crate::cequipment_type::MAX_MIL_FACTORIES + 16,
             0,
         );
         put(
             &mut bytes,
-            EQUIPMENT + engine_native_parts::cequipment_type::ARCHETYPE,
+            EQUIPMENT + crate::cequipment_type::ARCHETYPE,
             &(archetype as u64).to_le_bytes(),
         );
         put(
             &mut bytes,
             archetype,
-            &(engine_native_parts::cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes(),
+            &(crate::cequipment_type::VTABLE_RVA.0 as u64).to_le_bytes(),
         );
         put(
             &mut bytes,
-            archetype + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES,
+            archetype + crate::cequipment_type::MAX_MIL_FACTORIES,
             &[99, 0, 0, 0, 1],
         );
         assert_eq!(walk_first(&bytes, None).unwrap().max_factories, 150);
-        clear_type_maximum(&mut bytes, engine_native_parts::cequipment_type::MAX_MIL_FACTORIES);
+        clear_type_maximum(&mut bytes, crate::cequipment_type::MAX_MIL_FACTORIES);
         assert_eq!(walk_first(&bytes, None).unwrap().max_factories, 99);
         engine_sites::with_postern_1_20_2(|| {
-            use engine_native_parts::cequipment_type as ty;
+            use crate::cequipment_type as ty;
             let mut shifted = bytes.clone();
             shifted.resize(shifted.len() + 8, 0);
             put(&mut shifted, VARIANT + cequipment_variant::DEFINITION, &[0; 8]);
@@ -1175,7 +1175,7 @@ mod tests {
         });
         put(
             &mut bytes,
-            archetype + engine_native_parts::cequipment_type::MAX_MIL_FACTORIES + 4,
+            archetype + crate::cequipment_type::MAX_MIL_FACTORIES + 4,
             &[0],
         );
         assert_eq!(
@@ -1198,7 +1198,7 @@ mod tests {
         ] {
             set_line_kind(&mut bytes, vtable);
             assert_eq!(walk_first(&bytes, Some(DEFINES)).unwrap().max_factories, 15);
-            clear_type_maximum(&mut bytes, engine_native_parts::cequipment_type::MAX_NAV_FACTORIES);
+            clear_type_maximum(&mut bytes, crate::cequipment_type::MAX_NAV_FACTORIES);
             for (flags, expected) in [
                 (0_u64, 10),
                 (cequipment_variant::CAPITAL_SHIP_CLASSIFIER_MASK, 2),
@@ -1226,7 +1226,7 @@ mod tests {
             }
             put(
                 &mut bytes,
-                EQUIPMENT + engine_native_parts::cequipment_type::MAX_NAV_FACTORIES + 4,
+                EQUIPMENT + crate::cequipment_type::MAX_NAV_FACTORIES + 4,
                 &[1],
             );
         }
@@ -1630,7 +1630,8 @@ pub fn war_overview_factories(
     country: engine_native_memory::country_identity::Country,
     templates: &mut WarFactoryTemplates,
 ) -> Result<i32, &'static str> {
-    use engine_native_parts::{cbuilding, cbuilding_template};
+    use crate::cbuilding;
+    use engine_native_parts::cbuilding_template;
     use crate::{cprovince::buildings as cbuilding_status, ccountry, cstate};
     use engine_native_memory::{cpdx_array::Array, read};
     fn field<T: engine_native_memory::memory::Raw>(
@@ -1818,7 +1819,8 @@ pub fn war_overview_factories(
 #[cfg(test)]
 mod war_overview_tests {
     use super::*;
-    use engine_native_parts::{cbuilding, cbuilding_template};
+    use crate::cbuilding;
+    use engine_native_parts::cbuilding_template;
     use crate::{
         cprovince::buildings as cbuilding_status,
         ccountry::synthetic::World,

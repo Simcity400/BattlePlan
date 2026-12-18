@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(any(test, feature = "test-support"))]
 pub fn hint_guard() -> std::sync::MutexGuard<'static, ()> {
     let guard = collector_primitives::country_slots::hint_guard();
-    AIR_WING_NAME_BYTES.store(0, Ordering::Relaxed);
+    collector_primitives::sizing_hints::reset_air_wing_name_bytes();
     for hint in &CARRIER_HINT {
         hint.store(0, Ordering::Relaxed);
     }
@@ -52,7 +52,6 @@ pub fn observe_ace_names(
     }))
 }
 
-static AIR_WING_NAME_BYTES: AtomicUsize = AtomicUsize::new(0);
 static CARRIER_HINT: [AtomicUsize; 12] = [const { AtomicUsize::new(0) }; 12];
 
 pub fn carrier_demand() -> engine_native_air::cair_base::CarrierDemand {
@@ -108,13 +107,7 @@ pub fn note_carrier_demand(demand: engine_native_air::cair_base::CarrierDemand) 
     changed
 }
 
-pub fn air_wing_name_bytes() -> usize {
-    AIR_WING_NAME_BYTES.load(Ordering::Relaxed)
-}
-
-pub fn note_air_wing_name_bytes(bytes: usize) {
-    AIR_WING_NAME_BYTES.fetch_max(bytes, Ordering::Relaxed);
-}
+pub use collector_primitives::sizing_hints::{air_wing_name_bytes, note_air_wing_name_bytes};
 
 pub fn observe_air_wing_names(
     memory: &impl Memory,

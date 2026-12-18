@@ -17,7 +17,7 @@ use app_state::session::{Branch, CampaignEffect, CampaignEvent, Joins, Recording
 use app_state::settings::{Folders, PathSyntax};
 use app_state::{Ignored, Outcome, Token};
 use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
-use native_air::aircraft_catalogue::{
+use aircraft_catalogue::{
     AircraftEntry, AircraftKind, ArtSource, CatalogueIndex, Origin, OriginFilter, PresentationVersion, Reference, Refusal, RefusalKind,
 };
 use playback_clock::Extent;

@@ -327,7 +327,7 @@ impl TriggerLoader {
     pub fn continents(&self) -> Result<Vec<String>, String> {
         let result = content_reader_map::terrain::read_default_map(&self.layers)
             .and_then(|map| self.layers.read(&map.file("continent")?))
-            .and_then(|bytes| content_reader_equipment_graphics::equipment_graphics::context::continent_names(&bytes))
+            .and_then(|bytes| content_reader_map::continents::names(&bytes))
             .map_err(|why| why.to_string());
         if let Err(error) = &result {
             self.note(&format!("continents: {error}"));
@@ -555,7 +555,7 @@ fn audio_source(
             content_reader_sound::combat_sounds::Layers::read(layers)
         });
         let h_music = content_reader_layers::parallel::spawn(scope, || {
-            content_reader_sound::music::Music::read(layers)
+            content_reader_sound::music::Music::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
         });
         let catalog = content_reader_sound::sound::Catalog::read(layers);
         let combat = content_reader_layers::parallel::join(h_combat);
