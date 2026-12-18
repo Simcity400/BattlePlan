@@ -610,6 +610,10 @@ fn a_closed_battle_window_keeps_drawing_while_it_fades_and_then_leaves_the_rende
     bench.sync();
     assert!(bench.battles.animating(), "a closing window keeps the frames coming");
     assert!(bench.battles.panes(&bench.details, size, None).iter().any(|pane| pane.id == id), "the closed window is still drawn on the next frame, fading out");
+    bench.battles.set_reduced(true);
+    bench.sync();
+    assert!(!bench.battles.animating());
+    assert!(bench.battles.panes(&bench.details, size, None).iter().all(|pane| pane.id != id));
 }
 
 #[test]

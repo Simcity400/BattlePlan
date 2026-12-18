@@ -220,6 +220,7 @@ pub enum NarrowMode {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Group {
     pub key: Arc<str>,
+    pub art: Option<Art>,
     pub label: TextValue,
     pub order: i64,
 }
@@ -351,6 +352,7 @@ pub enum TipFigure {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TipLine {
     pub label: Arc<str>,
+    pub art: Option<Art>,
     pub figure: TipFigure,
     pub tone: TipTone,
     pub indent: bool,
@@ -380,11 +382,11 @@ impl TipLine {
     }
 
     pub fn value(label: impl Into<Arc<str>>, value: Value, format: Format) -> Self {
-        Self { label: label.into(), figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
+        Self { label: label.into(), art: None, figure: TipFigure::Value(value, format), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
     }
 
     pub fn text(label: impl Into<Arc<str>>, text: TextValue) -> Self {
-        Self { label: label.into(), figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
+        Self { label: label.into(), art: None, figure: TipFigure::Text(text), tone: TipTone::Default, indent: false, divider: false, strong: false, restates: None }
     }
 
     pub fn tone(self, tone: TipTone) -> Self {

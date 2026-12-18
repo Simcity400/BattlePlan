@@ -58,7 +58,7 @@ pub enum Step {
     UnconfirmWrites(u32),
     ReleaseFiles,
     Resize([u32; 2]),
-    Wheel { x: f32, y: f32, #[serde(default)] dx: f32, dy: f32, #[serde(default)] unit: Option<WheelUnit> },
+    Wheel { x: f32, y: f32, #[serde(default)] dx: f32, dy: f32, #[serde(default)] unit: Option<WheelUnit>, #[serde(default)] ctrl: bool },
     Until { label: String, frames: u32 },
     Down { x: f32, y: f32, button: Option<Press> },
     Up { x: f32, y: f32, button: Option<Press> },
@@ -159,7 +159,7 @@ pub fn input(step: Step) -> Result<Step, String> {
         Step::Up { x, y, button } => vec![egui::Event::PointerMoved(egui::pos2(x, y)), egui::Event::PointerButton { pos: egui::pos2(x, y), button: pointer_button(button), pressed: false, modifiers: egui::Modifiers::NONE }],
         Step::Leave => vec![egui::Event::PointerGone],
         Step::Move { x, y } => vec![egui::Event::PointerMoved(egui::pos2(x, y))],
-        Step::Wheel { x, y, dx, dy, unit } => {
+        Step::Wheel { x, y, dx, dy, unit, ctrl } => {
             let unit = match unit.unwrap_or(WheelUnit::Point) {
                 WheelUnit::Point => egui::MouseWheelUnit::Point,
                 WheelUnit::Line => egui::MouseWheelUnit::Line,
@@ -167,7 +167,7 @@ pub fn input(step: Step) -> Result<Step, String> {
             };
             vec![
                 egui::Event::PointerMoved(egui::pos2(x, y)),
-                egui::Event::MouseWheel { unit, delta: egui::vec2(dx, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE },
+                egui::Event::MouseWheel { unit, delta: egui::vec2(dx, dy), phase: egui::TouchPhase::Move, modifiers: egui::Modifiers { ctrl, command: ctrl, ..egui::Modifiers::NONE } },
             ]
         }
         other => return Ok(other),

@@ -5,7 +5,7 @@ use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Progr
 use widget_data::model::Valid;
 use widget_models::time_chart::{Form, TimeChartModel};
 
-pub const MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Choice { choices: MEASURES, default: "battalions" }, ..views::army_size::MEASURE };
+pub const MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Measure { choices: MEASURES, default: "battalions" }, ..views::army_size::MEASURE };
 
 const CHART: [OptionSpec; 6] = views::chart::area_counts(views::chart::COUNT);
 

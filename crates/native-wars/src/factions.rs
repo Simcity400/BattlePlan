@@ -9,10 +9,10 @@ use dataset::Facts;
 use dataset::rows::{Population, reason};
 use dataset::{Descriptor, NAME, Shown, State};
 use replay_data::rows::TableId;
-use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Table, Writer};
+use widget_data::model::{Cell, Codec, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
-pub use dataset::factions::{FACTION, FACTION_NAME, FACTION_NAMES, FACTIONS, SINCE, key};
+pub use dataset::factions::{FACTION, FACTION_FLAG, FACTION_NAME, FACTION_NAMES, FACTIONS, SINCE, key};
 
 
 pub static DATASET: Dataset = Dataset {
@@ -20,7 +20,7 @@ pub static DATASET: Dataset = Dataset {
     inputs: &[
         HOLDER_TABLES[0],
         HOLDER_TABLES[1],
-        Input { table: TableId::FactionMembers, columns: &["faction"], keyed: false },
+        Input { table: TableId::FactionMembers, columns: &["faction", "ordinal"], keyed: false },
         Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
         Input { table: TableId::Factions, columns: &["name", "template_token"], keyed: true },
         definitions::LEXICON,
@@ -68,6 +68,7 @@ pub struct Factions {
     lexicon: Lexicon,
     named: HashMap<u64, TextValue>,
     faction: usize,
+    ordinal: usize,
     canonical: usize,
     name: usize,
     template: usize,
@@ -82,6 +83,7 @@ impl Factions {
             lexicon: Lexicon::default(),
             named: HashMap::new(),
             faction: fold::column(TableId::FactionMembers, "faction"),
+            ordinal: fold::column(TableId::FactionMembers, "ordinal"),
             canonical: fold::column(TableId::CountryLinks, "canonical_slot"),
             name: fold::column(TableId::Factions, "name"),
             template: fold::column(TableId::Factions, "template_token"),
@@ -151,7 +153,8 @@ impl Fold for Factions {
             self.shown.refuse(None);
             self.refused = false;
         }
-        let mut rows: BTreeMap<u32, (RowKey, Vec<Cell>)> = BTreeMap::new();
+        let mut rows = BTreeMap::new();
+        let mut leaders = HashMap::new();
         let mut lost = 0usize;
         for (row, raw) in members.rows() {
             let Some(faction) = members.number(self.faction, row).map(|id| id as u64).filter(|&id| id != 0) else { continue };
@@ -161,16 +164,20 @@ impl Fold for Factions {
             };
             let (slot, country) = country;
             let name = self.named(&factions, &tokens, faction);
-            let mut cells: Vec<Cell> = country.cells.to_vec();
-            cells.extend([text(&key(faction)), Cell::Text(name)]);
-            rows.insert(slot, (country.key.clone(), cells));
+            if members.number(self.ordinal, row) == Some(0) {
+                leaders.entry(faction).and_modify(|flag| *flag = Cell::Empty).or_insert_with(|| country.cells[2].clone());
+            }
+            rows.insert(slot, (country, faction, name));
         }
         let gone: Vec<u32> = self.shown.ids().filter(|slot| !rows.contains_key(slot)).collect();
         for slot in gone {
             self.shown.remove(slot);
         }
-        for (slot, (key, cells)) in rows {
-            self.shown.set(slot, key, cells);
+        for (slot, (country, faction, name)) in rows {
+            let mut cells = country.cells.to_vec();
+            let flag = leaders.get(&faction).cloned().unwrap_or(Cell::Empty);
+            cells.extend([text(&key(faction)), Cell::Text(name), flag]);
+            self.shown.set(slot, country.key.clone(), cells);
         }
         self.shown.populate(unplaced(lost));
     }
@@ -225,26 +232,6 @@ pub fn of_country<'s>(members: &'s State, tag: &str) -> Result<Option<Membership
     };
     Ok(Some(Membership { faction: faction.as_str().to_owned(), name, state: members }))
 }
-
-pub fn labels(members: &State) -> Arc<State> {
-    let t = &members.table;
-    let mut out = Table::new(vec![Column::new(NAME.key, NAME.label)]);
-    if let Some(why) = &members.missing {
-        return Arc::new(State::with_missing(out, why.clone()));
-    }
-    let (faction, name) = (t.column(FACTION.key), t.column(FACTION_NAME.key));
-    let mut seen: BTreeMap<String, Cell> = BTreeMap::new();
-    for row in 0..t.len() {
-        if let (Some(Cell::Text(TextValue::Known(key))), Some(name)) = (faction.map(|c| t.cell(row, c)), name.map(|c| t.cell(row, c))) {
-            seen.entry(key.as_str().to_owned()).or_insert_with(|| name.clone());
-        }
-    }
-    for (key, name) in seen {
-        let _ = out.push(RowKey::new(key), vec![name]);
-    }
-    Arc::new(State::new(out))
-}
-
 
 pub static NAMES_DATASET: Dataset = Dataset {
     descriptor: &FACTION_NAMES,

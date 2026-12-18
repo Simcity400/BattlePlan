@@ -311,7 +311,7 @@ fn legend_of(model: &LanesModel, census: &Census, series: &Dealt<Arc<str>>, cx: 
     let entries: Vec<Entry> = spec
         .categories
         .iter()
-        .map(|c| Entry { label: c.label.to_string(), look: category_sample(c, series, cx), id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) })
+        .map(|c| Entry { label: c.label.to_string(), art: c.art.clone(), look: category_sample(c, series, cx), id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) })
         .collect();
     let ends = spec.ends.as_ref().map(|(a, b)| (&**a, &**b));
     let ramp = census.levels.then(|| legend::ramp_key(&census.span, &spec.scale.format, ends));

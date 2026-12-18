@@ -14,8 +14,8 @@ const NO_FACTORIES: &str = "This view reads no factory totals (world.factories) 
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
-    label: "Measure",
-    kind: OptionKind::Choice { choices: &[("covered", "States Covered"), ("strength", "Strength"), ("strongest", "Strongest State")], default: "covered" },
+    label: views::MEASURE,
+    kind: OptionKind::Measure { choices: &[("covered", "States Covered"), ("strength", "Strength"), ("strongest", "Strongest State")], default: "covered" },
 };
 
 pub const BASIS: OptionSpec = OptionSpec {

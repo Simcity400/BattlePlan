@@ -2,13 +2,18 @@ use dataset::State;
 use dataset::rows::reason;
 use views::{Beside, Family, Options, Population, Program, Read, View};
 use widget_data::model::Valid;
-use widget_data::Value;
-use widget_models::card::{CardBuilder, CardModel};
+use widget_data::{Icon, Value};
+use widget_models::card::{CardBuilder, CardModel, HeroLook};
 
 use crate::clock::{CLOCK, PAUSED, PAUSES, PLAYING, RECORDED};
 
 const READS: &[Read] = &[Read { dataset: &CLOCK, params: &[] }];
-const FIGURES: [&dataset::ColumnSpec; 4] = [&RECORDED, &PLAYING, &PAUSED, &PAUSES];
+const FIGURES: &[(&dataset::ColumnSpec, Icon)] = &[
+    (&RECORDED, Icon::Clock),
+    (&PLAYING, Icon::Play),
+    (&PAUSED, Icon::Pause),
+    (&PAUSES, Icon::History),
+];
 const ABSENT: &str = "No campaign clock figure was recorded in this history.";
 const MISSING: &str = "The dataset holds no campaign clock";
 const EMPTY: &str = "No Player Clock Entries";
@@ -21,10 +26,10 @@ fn campaign_clock(_: &Options, state: &State, _: &Population, _: &Beside<'_>, ho
         b.empty(EMPTY);
         return b.build().map_err(views::not_built);
     };
-    for spec in FIGURES {
+    for &(spec, icon) in FIGURES {
         let at = t.column(spec.key).ok_or(MISSING).map_err(views::not_recorded)?;
         let value = t.cell(row, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(ABSENT)));
-        b.hero(spec.key, spec.label, t.columns()[at].format.clone(), value);
+        b.hero(spec.key, spec.label, t.columns()[at].format.clone(), value).look(HeroLook::Reading(icon));
     }
     b.build().map_err(views::not_built)
 }

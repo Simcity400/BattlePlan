@@ -744,10 +744,15 @@ impl App {
         crate::settings::fitted_scale(self.settings.value().map.interface_scale, self.room)
     }
 
-    fn interface_step(&self, larger: bool) -> Option<u16> {
+    pub fn stepped_interface_scale(&self, steps: i32) -> Option<u16> {
         let applied = self.interface_scale();
-        let mut steps = crate::settings::INTERFACE_SCALES.into_iter().filter(|step| crate::settings::interface_fits(*step, self.room));
-        if larger { steps.find(|step| *step > applied) } else { steps.rfind(|step| *step < applied) }
+        let scales = crate::settings::INTERFACE_SCALES.into_iter().filter(|scale| crate::settings::interface_fits(*scale, self.room));
+        let count = steps.unsigned_abs() as usize;
+        if steps > 0 {
+            scales.filter(|scale| *scale > applied).take(count).last()
+        } else {
+            scales.rev().filter(|scale| *scale < applied).take(count).last()
+        }
     }
 
     pub fn unsaved(&self) -> Unsaved {
@@ -1791,7 +1796,7 @@ impl App {
             }
             Action::Sidebar => next.sidebar.shown = !next.sidebar.shown,
             Action::Diagnostics => next.map.diagnostics = !next.map.diagnostics,
-            Action::InterfaceLarger | Action::InterfaceSmaller => match self.interface_step(shortcut == Action::InterfaceLarger) {
+            Action::InterfaceLarger | Action::InterfaceSmaller => match self.stepped_interface_scale(if shortcut == Action::InterfaceLarger { 1 } else { -1 }) {
                 Some(step) => next.map.interface_scale = step,
                 None => return Vec::new(),
             },

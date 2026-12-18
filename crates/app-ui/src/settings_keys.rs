@@ -304,13 +304,6 @@ struct RowOut {
     reset: bool,
 }
 
-pub fn toward(m: &Menu<'_>, key: egui::Id, on: bool, motion: scene_style::Motion) -> f32 {
-    let ctx = m.ctx();
-    let (changed, before) = crate::menu::since(&ctx, key, &on);
-    let progress = if before.is_some() { crate::menu::eased(&ctx, &m.kit, motion, changed) } else { 1.0 };
-    if on { progress } else { 1.0 - progress }
-}
-
 pub fn settling<T: Clone + PartialEq + Send + Sync + 'static>(m: &Menu<'_>, key: egui::Id, value: &T, motion: scene_style::Motion) -> f32 {
     let ctx = m.ctx();
     let (changed, before) = crate::menu::since(&ctx, key, value);
@@ -321,7 +314,7 @@ fn row(m: &mut Menu<'_>, keymap: &Keymap, action: Action, first: bool, (query, m
     let c = m.kit.c;
     let mut out = RowOut::default();
     let hovered = m.prev_rect(row_id(action)).is_some_and(|rect| m.ctx().pointer_hover_pos().is_some_and(|at| rect.contains(at)));
-    let shade = toward(m, row_id(action).with("hover"), hovered && recording.is_none(), m.kit.tokens.motion.hover);
+    let shade = m.toward(row_id(action).with("hover"), hovered && recording.is_none(), m.kit.tokens.motion.hover);
     let ground = (shade > 0.0).then_some((c.row_hover_band, shade));
     crate::settings_page::settings_row_in(m, action.id(), first, Height::Tight, ground, |m| {
         let gap = m.kit.space(SpaceRole::Xs);
@@ -334,7 +327,7 @@ fn row(m: &mut Menu<'_>, keymap: &Keymap, action: Action, first: bool, (query, m
 fn row_line(m: &mut Menu<'_>, keymap: &Keymap, action: Action, (query, mode): (&str, Option<&str>), recording: Option<Recording>, hovered: bool, out: &mut RowOut) {
     let c = m.kit.c;
     let changed = keymap.changed(action);
-    let marked = toward(m, row_id(action).with("changed"), changed, m.kit.tokens.motion.settle);
+    let marked = m.toward(row_id(action).with("changed"), changed, m.kit.tokens.motion.control);
     let gap = m.kit.space(SpaceRole::Xs);
     m.boxed(Style { align_items: AlignItems::CENTER, ..build::grow(build::row(gap)) }, |m| {
         if changed || marked > 0.0 {
@@ -386,7 +379,7 @@ fn keys_slot(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, rec
     let caps = chrome_controls::metrics::keycap(&c, chrome_controls::Density::Regular);
     let gap = caps.alternative_gap;
     let here = recording.is_some_and(|held| held.action == action);
-    let field_in = toward(m, field_id(action).with("on"), here, m.kit.tokens.motion.hover);
+    let field_in = m.toward(field_id(action).with("on"), here, m.kit.tokens.motion.hover);
     m.boxed(Style { flex_shrink: 0.0, align_items: AlignItems::CENTER, ..build::row(gap) }, |m| {
         if let Some(held) = recording.filter(|held| held.action == action) {
             let mods = app_base::input::mods(m.ctx().input(|input| input.modifiers));
@@ -402,7 +395,7 @@ fn keys_slot(m: &mut Menu<'_>, keymap: &Keymap, action: Action, query: &str, rec
             return;
         }
         let bound = keymap.bound(action);
-        let shown = settling(m, row_id(action).with("keys"), bound, m.kit.tokens.motion.settle).min(1.0 - field_in);
+        let shown = settling(m, row_id(action).with("keys"), bound, m.kit.tokens.motion.control).min(1.0 - field_in);
         match bound {
             Bound::NotRead(why) => {
                 let id = row_id(action).with("not read");

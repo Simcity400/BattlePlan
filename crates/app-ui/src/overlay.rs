@@ -236,7 +236,7 @@ impl Overlay {
         }
         let goal = at(place, screen, self.size, edge, kit.c.overlay_top_gap);
         let Some(glide) = self.glide else { return goal };
-        let settle = kit.tokens.motion.settle;
+        let settle = kit.tokens.motion.control;
         let elapsed = (now - glide.start).max(0.0) as f32;
         if kit.reduced || elapsed >= settle.seconds() {
             return goal;
@@ -257,35 +257,15 @@ impl Overlay {
         let plate = Rect::from_min_size(top_left, self.size);
         let held = popover_open(ctx) || self.scrubbing || self.drag.is_some();
         let sensed = Sensed { pointer: ctx.pointer_latest_pos(), plate, screen, held };
-        let was = self.reveal.shown();
         let showing = self.reveal.step(now, &sensed, &kit.c);
-        if was != showing {
-            ctx.request_repaint();
+        if !showing {
+            kit_ui::popover_close(ctx, speed_id(), false);
+            kit_ui::popover_close(ctx, gear_id(), false);
+            return;
         }
-        let motion = if showing { kit.tokens.motion.overlay_in } else { kit.tokens.motion.overlay_out };
-        let elapsed = (now - self.reveal.changed_at()).max(0.0) as f32;
-        let progress = if kit.reduced || elapsed >= motion.seconds() { 1.0 } else { motion.progress(elapsed) };
-        if progress < 1.0 {
-            ctx.request_repaint();
-        }
-        let opacity = if showing { progress } else { 1.0 - progress };
-        if opacity <= 0.0 {
-            if !showing {
-                kit_ui::popover_close(ctx, speed_id(), false);
-                kit_ui::popover_close(ctx, gear_id(), false);
-            } else {
-                ctx.request_repaint();
-            }
-            if !showing {
-                return;
-            }
-        }
-        let drop = kit.c.overlay_drop;
-        let dy = if showing { -drop * (1.0 - progress) } else { -drop * progress };
-        if !showing && !held {
-            ctx.request_repaint_after(hide_after(&kit.c));
-        }
-        if showing && let Some(left) = self.reveal.hides_in(now, &kit.c) {
+        let opacity = crate::menu::host::opening(ctx, kit, plate_id());
+        let dy = -kit.c.overlay_drop * (1.0 - opacity);
+        if let Some(left) = self.reveal.hides_in(now, &kit.c) {
             ctx.request_repaint_after(left);
         }
         let surface = crate::menu::Surface {
@@ -296,7 +276,7 @@ impl Overlay {
             width: None,
             min_width: 0.0,
             max_height: None,
-            interactable: showing,
+            interactable: true,
             scrim: false,
             radius: Some(RadiusRole::Panel),
             material: scene_style::FloatingSurface::Menu,
@@ -399,7 +379,7 @@ impl Overlay {
         let kit = m.kit.clone();
         let c = kit.c;
         let reduced = kit.reduced;
-        let settle = kit.tokens.motion.settle;
+        let settle = kit.tokens.motion.control;
         let edges = |hour: f64| widget_core::date::game_date(hour as i32).map_or_else(String::new, |date| date.year.to_string());
         let ctx = m.ctx();
         m.row(c.menu_item_gap, |m| {

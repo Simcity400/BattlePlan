@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
 use scene_marks::{Color, Corners, Hatch, Key, Point, Rect, ShapedText, Stamp, Tween};
-use scene_style::{BarsStyle, ColourRole, SpaceRole, TypeRole};
+use scene_style::{BarsStyle, ColourRole, TypeRole};
 use widget_core::ctx::{Ctx, FlagSet, baseline, readable_on};
 use widget_core::fit::{label_beside, longest_indices};
 use widget_core::format::{FormatOptions, format_text};
@@ -78,11 +78,12 @@ pub fn caption_text(spec: &BarsSpec, width: f32, cx: &Ctx<'_>) -> CaptionText {
     let whole = |text: &str, role| cx.shape(text, role, None);
     let (lw, rw) = (left.as_deref().map(|s| whole(s, TypeRole::Data)), right.map(|s| whole(s, TypeRole::Label)));
     let gap = cx.styles.bars.value_gap;
-    let one_line = lw.as_ref().map_or(0.0, |t| t.width) + rw.as_ref().map_or(0.0, |t| t.width) + if lw.is_some() && rw.is_some() { gap } else { 0.0 };
+    let flag = if spec.caption_flag.is_some() { cx.styles.bars.flag_w + cx.styles.bars.flag_gap } else { 0.0 };
+    let one_line = flag + lw.as_ref().map_or(0.0, |t| t.width) + rw.as_ref().map_or(0.0, |t| t.width) + if lw.is_some() && rw.is_some() { gap } else { 0.0 };
     if one_line <= width {
         return CaptionText { left: lw, right: rw, stacked: false, cut: false };
     }
-    let left = left.as_deref().map(|s| fitted(s, TypeRole::Data, width, cx));
+    let left = left.as_deref().map(|s| fitted(s, TypeRole::Data, (width - flag).max(0.0), cx));
     let right = right.map(|s| fitted(s, TypeRole::Label, width, cx));
     let shortened = |fit: &Option<ShapedText>, whole: &Option<ShapedText>| fit.as_ref().zip(whole.as_ref()).is_some_and(|(fit, whole)| fit.width < whole.width);
     let cut = shortened(&left, &lw) || shortened(&right, &rw);
@@ -1161,7 +1162,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
         _ => false,
     };
     let has_caption = !headed && spec.caption.is_some();
-    let caption_width = plot_body.width() - inset(plot_body, cx) - inset(plot_body, cx);
+    let caption_width = plot_body.width();
     let caption_text = has_caption.then(|| prior.as_mut().and_then(|p| p.caption_text.take()).unwrap_or_else(|| caption_text(spec, caption_width, cx)));
     let caption_lines = caption_text.as_ref().map_or(1, CaptionText::lines) as f32;
     let caption_h = if headed { st.head_height } else if has_caption { st.caption_height * caption_lines } else { 0.0 };
@@ -1201,7 +1202,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let name_style = cx.ty(st.name_font);
     let wrapped = st.row_height + name_style.line_height;
     let wraps = |geo: &Geo, i: usize| {
-        let drawn = cell(t, i, cols.name).text().map(|name| name_of(name).drawn).filter(|_| form != Form::Split && geo.name_w > 0.0 && !cell(t, i, cols.art).art().is_some_and(Art::is_flag));
+        let drawn = cell(t, i, cols.name).text().map(|name| name_of(name).drawn).filter(|_| form != Form::Split && geo.name_w > 0.0 && (spec.require_names || !cell(t, i, cols.art).art().is_some_and(Art::is_flag)));
         let width = |text: &str| cx.text.width(text, &name_style);
         drawn.is_some_and(|name| width(&name) > geo.name_w && name.split_whitespace().next().is_some_and(|word| width(word) <= geo.name_w))
     };
@@ -1224,7 +1225,12 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let rows_bottom = (body.y1 - st.pad_bottom - axis_h - if on_top { 0.0 } else { legend_h }).max(rows_top + 1.0);
     let viewport = rows_bottom - rows_top;
 
-    let row_h = st.row_height;
+    let row_h = if form == Form::Race && spec.ranks && spec.top.is_none() && !drawn.is_empty() {
+        let spare = (viewport - rows_h).max(0.0);
+        (st.row_height + (spare / drawn.len() as f32).floor()).min(cx.styles.table.row_height.comfortable).max(st.row_height)
+    } else {
+        st.row_height
+    };
     let contenders = data_rows(t, &cols);
     let listed = |drawn: &[usize]| drawn.iter().filter(|&&i| !is_section(t, &cols, i)).count();
     let topped = listed(&drawn);
@@ -1793,20 +1799,15 @@ fn sample_total_width(t: &Table, col: Option<usize>, rows: &[usize], sample: usi
     longest_indices(&mut lengths, sample).iter().filter_map(|&(i, _)| t.cell(i, c).value()).map(|v| cx.text.width(&shown_value(v, format, short).drawn, &style)).fold(0.0, f32::max)
 }
 
-fn inset(body: Rect, cx: &Ctx<'_>) -> f32 {
-    if body.width() >= cx.styles.bars.min_plot + cx.space(SpaceRole::Md) { cx.space(SpaceRole::Xs) } else { 0.0 }
-}
-
 #[expect(clippy::too_many_arguments, reason = "geometry reads every part of the body once and keeps the measured names")]
 fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f32), (media, reading): (bool, bool), was_short: Option<bool>, cx: &Ctx<'_>, name_widths: &mut Vec<(TextValue, f32)>) -> Geo {
     let st: &BarsStyle = &cx.styles.bars;
     let spec = &model.spec.0;
     let t = &model.rows;
     let sample = st.name_sample_count as usize;
-    let inset = inset(body, cx);
-    let left = body.x0 + inset;
+    let left = body.x0;
     let opens = rows.iter().copied().any(|i| crate::family::act(model, cols, i, cx).is_some());
-    let right = body.x1 - inset - if opens { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
+    let right = body.x1 - if opens { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
     let withheld = spec.unranked.is_some() && !cols.rank.is_some_and(|c| rows.iter().copied().any(|i| t.cell(i, c).int().is_some()));
     let ranked = spec.ranks && !withheld;
     let slots = &cx.styles.ranked_row;
@@ -1858,7 +1859,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             }
         }
     }
-    let flag_names = flag_names && has_name;
+    let flag_names = flag_names && has_name && !spec.require_names;
     let flag_least = cx.least_widths(&flagged.iter().map(String::as_str).collect::<Vec<_>>(), st.name_font).into_iter().fold(0.0f32, f32::max);
     let named_keep = |room: f32| cx.styles.frame.named_plot_least.min((room * cx.styles.frame.plot_least_ratio).floor()).max(keep);
     let widest = if flag_names {
@@ -1873,7 +1874,10 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let mut split_least = None;
     let least_w = if flag_least > 0.0 { flag_least + st.ordered_name_pad } else { 0.0 };
     let wanted = |room: f32| {
-        if flag_names && (!cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep(room)) {
+        if spec.require_names {
+            let plot = f32::midpoint(named_keep(room), keep);
+            names_w.min((room - plot).max(0.0)).max(header.ceil())
+        } else if flag_names && (!cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep(room)) {
             0.0
         } else if flag_names {
             names_w.min((room - named_keep(room)).floor().max(least_w.ceil())).max(header.ceil())
@@ -2302,7 +2306,7 @@ fn place(
             }
             let spoken_name = match who_name {
                 Some(f) => {
-                    let flag = cell(t, i, cols.art).art().is_some_and(Art::is_flag);
+                    let flag = !spec.require_names && cell(t, i, cols.art).art().is_some_and(Art::is_flag);
                     let line = cx.ty(st.name_font).line_height;
                     let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize, flag, g.names) } else { Vec::new() };
                     if !lines.is_empty() {

@@ -592,9 +592,12 @@ impl Dashboard {
         }
     }
 
-    pub fn clip_previews(&self, clips: &BTreeMap<PlacementId, Rect>, renderer: &mut Renderer) {
+    pub fn clip_previews(&self, clips: &BTreeMap<PlacementId, (Rect, f32)>, renderer: &mut Renderer) {
         for widget in self.widgets.iter().filter(|widget| is_preview(widget.placement)) {
-            let _ = renderer.set_clip(widget.id, clips.get(&widget.placement).copied());
+            if let Some(&(clip, opacity)) = clips.get(&widget.placement) {
+                let _ = renderer.set_clip(widget.id, Some(clip));
+                let _ = renderer.set_fade(widget.id, opacity);
+            }
         }
     }
 

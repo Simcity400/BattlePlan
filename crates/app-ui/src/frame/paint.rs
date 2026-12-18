@@ -48,25 +48,6 @@ pub struct Painter<'a> {
     pub time: f64,
 }
 
-#[derive(Clone, Copy)]
-struct Pose {
-    centre: Point,
-    scale: f32,
-}
-
-impl Pose {
-    const REST: Pose = Pose { centre: Point { x: 0.0, y: 0.0 }, scale: 1.0 };
-
-    fn point(&self, p: Point) -> Point {
-        Point::new(self.centre.x + (p.x - self.centre.x) * self.scale, self.centre.y + (p.y - self.centre.y) * self.scale)
-    }
-
-    fn rect(&self, r: Rect) -> Rect {
-        let (a, b) = (self.point(Point::new(r.x0, r.y0)), self.point(Point::new(r.x1, r.y1)));
-        Rect::new(a.x, a.y, b.x, b.y)
-    }
-}
-
 fn shadows<const N: usize>(layers: [ShadowLayer; N]) -> [Shadow; N] {
     layers.map(|l| Shadow { dx: l.x, dy: l.y, blur: l.blur, spread: l.spread, color: l.colour.into() })
 }
@@ -84,12 +65,12 @@ impl Painter<'_> {
         b.rect(key, crate::style::divider(self.r(r), self.cx.hairline()), &RectStyle::fill(self.colour(self.c.shell_rule)));
     }
 
-    fn join(&self, b: &mut scene_marks::SceneBuilder, rule: Rect, edge: Rect) {
+    fn join(&self, b: &mut scene_marks::SceneBuilder, side: Rect) {
         let hairline = self.cx.hairline();
-        let (top, left) = (crate::style::divider(self.r(rule), hairline), crate::style::divider(self.r(edge), hairline));
+        let side = self.r(side).round();
         let radius = self.c.shell_join_radius * self.s;
         let beyond = radius + hairline;
-        let frame = Rect::new(left.x0, top.y0, top.x1 + beyond, left.y1 + beyond);
+        let frame = Rect::new(side.x1 - hairline, side.y0, self.laid.size.0 * self.s + beyond, side.y1 + beyond);
         b.rect(Key::of("main-frame"), frame, &RectStyle::fill(Color::TRANSPARENT).radius(radius).stroke(hairline, self.colour(self.c.shell_rule)));
     }
 
@@ -123,25 +104,15 @@ impl Painter<'_> {
         }
     }
 
-    fn pose(&self, placed: &Placed) -> Pose {
-        let Some((ctl, skin, rect)) = self.owner(placed) else { return Pose::REST };
-        let c = self.r(rect).centre();
-        let centre = Point::new(c.x, c.y);
-        if skin.press && self.look.pressed == Some(ctl) && self.model.enabled(ctl) {
-            return Pose { centre, scale: self.cx.tokens.lens.hover.press_scale };
-        }
-        Pose::REST
-    }
-
     fn shape(&self, text: &str, role: TypeRole, width: Option<f32>) -> ShapedText {
         self.cx.shape(text, role, width)
     }
 
-    fn text_in(&self, b: &mut scene_marks::SceneBuilder, key: Key, text: &str, role: TypeRole, rect: Rect, pose: Pose, colour: Color) {
+    fn text_in(&self, b: &mut scene_marks::SceneBuilder, key: Key, text: &str, role: TypeRole, rect: Rect, colour: Color) {
         let r = self.r(rect);
         let shaped = self.shape(text, role, Some(r.width() + self.s));
         let baseline = mid(r.y0, r.y1) + half(shaped.ascent - shaped.descent);
-        b.text(key, pose.point(Point::new(r.x0.round(), baseline.round())), &shaped, colour);
+        b.text(key, Point::new(r.x0.round(), baseline.round()), &shaped, colour);
     }
 
     fn plane_of(&self, at: usize) -> Plane {
@@ -211,7 +182,6 @@ impl Painter<'_> {
             return;
         }
         let key = Key::of(("frame", self.laid.outgoing, at, std::mem::discriminant(&placed.kind)));
-        let pose = self.pose(placed);
         let owner = self.owner(placed);
         let lit = owner.is_some_and(|(ctl, skin, _)| self.look.hovered == Some(ctl) && matches!(skin.hover, Hover::Glow | Hover::Fill | Hover::Close));
         let closing = owner.is_some_and(|(ctl, skin, _)| self.look.hovered == Some(ctl) && skin.hover == Hover::Close);
@@ -266,7 +236,7 @@ impl Painter<'_> {
                     }
                 }
             }
-            Kind::Control(ctl, skin) => self.control(out, key, at, *ctl, *skin, placed, pose),
+            Kind::Control(ctl, skin) => self.control(out, key, at, *ctl, *skin, placed),
             Kind::Brand(art) => {
                 if self.c.show_side_brand_tile {
                     let r = self.r(placed.rect);
@@ -283,10 +253,10 @@ impl Painter<'_> {
                     (Some(Ctl::Speed), Some((was, gone))) => {
                         let (now, then) = (super::speed_parts(self.model.bar.transport.as_ref().map_or("", |t| t.speed.as_str())), super::speed_parts(was));
                         let was = if text == now.0 { then.0 } else { then.1 };
-                        self.text_in(&mut out.b, key.child("was"), was, *role, placed.rect, pose, faded(colour, *gone));
-                        self.text_in(&mut out.b, key, text, *role, placed.rect, pose, faded(colour, 1.0 - gone));
+                        self.text_in(&mut out.b, key.child("was"), was, *role, placed.rect, faded(colour, *gone));
+                        self.text_in(&mut out.b, key, text, *role, placed.rect, faded(colour, 1.0 - gone));
                     }
-                    _ => self.text_in(&mut out.b, key, text, *role, placed.rect, pose, colour),
+                    _ => self.text_in(&mut out.b, key, text, *role, placed.rect, colour),
                 }
             }
             Kind::Upgrade(progress) => {
@@ -328,7 +298,11 @@ impl Painter<'_> {
                     _ => self.ink(*ink),
                 };
                 let colour = faded(if dim { faded(colour, self.c.disabled_opacity) } else { colour }, line);
-                let frame = pose.rect(self.r(placed.rect));
+                let mut frame = self.r(placed.rect);
+                if !self.reduced && owner.is_some_and(|(ctl, skin, _)| skin.press && self.look.pressed == Some(ctl) && self.model.enabled(ctl)) {
+                    let scale = self.cx.tokens.lens.hover.press_scale;
+                    frame = frame.centred(frame.width() * scale, frame.height() * scale);
+                }
                 let icon = if *turn && *icon == widget_core::icons::Icon::ChevronDown { widget_core::icons::Icon::ChevronRight } else { *icon };
                 match (owner.map(|(ctl, ..)| ctl), self.model.bar.transport.as_ref()) {
                     (Some(Ctl::Play), Some(transport)) if matches!(icon, widget_core::icons::Icon::Play | widget_core::icons::Icon::Pause) => {
@@ -344,7 +318,7 @@ impl Painter<'_> {
                 }
             }
             Kind::Art { art } => {
-                let r = pose.rect(self.r(placed.rect));
+                let r = self.r(placed.rect);
                 widget_core::art::flag(out, key, r, art, self.cx);
             }
             Kind::Rule => {
@@ -358,13 +332,15 @@ impl Painter<'_> {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "a control's ground needs its key, index, skin, placement and pose")]
-    fn control(&self, out: &mut Out<()>, key: Key, at: usize, ctl: Ctl, skin: super::layout::Skin, placed: &Placed, pose: Pose) {
+    fn control(&self, out: &mut Out<()>, key: Key, at: usize, ctl: Ctl, skin: super::layout::Skin, placed: &Placed) {
         let rect = self.r(placed.rect);
         let radius = skin.radius * self.s;
         let enabled = self.model.enabled(ctl);
+        let phase = self.look.glow_of(ctl);
+        let hover = self.cx.tokens.motion.hover;
+        let amount = if phase > 0.0 && phase < 1.0 { hover.progress(phase * hover.seconds()) } else { phase };
         if let Some(icon) = skin.step {
-            let live = chrome_controls::scene::Live { hovered: self.look.hovered == Some(ctl), pressed: self.look.pressed == Some(ctl), ring: self.look.focused == Some(ctl), held: !enabled };
+            let live = chrome_controls::scene::Live { hovered: self.look.hovered == Some(ctl), hover_amount: Some(amount), pressed: self.look.pressed == Some(ctl), ring: self.look.focused == Some(ctl), held: !enabled };
             let kit = self.kit();
             let side = rect.height().min(rect.width());
             chrome_controls::scene::icon_face(&mut out.b, &kit, key, rect, half(side), false, live);
@@ -374,18 +350,16 @@ impl Painter<'_> {
             return;
         }
         if let Some(kind) = skin.button {
-            let live = Live { hovered: self.look.hovered == Some(ctl), pressed: self.look.pressed == Some(ctl), held: !enabled, ring: false };
-            button_face(&mut out.b, &self.kit(), key, pose.rect(rect), radius * pose.scale, kind, live);
+            let live = Live { hovered: self.look.hovered == Some(ctl), hover_amount: Some(amount), pressed: self.look.pressed == Some(ctl), held: !enabled, ring: false };
+            button_face(&mut out.b, &self.kit(), key, rect, radius, kind, live);
         } else if skin.tint {
             out.b.rect(key, rect, &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(radius));
         } else if enabled {
             let fill = match skin.hover {
-                Hover::Glow => {
-                    let amount = self.look.glow_of(ctl);
-                    (amount > 0.0).then(|| faded(self.colour(self.c.side_hover_band), amount))
-                }
+                Hover::Glow if amount > 0.0 => Some(faded(self.colour(self.c.side_hover_band), amount)),
                 Hover::Fill if self.look.pressed == Some(ctl) => Some(self.colour(self.c.shell_press_ground)),
-                Hover::Fill if self.look.hovered == Some(ctl) || self.speed_open(ctl) => Some(self.colour(self.c.shell_hover_ground)),
+                Hover::Fill if self.speed_open(ctl) => Some(self.colour(self.c.shell_hover_ground)),
+                Hover::Fill if amount > 0.0 => Some(faded(self.colour(self.c.shell_hover_ground), amount)),
                 Hover::Close if self.look.hovered == Some(ctl) => Some(self.colour(self.c.shell_close_ground)),
                 _ => None,
             };
@@ -433,7 +407,7 @@ impl Painter<'_> {
             let ground = if pressed { c.shell_press_ground } else { c.button_hover_band };
             b.rect(key.child("column"), r, &RectStyle::fill(self.colour(ground)).radius(c.speed_column_radius * self.s));
         }
-        let height = c.speed_step_height * if pressed { c.speed_press_scale_ratio } else { 1.0 };
+        let height = c.speed_step_height * if pressed && !self.reduced { c.speed_press_scale_ratio } else { 1.0 };
         let (cx, cy) = (mid(column.x0, column.x1), mid(column.y0, column.y1));
         let bar = self.r(Rect::new(cx - half(c.speed_step_width), cy - half(height), cx + half(c.speed_step_width), cy + half(height)));
         let radius = c.speed_step_radius * self.s;
@@ -516,15 +490,10 @@ impl Painter<'_> {
         }
         match plane {
             Plane::Bar => {
-                match (self.laid.rule, self.laid.edge) {
-                    (Some(rule), Some(edge)) => self.join(&mut out.b, rule, edge),
-                    (rule, edge) => {
-                        for (name, line) in [("main-rule", rule), ("side-edge", edge)] {
-                            if let Some(line) = line {
-                                self.divider(&mut out.b, Key::of(name), line);
-                            }
-                        }
-                    }
+                if let Some(side) = self.laid.side.filter(|_| !self.laid.floating()) {
+                    self.join(&mut out.b, side);
+                } else if let Some(rule) = self.laid.rule {
+                    self.divider(&mut out.b, Key::of("main-rule"), rule);
                 }
                 if let (Some(timeline), Some(rect)) = (&self.model.timeline, self.laid.line) {
                     self.track(&mut out, timeline, rect);

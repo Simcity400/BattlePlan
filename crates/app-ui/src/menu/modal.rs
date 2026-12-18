@@ -10,7 +10,6 @@ use crate::components::{self as kit_ui, Kit, PopoverScope};
 
 #[derive(Clone, Copy, Debug)]
 struct Session {
-    opened_at: f64,
     last_frame: u64,
     opener: Option<Id>,
 }
@@ -95,14 +94,6 @@ pub fn after_frame(ctx: &egui::Context) {
     }
 }
 
-pub fn fade_out(ctx: &egui::Context, kit: &Kit, id: Id) {
-    let open = ctx.data(|data| data.get_temp::<Session>(session_key(id))).is_some();
-    closed(ctx, id);
-    if open {
-        super::host::ghost(ctx, kit, id);
-    }
-}
-
 pub fn fitted(ctx: &egui::Context, kit: &Kit, most: Vec2) -> Vec2 {
     let edge = kit.c.popover_edge;
     let room = ctx.content_rect().size() - Vec2::splat(edge + edge);
@@ -113,25 +104,12 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
     let kit = kit.floating();
     let c = kit.c;
     let frame_nr = ctx.cumulative_frame_nr();
-    let now = ctx.input(|input| input.time);
     let session_key = session_key(modal.id);
     let previous = ctx.data(|data| data.get_temp::<Session>(session_key));
     let just_opened = previous.is_none_or(|s| s.last_frame.saturating_add(1) < frame_nr);
     let opener = if just_opened { ctx.memory(|memory| memory.focused()) } else { previous.and_then(|s| s.opener) };
-    let opened_at = if just_opened { now + super::host::ghost_left(ctx, None).unwrap_or(0.0) } else { previous.map_or(now, |s| s.opened_at) };
-    let in_seconds = f64::from(kit.tokens.motion.overlay_in.seconds());
-    let (opacity, rise) = if kit.reduced || in_seconds <= 0.0 {
-        (1.0, 0.0)
-    } else {
-        let elapsed = (now - opened_at).max(0.0);
-        if elapsed < in_seconds {
-            ctx.request_repaint();
-            let eased = kit.tokens.motion.overlay_in.progress(elapsed as f32);
-            (eased, c.modal_in_offset * (1.0 - eased))
-        } else {
-            (1.0, 0.0)
-        }
-    };
+    let opacity = super::host::opening(ctx, &kit, modal.id);
+    let rise = c.modal_in_offset * (1.0 - opacity);
     let viewport = ctx.content_rect();
     let typing = ctx.memory(|memory| memory.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some());
     let backdrop = egui::Area::new(modal.id.with("backdrop")).order(egui::Order::Middle).fixed_pos(viewport.min).constrain(false).show(ctx, |ui| ui.interact(viewport, modal.id.with("backdrop hit"), egui::Sense::CLICK));
@@ -152,7 +130,7 @@ pub fn modal<R>(ctx: &egui::Context, kit: &Kit, modal: &Modal<'_>, add: impl FnO
     } else {
         ctx.memory_mut(|memory| memory.set_modal_layer(backdrop.response.layer_id));
         ctx.data_mut(|data| {
-            data.insert_temp(session_key, Session { opened_at, last_frame: frame_nr, opener });
+            data.insert_temp(session_key, Session { last_frame: frame_nr, opener });
             let open = data.get_temp_mut_or_default::<Vec<Id>>(open_key());
             if !open.contains(&modal.id) {
                 open.push(modal.id);

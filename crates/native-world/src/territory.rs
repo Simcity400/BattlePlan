@@ -36,8 +36,8 @@ pub const BREAKDOWN_RULE_PARAM: ParamSpec = ParamSpec {
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
-    label: "Measure",
-    kind: OptionKind::Choice {
+    label: views::MEASURE,
+    kind: OptionKind::Measure {
         choices: &[("states", "States"), ("provinces", "Provinces"), ("victoryPoints", "Victory Points"), ("area", "Map Area")],
         default: "states",
     },

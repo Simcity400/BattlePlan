@@ -206,7 +206,6 @@ title: Agency Comparison
 body: picture
   region: Agency Comparison
   button: Agency Comparison: choose countries = Every Country
-  button: Agency Comparison: time, Live
   button: Expand Agency Comparison
   button: Configure Agency Comparison
   label: 1 Country
@@ -219,7 +218,6 @@ title: Agency Comparison
 body: picture
   region: Agency Comparison
   button: Agency Comparison: choose countries = Every Country
-  button: Agency Comparison: time, Live
   button: Expand Agency Comparison
   button: Configure Agency Comparison
   label: 1 Country
@@ -288,7 +286,6 @@ title: Agency Upgrades
 body: not-recorded
 reason: The recording holds no intelligence agency reading for this country at this hour
   region: Agency Upgrades
-  image: Agency Upgrades
   button: Agency Upgrades: choose countries = Zedland
   button: Agency Upgrades: time, Live
   button: Expand Agency Upgrades
@@ -299,7 +296,6 @@ title: Agency Upgrades
 body: not-recorded
 reason: The recording holds no intelligence agency reading for this country at this hour
   region: Agency Upgrades
-  image: Agency Upgrades
   button: Agency Upgrades: choose countries = Zedland
   button: Agency Upgrades: time, Live
   button: Expand Agency Upgrades
@@ -353,8 +349,8 @@ reason: The recording holds no intelligence agency reading for this country at t
 title: Air Force Size
 body: picture
   region: Air Force Size
-  button: Air Force Size: measure, Aircraft = Aircraft
   button: Air Force Size: choose countries = Top 10
+  button: Air Force Size: time, Live
   button: Expand Air Force Size
   button: Configure Air Force Size
   status: No Aircraft
@@ -362,8 +358,8 @@ body: picture
 title: Air Force Size
 body: picture
   region: Air Force Size
-  button: Air Force Size: measure, Aircraft = Aircraft
   button: Air Force Size: choose countries = Top 10
+  button: Air Force Size: time, Live
   button: Expand Air Force Size
   button: Configure Air Force Size
   status: No Aircraft
@@ -420,8 +416,8 @@ title: Air Force Size
 body: not-recorded
 reason: Air force totals are not available at this hour
   region: Air Force Size
-  button: Air Force Size: measure, Aircraft = Aircraft
   button: Air Force Size: choose countries = Top 10
+  button: Air Force Size: time, Live
   button: Expand Air Force Size
   button: Configure Air Force Size
   status: 
@@ -430,8 +426,8 @@ title: Air Force Size
 body: not-recorded
 reason: Air force totals are not available at this hour
   region: Air Force Size
-  button: Air Force Size: measure, Aircraft = Aircraft
   button: Air Force Size: choose countries = Top 10
+  button: Air Force Size: time, Live
   button: Expand Air Force Size
   button: Configure Air Force Size
   status: 
@@ -492,8 +488,8 @@ title: Air Force Size
 body: not-recorded
 reason: Air force totals are not available at this hour
   region: Air Force Size
-  button: Air Force Size: measure, Aircraft = Aircraft
   button: Air Force Size: choose countries = Top 10
+  button: Air Force Size: time, Live
   button: Expand Air Force Size
   button: Configure Air Force Size
   status: 
@@ -502,8 +498,8 @@ title: Air Force Size
 body: not-recorded
 reason: Air force totals are not available at this hour
   region: Air Force Size
-  button: Air Force Size: measure, Aircraft = Aircraft
   button: Air Force Size: choose countries = Top 10
+  button: Air Force Size: time, Live
   button: Expand Air Force Size
   button: Configure Air Force Size
   status: 
@@ -564,7 +560,6 @@ title: Air Kills & Losses
 body: picture
   region: Air Kills & Losses
   button: Air Kills & Losses: choose countries = Top 10
-  button: Air Kills & Losses: time, Live
   button: Expand Air Kills & Losses
   button: Configure Air Kills & Losses
   status: No Country Above Zero
@@ -573,7 +568,6 @@ title: Air Kills & Losses
 body: picture
   region: Air Kills & Losses
   button: Air Kills & Losses: choose countries = Top 10
-  button: Air Kills & Losses: time, Live
   button: Expand Air Kills & Losses
   button: Configure Air Kills & Losses
   status: No Country Above Zero
@@ -625,7 +619,7 @@ body: picture
 title: Air Kills & Losses
 body: picture
   region: Air Kills & Losses
-  button: Air Kills & Losses: measure, Losses = Losses
+  button: Air Kills & Losses: choose countries = Top 10
   button: Expand Air Kills & Losses
   button: Configure Air Kills & Losses
   status: No Country Above Zero
@@ -633,7 +627,7 @@ body: picture
 title: Air Kills & Losses
 body: picture
   region: Air Kills & Losses
-  button: Air Kills & Losses: measure, Losses = Losses
+  button: Air Kills & Losses: choose countries = Top 10
   button: Expand Air Kills & Losses
   button: Configure Air Kills & Losses
   status: No Country Above Zero
@@ -690,7 +684,6 @@ title: Air Kills & Losses
 body: picture
   region: Air Kills & Losses
   button: Air Kills & Losses: choose countries = Top 10
-  button: Air Kills & Losses: time, Live
   button: Expand Air Kills & Losses
   button: Configure Air Kills & Losses
   chart: Air Kills & Losses: 2 series, Hour 0 – Hour 24 @24
@@ -701,7 +694,6 @@ title: Air Kills & Losses
 body: picture
   region: Air Kills & Losses
   button: Air Kills & Losses: choose countries = Top 10
-  button: Air Kills & Losses: time, Live
   button: Expand Air Kills & Losses
   button: Configure Air Kills & Losses
   chart: Air Kills & Losses: 2 series, Hour 0 – Hour 48 @48
@@ -955,19 +947,23 @@ reason: Per-side air superiority is not available at this hour
 title: Air Superiority
 body: picture
   region: Air Superiority
-  button: Air Superiority: measure, Regions = Regions
+  image: Air Superiority
   button: Air Superiority: choose countries = Zedland
+  button: Air Superiority: time, Live
   button: Expand Air Superiority
   button: Configure Air Superiority
+  label: Regions
   status: No Air Activity
 ## air-superiority/timeline | least | last
 title: Air Superiority
 body: picture
   region: Air Superiority
-  button: Air Superiority: measure, Regions = Regions
+  image: Air Superiority
   button: Air Superiority: choose countries = Zedland
+  button: Air Superiority: time, Live
   button: Expand Air Superiority
   button: Configure Air Superiority
+  label: Regions
   status: No Air Activity
 ## air-superiority/timeline | normal | middle
 title: Air Superiority
@@ -1021,19 +1017,23 @@ body: picture
 title: Air Superiority
 body: picture
   region: Air Superiority
-  button: Air Superiority: measure, Regions = Regions
+  image: Air Superiority
+  button: Air Superiority view: Timeline By Side
   button: Air Superiority: time, Live
   button: Expand Air Superiority
   button: Configure Air Superiority
+  label: Regions
   status: No Air Activity
 ## air-superiority/timeline-sides | least | last
 title: Air Superiority
 body: picture
   region: Air Superiority
-  button: Air Superiority: measure, Regions = Regions
+  image: Air Superiority
+  button: Air Superiority view: Timeline By Side
   button: Air Superiority: time, Live
   button: Expand Air Superiority
   button: Configure Air Superiority
+  label: Regions
   status: No Air Activity
 ## air-superiority/timeline-sides | normal | middle
 title: Air Superiority
@@ -1217,22 +1217,26 @@ reason: This was not available at this hour
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Line Battalions = Line Battalions
+  image: Army Size
   button: Army Size: choose countries = Zedland
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 7 Battalions
+  label: Line Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 24 @24
   series: Striders = 7 @1
 ## army-size/breakdown | least | last
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Line Battalions = Line Battalions
+  image: Army Size
   button: Army Size: choose countries = Zedland
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 7 Battalions
+  label: Line Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 48 @48
   series: Striders = 7 @1
 ## army-size/breakdown | normal | middle
@@ -1247,6 +1251,7 @@ body: picture
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 7 Battalions
+  label: Line Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 24 @24
   series: Striders = 7 @1
 ## army-size/breakdown | normal | last
@@ -1261,6 +1266,7 @@ body: picture
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 7 Battalions
+  label: Line Battalions
   chart: Line Battalions: 1 series, Hour 0 – Hour 48 @48
   series: Striders = 7 @1
 ## army-size/breakdown | expanded | middle
@@ -1295,10 +1301,12 @@ body: picture
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Fielded Manpower = Fielded Manpower
+  image: Army Size
+  button: Army Size: choose countries = Top 10
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
-  label: Manpower
+  label: Fielded Manpower
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1306,10 +1314,12 @@ body: picture
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Fielded Manpower = Fielded Manpower
+  image: Army Size
+  button: Army Size: choose countries = Top 10
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
-  label: Manpower
+  label: Fielded Manpower
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1324,7 +1334,6 @@ body: picture
   button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
-  label: Manpower
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1339,7 +1348,6 @@ body: picture
   button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
-  label: Manpower
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1354,7 +1362,6 @@ body: picture
   button: Army Size: time, Live
   button: Restore Army Size
   button: Configure Army Size
-  label: Manpower
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1369,7 +1376,6 @@ body: picture
   button: Army Size: time, Live
   button: Restore Army Size
   button: Configure Army Size
-  label: Manpower
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1377,12 +1383,13 @@ body: picture
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Line Battalions = Line Battalions
+  image: Army Size
   button: Army Size: choose countries = Top 10
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 14 Battalions
-  label: 2 Countries
+  label: 2 Countries · Line Battalions
   list:  @24
   list-item: Bexmark = Line Battalions 7, Striders 7 (100%) @24
   list-item: Zedland = Line Battalions 7, Striders 7 (100%) @24
@@ -1391,12 +1398,13 @@ body: picture
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Line Battalions = Line Battalions
+  image: Army Size
   button: Army Size: choose countries = Top 10
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 14 Battalions
-  label: 2 Countries
+  label: 2 Countries · Line Battalions
   list:  @48
   list-item: Bexmark = Line Battalions 7, Striders 7 (100%) @48
   list-item: Zedland = Line Battalions 7, Striders 7 (100%) @48
@@ -1473,11 +1481,13 @@ body: picture
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Fielded Manpower = Fielded Manpower
+  image: Army Size
+  button: Army Size: choose countries = Top 10
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 2,000 Manpower
-  label: 2 Countries
+  label: 2 Countries · Fielded Manpower
   list:  @24
   list-item: Bexmark = 1,000 @24
   list-item: Zedland = 1,000 @24
@@ -1485,11 +1495,13 @@ body: picture
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Fielded Manpower = Fielded Manpower
+  image: Army Size
+  button: Army Size: choose countries = Top 10
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 2,000 Manpower
-  label: 2 Countries
+  label: 2 Countries · Fielded Manpower
   list:  @48
   list-item: Bexmark = 1,000 @48
   list-item: Zedland = 1,000 @48
@@ -1561,11 +1573,13 @@ body: picture
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Fielded Manpower = Fielded Manpower
+  image: Army Size
+  button: Army Size: choose countries = Top 10
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 2,000 Manpower
-  label: 2 Countries
+  label: 2 Countries · Fielded Manpower
   table: Table @24
   column-header: Country = sortable @24
   column-header: Fielded Manpower = sorted descending @24
@@ -1580,11 +1594,13 @@ body: picture
 title: Army Size
 body: picture
   region: Army Size
-  button: Army Size: measure, Fielded Manpower = Fielded Manpower
+  image: Army Size
+  button: Army Size: choose countries = Top 10
+  button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
   label: Total = Total 2,000 Manpower
-  label: 2 Countries
+  label: 2 Countries · Fielded Manpower
   table: Table @48
   column-header: Country = sortable @48
   column-header: Fielded Manpower = sorted descending @48
@@ -1701,7 +1717,6 @@ body: picture
   region: Autonomy
   image: Autonomy
   button: Autonomy: choose countries = Every Country
-  button: Autonomy view: Lines
   button: Autonomy: time, Live
   button: Expand Autonomy
   button: Configure Autonomy
@@ -1712,7 +1727,6 @@ body: picture
   region: Autonomy
   image: Autonomy
   button: Autonomy: choose countries = Every Country
-  button: Autonomy view: Lines
   button: Autonomy: time, Live
   button: Expand Autonomy
   button: Configure Autonomy
@@ -1767,7 +1781,6 @@ body: picture
   region: Autonomy
   image: Autonomy
   button: Autonomy: choose countries = Every Country
-  button: Autonomy view: Meters
   button: Autonomy: time, Live
   button: Expand Autonomy
   button: Configure Autonomy
@@ -1780,7 +1793,6 @@ body: picture
   region: Autonomy
   image: Autonomy
   button: Autonomy: choose countries = Every Country
-  button: Autonomy view: Meters
   button: Autonomy: time, Live
   button: Expand Autonomy
   button: Configure Autonomy
@@ -1843,7 +1855,6 @@ body: picture
 title: Balance Of Power
 body: picture
   region: Balance Of Power
-  image: Balance Of Power
   button: Balance Of Power: choose countries = Zedland
   button: Balance Of Power: time, Live
   button: Expand Balance Of Power
@@ -1853,7 +1864,6 @@ body: picture
 title: Balance Of Power
 body: picture
   region: Balance Of Power
-  image: Balance Of Power
   button: Balance Of Power: choose countries = Zedland
   button: Balance Of Power: time, Live
   button: Expand Balance Of Power
@@ -1923,6 +1933,7 @@ reason: Bombing damage is not available at this hour
   image: Bombing Damage Breakdown
   button: Bombing Damage Breakdown: measure, Damage Suffered = Damage Suffered
   button: Bombing Damage Breakdown: choose countries = Zedland
+  button: Bombing Damage Breakdown view: Mosaic
   button: Bombing Damage Breakdown: time, Live
   button: Expand Bombing Damage Breakdown
   button: Configure Bombing Damage Breakdown
@@ -1935,6 +1946,7 @@ reason: Bombing damage is not available at this hour
   image: Bombing Damage Breakdown
   button: Bombing Damage Breakdown: measure, Damage Suffered = Damage Suffered
   button: Bombing Damage Breakdown: choose countries = Zedland
+  button: Bombing Damage Breakdown view: Mosaic
   button: Bombing Damage Breakdown: time, Live
   button: Expand Bombing Damage Breakdown
   button: Configure Bombing Damage Breakdown
@@ -1989,6 +2001,7 @@ reason: Bombing damage is not available at this hour
   image: Bombing Damage Breakdown
   button: Bombing Damage Breakdown: measure, Damage Suffered = Damage Suffered
   button: Bombing Damage Breakdown: choose countries = Zedland
+  button: Bombing Damage Breakdown view: Parts
   button: Bombing Damage Breakdown: time, Live
   button: Expand Bombing Damage Breakdown
   button: Configure Bombing Damage Breakdown
@@ -2001,6 +2014,7 @@ reason: Bombing damage is not available at this hour
   image: Bombing Damage Breakdown
   button: Bombing Damage Breakdown: measure, Damage Suffered = Damage Suffered
   button: Bombing Damage Breakdown: choose countries = Zedland
+  button: Bombing Damage Breakdown view: Parts
   button: Bombing Damage Breakdown: time, Live
   button: Expand Bombing Damage Breakdown
   button: Configure Bombing Damage Breakdown
@@ -2055,6 +2069,7 @@ reason: Bombing damage is not available at this hour
   image: Bombing Damage Breakdown
   button: Bombing Damage Breakdown: measure, Damage Suffered = Damage Suffered
   button: Bombing Damage Breakdown: choose countries = Zedland
+  button: Bombing Damage Breakdown view: Ring
   button: Bombing Damage Breakdown: time, Live
   button: Expand Bombing Damage Breakdown
   button: Configure Bombing Damage Breakdown
@@ -2067,6 +2082,7 @@ reason: Bombing damage is not available at this hour
   image: Bombing Damage Breakdown
   button: Bombing Damage Breakdown: measure, Damage Suffered = Damage Suffered
   button: Bombing Damage Breakdown: choose countries = Zedland
+  button: Bombing Damage Breakdown view: Ring
   button: Bombing Damage Breakdown: time, Live
   button: Expand Bombing Damage Breakdown
   button: Configure Bombing Damage Breakdown
@@ -2102,7 +2118,6 @@ title: Bombing Damage
 body: picture
   region: Bombing Damage
   button: Bombing Damage: choose countries = Top 10
-  button: Bombing Damage: time, Live
   button: Expand Bombing Damage
   button: Configure Bombing Damage
   status: No Country Above Zero
@@ -2111,7 +2126,6 @@ title: Bombing Damage
 body: picture
   region: Bombing Damage
   button: Bombing Damage: choose countries = Top 10
-  button: Bombing Damage: time, Live
   button: Expand Bombing Damage
   button: Configure Bombing Damage
   status: No Country Above Zero
@@ -2284,7 +2298,6 @@ title: Casualties Between Countries
 body: not-recorded
 reason: Casualties between countries are not available at this hour
   region: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Zedland
   button: Expand Casualties Between Countries
   button: Configure Casualties Between Countries
   status: 
@@ -2293,7 +2306,6 @@ title: Casualties Between Countries
 body: not-recorded
 reason: Casualties between countries are not available at this hour
   region: Casualties Between Countries
-  button: Casualties Between Countries: choose countries = Zedland
   button: Expand Casualties Between Countries
   button: Configure Casualties Between Countries
   status: 
@@ -2350,6 +2362,7 @@ title: Casualties Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
   region: Casualties Breakdown
+  button: Casualties Breakdown: choose countries = Zedland
   button: Expand Casualties Breakdown
   button: Configure Casualties Breakdown
   status: 
@@ -2358,6 +2371,7 @@ title: Casualties Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
   region: Casualties Breakdown
+  button: Casualties Breakdown: choose countries = Zedland
   button: Expand Casualties Breakdown
   button: Configure Casualties Breakdown
   status: 
@@ -2418,6 +2432,7 @@ title: Casualties Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
   region: Casualties Breakdown
+  button: Casualties Breakdown: choose countries = Zedland
   button: Expand Casualties Breakdown
   button: Configure Casualties Breakdown
   status: 
@@ -2426,6 +2441,7 @@ title: Casualties Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
   region: Casualties Breakdown
+  button: Casualties Breakdown: choose countries = Zedland
   button: Expand Casualties Breakdown
   button: Configure Casualties Breakdown
   status: 
@@ -2486,6 +2502,7 @@ title: Casualties Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
   region: Casualties Breakdown
+  button: Casualties Breakdown: choose countries = Zedland
   button: Expand Casualties Breakdown
   button: Configure Casualties Breakdown
   status: 
@@ -2494,6 +2511,7 @@ title: Casualties Breakdown
 body: not-recorded
 reason: War casualties were not recorded at this hour
   region: Casualties Breakdown
+  button: Casualties Breakdown: choose countries = Zedland
   button: Expand Casualties Breakdown
   button: Configure Casualties Breakdown
   status: 
@@ -2875,7 +2893,6 @@ reason: country identity or politics coverage unavailable
 title: Command Power
 body: picture
   region: Command Power
-  image: Command Power
   button: Command Power: choose countries = Zedland
   button: Command Power: time, Live
   button: Expand Command Power
@@ -2886,7 +2903,6 @@ body: picture
 title: Command Power
 body: picture
   region: Command Power
-  image: Command Power
   button: Command Power: choose countries = Zedland
   button: Command Power: time, Live
   button: Expand Command Power
@@ -2941,7 +2957,6 @@ body: picture
 title: Construction Log
 body: picture
   region: Construction Log
-  image: Construction Log
   button: Construction Log: choose countries = Zedland
   button: Construction Log: time, Live
   button: Expand Construction Log
@@ -2951,7 +2966,6 @@ body: picture
 title: Construction Log
 body: picture
   region: Construction Log
-  image: Construction Log
   button: Construction Log: choose countries = Zedland
   button: Construction Log: time, Live
   button: Expand Construction Log
@@ -3205,19 +3219,23 @@ body: picture
 title: Convoy Health
 body: picture
   region: Convoy Health
-  button: Convoy Health: measure, Sea Regions = Sea Regions
+  image: Convoy Health
   button: Convoy Health: choose countries = Zedland
+  button: Convoy Health: time, Live
   button: Expand Convoy Health
   button: Configure Convoy Health
+  label: Sea Regions
   status: No Data At This Date
 ## convoy-health/default | least | last
 title: Convoy Health
 body: picture
   region: Convoy Health
-  button: Convoy Health: measure, Sea Regions = Sea Regions
+  image: Convoy Health
   button: Convoy Health: choose countries = Zedland
+  button: Convoy Health: time, Live
   button: Expand Convoy Health
   button: Configure Convoy Health
+  label: Sea Regions
   status: No Data At This Date
 ## convoy-health/default | normal | middle
 title: Convoy Health
@@ -3329,7 +3347,6 @@ body: picture
   region: Decryption
   image: Decryption
   button: Decryption: choose countries = Every Country
-  button: Decryption view: Ciphers
   button: Decryption: time, Live
   button: Expand Decryption
   button: Configure Decryption
@@ -3340,7 +3357,6 @@ body: picture
   region: Decryption
   image: Decryption
   button: Decryption: choose countries = Every Country
-  button: Decryption view: Ciphers
   button: Decryption: time, Live
   button: Expand Decryption
   button: Configure Decryption
@@ -3395,7 +3411,6 @@ body: picture
   region: Decryption
   image: Decryption
   button: Decryption: choose countries = Every Country
-  button: Decryption view: Who Reads Whom
   button: Decryption: time, Live
   button: Expand Decryption
   button: Configure Decryption
@@ -3410,7 +3425,6 @@ body: picture
   region: Decryption
   image: Decryption
   button: Decryption: choose countries = Every Country
-  button: Decryption view: Who Reads Whom
   button: Decryption: time, Live
   button: Expand Decryption
   button: Configure Decryption
@@ -3489,7 +3503,8 @@ body: not-here
 says: No Designs
 control: Choose Designs
   region: Design Comparison
-  button: Design Comparison: measure, Designs = Designs
+  button: Design Comparison: choose countries = Zedland
+  button: Design Comparison: time, Live
   button: Expand Design Comparison
   button: Configure Design Comparison
   status: No Designs
@@ -3500,7 +3515,8 @@ body: not-here
 says: No Designs
 control: Choose Designs
   region: Design Comparison
-  button: Design Comparison: measure, Designs = Designs
+  button: Design Comparison: choose countries = Zedland
+  button: Design Comparison: time, Live
   button: Expand Design Comparison
   button: Configure Design Comparison
   status: No Designs
@@ -4019,7 +4035,6 @@ control: Choose A Division
 title: Division Templates
 body: picture
   region: Division Templates
-  image: Division Templates
   button: Division Templates: choose countries = Zedland
   button: Division Templates: time, Live
   button: Expand Division Templates
@@ -4029,7 +4044,6 @@ body: picture
 title: Division Templates
 body: picture
   region: Division Templates
-  image: Division Templates
   button: Division Templates: choose countries = Zedland
   button: Division Templates: time, Live
   button: Expand Division Templates
@@ -4328,7 +4342,6 @@ title: Dockyards & Repairs
 body: picture
   region: Dockyards & Repairs
   button: Dockyards & Repairs: choose countries = Zedland
-  button: Dockyards & Repairs: time, Live
   button: Expand Dockyards & Repairs
   button: Configure Dockyards & Repairs
   status: No Repair Ports
@@ -4337,7 +4350,6 @@ title: Dockyards & Repairs
 body: picture
   region: Dockyards & Repairs
   button: Dockyards & Repairs: choose countries = Zedland
-  button: Dockyards & Repairs: time, Live
   button: Expand Dockyards & Repairs
   button: Configure Dockyards & Repairs
   status: No Repair Ports
@@ -4385,7 +4397,6 @@ body: picture
 title: Doctrine Mastery
 body: picture
   region: Doctrine Mastery
-  image: Doctrine Mastery
   button: Doctrine Mastery: choose countries = Zedland
   button: Doctrine Mastery: time, Live
   button: Expand Doctrine Mastery
@@ -4396,7 +4407,6 @@ body: picture
 title: Doctrine Mastery
 body: picture
   region: Doctrine Mastery
-  image: Doctrine Mastery
   button: Doctrine Mastery: choose countries = Zedland
   button: Doctrine Mastery: time, Live
   button: Expand Doctrine Mastery
@@ -4714,7 +4724,8 @@ title: Equipment Losses
 body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: choose countries = Zedland
+  button: Equipment Losses: time, Live
   button: Expand Equipment Losses
   button: Configure Equipment Losses
   status: 
@@ -4723,7 +4734,8 @@ title: Equipment Losses
 body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: choose countries = Zedland
+  button: Equipment Losses: time, Live
   button: Expand Equipment Losses
   button: Configure Equipment Losses
   status: 
@@ -4784,7 +4796,8 @@ title: Equipment Losses
 body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: choose countries = Zedland
+  button: Equipment Losses: time, Live
   button: Expand Equipment Losses
   button: Configure Equipment Losses
   status: 
@@ -4793,7 +4806,8 @@ title: Equipment Losses
 body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: choose countries = Zedland
+  button: Equipment Losses: time, Live
   button: Expand Equipment Losses
   button: Configure Equipment Losses
   status: 
@@ -4854,7 +4868,8 @@ title: Equipment Losses
 body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: choose countries = Zedland
+  button: Equipment Losses: time, Live
   button: Expand Equipment Losses
   button: Configure Equipment Losses
   status: 
@@ -4863,7 +4878,8 @@ title: Equipment Losses
 body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: choose countries = Zedland
+  button: Equipment Losses: time, Live
   button: Expand Equipment Losses
   button: Configure Equipment Losses
   status: 
@@ -5230,7 +5246,6 @@ title: Equipment Stockpile
 body: picture
   region: Equipment Stockpile
   button: Equipment Stockpile: choose countries = Zedland
-  button: Equipment Stockpile: time, Live
   button: Expand Equipment Stockpile
   button: Configure Equipment Stockpile
   status: No Equipment In Stockpile
@@ -5239,7 +5254,6 @@ title: Equipment Stockpile
 body: picture
   region: Equipment Stockpile
   button: Equipment Stockpile: choose countries = Zedland
-  button: Equipment Stockpile: time, Live
   button: Expand Equipment Stockpile
   button: Configure Equipment Stockpile
   status: No Equipment In Stockpile
@@ -5291,7 +5305,7 @@ body: picture
 title: Equipment Stockpile
 body: picture
   region: Equipment Stockpile
-  button: Equipment Stockpile: measure, Stored = Stored
+  button: Equipment Stockpile: choose countries = Zedland
   button: Expand Equipment Stockpile
   button: Configure Equipment Stockpile
   status: No Stored
@@ -5299,7 +5313,7 @@ body: picture
 title: Equipment Stockpile
 body: picture
   region: Equipment Stockpile
-  button: Equipment Stockpile: measure, Stored = Stored
+  button: Equipment Stockpile: choose countries = Zedland
   button: Expand Equipment Stockpile
   button: Configure Equipment Stockpile
   status: No Stored
@@ -5356,7 +5370,6 @@ title: Espionage Operations
 body: picture
   region: Espionage Operations
   button: Espionage Operations: choose countries = Zedland
-  button: Espionage Operations: time, Live
   button: Expand Espionage Operations
   button: Configure Espionage Operations
   status: No Espionage Operations
@@ -5365,7 +5378,6 @@ title: Espionage Operations
 body: picture
   region: Espionage Operations
   button: Espionage Operations: choose countries = Zedland
-  button: Espionage Operations: time, Live
   button: Expand Espionage Operations
   button: Configure Espionage Operations
   status: No Espionage Operations
@@ -5475,13 +5487,11 @@ body: picture
   region: Event Feed
   image: Event Feed
   button: Event Feed: choose countries = Every Country
-  button: Event Feed view: Cards
   button: Event Feed: time, Live
   button: Expand Event Feed
   button: Configure Event Feed
   table: Event feed @24
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @24
@@ -5491,13 +5501,11 @@ body: picture
   region: Event Feed
   image: Event Feed
   button: Event Feed: choose countries = Every Country
-  button: Event Feed view: Cards
   button: Event Feed: time, Live
   button: Expand Event Feed
   button: Configure Event Feed
   table: Event feed @48
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @48
@@ -5513,7 +5521,6 @@ body: picture
   button: Configure Event Feed
   table: Event feed @24
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @24
@@ -5529,7 +5536,6 @@ body: picture
   button: Configure Event Feed
   table: Event feed @48
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @48
@@ -5545,7 +5551,6 @@ body: picture
   button: Configure Event Feed
   table: Event feed @24
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @24
@@ -5561,7 +5566,6 @@ body: picture
   button: Configure Event Feed
   table: Event feed @48
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @48
@@ -5571,13 +5575,11 @@ body: picture
   region: Event Feed
   image: Event Feed
   button: Event Feed: choose countries = Every Country
-  button: Event Feed view: Day
   button: Event Feed: time, Live
   button: Expand Event Feed
   button: Configure Event Feed
   table: Event feed @24
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @24
@@ -5587,13 +5589,11 @@ body: picture
   region: Event Feed
   image: Event Feed
   button: Event Feed: choose countries = Every Country
-  button: Event Feed view: Day
   button: Event Feed: time, Live
   button: Expand Event Feed
   button: Configure Event Feed
   table: Event feed @48
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @48
@@ -5609,7 +5609,6 @@ body: picture
   button: Configure Event Feed
   table: Event feed @24
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @24
@@ -5625,7 +5624,6 @@ body: picture
   button: Configure Event Feed
   table: Event feed @48
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @48
@@ -5641,7 +5639,6 @@ body: picture
   button: Configure Event Feed
   table: Event feed @24
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @24
@@ -5657,7 +5654,6 @@ body: picture
   button: Configure Event Feed
   table: Event feed @48
   row: Nuclear Strike:  =  @2147483647
-  row: Became Subject: Bexmark · Zedland =  @0
   row:  Declares War =  @0
   row: Nuclear Strike:  =  @-1
   row: Nuclear Strike:  =  @48
@@ -5726,7 +5722,9 @@ title: Faction Goals
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Goals
+  image: Faction Goals
   button: Faction Goals: measure, Choose A Faction = Choose A Faction
+  button: Faction Goals: time, Live
   button: Expand Faction Goals
   button: Configure Faction Goals
   status: 
@@ -5735,7 +5733,9 @@ title: Faction Goals
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Goals
+  image: Faction Goals
   button: Faction Goals: measure, Choose A Faction = Choose A Faction
+  button: Faction Goals: time, Live
   button: Expand Faction Goals
   button: Configure Faction Goals
   status: 
@@ -5788,6 +5788,7 @@ title: Faction Pooled Strength
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Pooled Strength
+  button: Faction Pooled Strength: time, Live
   button: Expand Faction Pooled Strength
   button: Configure Faction Pooled Strength
   status: 
@@ -5796,6 +5797,7 @@ title: Faction Pooled Strength
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Pooled Strength
+  button: Faction Pooled Strength: time, Live
   button: Expand Faction Pooled Strength
   button: Configure Faction Pooled Strength
   status: 
@@ -5852,6 +5854,7 @@ title: Faction Pooled Strength
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Pooled Strength
+  button: Faction Pooled Strength: time, Live
   button: Expand Faction Pooled Strength
   button: Configure Faction Pooled Strength
   status: 
@@ -5860,6 +5863,7 @@ title: Faction Pooled Strength
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Pooled Strength
+  button: Faction Pooled Strength: time, Live
   button: Expand Faction Pooled Strength
   button: Configure Faction Pooled Strength
   status: 
@@ -5916,6 +5920,7 @@ title: Faction Pooled Strength
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Pooled Strength
+  button: Faction Pooled Strength: time, Live
   button: Expand Faction Pooled Strength
   button: Configure Faction Pooled Strength
   status: 
@@ -5924,6 +5929,7 @@ title: Faction Pooled Strength
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Pooled Strength
+  button: Faction Pooled Strength: time, Live
   button: Expand Faction Pooled Strength
   button: Configure Faction Pooled Strength
   status: 
@@ -5980,6 +5986,7 @@ title: Faction Pooled Strength
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Pooled Strength
+  button: Faction Pooled Strength: time, Live
   button: Expand Faction Pooled Strength
   button: Configure Faction Pooled Strength
   status: 
@@ -5988,6 +5995,7 @@ title: Faction Pooled Strength
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Pooled Strength
+  button: Faction Pooled Strength: time, Live
   button: Expand Faction Pooled Strength
   button: Configure Faction Pooled Strength
   status: 
@@ -6043,7 +6051,8 @@ reason: Faction memberships are not available at this hour
 title: Faction Strength
 body: picture
   region: Faction Strength
-  button: Faction Strength: measure, Factories = Factories
+  image: Faction Strength
+  button: Faction Strength: time, Live
   button: Expand Faction Strength
   button: Configure Faction Strength
   status: No Available Factories
@@ -6051,7 +6060,8 @@ body: picture
 title: Faction Strength
 body: picture
   region: Faction Strength
-  button: Faction Strength: measure, Factories = Factories
+  image: Faction Strength
+  button: Faction Strength: time, Live
   button: Expand Faction Strength
   button: Configure Faction Strength
   status: No Available Factories
@@ -6104,7 +6114,8 @@ title: Faction Strength
 body: not-recorded
 reason: This was not available at this hour
   region: Faction Strength
-  button: Faction Strength: measure, Factories = Factories
+  image: Faction Strength
+  button: Faction Strength: time, Live
   button: Expand Faction Strength
   button: Configure Faction Strength
   status: 
@@ -6113,7 +6124,8 @@ title: Faction Strength
 body: not-recorded
 reason: This was not available at this hour
   region: Faction Strength
-  button: Faction Strength: measure, Factories = Factories
+  image: Faction Strength
+  button: Faction Strength: time, Live
   button: Expand Faction Strength
   button: Configure Faction Strength
   status: 
@@ -6170,6 +6182,7 @@ title: Faction Upgrades & Rules
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Upgrades & Rules
+  button: Faction Upgrades & Rules: time, Live
   button: Expand Faction Upgrades & Rules
   button: Configure Faction Upgrades & Rules
   status: 
@@ -6178,6 +6191,7 @@ title: Faction Upgrades & Rules
 body: not-recorded
 reason: Faction memberships are not available at this hour
   region: Faction Upgrades & Rules
+  button: Faction Upgrades & Rules: time, Live
   button: Expand Faction Upgrades & Rules
   button: Configure Faction Upgrades & Rules
   status: 
@@ -6411,10 +6425,12 @@ body: picture
 title: Factories
 body: picture
   region: Factories
-  button: Factories: measure, Available = Available
+  image: Factories
   button: Factories: choose countries = Top 10
+  button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
+  label: Available
   chart: Available: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 15 @24
   series: Bexmark = 9 @24
@@ -6422,10 +6438,12 @@ body: picture
 title: Factories
 body: picture
   region: Factories
-  button: Factories: measure, Available = Available
+  image: Factories
   button: Factories: choose countries = Top 10
+  button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
+  label: Available
   chart: Available: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 16 @48
   series: Bexmark = 10 @48
@@ -6489,12 +6507,13 @@ body: picture
 title: Factories
 body: picture
   region: Factories
-  button: Factories: measure, Available = Available
+  image: Factories
   button: Factories: choose countries = Top 10
+  button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
   label: Total = Total 24 Factories
-  label: 2 Countries
+  label: 2 Countries · Available
   list:  @24
   list-item: Zedland = Factories 15, Arms Works 6 (40%), Slipway 2 (13%), Mill 7 (47%), Received 0 (0%) @24
   list-item: Bexmark = Factories 9, Arms Works 4 (44%), Slipway 1 (11%), Mill 4 (44%), Received 0 (0%) @24
@@ -6505,12 +6524,13 @@ body: picture
 title: Factories
 body: picture
   region: Factories
-  button: Factories: measure, Available = Available
+  image: Factories
   button: Factories: choose countries = Top 10
+  button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
   label: Total = Total 26 Factories
-  label: 2 Countries
+  label: 2 Countries · Available
   list:  @48
   list-item: Zedland = Factories 16, Arms Works 7 (43.75%), Slipway 2 (12.5%), Mill 7 (43.75%), Received 0 (0%) @48
   list-item: Bexmark = Factories 10, Arms Works 5 (50%), Slipway 1 (10%), Mill 4 (40%), Received 0 (0%) @48
@@ -6597,12 +6617,13 @@ body: picture
 title: Factories
 body: picture
   region: Factories
-  button: Factories: measure, Available = Available
+  image: Factories
   button: Factories: choose countries = Top 10
+  button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
   label: Total = Total 24 Factories
-  label: 2 Countries
+  label: 2 Countries · Available
   list:  @24
   list-item: Zedland = 15 @24
   list-item: Bexmark = 9 @24
@@ -6610,12 +6631,13 @@ body: picture
 title: Factories
 body: picture
   region: Factories
-  button: Factories: measure, Available = Available
+  image: Factories
   button: Factories: choose countries = Top 10
+  button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
   label: Total = Total 26 Factories
-  label: 2 Countries
+  label: 2 Countries · Available
   list:  @48
   list-item: Zedland = 16 @48
   list-item: Bexmark = 10 @48
@@ -7405,6 +7427,9 @@ body: not-here
 says: No Commander
 control: Choose A Commander
   region: General Career
+  image: General Career
+  button: General Career: choose countries = Zedland
+  button: General Career: time, Live
   button: Expand General Career
   button: Configure General Career
   status: No Commander
@@ -7415,6 +7440,9 @@ body: not-here
 says: No Commander
 control: Choose A Commander
   region: General Career
+  image: General Career
+  button: General Career: choose countries = Zedland
+  button: General Career: time, Live
   button: Expand General Career
   button: Configure General Career
   status: No Commander
@@ -7485,6 +7513,9 @@ body: not-here
 says: No Commander
 control: Choose A Commander
   region: General Career
+  image: General Career
+  button: General Career: choose countries = Zedland
+  button: General Career: time, Live
   button: Expand General Career
   button: Configure General Career
   status: No Commander
@@ -7495,6 +7526,9 @@ body: not-here
 says: No Commander
 control: Choose A Commander
   region: General Career
+  image: General Career
+  button: General Career: choose countries = Zedland
+  button: General Career: time, Live
   button: Expand General Career
   button: Configure General Career
   status: No Commander
@@ -7624,7 +7658,6 @@ title: Governments In Exile
 body: picture
   region: Governments In Exile
   button: Governments In Exile: choose countries = Every Country
-  button: Governments In Exile: time, Live
   button: Expand Governments In Exile
   button: Configure Governments In Exile
   status: No Governments In Exile
@@ -7633,7 +7666,6 @@ title: Governments In Exile
 body: picture
   region: Governments In Exile
   button: Governments In Exile: choose countries = Every Country
-  button: Governments In Exile: time, Live
   button: Expand Governments In Exile
   button: Configure Governments In Exile
   status: No Governments In Exile
@@ -7681,19 +7713,23 @@ body: picture
 title: Idea Timeline
 body: picture
   region: Idea Timeline
-  button: Idea Timeline: measure, All Categories = All Categories
+  image: Idea Timeline
   button: Idea Timeline: choose countries = Zedland
+  button: Idea Timeline: time, Live
   button: Expand Idea Timeline
   button: Configure Idea Timeline
+  label: All Categories
   status: No Idea Slots Recorded
 ## idea-timeline/default | least | last
 title: Idea Timeline
 body: picture
   region: Idea Timeline
-  button: Idea Timeline: measure, All Categories = All Categories
+  image: Idea Timeline
   button: Idea Timeline: choose countries = Zedland
+  button: Idea Timeline: time, Live
   button: Expand Idea Timeline
   button: Configure Idea Timeline
+  label: All Categories
   status: No Idea Slots Recorded
 ## idea-timeline/default | normal | middle
 title: Idea Timeline
@@ -7799,6 +7835,7 @@ body: picture
 title: Intel Network Coverage
 body: picture
   region: Intel Network Coverage
+  button: Intel Network Coverage: choose countries = Top 10
   button: Expand Intel Network Coverage
   button: Configure Intel Network Coverage
   label: States Covered
@@ -7815,6 +7852,7 @@ body: picture
 title: Intel Network Coverage
 body: picture
   region: Intel Network Coverage
+  button: Intel Network Coverage: choose countries = Top 10
   button: Expand Intel Network Coverage
   button: Configure Intel Network Coverage
   label: States Covered
@@ -7908,7 +7946,6 @@ title: International Market
 body: picture
   region: International Market
   button: International Market: choose countries = Every Country
-  button: International Market: time, Live
   button: Expand International Market
   button: Configure International Market
   label: 1 Contract · CIC
@@ -7925,7 +7962,6 @@ title: International Market
 body: picture
   region: International Market
   button: International Market: choose countries = Every Country
-  button: International Market: time, Live
   button: Expand International Market
   button: Configure International Market
   label: 1 Contract · CIC
@@ -8018,7 +8054,6 @@ title: International Market
 body: picture
   region: International Market
   button: International Market: choose countries = Every Country
-  button: International Market: time, Live
   button: Expand International Market
   button: Configure International Market
   label: 2 Listings · Equipment   · Price Level Normal
@@ -8036,7 +8071,6 @@ title: International Market
 body: picture
   region: International Market
   button: International Market: choose countries = Every Country
-  button: International Market: time, Live
   button: Expand International Market
   button: Configure International Market
   label: 2 Listings · Equipment   · Price Level Normal
@@ -8146,7 +8180,6 @@ title: International Market
 body: picture
   region: International Market
   button: International Market: choose countries = Every Country
-  button: International Market: time, Live
   button: Expand International Market
   button: Configure International Market
   label: 1 Request
@@ -8163,7 +8196,6 @@ title: International Market
 body: picture
   region: International Market
   button: International Market: choose countries = Every Country
-  button: International Market: time, Live
   button: Expand International Market
   button: Configure International Market
   label: 1 Request
@@ -8681,7 +8713,7 @@ body: picture
 title: Lend-Lease Balance
 body: picture
   region: Lend-Lease Balance
-  button: Lend-Lease Balance: measure, Industry = Industry
+  button: Lend-Lease Balance: choose countries = Top 10
   button: Expand Lend-Lease Balance
   button: Configure Lend-Lease Balance
   status: No Country Above Zero
@@ -8689,7 +8721,7 @@ body: picture
 title: Lend-Lease Balance
 body: picture
   region: Lend-Lease Balance
-  button: Lend-Lease Balance: measure, Industry = Industry
+  button: Lend-Lease Balance: choose countries = Top 10
   button: Expand Lend-Lease Balance
   button: Configure Lend-Lease Balance
   status: No Country Above Zero
@@ -8921,17 +8953,19 @@ body: picture
 title: Military Factory Spending
 body: picture
   region: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
+  button: Military Factory Spending: choose countries = Zedland
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   status: 
 ## military-factory-spending/months | least | last
 title: Military Factory Spending
 body: picture
   region: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
+  button: Military Factory Spending: choose countries = Zedland
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   status: 
 ## military-factory-spending/months | normal | middle
 title: Military Factory Spending
@@ -8944,6 +8978,7 @@ body: picture
   button: Military Factory Spending: time, Live
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   status: 
 ## military-factory-spending/months | normal | last
 title: Military Factory Spending
@@ -8956,6 +8991,7 @@ body: picture
   button: Military Factory Spending: time, Live
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   status: 
 ## military-factory-spending/months | expanded | middle
 title: Military Factory Spending
@@ -8985,17 +9021,19 @@ body: picture
 title: Military Factory Spending
 body: picture
   region: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
+  button: Military Factory Spending: choose countries = Zedland
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @24
 ## military-factory-spending/mosaic | least | last
 title: Military Factory Spending
 body: picture
   region: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
+  button: Military Factory Spending: choose countries = Zedland
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @48
 ## military-factory-spending/mosaic | normal | middle
 title: Military Factory Spending
@@ -9008,6 +9046,7 @@ body: picture
   button: Military Factory Spending: time, Live
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @24
 ## military-factory-spending/mosaic | normal | last
 title: Military Factory Spending
@@ -9020,6 +9059,7 @@ body: picture
   button: Military Factory Spending: time, Live
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @48
 ## military-factory-spending/mosaic | expanded | middle
 title: Military Factory Spending
@@ -9049,17 +9089,19 @@ body: picture
 title: Military Factory Spending
 body: picture
   region: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
+  button: Military Factory Spending: choose countries = Zedland
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @24
 ## military-factory-spending/parts | least | last
 title: Military Factory Spending
 body: picture
   region: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
+  button: Military Factory Spending: choose countries = Zedland
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @48
 ## military-factory-spending/parts | normal | middle
 title: Military Factory Spending
@@ -9072,6 +9114,7 @@ body: picture
   button: Military Factory Spending: time, Live
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @24
 ## military-factory-spending/parts | normal | last
 title: Military Factory Spending
@@ -9084,6 +9127,7 @@ body: picture
   button: Military Factory Spending: time, Live
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @48
 ## military-factory-spending/parts | expanded | middle
 title: Military Factory Spending
@@ -9113,17 +9157,19 @@ body: picture
 title: Military Factory Spending
 body: picture
   region: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
+  button: Military Factory Spending: choose countries = Zedland
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @24
 ## military-factory-spending/ring | least | last
 title: Military Factory Spending
 body: picture
   region: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
+  button: Military Factory Spending: choose countries = Zedland
   button: Expand Military Factory Spending
   button: Configure Military Factory Spending
+  label: All
   list: Military Factory Spending @48
 ## military-factory-spending/ring | normal | middle
 title: Military Factory Spending
@@ -9485,18 +9531,24 @@ body: picture
 title: Naval Losses
 body: picture
   region: Naval Losses
-  button: Naval Losses: measure, Ships And Convoys = Ships And Convoys
+  image: Naval Losses
+  button: Naval Losses: choose countries = Top 10
+  button: Naval Losses: time, Live
   button: Expand Naval Losses
   button: Configure Naval Losses
+  label: Ships And Convoys
   chart: Ships And Convoys Lost: 1 series, Hour 0 – Hour 24 @24
   series: Zedland = 0 @0
 ## naval-losses/lines | least | last
 title: Naval Losses
 body: picture
   region: Naval Losses
-  button: Naval Losses: measure, Ships And Convoys = Ships And Convoys
+  image: Naval Losses
+  button: Naval Losses: choose countries = Top 10
+  button: Naval Losses: time, Live
   button: Expand Naval Losses
   button: Configure Naval Losses
+  label: Ships And Convoys
   chart: Ships And Convoys Lost: 1 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @0
 ## naval-losses/lines | normal | middle
@@ -9555,7 +9607,9 @@ body: picture
 title: Naval Losses
 body: picture
   region: Naval Losses
-  button: Naval Losses: measure, Ships And Convoys = Ships And Convoys
+  image: Naval Losses
+  button: Naval Losses: choose countries = Top 10
+  button: Naval Losses: time, Live
   button: Expand Naval Losses
   button: Configure Naval Losses
   status: No Country Above Zero
@@ -9563,7 +9617,9 @@ body: picture
 title: Naval Losses
 body: picture
   region: Naval Losses
-  button: Naval Losses: measure, Ships And Convoys = Ships And Convoys
+  image: Naval Losses
+  button: Naval Losses: choose countries = Top 10
+  button: Naval Losses: time, Live
   button: Expand Naval Losses
   button: Configure Naval Losses
   status: No Country Above Zero
@@ -9619,7 +9675,9 @@ body: picture
 title: Naval Losses
 body: picture
   region: Naval Losses
-  button: Naval Losses: measure, Ships And Convoys = Ships And Convoys
+  image: Naval Losses
+  button: Naval Losses: choose countries = Top 10
+  button: Naval Losses: time, Live
   button: Expand Naval Losses
   button: Configure Naval Losses
   status: No Country Above Zero
@@ -9627,7 +9685,9 @@ body: picture
 title: Naval Losses
 body: picture
   region: Naval Losses
-  button: Naval Losses: measure, Ships And Convoys = Ships And Convoys
+  image: Naval Losses
+  button: Naval Losses: choose countries = Top 10
+  button: Naval Losses: time, Live
   button: Expand Naval Losses
   button: Configure Naval Losses
   status: No Country Above Zero
@@ -9684,7 +9744,6 @@ title: Naval Supremacy
 body: not-recorded
 reason: Naval supremacy is not available at this hour
   region: Naval Supremacy
-  image: Naval Supremacy
   button: Naval Supremacy: choose countries = Zedland
   button: Naval Supremacy: time, Live
   button: Expand Naval Supremacy
@@ -9695,7 +9754,6 @@ title: Naval Supremacy
 body: not-recorded
 reason: Naval supremacy is not available at this hour
   region: Naval Supremacy
-  image: Naval Supremacy
   button: Naval Supremacy: choose countries = Zedland
   button: Naval Supremacy: time, Live
   button: Expand Naval Supremacy
@@ -9753,17 +9811,21 @@ reason: Naval supremacy is not available at this hour
 title: Naval Supremacy
 body: picture
   region: Naval Supremacy
-  button: Naval Supremacy: measure, Sea Regions = Sea Regions
+  button: Naval Supremacy: choose countries = Zedland
+  button: Naval Supremacy: time, Live
   button: Expand Naval Supremacy
   button: Configure Naval Supremacy
+  label: Sea Regions
   status: No Data At This Date
 ## naval-supremacy/timeline | least | last
 title: Naval Supremacy
 body: picture
   region: Naval Supremacy
-  button: Naval Supremacy: measure, Sea Regions = Sea Regions
+  button: Naval Supremacy: choose countries = Zedland
+  button: Naval Supremacy: time, Live
   button: Expand Naval Supremacy
   button: Configure Naval Supremacy
+  label: Sea Regions
   status: No Data At This Date
 ## naval-supremacy/timeline | normal | middle
 title: Naval Supremacy
@@ -9776,6 +9838,7 @@ body: picture
   button: Naval Supremacy: time, Live
   button: Expand Naval Supremacy
   button: Configure Naval Supremacy
+  label: Sea Regions
   status: No Data At This Date
 ## naval-supremacy/timeline | normal | last
 title: Naval Supremacy
@@ -9788,6 +9851,7 @@ body: picture
   button: Naval Supremacy: time, Live
   button: Expand Naval Supremacy
   button: Configure Naval Supremacy
+  label: Sea Regions
   status: No Data At This Date
 ## naval-supremacy/timeline | expanded | middle
 title: Naval Supremacy
@@ -9817,7 +9881,9 @@ body: picture
 title: Navy Size
 body: picture
   region: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
+  image: Navy Size
+  button: Navy Size: choose countries = Top 10
+  button: Navy Size: time, Live
   button: Expand Navy Size
   button: Configure Navy Size
   status: No Number Of Ships
@@ -9825,7 +9891,9 @@ body: picture
 title: Navy Size
 body: picture
   region: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
+  image: Navy Size
+  button: Navy Size: choose countries = Top 10
+  button: Navy Size: time, Live
   button: Expand Navy Size
   button: Configure Navy Size
   status: No Number Of Ships
@@ -9882,7 +9950,9 @@ title: Navy Size
 body: not-recorded
 reason: Navy totals are not available at this hour
   region: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
+  image: Navy Size
+  button: Navy Size: choose countries = Top 10
+  button: Navy Size: time, Live
   button: Expand Navy Size
   button: Configure Navy Size
   status: 
@@ -9891,7 +9961,9 @@ title: Navy Size
 body: not-recorded
 reason: Navy totals are not available at this hour
   region: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
+  image: Navy Size
+  button: Navy Size: choose countries = Top 10
+  button: Navy Size: time, Live
   button: Expand Navy Size
   button: Configure Navy Size
   status: 
@@ -9952,7 +10024,9 @@ title: Navy Size
 body: not-recorded
 reason: This was not available at this hour
   region: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
+  image: Navy Size
+  button: Navy Size: choose countries = Top 10
+  button: Navy Size: time, Live
   button: Expand Navy Size
   button: Configure Navy Size
   status: 
@@ -9961,7 +10035,9 @@ title: Navy Size
 body: not-recorded
 reason: This was not available at this hour
   region: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
+  image: Navy Size
+  button: Navy Size: choose countries = Top 10
+  button: Navy Size: time, Live
   button: Expand Navy Size
   button: Configure Navy Size
   status: 
@@ -10413,9 +10489,10 @@ body: picture
 title: Occupation Trend
 body: picture
   region: Occupation Trend
-  button: Occupation Trend: measure, Resistance = Resistance
+  button: Occupation Trend: choose countries = Top 10
   button: Expand Occupation Trend
   button: Configure Occupation Trend
+  label: Resistance
   chart: Average Resistance: 2 series, Hour 0 – Hour 24 @24
   series: Zedland =  @22
   series: Bexmark = −0.00001% @24
@@ -10423,9 +10500,10 @@ body: picture
 title: Occupation Trend
 body: picture
   region: Occupation Trend
-  button: Occupation Trend: measure, Resistance = Resistance
+  button: Occupation Trend: choose countries = Top 10
   button: Expand Occupation Trend
   button: Configure Occupation Trend
+  label: Resistance
   chart: Average Resistance: 2 series, Hour 0 – Hour 48 @48
   series: Zedland =  @22
   series: Bexmark = −0.00001% @48
@@ -10493,18 +10571,22 @@ body: picture
 title: Occupation Trend
 body: picture
   region: Occupation Trend
-  button: Occupation Trend: measure, Resistance = Resistance
+  button: Occupation Trend: choose countries = Zedland
+  button: Occupation Trend: time, Live
   button: Expand Occupation Trend
   button: Configure Occupation Trend
+  label: Resistance
   chart: Average Resistance and Compliance: 1 series, Hour 0 – Hour 24 @24
   series: Average Resistance =  @22
 ## occupation-trend/mix | least | last
 title: Occupation Trend
 body: picture
   region: Occupation Trend
-  button: Occupation Trend: measure, Resistance = Resistance
+  button: Occupation Trend: choose countries = Zedland
+  button: Occupation Trend: time, Live
   button: Expand Occupation Trend
   button: Configure Occupation Trend
+  label: Resistance
   chart: Average Resistance and Compliance: 1 series, Hour 0 – Hour 48 @48
   series: Average Resistance =  @22
 ## occupation-trend/mix | normal | middle
@@ -10566,7 +10648,7 @@ title: Occupation Trend
 body: not-recorded
 reason: row "ZZB#8" holds a negative "value", which Race bars cannot draw
   region: Occupation Trend
-  button: Occupation Trend: measure, Resistance = Resistance
+  button: Occupation Trend: choose countries = Top 10
   button: Expand Occupation Trend
   button: Configure Occupation Trend
   status: 
@@ -10575,7 +10657,7 @@ title: Occupation Trend
 body: not-recorded
 reason: row "ZZB#8" holds a negative "value", which Race bars cannot draw
   region: Occupation Trend
-  button: Occupation Trend: measure, Resistance = Resistance
+  button: Occupation Trend: choose countries = Top 10
   button: Expand Occupation Trend
   button: Configure Occupation Trend
   status: 
@@ -10761,7 +10843,6 @@ body: picture
 title: Operatives Roster
 body: picture
   region: Operatives Roster
-  image: Operatives Roster
   button: Operatives Roster: choose countries = Zedland
   button: Operatives Roster: time, Live
   button: Expand Operatives Roster
@@ -10771,7 +10852,6 @@ body: picture
 title: Operatives Roster
 body: picture
   region: Operatives Roster
-  image: Operatives Roster
   button: Operatives Roster: choose countries = Zedland
   button: Operatives Roster: time, Live
   button: Expand Operatives Roster
@@ -10961,6 +11041,8 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
+  label: Political Power Spending Breakdown
+  button: Political Power Spending Breakdown: choose countries = Zedland
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
   label: Political Power
@@ -10969,6 +11051,8 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
+  label: Political Power Spending Breakdown
+  button: Political Power Spending Breakdown: choose countries = Zedland
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
   label: Political Power
@@ -10977,21 +11061,25 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
-  button: Political Power Spending Breakdown: measure, Political Power = Political Power
+  image: Political Power Spending Breakdown
   button: Political Power Spending Breakdown: choose countries = Zedland
+  button: Political Power Spending Breakdown view: Mosaic
   button: Political Power Spending Breakdown: time, Live
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
+  label: Political Power
   list: Political Power Spending Breakdown @24
 ## political-power-spending-breakdown/mosaic | normal | last
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
-  button: Political Power Spending Breakdown: measure, Political Power = Political Power
+  image: Political Power Spending Breakdown
   button: Political Power Spending Breakdown: choose countries = Zedland
+  button: Political Power Spending Breakdown view: Mosaic
   button: Political Power Spending Breakdown: time, Live
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
+  label: Political Power
   list: Political Power Spending Breakdown @48
 ## political-power-spending-breakdown/mosaic | expanded | middle
 title: Political Power Spending Breakdown
@@ -11021,6 +11109,8 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
+  label: Political Power Spending Breakdown
+  button: Political Power Spending Breakdown: choose countries = Zedland
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
   label: Political Power
@@ -11029,6 +11119,8 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
+  label: Political Power Spending Breakdown
+  button: Political Power Spending Breakdown: choose countries = Zedland
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
   label: Political Power
@@ -11037,21 +11129,25 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
-  button: Political Power Spending Breakdown: measure, Political Power = Political Power
+  image: Political Power Spending Breakdown
   button: Political Power Spending Breakdown: choose countries = Zedland
+  button: Political Power Spending Breakdown view: Parts
   button: Political Power Spending Breakdown: time, Live
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
+  label: Political Power
   list: Political Power Spending Breakdown @24
 ## political-power-spending-breakdown/parts | normal | last
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
-  button: Political Power Spending Breakdown: measure, Political Power = Political Power
+  image: Political Power Spending Breakdown
   button: Political Power Spending Breakdown: choose countries = Zedland
+  button: Political Power Spending Breakdown view: Parts
   button: Political Power Spending Breakdown: time, Live
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
+  label: Political Power
   list: Political Power Spending Breakdown @48
 ## political-power-spending-breakdown/parts | expanded | middle
 title: Political Power Spending Breakdown
@@ -11081,6 +11177,8 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
+  label: Political Power Spending Breakdown
+  button: Political Power Spending Breakdown: choose countries = Zedland
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
   label: Political Power
@@ -11089,6 +11187,8 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
+  label: Political Power Spending Breakdown
+  button: Political Power Spending Breakdown: choose countries = Zedland
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
   label: Political Power
@@ -11097,21 +11197,25 @@ body: picture
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
-  button: Political Power Spending Breakdown: measure, Political Power = Political Power
+  image: Political Power Spending Breakdown
   button: Political Power Spending Breakdown: choose countries = Zedland
+  button: Political Power Spending Breakdown view: Ring
   button: Political Power Spending Breakdown: time, Live
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
+  label: Political Power
   list: Political Power Spending Breakdown @24
 ## political-power-spending-breakdown/ring | normal | last
 title: Political Power Spending Breakdown
 body: picture
   region: Political Power Spending Breakdown
-  button: Political Power Spending Breakdown: measure, Political Power = Political Power
+  image: Political Power Spending Breakdown
   button: Political Power Spending Breakdown: choose countries = Zedland
+  button: Political Power Spending Breakdown view: Ring
   button: Political Power Spending Breakdown: time, Live
   button: Expand Political Power Spending Breakdown
   button: Configure Political Power Spending Breakdown
+  label: Political Power
   list: Political Power Spending Breakdown @48
 ## political-power-spending-breakdown/ring | expanded | middle
 title: Political Power Spending Breakdown
@@ -11203,7 +11307,6 @@ reason: country identity or politics coverage unavailable
 title: Political Power
 body: picture
   region: Political Power
-  image: Political Power
   button: Political Power: choose countries = Top 10
   button: Political Power: time, Live
   button: Expand Political Power
@@ -11214,7 +11317,6 @@ body: picture
 title: Political Power
 body: picture
   region: Political Power
-  image: Political Power
   button: Political Power: choose countries = Top 10
   button: Political Power: time, Live
   button: Expand Political Power
@@ -11269,6 +11371,7 @@ body: picture
 title: Production Licences
 body: picture
   region: Production Licences
+  button: Production Licences: choose countries = Top 10
   button: Expand Production Licences
   button: Configure Production Licences
   label: Licensed Production
@@ -11277,6 +11380,7 @@ body: picture
 title: Production Licences
 body: picture
   region: Production Licences
+  button: Production Licences: choose countries = Top 10
   button: Expand Production Licences
   button: Configure Production Licences
   label: Licensed Production
@@ -11329,7 +11433,6 @@ body: picture
 title: Production Lines
 body: picture
   region: Production Lines
-  image: Production Lines
   button: Production Lines: choose countries = Zedland
   button: Production Lines: time, Live
   button: Expand Production Lines
@@ -11339,7 +11442,6 @@ body: picture
 title: Production Lines
 body: picture
   region: Production Lines
-  image: Production Lines
   button: Production Lines: choose countries = Zedland
   button: Production Lines: time, Live
   button: Expand Production Lines
@@ -12017,7 +12119,6 @@ body: picture
 title: Research History
 body: picture
   region: Research History
-  image: Research History
   button: Research History: choose countries = Zedland
   button: Research History: time, Live
   button: Expand Research History
@@ -12027,7 +12128,6 @@ body: picture
 title: Research History
 body: picture
   region: Research History
-  image: Research History
   button: Research History: choose countries = Zedland
   button: Research History: time, Live
   button: Expand Research History
@@ -12081,7 +12181,6 @@ body: picture
 title: Research History
 body: picture
   region: Research History
-  image: Research History
   button: Research History: choose countries = Zedland
   button: Research History: time, Live
   button: Expand Research History
@@ -12091,7 +12190,6 @@ body: picture
 title: Research History
 body: picture
   region: Research History
-  image: Research History
   button: Research History: choose countries = Zedland
   button: Research History: time, Live
   button: Expand Research History
@@ -12145,7 +12243,6 @@ body: picture
 title: Resource Balance
 body: picture
   region: Resource Balance
-  image: Resource Balance
   button: Resource Balance: choose countries = Zedland
   button: Resource Balance: time, Live
   button: Expand Resource Balance
@@ -12160,7 +12257,6 @@ body: picture
 title: Resource Balance
 body: picture
   region: Resource Balance
-  image: Resource Balance
   button: Resource Balance: choose countries = Zedland
   button: Resource Balance: time, Live
   button: Expand Resource Balance
@@ -12247,7 +12343,6 @@ body: picture
 title: Resource Balance
 body: picture
   region: Resource Balance
-  image: Resource Balance
   button: Resource Balance: choose countries = Zedland
   button: Resource Balance: time, Live
   button: Expand Resource Balance
@@ -12257,7 +12352,6 @@ body: picture
 title: Resource Balance
 body: picture
   region: Resource Balance
-  image: Resource Balance
   button: Resource Balance: choose countries = Zedland
   button: Resource Balance: time, Live
   button: Expand Resource Balance
@@ -12521,7 +12615,6 @@ body: picture
 title: Ships Produced
 body: picture
   region: Ships Produced
-  image: Ships Produced
   button: Ships Produced: choose countries = Top 10
   button: Ships Produced: time, Live
   button: Expand Ships Produced
@@ -12531,7 +12624,6 @@ body: picture
 title: Ships Produced
 body: picture
   region: Ships Produced
-  image: Ships Produced
   button: Ships Produced: choose countries = Top 10
   button: Ships Produced: time, Live
   button: Expand Ships Produced
@@ -12585,7 +12677,6 @@ body: picture
 title: Ships Produced
 body: picture
   region: Ships Produced
-  image: Ships Produced
   button: Ships Produced: choose countries = Top 10
   button: Ships Produced: time, Live
   button: Expand Ships Produced
@@ -12598,7 +12689,6 @@ body: picture
 title: Ships Produced
 body: picture
   region: Ships Produced
-  image: Ships Produced
   button: Ships Produced: choose countries = Top 10
   button: Ships Produced: time, Live
   button: Expand Ships Produced
@@ -12667,7 +12757,6 @@ body: picture
 title: Ships Produced
 body: picture
   region: Ships Produced
-  image: Ships Produced
   button: Ships Produced: choose countries = Top 10
   button: Ships Produced: time, Live
   button: Expand Ships Produced
@@ -12680,7 +12769,6 @@ body: picture
 title: Ships Produced
 body: picture
   region: Ships Produced
-  image: Ships Produced
   button: Ships Produced: choose countries = Top 10
   button: Ships Produced: time, Live
   button: Expand Ships Produced
@@ -12749,7 +12837,6 @@ body: picture
 title: Ships Produced
 body: picture
   region: Ships Produced
-  image: Ships Produced
   button: Ships Produced: choose countries = Top 10
   button: Ships Produced: time, Live
   button: Expand Ships Produced
@@ -12764,7 +12851,6 @@ body: picture
 title: Ships Produced
 body: picture
   region: Ships Produced
-  image: Ships Produced
   button: Ships Produced: choose countries = Top 10
   button: Ships Produced: time, Live
   button: Expand Ships Produced
@@ -13359,7 +13445,7 @@ body: not-here
 says: No Templates
 control: Choose Templates
   region: Template Comparison
-  button: Template Comparison: measure, Templates = Templates
+  button: Template Comparison: choose countries = Zedland
   button: Expand Template Comparison
   button: Configure Template Comparison
   status: No Templates
@@ -13370,7 +13456,7 @@ body: not-here
 says: No Templates
 control: Choose Templates
   region: Template Comparison
-  button: Template Comparison: measure, Templates = Templates
+  button: Template Comparison: choose countries = Zedland
   button: Expand Template Comparison
   button: Configure Template Comparison
   status: No Templates
@@ -13435,7 +13521,6 @@ control: Choose Templates
 title: Territory Transfers
 body: picture
   region: Territory Transfers
-  image: Territory Transfers
   button: Territory Transfers: choose countries = Every Country
   button: Territory Transfers: time, Live
   button: Expand Territory Transfers
@@ -13445,7 +13530,6 @@ body: picture
 title: Territory Transfers
 body: picture
   region: Territory Transfers
-  image: Territory Transfers
   button: Territory Transfers: choose countries = Every Country
   button: Territory Transfers: time, Live
   button: Expand Territory Transfers
@@ -13495,10 +13579,12 @@ body: picture
 title: Territory
 body: picture
   region: Territory
-  button: Territory: measure, States = States
+  image: Territory
   button: Territory: choose countries = Top 10
+  button: Territory: time, Live
   button: Expand Territory
   button: Configure Territory
+  label: States
   chart: States Controlled: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 0 @24
   series: Bexmark = 2 @24
@@ -13506,10 +13592,12 @@ body: picture
 title: Territory
 body: picture
   region: Territory
-  button: Territory: measure, States = States
+  image: Territory
   button: Territory: choose countries = Top 10
+  button: Territory: time, Live
   button: Expand Territory
   button: Configure Territory
+  label: States
   chart: States Controlled: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @24
   series: Bexmark = 2 @24
@@ -13573,8 +13661,9 @@ body: picture
 title: Territory
 body: picture
   region: Territory
-  button: Territory: measure, States = States
+  image: Territory
   button: Territory: choose countries = Top 10
+  button: Territory: time, Live
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
@@ -13586,8 +13675,9 @@ body: picture
 title: Territory
 body: picture
   region: Territory
-  button: Territory: measure, States = States
+  image: Territory
   button: Territory: choose countries = Top 10
+  button: Territory: time, Live
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
@@ -13663,8 +13753,9 @@ body: picture
 title: Territory
 body: picture
   region: Territory
-  button: Territory: measure, States = States
+  image: Territory
   button: Territory: choose countries = Top 10
+  button: Territory: time, Live
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
@@ -13675,8 +13766,9 @@ body: picture
 title: Territory
 body: picture
   region: Territory
-  button: Territory: measure, States = States
+  image: Territory
   button: Territory: choose countries = Top 10
+  button: Territory: time, Live
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
@@ -13747,19 +13839,23 @@ body: picture
 title: Trade Flows
 body: picture
   region: Trade Flows
-  button: Trade Flows: measure, Resources = Resources
+  image: Trade Flows
   button: Trade Flows: choose countries = Top 10
+  button: Trade Flows: time, Live
   button: Expand Trade Flows
   button: Configure Trade Flows
+  label: Resources
   status: Nothing Flows
 ## trade-flows/flow | least | last
 title: Trade Flows
 body: picture
   region: Trade Flows
-  button: Trade Flows: measure, Resources = Resources
+  image: Trade Flows
   button: Trade Flows: choose countries = Top 10
+  button: Trade Flows: time, Live
   button: Expand Trade Flows
   button: Configure Trade Flows
+  label: Resources
   status: Nothing Flows
 ## trade-flows/flow | normal | middle
 title: Trade Flows
@@ -13813,19 +13909,23 @@ body: picture
 title: Trade Flows
 body: picture
   region: Trade Flows
-  button: Trade Flows: measure, Resources = Resources
+  image: Trade Flows
   button: Trade Flows: choose countries = Top 10
+  button: Trade Flows: time, Live
   button: Expand Trade Flows
   button: Configure Trade Flows
+  label: Resources
   status: No Country Above Zero
 ## trade-flows/matrix | least | last
 title: Trade Flows
 body: picture
   region: Trade Flows
-  button: Trade Flows: measure, Resources = Resources
+  image: Trade Flows
   button: Trade Flows: choose countries = Top 10
+  button: Trade Flows: time, Live
   button: Expand Trade Flows
   button: Configure Trade Flows
+  label: Resources
   status: No Country Above Zero
 ## trade-flows/matrix | normal | middle
 title: Trade Flows
@@ -13879,8 +13979,9 @@ body: picture
 title: Trade Flows
 body: picture
   region: Trade Flows
-  button: Trade Flows: measure, Resources = Resources
+  image: Trade Flows
   button: Trade Flows: choose countries = Zedland
+  button: Trade Flows: time, Live
   button: Expand Trade Flows
   button: Configure Trade Flows
   status: No Resource Trade
@@ -13888,8 +13989,9 @@ body: picture
 title: Trade Flows
 body: picture
   region: Trade Flows
-  button: Trade Flows: measure, Resources = Resources
+  image: Trade Flows
   button: Trade Flows: choose countries = Zedland
+  button: Trade Flows: time, Live
   button: Expand Trade Flows
   button: Configure Trade Flows
   status: No Resource Trade
@@ -14066,6 +14168,8 @@ title: War Contribution
 body: not-recorded
 reason: War contributions are not known at this hour
   region: War Contribution
+  button: War Contribution: choose countries = Zedland
+  button: War Contribution: time, Live
   button: Expand War Contribution
   button: Configure War Contribution
   status: 
@@ -14074,6 +14178,8 @@ title: War Contribution
 body: not-recorded
 reason: War contributions are not known at this hour
   region: War Contribution
+  button: War Contribution: choose countries = Zedland
+  button: War Contribution: time, Live
   button: Expand War Contribution
   button: Configure War Contribution
   status: 
@@ -14134,7 +14240,6 @@ title: War Contribution
 body: not-recorded
 reason: War contributions are not known at this hour
   region: War Contribution
-  image: War Contribution
   button: War Contribution: choose countries = Zedland
   button: War Contribution: time, Live
   button: Expand War Contribution
@@ -14145,7 +14250,6 @@ title: War Contribution
 body: not-recorded
 reason: War contributions are not known at this hour
   region: War Contribution
-  image: War Contribution
   button: War Contribution: choose countries = Zedland
   button: War Contribution: time, Live
   button: Expand War Contribution
@@ -14387,17 +14491,21 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: choose countries = Zedland
+  button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/default | least | last
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: choose countries = Zedland
+  button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/default | normal | middle
 title: Weather By Region
@@ -14410,6 +14518,7 @@ body: picture
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/default | normal | last
 title: Weather By Region
@@ -14422,6 +14531,7 @@ body: picture
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/default | expanded | middle
 title: Weather By Region
@@ -14451,17 +14561,21 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: choose countries = Zedland
+  button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/modifiers | least | last
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: choose countries = Zedland
+  button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/modifiers | normal | middle
 title: Weather By Region
@@ -14474,6 +14588,7 @@ body: picture
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/modifiers | normal | last
 title: Weather By Region
@@ -14486,6 +14601,7 @@ body: picture
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/modifiers | expanded | middle
 title: Weather By Region
@@ -14515,17 +14631,21 @@ body: picture
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: choose countries = Zedland
+  button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/temperature | least | last
 title: Weather By Region
 body: picture
   region: Weather By Region
-  button: Weather By Region: measure, Regions = Regions
+  button: Weather By Region: choose countries = Zedland
+  button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/temperature | normal | middle
 title: Weather By Region
@@ -14538,6 +14658,7 @@ body: picture
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/temperature | normal | last
 title: Weather By Region
@@ -14550,6 +14671,7 @@ body: picture
   button: Weather By Region: time, Live
   button: Expand Weather By Region
   button: Configure Weather By Region
+  label: Regions
   status: No Data At This Date
 ## weather-by-region/temperature | expanded | middle
 title: Weather By Region
@@ -14664,7 +14786,6 @@ title: Who Spies On Whom
 body: picture
   region: Who Spies On Whom
   button: Who Spies On Whom: choose countries = Every Country
-  button: Who Spies On Whom: time, Live
   button: Expand Who Spies On Whom
   button: Configure Who Spies On Whom
   status: No Operatives
@@ -14673,7 +14794,6 @@ title: Who Spies On Whom
 body: picture
   region: Who Spies On Whom
   button: Who Spies On Whom: choose countries = Every Country
-  button: Who Spies On Whom: time, Live
   button: Expand Who Spies On Whom
   button: Configure Who Spies On Whom
   status: No Operatives
@@ -14789,7 +14909,6 @@ body: picture
 title: World Tension
 body: picture
   region: World Tension
-  image: World Tension
   button: World Tension: choose countries = Top 10
   button: World Tension: time, Live
   button: Expand World Tension
@@ -14799,7 +14918,6 @@ body: picture
 title: World Tension
 body: picture
   region: World Tension
-  image: World Tension
   button: World Tension: choose countries = Top 10
   button: World Tension: time, Live
   button: Expand World Tension
@@ -14853,7 +14971,6 @@ body: picture
 title: World Tension
 body: picture
   region: World Tension
-  image: World Tension
   button: World Tension: choose countries = Top 10
   button: World Tension: time, Live
   button: Expand World Tension
@@ -14864,7 +14981,6 @@ body: picture
 title: World Tension
 body: picture
   region: World Tension
-  image: World Tension
   button: World Tension: choose countries = Top 10
   button: World Tension: time, Live
   button: Expand World Tension
@@ -14923,7 +15039,6 @@ body: picture
 title: World Tension
 body: picture
   region: World Tension
-  image: World Tension
   button: World Tension: choose countries = Top 9
   button: World Tension: time, Live
   button: Expand World Tension
@@ -14933,7 +15048,6 @@ body: picture
 title: World Tension
 body: picture
   region: World Tension
-  image: World Tension
   button: World Tension: choose countries = Top 9
   button: World Tension: time, Live
   button: Expand World Tension

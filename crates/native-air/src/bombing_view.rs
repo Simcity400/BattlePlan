@@ -11,7 +11,7 @@ use crate::bombing::BOMBING;
 pub const DIRECTION: OptionSpec = OptionSpec {
     name: "direction",
     label: views::MEASURE,
-    kind: OptionKind::Choice { choices: &[("taken", "Damage Suffered"), ("dealt", "Damage Inflicted")], default: "taken" },
+    kind: OptionKind::Measure { choices: &[("taken", "Damage Suffered"), ("dealt", "Damage Inflicted")], default: "taken" },
 };
 
 const PARTS_OPTIONS: &[OptionSpec] = &[COUNTRY, DIRECTION, LABELS_ON_BAR];

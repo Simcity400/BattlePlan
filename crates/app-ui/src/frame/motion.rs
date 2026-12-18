@@ -32,11 +32,11 @@ impl Tween {
     }
 
     pub fn aim(&mut self, to: f32, curve: Curve, reduced: bool) {
-        if (to - self.to).abs() <= f32::EPSILON {
-            return;
-        }
         if reduced || curve.duration_ms == 0 {
             *self = Tween::at(to);
+            return;
+        }
+        if (to - self.to).abs() <= f32::EPSILON {
             return;
         }
         *self = Tween { from: self.value(), to, elapsed: 0.0, curve: Some(curve) };
@@ -50,7 +50,7 @@ impl Tween {
         }
     }
 
-    fn step(&mut self, dt: f32) {
+    pub(crate) fn step(&mut self, dt: f32) {
         let Some(curve) = self.curve else { return };
         self.elapsed += dt;
         if self.elapsed >= curve.seconds() {
@@ -114,18 +114,18 @@ impl Motion {
             (Some(page), None) => self.tint = Some(Tween::at(page as f32)),
             (None, _) => self.tint = None,
         }
-        self.play.aim(if goals.playing { 1.0 } else { 0.0 }, m.digit, snap);
+        self.play.aim(if goals.playing { 1.0 } else { 0.0 }, m.control, snap);
         if self.shown_speed.as_ref() != Some(&goals.speed) {
             if let Some(was) = self.shown_speed.replace(goals.speed.clone()).filter(|_| !snap) {
                 let mut fade = Tween::at(1.0);
-                fade.aim(0.0, m.digit, false);
+                fade.aim(0.0, m.control, false);
                 self.speed = Some((was, fade));
             }
         }
         if snap {
             self.speed = None;
         }
-        self.edit.aim(if goals.editing { 1.0 } else { 0.0 }, m.settle, snap);
+        self.edit.aim(if goals.editing { 1.0 } else { 0.0 }, m.control, snap);
         let was = self.actions.replace(goals.actions).filter(|was| was.arranging() != goals.actions.arranging() && *was != super::PageActions::None && goals.actions != super::PageActions::None);
         if snap {
             self.actions_was = None;
@@ -142,12 +142,18 @@ impl Motion {
             && (now - was).abs() >= 1.0
         {
             let mut glide = Tween::at(0.0);
-            glide.aim(1.0, m.settle, false);
+            glide.aim(1.0, m.control, false);
             self.seek = Some((self.drawn(was), now, glide));
         }
     }
 
     fn aim_expanded(&mut self, goal: Option<PlacementId>, return_delay: f32, m: &Motions, quick: bool) {
+        if quick {
+            self.expanded = goal;
+            self.grow = Tween::at(if goal.is_some() { 1.0 } else { 0.0 });
+            self.others = Tween::at(1.0 - self.grow.value());
+            return;
+        }
         match (goal, self.expanded) {
             (Some(id), Some(held)) if id == held => {}
             (Some(id), held) => {
@@ -157,8 +163,8 @@ impl Motion {
                 self.expanded = Some(id);
             }
             (None, Some(_)) => {
-                self.grow.aim(0.0, m.layout, quick);
-                self.others.aim_after(1.0, m.enter, return_delay, quick);
+                self.grow.aim(0.0, m.layout, false);
+                self.others.aim_after(1.0, m.overlay_in, return_delay, false);
                 return;
             }
             (None, None) => {
@@ -168,8 +174,8 @@ impl Motion {
                 return;
             }
         }
-        self.grow.aim(1.0, m.layout, quick);
-        self.others.aim(0.0, m.exit, quick);
+        self.grow.aim(1.0, m.layout, false);
+        self.others.aim(0.0, m.overlay_out, false);
     }
 
     pub fn expansion(&self) -> Option<Expansion> {

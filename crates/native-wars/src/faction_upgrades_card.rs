@@ -207,7 +207,10 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         _ => Vec::new(),
     };
     let count = widget_data::format::counted(members.len(), "Member", "Members");
-    let _ = b.item(LEAD, faction.name).look(ItemLook::Lead).sub(widget_models::card::named(&count));
+    let lead = b.item(LEAD, faction.name).look(ItemLook::Lead).sub(widget_models::card::named(&count));
+    if let Some(flag) = faction.flag {
+        let _ = lead.flag(flag);
+    }
     for (tag, name, art) in members {
         let mut item = b.item(&format!("member:{tag}"), name).look(ItemLook::Mark);
         if let Some(art) = art {

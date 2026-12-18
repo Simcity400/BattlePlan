@@ -4,7 +4,7 @@ use widget_models::bars::{Bind, RatioTone};
 
 use crate::lend_lease_balance::{FUEL_RECEIVED, FUEL_SENT, INDUSTRY_RECEIVED, INDUSTRY_SENT, LEND_LEASE_BALANCE};
 
-pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", kind: OptionKind::Choice { choices: &[("industry", "Industry"), ("fuel", "Fuel")], default: "industry" } };
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[("industry", "Industry"), ("fuel", "Fuel")], default: "industry" } };
 
 pub const AMOUNT_DECIMALS: u8 = 2;
 pub const COUNTRY_HEAD: &str = "Country";

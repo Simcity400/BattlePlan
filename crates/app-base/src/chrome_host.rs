@@ -42,6 +42,10 @@ pub fn pixels(size: egui::Vec2, pixels_per_point: f32) -> scene_marks::ArtSize {
     [size.x.round().max(1.0) as u32, size.y.round().max(1.0) as u32]
 }
 
+pub fn edit_overlay_id() -> egui::Id {
+    egui::Id::new("edit overlay")
+}
+
 pub fn editing(app: &App) -> Option<(&[Placement], &Panel)> {
     match app.pages().edit(app.pages().shown()) {
         Edit::Editing { draft, panel } => Some((draft.as_slice(), panel)),
@@ -254,7 +258,6 @@ pub trait ChromeHost: PreparedPass {
     fn refresh_layout(&mut self, shown: &Shown<'_>, size: Pixels, pixels_per_point: f32, zoom: f32);
     fn moving(&self) -> bool;
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: Pixels, scale: (f32, f32), focused: bool) -> Out;
-    fn main_corner(&self) -> f32;
     fn build_frame(&mut self, cx: &widget_core::Ctx<'_>, dt: f64, reduced: bool, s: f32, tier: scene_style::GlassTier) -> Option<BuiltFrame>;
     fn has_menus(&self) -> bool;
     fn drawn_bounds(&self) -> Option<scene_marks::Rect>;

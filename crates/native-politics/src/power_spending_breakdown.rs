@@ -10,7 +10,7 @@ use crate::power_spending::POWER_SPENDING;
 pub const CURRENCY: OptionSpec = OptionSpec {
     name: "currency",
     label: views::MEASURE,
-    kind: OptionKind::Choice { choices: &[("political", "Political Power"), ("command", "Command Power")], default: "political" },
+    kind: OptionKind::Measure { choices: &[("political", "Political Power"), ("command", "Command Power")], default: "political" },
 };
 
 const PARTS_OPTIONS: &[OptionSpec] = &[COUNTRY, CURRENCY, DECIMALS, LABELS_ON_BAR];

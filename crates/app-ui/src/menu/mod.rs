@@ -32,10 +32,11 @@ pub enum Lines {
 pub enum Look {
     Row { checked: bool, danger: bool },
     Button(ButtonKind),
-    Segment { selected: bool },
+    Segment { selected: bool, sliding: bool },
     Ghost { danger: bool },
     Pill { open: bool },
     Field,
+    TitleField,
     Refused,
     Cell { selected: bool, ring: bool, band: bool, gap: bool },
     Card { selected: bool },
@@ -49,9 +50,10 @@ pub enum Look {
     Bare,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Live {
     pub hovered: bool,
+    hover_phase: f32,
     pub pressed: bool,
     pub focused: bool,
     pub lit: bool,
@@ -60,11 +62,20 @@ pub struct Live {
 
 impl Live {
     fn from_response(response: &egui::Response, dim: bool) -> Self {
-        Self { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), focused: chrome_controls::focus::ring(response), lit: false, dim }
+        Self { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), focused: chrome_controls::focus::ring(response), dim, ..Self::default() }
     }
 
     pub fn scene(self) -> chrome_controls::scene::Live {
-        chrome_controls::scene::Live { hovered: self.hovered || self.lit, pressed: self.pressed, ring: self.focused && !self.dim, held: self.dim }
+        chrome_controls::scene::Live { hovered: self.hovered || self.lit, pressed: self.pressed, ring: self.focused && !self.dim, held: self.dim, ..Default::default() }
+    }
+
+    fn painted(self, motion: scene_style::Motion) -> chrome_controls::scene::Live {
+        let mut shown = self.scene();
+        if !self.lit {
+            let phase = self.hover_phase;
+            shown.hover_amount = Some(if phase > 0.0 && phase < 1.0 { motion.progress(phase * motion.seconds()) } else { phase });
+        }
+        shown
     }
 }
 
@@ -97,8 +108,10 @@ pub enum Kind {
     Shape { fill: Option<ColourRole>, line: Option<ColourRole>, radius: f32, corners: scene_marks::Corners },
     Hatch { radius: f32 },
     Rule,
-    Switch { value: chrome_controls::Toggle, live: Live },
-    Field { placeholder: String, empty: bool },
+    SegmentTrack { selected: Option<usize> },
+    SlidingSegment { from: egui::Rect, started: f64 },
+    Switch { value: chrome_controls::Toggle, position: f32, live: Live },
+    Field { placeholder: String, empty: bool, heading: bool },
     Scroll { id: Id },
     Swatch { sample: widget_core::tooltip::Swatch, radius: f32 },
     Samples { colours: Vec<scene_marks::Color> },
@@ -181,6 +194,26 @@ pub fn measure_with(ctx: &egui::Context, text: Arc<dyn TextMeasure + Send + Sync
 
 pub fn measure(ctx: &egui::Context) -> Arc<dyn TextMeasure + Send + Sync> {
     ctx.data(|data| data.get_temp::<Measure>(measure_id())).map_or_else(|| Arc::new(EguiMeasure(ctx.clone())) as Arc<dyn TextMeasure + Send + Sync>, |held| held.0)
+}
+
+pub(crate) fn toward(ctx: &egui::Context, key: Id, on: bool, motion: scene_style::Motion, snap: bool) -> f32 {
+    use crate::frame::motion::Tween;
+    let goal = if on { 1.0 } else { 0.0 };
+    let frame = ctx.cumulative_frame_nr();
+    let dt = ctx.input(|i| i.stable_dt);
+    let tween = ctx.data_mut(|data| {
+        let (last, tween) = data.get_temp_mut_or_insert_with(key, || (frame, Tween::at(goal)));
+        if *last != frame && tween.goal() == goal {
+            tween.step(dt);
+        }
+        tween.aim(goal, motion, snap || last.saturating_add(1) < frame);
+        *last = frame;
+        *tween
+    });
+    if tween.moving() {
+        ctx.request_repaint();
+    }
+    tween.value()
 }
 
 pub fn eased(ctx: &egui::Context, kit: &Kit, motion: scene_style::Motion, started: f64) -> f32 {

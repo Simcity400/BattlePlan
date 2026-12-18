@@ -15,7 +15,7 @@ use game_model::naval_losses::{CONVOYS, SHIPS};
 pub const KIND: OptionSpec = OptionSpec {
     name: "kind",
     label: views::MEASURE,
-    kind: OptionKind::Choice { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships And Convoys")], default: "both" },
+    kind: OptionKind::Measure { choices: &[("ships", "Ships"), ("convoys", "Convoys"), ("both", "Ships And Convoys")], default: "both" },
 };
 
 pub const ATTRIBUTION: OptionSpec = OptionSpec {

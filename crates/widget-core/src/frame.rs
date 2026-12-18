@@ -85,7 +85,8 @@ pub struct FootPlaced {
 
 pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
     let says = |control: FrameControl| l.measure.iter().chain(&l.controls).find(|p| p.control == control).is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. } | Look::Chip { date: Some(_), .. }));
-    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && !says(FrameControl::Measure)).map(str::to_owned);
+    let named_flag = content.measure_flag.is_some() && l.measure.is_some();
+    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && !named_flag && !says(FrameControl::Measure)).map(str::to_owned);
     let when = match content.time.map(widget_data::frame::TimeChip::unwrapped) {
         Some(widget_data::frame::TimeChip::Campaign) if content.exported.is_some() => Some(WHOLE_CAMPAIGN.to_owned()),
         Some(widget_data::frame::TimeChip::Pinned { hour: Some(hour) }) => Some(format!("{} {}", widget_data::frame::PINNED, widget_data::date::format_day(hour))),
@@ -104,9 +105,12 @@ pub fn header_words(content: &FrameContent, l: &FrameLayout) -> Vec<String> {
     std::iter::once(content.title.clone()).chain(measure).chain(l.controls.iter().filter_map(|p| p.label.clone())).filter(|w| !w.is_empty()).collect()
 }
 
-pub fn said_once(scope: Option<Scope>, header: &[String]) -> Option<Scope> {
+pub fn said_once(scope: Option<Scope>, header: &[String], unit: Option<&str>) -> Option<Scope> {
     let scope = scope?;
-    let said = |words: &str| header.iter().any(|said| said.eq_ignore_ascii_case(words));
+    let said = |words: &str| {
+        header.iter().any(|said| said.eq_ignore_ascii_case(words))
+            || unit.is_some_and(|unit| unit.eq_ignore_ascii_case(words) || unit.strip_suffix(words).is_some_and(|prefix| prefix.ends_with(' ')))
+    };
     let phrases: Vec<Phrase> = scope
         .phrases
         .iter()

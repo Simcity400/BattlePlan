@@ -47,10 +47,12 @@ pub struct BarsSpec {
     pub unit: Option<Arc<str>>,
     pub caption: Option<TextValue>,
     pub caption_right: Option<Arc<str>>,
+    pub caption_flag: Option<Art>,
     pub left_header: Option<Arc<str>>,
     pub right_header: Option<Arc<str>>,
     pub readout_header: Option<Arc<str>>,
     pub ranks: bool,
+    pub require_names: bool,
     pub top: Option<u32>,
     pub followed: Option<RowKey>,
     pub emphasis: bool,
@@ -510,10 +512,12 @@ impl BarsBuilder {
                 unit: None,
                 caption: None,
                 caption_right: None,
+                caption_flag: None,
                 left_header: None,
                 right_header: None,
                 readout_header: None,
                 ranks: false,
+                require_names: false,
                 top: None,
                 followed: None,
                 emphasis: true,
@@ -788,6 +792,11 @@ impl BarsBuilder {
         self
     }
 
+    pub fn caption_flag(&mut self, flag: Option<Art>) -> &mut Self {
+        self.spec.caption_flag = flag;
+        self
+    }
+
     pub fn status(&mut self, label: &str) -> &mut Self {
         if self.table.len() > 0 || self.table.column(col::STATUS).is_some() {
             self.fail(BuildError::DuplicateColumn(col::STATUS.into()));
@@ -855,6 +864,11 @@ impl BarsBuilder {
 
     pub fn scale_max(&mut self, max: Fixed) -> &mut Self {
         self.spec.scale_max = Some(max);
+        self
+    }
+
+    pub fn require_names(&mut self) -> &mut Self {
+        self.spec.require_names = true;
         self
     }
 

@@ -35,7 +35,7 @@ pub fn paint(ui: &Ui, c: &ChromeStyle, tokens: &Tokens, rect: Rect, value: Toggl
 }
 
 fn live(response: &Response, availability: Availability<'_>) -> Live {
-    Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: !availability.open() }
+    Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring: focus::ring(response), held: !availability.open(), ..Default::default() }
 }
 
 pub fn switch(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, value: Toggle, label: &str, availability: Availability<'_>) -> Response {

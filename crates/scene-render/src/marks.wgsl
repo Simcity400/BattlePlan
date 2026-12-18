@@ -481,6 +481,14 @@ fn noise(p: vec2f, seed: u32) -> f32 {
     return f32(h & 0xffffu) / 65535.0;
 }
 
+fn dithered(col: vec4f, px: vec2f) -> vec4f {
+    if (all(col.rgb == vec3f(0.0))) {
+        return col;
+    }
+    let dither = (noise(px, 1u) + noise(px, 2u) - 1.0) / 255.0;
+    return vec4f(col.rgb + vec3f(dither) * col.a, col.a);
+}
+
 fn inside(px: vec2f, r: vec4f) -> bool {
     return px.x >= r.x && px.y >= r.y && px.x < r.z && px.y < r.w;
 }
@@ -618,9 +626,7 @@ fn lens_glass(i: VOut, d: f32, cov: f32, packed: u32) -> vec4f {
     if (i.g2.y > 0.0) {
         mask = clamp((1.0 - uv.y) / max(1.0 - i.g2.y, 1e-3), 0.0, 1.0);
     }
-    let dither = (noise(i.px, 1u) + noise(i.px, 2u) - 1.0) / 255.0;
-    col = vec4f(col.rgb + vec3f(dither) * col.a, col.a);
-    return col * cov * i.g1.w * mask;
+    return dithered(col, i.px) * cov * i.g1.w * mask;
 }
 
 @fragment
@@ -837,8 +843,10 @@ fn fs(i: VOut) -> @location(0) vec4f {
                 var bg = saturated(found.rgb, select(u.saturation, i.g2.z, material));
                 if (material) {
                     bg = held(bg, vec2f(f32(packed & 0xffu), f32((packed >> 8u) & 0xffu)) / 255.0);
-                    let grain = f32((packed >> 24u) & 0x3fu) / 16.0;
-                    bg = bg + vec3f((noise(i.px - i.g0.xy, 7u) - 0.5) * grain / 255.0);
+                    if (any(bg > vec3f(0.0))) {
+                        let grain = f32((packed >> 24u) & 0x3fu) / 16.0;
+                        bg = bg + vec3f((noise(i.px - i.g0.xy, 7u) - 0.5) * grain / 255.0);
+                    }
                 }
                 base = vec4f(mix(bg, i.c0.rgb, i.c0.a), 1.0);
             } else {
@@ -864,8 +872,7 @@ fn fs(i: VOut) -> @location(0) vec4f {
             var col = over(premul(hl) * hl_cov, base);
             col = over(premul(edge) * edge_cov, col);
             if (material) {
-                let dither = (noise(i.px, 1u) + noise(i.px, 2u) - 1.0) / 255.0;
-                col = vec4f(col.rgb + vec3f(dither) * col.a, col.a);
+                col = dithered(col, i.px);
             }
             return col * cov * opacity;
         }

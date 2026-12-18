@@ -77,6 +77,7 @@ impl<'u> Menu<'u> {
 
     pub fn finish(mut self) -> (Vec<Node>, PopoverScope) {
         self.scope.settle();
+        super::controls::feedback(self.ui, &self.kit, &mut self.nodes, &self.prev);
         (self.nodes, self.scope)
     }
 
@@ -137,6 +138,10 @@ impl<'u> Menu<'u> {
 
     pub fn filler(&mut self) {
         self.add(grow(Style::default()), Kind::Box);
+    }
+
+    pub(super) fn prev_kind(&self, key: Id) -> Option<&Kind> {
+        self.prev.get(key).map(|placed| &placed.kind)
     }
 
     pub fn prev_rect(&self, key: Id) -> Option<egui::Rect> {
@@ -342,7 +347,7 @@ impl<'u> Menu<'u> {
     pub fn crossfade(&mut self, key: Id, text: &str, role: TypeRole, ink: ColourRole) {
         let ctx = self.ctx();
         let (changed, before) = super::since(&ctx, key, &text.to_owned());
-        let shown = if before.is_some() { super::eased(&ctx, &self.kit, self.kit.tokens.motion.digit, changed) } else { 1.0 };
+        let shown = if before.is_some() { super::eased(&ctx, &self.kit, self.kit.tokens.motion.control, changed) } else { 1.0 };
         self.boxed(Style { flex_shrink: 0.0, ..row(0.0) }, |m| {
             m.fading(text, role, ink, shown);
             if let (Some(was), true) = (before, shown < 1.0) {

@@ -9,13 +9,15 @@ pub fn key(faction: u64) -> String {
 pub const FACTION: ColumnSpec = ColumnSpec::new("faction", CellKind::Text, "The key of the faction the country belongs to at the hour (faction#id, the recorded faction's id); the faction datasets file each faction's rows under this key");
 pub const FACTION_NAME: ColumnSpec = ColumnSpec::new("faction-name", CellKind::Text, "The faction's name: the name the game stored for it, or else the name its template in the recording's content gives; a faction neither names is shown by its recorded id, marked as not named, with why").label("Faction");
 
+pub const FACTION_FLAG: ColumnSpec = ColumnSpec::new("faction-flag", CellKind::Art, "The flag of the faction's recorded leader at this hour, when known").label("Leader Flag");
+
 pub static FACTIONS: Descriptor = Descriptor {
     name: "wars.factions",
     version: 1,
     title: "Faction members",
     shape: Shape::Table,
     key: "The member country's TAG#slot; one row for every country a faction holds at the hour",
-    columns: &[NAME, PAINT, ART, TAG, FACTION, FACTION_NAME],
+    columns: &[NAME, PAINT, ART, TAG, FACTION, FACTION_NAME, FACTION_FLAG],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],

@@ -106,7 +106,7 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
         views::OptionKind::Rows(choices) => OptionKind::Rows { unset: unset(choices) },
         views::OptionKind::Keys => OptionKind::Keys,
         views::OptionKind::Text { max } => OptionKind::Text { max },
-        views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
+        views::OptionKind::Measure { .. } | views::OptionKind::Shown { .. } => unreachable!("expected a plain option"),
     };
     let when = spec.kind.when().map(|when| When {
         option: when.option.to_owned(),
@@ -154,7 +154,7 @@ pub fn header_rows(view: &ViewRef) -> Option<(&'static views::OptionSpec, &'stat
     find(view)?.header_rows()
 }
 
-pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>, name_of: impl Fn(&str) -> Option<String>, shown: Option<usize>) -> Option<String> {
+pub fn header_rows_label(view: &ViewRef, options: &std::collections::BTreeMap<String, OptionValue>, name_of: impl FnOnce(&str) -> Option<String>, shown: Option<usize>) -> Option<String> {
     let (spec, many) = header_rows(view)?;
     let choices = spec.kind.choices()?;
     let chosen: Vec<&str> = match options.get(spec.name) {
@@ -537,11 +537,9 @@ static NAMES: std::sync::LazyLock<std::collections::HashMap<&'static str, Names>
         .map(|(kind, views)| {
             let mut names = Names::default();
             for view in views {
-                for spec in view.options.iter().filter(|spec| spec.label == views::MEASURE) {
-                    if let views::OptionKind::Choice { choices, .. } = spec.kind.plain() {
-                        for &(_, label) in choices {
-                            kept(&mut names.measures, label);
-                        }
+                if let Some(views::OptionKind::Measure { choices, .. }) = view.measure().map(|spec| spec.kind) {
+                    for &(_, label) in choices {
+                        kept(&mut names.measures, label);
                     }
                 }
                 for column in view.reads.iter().flat_map(|read| read.dataset.columns) {

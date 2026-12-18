@@ -97,12 +97,8 @@ pub fn toast(ctx: &egui::Context, kit: &Kit, toast: &Toast<'_>) -> Outcome {
     let mut shown_at = if just_shown { now } else { previous.map_or(now, |s| s.shown_at) };
     let in_seconds = f64::from(kit.tokens.motion.overlay_in.seconds());
     let elapsed = (now - shown_at).max(0.0);
-    let (opacity, rise) = if kit.reduced || in_seconds <= 0.0 || elapsed >= in_seconds {
-        (1.0, 0.0)
-    } else {
-        let eased = kit.tokens.motion.overlay_in.progress(elapsed as f32);
-        (eased, c.popover_in_offset * (1.0 - eased))
-    };
+    let opacity = super::host::opening(ctx, &kit, toast.id);
+    let rise = c.popover_in_offset * (1.0 - opacity);
     let viewport = ctx.content_rect();
     let shape = Surface { id: toast.id, label: "", order: egui::Order::Foreground, padding: Vec2::new(c.notice_pad_x, kit.menu.compact_pad), width: None, min_width: 0.0, max_height: None, interactable: true, scrim: false, radius: Some(c.overlay_radius), material: scene_style::FloatingSurface::Menu, elevation: None };
     let held = ctx.data(|data| data.get_temp::<f32>(lane_id())).unwrap_or_default();
@@ -126,9 +122,6 @@ pub fn toast(ctx: &egui::Context, kit: &Kit, toast: &Toast<'_>) -> Outcome {
         ctx.data_mut(|data| data.insert_temp(key, Session { shown_at, last_frame: frame_nr }));
     } else {
         ctx.data_mut(|data| data.remove::<Session>(key));
-    }
-    if opacity < 1.0 {
-        ctx.request_repaint();
     }
     outcome
 }

@@ -36,7 +36,7 @@ impl<'a> Kit<'a> {
 
     #[expect(clippy::too_many_arguments, reason = "one header icon button: its key, place, glyph, name and three states")]
     pub fn icon_button(&self, b: &mut SceneBuilder, key: Key, rect: Rect, icon: Icon, name: &str, enabled: bool, focused: bool, pointer: Pointer) -> Node {
-        let live = Live { hovered: pointer.hovered, pressed: pointer.pressed, ring: focused, held: !enabled };
+        let live = Live { hovered: pointer.hovered, pressed: pointer.pressed, ring: focused, held: !enabled, ..Default::default() };
         scene::icon_button(b, &self.paint(), key.child("face"), rect, false, live);
         let ink = if enabled { scene::icon_ink(&self.styles.chrome, false, live) } else { self.styles.chrome.quiet_ink };
         controls::glyph(b, &self.look(), key, rect, icon, ink);
@@ -44,12 +44,12 @@ impl<'a> Kit<'a> {
     }
 
     pub fn chip(&self, b: &mut SceneBuilder, key: Key, rect: Rect, pointer: Pointer, focused: bool) {
-        let live = Live { hovered: pointer.hovered, pressed: pointer.pressed, ring: focused, held: false };
+        let live = Live { hovered: pointer.hovered, pressed: pointer.pressed, ring: focused, held: false, ..Default::default() };
         scene::button(b, &self.paint(), key.child("face"), rect, chrome_controls::Kind::Secondary, live);
     }
 
     pub fn play(&self, b: &mut SceneBuilder, key: Key, rect: Rect, playable: bool, pointer: Pointer, focused: bool) {
-        let live = Live { hovered: pointer.hovered, pressed: pointer.pressed, ring: focused, held: !playable };
+        let live = Live { hovered: pointer.hovered, pressed: pointer.pressed, ring: focused, held: !playable, ..Default::default() };
         let kind = if playable { chrome_controls::Kind::Primary } else { chrome_controls::Kind::Secondary };
         scene::button(b, &self.paint(), key.child("face"), rect, kind, live);
     }

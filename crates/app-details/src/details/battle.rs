@@ -919,9 +919,9 @@ impl Held {
         let menu = self.overflow.take();
         self.fade = match hit {
             Hit::Side(_) => Some(MotionRole::Page),
-            Hit::Panel => Some(MotionRole::Exit),
+            Hit::Panel => Some(MotionRole::OverlayOut),
             Hit::Fold(_) | Hit::More(..) => Some(MotionRole::Fold),
-            Hit::Segment(..) | Hit::Overflow(_) => Some(MotionRole::Settle),
+            Hit::Segment(..) | Hit::Overflow(_) => Some(MotionRole::Control),
             _ => self.fade,
         };
         match hit {
@@ -1088,6 +1088,7 @@ const OPEN_SECONDS_CAP: f32 = 1.0;
 
 struct Closing {
     id: DetailId,
+    opacity: f32,
     widget: WidgetId,
     scene: Scene,
     rect: Rect,
@@ -1229,7 +1230,7 @@ impl Battles {
             if let Some(held) = self.held.remove(&id) {
                 self.freed_art.extend(held.backdrop.into_iter().flat_map(|backdrop| backdrop.tiles.into_iter().map(|(_, art)| art)));
                 match held.widget {
-                    Some(widget) if !self.reduced => self.closing.push(Closing { id, widget, scene: held.scene, rect: held.rect, since: Instant::now() }),
+                    Some(widget) if !self.reduced => self.closing.push(Closing { id, widget, opacity: held.scene.opacity(), scene: held.scene, rect: held.rect, since: Instant::now() }),
                     Some(widget) => {
                         let _ = renderer.remove_widget(widget);
                     }
@@ -1380,6 +1381,11 @@ impl Battles {
     }
 
     pub fn set_reduced(&mut self, reduced: bool) {
+        if reduced && !self.reduced {
+            for held in self.held.values_mut().filter(|held| held.fading) {
+                held.scene.advance(f32::MAX);
+            }
+        }
         self.reduced = reduced;
     }
 
@@ -1453,7 +1459,7 @@ impl Battles {
             }
             let opening = held.opened.is_some();
             if let Some(at) = held.opened {
-                let t = style.motion.get(MotionRole::OverlayIn).progress(now.saturating_duration_since(at).as_secs_f32());
+                let t = if self.reduced { 1.0 } else { style.motion.overlay_in.progress(now.saturating_duration_since(at).as_secs_f32()) };
                 let (opacity, rise) = if t >= 1.0 { (1.0, 0.0) } else { (t, style.rise * (1.0 - t)) };
                 if t >= 1.0 {
                     held.opened = None;
@@ -1501,11 +1507,11 @@ impl Battles {
         let mut kept = Vec::new();
         for mut closing in std::mem::take(&mut self.closing) {
             let t = out.progress(now.saturating_duration_since(closing.since).as_secs_f32());
-            if t >= 1.0 {
+            if self.reduced || t >= 1.0 {
                 let _ = renderer.remove_widget(closing.widget);
                 continue;
             }
-            closing.scene.set_opacity(1.0 - t);
+            closing.scene.set_opacity(closing.opacity * (1.0 - t));
             renderer.apply(closing.widget, &closing.scene.patch()).map_err(|why| why.to_string())?;
             kept.push(closing);
         }

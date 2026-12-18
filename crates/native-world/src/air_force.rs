@@ -23,8 +23,8 @@ pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
-    label: "Measure",
-    kind: OptionKind::Choice { choices: &[("planes", "Aircraft"), ("wings", "Air Wings"), ("manpower", "Manpower"), ("equipment", "Equipment Value")], default: "planes" },
+    label: views::MEASURE,
+    kind: OptionKind::Measure { choices: &[("planes", "Aircraft"), ("wings", "Air Wings"), ("manpower", "Manpower"), ("equipment", "Equipment Value")], default: "planes" },
 };
 pub const OWNERSHIP: OptionSpec = OptionSpec {
     name: "ownership",

@@ -123,7 +123,7 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
             let spec = &model.spec.0;
             let h = spec.heroes.iter().find(|h| &h.key == key)?;
             let facts = hero(spec, &model.head, h);
-            let hour = (facts.look == crate::model::HeroLook::Figure).then_some(model.hour);
+            let hour = matches!(facts.look, crate::model::HeroLook::Figure | crate::model::HeroLook::Reading(_)).then_some(model.hour);
             let mut rows = facts.tip_rows();
             rows.extend(crate::facts::tip_rows(&model.tips, &crate::model::tip::hero(key)));
             let tip = Tooltip::new(facts.title(), hour, rows, l.hero_rect(key)?).art(facts.art.cloned());

@@ -105,7 +105,7 @@ pub static BARS: View = View {
 
 const STOCK: &str = "stock";
 const SHARE_OF_NEED: &str = "share";
-pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Choice { choices: &[(STOCK, STORED.label), (SHARE_OF_NEED, "Surplus Or Shortage, Share Of Need")], default: STOCK } };
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[(STOCK, STORED.label), (SHARE_OF_NEED, "Surplus Or Shortage, Share Of Need")], default: STOCK } };
 const TIME_OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, views::chart::END_LABELS, views::chart::LINES_LEGEND, views::chart::HIDDEN];
 const STOCK_LOOK: Look = Look { measure: STORED.label, format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };
 const SHARE_LOOK: Look = Look { measure: "Surplus Or Shortage, Share Of Need", format: Format::Number(NumberFormat { decimals: 1, fixed: false, signed: true, percent: Percent::Points, unit: None }), decimals: SHARE_DECIMALS, step: true, absent: ABSENT };

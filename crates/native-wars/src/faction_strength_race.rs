@@ -4,7 +4,7 @@ use dataset::rows::reason;
 use dataset::{NAME, State};
 use views::series::{KEY, Labels};
 use views::{Beside, Choices, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, Unset, View};
-use widget_models::bars::{BarsBuilder, BarsModel, Who};
+use widget_models::bars::{AxisChoice, BarsBuilder, BarsModel, Who};
 use widget_data::model::{Cell, Column, Table, Valid};
 use widget_data::{Direction, Format, Value};
 
@@ -17,14 +17,14 @@ const UNSUMMED: &str = "The factions' figures are too large to add together.";
 
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
-    label: "Measure",
-    kind: OptionKind::Choice { choices: &[("factories", "Factories"), ("territory", "Territory")], default: "factories" },
+    label: views::MEASURE,
+    kind: OptionKind::Measure { choices: &[("factories", "Factories"), ("territory", "Territory")], default: "factories" },
 };
 
 pub const COUNT: OptionSpec = OptionSpec {
     name: "count",
     label: "Factory Count",
-    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built")], default: "free" },
+    kind: OptionKind::Choice { choices: &[("free", "Available"), ("built", "Built")], default: "free" }.shown_when(views::When::equal(MEASURE.name, "factories")),
 };
 
 pub const TERRITORY_MEASURE: OptionSpec = OptionSpec {
@@ -33,13 +33,13 @@ pub const TERRITORY_MEASURE: OptionSpec = OptionSpec {
     kind: OptionKind::Choice {
         choices: &[("states", "States"), ("provinces", "Provinces"), ("victoryPoints", "Victory Points"), ("area", "Map Area")],
         default: "states",
-    },
+    }.shown_when(views::When::equal(MEASURE.name, "territory")),
 };
 
 pub const RULE: OptionSpec = OptionSpec {
     name: "rule",
     label: "Territory Rule",
-    kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" },
+    kind: OptionKind::Choice { choices: &[("controlled", "Controlled"), ("owned", "Owned")], default: "controlled" }.shown_when(views::When::equal(MEASURE.name, "territory")),
 };
 
 pub static FACTION_CHOICES: Choices = Choices { dataset: &FACTION_NAMES, key: crate::factions::FACTION.key, label: "name", art: None, group: None, choose: "Choose Factions", find: "Find A Faction", every: None, unset: Unset::Every };
@@ -64,17 +64,22 @@ pub const READS: &[Read] = &[
         ],
     },
     Read { dataset: &FACTION_NAMES, params: &[] },
+    Read { dataset: &crate::factions::FACTIONS, params: &[] },
 ];
 
 pub fn chosen(options: &Options) -> Measure {
     measure(options.choice(MEASURE.name), options.choice(COUNT.name), options.choice(TERRITORY_MEASURE.name), options.choice(RULE.name))
 }
 
-fn faction_labels(beside: &Beside<'_>) -> Labels {
-    match beside.of(&FACTION_NAMES) {
+pub(crate) fn faction_labels(beside: &Beside<'_>) -> Labels {
+    let names = match beside.of(&FACTION_NAMES) {
         Some(Side::Read(names)) => Labels::read(names),
         Some(Side::Without(why)) => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), why.clone()))),
         None => Labels::read(&Arc::new(State::with_missing(Table::new(vec![Column::new(NAME.key, NAME.label)]), Arc::from(NO_FACTIONS)))),
+    };
+    match beside.of(&crate::factions::FACTIONS) {
+        Some(Side::Read(members)) => Labels::factions(members).or_else(names),
+        _ => names,
     }
 }
 
@@ -87,21 +92,21 @@ fn race(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     let picked = chosen_factions(options);
     let shown = chosen(options);
     let mut b = BarsBuilder::race(hour, shown.label, Format::Integer);
-    b.unit(shown.unit).sorted(Direction::Descending).ranked();
+    b.unit(shown.unit).axis(AxisChoice::Off).sorted(Direction::Descending).ranked().require_names();
     let mut drawn: Vec<Value> = Vec::with_capacity(table.len());
     for row in table.rows() {
         let Some(faction_id) = row.cells[key_col].int().map(|k| k as u64) else { continue };
         if picked.as_ref().is_some_and(|picked| !picked.contains(&faction_id)) {
             continue;
         }
-        let (name, _, _) = names.who(faction_id);
+        let (name, _, art) = names.who(faction_id);
         let paint = widget_data::series::faction_paint(faction_id);
         let value = match &row.cells[val_col] {
             Cell::Value(v) => v.clone(),
             _ => Value::NotRecorded(reason(NO_VALUE)),
         };
         drawn.push(value.clone());
-        b.row(&faction_id.to_string(), Who::new(name, paint), value);
+        b.row(&faction_id.to_string(), Who { name, paint: Some(paint), art }, value);
     }
     let mut model = b.finish().map_err(views::not_built)?;
     if !drawn.is_empty() {

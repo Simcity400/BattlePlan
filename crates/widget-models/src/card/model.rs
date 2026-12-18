@@ -154,6 +154,7 @@ impl ItemLook {
 pub enum HeroLook {
     #[default]
     Figure,
+    Reading(widget_data::Icon),
     Skill,
     Badge,
 }

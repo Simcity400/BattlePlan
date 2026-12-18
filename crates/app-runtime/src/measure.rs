@@ -2053,7 +2053,7 @@ pub fn catalogue(shell: &Shell, path: &Path) -> Result<(), String> {
                         views::OptionKind::Rows(_) => "rows",
                         views::OptionKind::Keys => "keys",
                         views::OptionKind::Text { .. } => "text",
-                        views::OptionKind::Shown { kind, .. } => unreachable!("{kind:?} is plain"),
+                        views::OptionKind::Measure { .. } | views::OptionKind::Shown { .. } => unreachable!("expected a plain option"),
                     };
                     json!({ "name": option.name, "kind": kind })
                 })

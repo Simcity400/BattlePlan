@@ -368,6 +368,7 @@ pub fn tooltip(model: &MatrixModel, layout: &MatrixLayout, target: &MatrixTarget
                     tips.push(cell.tip(VALUE));
                     tips.len() - 1
                 });
+                tips[index].art = category.art.clone();
                 tips[index].swatch = layout.legend.category_swatch(&category.key);
                 tips
             } else {

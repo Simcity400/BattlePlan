@@ -24,7 +24,7 @@ pub const LICENCES_UNIT: &str = "Licences";
 pub const MEASURE: OptionSpec = OptionSpec {
     name: "measure",
     label: views::MEASURE,
-    kind: OptionKind::Choice { choices: &[(PRODUCTION, "Licensed Production"), (PAYMENTS, "Licence Payments"), (COUNT, "Licences")], default: PRODUCTION },
+    kind: OptionKind::Measure { choices: &[(PRODUCTION, "Licensed Production"), (PAYMENTS, "Licence Payments"), (COUNT, "Licences")], default: PRODUCTION },
 };
 
 const BETWEEN: OptionSpec = between(&[("touching", "Their Licences With Anyone"), ("between", "Only Licences Between Them")]);

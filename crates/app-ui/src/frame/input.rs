@@ -515,7 +515,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             (Ctl::Tool(_) | Ctl::More, _) => Owner::Tools,
             _ => Owner::Frame,
         };
-        if skin.hover == super::layout::Hover::Glow {
+        if matches!(skin.hover, super::layout::Hover::Glow | super::layout::Hover::Fill) || skin.button.is_some() {
             glowing.push(ctl);
         }
         stops.push(Stop { ctl, rect: shown_rect, side, owner, sense: sense(model, ctl, page_stop) });
@@ -687,7 +687,9 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     scroll(sidebar, kit, frame, &laid);
     map_settings(&ctx, kit, shown, acts);
     crate::chrome::failed_saves_over(&ctx, kit, shown.app, acts);
-    let rate = if kit.reduced { 1.0 } else { (ctx.input(|input| input.stable_dt) / std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32().max(f32::EPSILON)).max(0.0) };
+    let dt = if frame.look.hovered != look.hovered { 0.0 } else { ctx.input(|i| i.stable_dt) };
+    let duration = std::time::Duration::from_millis(u64::from(c.side_glow_ms)).as_secs_f32();
+    let rate = if kit.reduced || duration <= 0.0 { 1.0 } else { dt / duration };
     if look.step_glow(&glowing, rate) {
         ctx.request_repaint();
     }

@@ -543,6 +543,7 @@ pub struct FrameContent {
     pub time: Option<TimeChip>,
     pub editing: bool,
     pub measure: Option<String>,
+    pub measure_flag: Option<Art>,
     pub busy: bool,
     pub window: Option<String>,
     pub back: Option<Drill>,

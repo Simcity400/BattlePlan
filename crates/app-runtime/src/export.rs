@@ -297,7 +297,10 @@ fn country_chip(
         Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
         Some(app_state::layout::BoundCountry::Every) => chip(crate::shell::EVERY_COUNTRY.to_owned(), Some(widget_core::Icon::Globe.art())),
         None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(Catalogue::countries_option).is_some()) {
-            Some(group) => chip(crate::groups::label(group, held, hour, &|tag| lookup(tag).0), None),
+            Some(group) => {
+                let flag = crate::groups::leader(group, held, hour).and_then(|tag| lookup(&tag).1);
+                chip(crate::groups::label(group, held, hour, &|tag| lookup(tag).0), flag)
+            }
             None => crate::shell::multi_country_chip(catalogue, placement, lookup),
         },
     }
@@ -379,6 +382,7 @@ pub(crate) fn presented<'a>(
                 icon_ink: None,
                 country,
                 views: crate::catalogue::switch(&placement.view, &display_title),
+                measure_flag: None,
                 measure: crate::catalogue::measure_label(&placement.view, &placement.options).map(str::to_owned).or_else(|| crate::catalogue::header_rows_label(&placement.view, &placement.options, |_| None, None)),
                 window: crate::catalogue::window_label(&placement.view, &placement.options, placement.time),
                 zoom: placement.zoom,

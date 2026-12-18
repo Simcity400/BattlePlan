@@ -77,6 +77,11 @@ pub fn resolve(catalogue: &Catalogue, placement: &Placement, mut options: BTreeM
     Resolved::Options(options)
 }
 
+pub fn leader(group: &Group, held: Option<&Held>, hour: i32) -> Option<String> {
+    let Group::Faction(id) = group else { return None };
+    held?.as_ref().ok()?.faction_leader(id.parse().ok()?, hour)
+}
+
 pub fn label(group: &Group, held: Option<&Held>, hour: i32, name_of: &dyn Fn(&str) -> String) -> String {
     match group {
         Group::Humans => HUMANS.to_owned(),

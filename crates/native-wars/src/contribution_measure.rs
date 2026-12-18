@@ -41,7 +41,7 @@ pub const MEASURE_INDEX: [usize; 10] = [
     PARTICIPATION,
 ];
 
-pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", kind: OptionKind::Choice { choices: &MEASURES, default: "equipment-damage" } };
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &MEASURES, default: "equipment-damage" } };
 
 fn bars_who(member: &MemberRow) -> Who {
     let who = match data_paint(member.paint) {

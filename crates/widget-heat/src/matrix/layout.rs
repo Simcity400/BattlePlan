@@ -786,7 +786,7 @@ fn legend_of(model: &MatrixModel, census: &Census, series: &Dealt<Arc<str>>, cx:
         .iter()
         .map(|c| {
             let look = Sample::Fill(legend::category_colour(c, series, cx).unwrap_or_else(|| cx.ink(st.track_ground)));
-            Entry { label: c.label.to_string(), look, id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) }
+            Entry { label: c.label.to_string(), art: c.art.clone(), look, id: Some(c.key.clone()), hidden: widget_core::legend_toggle::is_hidden(&spec.hidden, &c.key) }
         })
         .collect();
     entries.extend(census.words.iter().filter(|w| !is_dash(w)).map(|w| Entry::key(w, Sample::Fill(cx.ink(st.track_ground)))));

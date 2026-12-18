@@ -134,6 +134,7 @@ impl TileFacts<'_> {
             Said::Figure(f) => TipRow::of(label, &exact_where_cut(f.text())).unit(unit),
             Said::Category(category, key) => {
                 let mut row = TipRow::new(label, TipValue::Text(category.map_or(*key, |c| &c.label).to_owned()));
+                row.art = category.and_then(|c| c.art.clone());
                 row.swatch = legend.category_swatch(key);
                 row
             }
@@ -148,6 +149,7 @@ impl TileFacts<'_> {
                     other => other,
                 };
                 let mut row = TipRow::new(label, value);
+                row.art = part.category.and_then(|c| c.art.clone());
                 row.swatch = part.category.and_then(|c| legend.category_swatch(&c.key));
                 row
             }
@@ -158,6 +160,7 @@ impl TileFacts<'_> {
         let Said::Parts(parts, _) = &self.said else { return vec![self.reading(label, legend, &[], unit)] };
         parts.iter().map(|p| {
             let mut row = TipRow::of(p.label, p.share.text());
+            row.art = p.category.and_then(|c| c.art.clone());
             row.swatch = p.category.and_then(|c| legend.category_swatch(&c.key));
             row
         }).collect()

@@ -111,6 +111,16 @@ impl Colour {
         Self::new(srgb, 1.0)
     }
 
+    pub fn mixed(self, to: Self, amount: f32) -> Self {
+        if amount <= 0.0 {
+            self
+        } else if amount >= 1.0 {
+            to
+        } else {
+            blend(self, to, f64::from(amount))
+        }
+    }
+
     pub fn with_alpha(self, alpha: f32) -> Self {
         Self { alpha, ..self }
     }
