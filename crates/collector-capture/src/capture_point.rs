@@ -1,5 +1,6 @@
 use crate::sampling::{self, Placement};
 use collector_timing::capture_gate;
+pub(crate) use collector_workers::acquisition::hurried_readers;
 use std::{
     io,
     os::windows::io::{AsRawHandle, BorrowedHandle},
@@ -18,13 +19,6 @@ pub(crate) fn beside_readers() -> usize {
         .map(|cores| cores.saturating_sub(2))
         .unwrap_or_else(|| collector_workers::acquisition::usable_cpus() / 2)
         .clamp(2, collector_workers::acquisition::MAX_WORKERS)
-}
-
-pub(crate) fn hurried_readers() -> usize {
-    collector_workers::cpu_sets::physical_cores()
-        .map(|cores| cores.saturating_sub(1))
-        .unwrap_or_else(|| collector_workers::acquisition::usable_cpus() / 2)
-        .clamp(4, collector_workers::acquisition::MAX_WORKERS)
 }
 
 const IDLE: u32 = 0;
@@ -480,7 +474,6 @@ fn run() {
                         full,
                     )
                 });
-                sampling::prepare_next_frame_off_gate();
             }
             _ => {
                 unsafe {

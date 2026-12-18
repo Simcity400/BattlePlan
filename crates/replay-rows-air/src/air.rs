@@ -92,13 +92,9 @@ impl AirGroundCrewRow {
         }
     }
 }
-const AIR_TENTH_STEP: replay_rows::display::Step =
-    replay_rows::display::Step::fixed5(10_000, replay_rows::display::Rounding::HalfAwayFromZero);
-const AIR_HUNDREDTH_STEP: replay_rows::display::Step =
-    replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::HalfAwayFromZero);
 typed_codec!(AirGroundCrewRow, 64, |row| (row.country as u128) << 32 | row.region as u128,
  |key| Self { country: (key >> 32) as u32, region: key as u32, ..Self::default() },
- { 0 => (enabled): OptionalU32, 1 => (supply): Opaque, 2 => (supply_severity): OptionalI32, 3 => (supply_needed): OptionalI64 @ AIR_TENTH_STEP, 4 => (supply_supplied): OptionalI64 @ AIR_TENTH_STEP, 5 => (supply_deficit_extra): OptionalI64 @ AIR_TENTH_STEP }, |_row| Ok(()));
+ { 0 => (enabled): OptionalU32, 1 => (supply): Opaque, 2 => (supply_severity): OptionalI32, 3 => (supply_needed): OptionalI64, 4 => (supply_supplied): OptionalI64, 5 => (supply_deficit_extra): OptionalI64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -245,7 +241,7 @@ pub struct AirMissionInputRow {
 }
 typed_codec!(AirMissionInputRow, 64, |row| row.wing as u128,
  |key| Self { wing: key as u64, ..Default::default() },
- { 0 => (coverage_raw): I64 @ AIR_HUNDREDTH_STEP, 1 => (reassignment_penalty_raw): I64 @ AIR_HUNDREDTH_STEP, 2 => (last_target_province): I32, 3 => (reached_count): I32, 4 => (reached_provinces): U32List, 5 => (definition_map_flags): U64, 6 => (cas_ratio_raw): OptionalI64 @ AIR_HUNDREDTH_STEP, 7 => (interception_alert_gate): OptionalU32, 8 => (current_type): OptionalU32, 9 => (effective_aircraft): OptionalI32, 10 => (normalization): Opaque, 11 => (detection_stat_13): OptionalI64 @ AIR_HUNDREDTH_STEP, 12 => (detection_stat_14): OptionalI64 @ AIR_HUNDREDTH_STEP, 13 => (patrol_disruption_raw): OptionalI64 @ AIR_HUNDREDTH_STEP, 14 => (patrol_attack_raw): OptionalI64 @ AIR_HUNDREDTH_STEP, 15 => (patrol_defence_raw): OptionalI64 @ AIR_HUNDREDTH_STEP, 16 => (patrol_speed_raw): OptionalI64 @ AIR_HUNDREDTH_STEP, 17 => (patrol_wing_attack_raw): OptionalI64 @ AIR_HUNDREDTH_STEP, 18 => (patrol_wing_defence_raw): OptionalI64 @ AIR_HUNDREDTH_STEP, 19 => (patrol_night_applied_raw): OptionalI64 @ AIR_HUNDREDTH_STEP }, |_row| Ok(()));
+ { 0 => (coverage_raw): I64, 1 => (reassignment_penalty_raw): I64, 2 => (last_target_province): I32, 3 => (reached_count): I32, 4 => (reached_provinces): U32List, 5 => (definition_map_flags): U64, 6 => (cas_ratio_raw): OptionalI64, 7 => (interception_alert_gate): OptionalU32, 8 => (current_type): OptionalU32, 9 => (effective_aircraft): OptionalI32, 10 => (normalization): Opaque, 11 => (detection_stat_13): OptionalI64, 12 => (detection_stat_14): OptionalI64, 13 => (patrol_disruption_raw): OptionalI64, 14 => (patrol_attack_raw): OptionalI64, 15 => (patrol_defence_raw): OptionalI64, 16 => (patrol_speed_raw): OptionalI64, 17 => (patrol_wing_attack_raw): OptionalI64, 18 => (patrol_wing_defence_raw): OptionalI64, 19 => (patrol_night_applied_raw): OptionalI64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -259,7 +255,7 @@ pub struct AirSortieBaseCountryRow {
 }
 typed_codec!(AirSortieBaseCountryRow, 96, |row| (row.base as u128) << 32 | row.country as u128,
  |key| Self { base: (key >> 32) as u64, country: key as u32, ..Default::default() },
- { 0 => (capacity_raw): I64 @ AIR_TENTH_STEP, 1 => (supply_raw): I64 @ AIR_TENTH_STEP, 2 => (fuel_demand_raw): OptionalI64 @ AIR_TENTH_STEP, 3 => (fuel_allocated_raw): OptionalI64 @ AIR_TENTH_STEP }, |_row| Ok(()));
+ { 0 => (capacity_raw): I64, 1 => (supply_raw): I64, 2 => (fuel_demand_raw): OptionalI64, 3 => (fuel_allocated_raw): OptionalI64 }, |_row| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

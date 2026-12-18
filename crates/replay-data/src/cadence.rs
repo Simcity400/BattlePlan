@@ -32,7 +32,7 @@ pub const fn cadence(table: TableId) -> Cadence {
         TableId::FactionGoalStatus | TableId::FactionGoalEntries
         | TableId::FactionRules | TableId::FactionPrograms
         | TableId::FactionManpower | TableId::FactionUnlocks | TableId::FactionVariables | TableId::FactionAccounts | TableId::FactionResearch | TableId::FactionMinimumUpgrades | TableId::FactionDoctrine | TableId::FactionProjection | TableId::FactionResources | TableId::FactionAdvisorModifiers => Hourly,
-        TableId::AirGroundCrews | TableId::AirRegionCombat => Daily(5),
+        TableId::AirGroundCrews => Hourly,
         TableId::AirTransferInputs => Hourly,
         TableId::NavalAccidentReports => Hourly,
         TableId::NavalRegionalMines => Hourly,
@@ -84,9 +84,6 @@ pub const fn cadence(table: TableId) -> Cadence {
         TableId::Projects | TableId::ProjectHistory => Sliced,
         TableId::ProjectPrograms | TableId::ProjectBreakthroughs | TableId::ScientistDaily => Daily(4),
         TableId::DivisionEquipment
-        | TableId::DivisionEquipmentByTemplate
-        | TableId::DivisionEquipmentByType
-        | TableId::DivisionEquipmentByDesign
         | TableId::ArmyUpgradeGroups
         | TableId::ArmyUpgradeRequests
         | TableId::ArmyUpgradeDeliveries
@@ -124,9 +121,6 @@ pub const fn cadence(table: TableId) -> Cadence {
         TableId::ResearchSlots => Daily(11),
         TableId::LandTheatreGroups
         | TableId::LandTheatreMembers
-        | TableId::ArmyOrders
-        | TableId::ArmyOrderPlans
-        | TableId::Fronts
         | TableId::AirTheatres
         | TableId::AirTheatreGroups
         | TableId::AirTheatreMembers => Daily(13),
@@ -147,7 +141,7 @@ pub const fn cadence(table: TableId) -> Cadence {
         | TableId::DisruptedSupply
         | TableId::ForeignHomebases
         | TableId::PurchaseContracts => Daily(17),
-        TableId::PreferredTactics | TableId::DivisionPanelStats => Daily(18),
+        TableId::PreferredTactics => Daily(18),
         TableId::ProvinceNames
         | TableId::NavalRegionAccess
         | TableId::WorldTension

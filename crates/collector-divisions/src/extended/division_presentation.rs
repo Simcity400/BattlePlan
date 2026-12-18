@@ -2,18 +2,6 @@ use collector_primitives::{
     clock::qpc,
     table_capture::{Arena, CaptureRows, grow_capacity, grow_vec},
 };
-
-fn keep_panel_sources() -> bool {
-    #[cfg(test)]
-    {
-        true
-    }
-    #[cfg(not(test))]
-    {
-        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
-    }
-}
 use collector_production::production::Sources;
 use collector_projection::{
     projection::{Projection, ledger_table, ledger_table_masked, scalar_table},
@@ -2442,9 +2430,7 @@ impl Captured {
                 .or_else(|| probes.iter().find(|part| part.range.contains(&index)))
         };
         let prepared = |index: usize| probe_for(index).and_then(|part| part.get(index));
-        let keep_panel_sources = keep_panel_sources();
-        self.sources_deferred = keep_panel_sources
-            && self.owned_settlement
+        self.sources_deferred = self.owned_settlement
             && ready
             && !rows.is_empty()
             && !probes.is_empty()
@@ -2454,8 +2440,8 @@ impl Captured {
             && probes.iter().all(|part| part.can_settle_sources());
         let sources_ready = qpc();
         self.phase_ticks[20] = sources_ready.saturating_sub(start).max(0) as u64;
-        let ordered_sources = keep_panel_sources && !self.sources_deferred && army_stats.is_some();
-        self.attack.sources = if !keep_panel_sources || self.sources_deferred {
+        let ordered_sources = !self.sources_deferred && army_stats.is_some();
+        self.attack.sources = if self.sources_deferred {
             None
         } else {
             army_stats.as_deref_mut().map(|store| {
@@ -2486,9 +2472,7 @@ impl Captured {
                 result
             })
         };
-        if keep_panel_sources {
-            self.attack.index_selected_sources();
-        }
+        self.attack.index_selected_sources();
         let sources_finished = qpc();
         self.phase_ticks[3] = sources_finished.saturating_sub(start).max(0) as u64;
         if ordered_sources {
@@ -2722,10 +2706,6 @@ impl Captured {
             part_cursor.set(found);
             parts.get(found)
         };
-        if !keep_panel_sources() {
-            self.attack.sources = None;
-            return;
-        }
         self.attack.sources = Some(store.sources.settle_owned(
             context.base,
             context.game_state,

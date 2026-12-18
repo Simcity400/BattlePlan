@@ -244,33 +244,16 @@ impl PreparationPart {
                 engine_allocation::reserve(&mut self.supply, seeds.len())
             })
             .is_ok();
-        let keep_panel_sources = {
-            #[cfg(any(test, feature = "test-support"))]
-            {
-                true
-            }
-            #[cfg(not(any(test, feature = "test-support")))]
-            {
-                static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-                *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
-            }
-        };
-        let read_dirty = keep_panel_sources && !seeds.is_empty();
-        let countries = if keep_panel_sources {
-            let source_reads = self.sources.begin_sharded(
-                seeds.len(),
-                read_dirty,
-                (self.range.start, self.range.end, total_divisions),
-            );
-            let countries = source_reads
-                .then(|| engine_native::ccountry::Reader::new(memory, base, state).ok())
-                .flatten();
-            self.source_ready = source_reads && countries.is_some();
-            countries
-        } else {
-            self.source_ready = false;
-            None
-        };
+        let read_dirty = !seeds.is_empty();
+        let source_reads = self.sources.begin_sharded(
+            seeds.len(),
+            read_dirty,
+            (self.range.start, self.range.end, total_divisions),
+        );
+        let countries = source_reads
+            .then(|| engine_native::ccountry::Reader::new(memory, base, state).ok())
+            .flatten();
+        self.source_ready = source_reads && countries.is_some();
         let vtables = crate::division_experience::Vtables::resolve(base);
         let history_vtables = engine_native_land::unit_history::SeedVtables::resolve(base);
         let mut oc_ptrs = [0_usize; 64];

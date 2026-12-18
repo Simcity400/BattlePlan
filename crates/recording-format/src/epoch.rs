@@ -30,7 +30,6 @@ const BYTES_TRANS_LIST: u8 = BYTES_SPLIT_4 | BYTES_SPLIT_8;
 const DELTA_NUMS: u8 = 32;
 const BYTES_SNAP_VDICT: u8 = 64;
 const SCALED_NUMS: u8 = 128;
-const KNOWN_SNAP_FLAGS: u8 = PLANE | ALL_ABSENT | VARINT_NUMS | BYTES_SPLIT_4 | BYTES_SPLIT_8 | DELTA_NUMS | BYTES_SNAP_VDICT | SCALED_NUMS;
 
 const TRANS_U32_DELTA: u8 = 0;
 const TRANS_U64_HANDLE: u8 = 1;
@@ -911,9 +910,7 @@ impl Prior {
             }
             let mut part = Bytes::new(raw_chunk);
             let flags = part.u8()?;
-            if flags & !KNOWN_SNAP_FLAGS != 0 {
-                return Err(Refused::damaged("an epoch's snapshot", "uses unknown snapshot chunk flags"));
-            }
+            // Format 6 assigns all eight bits. Validate the combinations below.
             if flags & DELTA_NUMS != 0 && flags & VARINT_NUMS == 0 {
                 return Err(Refused::damaged("an epoch's snapshot", "uses delta flag without varint"));
             }

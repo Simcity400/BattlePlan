@@ -302,20 +302,6 @@ struct Again<'a> {
     second: usize,
 }
 
-impl<'a> Marks<'a> {
-    pub fn none() -> Self {
-        Self {
-            _parts: [Part::default(), Part::default()],
-            _occupation: None,
-            _wargoals: None,
-            _project_reset: None,
-            _accumulator: None,
-            _names: None,
-            _market: None,
-        }
-    }
-}
-
 impl<'a> Part<'a> {
     fn every(flight: FlightGuard<'a>, sets: Sets<'a>) -> Self {
         Self {
@@ -828,11 +814,11 @@ fn status_forward(site: usize) -> Option<Forward> {
     }
 }
 
-pub fn forwarded_status(site: usize, first: usize) -> Marks<'static> {
-    match status_forward(site) {
-        Some(forward) => forwarded(forward, first, 0),
-        None => Marks::none(),
-    }
+// These sites are constants at each hook. Only construct and drop the two
+// sets of guards for a site that actually forwards a country change.
+#[inline]
+pub fn forwarded_status(site: usize, first: usize) -> Option<Marks<'static>> {
+    status_forward(site).map(|forward| forwarded(forward, first, 0))
 }
 
 fn role_forward(site: usize) -> Forward {
@@ -861,11 +847,9 @@ fn roster_forward(site: usize, first: usize, second: usize) -> Option<(Forward, 
     }
 }
 
-pub fn forwarded_roster(site: usize, first: usize, second: usize) -> Marks<'static> {
-    match roster_forward(site, first, second) {
-        Some((forward, receiver)) => forwarded(forward, receiver, 0),
-        None => Marks::none(),
-    }
+#[inline]
+pub fn forwarded_roster(site: usize, first: usize, second: usize) -> Option<Marks<'static>> {
+    roster_forward(site, first, second).map(|(forward, receiver)| forwarded(forward, receiver, 0))
 }
 
 fn territory_forward(site: usize) -> Option<Forward> {
@@ -877,11 +861,9 @@ fn territory_forward(site: usize) -> Option<Forward> {
     }
 }
 
-pub fn forwarded_territory(site: usize, first: usize, second: usize) -> Marks<'static> {
-    match territory_forward(site) {
-        Some(forward) => forwarded(forward, first, second),
-        None => Marks::none(),
-    }
+#[inline]
+pub fn forwarded_territory(site: usize, first: usize, second: usize) -> Option<Marks<'static>> {
+    territory_forward(site).map(|forward| forwarded(forward, first, second))
 }
 
 fn raid_forward(site: usize) -> Option<Forward> {
@@ -892,11 +874,8 @@ fn raid_forward(site: usize) -> Option<Forward> {
 }
 
 #[inline(always)]
-pub fn forwarded_raid(site: usize, first: usize, second: usize) -> Marks<'static> {
-    match raid_forward(site) {
-        Some(forward) => forwarded(forward, first, second),
-        None => Marks::none(),
-    }
+pub fn forwarded_raid(site: usize, first: usize, second: usize) -> Option<Marks<'static>> {
+    raid_forward(site).map(|forward| forwarded(forward, first, second))
 }
 
 fn pool_forward(site: usize) -> Option<Forward> {
@@ -906,11 +885,9 @@ fn pool_forward(site: usize) -> Option<Forward> {
     }
 }
 
-pub fn forwarded_pool(site: usize) -> Marks<'static> {
-    match pool_forward(site) {
-        Some(forward) => forwarded(forward, 0, 0),
-        None => Marks::none(),
-    }
+#[inline]
+pub fn forwarded_pool(site: usize) -> Option<Marks<'static>> {
+    pool_forward(site).map(|forward| forwarded(forward, 0, 0))
 }
 
 pub fn sharing_demand(count: usize) {

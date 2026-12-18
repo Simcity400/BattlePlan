@@ -14,18 +14,6 @@ use engine_native::cequipment_variant::pool::{
 };
 use replay_data::rows::TableId;
 
-fn keep_oracle_tables() -> bool {
-    #[cfg(test)]
-    {
-        true
-    }
-    #[cfg(not(test))]
-    {
-        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
-    }
-}
-
 const EMPTY: Outcome = Outcome::Unavailable {
     reason: "division details not captured",
 };
@@ -220,12 +208,6 @@ impl OwnedDetails {
         base: usize,
         sources: &[DivisionSource],
     ) -> u64 {
-        if !keep_oracle_tables() {
-            self.outcomes[1..].fill(Outcome::Unavailable {
-                reason: "omitted without BATTLEPLAN_KEEP_ORACLE_TABLES",
-            });
-            return 0;
-        }
         let _upgrade_reads = read_accounting::table(TableId::ArmyUpgradeGroups);
         let started = qpc();
         let result = carmy_upgrades_status::walk(
@@ -270,12 +252,6 @@ impl OwnedDetails {
             cequipment_variant_pool::walk_divisions(memory, base, sources, &mut self.equipment);
         let equipment_ticks = qpc().saturating_sub(started).max(0) as u64;
         drop(equipment_reads);
-        if !keep_oracle_tables() {
-            self.outcomes[1..].fill(Outcome::Unavailable {
-                reason: "omitted without BATTLEPLAN_KEEP_ORACLE_TABLES",
-            });
-            return [equipment_ticks, 0, 0, 0, 0];
-        }
         let _upgrade_reads = read_accounting::table(TableId::ArmyUpgradeGroups);
         let started = qpc();
         let result = carmy_upgrades_status::walk(

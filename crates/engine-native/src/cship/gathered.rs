@@ -6,7 +6,10 @@ use super::{
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{Raw, RecordLayout, RecordSources, scalar_from_bytes},
+    memory::{
+        Raw, RecordField, RecordLayout, RecordSources, packed_fields, packed_stride,
+        scalar_from_bytes,
+    },
     msvc_string,
 };
 use crate::{
@@ -1181,49 +1184,27 @@ impl<M: Memory, F: Served> Memory for GatheredMemory<'_, M, F> {
                 .and_then(|pointer| pointer.checked_add(field.source_offset))
                 .filter(|&address| address.checked_add(field.len).is_some())
         };
-        let gathered = if let Some((lo, hi)) = self.fields.bounds() {
-            if lo == hi {
-                false
-            } else {
-                let mut min_off = usize::MAX;
-                let mut max_end = 0usize;
-                for field in layout.fields() {
-                    if field.len != 0 {
-                        min_off = min_off.min(field.source_offset);
-                        max_end = max_end.max(field.source_offset.saturating_add(field.len));
-                    }
-                }
-                min_off < max_end
-                    && (0..sources.len()).any(|row| {
-                        sources
-                            .pointer(row)
-                            .filter(|&pointer| pointer != 0)
-                            .is_some_and(|pointer| {
-                                let row_lo = pointer.saturating_add(min_off);
-                                let row_hi = pointer.saturating_add(max_end);
-                                row_lo < hi
-                                    && row_hi > lo
-                                    && layout.fields().iter().any(|field| {
-                                        field.len != 0
-                                            && address(row, field).is_some_and(|address| {
-                                                !matches!(
-                                                    self.fields.lookup(address, field.len),
-                                                    Lookup::Source
-                                                )
-                                            })
-                                    })
-                            })
+        let touches = |row| {
+            layout.fields().iter().any(|field| {
+                field.len != 0
+                    && address(row, field).is_some_and(|address| {
+                        !matches!(self.fields.lookup(address, field.len), Lookup::Source)
                     })
-            }
-        } else {
-            (0..sources.len()).any(|row| {
-                layout.fields().iter().any(|field| {
-                    field.len != 0
-                        && address(row, field).is_some_and(|address| {
-                            !matches!(self.fields.lookup(address, field.len), Lookup::Source)
-                        })
-                })
             })
+        };
+        let gathered = match (self.fields.bounds(), layout.source_envelope()) {
+            (Some((lo, hi)), _) if lo == hi => false,
+            (Some((lo, hi)), Some((start, end))) => {
+                // For a half-open overlap the row pointer must be in this
+                // interval. Compute it once even for a whole page of ships.
+                let after = lo.saturating_sub(end);
+                let before = hi.saturating_sub(start);
+                (0..sources.len()).any(|row| {
+                    sources.pointer(row).is_some_and(|p| p > after && p < before)
+                        && touches(row)
+                })
+            }
+            _ => (0..sources.len()).any(touches),
         };
         if !gathered {
             return self.source.copy_records(sources, layout, destination);
@@ -1231,7 +1212,7 @@ impl<M: Memory, F: Served> Memory for GatheredMemory<'_, M, F> {
         let Some(count) = layout.count(sources, destination.len()) else {
             return 0;
         };
-        if count == 0 || layout.fields().iter().all(|field| field.len == 0) {
+        if count == 0 || layout.nonempty() == 0 {
             return count;
         }
         let mut completed = 0;
@@ -1292,10 +1273,42 @@ impl<M: Memory, F: Served> Memory for GatheredMemory<'_, M, F> {
 
 const SWITCHED_BATCH_MAX: usize = 64;
 
-struct SwitchedBatch<const N: usize> {
-    fields: [(usize, usize); N],
-    record_fields: [engine_native_memory::memory::RecordField; N],
-    stride: usize,
+/// Shared by all pages of a fleet or task-force walk. The index identifies
+/// the field, so a read spanning two adjacent fields still uses the source.
+pub struct SwitchedLayout<const N: usize, const END: usize> {
+    spans: [(usize, usize); N],
+    records: [RecordField; N],
+    index: [u8; END],
+}
+
+impl<const N: usize, const END: usize> SwitchedLayout<N, END> {
+    pub const fn new(spans: [(usize, usize); N]) -> Self {
+        let mut index = [u8::MAX; END];
+        let mut field = 0;
+        let mut end = 0;
+        while field < N {
+            let (start, width) = spans[field];
+            assert!(field < u8::MAX as usize && start >= end && width <= WIDTH);
+            end = start + width;
+            let mut byte = start;
+            while byte < end {
+                index[byte] = field as u8;
+                byte += 1;
+            }
+            field += 1;
+        }
+        assert!(end == END);
+        Self {
+            spans,
+            records: packed_fields(spans),
+            index,
+        }
+    }
+}
+
+struct SwitchedBatch {
+    layout: RecordLayout<'static>,
+    index: &'static [u8],
     pointers: [usize; SWITCHED_BATCH_MAX],
     count: usize,
     total_copied: usize,
@@ -1303,23 +1316,12 @@ struct SwitchedBatch<const N: usize> {
     active: Option<(usize, usize)>,
 }
 
-impl<const N: usize> SwitchedBatch<N> {
-    fn new(fields: [(usize, usize); N]) -> Self {
-        let mut stride = 0usize;
-        let record_fields = std::array::from_fn(|i| {
-            let (source_offset, len) = fields[i];
-            let destination_offset = stride;
-            stride += len;
-            engine_native_memory::memory::RecordField {
-                source_offset,
-                destination_offset,
-                len,
-            }
-        });
+impl SwitchedBatch {
+    fn new<const N: usize, const END: usize>(fields: &'static SwitchedLayout<N, END>) -> Self {
         Self {
-            fields,
-            record_fields,
-            stride,
+            layout: RecordLayout::new(&fields.records, packed_stride(fields.spans))
+                .expect("packed spans fit their stride"),
+            index: &fields.index,
             pointers: [0; SWITCHED_BATCH_MAX],
             count: 0,
             total_copied: 0,
@@ -1332,13 +1334,16 @@ impl<const N: usize> SwitchedBatch<N> {
         self.count = 0;
         self.total_copied = 0;
         self.active = None;
-        if N == 0 || pointers.is_empty() || pointers.len() > SWITCHED_BATCH_MAX {
+        if self.layout.field_count() == 0
+            || pointers.is_empty()
+            || pointers.len() > SWITCHED_BATCH_MAX
+        {
             return false;
         }
         if pointers.contains(&0) {
             return false;
         }
-        let needed = pointers.len().saturating_mul(self.stride);
+        let needed = pointers.len().saturating_mul(self.layout.stride());
         if self.buf.len() < needed {
             let extra = needed - self.buf.len();
             if self.buf.try_reserve(extra).is_err() {
@@ -1346,12 +1351,9 @@ impl<const N: usize> SwitchedBatch<N> {
             }
             self.buf.resize(needed, 0);
         }
-        let Some(layout) = RecordLayout::new(&self.record_fields, self.stride) else {
-            return false;
-        };
         let copied = source.copy_records(
             RecordSources::Pointers(pointers),
-            &layout,
+            &self.layout,
             &mut self.buf[..needed],
         );
         self.pointers[..pointers.len()].copy_from_slice(pointers);
@@ -1374,59 +1376,43 @@ impl<const N: usize> SwitchedBatch<N> {
             self.active = None;
             return false;
         };
-        let complete_rows = self.total_copied / N;
-        let completed = match row.cmp(&complete_rows) {
-            Ordering::Less => N,
-            Ordering::Equal => self.total_copied % N,
-            Ordering::Greater => {
-                self.active = None;
-                return false;
-            }
+        let fields = self.layout.field_count();
+        let Some(remaining) = self.total_copied.checked_sub(row * fields) else {
+            self.active = None;
+            return false;
         };
-        self.active = Some((row, completed));
+        self.active = Some((row, remaining.min(fields)));
         true
     }
 }
 
-impl<const N: usize> Served for SwitchedBatch<N> {
+impl Served for SwitchedBatch {
+    #[inline]
     fn lookup(&self, address: usize, len: usize) -> Lookup<'_> {
         let Some((row, completed)) = self.active else {
             return Lookup::Source;
         };
-        let pointer = self.pointers[row];
-        if pointer == 0 || len == 0 {
+        let Some(offset) = address.checked_sub(self.pointers[row]) else {
+            return Lookup::Source;
+        };
+        let Some(&field) = self.index.get(offset) else {
+            return Lookup::Source;
+        };
+        if field == u8::MAX || len == 0 {
             return Lookup::Source;
         }
-        let Some(offset) = address.checked_sub(pointer) else {
-            return Lookup::Source;
-        };
-        let Some(end) = offset.checked_add(len) else {
-            return Lookup::Source;
-        };
-        if self
-            .fields
-            .last()
-            .is_none_or(|&(start, width)| offset >= start + width)
-        {
-            return Lookup::Source;
-        }
-        let Some(index) = self
-            .fields
-            .partition_point(|&(start, _)| start <= offset)
-            .checked_sub(1)
-        else {
-            return Lookup::Source;
-        };
-        let (start, width) = self.fields[index];
-        if end > start + width {
+        let index = usize::from(field);
+        let field = &self.layout.fields()[index];
+        let within = offset - field.source_offset;
+        if len > field.len - within {
             return Lookup::Source;
         }
         match index.cmp(&completed) {
             Ordering::Less => {
-                let base = row * self.stride + self.record_fields[index].destination_offset;
-                Lookup::Served(&self.buf[base + (offset - start)..base + (end - start)])
+                let start = row * self.layout.stride() + field.destination_offset + within;
+                Lookup::Served(&self.buf[start..start + len])
             }
-            Ordering::Equal if offset == start && len == width => Lookup::Failed,
+            Ordering::Equal if len == field.len => Lookup::Failed,
             _ => Lookup::Source,
         }
     }
@@ -1437,19 +1423,14 @@ impl<const N: usize> Served for SwitchedBatch<N> {
             return Some((0, 0));
         };
         let pointer = self.pointers[row];
-        if pointer == 0 || N == 0 {
-            return Some((0, 0));
-        }
-        let lo = pointer.checked_add(self.fields[0].0)?;
-        let last = self.fields[N - 1];
-        let hi = pointer.checked_add(last.0)?.checked_add(last.1)?;
-        Some((lo, hi))
+        let (lo, hi) = self.layout.source_envelope()?;
+        Some((pointer.checked_add(lo)?, pointer.checked_add(hi)?))
     }
 }
 
 struct SwitchedState<const N: usize> {
     current: GatheredObject<N>,
-    batch: SwitchedBatch<N>,
+    batch: SwitchedBatch,
 }
 
 impl<const N: usize> Served for SwitchedState<N> {
@@ -1474,17 +1455,15 @@ impl<const N: usize> Served for SwitchedState<N> {
 
 pub struct SwitchedObject<'a, M, const N: usize> {
     source: &'a M,
-    fields: [(usize, usize); N],
     state: std::cell::RefCell<SwitchedState<N>>,
 }
 
 impl<'a, M: Memory, const N: usize> SwitchedObject<'a, M, N> {
-    pub fn new(source: &'a M, fields: [(usize, usize); N]) -> Self {
+    pub fn new<const END: usize>(source: &'a M, fields: &'static SwitchedLayout<N, END>) -> Self {
         Self {
             source,
-            fields,
             state: std::cell::RefCell::new(SwitchedState {
-                current: GatheredObject::gather(source, 0, fields),
+                current: GatheredObject::gather(source, 0, fields.spans),
                 batch: SwitchedBatch::new(fields),
             }),
         }
@@ -1497,7 +1476,7 @@ impl<'a, M: Memory, const N: usize> SwitchedObject<'a, M, N> {
     pub fn select(&self, pointer: usize) {
         let mut state = self.state.borrow_mut();
         if !state.batch.select(pointer) {
-            state.current = GatheredObject::gather(self.source, pointer, self.fields);
+            state.current.object = Object::gather(self.source, pointer, state.current.fields);
         }
     }
 

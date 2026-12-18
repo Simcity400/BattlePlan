@@ -17,8 +17,8 @@ pub struct DivisionRow {
 }
 
 impl DivisionRow {
-    pub const HIT_POINTS_STEP: Step = Step::fixed5(100_000, Rounding::TowardZeroNonzero);
-    pub const ORGANISATION_STEP: Step = Step::fixed5(100_000, Rounding::TowardZero);
+    pub const HIT_POINTS_STEP: Step = Step::fixed5(10_000, Rounding::TowardZeroNonzero);
+    pub const ORGANISATION_STEP: Step = Step::fixed5(10_000, Rounding::TowardZero);
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

@@ -13,18 +13,6 @@ pub use divisions::{copy_divisions_refresh, divisions_test_kit};
 use crate::acquisition_factions;
 use crate::acquisition_jobs as acquisition;
 use crate::decode;
-
-fn keep_oracle_tables() -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        true
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
-    }
-}
 use crate::extended;
 pub use collector_extended_support::hourly::BUFFERS;
 use collector_extended_support::hourly;
@@ -1812,11 +1800,15 @@ impl Shared {
             if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                 return Ok(());
             }
-            let build_paused = || self.frames.spool_stalled() || self.at_frame_limit();
             let needs_ahead = || {
-                !self.frames.spool_stalled()
-                    && self.frames.free_unparked() < crate::frame_pool::AHEAD
-                    && (self.frames.len() > self.frames.free_unparked() || !self.at_frame_limit())
+                let free = self.frames.free_unparked();
+                // Above the retention threshold a second spare would be evicted
+                // as soon as the spool returned a frame. Still unpark existing
+                // frames and build immediately when the last spare is taken.
+                let can_reuse = self.frames.len() > free;
+                let need_growth = free == 0 || self.frames.live() < crate::frame_pool::SURPLUS_CAP;
+                crate::frame_pool::builds_ahead(free, self.frames.spool_stalled())
+                    && (can_reuse || (need_growth && !self.at_frame_limit()))
             };
             if needs_ahead() {
                 if !grace.is_zero()
@@ -1837,7 +1829,7 @@ impl Shared {
                         if stop.load(Ordering::Acquire) || self.acquisition_failed() {
                             return Ok(());
                         }
-                        if !needs_ahead() {
+                        if self.frames.free_unparked() == 0 || !needs_ahead() {
                             break;
                         }
                     }
@@ -1860,7 +1852,7 @@ impl Shared {
                     observe(BuildAhead::Free);
                     continue;
                 }
-                if crate::frame_pool::builds_ahead(self.frames.free_unparked(), build_paused()) {
+                if needs_ahead() {
                     observe(BuildAhead::Starting);
                     // SAFETY: The dedicated builder or owning fixture prepares a spare while observers
                     // remain live.
@@ -3032,24 +3024,6 @@ pub(crate) unsafe fn capture(placement: Placement, full: bool) -> bool {
     }
     drop(admission);
     true
-}
-
-pub(crate) fn prepare_next_frame_off_gate() {
-    let shared = SHARED.load(Ordering::Acquire);
-    if shared.is_null() {
-        return;
-    }
-    let Some(_admission) = crate::hourly_admission::admit_hourly_capture() else {
-        return;
-    };
-    // SAFETY: `admit_hourly_capture` pins `SHARED` until `_admission` drops.
-    let shared = unsafe { &*shared };
-    if !shared.recording.load(Ordering::Acquire) || shared.acquisition_failed() {
-        return;
-    }
-    if shared.frames.free_unparked() < crate::frame_pool::AHEAD && !shared.frames.spool_stalled() {
-        shared.wake_builder();
-    }
 }
 
 /// # Safety
@@ -5270,16 +5244,15 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                                     .then_some("division input acquisition could not complete")),
                             }))
                         });
-                        province_unit_order_pending = keep_oracle_tables().then(|| {
-                            queue!(acquisition::Job::ProvinceUnitOrder(
+                        province_unit_order_pending =
+                            Some(queue!(acquisition::Job::ProvinceUnitOrder(
                                 frame.extended.take_province_unit_order_request(
                                     shared.base,
                                     state,
                                     inputs.clone(),
                                     unsafe { (*shared.province_unit_store.get()).take() },
                                 )
-                            ))
-                        });
+                            )));
                         release!();
                         if let Some(pending) = pending {
                             if split {
@@ -6027,8 +6000,8 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             let speed_terms_pending =
                 status_recorded.then(|| speed_terms_pending.expect("speed terms dispatch"));
             let intel_pending = intel_recorded.then(|| intel_pending.expect("intel dispatch"));
-            let province_unit_order_pending = keep_oracle_tables()
-                .then(|| province_unit_order_pending.expect("province order dispatch"));
+            let province_unit_order_pending =
+                province_unit_order_pending.expect("province order dispatch");
             let ordinary_pending = ordinary_pending.expect("ordinary dispatch");
             let provinces_pending = provinces_pending.expect("provinces dispatch");
             let states_pending = states_pending.expect("states dispatch");
@@ -6236,31 +6209,28 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     .extended
                     .restore_character_portraits_request(request, report);
             }
-            let province_order_done = province_unit_order_pending.map(|pending| {
-                collected!(pending, ProvinceUnitOrder)
-            });
+            let (province_order_request, province_order_report) =
+                collected!(province_unit_order_pending, ProvinceUnitOrder);
             if let Some(pending) = model_inputs_pending {
                 let (request, _, failure) = completed!(pending, DivisionModelInputs);
                 frame
                     .extended
                     .restore_division_model_inputs_request(request, failure.is_none());
             }
-            if let Some((province_order_request, province_order_report)) = province_order_done {
-                let province_unit_store = frame
-                    .extended
-                    .restore_province_unit_order_request(province_order_request, province_order_report);
-                if let Some(store) = province_unit_store {
-                    let bytes = store.allocated_bytes() as u64;
-                    let previous = shared
-                        .province_unit_store_bytes
-                        .swap(bytes, Ordering::Relaxed);
-                    shared
-                        .pool_bytes
-                        .fetch_add(bytes.wrapping_sub(previous), Ordering::Relaxed);
-                    // SAFETY: the ProvinceUnitOrder job has joined; no worker
-                    // retains this store, and only this callback returns it.
-                    unsafe { *shared.province_unit_store.get() = Some(store) };
-                }
+            let province_unit_store = frame
+                .extended
+                .restore_province_unit_order_request(province_order_request, province_order_report);
+            if let Some(store) = province_unit_store {
+                let bytes = store.allocated_bytes() as u64;
+                let previous = shared
+                    .province_unit_store_bytes
+                    .swap(bytes, Ordering::Relaxed);
+                shared
+                    .pool_bytes
+                    .fetch_add(bytes.wrapping_sub(previous), Ordering::Relaxed);
+                // SAFETY: the ProvinceUnitOrder job has joined; no worker
+                // retains this store, and only this callback returns it.
+                unsafe { *shared.province_unit_store.get() = Some(store) };
             }
             out_of_line(|| {
                 let (templates_request, _, templates_failure) =

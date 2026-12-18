@@ -352,10 +352,8 @@ pub struct TaskForceCounterInputRow {
     pub supply: Recorded<Option<UnitSupplyInputs>>,
     pub port_mission: Recorded<Option<NavalPortMissionInputs>>,
 }
-const TF_SUPPLY_RATIO_STEP: replay_rows::display::Step =
-    replay_rows::display::Step::fixed5(1_000, replay_rows::display::Rounding::TowardZero);
 typed_codec!(TaskForceCounterInputRow, 64, |r| r.task_force as u128, |k| Self { task_force: k as u64, ..Default::default() },
- { 0 => (is_in_regions): U8, 1 => (running_away): U8, 2 => (engagement_rule): I32, 3 => (mission_region_count): I32, 4 => (bombardment_region): U32, 5 => (repair_parent): U64, 6 => (detached_activity): I32, 7 => (repair_last_mission): I32, 8 => (received_supply_ratio): I64 @ TF_SUPPLY_RATIO_STEP, 9 => (attached_headquarters): I32, 10 => (name): Opaque, 11 => (supply): Opaque, 12 => (port_mission): Opaque }, |_r| Ok(()));
+ { 0 => (is_in_regions): U8, 1 => (running_away): U8, 2 => (engagement_rule): I32, 3 => (mission_region_count): I32, 4 => (bombardment_region): U32, 5 => (repair_parent): U64, 6 => (detached_activity): I32, 7 => (repair_last_mission): I32, 8 => (received_supply_ratio): I64, 9 => (attached_headquarters): I32, 10 => (name): Opaque, 11 => (supply): Opaque, 12 => (port_mission): Opaque }, |_r| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

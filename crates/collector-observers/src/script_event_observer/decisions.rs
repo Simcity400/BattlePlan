@@ -7,21 +7,21 @@ use std::cell::Cell;
 static ORIGINAL: [AtomicUsize; 27] = [const { AtomicUsize::new(0) }; 27];
 static CALL: [AtomicUsize; 17] = [const { AtomicUsize::new(0) }; 17];
 static TAP_CALLS: [AtomicU64; sites::TAPS.len()] = [const { AtomicU64::new(0) }; sites::TAPS.len()];
-static HOURLY_CALLS: AtomicU64 = AtomicU64::new(0);
+static HOURLY_CALLS: crate::hook_timing::CallCounters<1> = crate::hook_timing::CallCounters::new();
 static CANDIDATE_FINALIZATION_CALLS: AtomicU64 = AtomicU64::new(0);
 static CLEANUP_CALLS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
-pub(super) fn hook_calls() -> impl Iterator<Item = (engine_sites::Rva, &'static AtomicU64)> + Clone {
+pub(super) fn hook_calls() -> impl Iterator<Item = (engine_sites::Rva, u64)> + Clone {
     sites::TAPS
         .into_iter()
         .zip(&TAP_CALLS)
         .filter(|(site, _)| site.rva != sites::CLEAR_CANDIDATES.rva)
-        .map(|(site, count)| (site.rva, count))
+        .map(|(site, count)| (site.rva, count.load(Ordering::Relaxed)))
         .chain([
-            (sites::HOURLY_UPDATE.rva, &HOURLY_CALLS),
-            (sites::CANDIDATE_FINALIZATION.rva, &CANDIDATE_FINALIZATION_CALLS),
-            (sites::CLEAN_TARGETED.rva, &CLEANUP_CALLS[0]),
-            (sites::CLEAN_TARGETED_TIMED.rva, &CLEANUP_CALLS[1]),
+            (sites::HOURLY_UPDATE.rva, HOURLY_CALLS.total(0)),
+            (sites::CANDIDATE_FINALIZATION.rva, CANDIDATE_FINALIZATION_CALLS.load(Ordering::Relaxed)),
+            (sites::CLEAN_TARGETED.rva, CLEANUP_CALLS[0].load(Ordering::Relaxed)),
+            (sites::CLEAN_TARGETED_TIMED.rva, CLEANUP_CALLS[1].load(Ordering::Relaxed)),
         ])
 }
 #[doc = " [`sites::ENTRIES`] from the first enclosing detour of a pre-store writer."]
@@ -30,7 +30,10 @@ const DETOURS: usize = 20;
 const EXTEND_MISSION_TIMEOUT: usize = 14;
 const EXTEND_DECISION_REMOVAL: usize = 15;
 const REPLACE_EVENT_RETIREMENT: usize = 16;
-std::thread_local! {static REENABLE:Cell<usize>=const {Cell::new(0)};static REACTIVATION:Cell<(usize,i32)>=const {Cell::new((0,0))};static IN_HOURLY:Cell<u32>=const {Cell::new(0)};}
+std::thread_local! {
+    static REENABLE: Cell<usize> = const { Cell::new(0) };
+    static REACTIVATION: Cell<(usize, i32)> = const { Cell::new((0, 0)) };
+}
 fn count(status: usize, container: u8) -> Result<u32, &'static str> {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let offset = *runtime::HEADERS
@@ -83,7 +86,7 @@ unsafe fn pass(status: usize, arg: usize, index: usize, container: u8) -> usize 
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original =
         unsafe { std::mem::transmute(ORIGINAL[index].load(Ordering::Acquire)) };
-    let in_hourly = IN_HOURLY.get() != 0;
+    let in_hourly = feed::decisions::in_hourly();
     let fast_check = in_hourly || !collector_timing::capture_gate::is_running();
     let pre_count = if fast_check {
         let c = count(status, container);
@@ -550,13 +553,6 @@ unsafe fn update(status: usize, b: usize, index: usize) -> usize {
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::EventFeedProvenance);
     let mut flight = Flight::enter();
     let _hourly_quiet = feed::decisions::enter_hourly_quiet();
-    struct HourlyGuard(u32);
-    impl Drop for HourlyGuard {
-        fn drop(&mut self) {
-            IN_HOURLY.set(self.0);
-        }
-    }
-    let _in_hourly = HourlyGuard(IN_HOURLY.replace(IN_HOURLY.get().wrapping_add(1)));
     let previous = REENABLE.get();
     type Original = unsafe extern "system-unwind" fn(usize, usize) -> usize;
     let original: Original =
@@ -568,7 +564,7 @@ unsafe fn update(status: usize, b: usize, index: usize) -> usize {
     result
 }
 unsafe extern "system-unwind" fn hourly(a: usize, b: usize) -> usize {
-    HOURLY_CALLS.fetch_add(1, Ordering::Relaxed);
+    HOURLY_CALLS.increment(0);
     unsafe { update(a, b, 18) }
 }
 
@@ -576,6 +572,12 @@ unsafe extern "system-unwind" fn hourly(a: usize, b: usize) -> usize {
 #[test]
 fn hourly_callback_counts_only_the_hourly_site() {
     unsafe extern "system-unwind" fn original(a: usize, b: usize) -> usize {
+        assert!(feed::decisions::in_hourly());
+        {
+            let _nested = feed::decisions::enter_hourly_quiet();
+            assert!(feed::decisions::in_hourly());
+        }
+        assert!(feed::decisions::in_hourly());
         a + b
     }
 
@@ -587,6 +589,7 @@ fn hourly_callback_counts_only_the_hourly_site() {
     let prior = ORIGINAL[18].swap(original as *const () as usize, Ordering::AcqRel);
     let results = unsafe { [hourly(5, 12), hourly(8, 13)] };
     ORIGINAL[18].store(prior, Ordering::Release);
+    assert!(!feed::decisions::in_hourly());
 
     let after = snapshot();
     assert_eq!(results, [17, 21]);

@@ -70,10 +70,6 @@ pub(crate) fn summed(census: &Census, recording: &RecordingFile) -> (BTreeMap<Pa
     (census.by_part(), tables, hidden)
 }
 
-pub(crate) fn report(recording: &RecordingFile) -> Result<Value, recording_format::Refused> {
-    report_with(recording, false)
-}
-
 pub(crate) fn report_with(recording: &RecordingFile, with_columns: bool) -> Result<Value, recording_format::Refused> {
     let census = recording.census()?;
     let hours = hours(recording);

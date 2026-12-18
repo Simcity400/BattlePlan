@@ -560,6 +560,10 @@ pub fn active() -> usize {
     FLIGHT_GATE.active()
 }
 
+pub(crate) fn retained() -> bool {
+    FLIGHT_GATE.is_retained()
+}
+
 pub(crate) fn quiet_epoch() -> Option<u64> {
     FLIGHT_GATE.quiet_epoch()
 }

@@ -821,7 +821,8 @@ impl FrameWriter {
             let quiet_streak = Disjoint::new(quiet_streak);
             let freeze_thaws = Disjoint::new(freeze_thaws);
             let wall_slots = Disjoint::new(walls);
-            let active_work = hours.iter().filter(|h| h.prepared.is_some()).count();
+            let parallel = lanes.count() > 1
+                && hours.iter().filter(|hour| hour.prepared.is_some()).nth(1).is_some();
             let hours = Disjoint::new(hours);
             let shared = Disjoint::new(shared);
             let slices = Disjoint::new(slices);
@@ -987,7 +988,7 @@ impl FrameWriter {
                     *wall = 0;
                 }
             };
-            if lanes.count() > 1 && active_work >= 2 {
+            if parallel {
                 lanes.run(&|| {
                     while lanes.proceeds() {
                         let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) else {
@@ -997,7 +998,9 @@ impl FrameWriter {
                     }
                 });
             }
-            while let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+            // The lanes have joined. The caller owns the entire remaining suffix,
+            // including every table when the hour ran on a single thread.
+            for &index in order.iter().skip(next.into_inner()) {
                 commit(index);
             }
         }

@@ -207,6 +207,40 @@ fn indexed_field_lookup_matches_linear_for_all_gather_prefixes_and_boundaries() 
 }
 
 #[test]
+fn switched_pages_keep_field_boundaries_and_faults_when_switching_rows() {
+    static LAYOUT: SwitchedLayout<3, 20> = SwitchedLayout::new([(0, 4), (4, 4), (12, 8)]);
+    let bytes = image();
+    let slice = SliceMemory { base: IMAGE, bytes: &bytes };
+    let source = ReadCensus::new(&slice);
+    let mut batch = SwitchedBatch::new(&LAYOUT);
+    assert!(batch.gather(&source, &[SHIP_A, SHIP_B, SHIP_C]));
+    assert_eq!(source.calls(), 1);
+    for completed in 0..=9 {
+        batch.total_copied = completed;
+        for (row, pointer) in [(1, SHIP_B), (0, SHIP_A), (2, SHIP_C)] {
+            let Some(remaining) = completed.checked_sub(row * 3) else {
+                assert!(!batch.select(pointer));
+                continue;
+            };
+            assert!(batch.select(pointer));
+            let mut reference = Object::<3>::gather(&slice, pointer, LAYOUT.spans);
+            reference.completed = remaining.min(3);
+            for offset in 0..=20 {
+                for len in 0..=9 {
+                    let address = pointer + offset;
+                    let expected = reference.lookup(&LAYOUT.spans, address, len);
+                    match (expected, batch.lookup(address, len)) {
+                        (Lookup::Served(a), Lookup::Served(b)) => assert_eq!(a, b),
+                        (Lookup::Failed, Lookup::Failed) | (Lookup::Source, Lookup::Source) => {}
+                        _ => panic!("prefix {completed}, row {row}, offset {offset}, len {len}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_failed_field_fails_again_without_a_read_and_later_fields_read_on_first_use() {
     let bytes = image();
     let slice = SliceMemory {

@@ -32,10 +32,8 @@ value_struct!(FreshTaskForceCounterEta {
     strategic_redeployment: Option<u8>,
 });
 impl OpaqueValue for FreshTaskForceCounterEta {}
-const TASK_FORCE_PROGRESS_STEP: replay_rows::display::Step =
-    replay_rows::display::Step::fixed5(1_000_000, replay_rows::display::Rounding::TowardZero);
 typed_codec!(TaskForceMapMotionRow, 64, |r| r.task_force as u128, |k| Self { task_force: k as u64, ..Default::default() },
- { 0 => (target): U32, 1 => (combat_role): U8, 2 => (path): U32List, 3 => (alternate_path): U32List, 4 => (movement_numerator): OptionalI64 @ TASK_FORCE_PROGRESS_STEP, 5 => (retreat): Opaque, 6 => (withdrawal): Opaque, 7 => (naval_transfer): Opaque, 8 => (combat_links): Opaque, 9 => (fresh): Opaque }, |_r| Ok(()));
+ { 0 => (target): U32, 1 => (combat_role): U8, 2 => (path): U32List, 3 => (alternate_path): U32List, 4 => (movement_numerator): OptionalI64, 5 => (retreat): Opaque, 6 => (withdrawal): Opaque, 7 => (naval_transfer): Opaque, 8 => (combat_links): Opaque, 9 => (fresh): Opaque }, |_r| Ok(()));
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -315,10 +313,8 @@ pub struct WeatherProvinceRow {
     pub daylight: Recorded<Option<WeatherDaylight>>,
     pub static_modifiers: Recorded<Option<ProvinceStaticModifiers>>,
 }
-const SNOW_STEP: replay_rows::display::Step =
-    replay_rows::display::Step::fixed5(10_000, replay_rows::display::Rounding::TowardZero);
 typed_codec!(WeatherProvinceRow, 32, |row| row.id as u128, |key| Self { id: key as u32, ..Default::default() },
-{ 0 => (snow): I64 @ SNOW_STEP, 1 => (permanent_snow): I64 @ SNOW_STEP, 2 => (display_snow): U8, 3 => (display_mud): U8, 4 => (temperature.temperature): I64, 5 => (raw_mud): U8, 6 => (clock.local_hour): I32, 7 => (clock.night_factor): I64, 8 => (display): Opaque, 9 => (clock.source): U8, 10 => (temperature.drift): I64, 11 => (temperature.staged): I64, 12 => (temperature.working): I64, 13 => (temperature_pass): Opaque, 14 => (modifiers): Opaque, 15 => (daylight): Opaque, 16 => (static_modifiers): Opaque },
+{ 0 => (snow): I64, 1 => (permanent_snow): I64, 2 => (display_snow): U8, 3 => (display_mud): U8, 4 => (temperature.temperature): I64, 5 => (raw_mud): U8, 6 => (clock.local_hour): I32, 7 => (clock.night_factor): I64, 8 => (display): Opaque, 9 => (clock.source): U8, 10 => (temperature.drift): I64, 11 => (temperature.staged): I64, 12 => (temperature.working): I64, 13 => (temperature_pass): Opaque, 14 => (modifiers): Opaque, 15 => (daylight): Opaque, 16 => (static_modifiers): Opaque },
 |row| {
    row.clock.canonical().map_err(invalid)?;
    row.temperature.record().map(|_| ()).map_err(invalid)?;

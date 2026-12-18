@@ -1145,7 +1145,13 @@ pub(crate) const OBSERVATION_OVERLAP: &str =
     "Event feed observation overlapped another acquisition";
 
 fn retained() -> bool {
-    FAULT.load(Ordering::SeqCst) != 0 || active() & RETAIN != 0
+    // Escaped flights publish retention in the gate word even when they used a
+    // thread slot. Counting live slots here would flush every game thread twice
+    // on the quiet path through each decision pass.
+    FAULT.load(Ordering::SeqCst) != 0
+        || FLIGHT.load(Ordering::SeqCst) & RETAIN != 0
+        || crate::war_provenance::retained()
+        || crate::script_event_observer::retained()
 }
 
 fn fault(code: u32) {
@@ -1250,7 +1256,7 @@ pub fn record_delayed_step(country: usize, count: u32, finished: bool, quiet: bo
         && crate::event_feed_history::decisions::quiet_pending() < 3072
         && let Some(generation) = crate::world_lifetime::token()
         && let Some((target, hour)) =
-            decisions::resolve_delayed_country(owner.serial, generation, owner.base, country)
+            decisions::resolve_delayed_country(owner, generation, country)
     {
         let busy = owner.busy.load(Ordering::Acquire);
         let holder = busy & HOLDER;
@@ -1942,7 +1948,7 @@ fn staging_capacity(current: usize, required: usize) -> usize {
 }
 
 fn presize_storage(slots: usize) {
-    if active() & RETAIN != 0 {
+    if retained() {
         return;
     }
     if let Ok(mut retired) = RETIRED.lock() {

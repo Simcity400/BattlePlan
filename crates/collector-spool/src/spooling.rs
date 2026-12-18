@@ -1458,54 +1458,12 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
                 continue;
             }
             let input = &mut source.tables[index];
-            if matches!(
-                &*input,
-                TableInput::Sampled(TableView::NotRecorded { .. })
-            ) {
-                continue;
-            }
-            let cache_staggered = !self.columnar.is_live() || spooled(table) || conversion_cache;
-            if !keep_oracle_tables()
-                && self.staggered_complete[index]
-                && matches!(
-                    &*input,
-                    TableInput::Sampled(TableView::Complete(_)) | TableInput::SharedComplete(_)
-                )
-                && let replay_data::cadence::Cadence::Daily(slot) =
-                    replay_data::cadence::cadence(table)
-            {
-                let off_slot = source.hour.rem_euclid(replay_data::cadence::STAGGER_PERIOD)
-                    != slot as i32;
-                let off_multiday = matches!(
-                    table,
-                    TableId::DivisionEquipment | TableId::CountryIntel
-                ) && source
-                    .hour
-                    .div_euclid(replay_data::cadence::STAGGER_PERIOD)
-                    .rem_euclid(3)
-                    != 0;
-                let restarting = !self.spool.is_open();
-                let encoder_can_carry = if !cache_staggered {
-                    self.columnar.has_complete(table, source.branch, source.hour)
-                        && self.encoder.can_carry_unencoded(
-                            table,
-                            source.branch,
-                            source.hour,
-                            restarting,
-                        )
-                } else {
-                    self.encoder
-                        .can_carry(table, source.branch, source.hour, restarting)
-                };
-                if (off_slot || off_multiday) && encoder_can_carry {
-                    *input = TableInput::Sampled(unavailable(replay_data::cadence::SKIPPED_REASON));
-                }
-            }
             let is_skip = matches!(
                 &*input,
                 TableInput::Sampled(TableView::Unavailable { reason })
                 if reason == replay_data::cadence::SKIPPED_REASON
             );
+            let cache_staggered = !self.columnar.is_live() || spooled(table) || conversion_cache;
             if is_skip {
                 skipped[index] = true;
                 if !may_carry {
@@ -2340,7 +2298,7 @@ fn retry_table_with(
         match replay_data::cadence::cadence(table) {
             replay_data::cadence::Cadence::Static => !matches!(
                 input,
-                TableInput::Sampled(TableView::Complete(_) | TableView::NotRecorded { .. })
+                TableInput::Sampled(TableView::Complete(_))
                     | TableInput::SharedComplete(_)
                     | TableInput::SliceUpdate { .. }
             ) && !matches!(input, TableInput::Sampled(TableView::Unavailable { reason }) if reason == replay_data::cadence::SKIPPED_REASON),
@@ -2667,7 +2625,6 @@ pub struct Processor<S: Schedule = Unrestricted> {
     unpublished_families: u32,
     helpers: Vec<collector_workers::spool_helper::SpoolHelper>,
     backlogged: bool,
-    last_hour_ns: u64,
     last_prepare_ns: u64,
     helpers_active: bool,
     comparison: Box<crate::spool_compare::Counters>,
@@ -2835,7 +2792,6 @@ impl<S: Schedule> Processor<S> {
             unpublished_families: 0,
             helpers: Vec::new(),
             backlogged: false,
-            last_hour_ns: 0,
             last_prepare_ns: 0,
             helpers_active: false,
             comparison: Box::default(),
@@ -3217,21 +3173,15 @@ impl<S: Schedule> Processor<S> {
             .campaigns
             .get_mut(&id)
             .expect("an opened campaign remains admitted");
-        let heavy = self.helpers_active || self.last_hour_ns >= 4_000_000;
         let use_helpers = !self.helpers.is_empty()
             && (self.backlogged
-                || heavy
+                || self.helpers_active
                 || !campaign.spool.is_open()
                 || captured.force_full
                 || self.stats.hours < 4);
         let helper = use_helpers.then(|| HelperSplit {
             helpers: collector_workers::spool_helper::Helpers {
                 pool: &self.helpers,
-                backlogged: self.backlogged
-                    || heavy
-                    || !campaign.spool.is_open()
-                    || captured.force_full
-                    || self.stats.hours < 4,
             },
             plan: self.stats.conversion.plan(self.helpers.len()),
         });
@@ -3576,12 +3526,6 @@ impl<S: Schedule> Processor<S> {
             captured.extended.fuel_awards(),
             &mut source.tables,
         )?;
-        if !keep_oracle_tables() {
-            source.tables[TableId::FuelAwardRecipients.index()] =
-                TableInput::Sampled(TableView::NotRecorded {
-                    mode: replay_data::scope::CaptureMode::Full,
-                });
-        }
         let retry = retry_table_with(&source.tables, |table, input| {
             captured.extended.intel_retry_blocked(table)
                 || campaign.daily_retry_stalled(branch, table, input)
@@ -3722,17 +3666,13 @@ impl<S: Schedule> Processor<S> {
             campaign.gap(branch, clock.hour, clock.hour, reason)?;
             return self.drain_writer();
         }
-        let heavy = self.helpers_active || self.last_hour_ns >= 4_000_000;
         let use_helpers = !self.helpers.is_empty()
-            && (self.backlogged || heavy || !campaign.spool.is_open() || self.stats.hours < 4);
-        let helpers = use_helpers.then(|| {
-            collector_workers::spool_helper::Helpers {
-                pool: &self.helpers,
-                backlogged: self.backlogged
-                    || heavy
-                    || !campaign.spool.is_open()
-                    || self.stats.hours < 4,
-            }
+            && (self.backlogged
+                || self.helpers_active
+                || !campaign.spool.is_open()
+                || self.stats.hours < 4);
+        let helpers = use_helpers.then_some(collector_workers::spool_helper::Helpers {
+            pool: &self.helpers,
         });
         let write_started = std::time::Instant::now();
         collector_hook_failures::apply(&mut source)?;
@@ -3758,7 +3698,6 @@ impl<S: Schedule> Processor<S> {
         );
         let write_ns = write_started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         let total_ns = self.last_prepare_ns.saturating_add(write_ns);
-        self.last_hour_ns = total_ns;
         self.helpers_active = if self.helpers_active {
             total_ns >= 2_000_000
         } else {
@@ -5166,40 +5105,6 @@ fn decoded_with_helper_steps(
         for table in collector_naval_management::forces::TABLES {
             rounded[table.index()] = false;
         }
-        if !keep_oracle_tables() {
-            const OMITTED_TABLES: &[TableId] = &[
-                TableId::FuelAwardRecipients,
-                TableId::VariantChanges,
-                TableId::CombatEngagementRefreshes,
-                TableId::IntelContributions,
-                TableId::IntelSources,
-                TableId::CombatLogObservers,
-                TableId::CombatLogBattleEquipment,
-                TableId::CombatLogBattleSides,
-                TableId::CombatLogBattles,
-                TableId::CombatLogBattleCountries,
-                TableId::CombatLogReferences,
-                TableId::CombatLogTemplates,
-                TableId::LandCombatResultObservers,
-                TableId::ArmyUpgradeRequests,
-                TableId::ArmyUpgradeDeliveries,
-                TableId::ArmyUpgradeProduced,
-                TableId::ArmyUpgradeGroups,
-                TableId::WingCumulative,
-                TableId::LandTheatreMembers,
-                TableId::HubMotorization,
-                TableId::ProvinceUnitOrder,
-                TableId::DivisionPanelSources,
-                TableId::LandCombatDivisionModifiers,
-            ];
-            for &omitted in OMITTED_TABLES {
-                let idx = omitted.index();
-                tables[idx] = TableInput::Sampled(TableView::NotRecorded {
-                    mode: replay_data::scope::CaptureMode::Full,
-                });
-                rounded[idx] = true;
-            }
-        }
         for (index, slot) in tables.iter_mut().enumerate() {
             if matches!(
                 slot,
@@ -5225,172 +5130,7 @@ fn decoded_with_helper_steps(
             table.round_to_display();
         }
     }
-    if !keep_oracle_tables() {
-        strip_non_ui_columns(&mut input.tables);
-    }
     (input, costs)
-}
-
-fn keep_oracle_tables() -> bool {
-    #[cfg(test)]
-    {
-        true
-    }
-    #[cfg(not(test))]
-    {
-        static KEEP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *KEEP.get_or_init(|| std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_some())
-    }
-}
-
-fn mutate_table_rows(slot: &mut TableInput, f: impl FnOnce(&mut replay_data::rows::TableRows)) {
-    match slot {
-        TableInput::Sampled(TableView::Complete(rows) | TableView::Truncated { rows, .. })
-        | TableInput::ComparedChanges { rows, .. } => f(rows),
-        TableInput::SharedComplete(rows) => f(std::sync::Arc::make_mut(rows)),
-        TableInput::SliceUpdate { update, .. }
-        | TableInput::UniformOptionalI32 { update, .. } => {
-            f(&mut std::sync::Arc::make_mut(update).rows)
-        }
-        _ => {}
-    }
-}
-
-fn strip_non_ui_columns(tables: &mut [TableInput; TABLE_COUNT]) {
-    mutate_table_rows(&mut tables[TableId::ProductionLineModifiers.index()], |rows| {
-        if let replay_data::rows::TableRows::ProductionLineModifiers(rows) = rows {
-            for row in rows {
-                row.country = 0;
-                row.variant = 0;
-                row.organisation = 0;
-                row.kind = 0;
-                row.active_factories = 0;
-                row.resource_penalty_raw = 0;
-                row.organisation_dirty = false;
-                row.conversion = Default::default();
-                row.conversion_output = false;
-                row.refit_output = false;
-                row.naval_efficiency = false;
-                row.naval_output = false;
-                row.bonuses = [0; 7];
-                row.factory_efficiencies.clear();
-                row.converting = replay_data::rows::Recorded::Value(false);
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::DivisionStatus.index()], |rows| {
-        if let replay_data::rows::TableRows::DivisionStatus(rows) = rows {
-            let pct = replay_data::rows::DivisionStatusRow::SUPPLY_RATIO_STEP;
-            for row in rows {
-                row.supply_ratio_exact = replay_data::rows::Recorded::Value(None);
-                row.supply_grace_exact = replay_data::rows::Recorded::Value(None);
-                row.organisation_exact = replay_data::rows::Recorded::Value(None);
-                row.maximum_organisation_exact = replay_data::rows::Recorded::Value(None);
-                row.panel_source = replay_data::rows::Recorded::Value(None);
-                row.attack_stats = replay_data::rows::Recorded::Value(None);
-                row.movement_stats = replay_data::rows::Recorded::Value(None);
-                row.commander_modifiers = replay_data::rows::Recorded::Value(None);
-                row.border_combat_stats = replay_data::rows::Recorded::Value(None);
-                if let replay_data::rows::Recorded::Value(ref mut v) = row.supply_grace_maximum {
-                    *v = pct.round(*v);
-                }
-                if row.attrition_value <= row.attrition_threshold {
-                    row.attrition_value = 0.min(row.attrition_threshold);
-                } else {
-                    let rounded = pct.round(row.attrition_value);
-                    if rounded > row.attrition_threshold {
-                        row.attrition_value = rounded;
-                    }
-                }
-                for acc in &mut row.acclimatization {
-                    acc.weight = pct.round(acc.weight);
-                }
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::AirWings.index()], |rows| {
-        if let replay_data::rows::TableRows::AirWings(rows) = rows {
-            for row in rows {
-                row.eligibility_counter = i32::from(row.eligibility_counter > row.eligibility_limit);
-                row.eligibility_limit = 0;
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::LandCombatDetails.index()], |rows| {
-        if let replay_data::rows::TableRows::LandCombatDetails(rows) = rows {
-            let whole = replay_data::rows::DivisionStatusRow::WHOLE_STEP;
-            let five_pct = replay_data::rows::DivisionStatusRow::FIVE_PERCENT_STEP;
-            for row in rows {
-                for side in &mut row.sides {
-                    side.damage[0] = whole.round(side.damage[0]);
-                    side.damage[1] = whole.round(side.damage[1]);
-                    side.organisation_loss_sum = whole.round(side.organisation_loss_sum);
-                }
-                if let replay_data::rows::Recorded::Value(ref mut inputs) = row.side_inputs {
-                    for side in inputs {
-                        side.skill_progress = five_pct.round(side.skill_progress);
-                        if let Some(traits) = side.learning_traits.as_mut() {
-                            for item in traits {
-                                item.progress = five_pct.round(item.progress);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::DivisionPanelStats.index()], |rows| {
-        if let replay_data::rows::TableRows::DivisionPanelStats(rows) = rows {
-            for row in rows {
-                row.status_maxima = [None, None];
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::DivisionMovement.index()], |rows| {
-        if let replay_data::rows::TableRows::DivisionMovement(rows) = rows {
-            for row in rows {
-                row.alternate_total = 0;
-                row.alternate_path.clear();
-                row.order_transport = replay_data::rows::Recorded::Value(None);
-                row.own_base_speed = None;
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::TaskForceMapMotion.index()], |rows| {
-        if let replay_data::rows::TableRows::TaskForceMapMotion(rows) = rows {
-            for row in rows {
-                row.alternate_path.clear();
-                row.fresh = replay_data::rows::Recorded::Value(None);
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::LandCombatDivisions.index()], |rows| {
-        if let replay_data::rows::TableRows::LandCombatDivisions(rows) = rows {
-            let step = replay_data::rows::DivisionStatusRow::FIVE_PERCENT_STEP;
-            for row in rows {
-                row.own = None;
-                row.width_terms.clear();
-                for s in &mut row.scales {
-                    *s = step.round(*s);
-                }
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::AirMissionInputs.index()], |rows| {
-        if let replay_data::rows::TableRows::AirMissionInputs(rows) = rows {
-            for row in rows {
-                row.reached_provinces.clear();
-                row.last_target_province = 0;
-            }
-        }
-    });
-    mutate_table_rows(&mut tables[TableId::ScriptVariables.index()], |rows| {
-        if let replay_data::rows::TableRows::ScriptVariables(rows) = rows {
-            for row in rows {
-                row.seed = replay_data::rows::Recorded::Value(Some(0));
-            }
-        }
-    });
 }
 
 fn core_tables(
@@ -5398,20 +5138,16 @@ fn core_tables(
     clock: &Clock<&[u8]>,
     mut projection: Option<&mut collector_projection::projection::Projection<'_>>,
 ) -> [TableInput; 10] {
-    let counters = keep_oracle_tables().then_some(captured.counters).flatten();
+    let counters = captured.counters;
     [
         table::<tables::Clock, _>(
             Outcome::Rows { len: 1 },
             std::slice::from_ref(clock),
             |clock| ClockRow {
                 hour: clock.hour,
-                play_time: if keep_oracle_tables() {
-                    clock.play_time
-                } else {
-                    (clock.play_time / 1_000) * 1_000
-                },
+                play_time: clock.play_time,
                 play_session_started_at: clock.play_session_started_at,
-                seed: if keep_oracle_tables() { clock.seed } else { 0 },
+                seed: clock.seed,
                 speed: clock.speed,
                 debug_current_ref_id: counters.and_then(|c| c.debug_current_ref_id),
                 unit: counters.and_then(|c| c.unit),
@@ -7531,7 +7267,6 @@ mod tests {
             unpublished_families: 0,
             helpers: Vec::new(),
             backlogged: false,
-            last_hour_ns: 0,
             last_prepare_ns: 0,
             helpers_active: false,
             comparison: Box::default(),
@@ -8728,7 +8463,6 @@ mod tests {
             unpublished_families: 0,
             helpers: Vec::new(),
             backlogged: false,
-            last_hour_ns: 0,
             last_prepare_ns: 0,
             helpers_active: false,
             comparison: Box::default(),

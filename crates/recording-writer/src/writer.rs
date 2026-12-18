@@ -670,34 +670,12 @@ impl<S: Sink> HourWriter<S> {
         self.finish_run_inner(caller, true)
     }
 
-    fn finish_run_drop_tables(&self, run: RunId) -> Vec<u32> {
-        let mut drop_tables = self.file.find_carry_tables(run, &[STRINGS, TEXTS]);
-        #[cfg(not(test))]
-        if std::env::var_os("BATTLEPLAN_KEEP_ORACLE_TABLES").is_none() {
-            use replay_data::rows::TableId as T;
-            const DERIVE_CONSUMED_RAW: &[T] = &[
-                T::FuelDemandParts,
-                T::EquipmentDestruction,
-                T::LandDivisionDamage,
-                T::LandCombatResults,
-                T::CountryPowerChanges,
-                T::ConstructionLineOutput,
-                T::CountryExperienceGains,
-                T::CountryPowerDailyCosts,
-                T::CountryStabilityLines,
-                T::CountryPowerDaily,
-            ];
-            drop_tables.extend(self.file.find_recorded_tables(run, DERIVE_CONSUMED_RAW));
-        }
-        drop_tables
-    }
-
     fn finish_run_inner(&mut self, caller: &[u8], drop_forms: bool) -> io::Result<Revision> {
         if self.open.is_none()
             && let Some(retiring) = self.retiring.take()
         {
             self.write_resume_entry(None, caller)?;
-            let drop_tables = self.finish_run_drop_tables(retiring.at.run);
+            let drop_tables = self.file.find_carry_tables(retiring.at.run, &[STRINGS, TEXTS]);
             let revision = self.file.finish_run_dropping(retiring.at.run, &drop_tables)?;
             self.committed_length = self.file.sink().len();
             self.trimmed_length = self.committed_length;
@@ -716,7 +694,7 @@ impl<S: Sink> HourWriter<S> {
             self.forms = Box::new(crate::forms::NoForms);
             engine_allocation::collect_now();
         }
-        let drop_tables = self.finish_run_drop_tables(at.run);
+        let drop_tables = self.file.find_carry_tables(at.run, &[STRINGS, TEXTS]);
         let revision = self.file.finish_run_dropping(at.run, &drop_tables)?;
         engine_allocation::collect_now();
         self.committed_length = self.file.sink().len();

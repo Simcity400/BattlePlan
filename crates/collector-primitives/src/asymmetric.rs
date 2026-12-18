@@ -464,7 +464,7 @@ impl FlightGate {
 
     #[inline(always)]
     pub fn is_retained(&self) -> bool {
-        self.overflow.load(Relaxed) & RETAIN_BIT != 0
+        self.overflow.load(SeqCst) & RETAIN_BIT != 0
     }
 
     pub fn active(&self) -> usize {
