@@ -1,5 +1,6 @@
 use replay_data::{BranchId, Hour, rows::TableId};
 use replay_frame::frame::DecodedFrame;
+use playback_frames::line_of;
 use std::{io, sync::{Arc, Mutex}};
 use viewer_counter_products::map::province_tooltips::air_region::{SUPERSEDED, SampleSource, Span, roster};
 
@@ -13,13 +14,6 @@ fn said(refusal: &recording::Refusal) -> String {
         recording::Refusal::Late => "the read was late".to_owned(),
         recording::Refusal::Superseded => "the read was asked of a revision the recorder rewrote".to_owned(),
     }
-}
-
-pub fn line_of(reader: &recording::Reader, choices: &recording::Choices, branch: BranchId) -> Result<recording::Line, recording::Refused> {
-    if !reader.branches().tips(choices).iter().any(|held| held.id == branch) {
-        return Err(recording::Refused { name: "no such branch", detail: format!("branch {branch} is not one of this recording's branches").into() });
-    }
-    reader.line(branch, choices)
 }
 
 pub struct MapSource {

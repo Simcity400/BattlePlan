@@ -409,7 +409,7 @@ impl DemilitarizedPass {
                     vertices,
                     indices: &run.indices,
                     index_format: wgpu::IndexFormat::Uint16,
-                    range: viewer_scene_base::line_lod::drawn(run.fine, run.coarse, coarse),
+                    range: viewer_gpu::line_lod::drawn(run.fine, run.coarse, coarse),
                 })
             })
             .collect::<Vec<_>>();

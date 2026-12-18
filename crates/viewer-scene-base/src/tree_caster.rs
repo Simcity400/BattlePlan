@@ -13,7 +13,7 @@ fn refuse(reason: impl Into<String>) -> io::Error {
 }
 
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = super::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library
         .load(b"gfx/FX/tree.shader", &defines)
         .map_err(refuse)
@@ -105,7 +105,7 @@ impl Caster {
             let pipeline = gpu::Cache::default()
                 .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-            super::shader_constants::tree_caster(&pipeline).map_err(refuse)?;
+            viewer_gpu::shader_constants::tree_caster(&pipeline).map_err(refuse)?;
             Ok(Self { pipeline })
         })
     }

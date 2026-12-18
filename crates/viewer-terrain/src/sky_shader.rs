@@ -11,12 +11,12 @@ fn refuse(reason: impl Into<String>) -> io::Error {
 }
 
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library.load(b"gfx/FX/sky.shader", &defines).map_err(refuse)
 }
 
 pub struct Sky {
-    clock: viewer_scene_base::shader_constants::SurfaceClock,
+    clock: viewer_gpu::shader_constants::SurfaceClock,
     pipeline: Arc<gpu::Pipeline>,
     vertices: wgpu::Buffer,
 }
@@ -75,14 +75,14 @@ impl Sky {
             let pipeline = gpu::Cache::default()
                 .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+            viewer_gpu::shader_constants::scene(&pipeline).map_err(refuse)?;
             let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("native sky triangle"),
                 contents: bytemuck::cast_slice(&[[3_i16, -1], [-1, -1], [-1, 3]]),
                 usage: wgpu::BufferUsages::VERTEX,
             });
             Ok(Self {
-                clock: viewer_scene_base::shader_constants::SurfaceClock::scene(&compiled),
+                clock: viewer_gpu::shader_constants::SurfaceClock::scene(&compiled),
                 pipeline,
                 vertices,
             })
@@ -106,7 +106,7 @@ impl Sky {
             .pipeline
             .bindings(arena, &buffers, &textures)
             .map_err(refuse)?;
-        let mut pass = viewer_scene_base::shader_scene::surface_pass(
+        let mut pass = viewer_gpu::shader_scene::surface_pass(
             encoder,
             targets,
             "compiled sky",

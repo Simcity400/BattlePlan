@@ -1072,7 +1072,7 @@ pub struct Products {
     pub routes: Option<Landed<(u64, Arc<viewer_unit_models::trade_routes::TradeRoutes>)>>,
     pub labels: Option<viewer_layers_political::labels::Stamped>,
     pub left: viewer_layers_political::left_to_layers::LeftToLayers,
-    pub placements: Option<Landed<Arc<viewer_runtime::name_draw::Placements>>>,
+    pub placements: Option<Landed<Arc<map_display_data::landscape::Placements>>>,
     pub counters: viewer_counters::counters::layered::Layered,
     pub counter_kinds: viewer_counter_kit::Kinds,
     pub units: Option<Landed<Arc<viewer_unit_models::unit_models::PreparedModels>>>,

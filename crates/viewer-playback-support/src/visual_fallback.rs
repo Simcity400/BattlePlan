@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
-use viewer_layer_core::playhead_host::whole_picture_drawn;
+use playhead::whole_picture_drawn;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FallbackKey {

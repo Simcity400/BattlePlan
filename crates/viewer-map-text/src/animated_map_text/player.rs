@@ -9,7 +9,7 @@ use wgpu;
 use shader_pipeline::gpu;
 
 use super::{Assets, Style, draw};
-use viewer_scene_base::shader_scene;
+use viewer_gpu::shader_scene;
 use viewer_gpu::{
     camera::Camera,
     gpu_contract::Targets,

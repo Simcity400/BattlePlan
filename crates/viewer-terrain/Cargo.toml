@@ -24,9 +24,9 @@ bytemuck = { workspace = true, features = ["derive"] }
 content-reader-image.workspace = true
 wgpu.workspace = true
 map-display-data.workspace = true
-map-snow.workspace = true
 shader-pipeline.workspace = true
 viewer-scene-base.workspace = true
+map-rivers.workspace = true
 
 [lints]
 workspace = true

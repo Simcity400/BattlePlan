@@ -183,8 +183,8 @@ impl MapCache {
 
     pub fn asset_bitmaps(
         &self,
-        build: impl FnOnce() -> io::Result<viewer_world::map_assets::AssetBitmaps>,
-    ) -> io::Result<viewer_world::map_assets::AssetBitmaps> {
+        build: impl FnOnce() -> io::Result<viewer_gpu::asset_bitmaps::AssetBitmaps>,
+    ) -> io::Result<viewer_gpu::asset_bitmaps::AssetBitmaps> {
         disk_cache::load_or_build_bytes(
             self.dir(),
             NAMESPACE,
@@ -571,7 +571,7 @@ fn decode_bool_bits(cur: &mut Cursor<'_>) -> Option<Vec<bool>> {
     Some(out)
 }
 
-fn encode_asset_bitmaps(bitmaps: &viewer_world::map_assets::AssetBitmaps) -> Vec<u8> {
+fn encode_asset_bitmaps(bitmaps: &viewer_gpu::asset_bitmaps::AssetBitmaps) -> Vec<u8> {
     let mut out = Vec::with_capacity(bitmaps.heightmap.indices.len() + 2 * 1024 * 1024);
     encode_indexed_raw(&bitmaps.heightmap, &mut out);
     encode_indexed_rle(&bitmaps.rivers, &mut out);
@@ -586,7 +586,7 @@ fn encode_asset_bitmaps(bitmaps: &viewer_world::map_assets::AssetBitmaps) -> Vec
     out
 }
 
-fn decode_asset_bitmaps(bytes: &[u8]) -> Option<viewer_world::map_assets::AssetBitmaps> {
+fn decode_asset_bitmaps(bytes: &[u8]) -> Option<viewer_gpu::asset_bitmaps::AssetBitmaps> {
     let mut cur = Cursor(bytes);
     let heightmap = Arc::new(decode_indexed_raw(&mut cur)?);
     let rivers = Arc::new(decode_indexed_rle(&mut cur)?);
@@ -605,7 +605,7 @@ fn decode_asset_bitmaps(bytes: &[u8]) -> Option<viewer_world::map_assets::AssetB
     let atlas_of_palette: [u8; 256] = atlas_slice.try_into().ok()?;
     let terrain_indices = cur.bytes()?.into();
     let warnings: Vec<String> = rmp_serde::from_slice(cur.bytes()?).ok()?;
-    cur.is_empty().then_some(viewer_world::map_assets::AssetBitmaps {
+    cur.is_empty().then_some(viewer_gpu::asset_bitmaps::AssetBitmaps {
         heightmap,
         rivers,
         trees,

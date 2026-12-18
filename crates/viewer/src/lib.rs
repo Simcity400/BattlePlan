@@ -2073,7 +2073,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             document.names.graph.edge_count(),
             report.icon_pages
         );
-        let mut placed: Vec<&viewer_runtime::name_draw::WorldName> =
+        let mut placed: Vec<&map_display_data::landscape::WorldName> =
             placements.country.iter().collect();
         placed.sort_by(|a, b| {
             b.font_size

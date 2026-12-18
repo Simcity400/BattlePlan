@@ -9,7 +9,8 @@ use std::{
     io,
     sync::{Arc, Mutex},
 };
-use viewer_runtime::{name_draw::Placements, profiling::BuilderSpans};
+use map_display_data::landscape::Placements;
+use viewer_runtime::profiling::BuilderSpans;
 use viewer_foundation::{perspective, tables::core};
 use viewer_borders::demilitarized::{self, Zone};
 use viewer_map_icons::labels;

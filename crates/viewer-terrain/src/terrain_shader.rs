@@ -62,7 +62,7 @@ fn refuse(reason: impl Into<String>) -> io::Error {
     ))
 }
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library
         .load(b"gfx/FX/pdxmap.shader", &defines)
         .map_err(refuse)
@@ -412,8 +412,8 @@ impl Coasts {
 struct BuiltPipelineParts {
     pipeline: Arc<gpu::Pipeline>,
     texel_reads: Option<String>,
-    clock: viewer_scene_base::shader_constants::RegionClock,
-    program: viewer_scene_base::shader_scene::Program,
+    clock: viewer_gpu::shader_constants::RegionClock,
+    program: viewer_gpu::shader_scene::Program,
 }
 
 fn build_pipeline_parts(
@@ -429,7 +429,7 @@ fn build_pipeline_parts(
         .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
     let compiled = effect.compiled(selection.index).map_err(refuse)?;
     let texel_reads = (mode != Mode::Receiver)
-        .then(|| viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, technique))
+        .then(|| viewer_gpu::shadow::texel_reads(&compiled, SHADOW_SLOT, technique))
         .flatten();
     let mut state = gpu::State::authored(
         &effect.source,
@@ -441,8 +441,8 @@ fn build_pipeline_parts(
         .retain(|key, _| (0..16).any(|slot| *key == binding(slot, Stage::Pixel)));
     let (format, depth, pass_samples) = match mode {
         Mode::Receiver => (
-            viewer_scene_base::shadow::BUFFER_FORMAT,
-            viewer_scene_base::shadow_blur::DEPTH_FORMAT,
+            viewer_gpu::shadow::BUFFER_FORMAT,
+            viewer_gpu::shadow_blur::DEPTH_FORMAT,
             1,
         ),
         Mode::Underwater => (REFRACTION_FORMAT, DEPTH_FORMAT, 1),
@@ -497,9 +497,9 @@ fn build_pipeline_parts(
             "this terrain program cannot read its patches per instance",
         ));
     }
-    viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
-    let clock = viewer_scene_base::shader_constants::RegionClock::new(&compiled, 15);
-    let program = viewer_scene_base::shader_scene::Program::new(
+    viewer_gpu::shader_constants::scene(&pipeline).map_err(refuse)?;
+    let clock = viewer_gpu::shader_constants::RegionClock::new(&compiled, 15);
+    let program = viewer_gpu::shader_scene::Program::new(
         &selection,
         &pass.vertices,
         &state,
@@ -614,9 +614,9 @@ pub struct Terrain {
     pub effect: Arc<Effect>,
     queue: wgpu::Queue,
     pipelines: BTreeMap<Mode, Result<Arc<gpu::Pipeline>, String>>,
-    programs: BTreeMap<Mode, viewer_scene_base::shader_scene::Program>,
+    programs: BTreeMap<Mode, viewer_gpu::shader_scene::Program>,
     texel_reads: BTreeMap<Mode, String>,
-    clocks: BTreeMap<Mode, viewer_scene_base::shader_constants::RegionClock>,
+    clocks: BTreeMap<Mode, viewer_gpu::shader_constants::RegionClock>,
     positions: wgpu::Buffer,
     positions_cpu: Vec<[i16; 4]>,
     bytes: content_reader_image::Bytes,
@@ -720,8 +720,8 @@ impl Place {
 fn attachments(mode: Mode, samples: u32) -> (wgpu::TextureFormat, wgpu::TextureFormat, u32) {
     match mode {
         Mode::Receiver => (
-            viewer_scene_base::shadow::BUFFER_FORMAT,
-            viewer_scene_base::shadow_blur::DEPTH_FORMAT,
+            viewer_gpu::shadow::BUFFER_FORMAT,
+            viewer_gpu::shadow_blur::DEPTH_FORMAT,
             1,
         ),
         Mode::Underwater => (REFRACTION_FORMAT, DEPTH_FORMAT, 1),
@@ -734,7 +734,7 @@ fn align(value: usize, alignment: usize) -> usize {
 }
 
 pub struct Inputs<'a> {
-    pub retained: Option<&'a RefCell<viewer_scene_base::shader_scene::State>>,
+    pub retained: Option<&'a RefCell<viewer_gpu::shader_scene::State>>,
     pub frames: &'a [&'a [u8]],
     pub offsets: &'a [f32],
     pub cover: &'a Cover,

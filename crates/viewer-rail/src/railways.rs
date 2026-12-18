@@ -620,7 +620,7 @@ impl RailGeometry {
                 .map(|p| [p[0] as i32, p[1] as i32])
                 .collect();
         }
-        let traced = viewer_terrain::rivers::trace(&viewer_terrain::rivers::RiverImage {
+        let traced = map_rivers::trace(&map_rivers::RiverImage {
             width: rivers.width,
             height: rivers.height,
             indices: &rivers.indices,

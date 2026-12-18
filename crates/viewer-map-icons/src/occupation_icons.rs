@@ -1,4 +1,4 @@
-use viewer_map_modes::map_mode::ColorList;
+use map_display_data::color_list::ColorList;
 use super::resource_icons::anchor_provinces;
 use content_reader_defines::defines::Defines;
 use content_reader_gui::gui::native;

@@ -31,5 +31,7 @@ pub mod retirement;
 pub mod simulation_rate;
 pub mod unit_class;
 pub mod unit_handle;
+pub mod unit_rules;
+pub mod values;
 pub mod view_record;
 pub mod worker_priority;

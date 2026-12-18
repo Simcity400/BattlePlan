@@ -2,7 +2,7 @@
 use std::sync::Arc;
 pub mod incremental;
 mod members;
-pub mod values;
+pub use viewer_runtime::values;
 use std::{collections::BTreeMap, fmt, io};
 use values::Values;
 

@@ -1,6 +1,6 @@
 use viewer_foundation::tables::whole_rows;
 use content_reader_mesh::mesh::MeshProducts as _;
-use viewer_unit_history::unit_history::MESH_FORWARD_OFFSET;
+use viewer_unit_history::unit_history::{MESH_FORWARD_OFFSET, ModelSet, UNIT_TILE};
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
@@ -167,8 +167,6 @@ pub const INFANTRY_KEY: &str = "infantry";
 pub const PLACEHOLDER_ENTITY: &str = "test_object_entity";
 
 pub const RIG_RADIUS: f32 = 0.5;
-
-pub const UNIT_TILE: f32 = 128.0;
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -1014,6 +1012,10 @@ impl UnitModelAssets {
         self.library
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn with_set<R>(&self, use_set: impl FnOnce(ModelSet<'_>) -> R) -> R {
+        use_set(ModelSet { library: &self.library, gates: self.gates, bounds: &self.bounds })
     }
 
     fn ensure_with_spans(&self, names: &[String], spans: &mut BuilderSpans) {

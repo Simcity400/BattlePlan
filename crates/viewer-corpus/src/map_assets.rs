@@ -169,11 +169,11 @@ fn trees_and_cities(
 
 fn shaders(log: &mut Log, layers: &ResolvedLayers, size: [u32; 2], decode: Decode) {
     let Some(passes) = log.read("viewer.map_shader_sources", || {
-        viewer_scene_base::shader_sources::passes(layers)
+        viewer_gpu::shader_sources::passes(layers)
     }) else {
         return;
     };
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, size, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, size, decode);
     let paths: BTreeSet<_> = passes.into_iter().map(|(_, path)| path).collect();
     for path in paths {
         let Some(effect) = log.read("viewer.map_shader_load", || {

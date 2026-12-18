@@ -14,5 +14,5 @@ pub mod tables;
 pub mod templates;
 pub mod tooltip_text;
 pub mod trigger_content;
-pub mod unit_rules;
+pub use viewer_runtime::unit_rules;
 pub mod visibility;

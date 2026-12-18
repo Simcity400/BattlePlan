@@ -16,6 +16,8 @@ use viewer_counter_kit::{
     gui_windows, type_tint,
 };
 use viewer_counter_kit::counter_groups::Level;
+pub use viewer_counter_kit::task_forces::{NavalLinks, NavalUnit};
+use viewer_counter_kit::task_forces::TaskForces;
 use viewer_foundation::allegiance::Allegiance;
 use viewer_foundation::mode_visibility::{PriorityTable, UnitKinds, Visibility};
 use viewer_foundation::movement_timing::MovementContent;
@@ -189,19 +191,6 @@ impl ShipInputs<'_> {
             carrier,
         }
     }
-}
-
-pub struct NavalUnit<'a> {
-    pub force: &'a replay_data::rows::TaskForceRow,
-    pub ordinal: u32,
-    pub slot: u32,
-    pub logical: Option<u32>,
-    pub flag_owner: u32,
-    pub sight: Sight,
-    pub byte: u16,
-    pub ships: Option<usize>,
-    pub position: Option<counter_move::Position>,
-    pub strength: i64,
 }
 
 pub struct NavalContext<'a> {
@@ -632,6 +621,34 @@ pub fn mode_keeps_task_force(
         UnitKinds::All => Some(true),
         UnitKinds::Nothing => Some(false),
         UnitKinds::CarrierFleets => carries(),
+    }
+}
+
+impl<'a> TaskForces<'a> for NavalContext<'a> {
+    fn add_task_forces(
+        &self,
+        inputs: &CounterInputs<'_>,
+        owner: &impl Fn(u32) -> Option<u32>,
+        tables: &NavalLinks<'a>,
+        admission: &Admission,
+        add: impl FnMut((u32, u32), NavalUnit<'a>),
+        report: &mut CounterReport,
+    ) {
+        add_task_forces(inputs, owner, tables, self, admission, add, report);
+    }
+
+    fn can_join(
+        &self,
+        rep: &NavalUnit<'_>,
+        candidate: &NavalUnit<'_>,
+        rules: JoinRules,
+        countries: &Countries,
+    ) -> bool {
+        naval_can_join(rep, candidate, rules, countries, self)
+    }
+
+    fn flotilla(&self, units: &[&NavalUnit<'_>], port: bool, coarse: bool) -> Flotilla {
+        NavalContext::flotilla(self, units, port, coarse)
     }
 }
 
@@ -1323,14 +1340,6 @@ fn port_items(
 
 pub const PORT_GRID_FULL: &str =
     "a port item is past box_ships's slot limits, which do not add it; not drawn";
-
-pub struct NavalLinks<'a> {
-    pub countries: &'a Arc<Countries>,
-    pub vision: &'a Vision,
-    pub order: Option<&'a counter_order::RecordedOrder>,
-    pub task_forces: &'a viewer_unit_reads::task_force_visual::TaskForceMotions,
-}
-
 
 pub fn home_bases(frame: &DecodedFrame, viewer: u32, selected: &[u64]) -> io::Result<Vec<u32>> {
     if selected.is_empty() {

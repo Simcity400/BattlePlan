@@ -1,6 +1,6 @@
 
 use std::collections::BTreeMap;
-use viewer_gpu::camera::Camera;
+use crate::camera::Camera;
 
 pub struct Shown {
     pub key: (usize, u32, u32),

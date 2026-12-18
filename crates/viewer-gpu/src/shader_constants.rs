@@ -41,8 +41,8 @@ pub fn both(
 }
 
 use std::mem::offset_of;
-use viewer_gpu::frame::FrameConstants;
-use viewer_gpu::surface_motion::Motion;
+use crate::frame::FrameConstants;
+use crate::surface_motion::Motion;
 
 const FOG: u32 = offset_of!(FrameConstants, fow_opacity_time_snow_mud_day_night) as u32;
 const SCENE_TIMES: [u32; 2] = [

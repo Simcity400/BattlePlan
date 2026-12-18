@@ -51,7 +51,6 @@ viewer-map-text.workspace = true
 viewer-native-gui.workspace = true
 viewer-raids = { path = "../viewer-raids" }
 viewer-rail.workspace = true
-viewer-scene-base.workspace = true
 viewer-terrain.workspace = true
 viewer-unit-models.workspace = true
 viewer-weather-effects.workspace = true

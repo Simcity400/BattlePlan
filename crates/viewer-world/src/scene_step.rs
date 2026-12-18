@@ -1,6 +1,6 @@
 use super::{BUILDING_TILE, BuildingHistory, ModelPass, UnitGates, hidden_map_frame_actors};
-use viewer_scene_base::line_lod::wrap_offsets;
-use viewer_scene_base::line_lod::MARGIN;
+use viewer_gpu::line_lod::wrap_offsets;
+use viewer_gpu::line_lod::MARGIN;
 use std::{collections::BTreeSet, sync::Arc};
 use viewer_gpu::camera::Camera;
 
@@ -124,8 +124,7 @@ impl Presentation<'_> {
                 animation_time,
                 gates,
                 mesh_limit,
-                building_history,
-                true,
+                move |time, steady| building_history.frame(camera, size, time, true, steady),
                 province_frame,
             );
             drop(history_profile);
@@ -179,7 +178,7 @@ impl Presentation<'_> {
                     "placed",
                     models.units.standing.as_ref().map_or(0, Vec::len) as u64,
                 );
-                pass.update_moving(models.units, viewer_unit_models::unit_models::UNIT_TILE);
+                pass.update_moving(models.units, viewer_unit_history::unit_history::UNIT_TILE);
                 drop(place_profile);
                 drop(place_span);
                 let clocks_span = viewer_runtime::profiling::span("unit_clocks");

@@ -2,7 +2,7 @@
 use viewer_gpu::camera::Camera;
 use viewer_gpu::camera::frustum::{OBJECT_TOP, TERRAIN_TOP};
 
-use viewer_scene_base::line_lod::MARGIN;
+use viewer_gpu::line_lod::MARGIN;
 use super::terrain_shader::SIDE;
 use super::terrain_shader::{Block, Cover};
 
@@ -21,14 +21,14 @@ pub fn cover_for(camera: Camera, viewport: [u32; 2]) -> Cover {
 
 pub fn wrap_copies(camera: Camera, viewport: [u32; 2]) -> Vec<f32> {
     let Some(free) = camera.free() else {
-        return viewer_scene_base::line_lod::wrap_offsets(
+        return viewer_gpu::line_lod::wrap_offsets(
             camera.visible_ground(viewport, MARGIN),
             camera.map.x(),
         );
     };
     let map = [camera.map.x(), camera.map.y()];
     let planes = camera.frustum_planes(viewport);
-    let copies: Vec<f32> = viewer_scene_base::line_lod::free_wrap_offsets(
+    let copies: Vec<f32> = viewer_gpu::line_lod::free_wrap_offsets(
         camera.reach(viewport, free.lens.far, [0.0, OBJECT_TOP]),
         camera.map.x(),
     )

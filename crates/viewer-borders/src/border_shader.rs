@@ -16,7 +16,7 @@ fn refuse(reason: impl Into<String>) -> io::Error {
 }
 
 pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Result<Arc<Effect>> {
-    let (mut library, defines) = viewer_scene_base::shader_sources::library(layers, map, decode);
+    let (mut library, defines) = viewer_gpu::shader_sources::library(layers, map, decode);
     library
         .load(b"gfx/FX/border.shader", &defines)
         .map_err(refuse)
@@ -24,7 +24,7 @@ pub fn load(layers: &ResolvedLayers, map: [u32; 2], decode: Decode) -> io::Resul
 
 pub struct Inputs<'a> {
     pub fog: bool,
-    pub retained: Option<&'a RefCell<viewer_scene_base::shader_scene::State>>,
+    pub retained: Option<&'a RefCell<viewer_gpu::shader_scene::State>>,
     pub frames: &'a [&'a [u8]],
     pub snow_mud: &'a wgpu::TextureView,
     pub intel: &'a wgpu::TextureView,
@@ -49,9 +49,9 @@ pub struct Batch<'a> {
 pub const SHADOW_SLOT: u32 = 3;
 
 pub struct Border {
-    retained: viewer_scene_base::shader_scene::Program,
-    default_clock: viewer_scene_base::shader_constants::SurfaceClock,
-    selected_clock: viewer_scene_base::shader_constants::SurfaceClock,
+    retained: viewer_gpu::shader_scene::Program,
+    default_clock: viewer_gpu::shader_constants::SurfaceClock,
+    selected_clock: viewer_gpu::shader_constants::SurfaceClock,
     pipeline: Arc<gpu::Pipeline>,
     pub texel_reads: Option<String>,
 }
@@ -71,7 +71,7 @@ impl Border {
                 .ok_or_else(|| refuse("border technique absent; retained program unavailable"))?;
             let program = &effect.source;
             let compiled = effect.compiled(selection.index).map_err(refuse)?;
-            let texel_reads = viewer_scene_base::shadow::texel_reads(&compiled, SHADOW_SLOT, "border");
+            let texel_reads = viewer_gpu::shadow::texel_reads(&compiled, SHADOW_SLOT, "border");
             let mut state =
                 gpu::State::authored(program, &program.techniques[selection.index]).map_err(refuse)?;
             state
@@ -122,18 +122,18 @@ impl Border {
             let pipeline = gpu::Cache::default()
                 .get_pass(device, &selection, &state, &pass)
                 .map_err(refuse)?;
-            viewer_scene_base::shader_constants::scene(&pipeline).map_err(refuse)?;
+            viewer_gpu::shader_constants::scene(&pipeline).map_err(refuse)?;
             pipeline
                 .check_initialized(binding(2, Stage::Pixel), 32, std::slice::from_ref(&(0..24)))
                 .map_err(refuse)?;
-            let retained = viewer_scene_base::shader_scene::Program::new(
+            let retained = viewer_gpu::shader_scene::Program::new(
                 &selection,
                 &pass.vertices,
                 &state,
                 &raster,
                 &depth_state,
             );
-            use viewer_scene_base::shader_constants::SurfaceClock;
+            use viewer_gpu::shader_constants::SurfaceClock;
             let selection_color = [0, 4, 8, 12].map(|byte| (binding(2, Stage::Pixel), byte));
             Ok(Self {
                 retained,
@@ -153,9 +153,9 @@ impl Border {
         inputs: Inputs<'_>,
         batches: &[Batch<'_>],
         visible: bool,
-    ) -> io::Result<viewer_scene_base::shader_constants::WorldPixelConstants> {
+    ) -> io::Result<viewer_gpu::shader_constants::WorldPixelConstants> {
         let mut retained =
-            viewer_scene_base::shader_constants::WorldPixelConstants::border(inputs.time, [0.; 4], 1.);
+            viewer_gpu::shader_constants::WorldPixelConstants::border(inputs.time, [0.; 4], 1.);
         if let Some(state) = inputs.retained {
             let mut state = state.borrow_mut();
             self.retained.select(&mut state);
@@ -176,7 +176,7 @@ impl Border {
                 if batch.runs.is_empty() {
                     continue;
                 }
-                retained = viewer_scene_base::shader_constants::WorldPixelConstants::border(
+                retained = viewer_gpu::shader_constants::WorldPixelConstants::border(
                     inputs.time,
                     batch.selection,
                     batch.alpha,
@@ -189,7 +189,7 @@ impl Border {
                 if let Some(retained) = inputs.retained {
                     let mut tracked = retained.borrow_mut();
                     self.retained.bind(&mut tracked, &buffers, &textures);
-                    viewer_scene_base::shader_constants::WorldPixelConstants::border(
+                    viewer_gpu::shader_constants::WorldPixelConstants::border(
                         inputs.time,
                         batch.selection,
                         batch.alpha,
@@ -218,7 +218,7 @@ impl Border {
         let query_set = bound
             .iter()
             .find_map(|(_, _, query)| query.map(|(set, _)| set));
-        let mut pass = viewer_scene_base::shader_scene::world_pass_with_query(
+        let mut pass = viewer_gpu::shader_scene::world_pass_with_query(
             encoder,
             targets,
             "compiled borders",

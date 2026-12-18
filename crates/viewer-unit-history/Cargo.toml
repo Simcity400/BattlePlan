@@ -18,7 +18,6 @@ viewer-gpu.workspace = true
 viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
-viewer-buildings.workspace = true
 viewer-models.workspace = true
 viewer-scene-base.workspace = true
 

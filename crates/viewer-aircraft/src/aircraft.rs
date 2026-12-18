@@ -29,7 +29,7 @@ use content_reader_mesh::mesh::{self, Transform};
 use content_reader_equipment_graphics::equipment_graphics::aircraft as aircraft_catalogue;
 use content_reader_image::native::Decode;
 use content_reader_regions::regions::StrategicRegion;
-pub use model_inputs::{KeptModels, ModelMemo, ModelsMade, Selected};
+pub use model_inputs::ModelMemo;
 use replay_data::{
     rows::AIR_MISSION_LAY_MINES, rows::AIR_MISSION_NAVAL_PATROL, rows::AIR_MISSION_TRAINING,
     rows::AIR_MISSION_ZERO_PLANE_FLAGS, rows::AirBaseRow, rows::AirCountryRelationRow,

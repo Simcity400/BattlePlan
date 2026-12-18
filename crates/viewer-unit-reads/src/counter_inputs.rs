@@ -1,4 +1,5 @@
 
+pub use viewer_runtime::unit_rules::{NavalMember, effective_mission, engagement_refused, needs_regions};
 use viewer_foundation::unit_rules::mission_active;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -90,43 +91,6 @@ pub fn bar_step(fill: f32, length: f32) -> i64 {
 
 pub fn bar_pixels(fill: f32, length: f32) -> f32 {
     (2 * bar_step(fill, length) + 2).clamp(0, length as i64 + 1) as f32
-}
-
-pub fn needs_regions(mission: u32) -> bool {
-    matches!(mission, 1..=6 | 9)
-}
-
-pub fn effective_mission(mission: u32, detached_activity: i32, detached_mission: i32) -> u32 {
-    if detached_activity == 0 {
-        mission
-    } else {
-        detached_mission as u32
-    }
-}
-
-pub fn engagement_refused(
-    required_flag: u8,
-    engagement_rule: i32,
-    mission: u32,
-    aggression: &[i64],
-) -> Option<bool> {
-    let refused = if required_flag != 0 {
-        true
-    } else {
-        *aggression.get(usize::try_from(engagement_rule).ok()?)? < 1
-    };
-    Some(refused && matches!(mission, 2 | 3))
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct NavalMember<'a> {
-    pub visible: bool,
-    pub own: bool,
-    pub mission: u32,
-    pub has_fleet: bool,
-    pub inputs: Option<&'a TaskForceCounterInputRow>,
-    pub fleet_regions: Option<i32>,
-    pub pride: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

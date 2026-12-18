@@ -1070,7 +1070,7 @@ impl BorderPass {
         targets: &Targets,
         inputs: super::border_shader::Inputs<'_>,
         frame: BorderFrame,
-    ) -> io::Result<viewer_scene_base::shader_constants::WorldPixelConstants> {
+    ) -> io::Result<viewer_gpu::shader_constants::WorldPixelConstants> {
         let classes = match frame.stage {
             BorderStage::Land => LAND_ORDER,
             BorderStage::Sea => SEA_ORDER,
@@ -1093,7 +1093,7 @@ impl BorderPass {
                         .filter(|_| alpha > 0.)
                         .filter_map(|run| {
                             let level = if frame.coarse { &self.vertices.coarse } else { &self.vertices.fine };
-                            let range = viewer_scene_base::line_lod::drawn(run.fine, run.coarse, frame.coarse);
+                            let range = viewer_gpu::line_lod::drawn(run.fine, run.coarse, frame.coarse);
                             level
                                 .get(run.source)
                                 .and_then(|chunks| chunks.get(run.chunk))

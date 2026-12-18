@@ -45,7 +45,6 @@ viewer-rail.workspace = true
 viewer-scene-base.workspace = true
 viewer-terrain.workspace = true
 viewer-unit-history.workspace = true
-viewer-unit-models.workspace = true
 viewer-weather-effects.workspace = true
 
 [lints]
