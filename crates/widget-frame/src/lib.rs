@@ -112,7 +112,7 @@ fn mark_size(mark: Mark, f: &FrameStyle) -> f32 {
     match mark {
         Mark::Dot => f.live_dot_size,
         Mark::Glyph(_) => f.time_icon_size,
-        Mark::LiveClock => f.time_icon_size + f32::midpoint(f.time_gap, 0.0) + f.live_dot_size,
+        Mark::LiveClock => f.time_icon_size + f32::midpoint(f.live_dot_size, 0.0),
         Mark::Spinner => f.spinner_size,
         Mark::None => 0.0,
     }
@@ -158,9 +158,17 @@ impl Measure<'_, '_> {
         f.measure_pad_x + f.measure_gap + chip_slot.chevron + f.measure_pad_x
     }
 
-    fn measure(&self, label: &str) -> f32 {
-        let chip_slot = scene_controls::chip::widget(self.cx.tokens, &self.cx.styles.frame);
-        (self.measure_chrome() + self.w(label, chip_slot.font)).ceil()
+    fn measure(&self, label: &str, form: Form, content: &FrameContent) -> f32 {
+        let f = &self.cx.styles.frame;
+        let chip = scene_controls::chip::widget(self.cx.tokens, f);
+        let inner = match form {
+            Form::Icon if content.measure_flag.is_some() => f.chip_flag_w,
+            Form::Icon => chip.glyph,
+            _ if content.measure_flag.is_some() => f.chip_flag_w + f.country_gap + self.w(label, chip.font),
+            _ if content.back.is_some() => f.drilled_measure_width.min(self.w(label, chip.font)),
+            _ => self.w(label, chip.font),
+        };
+        (self.measure_chrome() + inner).ceil()
     }
 
     fn time_label(&self, t: &TimeChip, label: &str, form: Form) -> f32 {
@@ -252,11 +260,11 @@ pub fn layout(content: &FrameContent, width: f32, height: f32, show_summary: boo
 
 fn folds(content: &FrameContent) -> Vec<FrameContent> {
     let steps: [(bool, fn(&mut FrameContent)); 5] = [
+        (content.measure.is_some(), |c| c.measure = None),
         (content.views.as_ref().is_some_and(|v| v.choices.len() > 1), |c| c.views = None),
         (content.icon.is_some() && content.back.is_none(), |c| c.icon = None),
         (content.time.is_some(), |c| c.time = None),
         (content.country.is_some(), |c| c.country = None),
-        (content.measure.is_some(), |c| c.measure = None),
     ];
     let mut shown = content.clone();
     let mut out = vec![shown.clone()];
@@ -316,7 +324,6 @@ fn ladder(width: f32, drilled: bool, live_compact: bool, cx: &Ctx<'_>) -> Vec<St
 
 fn stage(content: &FrameContent, width: f32, show_summary: bool, title_w: f32, folding: bool, cx: &Ctx<'_>) -> Option<Stage> {
     let f = &cx.styles.frame;
-    let chip_slot = scene_controls::chip::widget(cx.tokens, f);
     let m = Measure { cx };
     let has_views = content.views.as_ref().is_some_and(|v| v.choices.len() > 1);
     let has_summary = show_summary && content.summary.as_deref().is_some_and(|s| !s.is_empty());
@@ -338,11 +345,7 @@ fn stage(content: &FrameContent, width: f32, show_summary: bool, title_w: f32, f
         let leading = (usize::from(content.editing) + usize::from(has_icon)) as f32 * gap;
         let controls_gaps = right_count.saturating_sub(1) as f32 * control_gap;
         let summary = if s.summary && has_summary { gap + summary_w } else { 0.0 };
-        let measure = match content.measure.as_deref() {
-            Some(label) if drilled => (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, chip_slot.font))).ceil() + gap,
-            Some(label) => m.measure(label) + gap,
-            None => 0.0,
-        };
+        let measure = content.measure.as_deref().map_or(0.0, |label| m.measure(label, s.view, content) + control_gap);
         let used = grip_w + icon_w + f.menu_width + expand_w + leading + gap + controls_gaps + summary + title_w + measure + view_w(s.view) + country_w(s.country) + time_w(s.time);
         used <= (width - pads).max(0.0) + f.fit_slack
     };
@@ -361,7 +364,6 @@ fn laid(content: &FrameContent, (shown, short): (&str, bool), st: Stage, width: 
     let header = Rect::new(0.0, 0.0, width, f.header_height);
     let drilled = content.back.is_some();
     let has_icon = (f.show_icon && content.icon.is_some()) || drilled;
-    let title_w = m.w(shown, f.title_font);
     let has_views = content.views.as_ref().is_some_and(|v| v.choices.len() > 1);
     let expand = expand_of(content);
 
@@ -413,22 +415,30 @@ fn laid(content: &FrameContent, (shown, short): (&str, bool), st: Stage, width: 
         controls.push(place(content, *control, rect, &st, cx));
     }
     controls.reverse();
-    let controls_left = controls.first().map_or(width - pad_right, |p| p.rect.x0 - header_gap);
-
-    let room = (controls_left - left).max(0.0);
-    let measure_room = content.measure.as_deref().map(|label| {
-        if drilled && title_w + header_gap + m.measure(label) > room { (m.measure_chrome() + f.drilled_measure_width.min(m.w(label, chip_slot.font))).ceil() } else { m.measure(label) }
-    });
-    let title_room = measure_room.map_or(room, |w| (room - w - header_gap).max(0.0));
-    let mut title = cx.fit_whole(shown, f.title_font, title_room + f.fit_slack);
-    title.truncated |= short;
-    let mut cursor = left + title.width;
-    let measure = content.measure.as_deref().zip(measure_room).map(|(label, w)| {
-        let rect = Rect::from_size(cursor + header_gap, (header.centre().y - f32::midpoint(chip_slot.height, 0.0)).round(), w, chip_slot.height).round();
-        cursor = rect.x1;
-        let look = Look::Chip { text: Some(cx.shape(label, chip_slot.font, Some((w - m.measure_chrome()).max(0.0) + f.fit_slack))), flag: None, chevron: true, mark: None, glyph: None, date: None };
+    let measure = content.measure.as_deref().map(|label| {
+        let w = m.measure(label, st.view, content);
+        let rect = Rect::from_size(x - w, chip_top, w, chip_slot.height).round();
+        x = rect.x0 - control_gap;
+        let flag = content.measure_flag.as_ref().map(|_| {
+            let y = (rect.centre().y - f32::midpoint(f.chip_flag_h, 0.0)).round();
+            Rect::from_size(rect.x0 + f.measure_pad_x, y, f.chip_flag_w, f.chip_flag_h)
+        });
+        let (text, glyph) = if st.view == Form::Icon && flag.is_some() {
+            (None, None)
+        } else if st.view == Form::Icon {
+            let bounds = Rect::from_size(rect.x0 + f.measure_pad_x, rect.y0, chip_slot.glyph, rect.height());
+            (None, Some((bounds.centred(chip_slot.glyph, chip_slot.glyph).round(), Icon::Layers)))
+        } else {
+            let space = w - m.measure_chrome() - flag.map_or(0.0, |r| r.width() + f.country_gap);
+            (Some(cx.shape(label, chip_slot.font, Some(space.max(0.0) + f.fit_slack))), None)
+        };
+        let look = Look::Chip { text, flag, chevron: true, mark: None, glyph, date: None };
         Placed { control: FrameControl::Measure, rect, hit: hit_of(rect, f.hit_target, f.header_height), look, name: format!("{}: measure, {label}", content.title), label: None }
     });
+    let controls_left = x + control_gap - header_gap;
+    let mut title = cx.fit_whole(shown, f.title_font, (controls_left - left).max(0.0) + f.fit_slack);
+    title.truncated |= short;
+    let cursor = left + title.width;
     let summary = content.summary.as_deref().filter(|s| show_summary && st.summary && !s.is_empty()).and_then(|s| {
         let rest = controls_left - cursor - header_gap;
         (rest > f.icon_size).then(|| {
@@ -626,7 +636,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         }
     }
     if let Some(p) = &l.measure
-        && let Look::Chip { text, glyph, .. } = &p.look
+        && let Look::Chip { text, glyph, flag, .. } = &p.look
     {
         let key = Key::of(("frame", p.control));
         let hovered = hover == Some(p.control);
@@ -635,7 +645,11 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
             out.b.rect(key.child("wash"), p.rect, &RectStyle::fill(cx.ink(f.menu_hover_band)).radius(round));
         }
         let ink = cx.ink(if hovered { f.title_ink } else { f.summary_ink });
-        let x = p.rect.x0 + f.measure_pad_x;
+        let mut x = p.rect.x0 + f.measure_pad_x;
+        if let (Some(rect), Some(art)) = (flag, &content.measure_flag) {
+            art::flag(out, key.child("flag"), *rect, art, cx);
+            x = rect.x1 + if text.is_some() { f.country_gap } else { 0.0 };
+        }
         let shown = match (text, glyph) {
             (Some(t), _) => {
                 out.b.text(key.child("text"), Point::new(x.round(), on_line(p.rect, t)), t, ink);
@@ -707,7 +721,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
                         icons::draw(out, key.child("mark"), Rect::from_size(r.x0, r.y0, f.time_icon_size, f.time_icon_size), Icon::Clock, cx.ink(f.time_mark));
                     }
                     let dot = match mark {
-                        Some(Mark::LiveClock) => Some(Rect::from_size(r.x1 - f.live_dot_size, (r.centre().y - f32::midpoint(f.live_dot_size, 0.0)).round(), f.live_dot_size, f.live_dot_size)),
+                        Some(Mark::LiveClock) => Some(Rect::from_size(r.x1 - f.live_dot_size, r.y0 - f.live_pulse_inset, f.live_dot_size, f.live_dot_size)),
                         Some(Mark::Dot) => Some(*r),
                         _ => None,
                     };

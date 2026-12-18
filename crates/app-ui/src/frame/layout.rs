@@ -125,7 +125,6 @@ pub struct Laid {
     pub line: Option<Rect>,
     pub main: Rect,
     pub rule: Option<Rect>,
-    pub edge: Option<Rect>,
     pub pages: Option<(Rect, f32)>,
     pub pages_clip: Option<(Rect, Rect, f32)>,
     pub library: Option<(Rect, f32)>,
@@ -353,10 +352,15 @@ impl Builder<'_> {
             (false, false) => (c.nav_parent_height, c.nav_parent_icon_size, c.nav_parent_font),
         };
         let lead = match icon {
-            crate::icon_style::Drawn::Glyph(icon, own) => self.icon(*icon, glyph, own.map_or(if current { Ink::Text } else { Ink::Quiet }, Ink::Own)),
+            crate::icon_style::Drawn::Glyph(icon, own) => self.icon(*icon, glyph, own.map_or(if current { Ink::Accent } else { Ink::Quiet }, Ink::Own)),
             crate::icon_style::Drawn::Image(art) => el(Style { size: sq(glyph, glyph), flex_shrink: 0.0, ..Default::default() }, Kind::Art { art: art.clone() }, vec![]),
         };
-        let mut kids = vec![lead, self.fill_text(label, role, Ink::Text)];
+        let ink = match (current, child) {
+            (true, _) => Ink::Accent,
+            (false, true) => Ink::Quiet,
+            (false, false) => Ink::Text,
+        };
+        let mut kids = vec![lead, self.fill_text(label, role, ink)];
         kids.extend(extra);
         let skin = match (current, tinted) {
             (true, true) => Skin::tinted(c.nav_item_radius),
@@ -437,10 +441,6 @@ impl Builder<'_> {
         }
     }
 
-    fn head_height(&self) -> f32 {
-        self.c.bar_row_height + self.c.line_height
-    }
-
     fn campaign_head(&self, chip: &super::CampaignChip, width: f32) -> El {
         let c = self.c;
         let inset = c.side_brand_pad_left;
@@ -467,7 +467,7 @@ impl Builder<'_> {
         )
     }
 
-    fn sidebar(&self, side: &super::Side, brand: Option<scene_marks::ArtId>, head: f32) -> (El, f32, f32) {
+    fn sidebar(&self, side: &super::Side, brand: Option<scene_marks::ArtId>) -> (El, f32, f32) {
         let c = self.c;
         let brand = el(
             Style { size: tall(c.bar_row_height), padding: pad(c.side_brand_pad_left, 0.0, 0.0, 0.0), ..row(c.side_brand_gap) },
@@ -475,14 +475,15 @@ impl Builder<'_> {
             vec![el(centred(c.side_brand_tile_size, c.side_brand_tile_size), Kind::Brand(brand), vec![]), self.text(crate::chrome::app_name(), c.side_brand_font, Ink::Text)],
         );
         let mut top = vec![brand];
-        if let Some(chip) = side.campaign.as_ref().filter(|_| !side.archive) {
+        let campaign = side.campaign.as_ref().filter(|_| !side.archive);
+        if let Some(chip) = campaign {
             top.push(el(Style { flex_grow: 1.0, justify_content: JustifyContent::CENTER, ..column(0.0) }, Kind::Box, vec![self.campaign_head(chip, side.width)]));
         }
-        let head = if side.archive { c.bar_row_height } else { head };
+        let head = c.bar_row_height + if campaign.is_some() { c.line_height } else { 0.0 };
         let mut kids = vec![el(Style { size: tall(head), ..column(0.0) }, Kind::Box, top)];
         kids.push(el(Style { size: tall(self.hairline() + c.side_head_gap), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
         let mut pages_content = 0.0;
-        if !side.archive {
+        if campaign.is_some() {
             let mut nav = vec![self.nav(Ctl::Map, &side.icons.map, crate::chrome::CAMPAIGN_MAP, (side.map_current, false, true), vec![])];
             nav.push(el(
                 Style { size: tall(self.hairline()), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
@@ -503,8 +504,6 @@ impl Builder<'_> {
             let pages_min = if pages_content > 0.0 && !self.squeezed { c.nav_child_height.min(pages_content) } else { 0.0 };
             let nav_min = c.nav_parent_height + c.nav_parent_height + self.hairline() + c.side_sep_margin_y + c.side_sep_margin_y + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
             kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(nav_min) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
-        }
-        if !side.archive {
             kids.push(el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Box, vec![]));
         }
         let add = self.ghost(Ctl::AddRecording, c.lib_add_size, true, Icon::Plus, c.lib_add_glyph_size);
@@ -521,10 +520,13 @@ impl Builder<'_> {
         }
         let library_content = (side.library.len() as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).max(0.0);
         let list_min = if self.squeezed { 0.0 } else { (c.lib_kept_rows_count as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(library_content) };
-        let expand = if side.archive { 1.0 } else { 0.0 };
+        let expand = if campaign.is_some() { 0.0 } else { 1.0 };
         library.push(el(Style { flex_basis: length(library_content), flex_grow: expand, flex_shrink: 1.0, min_size: Size { width: auto(), height: length(list_min) }, ..Default::default() }, Kind::Region(Region::Library), vec![]));
         kids.push(el(Style { padding: pad(0.0, 0.0, c.lib_pad_top, 0.0), flex_grow: expand, flex_shrink: 1.0, min_size: Size { width: auto(), height: length(library_min + list_min) }, ..column(c.lib_list_gap) }, Kind::Box, library));
-        let settings = self.ghost(Ctl::Settings, c.gear_size, false, Icon::Settings, c.gear_glyph_size);
+        let mut settings = self.nav(Ctl::Settings, &crate::icon_style::Drawn::Glyph(Icon::Settings, None), crate::chrome::SETTINGS, (side.settings_current, false, true), vec![]);
+        settings.style.flex_grow = 1.0;
+        settings.style.flex_shrink = 1.0;
+        settings.style.min_size.width = length(0.0);
         let mut footer = vec![settings];
         #[cfg(windows)]
         footer.push(self.ghost(Ctl::Recorder, c.gear_size, false, Icon::Recorder, c.gear_glyph_size));
@@ -705,7 +707,9 @@ impl Builder<'_> {
         kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), ..row(c.bar_stub_gap) }, Kind::Region(Region::BarRight), right));
         let bar_row = el(Style { size: tall(c.bar_row_height), ..row(0.0) }, Kind::Region(Region::BarRow), kids);
         let mut column_kids = vec![bar_row];
-        column_kids.push(self.line_row(bar.transport.as_ref().filter(|_| below)));
+        if bar.transport.is_some() {
+            column_kids.push(self.line_row(bar.transport.as_ref().filter(|_| below)));
+        }
         column_kids.push(el(Style { size: tall(self.hairline()), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
         let inner = el(Style { padding: pad(c.bar_pad_left, c.bar_pad_right, 0.0, 0.0), ..column(0.0) }, Kind::Region(Region::Bar), column_kids);
         let main = el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Region(Region::Main), vec![]);
@@ -807,7 +811,7 @@ fn shell(b: &Builder<'_>, model: &Model, size: (f32, f32), fold: Fold) -> (Vec<P
     let mut root_kids = Vec::new();
     let mut contents = (0.0, 0.0);
     if let Some(side) = model.side.as_ref().filter(|side| side.float == Float::Docked && docked_width(side) >= 1.0) {
-        let (mut el_side, pages, library) = b.sidebar(side, model.brand, b.head_height());
+        let (mut el_side, pages, library) = b.sidebar(side, model.brand);
         contents = (pages, library);
         let shown = docked_width(side);
         el_side.style.margin = edge(shown - side.width, 0.0, 0.0, 0.0);
@@ -905,7 +909,6 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
     laid.bar = region(&items, 0, Region::Bar).map_or_else(|| Rect::new(0.0, 0.0, size.0, 0.0), |at| items[at].rect);
     laid.main = region(&items, 0, Region::Main).map_or_else(|| Rect::new(laid.bar.x0, laid.bar.y1, size.0, size.1), |at| items[at].rect);
     laid.line = items.iter().find(|p| matches!(p.kind, Kind::Control(Ctl::Timeline, _))).map(|p| p.rect);
-    laid.edge = laid.side.map(|side| Rect::new(side.x1 - b.hairline(), (laid.main.y0 - b.hairline()).max(side.y0), side.x1, side.y1));
     if (analytics_rule && laid.line.is_some()) || model.timeline.is_none() {
         laid.rule = Some(Rect::new(laid.main.x0, laid.main.y0 - b.hairline(), laid.main.x1, laid.main.y0));
     }
@@ -920,11 +923,10 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
             items.push(Placed { kind: Kind::Control(Ctl::Scrim, Skin::plain(Hover::None, 0.0)), rect: Rect::new(0.0, 0.0, size.0, size.1), zone: Zone::Side, owner: Some(items.len()), parent: None, clip: None });
         }
         let (start, room) = (items.len(), (side.width.min(size.0), size.1));
-        let head = b.head_height();
-        let mut lists = place_side(&b, side, (model.brand, head), room, &mut items);
+        let mut lists = place_side(&b, side, model.brand, room, &mut items);
         if !b.squeezed && settings_below(&items, start, size.1) {
             items.truncate(start);
-            lists = place_side(&Builder { squeezed: true, ..b }, side, (model.brand, head), room, &mut items);
+            lists = place_side(&Builder { squeezed: true, ..b }, side, model.brand, room, &mut items);
         }
         laid.side = region(&items, start, Region::Side).map(|at| items[at].rect);
         laid.peeking = side.float == Float::Peek;
@@ -959,8 +961,8 @@ fn subtree(items: &[Placed], root: usize) -> Vec<Placed> {
     kept.iter().map(|&at| Placed { parent: moved(items[at].parent), owner: moved(items[at].owner), ..items[at].clone() }).collect()
 }
 
-fn place_side(b: &Builder<'_>, side: &super::Side, (brand, head): (Option<scene_marks::ArtId>, f32), room: (f32, f32), items: &mut Vec<Placed>) -> (f32, f32) {
-    let (el, pages, library) = b.sidebar(side, brand, head);
+fn place_side(b: &Builder<'_>, side: &super::Side, brand: Option<scene_marks::ArtId>, room: (f32, f32), items: &mut Vec<Placed>) -> (f32, f32) {
+    let (el, pages, library) = b.sidebar(side, brand);
     place(el, (0.0, 0.0), room, Zone::Side, None, items);
     (pages, library)
 }
@@ -1032,7 +1034,7 @@ fn lay_lists(b: &Builder<'_>, side: &super::Side, items: &mut Vec<Placed>, from:
             if y + step < region.y0 || y > region.y1 {
                 continue;
             }
-            let ink = if page.current { Ink::Text } else { Ink::Faint };
+            let ink = if page.current { Ink::Accent } else { Ink::Faint };
             let tally = b.tally(&page.count.to_string(), ink);
             let extra = if page.unsaved {
                 let mut mark = b.icon(Icon::Alert, c.nav_child_icon_size, Ink::Notice(crate::components::Severity::Warning));

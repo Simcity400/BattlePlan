@@ -52,7 +52,7 @@ pub static FACTION_CHOICES: Choices = Choices {
     dataset: &FACTIONS,
     key: FACTION.key,
     label: FACTION_NAME.key,
-    art: None,
+    art: Some(crate::factions::FACTION_FLAG.key),
     group: None,
     choose: "Choose A Faction",
     find: "Find A Faction",

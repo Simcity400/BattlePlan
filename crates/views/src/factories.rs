@@ -18,7 +18,7 @@ use crate::{Choose, Family, OptionKind, OptionSpec, Options, Program, Read, View
 pub(crate) const MODE: OptionSpec = OptionSpec {
     name: "mode",
     label: crate::MEASURE,
-    kind: OptionKind::Choice { choices: &MODE_LABELS, default: "available" },
+    kind: OptionKind::Measure { choices: &MODE_LABELS, default: "available" },
 };
 pub(crate) const TYPES: OptionSpec = OptionSpec {
     name: "types",

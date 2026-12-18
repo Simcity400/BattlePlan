@@ -83,30 +83,19 @@ pub struct IconMenu {
     pub view: ViewRef,
 }
 
-pub const MAP_STILL: &str = "Still Picture";
-pub const MAP_LIVE_ON_PAGE: &str = "the map draws live once it is on the page";
 pub const MAP_DRAWING: &str = "Drawing The Map…";
 pub const MAP_NO_STILL: &str = "No Map Picture";
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MapStill {
     Drawing,
-    Shown { texture: egui::TextureId, size: [u32; 2], hour: i32 },
+    Shown { texture: egui::TextureId, size: [u32; 2] },
     Failed(String),
-}
-
-impl MapStill {
-    pub fn caption(&self) -> String {
-        match self {
-            MapStill::Drawing => MAP_DRAWING.to_owned(),
-            MapStill::Shown { hour, .. } => format!("{MAP_STILL} · {} · {MAP_LIVE_ON_PAGE}", widget_data::date::format_date_time(*hour)),
-            MapStill::Failed(why) => format!("{MAP_NO_STILL}: {why}"),
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preview {
+    pub opacity: f32,
     pub placement: PlacementId,
     pub view: ViewRef,
     pub rect: egui::Rect,

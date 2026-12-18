@@ -348,7 +348,7 @@ impl View {
     }
 
     pub fn measure(&self) -> Option<&'static OptionSpec> {
-        self.options.iter().find(|spec| spec.label == MEASURE && matches!(spec.kind, OptionKind::Choice { .. }))
+        self.options.iter().find(|spec| matches!(spec.kind, OptionKind::Measure { .. }))
     }
 
     pub fn header_rows(&self) -> Option<(&'static OptionSpec, &'static str)> {

@@ -296,9 +296,7 @@ fn layer_row(m: &mut Menu<'_>, scoped: &Global, layer: &Layer<'_>, parts: &[Part
     if toggle {
         ctx.data_mut(|data| data.insert_temp(open_key(key), !open));
     }
-    let (changed, before) = page::since(&ctx, open_key(key).with("since"), &open);
-    let progress = if before.is_some() { page::eased(&ctx, &m.kit, m.kit.tokens.motion.settle, changed) } else { 1.0 };
-    let shown = if open { progress } else { 1.0 - progress };
+    let shown = m.toward(open_key(key).with("reveal"), open, m.kit.tokens.motion.control);
     if parts.is_empty() || shown <= 0.0 {
         return;
     }

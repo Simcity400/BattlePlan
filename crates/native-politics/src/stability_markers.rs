@@ -36,6 +36,17 @@ const RESTEPPED: &str = "A stability marker's source changed for the chosen coun
 const UNREASONED: &str = "The recording gives no reason.";
 const LEADER: i64 = 1;
 
+pub(crate) fn faction_flag(runs: &[Run], labels: &Labels, faction: u64, hour: i32) -> Option<widget_data::Art> {
+    let mut leaders = runs.iter().filter(|run| {
+        run.id == LEADER && run.lane == faction && run.start <= hour && run.end.is_none_or(|end| hour <= end)
+    });
+    let leader = leaders.next()?;
+    if leaders.next().is_some() {
+        return None;
+    }
+    labels.who_at(leader.key, hour).2
+}
+
 struct Chosen {
     tag: Arc<str>,
     stints: Vec<(u64, i32, i32)>,
@@ -95,11 +106,11 @@ impl Chosen {
             if !run.held_before && run.start >= first && run.start <= hour && !follows(run) {
                 let founded = run.id == LEADER && runs.iter().filter(|other| other.lane == run.lane).all(|other| other.start >= run.start && !other.held_before);
                 let (prefix, detail) = if founded { ("Founded ", FACTION_FOUNDED) } else { ("Joined ", FACTION_JOINED) };
-                out.push(MarkerEntry { key: format!("faction:{}@{}#{}", run.key, run.start, run.lane), hour: run.start, title: titled(prefix, &named(run.lane, run.start)), detail: Some(known(detail)), art: None, paint: Some(Paint::Role(ColourRole::Positive)) });
+                out.push(MarkerEntry { key: format!("faction:{}@{}#{}", run.key, run.start, run.lane), hour: run.start, title: titled(prefix, &named(run.lane, run.start)), detail: Some(known(detail)), art: faction_flag(runs, &self.labels, run.lane, run.start), paint: Some(Paint::Role(ColourRole::Positive)) });
             }
             if let Some(end) = run.end.filter(|&end| !run.unseen && end.saturating_add(1) <= hour && end >= first && !followed(run, end)) {
                 let at = end.saturating_add(1);
-                out.push(MarkerEntry { key: format!("faction-left:{}@{}#{}", run.key, at, run.lane), hour: at, title: titled("Left ", &named(run.lane, end)), detail: Some(known(FACTION_LEFT)), art: None, paint: Some(Paint::Role(ColourRole::Warning)) });
+                out.push(MarkerEntry { key: format!("faction-left:{}@{}#{}", run.key, at, run.lane), hour: at, title: titled("Left ", &named(run.lane, end)), detail: Some(known(FACTION_LEFT)), art: faction_flag(runs, &self.labels, run.lane, end), paint: Some(Paint::Role(ColourRole::Warning)) });
             }
         }
     }

@@ -49,7 +49,8 @@ fn faces<T: PartialEq + Copy>(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, den
     let gaps = face.gap * options.len().saturating_sub(1) as f32;
     let width = widths.iter().sum::<f32>() + gaps + face.track_pad + face.track_pad;
     let (track, _) = ui.allocate_exact_size(Vec2::new(width, face.track()), Sense::hover());
-    ui.painter().rect_filled(track, radius(tokens, c.control_radius), colour(tokens, c.tab_track_band));
+    let line = egui::Stroke::new(c.control_stroke, colour(tokens, c.control_line));
+    ui.painter().rect(track, radius(tokens, c.control_radius), colour(tokens, c.tab_track_band), line, egui::StrokeKind::Inside);
     let open = availability.open();
     let fade = if open { 1.0 } else { c.disabled_opacity };
     let selected = options.iter().position(|(value, _)| *value == current);
@@ -63,10 +64,8 @@ fn faces<T: PartialEq + Copy>(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, den
         let on = *value == current;
         let ring = focus::ring(&response);
         if on {
-            if open {
-                crate::style::control_shadow(ui.painter(), tokens, rect, corner);
-            }
-            ui.painter().rect_filled(rect, corner, colour(tokens, c.tab_selected_band).gamma_multiply(fade));
+            let edge = egui::Stroke::new(c.control_stroke, colour(tokens, c.tab_selected_line).gamma_multiply(fade));
+            ui.painter().rect(rect, corner, colour(tokens, c.tab_selected_band).gamma_multiply(fade), edge, egui::StrokeKind::Inside);
         } else if open && (response.hovered() || ring) {
             ui.painter().rect_filled(rect, corner, colour(tokens, c.row_hover_band));
         }

@@ -280,6 +280,22 @@ impl Labels {
         }
     }
 
+    pub fn factions(members: &Arc<State>) -> Labels {
+        let table = &members.table;
+        let Some(faction) = table.column(dataset::factions::FACTION.key) else { return Labels::default() };
+        let mut slots = HashMap::new();
+        if members.missing.is_none() {
+            for row in 0..table.len() {
+                if let Cell::Text(TextValue::Known(key)) = table.cell(row, faction)
+                    && let Some((_, id)) = qualified(key.as_str())
+                {
+                    slots.insert(id, row);
+                }
+            }
+        }
+        Labels { state: Some(Arc::clone(members)), slots, source: Some(dataset::factions::FACTIONS.name), ..Labels::default() }
+    }
+
     pub fn or_else(self, fallback: Labels) -> Labels {
         Labels { or: Some(Box::new(fallback)), ..self }
     }
@@ -322,13 +338,18 @@ impl Labels {
         let Some(state) = self.state.as_ref() else { return (TextValue::NotRecorded(reason(UNNAMED)), None, None) };
         let t = &state.table;
         let cell = |key: &str| t.column(key).map(|c| t.cell(row, c));
-        let name = match cell(dataset::NAME.key) {
+        let faction = self.source == Some(dataset::factions::FACTIONS.name);
+        let name = match cell(if faction { dataset::factions::FACTION_NAME.key } else { dataset::NAME.key }) {
             Some(Cell::Text(text)) => text.clone(),
             _ => TextValue::NotRecorded(reason(NO_NAME)),
         };
-        let paint = widget_data::series::country_paint(self.country_colours.as_ref(), t.rows()[row].key.as_str())
-            .or_else(|| cell(dataset::PAINT.key).and_then(Cell::paint));
-        let art = match cell(dataset::ART.key) {
+        let paint = if faction {
+            None
+        } else {
+            widget_data::series::country_paint(self.country_colours.as_ref(), t.rows()[row].key.as_str())
+                .or_else(|| cell(dataset::PAINT.key).and_then(Cell::paint))
+        };
+        let art = match cell(if faction { dataset::factions::FACTION_FLAG.key } else { dataset::ART.key }) {
             Some(Cell::Art(art)) => Some(art.clone()),
             _ => None,
         };

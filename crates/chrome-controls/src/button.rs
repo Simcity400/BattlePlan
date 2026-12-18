@@ -63,7 +63,7 @@ pub fn press(ui: &mut Ui, c: &ChromeStyle, tokens: &Tokens, density: Density, bu
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, control.height), if open { Sense::click() } else { Sense::hover() });
     let corner = radius(tokens, c.control_radius);
     let ring = focus::ring(&response);
-    let live = scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring, held: !open };
+    let live = scene::Live { hovered: response.hovered(), pressed: response.is_pointer_button_down_on(), ring, held: !open, ..Default::default() };
     let ink = shown(scene::button_ink(c, button.kind, live));
     let painter = ui.painter();
     if matches!(button.kind, Kind::Primary | Kind::Secondary) && open && !live.pressed {

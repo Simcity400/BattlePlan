@@ -676,7 +676,7 @@ fn summary(job: &Job, shown: &Shown<'_>) -> String {
 fn bar(m: &mut Menu<'_>, fraction: f32) {
     let c = m.kit.c;
     m.boxed(Style { size: Size { width: auto(), height: length(c.export_progress_height) }, ..Default::default() }, |m| {
-        m.span(0.0, 1.0, c.export_progress_height, c.tab_track_band, true);
+        m.span(0.0, 1.0, c.export_progress_height, c.shell_track, true);
         m.span(0.0, fraction, c.export_progress_height, c.primary_band, true);
     });
 }

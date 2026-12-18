@@ -69030,6 +69030,13 @@
         "kind": "text",
         "label": "Faction",
         "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "faction-flag",
+        "kind": "art",
+        "label": "Leader Flag",
+        "unit": null
       }
     ],
     "dataset": "wars.factions",
@@ -69108,6 +69115,13 @@
         "kind": "text",
         "label": "Faction",
         "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "faction-flag",
+        "kind": "art",
+        "label": "Leader Flag",
+        "unit": null
       }
     ],
     "dataset": "wars.factions",
@@ -69185,6 +69199,13 @@
         "key": "faction-name",
         "kind": "text",
         "label": "Faction",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "faction-flag",
+        "kind": "art",
+        "label": "Leader Flag",
         "unit": null
       }
     ],

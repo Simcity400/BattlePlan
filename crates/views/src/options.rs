@@ -5,6 +5,7 @@ use dataset::{Descriptor, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionKind {
+    Measure { choices: &'static [(&'static str, &'static str)], default: &'static str },
     Choice { choices: &'static [(&'static str, &'static str)], default: &'static str },
     Toggle { default: bool },
     Count { min: u32, max: u32, default: Option<u32> },
@@ -188,13 +189,13 @@ impl OptionKind {
     pub fn choices(&self) -> Option<&'static Choices> {
         match self.plain() {
             OptionKind::Row(choices) | OptionKind::Rows(choices) => Some(choices),
-            OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Keys | OptionKind::Text { .. } | OptionKind::Shown { .. } => None,
+            OptionKind::Measure { .. } | OptionKind::Choice { .. } | OptionKind::Toggle { .. } | OptionKind::Count { .. } | OptionKind::Number { .. } | OptionKind::Country | OptionKind::Countries | OptionKind::Keys | OptionKind::Text { .. } | OptionKind::Shown { .. } => None,
         }
     }
 
     pub const fn shown_when(self, when: When) -> OptionKind {
         let kind = match self {
-            OptionKind::Choice { choices, default } => Plain::Choice { choices, default },
+            OptionKind::Measure { choices, default } | OptionKind::Choice { choices, default } => Plain::Choice { choices, default },
             OptionKind::Toggle { default } => Plain::Toggle { default },
             OptionKind::Count { min, max, default } => Plain::Count { min, max, default },
             OptionKind::Number { min, max } => Plain::Number { min, max },
@@ -211,6 +212,7 @@ impl OptionKind {
 
     pub const fn plain(self) -> OptionKind {
         match self {
+            OptionKind::Measure { choices, default } => OptionKind::Choice { choices, default },
             OptionKind::Shown { kind, .. } => kind.kind(),
             plain => plain,
         }
@@ -273,7 +275,7 @@ impl OptionSpec {
             OptionKind::Row(_) => OptionValue::Row(None),
             OptionKind::Rows(_) | OptionKind::Keys => OptionValue::Rows(Vec::new()),
             OptionKind::Text { .. } => OptionValue::Text(Arc::from("")),
-            OptionKind::Shown { .. } => unreachable!("a plain kind is never shown by a rule"),
+            OptionKind::Measure { .. } | OptionKind::Shown { .. } => unreachable!("a plain kind has no presentation metadata"),
         }
     }
 

@@ -89,11 +89,12 @@ pub struct Category {
     pub paint: Option<Paint>,
     pub ramp: Option<(Ramp, Fixed)>,
     pub short: Option<Arc<str>>,
+    pub art: Option<widget_data::Art>,
 }
 
 impl Category {
     pub fn new(key: &str, label: &str, paint: Option<Paint>) -> Self {
-        Self { key: key.into(), label: label.into(), paint, ramp: None, short: None }
+        Self { key: key.into(), label: label.into(), paint, ramp: None, short: None, art: None }
     }
 
     pub fn shortened(self, short: &str) -> Self {
@@ -105,7 +106,7 @@ impl Category {
     }
 
     pub fn on_ramp(key: &str, label: &str, ramp: Ramp, at: Fixed) -> Self {
-        Self { key: key.into(), label: label.into(), paint: None, ramp: Some((ramp, at.max(Fixed::ZERO).min(Fixed::integer(1)))), short: None }
+        Self { key: key.into(), label: label.into(), paint: None, ramp: Some((ramp, at.max(Fixed::ZERO).min(Fixed::integer(1)))), short: None, art: None }
     }
 
     pub fn ramp_at(&self) -> Option<(Ramp, f32)> {

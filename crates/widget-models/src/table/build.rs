@@ -589,9 +589,13 @@ impl TableBuilder {
     }
 
     pub fn group(&mut self, key: &str, label: TextValue, order: i64) -> GroupId {
+        self.group_with_art(key, label, order, None)
+    }
+
+    pub fn group_with_art(&mut self, key: &str, label: TextValue, order: i64, art: Option<Art>) -> GroupId {
         let at = self.spec.groups.iter().position(|g| &*g.key == key).unwrap_or_else(|| {
             let mut groups = self.spec.groups.to_vec();
-            groups.push(Group { key: key.into(), label, order });
+            groups.push(Group { key: key.into(), label, order, art });
             self.spec.groups = groups.into();
             self.spec.groups.len() - 1
         });

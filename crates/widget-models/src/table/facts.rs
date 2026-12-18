@@ -487,6 +487,7 @@ pub fn tip_line(line: &TipLine) -> TipRow {
         Some(Restates::Sub) => row = row.about(widget_data::tooltip::Of::sub()),
         None => {}
     }
+    row.art = line.art.clone();
     row.indent = line.indent;
     row.divider = line.divider;
     row.strong = line.strong;

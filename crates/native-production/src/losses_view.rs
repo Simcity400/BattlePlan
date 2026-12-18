@@ -16,7 +16,7 @@ use crate::spending_views::{CATEGORY_NOT_RECORDED, categories_of, category_of};
 pub const SCOPE: OptionSpec = OptionSpec {
     name: "scope",
     label: views::MEASURE,
-    kind: OptionKind::Choice { choices: &[("all", "All Branches"), ("land", "Land"), ("air", "Air"), ("naval", "Naval")], default: "all" },
+    kind: OptionKind::Measure { choices: &[("all", "All Branches"), ("land", "Land"), ("air", "Air"), ("naval", "Naval")], default: "all" },
 };
 pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By", kind: OptionKind::Choice { choices: &[("branch", "Branch"), ("cause", "Cause")], default: "branch" } };
 pub const LAND_SOURCE: OptionSpec = OptionSpec {

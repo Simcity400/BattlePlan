@@ -23,11 +23,16 @@ const OPTIONS: &[OptionSpec] = &[COUNTRY, FACTION_OPTION];
 pub struct ChosenFaction {
     pub key: String,
     pub name: TextValue,
+    pub flag: Option<widget_data::Art>,
 }
 
 pub fn pick_faction(options: &Options, beside: &Beside<'_>) -> Result<Followed<ChosenFaction>, views::Blocked> {
     Ok(match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
-        Followed::Row(picked) => Followed::Row(ChosenFaction { name: picked.label(&FACTION_CHOICES), key: picked.key }),
+        Followed::Row(picked) => {
+            let table = &picked.state.table;
+            let flag = table.column(crate::factions::FACTION_FLAG.key).and_then(|c| table.cell(picked.row, c).art()).cloned();
+            Followed::Row(ChosenFaction { name: picked.label(&FACTION_CHOICES), key: picked.key, flag })
+        }
         Followed::Absent(why) => Followed::Absent(why),
     })
 }
@@ -152,7 +157,7 @@ fn pool(state: &State, faction: &ChosenFaction, spec: &PoolSpec, hour: i32) -> R
             row.readout(readout);
         }
     }
-    b.caption(faction.name.clone(), summary.as_deref());
+    b.caption(faction.name.clone(), summary.as_deref()).caption_flag(faction.flag.clone());
     b.sorted(Direction::Descending);
     b.build().map_err(views::not_built)
 }

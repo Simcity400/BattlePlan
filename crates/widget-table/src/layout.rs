@@ -1281,7 +1281,8 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         _ => None,
     };
     let series = series_of(model, cx);
-    let g = Step {
+    let mut g = Step {
+        first_visible: 0,
         model,
         series: &series,
         next,
@@ -1306,7 +1307,9 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let mut placed = Vec::new();
     let overscan = st.overscan_rows_count as usize;
     for (p, &kept) in panes.iter().zip(&kept) {
-        let first = p.geo.first_below(scroll).saturating_sub(overscan);
+        let visible = p.geo.first_below(scroll);
+        g.first_visible = if visible < p.geo.count { p.line(visible) } else { p.lines.end };
+        let first = visible.saturating_sub(overscan);
         let mut i = first;
         let mut after = 0usize;
         while i < p.geo.count {
@@ -1655,6 +1658,7 @@ pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Opti
 }
 
 struct Step<'a, 'b> {
+    first_visible: usize,
     model: &'a TableModel,
     series: &'a Dealt<RowKey>,
     next: Option<&'a TableModel>,
@@ -1836,7 +1840,7 @@ fn row_stamp(now: (&Store, usize), before: (&Store, usize), kept: Stamp, context
 fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
     let model = g.model;
     let l = &g.order.lines[line];
-    let start = g.order.panes.get(pane.index).map_or(0, |r| r.start as usize);
+    let start = g.first_visible;
     match l.kind {
         LineKind::Gap(from, through) => {
             let Some((kind, words, spoken)) = gap_said(model, from, through) else { return };
@@ -1885,9 +1889,18 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
                 (f.drawn, f.spoken)
             });
             let count = l.members;
-            let text = cx.fit_whole(&format!("{label} · {count}"), st.group_font, x1 - x0);
+            let mut x = x0 + st.row_margin_x + st.cell_pad_x;
+            if let Some(art) = group.and_then(|g| g.art.as_ref())
+                && x + st.flag_w + st.flag_gap < x1
+            {
+                let rect = Rect::from_size(x, f32::midpoint(height, -st.flag_h), st.flag_w, st.flag_h).round();
+                let radius = cx.radius(scene_style::RadiusRole::Mark).min(f32::midpoint(rect.height(), 0.0));
+                p.marks.push((ROW, Mark::Art { rect, art: art.clone(), radius, alone: false }));
+                x += st.flag_w + st.flag_gap;
+            }
+            let text = cx.fit_whole(&format!("{label} · {count}"), st.group_font, (x1 - x).max(0.0));
             let y = baseline(0.0, height, &text);
-            p.marks.push((ROW, Mark::Text { origin: Point::new((x0 + st.row_margin_x + st.cell_pad_x).round(), y), text, ink: cx.ink(st.secondary_ink) }));
+            p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), y), text, ink: cx.ink(st.secondary_ink) }));
             if st.show_dividers {
                 p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
             }

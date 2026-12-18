@@ -1677,6 +1677,7 @@
    "rowInk",
    "tabTrackBand",
    "tabSelectedBand",
+   "tabSelectedLine",
    "menuControlBand",
    "menuSelectedBand",
    "rangeBand",

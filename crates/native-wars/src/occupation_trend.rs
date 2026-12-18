@@ -52,7 +52,7 @@ pub static LINES: View = View {
     program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
 
-pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: "Measure", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance"), ("both", "Both")], default: "resistance" } };
+pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[("resistance", "Resistance"), ("compliance", "Compliance"), ("both", "Both")], default: "resistance" } };
 
 const BY_COLUMN: Parts = Parts::lines(Names::Columns(&OCCUPIERS));
 const RESISTED_ONLY: Parts = Parts { drawn: &[(RESISTED, Role::Primary)], ..BY_COLUMN };

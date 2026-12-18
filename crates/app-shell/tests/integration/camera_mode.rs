@@ -620,6 +620,39 @@ fn keys_move_and_toggle_in_the_map_settings_popover_and_esc_hands_focus_back_to_
     assert_eq!(focused(&chrome).as_deref(), Some(MAP_SETTINGS), "and returns focus to the gear");
 }
 
+#[test]
+fn closing_a_menu_releases_focus_and_reopening_reverses_the_fade() {
+    app_shell::install();
+    use app_shell::map_gear::{FOG_OF_WAR, MAP_SETTINGS, popover_id};
+
+    let mut chrome = offscreen_chrome();
+    let (app, _, _) = ready_map_app();
+    let opacity = |chrome: &Chrome| chrome.menus().iter().find(|s| s.id == popover_id()).map(|s| s.opacity);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let gear = click_node(&chrome, MAP_SETTINGS);
+    run_chrome(&mut chrome, &app, None, vec![gear]);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    let opening = opacity(&chrome).expect("opening the settings menu");
+    assert!(opening > 0.0 && opening < 1.0);
+    run_chrome(&mut chrome, &app, None, vec![key(egui::Key::Escape)]);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert!(node_by_label(&chrome, FOG_OF_WAR).is_none());
+    let fading = opacity(&chrome).expect("the closed menu still paints");
+    assert!(fading > 0.0 && fading < 1.0);
+    let gear = click_node(&chrome, MAP_SETTINGS);
+    run_chrome(&mut chrome, &app, None, vec![gear]);
+    assert!(opacity(&chrome).is_some_and(|value| value >= fading));
+    assert_eq!(chrome.menus().iter().filter(|s| s.id == popover_id()).count(), 1);
+
+    let scale = Scale::new(1.0).unwrap();
+    chrome.restyle(&Tokens::resolve(Theme::built_in(Mode::Dark), scale), &FamilyStyles::at(scale), true);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert_eq!(opacity(&chrome), Some(1.0));
+    run_chrome(&mut chrome, &app, None, vec![key(egui::Key::Escape)]);
+    run_chrome(&mut chrome, &app, None, Vec::new());
+    assert_eq!(opacity(&chrome), None);
+}
+
 fn node_by_label(chrome: &Chrome, label: &str) -> Option<NodeId> {
     chrome.tree().into_iter().find(|node| node.label.as_deref() == Some(label) && node.role != "Label").map(|node| node.id)
 }
