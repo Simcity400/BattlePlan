@@ -517,6 +517,10 @@ def perf_gate_task(args):
         cmd.append("--tree-only")
     if args.json:
         cmd += ["--json", args.json]
+    if args.trials:
+        cmd += ["--trials", str(args.trials)]
+    if args.keep:
+        cmd += ["--keep", args.keep]
     return subprocess.call(cmd, cwd=ROOT)
 
 
@@ -599,6 +603,8 @@ def parse(argv):
     one.add_argument("--init", action="store_true", help="initialize perf/desktop-baseline.toml from a measured run")
     one.add_argument("--tree-only", action="store_true", help="validate baseline and ratchet only; skip timed run")
     one.add_argument("--json", help="optional JSON report output path")
+    one.add_argument("--trials", type=int, help="trials whose median is judged (default 3)")
+    one.add_argument("--keep", help="folder that receives every trial's measure.json and logs")
     one = tasks.add_parser("startup-bench", help="measure release cold-start and normal-relaunch phases against ADR 1430")
     one.add_argument("--bin", required=True, help="path to a pre-built release battleplan executable")
     one.add_argument("--recording", help="optional scratch recording name from `dev.py recordings --add` (e.g. Spain)")

@@ -75,6 +75,7 @@ toolchain = "python"
 base = true
 inputs = [
   "perf/desktop-baseline.toml",
+  "perf/desktop-pages.json",
   "tools/check-desktop-perf.py",
   "tools/local/memory_bench.py",
   "crates/app-*/**",
