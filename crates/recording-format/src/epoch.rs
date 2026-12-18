@@ -3038,6 +3038,22 @@ impl ChangeRun {
         self.memory_bytes()
     }
 
+    pub(crate) fn byte_edit_cost(now: &[u8], prior: Cell<'_>, edits: Option<&mut Out>) -> u64 {
+        let before: &[u8] = match prior {
+            Cell::Value(Value::Bytes(before)) => before,
+            _ => &[],
+        };
+        let front = now.iter().zip(before).take_while(|(a, b)| a == b).count();
+        let back = now[front..].iter().rev().zip(before[front..].iter().rev()).take_while(|(a, b)| a == b).count();
+        let mid = &now[front..now.len() - back];
+        if let Some(edits) = edits {
+            edits.varint(front as u64);
+            edits.varint(back as u64);
+            edits.blob(mid);
+        }
+        (mid.len() as u64).saturating_add(crate::close::CloseRule::NUMBER_BYTES)
+    }
+
     pub fn push(&mut self, hour: Hour, key: Ordinal, cell: Cell<'_>, prior: Cell<'_>) -> u64 {
         debug_assert!(hour > self.first, "a change run holds hours after its snapshot");
         match self.groups.last_mut() {
@@ -3057,19 +3073,7 @@ impl ChangeRun {
         let (number, delta_cost) = match (cell, prior) {
             (Cell::Value(Value::Number(now)), Cell::Value(Value::Number(before))) => (now.wrapping_sub(before), crate::close::CloseRule::NUMBER_BYTES),
             (Cell::Value(Value::Number(now)), _) => (now, crate::close::CloseRule::NUMBER_BYTES),
-            (Cell::Value(Value::Bytes(now)), prior) => {
-                let before: &[u8] = match prior {
-                    Cell::Value(Value::Bytes(before)) => before,
-                    _ => &[],
-                };
-                let front = now.iter().zip(before).take_while(|(a, b)| a == b).count();
-                let back = now[front..].iter().rev().zip(before[front..].iter().rev()).take_while(|(a, b)| a == b).count();
-                let mid = &now[front..now.len() - back];
-                self.edits.varint(front as u64);
-                self.edits.varint(back as u64);
-                self.edits.blob(mid);
-                (0, (mid.len() as u64).saturating_add(8).max(crate::close::CloseRule::NUMBER_BYTES))
-            }
+            (Cell::Value(Value::Bytes(now)), prior) => (0, Self::byte_edit_cost(now, prior, Some(&mut self.edits))),
             (Cell::Missing(reason), _) => (crate::cell::reason_slot(reason), crate::close::CloseRule::NUMBER_BYTES),
             (Cell::Unrecorded | Cell::Absent, _) => return crate::close::CloseRule::NUMBER_BYTES,
         };

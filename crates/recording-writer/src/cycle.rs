@@ -160,7 +160,7 @@ impl Cycles {
         }
         let length = writer.sink().len();
         let from = settled.from(false).max(self.floor);
-        if from >= length || (matches!(self.timing, Timing::Background) && length.saturating_sub(from) < (4 << 20)) {
+        if from >= length {
             return Ok(());
         }
         let read = reader(writer.sink())?;
@@ -321,12 +321,7 @@ impl Cycles {
                 return Ok(());
             }
             let length = writer.sink().len();
-            let settled_from = settled.from(false).max(self.floor);
-            let from = if length.saturating_sub(settled_from) <= self.budget {
-                settled_from
-            } else {
-                settled.from(true).max(self.floor)
-            };
+            let from = settled.from(true).max(self.floor);
             if from >= length {
                 return Ok(());
             }
