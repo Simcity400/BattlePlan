@@ -730,7 +730,10 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let wanted = [on, model.spec().followed.as_ref()];
     let wanted = |part: &str| wanted.iter().flatten().any(|key| key.as_str() == part);
     let printed = tip.listed(l.tip_list);
-    let natural: Vec<&RowKey> = said.iter().map(|(key, _)| *key).collect();
+    if pinned(&printed, l.tip_rows, wanted, 0).is_empty() {
+        return Some(tip);
+    }
+    let natural: std::collections::HashMap<&RowKey, usize> = said.iter().enumerate().map(|(at, (key, _))| (*key, at)).collect();
     let mut shown = tip;
     for more in 0..=printed.len() {
         let placed = pinned(&printed, l.tip_rows, wanted, more);
@@ -738,7 +741,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
             break;
         }
         let class = |key: &RowKey| placed.iter().find(|(part, _)| &**part == key.as_str()).map_or((1, 0), |(_, class)| (0, *class));
-        said.sort_by_key(|(key, _)| (class(key), natural.iter().position(|at| at == key)));
+        said.sort_by_key(|(key, _)| (class(key), natural.get(key).copied()));
         shown = card(&said);
         if pinned(&shown.listed(l.tip_list), l.tip_rows, wanted, 0).is_empty() {
             break;
