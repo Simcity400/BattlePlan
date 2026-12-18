@@ -19,5 +19,6 @@ content-reader-map.workspace = true
 content-reader-parser.workspace = true
 content-reader-states.workspace = true
 replay-data.workspace = true
+content-reader-key-names.workspace = true
 [lints]
 workspace = true

@@ -186,7 +186,7 @@ impl TrainAssets {
                 ),
             ));
         }
-        let equipment = content_reader_key_names::equipment::Database::shared_complete(layers)?;
+        let equipment = content_reader_key_names::equipment::Database::shared_complete(layers, content_reader_defines::defines::read)?;
         let names: Vec<String> = database
             .wagons
             .iter()

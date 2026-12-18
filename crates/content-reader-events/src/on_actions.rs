@@ -46,7 +46,7 @@ fn is_event(id: &[u8]) -> bool {
 
 impl AceEvents {
     pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let mut aces = Self::default();
         for path in script_files::paths(layers, "common/on_actions/", Some(".txt"))? {
             aces.read(&path.text(), &path.read(layers)?, &names);

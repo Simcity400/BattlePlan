@@ -1,4 +1,4 @@
-use content_reader_defines::defines::Defines;
+use content_reader_define_values::Defines;
 use std::io;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

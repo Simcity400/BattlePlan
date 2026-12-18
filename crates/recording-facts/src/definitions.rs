@@ -570,7 +570,7 @@ impl Decoded {
                 h.finish()
             };
             let terrain = |name: &str| terrain?.categories.iter().find(|category| category.name.eq_ignore_ascii_case(name.as_bytes())).and_then(|category| String::from_utf8(category.name.clone()).ok());
-            scripted(from, || Leaders::<String>::load_detached_cached(&layers, terrain_key, &terrain))?
+            scripted(from, || Leaders::<String>::load_detached_cached(&layers, content_reader_defines::defines::read, terrain_key, &terrain))?
                 .map_err(|error| format!("The recording's leader definitions are unreadable: {error}"))
         })
     }
@@ -609,7 +609,7 @@ impl Decoded {
     pub fn equipment(&self, from: &dyn Holder) -> Result<&Arc<Equipment>, String> {
         loaded(from, &self.equipment, || {
             let layers = from.layers()?;
-            let db = scripted(from, || Equipment::shared_complete(&layers))?.map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
+            let db = scripted(from, || Equipment::shared_complete(&layers, content_reader_defines::defines::read))?.map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"))?;
             if let Some(why) = &db.lost {
                 return Err(format!("The recording's equipment definitions are refused: {why}"));
             }
@@ -1138,24 +1138,24 @@ impl Decoded {
 
     fn provinces(&self, from: &dyn Holder) -> Result<&BTreeMap<u32, ProvinceDefinition>, String> {
         self.read(from, &self.provinces, "province definitions", |layers| {
-            let files = content_reader_key_names::terrain::read_default_map(layers)?;
+            let files = content_reader_map::terrain::read_default_map(layers)?;
             let definitions = content_reader_map::map::read_definitions(&layers.read(&files.file("definitions")?)?)?;
             Ok(definitions.provinces)
         })
     }
 
     fn terrains(&self, from: &dyn Holder) -> Result<&TerrainDefinitions, String> {
-        self.read(from, &self.terrain, "terrain definitions", content_reader_key_names::terrain::read_definitions)
+        self.read(from, &self.terrain, "terrain definitions", content_reader_map::terrain::read_definitions)
     }
 
     fn states(&self, from: &dyn Holder) -> Result<&States, String> {
         let defines = self.defines(from)?;
         let provinces = self.provinces(from)?;
-        self.read(from, &self.states, "state definitions", |layers| content_reader_states::states::read(layers, defines, provinces).map(|(states, _)| states))
+        self.read(from, &self.states, "state definitions", |layers| content_reader_states::states::read(layers, defines, provinces, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read)).map(|(states, _)| states))
     }
 
     pub fn buildings(&self, from: &dyn Holder) -> Result<&Buildings, String> {
-        self.read(from, &self.buildings, "building definitions", content_reader_key_names::buildings::read)
+        self.read(from, &self.buildings, "building definitions", |layers| content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read))
     }
 
     fn has_sheddable(&self) -> bool {
@@ -1734,7 +1734,7 @@ impl Decoded {
             let _loading = from.loading_guard();
             let built = (|| {
                 let layers = from.layers()?;
-                scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES))?
+                scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(&layers, content_reader_defines::defines::read)))?
                     .map(|(database, _)| Arc::new(database))
                     .map_err(|error| format!("Division name groups unavailable: {error}"))
             })();
@@ -1785,7 +1785,7 @@ impl Decoded {
         let by_province = loaded(from, &self.province_terrains, || {
             let layers = from.layers()?;
             scripted(from, || {
-                let (definitions, map) = content_reader_key_names::terrain::read(&layers)?;
+                let (definitions, map) = content_reader_map::terrain::read(&layers)?;
                 let provinces = content_reader_map::map::province_terrains(&layers.read(&map.file("definitions")?)?)?;
                 let categories: Vec<Vec<u8>> = definitions.categories.into_iter().map(|category| category.name).collect();
                 let mut by_province = BTreeMap::new();

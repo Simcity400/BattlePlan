@@ -2,7 +2,7 @@
 use std::{collections::BTreeMap, io};
 
 use content_reader_mesh::mesh::MeshProducts as _;
-use content_reader_script::native::{self, Shape};
+use content_reader_script::{modifiers::Identifiers, native::{self, Shape}};
 use crate::{
     ResolvedLayers,
     fields::{block, invalid},
@@ -417,11 +417,10 @@ fn read_weather(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<native::Re
     })
 }
 
-pub fn temperature_ranges(layers: &ResolvedLayers) -> io::Result<TemperatureRanges> {
+pub fn temperature_ranges(layers: &ResolvedLayers, identifiers: Identifiers) -> io::Result<TemperatureRanges> {
     let document = read_weather(layers)?;
     let ranges = read_ranges(&document, "temperature", &TEMPERATURE_MODIFIERS)
         .map_err(|error| invalid(format!("{PATH}: {error}")))?;
-    let identifiers = crate::static_modifiers::read_identifiers(layers, &TEMPERATURE_MODIFIERS)?;
     let mut out = std::array::from_fn(|slot| TemperatureRange {
         lower: ranges[slot][0],
         upper: ranges[slot][1],

@@ -220,7 +220,7 @@ impl Registry {
         layers.cached_bytes_lazy("military", "unit_registry_bin", 1, key, |layers| {
             let (equipment, terrains, listed) = std::thread::scope(|scope| {
                 let t_eq = content_reader_layers::parallel::spawn(scope, || {
-                    content_reader_key_names::equipment::Database::shared_complete(layers)
+                    content_reader_key_names::equipment::Database::shared_complete(layers, content_reader_defines::defines::read)
                 });
                 let t_list = content_reader_layers::parallel::spawn(scope, || -> io::Result<Vec<_>> {
                     let mut paths = Vec::new();
@@ -233,7 +233,7 @@ impl Registry {
                     }
                     Ok(paths)
                 });
-                let t_tr = content_reader_key_names::terrain::read_definitions(layers);
+                let t_tr = content_reader_map::terrain::read_definitions(layers);
                 (
                     content_reader_layers::parallel::join(t_eq),
                     t_tr,

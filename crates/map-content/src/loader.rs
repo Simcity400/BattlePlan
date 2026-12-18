@@ -2,6 +2,7 @@ use crate::witness::ContentReads;
 use dashboard_text::triggers::{LeaderRoles, SurrenderLimits};
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
+use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use content_reader_map::map::MapData;
 use std::{
     collections::BTreeMap,
@@ -49,7 +50,7 @@ impl Loader {
     }
 
     pub fn map(&self) -> io::Result<MapData> {
-        self.result(content_reader_map::map::load(&self.reader(&self.layers, "map")))
+        self.result(self.layers.key_names(content_reader_defines::defines::read).and_then(|names| content_reader_map::map::load(&self.reader(&self.layers, "map"), &names)))
     }
 
     pub fn terrain(
@@ -58,7 +59,7 @@ impl Loader {
         content_reader_key_names::terrain::TerrainDefinitions,
         content_reader_key_names::terrain::DefaultMap,
     )> {
-        let result = self.result(content_reader_key_names::terrain::read(
+        let result = self.result(content_reader_map::terrain::read(
             &self.reader(&self.layers, "terrain"),
         ))?;
         for reason in &result.0.skipped {
@@ -115,7 +116,7 @@ impl Loader {
 
     pub fn buildings(&self) -> io::Result<content_reader_key_names::buildings::Buildings> {
         self.result(content_reader_key_names::buildings::read(
-            &self.reader(&self.layers, "trigger"),
+            &self.reader(&self.layers, "trigger"), content_reader_defines::defines::read,
         ))
     }
 
@@ -262,11 +263,11 @@ impl TriggerLoader {
     }
 
     pub fn buildings(&self) -> io::Result<content_reader_key_names::buildings::Buildings> {
-        self.checked(content_reader_key_names::buildings::read(&self.layers))
+        self.checked(content_reader_key_names::buildings::read(&self.layers, content_reader_defines::defines::read))
     }
 
     pub fn tag_aliases(&self) -> io::Result<content_reader_key_names::tag_aliases::TagAliases> {
-        self.checked(content_reader_key_names::tag_aliases::read(&self.layers))
+        self.checked(content_reader_key_names::tag_aliases::read(&self.layers, content_reader_defines::defines::read))
     }
 
     pub fn country_tags(&self) -> Result<content_reader_key_names::country_tags::TagIndex, String> {
@@ -300,7 +301,7 @@ impl TriggerLoader {
         self.checked(content_reader_states::states::read(
             &self.layers,
             defines,
-            &map.definitions,
+            &map.definitions, &content_reader_key_names::key_name_products::key_names_source(&self.layers, content_reader_defines::defines::read),
         ))
     }
 
@@ -310,7 +311,7 @@ impl TriggerLoader {
         Result<content_reader_map::province_graph::ProvinceGraph, String>,
         Arc<content_reader_map::province_geometry::ProvinceGeometry>,
     )> {
-        let result = self.checked(match content_reader_map::province_graph::ProvinceGraph::read_shared(&self.layers) {
+        let result = self.checked(match content_reader_map::province_graph::ProvinceGraph::read_shared(&self.layers, &content_reader_key_names::key_name_products::key_names_source(&self.layers, content_reader_defines::defines::read)) {
             Ok((graph, geometry)) => Ok((Ok(graph), geometry)),
             Err(error) => content_reader_map::province_geometry::ProvinceGeometry::shared(&self.layers).map(|geometry| (Err(error.to_string()), geometry)),
         })?;
@@ -325,7 +326,7 @@ impl TriggerLoader {
     }
 
     pub fn continents(&self) -> Result<Vec<String>, String> {
-        let result = content_reader_key_names::terrain::read_default_map(&self.layers)
+        let result = content_reader_map::terrain::read_default_map(&self.layers)
             .and_then(|map| self.layers.read(&map.file("continent")?))
             .and_then(|bytes| content_reader_equipment_graphics::equipment_graphics::context::continent_names(&bytes))
             .map_err(|why| why.to_string());
@@ -501,7 +502,7 @@ impl CombatInputs {
             let h_tactics = content_reader_layers::parallel::spawn(scope, move || {
                 content_reader_military::combat_tactics::read(layers)
             });
-            let scripted = content_reader_key_names::scripted_triggers::read(layers)?;
+            let scripted = content_reader_key_names::scripted_triggers::read(layers, content_reader_defines::defines::read)?;
             let traits = content_reader_layers::parallel::join(h_traits)?;
             let sub_units = content_reader_layers::parallel::join(h_sub_units);
             let country_traits = content_reader_layers::parallel::join(h_country);

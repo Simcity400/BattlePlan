@@ -74,16 +74,16 @@ impl PanelContent {
     ) -> Result<Self, String> {
         let defines = content_reader_defines::defines::read(layers).map_err(|why| why.to_string())?;
         let terrain =
-            content_reader_key_names::terrain::read_definitions(layers).map_err(|why| why.to_string())?;
+            content_reader_map::terrain::read_definitions(layers).map_err(|why| why.to_string())?;
         let terms = Content::read(&defines, &terrain, sub_units).map_err(|why| why.to_string())?;
-        let (states, _) = content_reader_states::states::read(layers, &defines, &map.definitions)
+        let (states, _) = content_reader_states::states::read(layers, &defines, &map.definitions, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))
             .map_err(|why| why.to_string())?;
         let members = states
             .definitions()
             .iter()
             .map(|(&id, state)| (id, state.provinces.clone()))
             .collect();
-        let neighbors = content_reader_map::province_graph::ProvinceGraph::read(layers)
+        let neighbors = content_reader_map::province_graph::ProvinceGraph::read(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))
             .and_then(|(graph, _)| graph.neighbor_states(&members))
             .map_err(|why| why.to_string());
         Ok(Self {

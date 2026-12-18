@@ -308,7 +308,7 @@ pub fn map_size(layers: &ResolvedLayers) -> Result<[u32; 2], String> {
         .map_size
         .get_or_init(|| {
             let files =
-                content_reader_key_names::terrain::read_default_map(layers).map_err(|e| e.to_string())?;
+                content_reader_map::terrain::read_default_map(layers).map_err(|e| e.to_string())?;
             let path = files.file("provinces").map_err(|e| e.to_string())?;
             let (prefix, length) = layers.read_prefix(&path, 138).map_err(|e| e.to_string())?;
             content_reader_image::bmp::rgb_dimensions_prefix(&prefix, length)

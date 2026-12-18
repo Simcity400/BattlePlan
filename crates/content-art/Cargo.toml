@@ -35,6 +35,7 @@ replay-data.workspace = true
 replay-frame.workspace = true
 replay-spool = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
+content-reader-defines.workspace = true
 
 [lints]
 workspace = true

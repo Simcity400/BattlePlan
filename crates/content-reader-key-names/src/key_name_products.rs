@@ -11,9 +11,10 @@ use crate::{
     ideologies::Ideologies,
     resources::{self, Resources},
 };
+use content_reader_define_values::Defines;
 use content_reader_layers::ResolvedLayers;
 use content_reader_script::{
-    key_names::{KeyNames, file_tags},
+    key_names::{KeyNames, SharedKeyNames, file_tags},
     trigger_keys::CountTriggerNames,
 };
 
@@ -46,7 +47,7 @@ impl KeyNameProducts {
         self.equipment_database.as_ref()
     }
 
-    pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
+    pub fn read(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Self> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("key_name_products/v1");
         hasher.update_fixed(&layers.recorded_cache_digest());
@@ -58,7 +59,7 @@ impl KeyNameProducts {
             2,
             key,
             |layers| {
-                let built = Self::read_uncached(layers)?;
+                let built = Self::read_uncached(layers, defines)?;
                 Ok(CachedKeyNameProducts {
                     names: built.names,
                     buildings: built.buildings.as_deref().cloned(),
@@ -73,7 +74,7 @@ impl KeyNameProducts {
         })
     }
 
-    fn read_uncached(layers: &ResolvedLayers) -> io::Result<Self> {
+    fn read_uncached(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Self> {
         use content_reader_layers::parallel::{join, spawn};
         let (
             ideologies,
@@ -91,7 +92,7 @@ impl KeyNameProducts {
             let countries = spawn(scope, || country_tags(layers));
             let aliases = spawn(scope, || crate::tag_aliases::names(layers));
             let sub_units = spawn(scope, || crate::unit_leader::sub_units(layers));
-            let columns = spawn(scope, || template_columns(layers));
+            let columns = spawn(scope, || template_columns(layers, defines));
             let scripted = spawn(scope, || crate::scripted_triggers::names(layers));
             let effects = spawn(scope, || crate::scripted_effects::names(layers));
             let characters = crate::characters::tokens(layers);
@@ -165,7 +166,7 @@ impl KeyNameProducts {
             equipment_database: Some(equipment_database),
         })
     }
-    pub fn read_trigger_names(layers: &ResolvedLayers) -> io::Result<KeyNames> {
+    pub fn read_trigger_names(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<KeyNames> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("trigger_key_names/v2");
         hasher.update_fixed(&layers.recorded_cache_digest());
@@ -181,7 +182,7 @@ impl KeyNameProducts {
                     let countries = spawn(scope, || country_tags(layers));
                     let aliases = spawn(scope, || crate::tag_aliases::names(layers));
                     let sub_units = spawn(scope, || crate::unit_leader::sub_units(layers));
-                    let columns = spawn(scope, || template_columns(layers));
+                    let columns = spawn(scope, || template_columns(layers, defines));
                     let scripted = spawn(scope, || crate::scripted_triggers::names(layers));
                     let fast_b = has_buildings.then(|| spawn(scope, || buildings::read_trigger_info(layers)));
                     let characters = crate::characters::tokens(layers);
@@ -241,19 +242,28 @@ impl KeyNameProducts {
     }
 }
 
+pub type DefinesRead = fn(&ResolvedLayers) -> io::Result<Defines>;
+
+pub fn key_names_source(
+    layers: &ResolvedLayers,
+    defines: DefinesRead,
+) -> impl Fn() -> io::Result<SharedKeyNames> + Sync + '_ {
+    move || Ok(layers.key_names(defines)? as SharedKeyNames)
+}
+
 pub trait KeyNamesExt {
-    fn key_names(&self) -> io::Result<Arc<KeyNameProducts>>;
-    fn key_name_products(&self) -> io::Result<Arc<KeyNameProducts>>;
-    fn trigger_key_names(&self) -> io::Result<Arc<KeyNames>>;
+    fn key_names(&self, defines: DefinesRead) -> io::Result<Arc<KeyNameProducts>>;
+    fn key_name_products(&self, defines: DefinesRead) -> io::Result<Arc<KeyNameProducts>>;
+    fn trigger_key_names(&self, defines: DefinesRead) -> io::Result<Arc<KeyNames>>;
 }
 
 impl KeyNamesExt for ResolvedLayers {
-    fn key_names(&self) -> io::Result<Arc<KeyNameProducts>> {
-        self.key_name_products()
+    fn key_names(&self, defines: DefinesRead) -> io::Result<Arc<KeyNameProducts>> {
+        self.key_name_products(defines)
     }
 
-    fn key_name_products(&self) -> io::Result<Arc<KeyNameProducts>> {
-        self.retained_recorded_roster_product("key names", 1, KeyNameProducts::read, |product| {
+    fn key_name_products(&self, defines: DefinesRead) -> io::Result<Arc<KeyNameProducts>> {
+        self.retained_recorded_roster_product("key names", 1, |layers| KeyNameProducts::read(layers, defines), |product| {
             !product
                 .names
                 .template_columns
@@ -262,14 +272,14 @@ impl KeyNamesExt for ResolvedLayers {
         })
     }
 
-    fn trigger_key_names(&self) -> io::Result<Arc<KeyNames>> {
-        self.retained_recorded_product("trigger key names", 1, &[], KeyNameProducts::read_trigger_names)
+    fn trigger_key_names(&self, defines: DefinesRead) -> io::Result<Arc<KeyNames>> {
+        self.retained_recorded_product("trigger key names", 1, &[], |layers| KeyNameProducts::read_trigger_names(layers, defines))
     }
 }
 
-fn template_columns(layers: &ResolvedLayers) -> Result<[i32; 3], String> {
+fn template_columns(layers: &ResolvedLayers, defines: DefinesRead) -> Result<[i32; 3], String> {
     let read = || -> io::Result<[i32; 3]> {
-        let defines = content_reader_defines::defines::read(layers)?;
+        let defines = defines(layers)?;
         Ok([
             defines.int32("NMilitary", "MAX_DIVISION_BRIGADE_WIDTH")?,
             defines.int32("NMilitary", "MAX_DIVISION_SUPPORT_WIDTH")?,

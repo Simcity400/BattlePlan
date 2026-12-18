@@ -210,10 +210,10 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
         .map_err(ToString::to_string)
         .and_then(|(_, resources)| content_read(resources));
     let railway_adjacency = save::naval_history::RailwayAdjacency::read(&content.layers);
-    let buildings = content_reader_key_names::buildings::read(&content.layers);
+    let buildings = content_reader_key_names::buildings::read(&content.layers, content_reader_defines::defines::read);
     let defines = content_reader_defines::defines::read(&content.layers);
-    let raid_graph = content_reader_map::province_graph::ProvinceGraph::read(&content.layers);
-    let equipment = content_reader_key_names::equipment::Database::load_complete(&content.layers);
+    let raid_graph = content_reader_map::province_graph::ProvinceGraph::read(&content.layers, &content_reader_key_names::key_name_products::key_names_source(&content.layers, content_reader_defines::defines::read));
+    let equipment = content_reader_key_names::equipment::Database::load_complete(&content.layers, content_reader_defines::defines::read);
     let essential_caps = content_reader_raids::raids::read(&content.layers)
         .map_err(|error| error.to_string())
         .and_then(|raids| raids.essential_caps(equipment.as_ref().map_err(ToString::to_string)?));

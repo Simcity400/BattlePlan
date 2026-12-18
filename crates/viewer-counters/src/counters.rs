@@ -642,7 +642,7 @@ impl CounterContent {
             });
             let h_terrain = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
                 let _s = viewer_runtime::load_record::stage("counters.terrain");
-                let (terrain, default_map) = content_reader_key_names::terrain::read(layers)?;
+                let (terrain, default_map) = content_reader_map::terrain::read(layers)?;
                 let wing_types = content_reader_key_names::unit_leader::sub_units(layers)
                     .map(Arc::new)
                     .map_err(|error| error.to_string());
@@ -692,7 +692,7 @@ impl CounterContent {
             let fog = content_reader_layers::parallel::join(h_fog);
             Ok((geo, regions_out, terrain, fog))
         })?;
-        let definitions = content_reader_key_names::buildings::read(layers)?;
+        let definitions = content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read)?;
         let building_icons = BuildingIconContent::from_records(
             &definitions,
             offsets,
@@ -2505,9 +2505,9 @@ fn build_counter_geo(
             });
             let h_states = content_reader_layers::parallel::spawn(scope, move || {
                 let _s = viewer_runtime::load_record::stage("counters.states");
-                content_reader_states::states::read(layers, defines, &map.definitions)
+                content_reader_states::states::read(layers, defines, &map.definitions, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))
             });
-            let definitions = content_reader_key_names::buildings::read(layers)?;
+            let definitions = content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read)?;
             let port_slots = port_slot_names(&definitions);
             let building_slots = content_reader_layers::parallel::join(h_building_slots)?;
             let (states, _) = content_reader_layers::parallel::join(h_states)?;

@@ -4,8 +4,7 @@ use std::{
     io,
 };
 
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
-use content_reader_script::native::{self, Shape};
+use content_reader_script::{key_names::KeyNamesSource, native::{self, Shape}};
 
 use crate::{
     ResolvedLayers,
@@ -481,8 +480,9 @@ fn roman(mut number: u32) -> String {
 
 pub fn read<N: crate::DiagnosticMessage>(
     layers: &ResolvedLayers,
+    names: KeyNamesSource<'_>,
 ) -> io::Result<(Database, Vec<N>)> {
-    read_directories(layers, &DIRECTORIES)
+    read_directories(layers, &DIRECTORIES, names)
 }
 
 pub const DIRECTORIES: [&str; 4] = [
@@ -495,6 +495,7 @@ pub const DIRECTORIES: [&str; 4] = [
 pub fn read_directories<N: crate::DiagnosticMessage>(
     layers: &ResolvedLayers,
     directories: &[&str],
+    names: KeyNamesSource<'_>,
 ) -> io::Result<(Database, Vec<N>)> {
     let mut parameters = Vec::new();
     for directory in directories {
@@ -507,10 +508,10 @@ pub fn read_directories<N: crate::DiagnosticMessage>(
                 "combat",
                 "division_names",
                 1,
-                |layers| read_name_directories(layers, directories),
+                |layers| read_name_directories(layers, directories, names),
             )
         } else {
-            read_name_directories(layers, directories)
+            read_name_directories(layers, directories, names)
         }
     })?;
     Ok((product.0.clone(), product.1.iter().cloned().map(N::from_diagnostic).collect()))
@@ -519,6 +520,7 @@ pub fn read_directories<N: crate::DiagnosticMessage>(
 fn read_name_directories(
     layers: &ResolvedLayers,
     directories: &[&str],
+    names: KeyNamesSource<'_>,
 ) -> io::Result<(Database, Vec<crate::Diagnostic>)> {
     let mut paths = Vec::new();
     for directory in directories {
@@ -526,7 +528,7 @@ fn read_name_directories(
     }
     let mut database = Database::default();
     let mut warnings = Vec::new();
-    let names = layers.key_names()?;
+    let names = names()?;
     for path in paths {
         let (notes, refusal) = database.apply(&path.read(layers)?, &names);
         warnings.extend(

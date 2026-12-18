@@ -43,7 +43,7 @@ impl CharacterContent {
             notes.extend(catalogue.warnings.iter().map(|(_, why)| why.clone()));
             Ok::<_, String>(Arc::clone(&catalogue.characters))
         })();
-        let unit_leaders = content_reader_key_names::unit_leader::Leaders::<String>::load(layers, &|name| {
+        let unit_leaders = content_reader_key_names::unit_leader::Leaders::<String>::load(layers, content_reader_defines::defines::read, &|name| {
             environment
                 .terrain()
                 .ok()?

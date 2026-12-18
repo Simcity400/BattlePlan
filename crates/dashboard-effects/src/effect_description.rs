@@ -317,7 +317,7 @@ impl CachedContent {
         let division_names = alongside(threads, || {
             content_reader_division_names::division_names::read_directories::<String>(
                 layers,
-                &content_reader_division_names::division_names::DIRECTORIES,
+                &content_reader_division_names::division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read),
             )
         });
         let politics = alongside(threads, || politics::PoliticsContent::read(layers));
@@ -327,7 +327,7 @@ impl CachedContent {
             content_reader_politics::power_balance::read_descriptions(layers)
         });
         let equipment = alongside(threads, || {
-            content_reader_key_names::equipment::Database::shared_complete(layers)
+            content_reader_key_names::equipment::Database::shared_complete(layers, content_reader_defines::defines::read)
         });
         let autonomy_states = alongside(threads, || content_reader_politics::autonomy::read(layers));
         let state_categories = alongside(threads, || {
@@ -336,7 +336,7 @@ impl CachedContent {
         let wargoals = alongside(threads, || content_reader_wargoals::wargoals::read(layers));
         let name_lists = alongside(threads, || content_reader_politics::names::read(layers));
         let named = alongside(threads, || {
-            let key_names = layers.key_names();
+            let key_names = layers.key_names(content_reader_defines::defines::read);
             let read = key_names.as_ref().ok().map(|names| {
                 (
                     content_reader_key_names::scripted_effects::read(layers, names),
@@ -347,7 +347,7 @@ impl CachedContent {
             });
             (key_names, read)
         });
-        let buildings = alongside(threads, || content_reader_key_names::buildings::read(layers));
+        let buildings = alongside(threads, || content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read));
         let resources = alongside(threads, || content_reader_key_names::resources::read(layers));
         let defines = environment.defines();
         let opinion_modifiers = keep(

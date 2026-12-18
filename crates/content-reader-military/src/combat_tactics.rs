@@ -49,7 +49,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Database> {
         layers.cached_content("combat", "tactics", 1, |layers| {
             Ok(parse(
                 &layers.read("common/combat_tactics.txt")?,
-                &*layers.key_names()?,
+                &*layers.key_names(content_reader_defines::defines::read)?,
             ))
         })
     })?;

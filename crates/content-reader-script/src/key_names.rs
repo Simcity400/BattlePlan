@@ -23,6 +23,10 @@ pub struct KeyNames {
     pub template_columns: Option<Result<[i32; 3], String>>,
 }
 
+pub type SharedKeyNames = std::sync::Arc<dyn std::ops::Deref<Target = KeyNames> + Send + Sync>;
+
+pub type KeyNamesSource<'a> = &'a (dyn Fn() -> std::io::Result<SharedKeyNames> + Sync);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {
     IdeaTags,

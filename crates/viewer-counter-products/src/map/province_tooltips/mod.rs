@@ -85,7 +85,7 @@ impl Content {
             .iter()
             .map(|(&id, state)| (id, state.provinces.clone()))
             .collect();
-        let graph = content_reader_map::province_graph::ProvinceGraph::read(layers);
+        let graph = content_reader_map::province_graph::ProvinceGraph::read(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read));
         Self {
             labels,
             impassable: states

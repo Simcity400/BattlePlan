@@ -246,7 +246,7 @@ pub fn load(
             key,
             |layers| {
                 let paths = characters::paths(layers)?;
-                let names = layers.key_names()?;
+                let names = layers.key_names(content_reader_defines::defines::read)?;
                 type Parsed = (BTreeMap<String, Authored>, Option<String>);
                 let parsed: Vec<io::Result<Parsed>> = map(&paths, |path| {
                     characters::portraits(&path.read(layers)?, &names, "army", "large")

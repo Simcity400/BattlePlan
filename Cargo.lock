@@ -454,6 +454,7 @@ dependencies = [
  "app-update",
  "blake3",
  "catalogue",
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "dashboard-base",
@@ -3986,6 +3987,7 @@ name = "content-art"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-gfx",
  "content-reader-gui",
@@ -4011,8 +4013,10 @@ dependencies = [
 name = "content-reader-abilities"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-map",
  "content-reader-parser",
  "content-reader-script",
 ]
@@ -4021,6 +4025,7 @@ dependencies = [
 name = "content-reader-country-names"
 version = "0.1.0"
 dependencies = [
+ "content-reader-country-tags",
  "content-reader-localisation",
  "replay-data",
  "replay-frame",
@@ -4028,18 +4033,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "content-reader-country-tags"
+version = "0.1.0"
+dependencies = [
+ "replay-data",
+ "replay-frame",
+]
+
+[[package]]
+name = "content-reader-define-values"
+version = "0.1.0"
+dependencies = [
+ "content-reader-parser",
+ "mlua",
+]
+
+[[package]]
 name = "content-reader-defines"
 version = "0.1.0"
 dependencies = [
+ "content-reader-define-values",
  "content-reader-layers",
- "mlua",
 ]
 
 [[package]]
 name = "content-reader-division-names"
 version = "0.1.0"
 dependencies = [
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
@@ -4069,6 +4089,7 @@ dependencies = [
 name = "content-reader-events"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -4101,7 +4122,7 @@ dependencies = [
 name = "content-reader-gui"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
+ "content-reader-define-values",
  "content-reader-image",
  "content-reader-layers",
  "content-reader-parser",
@@ -4123,7 +4144,7 @@ dependencies = [
 name = "content-reader-key-names"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
+ "content-reader-define-values",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
@@ -4167,9 +4188,8 @@ dependencies = [
 name = "content-reader-map"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
+ "content-reader-define-values",
  "content-reader-image",
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
@@ -4181,7 +4201,6 @@ dependencies = [
 name = "content-reader-mesh"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
@@ -4194,10 +4213,11 @@ dependencies = [
 name = "content-reader-military"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-map",
  "content-reader-parser",
- "content-reader-politics",
  "content-reader-script",
  "serde",
 ]
@@ -4243,7 +4263,6 @@ dependencies = [
 name = "content-reader-province-area"
 version = "0.1.0"
 dependencies = [
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
 ]
@@ -4252,7 +4271,7 @@ dependencies = [
 name = "content-reader-raids"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
+ "content-reader-country-tags",
  "content-reader-defines",
  "content-reader-division-names",
  "content-reader-key-names",
@@ -4280,6 +4299,7 @@ name = "content-reader-save"
 version = "0.1.0"
 dependencies = [
  "content-reader-defines",
+ "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
  "content-reader-parser",
@@ -4291,11 +4311,6 @@ dependencies = [
 [[package]]
 name = "content-reader-save-core"
 version = "0.1.0"
-dependencies = [
- "content-reader-key-names",
- "content-reader-layers",
- "content-reader-map",
-]
 
 [[package]]
 name = "content-reader-script"
@@ -4312,6 +4327,7 @@ dependencies = [
 name = "content-reader-scripted-localisation"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -4348,6 +4364,7 @@ dependencies = [
 name = "content-reader-state-categories"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -4358,10 +4375,8 @@ dependencies = [
 name = "content-reader-states"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
- "content-reader-key-names",
+ "content-reader-define-values",
  "content-reader-layers",
- "content-reader-map",
  "content-reader-parser",
  "content-reader-script",
  "serde",
@@ -4379,6 +4394,7 @@ dependencies = [
 name = "content-reader-wargoals"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -4389,12 +4405,12 @@ dependencies = [
 name = "content-reader-weather"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
- "content-reader-politics",
  "content-reader-regions",
  "content-reader-script",
  "replay-data",
@@ -4609,6 +4625,7 @@ dependencies = [
 name = "dashboard-core"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -6869,7 +6886,6 @@ version = "0.1.0"
 dependencies = [
  "content-reader-defines",
  "content-reader-image",
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",
@@ -7112,10 +7128,12 @@ dependencies = [
 name = "native-air"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
+ "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
  "dataset",
@@ -8255,6 +8273,7 @@ dependencies = [
 name = "recorder"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
@@ -10137,8 +10156,8 @@ dependencies = [
  "bytemuck",
  "content-reader-gui",
  "content-reader-image",
- "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-map",
  "job-priority",
  "libc",
  "libloading 0.9.1",
@@ -11419,7 +11438,6 @@ dependencies = [
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-regions",
- "content-reader-save-core",
  "content-reader-script",
  "content-reader-states",
  "content-reader-unit-path",
@@ -11445,6 +11463,7 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
+ "content-reader-map",
  "content-reader-military",
  "content-reader-parser",
  "content-reader-script",
@@ -11787,6 +11806,7 @@ dependencies = [
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-image",
+ "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",

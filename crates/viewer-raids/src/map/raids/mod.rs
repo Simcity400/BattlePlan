@@ -271,7 +271,7 @@ impl RaidAssets {
                 let h_buildings = content_reader_layers::parallel::spawn(scope, || product.buildings());
                 let h_aliases = content_reader_layers::parallel::spawn(scope, || product.tag_aliases());
                 let h_equip = content_reader_layers::parallel::spawn(scope, || {
-                    content_reader_key_names::equipment::Database::shared(layers)
+                    content_reader_key_names::equipment::Database::shared(layers, content_reader_defines::defines::read)
                 });
                 let h_groups = content_reader_layers::parallel::spawn(scope, || {
                     content_reader_key_names::equipment::Groups::load(layers)

@@ -1,5 +1,3 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
-
 use content_reader_script::key_names::KeyNames;
 use std::io;
 
@@ -166,9 +164,9 @@ fn triple(value: &Value) -> io::Result<[f32; 3]> {
     Ok(out)
 }
 
-pub fn read(layers: &ResolvedLayers) -> io::Result<(Vec<AmbientObjectType>, Vec<String>)> {
-    let path = content_reader_key_names::terrain::read_default_map(layers)?.file("ambient_object")?;
-    parse(&layers.read(&path)?, &*layers.key_names()?)
+pub fn read(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<(Vec<AmbientObjectType>, Vec<String>)> {
+    let path = crate::terrain::read_default_map(layers)?.file("ambient_object")?;
+    parse(&layers.read(&path)?, names)
         .map(|(types, refused)| (types, refused.into_iter().map(|note| format!("{path} {note}")).collect()))
         .map_err(|error| invalid(format!("{path}: {error}")))
 }

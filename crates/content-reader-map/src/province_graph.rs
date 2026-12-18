@@ -12,6 +12,7 @@ pub use crate::adjacencies::{IMPASSABLE, SEA_CROSSING};
 use content_reader_layers::ResolvedLayers;
 use crate::{adjacencies::{self, Adjacency}, adjacency_rules::AdjacencyRule, province_geometry::{EngineMap, ProvinceGeometry, engine_map}};
 use content_reader_parser::fields::invalid;
+use content_reader_script::key_names::KeyNamesSource;
 use terrain_cost::TerrainCosts;
 
 #[derive(Clone, Debug, Default)]
@@ -30,17 +31,17 @@ pub struct Crossing {
 }
 
 impl ProvinceGraph {
-    pub fn read(layers: &ResolvedLayers) -> io::Result<(Self, ProvinceGeometry)> {
-        Self::read_shared(layers).map(|(graph, geometry)| (graph, geometry.as_ref().clone()))
+    pub fn read(layers: &ResolvedLayers, names: KeyNamesSource<'_>) -> io::Result<(Self, ProvinceGeometry)> {
+        Self::read_shared(layers, names).map(|(graph, geometry)| (graph, geometry.as_ref().clone()))
     }
 
-    pub fn read_shared(layers: &ResolvedLayers) -> io::Result<(Self, Arc<ProvinceGeometry>)> {
+    pub fn read_shared(layers: &ResolvedLayers, names: KeyNamesSource<'_>) -> io::Result<(Self, Arc<ProvinceGeometry>)> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("province_graph/v1");
         hasher.update_fixed(&layers.context_digest());
         let key = hasher.finish();
-        let files = content_reader_key_names::terrain::read_default_map(layers)?;
-        let rules = crate::adjacency_rules::read_map(layers, &files)?;
+        let files = crate::terrain::read_default_map(layers)?;
+        let rules = crate::adjacency_rules::read_map(layers, &files, names)?;
         #[derive(serde::Serialize, serde::Deserialize)]
         struct CachedGraph {
             edges: BTreeMap<u32, Vec<(u32, Option<i64>)>>,

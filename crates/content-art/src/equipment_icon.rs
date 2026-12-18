@@ -577,7 +577,7 @@ pub fn inputs_stamped(layers: &content_reader_layers::ResolvedLayers) -> io::Res
     if !layers.stamped("map/default.map")? {
         return Ok(false);
     }
-    let default_map = content_reader_key_names::terrain::read_default_map(layers)?;
+    let default_map = content_reader_map::terrain::read_default_map(layers)?;
     for name in ["definitions", "provinces", "continent"] {
         let Ok(path) = default_map.file(name) else {
             return Ok(false);
@@ -596,7 +596,7 @@ impl IconContent {
         scripted: &Result<dashboard_text::scripted_text::ScriptedContent, String>,
         registry: &content_reader_gui::gui::native::resources::Registry,
     ) -> io::Result<Self> {
-        let default_map = content_reader_key_names::terrain::read_default_map(&layers)?;
+        let default_map = content_reader_map::terrain::read_default_map(&layers)?;
         let provinces = content_reader_map::map::load_definitions(&layers)?;
         let defines = dashboard_text::catalogue::defines_for_layers(&layers)?;
         let mut warnings = Vec::new();
@@ -665,7 +665,7 @@ impl IconContent {
             let t_enablers = spawn(scope, || {
                 engine_executable::executable_tables::scope(tables, || load_enablers(&content, &language))
             });
-            let default_map = content_reader_key_names::terrain::read_default_map(&layers);
+            let default_map = content_reader_map::terrain::read_default_map(&layers);
             let pools = match &default_map {
                 Ok(dm) => equipment_graphics::Names::read(&layers, dm, &mut warnings)
                     .and_then(|names| equipment_graphics::Content::load_shared(&layers, &names)),
@@ -714,7 +714,7 @@ impl IconContent {
         units: Option<Arc<Database>>,
     ) -> io::Result<Self> {
         let layers = &catalogue.content.layers;
-        let default_map = content_reader_key_names::terrain::read_default_map(layers)?;
+        let default_map = content_reader_map::terrain::read_default_map(layers)?;
         let provinces = content_reader_map::map::load_definitions(layers)?;
         let defines = catalogue.read_defines()?;
         let mut warnings = Vec::new();
@@ -743,7 +743,7 @@ impl IconContent {
             let units = spawn(threads, || match units {
                 Some(units) => Ok(units),
                 None => {
-                    let names = layers.key_name_products()?;
+                    let names = layers.key_name_products(content_reader_defines::defines::read)?;
                     match names.equipment_database() {
                         Some(database) if database.lost.is_none() => {
                             for path in content_reader_key_names::equipment::files(layers)? {
@@ -751,7 +751,7 @@ impl IconContent {
                             }
                             Ok(Arc::clone(database))
                         }
-                        _ => Database::shared_complete(layers),
+                        _ => Database::shared_complete(layers, content_reader_defines::defines::read),
                     }
                 }
             });
@@ -1766,7 +1766,7 @@ impl RecordedIcons {
                     content_reader_script::registries()?;
                     let layers = &self.stack.content.layers;
                     let _loading = layers.loading();
-                    let units = Database::shared_complete(layers)
+                    let units = Database::shared_complete(layers, content_reader_defines::defines::read)
                         .map_err(|error| format!("The recording's equipment definitions are unreadable: {error}"));
                     drop(_loading);
                     if !layers.is_loading() {

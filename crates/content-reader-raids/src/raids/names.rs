@@ -17,7 +17,7 @@ impl Groups {
             1,
             |layers| {
                 let (database, warnings) =
-                    division_names::read_directories(layers, &division_names::DIRECTORIES)?;
+                    division_names::read_directories(layers, &division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))?;
                 Ok(Self { database, warnings })
             },
         )

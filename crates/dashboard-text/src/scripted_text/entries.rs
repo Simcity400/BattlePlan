@@ -129,7 +129,7 @@ fn read_state_templates(
 )> {
     let provinces = content_reader_map::map::load_definitions(layers)?;
     let (states, warnings) =
-        content_reader_states::states::read_with_diagnostics(layers, defines, &provinces)?;
+        content_reader_states::states::read_with_diagnostics(layers, defines, &provinces, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))?;
     let names = states
         .definitions()
         .iter()
@@ -231,7 +231,7 @@ impl Environment {
         &self
             .terrain_definitions
             .get_or_init(
-                || match content_reader_key_names::terrain::read_definitions(&self.layers) {
+                || match content_reader_map::terrain::read_definitions(&self.layers) {
                     Ok(db) => {
                         let notes = db.skipped.clone();
                         (Ok(db), notes)

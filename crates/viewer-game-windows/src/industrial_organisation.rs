@@ -470,7 +470,7 @@ pub(crate) fn cached_organisation_database(
         .derived::<Cached>()
         .0
         .get_or_init(|| {
-            let names = layers.key_names().map_err(|error| error.to_string())?;
+            let names = layers.key_names(content_reader_defines::defines::read).map_err(|error| error.to_string())?;
             industrial_organisations::read(layers, &names)
                 .map(Arc::new)
                 .map_err(|error| error.to_string())

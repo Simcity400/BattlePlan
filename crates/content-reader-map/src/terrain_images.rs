@@ -4,7 +4,7 @@ use content_reader_image::{
     dds::{Texture, TextureFormat},
     native::Decode,
 };
-use content_reader_key_names::terrain::DefaultMap;
+use crate::terrain::DefaultMap;
 use content_reader_layers::ResolvedLayers;
 use content_reader_parser::fields::invalid;
 use std::io;
