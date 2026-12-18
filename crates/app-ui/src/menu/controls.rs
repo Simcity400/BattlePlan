@@ -917,6 +917,7 @@ impl Menu<'_> {
         let style = Style { size: Size { width: auto(), height: length(metrics.height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(metrics.pad_x, 0.0), flex_grow: 1.0, flex_shrink: 1.0, ..row(self.kit.menu.gap) };
         let look = if refused { Look::Refused } else if heading { Look::TitleField } else { Look::Field };
         let at = self.keyed(hit, style, Kind::Hit { id: hit, look, live: Live::default() });
+        let band = (heading && !self.is_quiet()).then(|| self.interact(hit, Sense::CLICK).on_hover_cursor(egui::CursorIcon::Text));
         let font = self.kit.font(if heading { c.heading_font } else { c.field_font });
         let ink = self.kit.ink(c.overlay_ink);
         let slot = id.with("slot");
@@ -924,8 +925,11 @@ impl Menu<'_> {
         let edit = egui::TextEdit::singleline(text).id(id).frame(egui::Frame::NONE).font(font).text_color(ink).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(width.max(0.0)).interactive(!self.is_quiet());
         let response = self.put_clipped(slot, edit);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
+        if band.as_ref().is_some_and(Response::clicked) {
+            response.request_focus();
+        }
         self.reveal(&response);
-        self.set_live(at, Live { hovered: response.hovered(), pressed: false, focused: response.has_focus(), ..Live::default() });
+        self.set_live(at, Live { hovered: response.hovered() || band.is_some_and(|area| area.hovered()), focused: response.has_focus(), ..Live::default() });
         let empty = text.is_empty();
         let glyph = c.picker_icon_size;
         self.inside(at, |m| {

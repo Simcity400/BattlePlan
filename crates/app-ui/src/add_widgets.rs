@@ -241,13 +241,22 @@ struct Previews {
 // Dashboard scenes and map textures are separate layers. Both follow the
 // exact sheet being painted, including the last frame retained during exit.
 pub fn previews(ctx: &egui::Context, kit: &Kit, menus: &[crate::menu::Sheet], map: Option<&MapStill>) -> Vec<Preview> {
-    let Some(picker) = menus.iter().find(|m| m.id == picker_id()) else {
+    let mut sheets = menus.iter();
+    let Some(picker) = sheets.find(|m| m.id == picker_id()) else {
         ctx.data_mut(|data| data.remove::<Previews>(previews_id()));
         return Vec::new();
     };
     let Some(mut previews) = ctx.data(|data| data.get_temp::<Previews>(previews_id())) else { return Vec::new() };
     for preview in &mut previews.widgets {
         preview.opacity = picker.opacity;
+    }
+    // Dashboard scenes are raised above the menu layer. Clip them like the map texture.
+    for sheet in sheets.filter(|sheet| sheet.opacity > 0.0) {
+        let cover = crate::menu::egui_rect(sheet.rect());
+        previews.widgets.retain_mut(|preview| {
+            preview.clip = crate::menu::host::uncovered(preview.clip, preview.rect, cover);
+            preview.clip.is_positive()
+        });
     }
     let art = match map {
         Some(MapStill::Shown { texture, size }) => Some((*texture, *size)),
@@ -446,12 +455,16 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     let mut ready_flash: Option<PresetId> = None;
     let mut chosen_look = look;
     let card_key = |kind: &str| id.with(("card", kind));
-    match escape(session.pane, searching) {
-        Escape::Back if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) => session.pane = Pane::List,
-        Escape::Clear if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) => events.push(PagesEvent::Query(String::new())),
-        _ => {}
+    let category_id = id.with("category");
+    let category_open = crate::components::popover_is_open(ctx, category_id);
+    if !category_open {
+        match escape(session.pane, searching) {
+            Escape::Back if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) => session.pane = Pane::List,
+            Escape::Clear if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) => events.push(PagesEvent::Query(String::new())),
+            _ => {}
+        }
     }
-    if !gallery {
+    if !gallery && !category_open {
         let kinds: Vec<&str> = shown.iter().map(|card| card.kind).collect();
         if let Some(focused) = ctx.memory(egui::Memory::focused).filter(|focused| kinds.iter().any(|kind| card_key(kind) == *focused)) {
             ctx.memory_mut(|memory| memory.set_focus_lock_filter(focused, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
@@ -522,7 +535,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
             let category = |m: &mut Menu<'_>, filter: &mut Filter| {
                 let mut options = vec![(Filter::All, ALL_WIDGETS.to_owned()), (Filter::OnPage, ON_THIS_PAGE.to_owned())];
                 options.extend(categories.iter().map(|&name| (Filter::Category(name.to_owned()), name.to_owned())));
-                if let Some(picked) = m.select(id.with("category"), "Category", filter, &options, 0.0) {
+                if let Some(picked) = m.select(category_id, "Category", filter, &options, 0.0) {
                     *filter = picked;
                 }
             };
@@ -533,11 +546,12 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                     m.text(TITLE, TypeRole::Body, c.overlay_quiet_ink);
                     m.icon(Icon::ChevronRight, c.catalogue_crumb_icon_size, c.overlay_quiet_ink, false);
                     m.label(&crumb(query, &filter), TypeRole::FigureLarge, c.overlay_ink, false);
+                } else if search_in_list {
+                    m.text(TITLE, TypeRole::FigureLarge, c.overlay_ink);
+                    category(m, &mut filter);
+                    m.filler();
                 } else {
                     m.label(TITLE, TypeRole::FigureLarge, c.overlay_ink, false);
-                    if search_in_list {
-                        category(m, &mut filter);
-                    }
                 }
                 m.row(c.catalogue_switch_gap, |m| {
                     let fits = fitting(shape.main, &m.kit);
@@ -686,6 +700,9 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
         });
     }));
     close |= out.dismissed;
+    if (shape.side || close) && category_open {
+        crate::components::popover_close(ctx, category_id, false);
+    }
 
     let mut live = Previews::default();
     let mut preview = |view: &ViewEntry, slot, rect: egui::Rect, clip| {

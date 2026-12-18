@@ -1516,14 +1516,17 @@ fn the_frame_popover_changes_the_title_and_a_reset_offers_its_undo() {
     let run = Run::new("popover");
     let recording = run.recording("campaign");
     fixture::install(&run);
-    let probe = run.play(script([opened(&recording)]), &[]);
-    let placement = probe["app"]["page"]["widgets"][0]["placement"].as_u64().unwrap();
-    let title = widget(&probe, placement)["name"].as_str().unwrap().to_owned();
+    let placement = 1;
     let open = app(json!({ "Frames": { "Open": [placement, "Settings"] } }));
+    let probe = run.play(script([opened(&recording), vec![open.clone(), frames(2)]]), &[]);
+    let title = widget(&probe, placement)["name"].as_str().unwrap().to_owned();
+    let field = find(&probe, TITLE).and_then(rect).unwrap();
+    let export = find(&probe, app_shell::export::dialog::EXPORT_WIDGET).and_then(rect).unwrap();
+    let pencil = json!({ "click": { "x": (field[2] + export[0]) / 2.0, "y": (field[1] + field[3]) / 2.0 } });
     let steps = script([
         opened(&recording),
         vec![open, frames(2), json!({ "snapshot": run.path("open.json") }), json!({ "shot": run.path("popover.png") })],
-        vec![json!({ "press": TITLE }), frames(1), json!({ "text": "Mine" }), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("titled.json") })],
+        vec![pencil, frames(1), json!({ "text": "Mine" }), json!({ "key": { "name": "Enter" } }), frames(2), json!("settle"), frames(1), json!({ "snapshot": run.path("titled.json") })],
         vec![json!({ "press": RESET_WIDGET }), frames(2), json!({ "snapshot": run.path("reset.json") }), json!({ "press": UNDO }), frames(2), json!("settle"), frames(1)],
     ]);
     let end = run.play(steps, &[]);
@@ -1601,7 +1604,7 @@ fn a_flip_away_and_back_through_the_popover_keeps_the_first_views_own_option() {
 #[test]
 fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_chosen_view() {
     app_shell::install();
-    use app_shell::add_widgets::{NOT_IN_RECORDING, cards, view_label};
+    use app_shell::add_widgets::{ALL_WIDGETS, NOT_IN_RECORDING, ON_THIS_PAGE, cards, view_label};
     use app_shell::arrange::*;
     let run = Run::new("picker");
     let recording = run.recording("campaign");
@@ -1618,6 +1621,9 @@ fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_c
         opened(&recording),
         vec![json!({ "resize": [1920, 1080] }), frames(2), json!({ "press": EDIT }), frames(2), json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("all.json") }), json!({ "shot": run.path("picker.png") })],
         vec![json!({ "resize": [860, 650] }), frames(2), json!({ "press": FIND_VIEW }), frames(1), json!({ "text": card.title }), frames(4), json!({ "snapshot": run.path("found.json") })],
+        vec![json!({ "press": "Category" }), frames(3), json!({ "key": { "name": "ArrowDown" } }), frames(2), json!({ "snapshot": run.path("category.json") })],
+        vec![json!({ "key": { "name": "Escape" } }), frames(2), json!({ "snapshot": run.path("dismissed.json") })],
+        vec![json!({ "press": "Category" }), frames(2), json!({ "resize": [1360, 830] }), frames(2), json!({ "resize": [860, 650] }), frames(3), json!({ "snapshot": run.path("narrow.json") })],
         choose,
         vec![json!({ "press": ADD_WIDGET }), frames(2), json!({ "snapshot": run.path("added.json") })],
         vec![json!({ "press": app_shell::menu::build::CLEAR_SEARCH }), frames(1), json!({ "press": app_shell::add_widgets::GALLERY }), frames(2)],
@@ -1628,6 +1634,11 @@ fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_c
     let slashed = run.snapshot("slashed.json");
     let listed_query = |snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["label"] == FIND_VIEW && n["role"] == "TextInput").and_then(|n| n["value"].as_str()).unwrap_or("").to_owned();
     let focused =|snapshot: &Value| snapshot["accessibility"].as_array().unwrap().iter().find(|n| n["focused"] == true).map(|n| n["label"].as_str().unwrap_or("").to_owned());
+    let category = run.snapshot("category.json");
+    assert!(matches!(focused(&category).as_deref(), Some(ALL_WIDGETS | ON_THIS_PAGE)), "Down navigates the open category menu");
+    let dismissed = run.snapshot("dismissed.json");
+    assert!(find(&dismissed, ON_THIS_PAGE).is_none() && listed_query(&dismissed) == card.title, "Escape closes Category and keeps the search");
+    assert!(find(&run.snapshot("narrow.json"), ON_THIS_PAGE).is_none(), "switching to the rail closes the category menu");
     assert_eq!(focused(&slashed).as_deref(), Some(FIND_VIEW), "/ in the gallery moves the keyboard to the search: {:#}", slashed["app"]["input"]);
     assert!(listed_query(&slashed) == card.title, "and what follows is the search, without the slash: {:?}", listed_query(&slashed));
     let cleared = run.snapshot("cleared.json");

@@ -176,7 +176,7 @@ pub fn sheets(ctx: &egui::Context) -> Vec<Sheet> {
     out
 }
 
-pub(super) fn uncovered(clip: egui::Rect, bounds: egui::Rect, cover: egui::Rect) -> egui::Rect {
+pub(crate) fn uncovered(clip: egui::Rect, bounds: egui::Rect, cover: egui::Rect) -> egui::Rect {
     let shown = bounds.intersect(clip);
     if !shown.intersects(cover) {
         return clip;
