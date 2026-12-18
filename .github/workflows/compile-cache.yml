@@ -64,7 +64,7 @@ jobs:
           key: mbx-${{ runner.os }}-89e0f24652efd017f46c069fa716f1d2dc83fc32
       - if: steps.mbx.outputs.cache-hit != 'true'
         run: cargo install --locked --git https://github.com/jdx/mr-boxington --rev 89e0f24652efd017f46c069fa716f1d2dc83fc32 mbx
-      - uses: jdx/mr-boxington-action@07f898513763cc2e72480bbaf7f85ba651ebfc95 # v1.9.0
+      - uses: jdx/mr-boxington-action@3f106fb3da31d787c9c05b5b3fdb3f9b4ffca0b6 # v1.10.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
