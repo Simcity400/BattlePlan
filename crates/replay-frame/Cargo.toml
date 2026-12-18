@@ -18,6 +18,7 @@ test-support = ["capture", "replay-data/test-support"]
 [dependencies]
 job-priority.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }
+replay-branches.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 crc32fast = "1"

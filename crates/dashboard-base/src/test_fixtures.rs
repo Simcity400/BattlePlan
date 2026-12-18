@@ -1,5 +1,6 @@
 
-pub use dashboard_core::test_fixtures::*;
+mod frames;
+pub use frames::*;
 use replay_capture_spool::spool::Record;
 use replay_frame::frame::DecodedFrame;
 

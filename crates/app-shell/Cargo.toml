@@ -89,7 +89,6 @@ x11rb = { version = "0.14.0", default-features = false, features = ["xtest"] }
 content-reader-defines.workspace = true
 app-update.workspace = true
 dashboard-base = { workspace = true, features = ["test-support"] }
-dashboard-core = { workspace = true, features = ["test-support"] }
 recorder-derive.workspace = true
 replay-live = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
