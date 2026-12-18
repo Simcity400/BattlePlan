@@ -32,7 +32,7 @@ pub struct MapSource {
 
 impl MapSource {
     pub fn reading(reader: recording::Reader, choices: recording::Choices) -> Self {
-        let tables = dashboard_base::map_tables::selected_tables().iter().map(|&table| recording::TableId::from(table)).collect();
+        let tables = dashboard_text::map_tables::selected_tables().iter().map(|&table| recording::TableId::from(table)).collect();
         Self { reader, choices, lines: Vec::new(), tables, generation: recording::Generation::new(0) }
     }
 

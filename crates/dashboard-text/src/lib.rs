@@ -9,6 +9,7 @@ pub mod faction_names;
 pub mod flag_choices;
 pub use content_reader_politics::idea_names;
 pub mod identity;
+pub mod map_tables;
 pub mod metadata;
 pub mod occupation_law;
 pub mod modifier_text;

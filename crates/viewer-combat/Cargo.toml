@@ -28,7 +28,7 @@ viewer-native-gui.workspace = true
 viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 game-base.workspace = true
-dashboard-base.workspace = true
+content-art.workspace = true
 viewer-counter-products = { path = "../viewer-counter-products" }
 map-content.workspace = true
 engine-executable.workspace = true

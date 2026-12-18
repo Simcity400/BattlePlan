@@ -27,7 +27,7 @@ content-reader-regions = { workspace = true }
 content-reader-settings = { workspace = true }
 content-reader-state-categories = { workspace = true }
 content-reader-states = { workspace = true }
-dashboard-base = { workspace = true }
+dashboard-effects = { workspace = true }
 dashboard-core = { workspace = true }
 dashboard-text = { workspace = true }
 egui.workspace = true
@@ -42,6 +42,7 @@ map-snow = { workspace = true }
 png = { workspace = true }
 pollster = { workspace = true }
 recording.workspace = true
+recording-facts.workspace = true
 replay.workspace = true
 replay-settings.workspace = true
 replay-recording.workspace = true

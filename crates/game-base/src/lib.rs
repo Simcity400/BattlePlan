@@ -23,6 +23,7 @@ pub mod naval_supremacy;
 pub mod occupation_effect;
 pub mod occupation_map;
 pub mod place_names;
+pub mod player_name;
 pub mod production;
 pub mod raids;
 pub mod railways;

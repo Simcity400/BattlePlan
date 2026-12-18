@@ -1,6 +1,6 @@
 use viewer_foundation::tables::whole_rows;
 use super::{Content, DecodedFrame, State, loc};
-use dashboard_base::products::equipment_icon::{self, Icon, IconHour};
+use content_art::equipment_icon::{self, Icon, IconHour};
 use content_reader_localisation::localisation::Argument;
 use replay_data::rows::{VariantDefinitionRow, VariantStatsRow, tables};
 use replay_derive::air_region_derive::{

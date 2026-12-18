@@ -1,5 +1,4 @@
 use super::*;
-use crate::synthetic::JournalStore;
 use replay_frame::frame::{DecodedFrame, FrameDecoder, FrameEncoder, TableSegment};
 use replay_data::rows::{CountryRow, DivisionRow, ResearchInputRow, RowCodec, TableRows, sample_extended_table, tables};
 use std::{cell::RefCell, sync::Arc};
@@ -23,6 +22,47 @@ fn written(hour: &FrameHour) {
     for (table, section) in hour.sections() {
         digest(&table.to_le_bytes());
         digest(section);
+    }
+}
+
+struct JournalStore {
+    store: replay_columnar::store::Store,
+    journal: replay_columnar::store::journal::Journal,
+    writers: recorder_derive_framework::framework::Writers,
+    columns: Vec<usize>,
+}
+
+impl JournalStore {
+    fn new(writers: recorder_derive_framework::framework::Writers) -> Self {
+        let kinds = replay_recording::schema::schema().unwrap();
+        let columns = kinds.iter().map(Vec::len).collect();
+        let mut store = replay_columnar::store::Store::new(kinds, replay_recording::schema::keeps_last().to_vec());
+        store.declare_logs(&replay_data::rows::logs()).unwrap();
+        let journal = replay_columnar::store::journal::Journal::leaving(&writers.tables(), replay_recording::schema::names());
+        Self { store, journal, writers, columns }
+    }
+
+    fn begin(&mut self, first: i32) {
+        self.store.begin_run(first);
+        self.journal = replay_columnar::store::journal::Journal::leaving(&self.writers.tables(), replay_recording::schema::names());
+        self.writers.start_run();
+    }
+
+    fn apply(&mut self, header: &[u8], sections: &[u8]) -> &replay_columnar::store::Store {
+        let manifest = replay_columnar::manifest::Manifest::read(header, &self.columns).unwrap();
+        self.journal.begin_hour(&mut self.store, &manifest).unwrap();
+        let mut at = 0;
+        for section in &manifest.sections {
+            let end = at + section.bytes as usize;
+            self.journal.section(&mut self.store, section, &sections[at..end]).unwrap();
+            at = end;
+        }
+        assert_eq!(at, sections.len());
+        self.journal.applied(&mut self.store);
+        self.writers.hour(manifest.branch, manifest.hour, self.store.first_of_run(), &mut self.store).unwrap();
+        self.store.end_hour(&mut replay_columnar::unit::Discard).unwrap();
+        self.journal.moved(&mut self.store);
+        &self.store
     }
 }
 

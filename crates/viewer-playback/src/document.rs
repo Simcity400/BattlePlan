@@ -31,7 +31,7 @@ use viewer_native_gui::tooltip_state::TooltipPosition;
 use viewer_native_gui::tooltip_state::draw_registered as tooltip_painter_draw;
 use viewer_raids::map::raid_arrows;
 
-use dashboard_base::content::check_verification;
+use recording_facts::check_verification;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
@@ -142,7 +142,7 @@ impl crate::on_reader::OnReader {
 
     fn warnings(&self) -> Vec<String> {
         let recorded = self.recorded();
-        let mut warnings = dashboard_base::metadata::identity_build_warnings(&recorded.identity);
+        let mut warnings = dashboard_text::metadata::identity_build_warnings(&recorded.identity);
         warnings.extend(recorded.warnings.iter().cloned());
         if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = recorded.partial() {
             warnings.push(format!("Partial recording: {reason}"));
@@ -2134,7 +2134,7 @@ impl Document {
                     engine_executable::executable_tables::scope(tables, || {
                         let _startup = crate::perf_log::StartupSpan::new("document_scripted_text");
                         let _stage = viewer_runtime::load_record::stage("content.scripted");
-                        dashboard_base::catalogue::read_scripted_content(
+                        dashboard_effects::read_scripted_content(
                             scripted_content,
                             scripted_language,
                         )

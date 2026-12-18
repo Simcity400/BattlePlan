@@ -27,7 +27,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - **Uncompressed per-bucket series maps (`dashboard-live` + `views::series`):** `~4,435 MB` across closed bucket `BTreeMap<u64, Bucket>` tables and `~429 MB` in `Kept::present` duplicate series buffers.
 - **Unbounded map GPU + CPU residency (`viewer`, `viewer-runtime`, `shader-pipeline`):** DX12 default backend + leaked `device_shared` `wgpu::Device` (`120 MB` VRAM) + separate artwork `wgpu::Device` + unrecycled `wgpu::Instance` and staging buffers retained `~1,090 MB` Commit and `~218 MB` GPU-dedicated memory even after closing the Map.
 - **Duplicated content graphs and session facts (`content-reader-*`, `recording-facts`, `app-base::art`, `viewer-playback`):** full `SESSION_FACTS` buffered in RAM (`15–30 MB` across multiple callers), uncompressed `Localisation` (`15–100 MB`), two independent `SpriteSet` trees (`~40 MB`), eager GUI AST parsing (`~60 MB`), eager `ideas()` / `characters()` (`~19 MB`), and per-file `Vec<u8>` / `BTreeMap` trees inside `ResolvedLayers` (`~28 MB`).
-- **Unbounded caches (`recording`, `dashboard-live`, `dataset::keyed`, `dashboard-text::artwork`, `dashboard-base::equipment_icon`):** `56 MB` recording epoch cache, `20 MB` materialised lanes, `16 MB` spare buffers, unbounded `Resolved`, artwork PNG, and equipment-icon caches.
+- **Unbounded caches (`recording`, `dashboard-live`, `dataset::keyed`, `dashboard-text::artwork`, `content-art::equipment_icon`):** `56 MB` recording epoch cache, `20 MB` materialised lanes, `16 MB` spare buffers, unbounded `Resolved`, artwork PNG, and equipment-icon caches.
 - **Allocator and thread-pool slack (`engine-heap`, `dashboard-engine`, `viewer-runtime`, `zstd`):** mimalloc v3 512 KiB medium pages holding `> 10 KiB` buffers, `20+` worker threads across redundant rayon pools, and `zstd::bulk` contexts leaking into Windows `GetProcessHeap()` instead of going through the global allocator.
 
 ## Architecture and decisions
@@ -55,7 +55,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - `content_reader_gfx::SpriteSet` stores declarations in a lossless compact representation (`Declared::Compact`) deduplicated by `Weak` reference across `recording-facts` and `app-base::art`.
 - `content_reader_gui` exposes targeted window/button sprite readers so `country_flags` and `resources` do not build full GUI ASTs.
 - `content_reader_politics::ideas::read_tags` reads only `common/idea_tags/` (`~5 KiB`), keeping full `ideas()`, `characters()`, and `names()` lazy in `recording-facts::Definitions`.
-- `dataset::keyed::Resolved` is capped at `8,192` entries per dataset; `dashboard_base::equipment_icon` caps `chosen` at `1,024`; `dashboard_text::artwork::Table` bounds in-RAM PNGs to `6 MiB` LRU with disk reload.
+- `dataset::keyed::Resolved` is capped at `8,192` entries per dataset; `content_art::equipment_icon` caps `chosen` at `16,384`; `dashboard_text::artwork::Table` bounds in-RAM PNGs to `6 MiB` LRU with disk reload.
 
 ### 4. Allocator, zstd routing, and thread pools
 

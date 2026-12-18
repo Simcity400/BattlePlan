@@ -4,7 +4,6 @@ use crate::{content, products::ContentOptions};
 use dashboard_core::presentation::Presentation;
 use content_reader_layers::content::ResolvedContent;
 use content_reader_localisation::localisation;
-use dashboard_text::scripted_text::ScriptedContent;
 use std::{io, sync::Arc};
 
 #[expect(clippy::too_many_arguments, reason = "the parts of a catalogue each format reads its own way")]
@@ -65,14 +64,6 @@ pub fn installed_art<'a>(
     let sprites = content.layers.artwork("interface sprites", content_reader_gfx::gfx::read)?;
     content.layers.release_caches();
     Ok(assembled(content, Presentation::default(), Arc::new(localisation::Localisation::default()), sprites, verification, Vec::new(), recorded_language, &settings(options)))
-}
-
-pub fn read_scripted_content(
-    content: Arc<content_reader_layers::content::ResolvedContent>,
-    recorded_language: String,
-) -> Result<ScriptedContent, String> {
-    ScriptedContent::read(content, recorded_language)
-        .map(|scripted| scripted.with_effect_describer(dashboard_effects::effect_describer))
 }
 
 pub type Settings = Result<bool, String>;

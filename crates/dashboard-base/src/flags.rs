@@ -7,12 +7,7 @@ use content_reader_image::Rgba8Image;
 use content_reader_layers::content::diagnostics::Once as OnceLock;
 
 use crate::products::artwork::{ArtFile, Searched, art_file};
-
-pub fn safe_flag_key(key: &str) -> bool {
-    key.split('/').all(|part| {
-        !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', '\0', ':'])
-    })
-}
+use content_art::resolver::safe_flag_key;
 
 #[derive(Debug)]
 pub enum FlagSearch {

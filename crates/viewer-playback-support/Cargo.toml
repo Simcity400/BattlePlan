@@ -21,7 +21,7 @@ content-reader-layers.workspace = true
 content-reader-localisation = { workspace = true }
 content-reader-map.workspace = true
 content-reader-regions = { workspace = true }
-dashboard-base = { workspace = true }
+dashboard-text = { workspace = true }
 dashboard-core = { workspace = true }
 egui.workspace = true
 engagement-fold.workspace = true

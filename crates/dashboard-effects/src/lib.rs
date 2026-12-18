@@ -4,4 +4,4 @@ use dashboard_text::{
 };
 
 pub mod effect_description;
-pub use effect_description::{ScriptedEffects, effect_describer};
+pub use effect_description::{ScriptedEffects, effect_describer, read_scripted_content};

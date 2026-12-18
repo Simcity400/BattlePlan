@@ -51,16 +51,16 @@ impl Gpu {
             return Err("The map’s device setup isn’t its own".into());
         };
         let lifecycle = shader_pipeline::gpu::device_lifecycle();
-        let adapters = dashboard_base::stamps::span("gpu: enumerate adapters", || {
+        let adapters = platform::stamps::span("gpu: enumerate adapters", || {
             pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
         });
-        let adapter = dashboard_base::stamps::span("gpu: select adapter", || match &setup.native_adapter_selector {
+        let adapter = platform::stamps::span("gpu: select adapter", || match &setup.native_adapter_selector {
             Some(select) => select(&adapters, compatible),
             None => Err("The map names no adapter choice".to_owned()),
         })?;
         drop(adapters);
-        let descriptor = dashboard_base::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
-        let (device, queue) = dashboard_base::stamps::span("gpu: request device", || {
+        let descriptor = platform::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
+        let (device, queue) = platform::stamps::span("gpu: request device", || {
             pollster::block_on(adapter.request_device(&descriptor))
         })
         .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;
@@ -90,7 +90,7 @@ impl Gpu {
         };
         let select = setup.native_adapter_selector.as_ref().ok_or_else(|| "The map names no adapter choice".to_owned())?;
         if !cfg!(windows) || shader_pipeline::gpu::backend_overridden() {
-            let instance = dashboard_base::stamps::span("gpu: instance", || {
+            let instance = platform::stamps::span("gpu: instance", || {
                 if share {
                     instance()
                 } else {
@@ -103,12 +103,12 @@ impl Gpu {
         }
 
         let probe = |backends: wgpu::Backends, make_surface: &mut F| -> Result<(wgpu::Instance, Option<wgpu::Surface<'static>>, wgpu::Adapter), String> {
-            let instance = dashboard_base::stamps::span("gpu: instance", || shader_pipeline::gpu::instance_for(backends));
+            let instance = platform::stamps::span("gpu: instance", || shader_pipeline::gpu::instance_for(backends));
             let surface = make_surface(&instance)?;
-            let adapters = dashboard_base::stamps::span("gpu: enumerate adapters", || {
+            let adapters = platform::stamps::span("gpu: enumerate adapters", || {
                 pollster::block_on(instance.enumerate_adapters(backends))
             });
-            let adapter = dashboard_base::stamps::span("gpu: select adapter", || select(&adapters, surface.as_ref()))?;
+            let adapter = platform::stamps::span("gpu: select adapter", || select(&adapters, surface.as_ref()))?;
             drop(adapters);
             Ok((instance, surface, adapter))
         };
@@ -118,8 +118,8 @@ impl Gpu {
             |backends| probe(backends, &mut make_surface),
             |found| found.2.get_info().device_type == wgpu::DeviceType::Cpu,
         )?;
-        let descriptor = dashboard_base::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
-        let (device, queue) = dashboard_base::stamps::span("gpu: request device", || {
+        let descriptor = platform::stamps::span("gpu: device descriptor", || (setup.device_descriptor)(&adapter));
+        let (device, queue) = platform::stamps::span("gpu: request device", || {
             pollster::block_on(adapter.request_device(&descriptor))
         })
         .map_err(|error| format!("Couldn’t use the graphics device: {error}"))?;

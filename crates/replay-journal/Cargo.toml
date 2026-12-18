@@ -12,7 +12,7 @@ doctest = false
 [features]
 journal = ["replay-frame/capture"]
 recording = ["journal"]
-test-support = ["recording", "dep:recorder-derive-framework", "replay-frame/test-support"]
+test-support = ["recording", "replay-frame/test-support"]
 keep-journal = []
 memory-labels = ["engine-allocation/memory-labels"]
 multiplied = ["recording", "replay-columnar/sparse-inserts"]
@@ -20,7 +20,6 @@ multiplied = ["recording", "replay-columnar/sparse-inserts"]
 [dependencies]
 crc32fast = "1"
 engine-allocation = { workspace = true, features = ["zstd"] }
-recorder-derive-framework = { workspace = true, optional = true }
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

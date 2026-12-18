@@ -24,7 +24,7 @@ type PortraitFailures = BTreeMap<String, (Option<native_gui::RefusalKind>, Strin
 pub struct Assets {
     pub(super) layers: Arc<ResolvedLayers>,
     pub(super) air_icons:
-        std::sync::OnceLock<Result<dashboard_base::products::equipment_icon::IconContent, String>>,
+        std::sync::OnceLock<Result<content_art::equipment_icon::IconContent, String>>,
     pub(super) air_timeout: Result<i32, String>,
     pub(super) air_fuel_penalty: Result<i64, String>,
     pub(super) air_day_night: Result<replay_data::day_night::Defines, String>,
@@ -476,7 +476,7 @@ impl Assets {
                 .naval_air_groups
                 .shared_equipment()
                 .ok_or("air combat equipment definitions are unavailable".to_owned())?;
-            dashboard_base::products::equipment_icon::IconContent::native(
+            content_art::equipment_icon::IconContent::native(
                 Arc::clone(&self.layers),
                 equipment,
                 scripted,

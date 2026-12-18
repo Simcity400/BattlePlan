@@ -48,7 +48,6 @@ viewer-layers-counters.workspace = true
 viewer-layers-forces.workspace = true
 viewer-layers-political.workspace = true
 viewer-layers-infrastructure.workspace = true
-dashboard-base.workspace = true
 job-priority.workspace = true
 map-display-data.workspace = true
 playhead = { path = "../playhead" }

@@ -1,7 +1,5 @@
-use crate::{
-    catalogue::{self, Catalogue},
-    products::equipment_icon::Icon,
-};
+use crate::equipment_icon::Icon;
+use dashboard_text::catalogue::{self, Catalogue};
 use content_reader_gfx::gfx::{SpriteSet, SpriteType};
 use content_reader_gui::{
     flags::{DecodeFailure, FlagSet, decode_checked},
@@ -19,9 +17,14 @@ use std::{
     io,
     sync::{Arc, Mutex},
 };
-use crate::flags::safe_flag_key;
 
 pub const CURRENT_INSTALL_ART_LABEL: &str = "Artwork from current installation";
+
+pub fn safe_flag_key(key: &str) -> bool {
+    key.split('/').all(|part| {
+        !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', '\0', ':'])
+    })
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -239,9 +242,9 @@ impl ArtResolution {
         match self {
             Self::NoArtExpected => Ok(None),
             Self::Ready { url, .. } => Ok(Some(url)),
-            Self::Pending => Err(crate::invalid("artwork resolution is pending")),
+            Self::Pending => Err(dashboard_text::invalid("artwork resolution is pending")),
             Self::ConfirmedMissing { reason, .. } | Self::Unavailable { reason } | Self::Refused { reason, .. } => {
-                Err(crate::invalid(reason))
+                Err(dashboard_text::invalid(reason))
             }
             Self::Failed { reason, .. } => Err(io::Error::other(reason)),
         }

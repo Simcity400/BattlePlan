@@ -25,9 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-text"}
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
-DEPTH = {"app-shell": 33, "viewer": 29, "viewer-foundation": 17, "views": 15, "dataset": 14, "native-*": 18}
-NATIVE_TEST_CLOSURE = {"native-*": 81, "native-air": 80, "native-players": 78}
-VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4}
+LONGEST = 34
+DEPTH = {"app-shell": 33, "viewer": 29, "viewer-foundation": 17, "views": 12, "dataset": 11, "native-*": 18}
+NATIVE_TEST_CLOSURE = {"native-*": 48, "native-air": 57}
+VISITORS = {"dashboard-text": 1, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
 ENGINE_LEAVES = {"engine-allocation", "engine-executable", "engine-heap", "engine-reference-values"}
 APP_SIDE = {"replay-derive", "dataset", "recorder-derive"}
@@ -198,6 +199,11 @@ def ratchets(normal, all_targets, root):
                 failures.append(f"{name}: its longest chain of normal dependencies is {found} crates, above the recorded {recorded}")
             elif found < recorded and pattern == name:
                 notes.append(f"{name}: its longest chain is {found} crates; lower the recorded number from {recorded}")
+    deepest = max(sorted(normal), key=longest)
+    if longest(deepest) > LONGEST:
+        failures.append(f"{deepest}: the workspace's longest chain of normal dependencies is {longest(deepest)} crates, above the recorded {LONGEST}")
+    elif longest(deepest) < LONGEST:
+        notes.append(f"the workspace's longest chain is {longest(deepest)} crates, ending at {deepest}; lower the recorded number from {LONGEST}")
     natives = {name: len(test_reach(normal, all_targets, name)) for name in normal if name.startswith("native-")}
     for name, count in sorted(natives.items()):
         recorded = NATIVE_TEST_CLOSURE.get(name, NATIVE_TEST_CLOSURE["native-*"])
