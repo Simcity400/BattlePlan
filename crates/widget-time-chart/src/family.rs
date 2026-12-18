@@ -728,16 +728,26 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let tip = card(&said);
     let _ = ranged;
     let wanted = [on, model.spec().followed.as_ref()];
-    let placed = pinned(&tip.listed(l.tip_list), l.tip_rows, |part| wanted.iter().flatten().any(|key| key.as_str() == part));
-    if placed.is_empty() {
-        return Some(tip);
+    let wanted = |part: &str| wanted.iter().flatten().any(|key| key.as_str() == part);
+    let printed = tip.listed(l.tip_list);
+    let natural: Vec<&RowKey> = said.iter().map(|(key, _)| *key).collect();
+    let mut shown = tip;
+    for more in 0..=printed.len() {
+        let placed = pinned(&printed, l.tip_rows, wanted, more);
+        if placed.is_empty() {
+            break;
+        }
+        let class = |key: &RowKey| placed.iter().find(|(part, _)| &**part == key.as_str()).map_or((1, 0), |(_, class)| (0, *class));
+        said.sort_by_key(|(key, _)| (class(key), natural.iter().position(|at| at == key)));
+        shown = card(&said);
+        if pinned(&shown.listed(l.tip_list), l.tip_rows, wanted, 0).is_empty() {
+            break;
+        }
     }
-    let class = |key: &RowKey| placed.iter().find(|(part, _)| &**part == key.as_str()).map_or((1, 0), |(_, class)| (0, *class));
-    said.sort_by_key(|(key, _)| class(key));
-    Some(card(&said))
+    Some(shown)
 }
 
-fn pinned(printed: &[TipRow], most: usize, wanted: impl Fn(&str) -> bool) -> Vec<(Arc<str>, u8)> {
+fn pinned(printed: &[TipRow], most: usize, wanted: impl Fn(&str) -> bool, more: usize) -> Vec<(Arc<str>, u8)> {
     let Some(last) = most.checked_sub(1).filter(|&last| last > 0 && printed.len() > most) else { return Vec::new() };
     let mut groups: Vec<(Arc<str>, usize, usize)> = Vec::new();
     for (at, row) in printed.iter().enumerate() {
@@ -758,6 +768,10 @@ fn pinned(printed: &[TipRow], most: usize, wanted: impl Fn(&str) -> bool) -> Vec
     while head + kept.iter().map(|group| group.2).sum::<usize>() + need > last
         && let Some(at) = kept.iter().rposition(|group| !wanted(&group.0))
     {
+        kept.remove(at);
+    }
+    for _ in 0..more {
+        let Some(at) = kept.iter().rposition(|group| !wanted(&group.0)) else { break };
         kept.remove(at);
     }
     kept.into_iter().map(|group| (group.0.clone(), 0)).chain(pulled.into_iter().map(|group| (group.0.clone(), 1))).collect()
