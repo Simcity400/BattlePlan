@@ -1,6 +1,6 @@
 use super::Project;
 use content_reader_parser::{crt::{Scanned, scan_i32}, parser::{Item, Value}};
-use content_reader_politics::script_constants::Constants;
+use content_reader_script::script_constants::Constants;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Output {

@@ -123,7 +123,7 @@ impl Content {
         let mut content = Self {
             equipment: layers
                 .derived::<crate::catalogue::CachedResult<Database>>()
-                .get_or_init_shared(|| Database::shared_complete(layers))?,
+                .get_or_init_shared(|| Database::shared_complete(layers, content_reader_defines::defines::read))?,
             ..Self::default()
         };
         for path in content_reader_key_names::unit_leader::sub_unit_files(layers)? {

@@ -31,7 +31,7 @@ enum Node {
 }
 impl Medals {
     pub fn load(layers: &ResolvedLayers, registry: modifiers::Registry<'_>) -> io::Result<Self> {
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let mut medals = Self::default();
         for path in script_files::paths(layers, "common/unit_medals/", Some(".txt"))? {
             medals.read(&path.text(), &path.read(layers)?, &names, registry);

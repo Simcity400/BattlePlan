@@ -1,4 +1,4 @@
-use crate::key_name_products::KeyNamesExt as _;
+use crate::key_name_products::{DefinesRead, KeyNamesExt as _};
 use content_reader_script::equipment_stats::{BUILD_COST_IC_STAT, STAT_COUNT, FORBIDDEN_RELIABILITY_SCALED_STATS};
 
 fn category_mask(name: impl AsRef<[u8]>) -> Option<u64> {
@@ -717,16 +717,16 @@ impl Database {
         let spelling = self.module(name)?;
         self.module_conditions.get(&spelling.to_ascii_lowercase())
     }
-    pub fn shared(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+    pub fn shared(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Arc<Self>> {
         layers
-            .key_name_products()?
+            .key_name_products(defines)?
             .equipment_database()
             .map(Arc::clone)
             .ok_or_else(|| content_reader_parser::fields::invalid("key names have no equipment database"))
     }
 
-    pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
-        Self::shared(layers).map(|database| database.as_ref().clone())
+    pub fn load(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Self> {
+        Self::shared(layers, defines).map(|database| database.as_ref().clone())
     }
 
     pub(crate) fn load_with_names(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Self> {
@@ -760,8 +760,8 @@ impl Database {
         Ok(database)
     }
 
-    pub fn shared_complete(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
-        let database = Self::shared(layers)?;
+    pub fn shared_complete(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Arc<Self>> {
+        let database = Self::shared(layers, defines)?;
         match &database.lost {
             Some(lost) => Err(content_reader_parser::fields::invalid(format!(
                 "the equipment database cannot be followed past {lost}"
@@ -770,9 +770,9 @@ impl Database {
         }
     }
 
-    pub fn for_aircraft_catalogue(layers: &ResolvedLayers) -> io::Result<Arc<Self>> {
+    pub fn for_aircraft_catalogue(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Arc<Self>> {
         use content_reader_script::key_names::Point;
-        let names = layers.key_names()?;
+        let names = layers.key_names(defines)?;
         let database = layers.product("aircraft catalogue equipment", 1, &[], |layers| {
             Self::load_with_names(layers, &names.at(Point::BeforeBuildings))
         })?;
@@ -784,8 +784,8 @@ impl Database {
         }
     }
 
-    pub fn load_complete(layers: &ResolvedLayers) -> io::Result<Self> {
-        Self::shared_complete(layers).map(|database| database.as_ref().clone())
+    pub fn load_complete(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Self> {
+        Self::shared_complete(layers, defines).map(|database| database.as_ref().clone())
     }
 
     pub fn get(&self, name: impl AsRef<[u8]>) -> Option<usize> {
@@ -1790,10 +1790,10 @@ fn read_duplicate(definition: &mut Duplicate, fields: &[Item]) {
 
 #[cfg(feature = "test-support")]
 pub mod fixture {
-    use super::{Database, Groups};
+    use super::{Database, DefinesRead, Groups};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    pub fn load(files: &[(&str, &str)]) -> (Database, Groups) {
+    pub fn load(files: &[(&str, &str)], defines: DefinesRead) -> (Database, Groups) {
         if !engine_executable::executable_tables::is_initialized() {
             content_reader_script::test_game::enter();
         }
@@ -1813,7 +1813,7 @@ pub mod fixture {
         let layers = content_reader_layers::ResolvedLayers::from_folders(&[(&root, &[][..])])
             .expect("the fixture folder is content");
         let loaded = (
-            Database::load(&layers).expect("the equipment files read"),
+            Database::load(&layers, defines).expect("the equipment files read"),
             Groups::load(&layers).expect("the group files read"),
         );
         std::fs::remove_dir_all(&root).expect("the fixture folder can be removed");

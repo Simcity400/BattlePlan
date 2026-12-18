@@ -17,7 +17,7 @@ use self::{
     terrain::TerrainDatabase,
 };
 use content_reader_layers::ResolvedLayers;
-use content_reader_defines::defines::Defines;
+use content_reader_define_values::Defines;
 use content_reader_parser::fields::invalid;
 
 pub fn raster_neighbours(
@@ -158,7 +158,7 @@ impl MovementMap {
     pub fn read_with_terrain(
         layers: &ResolvedLayers,
         defines: &Defines,
-        terrain: &content_reader_key_names::terrain::TerrainDefinitions,
+        terrain: &crate::terrain::TerrainDefinitions,
     ) -> io::Result<Self> {
         Self::read_map(layers, defines, Some(terrain))
     }
@@ -166,9 +166,9 @@ impl MovementMap {
     fn read_map(
         layers: &ResolvedLayers,
         defines: &Defines,
-        terrain: Option<&content_reader_key_names::terrain::TerrainDefinitions>,
+        terrain: Option<&crate::terrain::TerrainDefinitions>,
     ) -> io::Result<Self> {
-        let default_map = content_reader_key_names::terrain::read_default_map(layers)?;
+        let default_map = crate::terrain::read_default_map(layers)?;
         let file = |key: &str| -> io::Result<(String, content_reader_layers::content::Bytes)> {
             let path = default_map.file(key)?;
             let bytes = layers.read(&path).map_err(context(&path))?;

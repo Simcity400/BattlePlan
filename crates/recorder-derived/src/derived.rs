@@ -123,7 +123,7 @@ fn content(
     );
     let temperature = content_reader_weather::weather::temperature::read(&resolved.layers)
         .map_err(|error| error.to_string());
-    let terrains = content_reader_key_names::terrain::read_definitions(&resolved.layers)
+    let terrains = content_reader_map::terrain::read_definitions(&resolved.layers)
         .map(|terrain| {
             terrain
                 .categories

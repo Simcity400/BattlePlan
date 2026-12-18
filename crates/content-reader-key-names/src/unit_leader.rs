@@ -1,4 +1,4 @@
-use crate::key_name_products::{KeyNameProducts, KeyNamesExt as _};
+use crate::key_name_products::{DefinesRead, KeyNameProducts, KeyNamesExt as _};
 
 use std::{collections::BTreeMap, io, sync::Arc};
 
@@ -45,14 +45,16 @@ pub use content_reader_script::modifiers::Registry;
 impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
     pub fn load(
         layers: &ResolvedLayers,
+        defines: DefinesRead,
         terrain: &dyn Fn(&str) -> Option<String>,
     ) -> io::Result<Self> {
-        let names = layers.key_names()?;
+        let names = layers.key_names(defines)?;
         Ok(Self::read_files(files(layers)?, terrain, &|_| None, names))
     }
 
     pub fn load_detached_cached(
         layers: &ResolvedLayers,
+        defines: DefinesRead,
         terrain_key: u64,
         terrain: &dyn Fn(&str) -> Option<String>,
     ) -> io::Result<Self> {
@@ -66,7 +68,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
             hasher.update_fixed(&layers.recorded_cache_digest());
             hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
             layers.cached_serde_lazy("key-names", &cache_name, 1, hasher.finish(), |layers| {
-                let loaded = Self::load_detached(layers, terrain)?;
+                let loaded = Self::load_detached(layers, defines, terrain)?;
                 Ok((loaded.traits, loaded.skills))
             })
         })?;
@@ -82,6 +84,7 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
 
     pub fn load_detached(
         layers: &ResolvedLayers,
+        defines: DefinesRead,
         terrain: &dyn Fn(&str) -> Option<String>,
     ) -> io::Result<Self> {
         let loaded_files = files(layers)?;
@@ -90,18 +93,18 @@ impl<N: content_reader_parser::DiagnosticMessage> Leaders<N> {
             fast.detach_sources();
             return Ok(fast);
         }
-        if let Ok(trig) = layers.trigger_key_names() {
+        if let Ok(trig) = layers.trigger_key_names(defines) {
             let (mut mid, mid_failed) = Self::read_files_per_file(&loaded_files, terrain, &|_| None, Some(&trig), Some(&failed_indices));
             if mid_failed.is_empty() {
                 mid.detach_sources();
                 return Ok(mid);
             }
-            let names = layers.key_names()?;
+            let names = layers.key_names(defines)?;
             let mut full = Self::read_files(loaded_files, terrain, &|_| None, names);
             full.detach_sources();
             return Ok(full);
         }
-        let names = layers.key_names()?;
+        let names = layers.key_names(defines)?;
         let mut full = Self::read_files(loaded_files, terrain, &|_| None, names);
         full.detach_sources();
         Ok(full)

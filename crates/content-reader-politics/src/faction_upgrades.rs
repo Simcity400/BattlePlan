@@ -137,7 +137,7 @@ fn upgrade(catalog: &mut Catalog, item: &Item) {
 pub fn cached(layers: &ResolvedLayers) -> Result<Arc<Catalog>, String> {
     let memo = layers.derived::<OnceLock<Result<Arc<Catalog>, String>>>();
     memo.get_or_init(|| {
-        let names = layers.key_names().map_err(|why| why.to_string())?;
+        let names = layers.key_names(content_reader_defines::defines::read).map_err(|why| why.to_string())?;
         let mut catalog = Catalog::default();
         for (folder, groups) in [
             ("common/factions/member_upgrades/", false),

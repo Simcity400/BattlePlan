@@ -1,4 +1,4 @@
-use crate::key_name_products::KeyNamesExt as _;
+use crate::key_name_products::{DefinesRead, KeyNamesExt as _};
 
 use content_reader_layers::{ResolvedLayers, script_files};
 use content_reader_script::{trigger_grammar::Node as TriggerNode, key_names::KeyNames, native::{self, Field, Shape}, triggers::Triggers};
@@ -246,11 +246,11 @@ pub fn names(layers: &ResolvedLayers) -> io::Result<BTreeSet<Vec<u8>>> {
     Ok(names)
 }
 
-pub fn read(layers: &ResolvedLayers) -> io::Result<TagAliases> {
-    layers.recorded_product("tag aliases", 1, &content_reader_script::availability(), read_aliases).map(|aliases| aliases.as_ref().clone())
+pub fn read(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<TagAliases> {
+    layers.recorded_product("tag aliases", 1, &content_reader_script::availability(), |layers| read_aliases(layers, defines)).map(|aliases| aliases.as_ref().clone())
 }
 
-fn read_aliases(layers: &ResolvedLayers) -> io::Result<TagAliases> {
+fn read_aliases(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<TagAliases> {
     let mut files = Vec::new();
     for path in script_files::paths(layers, FOLDER, Some(".txt"))? {
         files.push((path.to_string(), path.read(layers)?));
@@ -260,7 +260,7 @@ fn read_aliases(layers: &ResolvedLayers) -> io::Result<TagAliases> {
             .iter()
             .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
             .collect::<Vec<_>>(),
-        &*layers.key_names()?,
+        &*layers.key_names(defines)?,
     ))
 }
 

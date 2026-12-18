@@ -657,7 +657,7 @@ pub fn read_database(layers: &ResolvedLayers, database: Database) -> io::Result<
 
 pub fn read_static(layers: &ResolvedLayers, database: Database) -> io::Result<StaticFocuses> {
     let paths = database_paths(layers, Some(database))?;
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let workers = std::thread::available_parallelism().map_or(1, usize::from).clamp(1, 4);
     let (definitions, _) = parse_files(&paths, &names, workers, |path| path.read(layers), parse)?;
     Ok(definitions.to_static_lookup(database))
@@ -707,7 +707,7 @@ fn read_store(layers: &ResolvedLayers, database: Database) -> io::Result<Arc<Rea
     };
     layers.retained_product(product, 1, &[], |layers| {
         let paths = database_paths(layers, Some(database))?;
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let workers = std::thread::available_parallelism().map_or(1, usize::from);
         let (definitions, notes) = parse_files(&paths, &names, workers, |path| path.read(layers), parse)?;
         let store = match database {

@@ -899,7 +899,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
 }
 
 fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
-    let database = crate::equipment::Database::shared(layers)?;
+    let database = crate::equipment::Database::shared(layers, content_reader_defines::defines::read)?;
     let types: std::collections::BTreeSet<Vec<u8>> = database
         .equipment
         .iter()
@@ -911,7 +911,7 @@ fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
         (found || complete).then_some(found)
     };
     let mut misreads = Vec::new();
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut documents = |folder: &str| -> io::Result<Vec<parser::Document>> {
         let paths = layers.directory_files(folder, ".txt")?;
         let parsed: Vec<io::Result<(parser::Document, Vec<crate::Diagnostic>)>> =
@@ -939,7 +939,7 @@ fn read_uncached(layers: &ResolvedLayers) -> io::Result<Catalog> {
     let mut catalog = parse(&categories, &types, &equipment)?;
     misreads.append(&mut catalog.misreads);
     catalog.misreads = misreads;
-    resolve_launch_buildings(&mut catalog, &crate::buildings::read(layers)?);
+    resolve_launch_buildings(&mut catalog, &crate::buildings::read(layers, content_reader_defines::defines::read)?);
     Ok(catalog)
 }
 

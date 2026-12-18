@@ -342,6 +342,7 @@ content-reader-weather = { path = "crates/content-reader-weather" }
 content-reader-sound = { path = "crates/content-reader-sound" }
 content-reader-equipment-graphics = { path = "crates/content-reader-equipment-graphics" }
 content-reader-country-names = { path = "crates/content-reader-country-names" }
+content-reader-country-tags = { path = "crates/content-reader-country-tags" }
 content-reader-wargoals = { path = "crates/content-reader-wargoals" }
 content-reader-unit-path = { path = "crates/content-reader-unit-path" }
 content-reader-states = { path = "crates/content-reader-states" }
@@ -361,6 +362,7 @@ content-reader-abilities = { path = "crates/content-reader-abilities" }
 content-reader-parser = { path = "crates/content-reader-parser" }
 content-reader-layers = { path = "crates/content-reader-layers" }
 content-reader-defines = { path = "crates/content-reader-defines" }
+content-reader-define-values = { path = "crates/content-reader-define-values" }
 content-reader-script = { path = "crates/content-reader-script" }
 content-reader-key-names = { path = "crates/content-reader-key-names" }
 content-reader-gui = { path = "crates/content-reader-gui" }

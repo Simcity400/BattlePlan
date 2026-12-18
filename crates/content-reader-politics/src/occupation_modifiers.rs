@@ -82,7 +82,7 @@ pub struct Definitions {
 
 impl Definitions {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let mut out = Self::default();
         for path in layers.directory_files("common/resistance_compliance_modifiers", ".txt")? {
             match parse_with_notes(&path.read(layers)?, &names) {

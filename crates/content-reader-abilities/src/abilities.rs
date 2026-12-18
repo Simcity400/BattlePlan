@@ -275,7 +275,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<AbilitySprites> {
         .map(|category| (category.name.to_ascii_lowercase(), category.name))
         .collect();
     let mut sprites = AbilitySprites::default();
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     for path in paths {
         let notes = apply_with_terrain(&path.read(layers)?, &mut sprites, &terrains, &names)
             .map_err(|error| invalid(format!("{path}: {error}")))?;

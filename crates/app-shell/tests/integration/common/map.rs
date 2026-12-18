@@ -99,7 +99,7 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         recorded,
         &game.cache_dir,
         &|| false,
-        content_reader_key_names::equipment_facts::gather,
+        |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
     )
     .expect("the game facts of the synthetic map installation are packed");
     let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(raided(frame(hour), variant.raid_cache), variant.truncated), variant.unavailable.as_ref())).collect());

@@ -1048,7 +1048,7 @@ fn officer_key(officers: &[String]) -> Vec<u8> {
 
 pub fn read_tags(layers: &ResolvedLayers) -> io::Result<IdeaTags> {
     let mut database = Database::default();
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let names = names.at(Point::IdeaTags);
     for path in script_files::paths(layers, "common/idea_tags/", Some(".txt"))? {
         let read = read_file(&path.read(layers)?, database.groups(Loader::Tags, &[]), &names);
@@ -1080,7 +1080,7 @@ pub fn characters(layers: &ResolvedLayers, officers: &[String]) -> io::Result<Ar
     layers.retained_product("characters with political advisor templates", 1, &officer_key(officers), |layers| {
         let (ideas, per_file) = std::thread::scope(|scope| {
             let ideas_task = content_reader_layers::parallel::spawn(scope, || catalogue(layers, officers));
-            let per_file = characters::read_files(layers);
+            let per_file = characters::read_files(layers, content_reader_defines::defines::read);
             let ideas = content_reader_layers::parallel::join(ideas_task);
             (ideas, per_file)
         });
@@ -1302,7 +1302,7 @@ pub fn read(
     let mut first_files = Vec::new();
     let mut advisors = Characters::default();
     let mut warnings = Vec::new();
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     for (loader, folder, what, names) in [
         (
             Loader::Tags,

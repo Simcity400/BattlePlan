@@ -258,7 +258,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<(LeaderTraits, Vec<content_re
         layers.cached_content("combat", "leader_traits", 1, |layers| {
             let mut warnings = Vec::new();
             let mut result = LeaderTraits::default();
-            let names = layers.key_names()?;
+            let names = layers.key_names(content_reader_defines::defines::read)?;
             let paths = script_files::paths(layers, "common/country_leader/", Some(".txt"))?;
             let parsed: Vec<io::Result<_>> = content_reader_layers::parallel::map(&paths, |path| {
                 Ok(parse(&path.read(layers)?, &names))

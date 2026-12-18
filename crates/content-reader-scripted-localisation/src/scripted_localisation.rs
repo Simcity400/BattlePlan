@@ -389,7 +389,7 @@ impl Names {
 
 pub fn names(layers: &ResolvedLayers) -> io::Result<Names> {
     let paths = script_files::paths(layers, "common/scripted_localisation/", Some(".txt"))?;
-    let key_names = layers.key_names()?;
+    let key_names = layers.key_names(content_reader_defines::defines::read)?;
     let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
         content_reader_layers::parallel::map(
             &(0..paths.len()).collect::<Vec<_>>(),
@@ -649,7 +649,7 @@ fn decode_lazy_spans(bytes: &[u8]) -> Option<HashMap<Vec<u8>, (usize, usize)>> {
 impl OnDemand {
     fn trigger_names(&self) -> Option<Arc<KeyNames>> {
         self.trigger_names
-            .get_or_init(|| self.layers.trigger_key_names().ok())
+            .get_or_init(|| self.layers.trigger_key_names(content_reader_defines::defines::read).ok())
             .as_ref()
             .map(Arc::clone)
     }
@@ -1090,7 +1090,7 @@ pub struct LazyNames {
 impl LazyNames {
     fn load_trigger_names(&self) -> Option<Arc<KeyNames>> {
         self.key_names
-            .get_or_init(|| self.layers.as_ref()?.trigger_key_names().ok())
+            .get_or_init(|| self.layers.as_ref()?.trigger_key_names(content_reader_defines::defines::read).ok())
             .as_ref()
             .map(Arc::clone)
     }
@@ -1225,7 +1225,7 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
                 .filter_map(|(i, f)| matches!(f, CachedFileIndex::NeedsEager).then_some(i))
                 .collect();
             let eager_key_names = (!eager_indices.is_empty())
-                .then(|| layers.trigger_key_names())
+                .then(|| layers.trigger_key_names(content_reader_defines::defines::read))
                 .transpose()?;
             let eager_parsed: Vec<io::Result<(usize, File, String)>> =
                 content_reader_layers::parallel::map(&eager_indices, |&idx| {
@@ -1292,7 +1292,7 @@ pub fn lazy_names(layers: &ResolvedLayers) -> io::Result<LazyNames> {
             ..LazyNames::default()
         });
     }
-    let key_names = layers.trigger_key_names()?;
+    let key_names = layers.trigger_key_names(content_reader_defines::defines::read)?;
     let (ordered_res, _witnesses) = layers.witnessed(|layers| {
         let raw: Vec<io::Result<(usize, content_reader_layers::content::Bytes, String)>> =
             content_reader_layers::parallel::map(

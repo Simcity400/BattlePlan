@@ -221,7 +221,7 @@ fn note_refusal(notes: &mut Vec<Diagnostic>, why: io::Error) -> io::Error {
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Intelligence> {
     layers.cached_content("military", "intelligence_operations", 1, |layers| {
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let mut result = Intelligence::default();
         let mut earlier = BTreeSet::new();
         for path in script_files::paths(layers, "common/operations/", Some(".txt"))? {
@@ -353,7 +353,7 @@ pub fn parse_operation_tokens(
 }
 
 pub fn read_operation_tokens(layers: &ResolvedLayers) -> io::Result<OperationTokens> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut result = OperationTokens::default();
     let mut earlier = BTreeSet::new();
     for path in script_files::paths(layers, "common/operation_tokens/", Some(".txt"))? {
@@ -479,7 +479,7 @@ pub fn parse_operation_phases(
 }
 
 pub fn read_operation_phases(layers: &ResolvedLayers) -> io::Result<OperationPhases> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut result = OperationPhases::default();
     let mut earlier = BTreeSet::new();
     for path in script_files::paths(layers, "common/operation_phases/", Some(".txt"))? {
@@ -659,7 +659,7 @@ fn parse_agency_upgrades(
 
 pub fn read_agency_upgrades(layers: &ResolvedLayers) -> io::Result<AgencyUpgrades> {
     layers.cached_content("military", "intelligence_agency_upgrades", 1, |layers| {
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let mut result = AgencyUpgrades::default();
         let mut owners = BTreeMap::new();
         for path in script_files::paths(layers, "common/intelligence_agency_upgrades/", Some(".txt"))? {

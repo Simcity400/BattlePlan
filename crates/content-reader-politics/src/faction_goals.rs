@@ -146,7 +146,7 @@ pub fn cached(layers: &ResolvedLayers) -> Result<Arc<Catalog>, String> {
     .clone()
 }
 pub fn read(layers: &ResolvedLayers) -> io::Result<Catalog> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut catalog = Catalog::default();
     for (folder, templates) in [
         ("common/factions/goals/", false),
