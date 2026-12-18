@@ -153,6 +153,10 @@ class Refused(Exception):
     """Invalid baseline file or invocation."""
 
 
+class NoGpu(Exception):
+    """The release binary found no desktop GPU adapter: the timed pass cannot run here."""
+
+
 def load_baseline(path=BASELINE):
     path = Path(path)
     if not path.is_file():
@@ -706,7 +710,7 @@ def run_script(exe, size, run_dir, name, steps, maps, recording=None, game=None,
     if completed.returncode != 0:
         combined = (completed.stderr + "\n" + completed.stdout).lower()
         if any(marker in combined for marker in GPU_MISSING_MARKERS) and measure is None:
-            raise LookupError(f"no desktop GPU adapter available (exit {completed.returncode})")
+            raise NoGpu(f"no desktop GPU adapter available (exit {completed.returncode})")
         raise RuntimeError(f"battleplan exited {completed.returncode}: {(completed.stderr or completed.stdout)[-1000:]}")
     if measure is None:
         raise RuntimeError("battleplan produced no measure JSON on stdout")
@@ -951,7 +955,7 @@ def main(argv=None):
                 measure = run_timing_pass(exe, work_recording, pages, size, out_dir, game=game_dir, user=user_dir)
                 ops_i, timing_peak = extract_timing_metrics(measure)
                 mem_i, mem_peak = run_memory_pass(exe, work_recording, pages[1], size, out_dir, game=game_dir, user=user_dir)
-            except LookupError as why:
+            except NoGpu as why:
                 if args.init:
                     print(f"FAIL cannot initialize baseline: {why}", file=sys.stderr)
                     return 2
