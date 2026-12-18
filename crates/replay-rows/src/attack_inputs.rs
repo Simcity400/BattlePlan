@@ -1,4 +1,5 @@
 use super::*;
+use crate::value::value_struct;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -9,7 +10,7 @@ pub struct DivisionAttackStats {
     pub snow: i64,
     pub night: i64,
 }
-replay_rows::structure!(DivisionAttackStats {
+crate::structure!(DivisionAttackStats {
     terrain: Vec<i64>,
     river: [i64; 2],
     fort: [i64; 2],
@@ -28,11 +29,11 @@ impl Value for DivisionAttackStats {
     fn encoded_bytes(&self) -> io::Result<usize> {
         let mut size = 1;
         if !self.terrain.is_empty() {
-            size = allocation::add(size, replay_rows::codec::sparse_i64_vec_len(&self.terrain)?)?;
+            size = allocation::add(size, crate::codec::sparse_i64_vec_len(&self.terrain)?)?;
         }
         for value in [self.river[0], self.river[1], self.fort[0], self.fort[1], self.snow, self.night] {
             if value != 0 {
-                size += replay_rows::codec::zigzag_i64_len(value);
+                size += crate::codec::zigzag_i64_len(value);
             }
         }
         Ok(size)
@@ -52,11 +53,11 @@ impl Value for DivisionAttackStats {
             | (u8::from(self.night != 0) << 6);
         output.push(flags);
         if !self.terrain.is_empty() {
-            replay_rows::codec::put_sparse_i64_vec(output, &self.terrain)?;
+            crate::codec::put_sparse_i64_vec(output, &self.terrain)?;
         }
         for value in [self.river[0], self.river[1], self.fort[0], self.fort[1], self.snow, self.night] {
             if value != 0 {
-                replay_rows::codec::put_zigzag_i64(output, value);
+                crate::codec::put_zigzag_i64(output, value);
             }
         }
         Ok(())
@@ -101,7 +102,7 @@ pub struct DivisionMovementStats {
     pub fuel_rate: i64,
     pub air_defense: i64,
 }
-replay_rows::structure!(DivisionMovementStats {
+crate::structure!(DivisionMovementStats {
     terrain: Vec<i64>,
     scalars: Option<[i64; 3]>,
     fuel_rate: i64,
@@ -119,15 +120,15 @@ impl Value for DivisionMovementStats {
     fn encoded_bytes(&self) -> io::Result<usize> {
         let mut size = 1;
         if !self.terrain.is_empty() {
-            size = allocation::add(size, replay_rows::codec::sparse_i64_vec_len(&self.terrain)?)?;
+            size = allocation::add(size, crate::codec::sparse_i64_vec_len(&self.terrain)?)?;
         }
         if let Some(scalars) = self.scalars {
-            size += replay_rows::codec::zigzag_i64_len(scalars[0])
-                + replay_rows::codec::zigzag_i64_len(scalars[1])
-                + replay_rows::codec::zigzag_i64_len(scalars[2]);
+            size += crate::codec::zigzag_i64_len(scalars[0])
+                + crate::codec::zigzag_i64_len(scalars[1])
+                + crate::codec::zigzag_i64_len(scalars[2]);
         }
-        if self.fuel_rate != 0 { size += replay_rows::codec::zigzag_i64_len(self.fuel_rate); }
-        if self.air_defense != 0 { size += replay_rows::codec::zigzag_i64_len(self.air_defense); }
+        if self.fuel_rate != 0 { size += crate::codec::zigzag_i64_len(self.fuel_rate); }
+        if self.air_defense != 0 { size += crate::codec::zigzag_i64_len(self.air_defense); }
         Ok(size)
     }
 
@@ -142,15 +143,15 @@ impl Value for DivisionMovementStats {
             | (u8::from(self.air_defense != 0) << 3);
         output.push(flags);
         if !self.terrain.is_empty() {
-            replay_rows::codec::put_sparse_i64_vec(output, &self.terrain)?;
+            crate::codec::put_sparse_i64_vec(output, &self.terrain)?;
         }
         if let Some(scalars) = self.scalars {
             for value in scalars {
-                replay_rows::codec::put_zigzag_i64(output, value);
+                crate::codec::put_zigzag_i64(output, value);
             }
         }
-        if self.fuel_rate != 0 { replay_rows::codec::put_zigzag_i64(output, self.fuel_rate); }
-        if self.air_defense != 0 { replay_rows::codec::put_zigzag_i64(output, self.air_defense); }
+        if self.fuel_rate != 0 { crate::codec::put_zigzag_i64(output, self.fuel_rate); }
+        if self.air_defense != 0 { crate::codec::put_zigzag_i64(output, self.air_defense); }
         Ok(())
     }
 
@@ -209,7 +210,7 @@ impl DivisionMovementStats {
 pub struct CommanderMovementStats {
     pub terrain: Vec<i64>,
 }
-replay_rows::structure!(CommanderMovementStats { terrain: Vec<i64> });
+crate::structure!(CommanderMovementStats { terrain: Vec<i64> });
 impl Value for CommanderMovementStats {
     #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 1;
@@ -220,7 +221,7 @@ impl Value for CommanderMovementStats {
     }
 
     fn encoded_bytes(&self) -> io::Result<usize> {
-        replay_rows::codec::sparse_i64_vec_len(&self.terrain)
+        crate::codec::sparse_i64_vec_len(&self.terrain)
     }
 
     fn try_clone(&self) -> io::Result<Self> {
@@ -228,7 +229,7 @@ impl Value for CommanderMovementStats {
     }
 
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
-        replay_rows::codec::put_sparse_i64_vec(output, &self.terrain)
+        crate::codec::put_sparse_i64_vec(output, &self.terrain)
     }
 
     fn decode(input: &mut Decoder<'_>) -> io::Result<Self> {
@@ -247,7 +248,7 @@ pub struct CommanderAttackStats {
     pub snow: i64,
     pub night: i64,
 }
-replay_rows::structure!(CommanderAttackStats {
+crate::structure!(CommanderAttackStats {
     leader: u64,
     terrain: Vec<i64>,
     fort: i64,
@@ -266,12 +267,12 @@ impl Value for CommanderAttackStats {
 
     fn encoded_bytes(&self) -> io::Result<usize> {
         let mut size = 1;
-        if self.leader != 0 { size += replay_rows::codec::handle_u64_len(self.leader); }
+        if self.leader != 0 { size += crate::codec::handle_u64_len(self.leader); }
         if !self.terrain.is_empty() {
-            size = allocation::add(size, replay_rows::codec::sparse_i64_vec_len(&self.terrain)?)?;
+            size = allocation::add(size, crate::codec::sparse_i64_vec_len(&self.terrain)?)?;
         }
         for value in [self.fort, self.river, self.snow, self.night] {
-            if value != 0 { size += replay_rows::codec::zigzag_i64_len(value); }
+            if value != 0 { size += crate::codec::zigzag_i64_len(value); }
         }
         Ok(size)
     }
@@ -288,12 +289,12 @@ impl Value for CommanderAttackStats {
             | (u8::from(self.snow != 0) << 4)
             | (u8::from(self.night != 0) << 5);
         output.push(flags);
-        if self.leader != 0 { replay_rows::codec::put_handle_u64(output, self.leader); }
+        if self.leader != 0 { crate::codec::put_handle_u64(output, self.leader); }
         if !self.terrain.is_empty() {
-            replay_rows::codec::put_sparse_i64_vec(output, &self.terrain)?;
+            crate::codec::put_sparse_i64_vec(output, &self.terrain)?;
         }
         for value in [self.fort, self.river, self.snow, self.night] {
-            if value != 0 { replay_rows::codec::put_zigzag_i64(output, value); }
+            if value != 0 { crate::codec::put_zigzag_i64(output, value); }
         }
         Ok(())
     }
@@ -445,7 +446,7 @@ pub struct ProvinceAttackInputs {
     pub land_bunker_effectiveness_factor: Option<i64>,
 }
 
-replay_rows::structure!(AttackStats {
+crate::structure!(AttackStats {
     river: [Option<i64>; 2],
     fort: [Option<i64>; 2],
     snow: Option<i64>,
@@ -464,7 +465,7 @@ impl Value for AttackStats {
         let mut size = 1;
         for opt in [self.river[0], self.river[1], self.fort[0], self.fort[1], self.snow, self.night] {
             if let Some(value) = opt {
-                size += replay_rows::codec::zigzag_i64_len(value);
+                size += crate::codec::zigzag_i64_len(value);
             }
         }
         Ok(size)
@@ -485,7 +486,7 @@ impl Value for AttackStats {
         output.push(flags);
         for opt in fields {
             if let Some(value) = opt {
-                replay_rows::codec::put_zigzag_i64(output, value);
+                crate::codec::put_zigzag_i64(output, value);
             }
         }
         Ok(())
@@ -512,7 +513,7 @@ impl Value for AttackStats {
     }
 }
 
-replay_rows::structure!(AttackTerrain { terrain: i32, attack: Option<i64> });
+crate::structure!(AttackTerrain { terrain: i32, attack: Option<i64> });
 impl Value for AttackTerrain {
     #[cfg(feature = "test-support")]
     const STRUCT_FIELDS: usize = 2;
@@ -524,8 +525,8 @@ impl Value for AttackTerrain {
 
     fn encoded_bytes(&self) -> io::Result<usize> {
         Ok(1
-            + replay_rows::codec::zigzag_i32_len(self.terrain)
-            + self.attack.map_or(0, replay_rows::codec::zigzag_i64_len))
+            + crate::codec::zigzag_i32_len(self.terrain)
+            + self.attack.map_or(0, crate::codec::zigzag_i64_len))
     }
 
     fn try_clone(&self) -> io::Result<Self> {
@@ -534,9 +535,9 @@ impl Value for AttackTerrain {
 
     fn encode_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
         output.push(u8::from(self.attack.is_some()));
-        replay_rows::codec::put_zigzag_i32(output, self.terrain);
+        crate::codec::put_zigzag_i32(output, self.terrain);
         if let Some(attack) = self.attack {
-            replay_rows::codec::put_zigzag_i64(output, attack);
+            crate::codec::put_zigzag_i64(output, attack);
         }
         Ok(())
     }
@@ -559,7 +560,7 @@ impl Value for AttackTerrain {
 
 fn attack_terrain_list_len(list: &[AttackTerrain]) -> io::Result<usize> {
     let count = u32::try_from(list.len()).map_err(|_| invalid("attack terrain list overflow"))?;
-    let mut size = replay_rows::codec::varint_u32_len(count);
+    let mut size = crate::codec::varint_u32_len(count);
     for entry in list {
         size = allocation::add(size, Value::encoded_bytes(entry)?)?;
     }
@@ -568,7 +569,7 @@ fn attack_terrain_list_len(list: &[AttackTerrain]) -> io::Result<usize> {
 
 fn put_attack_terrain_list(output: &mut Vec<u8>, list: &[AttackTerrain]) -> io::Result<()> {
     let count = u32::try_from(list.len()).map_err(|_| invalid("attack terrain list overflow"))?;
-    replay_rows::codec::put_varint_u32(output, count);
+    crate::codec::put_varint_u32(output, count);
     for entry in list {
         entry.encode_reserved(output)?;
     }
@@ -585,7 +586,7 @@ fn decode_attack_terrain_list(input: &mut Decoder<'_>) -> io::Result<Vec<AttackT
     Ok(out)
 }
 
-replay_rows::structure!(DivisionAttackInputs {
+crate::structure!(DivisionAttackInputs {
     sample_hour: PacketHour,
     template: Option<u64>,
     stats: AttackStats,
@@ -604,7 +605,7 @@ impl Value for DivisionAttackInputs {
     fn encoded_bytes(&self) -> io::Result<usize> {
         let mut size = allocation::add(1, Value::encoded_bytes(&self.sample_hour)?)?;
         if let Some(template) = self.template {
-            size += replay_rows::codec::handle_u64_len(template);
+            size += crate::codec::handle_u64_len(template);
         }
         if self.stats != AttackStats::default() {
             size = allocation::add(size, Value::encoded_bytes(&self.stats)?)?;
@@ -613,7 +614,7 @@ impl Value for DivisionAttackInputs {
             size = allocation::add(size, attack_terrain_list_len(terrain)?)?;
         }
         if let Some(acclimatization) = self.acclimatization {
-            size += replay_rows::codec::zigzag_i64_len(acclimatization);
+            size += crate::codec::zigzag_i64_len(acclimatization);
         }
         Ok(size)
     }
@@ -634,7 +635,7 @@ impl Value for DivisionAttackInputs {
         output.push(flags);
         self.sample_hour.encode_reserved(output)?;
         if let Some(template) = self.template {
-            replay_rows::codec::put_handle_u64(output, template);
+            crate::codec::put_handle_u64(output, template);
         }
         if has_stats {
             self.stats.encode_reserved(output)?;
@@ -643,7 +644,7 @@ impl Value for DivisionAttackInputs {
             put_attack_terrain_list(output, terrain)?;
         }
         if let Some(acclimatization) = self.acclimatization {
-            replay_rows::codec::put_zigzag_i64(output, acclimatization);
+            crate::codec::put_zigzag_i64(output, acclimatization);
         }
         Ok(())
     }
@@ -690,7 +691,7 @@ impl Value for DivisionAttackInputs {
 
 value_struct!(OrdersGroupAttackInputs { sample_hour: PacketHour, commander: Option<Option<CommanderAttackInputs>> });
 
-replay_rows::structure!(CommanderAttackInputs {
+crate::structure!(CommanderAttackInputs {
     leader: u64,
     fort: Option<i64>,
     river: Option<i64>,
@@ -710,11 +711,11 @@ impl Value for CommanderAttackInputs {
     fn encoded_bytes(&self) -> io::Result<usize> {
         let mut size = 1;
         if self.leader != 0 {
-            size += replay_rows::codec::handle_u64_len(self.leader);
+            size += crate::codec::handle_u64_len(self.leader);
         }
         for opt in [self.fort, self.river, self.snow, self.night] {
             if let Some(value) = opt {
-                size += replay_rows::codec::zigzag_i64_len(value);
+                size += crate::codec::zigzag_i64_len(value);
             }
         }
         if let Some(terrain) = &self.terrain {
@@ -739,11 +740,11 @@ impl Value for CommanderAttackInputs {
             | (u8::from(self.terrain.is_some()) << 5);
         output.push(flags);
         if self.leader != 0 {
-            replay_rows::codec::put_handle_u64(output, self.leader);
+            crate::codec::put_handle_u64(output, self.leader);
         }
         for opt in [self.fort, self.river, self.snow, self.night] {
             if let Some(value) = opt {
-                replay_rows::codec::put_zigzag_i64(output, value);
+                crate::codec::put_zigzag_i64(output, value);
             }
         }
         if let Some(terrain) = &self.terrain {
@@ -818,7 +819,7 @@ pub fn attack_terrain(domain: &[AttackTerrain], terrain: i32) -> Result<Option<i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use replay_rows::codec::Decoder;
+    use crate::codec::Decoder;
 
     fn round_trip<T: Value + PartialEq + std::fmt::Debug>(value: &T) -> Vec<u8> {
         let mut bytes = Vec::new();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::value::value_struct;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]

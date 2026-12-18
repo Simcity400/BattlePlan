@@ -1,5 +1,5 @@
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct EffectExtra {
     pub child_sources: u32,
     pub custom_tooltips: u32,

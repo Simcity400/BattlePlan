@@ -25,9 +25,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-text"}
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
-LONGEST = 34
-DEPTH = {"app-shell": 33, "viewer": 29, "viewer-foundation": 17, "views": 12, "dataset": 11, "native-*": 18}
-NATIVE_TEST_CLOSURE = {"native-*": 48, "native-air": 57}
+LONGEST = 29
+DEPTH = {"app-shell": 28, "viewer": 24, "viewer-foundation": 12, "views": 7, "dataset": 6, "native-*": 18}
+NATIVE_TEST_CLOSURE = {"native-*": 39, "native-air": 48}
 VISITORS = {"dashboard-text": 1, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
 ENGINE_LEAVES = {"engine-allocation", "engine-executable", "engine-heap", "engine-reference-values"}
@@ -61,7 +61,7 @@ def check(normal, all_targets):
     layers.update({
         name: {"replay-frame", "replay-derive", "replay"}
         for name in all_targets
-        if name.startswith(("replay-rows-", "replay-tables-"))
+        if name.startswith("replay-rows-")
     })
     content = {name for name in all_targets if name.startswith("content-reader")}
     for name, forbidden in layers.items():
@@ -105,7 +105,7 @@ def check(normal, all_targets):
         "engine-allocation", "engine-reference-values", "engine-heap", "engine-sites", "engine-tga"
     }
     for name in sorted(normal):
-        if name in {"game-base", "game-model", "replay-data"} or name.startswith(("replay-rows", "replay-tables-")):
+        if name in {"game-base", "game-model", "replay-data"} or name.startswith("replay-rows"):
             path = path_to(normal, name, readers)
             if path:
                 failures.append(" -> ".join(path) + ": row contracts must not compile native readers")
@@ -214,11 +214,9 @@ def ratchets(normal, all_targets, root):
         if counts and max(counts) < recorded:
             notes.append(f"{pattern}: the largest test build compiles {max(counts)} workspace crates; lower the recorded number from {recorded}")
     for name, count in sorted(visitors(root, normal).items()):
-        if name.startswith("replay-tables-"):
-            continue
         recorded = VISITORS.get(name, 0)
         if count > recorded:
-            failures.append(f"{name}: {count} generic row visitors outside the table shards, above the recorded {recorded}; dispatch through each table's row operations")
+            failures.append(f"{name}: {count} generic row visitors, above the recorded {recorded}; dispatch through the row operations each row crate's `row_ops!` makes")
         elif count < recorded:
             notes.append(f"{name}: {count} generic row visitors; lower the recorded number from {recorded}")
     return failures, notes

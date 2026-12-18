@@ -1,4 +1,5 @@
 use super::*;
+use crate::value::value_struct;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
@@ -82,6 +83,6 @@ impl UnitCombatReferences {
     }
 }
 
-replay_rows::wire_value!(
+crate::wire_value!(
     UnitCombatReference,
 );

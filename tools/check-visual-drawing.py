@@ -25,7 +25,7 @@ FOUNDATIONS = {
     "widget-data": "the values, formats and models a mark shows; it draws nothing and reads no dataset",
     "game-base": "the game's calendar and plain value types",
     "unheld": "the held-option type widget values carry",
-    "replay-spool": "the encoding game-base's value types derive; it opens no recording",
+    "replay-spool-core": "the encoding game-base's value types derive; it opens no recording",
     "replay-spool-derive": "the derive macro of that encoding",
 }
 SCREENS = ("SETTINGS", "CAMPAIGN_MAP", "ANALYTICS", "COUNTRIES", "LIBRARY")

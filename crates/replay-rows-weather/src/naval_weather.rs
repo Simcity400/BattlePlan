@@ -59,30 +59,6 @@ typed_codec!(NavalRegionAccessRow, 64, |row| (row.country as u128) << 32 | row.r
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 #[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
-pub struct SunkShipEntry {
-    pub ship_name: Vec<u8>,
-    pub attribution_name: Vec<u8>,
-    pub class_name: Vec<u8>,
-    pub attribution_class_name: Vec<u8>,
-    pub victim_country: u32,
-    pub attacker_country: u32,
-    pub sink_hour: i32,
-    pub class_token: u32,
-    pub attribution_class_token: u32,
-    pub attribution_class_present: u8,
-    pub model_level: i32,
-    pub victim_equipment_variant: u64,
-    pub damage_source_reference: u64,
-    pub province: u32,
-    pub province_present: u8,
-    pub battle: u64,
-    pub cause_record: u8,
-    pub assisted_kill: u8,
-}
-value_struct!(SunkShipEntry {ship_name: Vec<u8>, attribution_name: Vec<u8>, class_name: Vec<u8>, attribution_class_name: Vec<u8>, victim_country: u32, attacker_country: u32, sink_hour: i32, class_token: u32, attribution_class_token: u32, attribution_class_present: u8, model_level: i32, victim_equipment_variant: u64, damage_source_reference: u64, province: u32, province_present: u8, battle: u64, cause_record: u8, assisted_kill: u8});
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[cfg_attr(any(test, feature = "test-support"), derive(replay_spool::Spooled))]
 pub struct SunkConvoyRow {
     pub month: i32,
     pub killer_country: u32,
@@ -278,15 +254,15 @@ impl OpaqueValue for WeatherDaylight {}
 impl WeatherDaylight {
     pub fn direction(self, hour: i32) -> Result<[i64; 3], &'static str> {
         if self.updated {
-            Ok(replay_rows_world::day_night::seasonal_direction(hour))
+            Ok(replay_rows::day_night::seasonal_direction(hour))
         } else {
             self.held
                 .ok_or("held weather daylight direction unavailable")
         }
     }
-    pub fn feather(self, defines: &replay_rows_world::day_night::Defines) -> Result<[i64; 2], &'static str> {
+    pub fn feather(self, defines: &replay_rows::day_night::Defines) -> Result<[i64; 2], &'static str> {
         if self.updated {
-            Ok(replay_rows_world::day_night::forecast_feather(
+            Ok(replay_rows::day_night::forecast_feather(
                 defines.day_night_feather,
             ))
         } else {
@@ -663,7 +639,7 @@ pub struct DayNightClock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClockState {
     Updated,
-    Held(replay_rows_world::day_night::Clock),
+    Held(replay_rows::day_night::Clock),
     NotRecorded,
 }
 
@@ -677,7 +653,7 @@ impl DayNightClock {
         source: Recorded::Value(Self::UPDATED_SOURCE),
     };
 
-    pub const fn held(clock: replay_rows_world::day_night::Clock) -> Self {
+    pub const fn held(clock: replay_rows::day_night::Clock) -> Self {
         Self {
             local_hour: Recorded::Value(clock.local_hour),
             night_factor: Recorded::Value(clock.night_factor),
@@ -685,7 +661,7 @@ impl DayNightClock {
         }
     }
 
-    pub const fn historical(clock: replay_rows_world::day_night::Clock) -> Self {
+    pub const fn historical(clock: replay_rows::day_night::Clock) -> Self {
         Self {
             local_hour: Recorded::Value(clock.local_hour),
             night_factor: Recorded::Value(clock.night_factor),
@@ -717,7 +693,7 @@ impl DayNightClock {
                 Recorded::Value(Self::HELD_SOURCE) | Recorded::NotRecorded,
                 Recorded::Value(local_hour),
                 Recorded::Value(night_factor),
-            ) => Ok(ClockState::Held(replay_rows_world::day_night::Clock {
+            ) => Ok(ClockState::Held(replay_rows::day_night::Clock {
                 local_hour,
                 night_factor,
             })),
@@ -745,8 +721,6 @@ pub struct NavalSupremacyRow {
 }
 typed_codec!(NavalSupremacyRow, 64, |row| (row.region as u128) << 32 | row.country as u128, |key| Self { region: (key >> 32) as u32, country: key as u32, region_slot: Default::default(), current: Default::default(), base_target: Default::default(), target: Default::default(), individual_ratio: Default::default(), previous: Default::default(), decline_from: Default::default() },
  { 0 => (region_slot): U32, 1 => (current): I64, 2 => (base_target): I64, 3 => (target): I64, 4 => (individual_ratio): I64, 5 => (previous): I64, 6 => (decline_from): I64 }, |_row| Ok(()));
-
-impl OpaqueValue for SunkShipEntry {}
 
 #[cfg(test)]
 mod compact_codec_tests {

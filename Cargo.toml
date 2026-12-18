@@ -140,6 +140,7 @@ recording-facts = { path = "crates/recording-facts" }
 recording-identities = { path = "crates/recording-identities" }
 replay-derive = { path = "crates/replay-derive" }
 replay-spool = { path = "crates/replay-spool" }
+replay-spool-core = { path = "crates/replay-spool-core" }
 replay-spool-derive = { path = "crates/replay-spool-derive" }
 weather-period = { path = "crates/weather-period" }
 recorder-oracle-weather = { path = "crates/recorder-oracle-weather" }
@@ -409,16 +410,6 @@ replay-rows-land = { path = "crates/replay-rows-land" }
 replay-rows-presentation = { path = "crates/replay-rows-presentation" }
 replay-rows-wars = { path = "crates/replay-rows-wars" }
 replay-rows-economy = { path = "crates/replay-rows-economy" }
-replay-tables-economy = { path = "crates/replay-tables-economy" }
-replay-tables-world = { path = "crates/replay-tables-world" }
-replay-tables-events = { path = "crates/replay-tables-events" }
-replay-tables-air = { path = "crates/replay-tables-air" }
-replay-tables-naval = { path = "crates/replay-tables-naval" }
-replay-tables-weather = { path = "crates/replay-tables-weather" }
-replay-tables-land = { path = "crates/replay-tables-land" }
-replay-tables-presentation = { path = "crates/replay-tables-presentation" }
-replay-tables-wars = { path = "crates/replay-tables-wars" }
-replay-tables-derived = { path = "crates/replay-tables-derived" }
 replay-rows-projects = { path = "crates/replay-rows-projects" }
 replay-rows-intelligence = { path = "crates/replay-rows-intelligence" }
 replay-rows-politics = { path = "crates/replay-rows-politics" }
