@@ -1,5 +1,5 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native::cgame_state;
+use crate::cgame_state;
 use crate::cstrategic_navy;
 use engine_sites::Rva;
 

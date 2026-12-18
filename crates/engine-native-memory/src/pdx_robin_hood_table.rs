@@ -5,7 +5,7 @@ pub const CAPACITY_OR_MASK: usize = 0x0c;
 pub const MAX_DISTANCE: usize = 0x10;
 const COUNTRY_KEY_HASH_MULTIPLIER: u32 = 0x045d_9f3b;
 
-use engine_native_memory::{Memory, read};
+use crate::{Memory, read};
 use crate::pdx_robin_hood_bucket as bucket;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +72,7 @@ pub fn find(
     Ok(None)
 }
 
-pub(crate) fn visit(
+pub fn visit(
     memory: &impl Memory,
     address: usize,
     mut visit_entry: impl FnMut(Entry) -> Result<(), &'static str>,
@@ -141,7 +141,7 @@ pub(crate) fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native_memory::memory::SliceMemory;
+    use crate::memory::SliceMemory;
 
     #[test]
     fn occupation_key_lookup_probes_collisions_and_never_follows_an_empty_stale_value() {

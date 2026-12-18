@@ -656,7 +656,7 @@ impl Memory for Fixture {
                 .unwrap(),
         ) == LEXER_MARK
         {
-            let witness = IMAGE + engine_native_memory::cpdx_lexer::INITIALIZED_RVA.0;
+            let witness = IMAGE + engine_native_parts::cpdx_lexer::INITIALIZED_RVA.0;
             let served = if (witness..witness + 64).contains(&address) {
                 Some(LEXER + (address - witness))
             } else if address == IMAGE + 0x0343_9158 || address == IMAGE + 0x0343_9150 {

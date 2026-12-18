@@ -2,7 +2,7 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read, read_slice, walk::Outcome};
 use engine_native::ccountry;
 use engine_native_parts::cdynamic_modifier;
-use crate::dynamic_modifier_entry;
+use engine_native_parts::dynamic_modifier_entry;
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x0285_3f18);

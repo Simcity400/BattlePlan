@@ -1097,7 +1097,7 @@ def taken_notes(repo, tag, existing, dist):
 
 def downloads(channel, commit, urls):
     """Use the build identified by the candidate's commit, even on a later promotion."""
-    source = git("show", f"{commit}:crates/engine-executable/src/build.rs")
+    source = git("show", f"{commit}:crates/engine-build/src/lib.rs")
     current = re.search(r"pub const CURRENT_BUILD: Build = (\w+);", source)
     version = current and re.search(rf'pub const {current[1]}: Build = Build \{{\s*version: "([\d.]+)"', source)
     title = f"**{channel.capitalize()}**"

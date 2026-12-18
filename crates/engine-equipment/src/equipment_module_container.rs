@@ -9,7 +9,7 @@ use engine_native_memory::{
 };
 use engine_native_parts::cequipment_module;
 use engine_native::cequipment_variant;
-use engine_native_politics::equipment_module_entry;
+use engine_native_parts::equipment_module_entry;
 
 pub const IDENTITY_WORD_RVA_CANDIDATE: Rva = Rva(0x030f_d000);
 pub const ENTRIES_CANDIDATE: usize = 0x08;

@@ -2,10 +2,10 @@
 use engine_native_memory::{
     Memory,
     cpdx_array::{self, Array},
-    cpdx_lexer,
     read,
     walk::Outcome,
 };
+use engine_native_parts::cpdx_lexer;
 use engine_native::{ccountry, cfaction, cproduction_status};
 use engine_native_parts::{
     cdiplomacy_status_layout, civ_factory_consumer, modifier_accumulator,

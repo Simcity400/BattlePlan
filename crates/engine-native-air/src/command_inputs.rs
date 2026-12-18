@@ -1,7 +1,7 @@
 use engine_sites::Rva;
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string::Descriptor, read};
 use engine_native::{ccountry, cgame_state};
-use engine_native_politics::chuman;
+use engine_native_parts::chuman_layout as chuman;
 
 pub struct Site {
     pub rva: Rva,
@@ -55,8 +55,7 @@ pub const SESSION_STATE: usize = 0x30;
 pub const SESSION_PLAYER: usize = 0x84;
 pub const REMOVED_PLAYER_KEY: usize = 0x2c;
 const HUMAN_COUNTRY_AUTOMATION_RVA: Rva = Rva(0x033d_daa9);
-pub const IDLER_RVA: Rva = Rva(0x033d_db08);
-pub const IN_GAME_IDLER_VTABLE_RVA: Rva = Rva(0x029e_58d8);
+pub use engine_native_parts::cin_game_idler::{SINGLETON_A_RVA as IDLER_RVA, VTABLE_RVA as IN_GAME_IDLER_VTABLE_RVA};
 pub const IDLER_PAUSED: usize = 0x6c1;
 
 pub fn idler_sites(base: usize) -> Result<(), &'static str> {

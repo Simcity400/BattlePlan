@@ -2831,11 +2831,11 @@ pub fn walk_regional(
             let country = scratch[start].0;
             let end = start + scratch[start..].partition_point(|&(id, _)| id == country);
             let resolved = countries.resolve(country)?;
-            let navy = engine_native_naval::cstrategic_navy_manager::navy(memory, base, game_state, resolved)?;
-            let records = engine_native_naval::cstrategic_navy::regional_convoys(memory, base, navy)?;
+            let navy = engine_native::cstrategic_navy_manager::navy(memory, base, game_state, resolved)?;
+            let records = engine_native::cstrategic_navy::regional_convoys(memory, base, navy)?;
             for &(_, region) in &scratch[start..end] {
                 let efficiency =
-                    engine_native_naval::cstrategic_navy::regional_convoy_efficiency(memory, records, region)?;
+                    engine_native::cstrategic_navy::regional_convoy_efficiency(memory, records, region)?;
                 push(
                     &mut output,
                     &mut len,

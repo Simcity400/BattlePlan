@@ -29,9 +29,9 @@ use engine_native_memory::{
     Memory,
     capture_text::Owned,
     memory::LiveMemory,
-    save_allocation_counters::{self, AllocationCounters},
     walk::Outcome,
 };
+use engine_native_parts::save_allocation_counters::{self, AllocationCounters};
 use engine_native::{
     carmy,
     ccountry,
@@ -3509,7 +3509,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
             let characters_refresh = decode::characters_refresh_hour(clock.hour, force_full);
             let projects_refresh = decode::projects_refresh_hour(clock.hour, force_full);
             let lexical_max =
-                engine_sites::at(shared.base, engine_native_memory::cpdx_lexer::MAX_TOKEN_ID_RVA)
+                engine_sites::at(shared.base, engine_native_parts::cpdx_lexer::MAX_TOKEN_ID_RVA)
                     .and_then(|at| engine_native_memory::read::<i32>(&memory, at))
                     .unwrap_or(-1);
             let lexical_refresh = decode::lexical_refresh_hour(clock.hour, force_full)
@@ -8248,11 +8248,11 @@ fn new_division_mark(
     collector_new_divisions::new_divisions::next_mark(
         &shared.division_mark,
         daily,
-        engine_sites::at(shared.base, engine_native_memory::save_allocation_counters::NEXT_ID_RVA)
+        engine_sites::at(shared.base, engine_native_parts::save_allocation_counters::NEXT_ID_RVA)
             .and_then(|at| engine_native_memory::read::<i32>(memory, at)),
         engine_sites::at(
             shared.base,
-            engine_native_memory::save_allocation_counters::ID_COUNTER_RVA,
+            engine_native_parts::save_allocation_counters::ID_COUNTER_RVA,
         )
         .and_then(|at| engine_native_memory::read::<u32>(memory, at)),
     )

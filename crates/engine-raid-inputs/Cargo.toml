@@ -22,11 +22,10 @@ engine-native-land.workspace = true
 game-base.workspace = true
 engine-sites.workspace = true
 engine-executable.workspace = true
-engine-intelligence.workspace = true
+engine-native-politics.workspace = true
 engine-native.workspace = true
 engine-projects.workspace = true
 engine-resources.workspace = true
-engine-stability.workspace = true
 
 [dev-dependencies]
 engine-native-parts = { workspace = true, features = ["test-support"] }

@@ -1,13 +1,8 @@
 
 use engine_sites::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029f_17a0);
-pub const LISTENER: usize = 0x10;
-pub const LISTENER_VTABLE_RVA: Rva = Rva(0x029f_17f0);
-pub const LISTENERS: usize = 0x18;
-pub const PENDING_LISTENERS: usize = 0x30;
+pub use engine_native_parts::ctechnology_layout::{LISTENER, LISTENERS, LISTENER_VTABLE_RVA, PENDING_LISTENERS, STATUS, TEMPLATE};
 pub const DEFINITION_INDEX: usize = 0x08;
-pub const STATUS: usize = 0x158;
-pub const TEMPLATE: usize = 0x160;
 pub const CLASSIFIER: usize = 0x170;
 pub const LEVEL: usize = 0x174;
 pub const LIVE_PROGRESS: usize = 0x198;

@@ -3,10 +3,10 @@ use engine_native_memory::{
     Memory,
     msvc_string::Literal,
     cpdx_array::Array,
-    cpdx_lexer,
     read,
     read_slice,
 };
+use crate::cpdx_lexer;
 use engine_sites::Rva;
 
 pub const TABLE_RVA: Rva = Rva(0x033d_d1d0);

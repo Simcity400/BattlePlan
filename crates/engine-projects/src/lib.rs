@@ -1,7 +1,7 @@
 
 
 pub mod cgraphical_map;
-pub mod cin_game_idler;
+pub use engine_native_parts::cin_game_idler;
 pub mod nproject_breakthrough_node;
 pub mod nproject_cbreakthrough_progress;
 pub mod nproject_cprogram;

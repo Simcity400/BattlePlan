@@ -692,7 +692,7 @@ fn air(
     location: usize,
     row: &mut ContextRow,
 ) -> Result<(), &'static str> {
-    use engine_native_politics::cdiplomacy_status;
+    use engine_native::cdiplomacy_status;
     let owner = countries.resolve(field(memory, army, cunit::LOGICAL_OWNER)?)?;
     let active = *share(&mut sources.air_owners, owner.pointer, || {
         let diplomacy = pointer(memory, owner.pointer, ccountry::DIPLOMACY_STATUS)?;
@@ -748,7 +748,7 @@ fn transport_intel_lane(
     target: usize,
     target_country: engine_native_memory::country_identity::Country,
 ) -> Result<i64, &'static str> {
-    use engine_native_intelligence::{ccountry_intel, country_intel_row};
+    use engine_native::{ccountry_intel, country_intel_row};
     let raw = field::<i32>(memory, target, ccountry_intel::OWNER)?;
     if raw <= 0 {
         return Ok(0);
@@ -779,9 +779,9 @@ fn transport_owner(
     owner: engine_native_memory::country_identity::Country,
     arena: &mut Vec<TransportEnemy>,
 ) -> Result<TransportOwner, &'static str> {
-    use engine_native_intelligence::ccountry_intel;
-    use engine_native_politics::cdiplomacy_status;
-    use engine_native_naval::cstrategic_navy_manager;
+    use engine_native::ccountry_intel;
+    use engine_native::cdiplomacy_status;
+    use engine_native::cstrategic_navy_manager;
     cstrategic_navy_manager::authenticate(memory, base, game, owner)?;
     let owner_intel = pointer(memory, owner.pointer, ccountry::INTEL_TABLE)?;
     auth(memory, base, owner_intel, ccountry_intel::VTABLE_RVA)?;
@@ -863,7 +863,7 @@ fn transport_context(
         cstrategic_region,
         modifier_definition as metadata,
     };
-    use engine_native_naval::cstrategic_navy_manager;
+    use engine_native::cstrategic_navy_manager;
     use engine_native::cweather_manager::{self, region_weather as sweather_per_region};
     let mut row = ContextRow::default();
     row.flags[11] = 2;

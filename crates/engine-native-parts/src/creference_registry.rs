@@ -12,7 +12,7 @@ pub const MASK: usize = 0x14;
 #[cfg(any(test, feature = "layout-fixtures"))]
 pub const OVERFLOW_DISTANCE: usize = 0x18;
 pub const SIZE: usize = 0x20;
-pub use engine_executable::native_values::reference_registry::HASH_MULTIPLIER;
+pub use engine_reference_values::native_values::reference_registry::HASH_MULTIPLIER;
 pub const MINIMUM_EXPONENT: u32 = 3;
 pub const MAXIMUM_EXPONENT: u32 = 30;
 

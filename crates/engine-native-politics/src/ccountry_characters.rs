@@ -3,11 +3,11 @@ use engine_native::ccountry::rosters::{OWNER, VTABLE_RVA, characters_object};
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    cpdx_lexer,
     read,
     read_slice,
     walk::Outcome,
 };
+use engine_native_parts::cpdx_lexer;
 use engine_native::{cadvisor, ccharacter::{self, NameWalk}, ccountry};
 use engine_native_memory::msvc_string::Literal;
 use engine_sites::Rva;

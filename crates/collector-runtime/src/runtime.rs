@@ -399,7 +399,7 @@ fn run(
     prepared_process_start: u64,
     spool_final: &mut bool,
 ) -> Result<(), &'static str> {
-    engine_sites::production();
+    engine_sites::production(engine_executable::fixed_tokens::check);
     collector_timing::hook_timing::start();
     // SAFETY: Only the current session's designated thread registers this role.
     unsafe {

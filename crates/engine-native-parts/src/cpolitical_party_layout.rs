@@ -12,6 +12,8 @@ pub const COUNTRY_LEADERS: usize = 0x70;
 
 pub const COUNTRY_LEADER_COUNT: usize = 0x7c;
 
+pub const POPULARITY: usize = 0x88;
+
 pub fn identity(
     memory: &impl Memory,
     base: usize,

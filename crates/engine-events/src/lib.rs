@@ -1,8 +1,8 @@
 
 use engine_deployment::{carmy_upgrades_requests, cupgrade_delivery, manpower_value_entry};
 use engine_peace::peace_conference;
-use engine_production::{
-    industrial_organisation_line_entry, nindustrial_organisation_corganisation,
+use engine_native_parts::{
+    industrial_organisation_line_entry, nindustrial_organisation_corganisation_layout as nindustrial_organisation_corganisation,
 };
 
 pub mod building_damage_sites;

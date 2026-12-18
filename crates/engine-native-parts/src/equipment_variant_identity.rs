@@ -1,6 +1,6 @@
 use engine_native_memory::{Memory, read};
 use engine_sites::Rva;
-use engine_executable::native_values::equipment_variant::REFERENCE_TYPE;
+use engine_reference_values::native_values::equipment_variant::REFERENCE_TYPE;
 
 pub const VTABLE_RVA: Rva = Rva(0x029c_e250);
 pub fn identity(memory: &impl Memory, base: usize, pointer: usize) -> Result<u64, &'static str> {

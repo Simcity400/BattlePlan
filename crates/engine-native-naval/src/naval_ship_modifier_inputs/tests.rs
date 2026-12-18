@@ -89,7 +89,7 @@ const NODES: usize = 0x10000;
 const TOKENS: usize = 0x50000;
 
 fn doctrine_fixture(count: usize) -> Fixture {
-    use engine_native_memory::cpdx_lexer as lexer;
+    use engine_native_parts::cpdx_lexer as lexer;
     let mut f = fixture();
     let tokens = TOKENS.max(NODES + count * 0x38);
     f.bytes.resize(tokens + (count + 1) * 32 - 0x1000, 0);
@@ -205,7 +205,7 @@ fn doctrine_source_visitor_sizes_populations_in_operand_order() {
             assert_eq!(source.weights, [index as i64 + 7, index as i64]);
             assert_eq!(*accumulator, Some(0x1800));
         }
-        let failed = IMAGE + engine_native_memory::cpdx_lexer::INITIALIZED_RVA.0;
+        let failed = IMAGE + engine_native_parts::cpdx_lexer::INITIALIZED_RVA.0;
         memory.fail = Some(failed);
         memory.reads.borrow_mut().clear();
         sources.clear();

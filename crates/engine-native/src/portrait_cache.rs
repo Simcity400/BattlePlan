@@ -186,7 +186,7 @@ pub struct Counts {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Key {
+pub struct Key {
     pub pointer: usize,
     pub character: u32,
     pub header: [u8; 16],
@@ -245,7 +245,7 @@ impl Cache {
                 key.revision.is_some()
                     && key
                         .pointer
-                        .checked_add(engine_native::ccharacter::PORTRAIT_DATA)
+                        .checked_add(crate::ccharacter::PORTRAIT_DATA)
                         .and_then(|array| changes.revision(array))
                         == key.revision
             })
@@ -258,13 +258,13 @@ impl Cache {
                 .all(|key| key.revision.is_some())
     }
 
-    pub fn matches_census(&self, rows: &[engine_native::ccharacter::manager::PortraitIdentity]) -> bool {
+    pub fn matches_census(&self, rows: &[crate::ccharacter::manager::PortraitIdentity]) -> bool {
         self.matches_census_strided(rows, 0, 1)
     }
 
     pub fn matches_census_strided(
         &self,
-        rows: &[engine_native::ccharacter::manager::PortraitIdentity],
+        rows: &[crate::ccharacter::manager::PortraitIdentity],
         part: usize,
         parts: usize,
     ) -> bool {
@@ -281,10 +281,10 @@ impl Cache {
                 .all(|(key, row)| key.pointer == row.pointer && key.character == row.character)
     }
 
-    pub(crate) fn prefix_match(
+    pub fn prefix_match(
         &self,
         scope: (usize, usize, usize, usize),
-        rows: &[engine_native::ccharacter::manager::PortraitIdentity],
+        rows: &[crate::ccharacter::manager::PortraitIdentity],
         part: usize,
         parts: usize,
     ) -> Option<(usize, usize)> {
@@ -314,11 +314,11 @@ impl Cache {
         Some((self.used, last.start.checked_add(last.count)?))
     }
 
-    pub(crate) fn keys(&self) -> &[Key] {
+    pub fn keys(&self) -> &[Key] {
         &self.keys[..self.used]
     }
 
-    pub(crate) fn begin(&mut self, scope: (usize, usize, usize, usize)) {
+    pub fn begin(&mut self, scope: (usize, usize, usize, usize)) {
         if self.scope != scope || !self.valid {
             self.keys[..self.used].fill(Key::default());
             self.used = 0;
@@ -328,18 +328,18 @@ impl Cache {
         self.counts = Counts::default();
     }
 
-    pub(crate) fn matches(&self, index: usize, key: Key) -> bool {
+    pub fn matches(&self, index: usize, key: Key) -> bool {
         key.revision.is_some() && self.keys.get(index) == Some(&key)
     }
 
-    pub(crate) fn remember(&mut self, index: usize, key: Key) {
+    pub fn remember(&mut self, index: usize, key: Key) {
         if let Some(slot) = self.keys.get_mut(index) {
             *slot = key;
             self.used = self.used.max(index + 1);
         }
     }
 
-    pub(crate) fn finish(&mut self, rows: usize) {
+    pub fn finish(&mut self, rows: usize) {
         if rows < self.used {
             self.keys[rows..self.used].fill(Key::default());
             self.used = rows;
@@ -365,7 +365,7 @@ mod tests {
         };
         cache.begin(scope);
         cache.remember(0, key);
-        let row = engine_native::ccharacter::manager::PortraitIdentity {
+        let row = crate::ccharacter::manager::PortraitIdentity {
             pointer: key.pointer,
             character: key.character,
         };
@@ -373,13 +373,13 @@ mod tests {
         assert!(!cache.matches_census(&[]));
         assert!(!cache.matches_census(&[row, row]));
         assert!(
-            !cache.matches_census(&[engine_native::ccharacter::manager::PortraitIdentity {
+            !cache.matches_census(&[crate::ccharacter::manager::PortraitIdentity {
                 pointer: 200,
                 ..row
             }])
         );
         assert!(
-            !cache.matches_census(&[engine_native::ccharacter::manager::PortraitIdentity {
+            !cache.matches_census(&[crate::ccharacter::manager::PortraitIdentity {
                 character: 99,
                 ..row
             }])

@@ -9,7 +9,7 @@ use engine_native_parts::{
     modifier_entry,
 };
 use crate::cequipment_upgrades_instance;
-use engine_native_politics::{equipment_module_entry, equipment_upgrade_entry};
+use engine_native_parts::{equipment_module_entry, equipment_upgrade_entry};
 
 const SPEED_STAT: u32 = 0x3e;
 

@@ -10,7 +10,7 @@ pub mod cace;
 pub mod cair_base;
 pub mod cair_regional_mission;
 pub mod cair_wing;
-pub mod ccountry_air_container;
+pub use engine_native_parts::ccountry_air_container;
 pub mod ccountry_raid_status;
 pub mod command_inputs;
 pub mod craid_instance;

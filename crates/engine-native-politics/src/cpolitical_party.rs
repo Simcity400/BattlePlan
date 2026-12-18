@@ -6,7 +6,7 @@ pub const NAME: usize = 0x28;
 pub const LONG_NAME: usize = 0x48;
 pub const NAME_DEFAULT: usize = 0x68;
 pub const COUNTRY_LEADER_CAPACITY: usize = 0x78;
-pub const POPULARITY: usize = 0x88;
+pub use engine_native_parts::cpolitical_party_layout::POPULARITY;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct LeaderRow {

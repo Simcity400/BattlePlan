@@ -6,25 +6,17 @@ mod locate;
 
 pub use image::{Image, OwnedImage};
 pub use locate::{Located, Summary};
-pub use engine_executable::availability::{Verified, Withheld};
-pub use engine_executable::fixed_tokens::FixedToken;
+pub use engine_availability::{Verified, Withheld};
+pub use engine_reference_values::fixed_tokens::FixedToken;
+pub use engine_postern::{postern_1_20_2, with_postern_1_20_2};
+pub use engine_rva::Rva;
 
 use std::cell::Cell;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
-use engine_executable::native_values::equipment_variant::{MAX_STAT_COUNT, MAX_STRENGTH_FACTOR_NATIVE, STAT_COUNT};
+use engine_reference_values::native_values::equipment_variant::{MAX_STAT_COUNT, MAX_STRENGTH_FACTOR_NATIVE, STAT_COUNT};
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct Rva(pub usize);
-
-impl Rva {
-    pub const fn after(self, delta: usize) -> Self {
-        Self(self.0 + delta)
-    }
-
-    pub const fn before(self, delta: usize) -> Self {
-        Self(self.0 - delta)
-    }
-}
+pub type Proof = fn(FixedToken) -> Result<u32, &'static str>;
 
 pub const ORIGINAL: usize = 32;
 
@@ -48,20 +40,23 @@ const PENDING: u8 = 1;
 const INSTALLED: u8 = 2;
 static MODE: AtomicU8 = AtomicU8::new(SYNTHETIC);
 static LOCATED: AtomicPtr<Located> = AtomicPtr::new(std::ptr::null_mut());
+static PROOF: OnceLock<Proof> = OnceLock::new();
 
-pub fn production() {
+pub fn production(proof: Proof) {
+    let _ = PROOF.set(proof);
     let _ = MODE.compare_exchange(SYNTHETIC, PENDING, Ordering::AcqRel, Ordering::Acquire);
 }
 
 pub fn install(located: Located) -> &'static Located {
     let leaked: &'static mut Located = Box::leak(Box::new(located));
+    engine_postern::locate(leaked.postern_1_20_2);
     LOCATED.store(leaked, Ordering::Release);
     MODE.store(INSTALLED, Ordering::Release);
     leaked
 }
 
-pub fn install_file(file: &[u8], sha256: &[u8; 32], base: usize) -> Verified<&'static Located> {
-    production();
+pub fn install_file(file: &[u8], sha256: &[u8; 32], base: usize, proof: Proof) -> Verified<&'static Located> {
+    production(proof);
     if let Some(located) = located()
         && located.base() == base
         && located.identity() == Some(sha256)
@@ -76,14 +71,6 @@ pub fn install_file(file: &[u8], sha256: &[u8; 32], base: usize) -> Verified<&'s
 pub fn located() -> Option<&'static Located> {
     // SAFETY: only `install` stores, a leaked and never freed table.
     unsafe { LOCATED.load(Ordering::Acquire).as_ref() }
-}
-
-#[inline]
-pub fn postern_1_20_2() -> bool {
-    match located() {
-        Some(game) => game.postern_1_20_2,
-        None => SYNTHETIC_POSTERN.try_with(Cell::get).unwrap_or(false),
-    }
 }
 
 #[inline]
@@ -143,7 +130,7 @@ pub fn at(base: usize, key: Rva) -> Option<usize> {
 #[inline]
 pub fn proven(token: FixedToken) -> Result<u32, &'static str> {
     if MODE.load(Ordering::Acquire) != SYNTHETIC {
-        return engine_executable::fixed_tokens::check(token);
+        return PROOF.get().map_or(Err(token.unproven()), |proof| proof(token));
     }
     match SYNTHETIC_FIXED_WITHHELD.try_with(Cell::get).ok().flatten() {
         Some(withheld) if withheld == token => Err(token.mismatch()),
@@ -312,18 +299,6 @@ thread_local! {
     static SYNTHETIC_WITHHELD: Cell<Option<Rva>> = const { Cell::new(None) };
     static FIXED_TAINT: Cell<Option<FixedToken>> = const { Cell::new(None) };
     static SYNTHETIC_FIXED_WITHHELD: Cell<Option<FixedToken>> = const { Cell::new(None) };
-    static SYNTHETIC_POSTERN: Cell<bool> = const { Cell::new(false) };
-}
-
-pub fn with_postern_1_20_2<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SYNTHETIC_POSTERN.set(self.0);
-        }
-    }
-    let _restore = Restore(SYNTHETIC_POSTERN.replace(true));
-    f()
 }
 
 pub fn with_synthetic_withheld<R>(key: Rva, f: impl FnOnce() -> R) -> R {

@@ -27,10 +27,10 @@ NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
 LONGEST = 23
 DEPTH = {"app-shell": 22, "viewer": 18, "viewer-foundation": 11, "views": 7, "dataset": 6, "native-*": 10}
-NATIVE_TEST_CLOSURE = {"native-*": 39, "native-air": 50}
+NATIVE_TEST_CLOSURE = {"native-*": 41, "native-air": 52}
 VISITORS = {"dashboard-text": 1, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
-ENGINE_LEAVES = {"engine-allocation", "engine-executable", "engine-heap", "engine-reference-values"}
+ENGINE_LEAVES = {"engine-allocation", "engine-availability", "engine-build", "engine-executable", "engine-heap", "engine-reference-values"}
 APP_SIDE = {"replay-derive", "dataset", "recorder-derive"}
 APP_SIDE_PREFIXES = ("dashboard", "viewer", "native-", "widget-", "app-", "recorder-derive-")
 

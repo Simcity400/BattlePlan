@@ -11,13 +11,13 @@ pub use design::*;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    cpdx_lexer,
     memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
     msvc_string,
     read,
     read_slice,
     walk::Outcome,
 };
+use engine_native_parts::cpdx_lexer;
 use engine_native_parts::cequipment_type;
 use crate::cgame_state;
 

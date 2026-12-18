@@ -12,7 +12,6 @@ doctest = false
 [features]
 
 [dependencies]
-engine-occupation.workspace = true
 engine-allocation.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true

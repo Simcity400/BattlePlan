@@ -30,26 +30,26 @@ pub fn read_into(
     let source = modifier
         .checked_add(ACCUMULATOR)
         .and_then(|address| {
-            engine_native_memory::cpdx_array::Array::read(memory, address, engine_native_parts::modifier_entry::STRIDE)
+            engine_native_memory::cpdx_array::Array::read(memory, address, crate::modifier_entry::STRIDE)
         })
         .ok_or("faction slot modifier entries unreadable or invalid")?;
-    crate::allocation::resize_default(&mut output.entries, source.count as usize)
+    engine_allocation::resize_default(&mut output.entries, source.count as usize)
         .map_err(|_| "faction slot modifier storage allocation failed")?;
     for (ordinal, entry) in output.entries.iter_mut().enumerate() {
         let address = source
-            .element(ordinal as u32, engine_native_parts::modifier_entry::STRIDE)
+            .element(ordinal as u32, crate::modifier_entry::STRIDE)
             .ok_or("faction slot modifier address overflow")?;
         let key = engine_native_memory::read(
             memory,
             address
-                .checked_add(engine_native_parts::modifier_entry::KEY)
+                .checked_add(crate::modifier_entry::KEY)
                 .ok_or("faction modifier key address overflow")?,
         )
         .ok_or("faction slot modifier key unreadable")?;
         let raw = engine_native_memory::read(
             memory,
             address
-                .checked_add(engine_native_parts::modifier_entry::VALUE)
+                .checked_add(crate::modifier_entry::VALUE)
                 .ok_or("faction modifier value address overflow")?,
         )
         .ok_or("faction slot modifier value unreadable")?;

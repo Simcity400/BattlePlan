@@ -15,7 +15,7 @@ test-support = ["engine-native-memory/test-support", "layout-fixtures"]
 
 [dependencies]
 engine-allocation.workspace = true
-engine-executable.workspace = true
+engine-reference-values.workspace = true
 engine-native-memory.workspace = true
 engine-sites.workspace = true
 game-base.workspace = true

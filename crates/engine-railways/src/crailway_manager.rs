@@ -17,17 +17,11 @@ pub mod selected_inputs;
 
 pub const VTABLE_RVA: Rva = Rva(0x029e_f450);
 
-pub const PROVINCE_INFO_TABLE: usize = 0x08;
+pub use engine_native_parts::crailway_manager_layout::{CONSTRUCTOR_RVA, DESTRUCTOR_RVA, LOAD_TOKEN_RVA, PROVINCE_INFO_STRIDE, PROVINCE_INFO_TABLE, SET_PROVINCE_ON_COOLDOWN_RVA, UPDATE_COOLDOWNS_RVA};
 #[cfg(test)]
 pub const PROVINCE_INFO_COUNT: usize = 0x14;
 pub const COOLDOWN_PROVINCES: usize = 0x20;
 pub const COOLDOWN_PROVINCE_COUNT: usize = 0x2c;
-pub const PROVINCE_INFO_STRIDE: usize = 8;
-pub const CONSTRUCTOR_RVA: Rva = Rva(0x00f0_51e0);
-pub const DESTRUCTOR_RVA: Rva = Rva(0x00f0_54c0);
-pub const LOAD_TOKEN_RVA: Rva = Rva(0x00f0_8180);
-pub const SET_PROVINCE_ON_COOLDOWN_RVA: Rva = Rva(0x00f0_7810);
-pub const UPDATE_COOLDOWNS_RVA: Rva = Rva(0x00f0_6fc0);
 
 pub fn movement_speed(
     memory: &impl Memory,

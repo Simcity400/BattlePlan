@@ -141,7 +141,7 @@ impl PosternLayout {
 
     #[inline]
     pub fn current(&'static self) -> &'static RecordLayout<'static> {
-        if engine_sites::postern_1_20_2() {
+        if engine_postern::postern_1_20_2() {
             &self.updated
         } else {
             &self.original

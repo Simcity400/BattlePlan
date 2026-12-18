@@ -8,7 +8,7 @@ use engine_native_memory::{
 };
 use engine_native_parts::cequipment_upgrade;
 use engine_native::cequipment_variant;
-use engine_native_politics::equipment_upgrade_entry;
+use engine_native_parts::equipment_upgrade_entry;
 
 pub const VTABLE_RVA: Rva = Rva(0x0283_f1b0);
 pub const ENTRIES: usize = 0x08;

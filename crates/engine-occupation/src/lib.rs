@@ -7,6 +7,5 @@ pub mod coccupation_law;
 pub mod cresistance;
 pub mod cstate_garrison_data;
 pub mod garrison_equipment_pool;
-pub mod pdx_robin_hood_bucket;
-pub mod pdx_robin_hood_table;
+pub use engine_native_memory::{pdx_robin_hood_bucket, pdx_robin_hood_table};
 pub mod required_equipment_row;

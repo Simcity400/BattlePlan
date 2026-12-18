@@ -6,7 +6,7 @@ pub const CONSTRUCTOR_RVA: Rva = Rva(0x00ce_f030);
 pub const TOKEN: usize = 0x08;
 pub const STATS_BASE: usize = 0x148;
 pub const MAX_STRENGTH_FACTOR: usize = STATS_BASE
-    + engine_executable::native_values::equipment_variant::MAX_STRENGTH_FACTOR_NATIVE * 8;
+    + engine_reference_values::native_values::equipment_variant::MAX_STRENGTH_FACTOR_NATIVE * 8;
 pub const BUILD_COST_IC: usize = 0x3b0;
 pub const MODULE_ADD_MULTIPLIERS: usize = 0x3c0;
 pub const MODULE_MULT_MULTIPLIERS: usize = 0x3e0;
@@ -33,7 +33,7 @@ pub const CONVERT_FROM_COUNT: usize = 0x4fc;
 pub const SECONDARY_CATEGORY_FLAGS: usize = 0x5a8;
 pub const MAX_MIL_FACTORIES: usize = 0x600;
 pub const MAX_NAV_FACTORIES: usize = 0x608;
-pub use engine_executable::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK, TRAIN_MASK};
+pub use engine_reference_values::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK, TRAIN_MASK};
 pub const NORMALIZE_FIRST_SELECTOR: u64 = 0x40;
 pub const NORMALIZE_FIRST_CLEAR: u64 = 0x181;
 pub const NORMALIZE_SECOND_SELECTOR: u64 = 0x80;

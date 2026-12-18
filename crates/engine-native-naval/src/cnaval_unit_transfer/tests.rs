@@ -1,5 +1,5 @@
 use super::*;
-use engine_native_naval::cstrategic_navy;
+use crate::cstrategic_navy;
 use engine_native_memory::memory::SliceMemory;
 use std::collections::BTreeMap;
 
@@ -202,7 +202,7 @@ fn transport_speed_joins_reciprocal_intel_and_scales_raw_before_effective_metada
 fn transport_static_definition_requires_derived_type_not_temporary_modifier() {
     let mut m = fixture();
     assert_eq!(movement_speed(&m, 0, 0x1000, 1, 0xd000), Ok(145_000));
-    for wrong_vtable in [0, crate::cmodifier::VTABLE_RVA.0 as u64] {
+    for wrong_vtable in [0, engine_native_parts::cmodifier::VTABLE_RVA.0 as u64] {
         m.word(0x16000, wrong_vtable);
         assert_eq!(
             movement_speed(&m, 0, 0x1000, 1, 0xd000),

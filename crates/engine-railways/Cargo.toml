@@ -15,17 +15,15 @@ doctest = false
 engine-allocation.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-politics.workspace = true
+engine-native-naval.workspace = true
 engine-native-air.workspace = true
 engine-sites.workspace = true
 engine-equipment.workspace = true
 engine-fixed-layout.workspace = true
 engine-native.workspace = true
-engine-naval-history.workspace = true
 game-base.workspace = true
 
 [dev-dependencies]
-engine-native-politics = { workspace = true, features = ["test-support"] }
 engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native-memory = { workspace = true, features = ["test-support"] }
 engine-native-air = { workspace = true, features = ["test-support"] }

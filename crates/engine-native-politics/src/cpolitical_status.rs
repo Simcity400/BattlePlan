@@ -7,7 +7,7 @@ use engine_native_parts::{cidea, cideology_group};
 use engine_sites::Rva;
 
 
-pub const PARTIES: usize = 0x20;
+pub use engine_native_parts::cpolitical_status_layout::PARTIES;
 pub const PARTY_COUNT: usize = 0x2c;
 pub const IDEAS: usize = 0x50;
 pub const IDEA_COUNT: usize = 0x5c;

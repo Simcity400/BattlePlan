@@ -68,7 +68,7 @@ pub fn command(args: Vec<OsString>) -> Result<(), String> {
         .find(|module| module.path.file_name() == Some(name))
         .ok_or("game module not found")?
         .base;
-    engine_sites::install_file(&file, &exe.sha256, base)
+    engine_sites::install_file(&file, &exe.sha256, base, engine_executable::fixed_tokens::check)
         .map_err(|w| w.to_string())?
         .layouts()
         .map_err(|withheld| format!("the movement oracle is withheld: {withheld}"))?;

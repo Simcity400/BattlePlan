@@ -15,7 +15,7 @@ use engine_native::{
     cstate,
 };
 use engine_native_parts::modifier_accumulator;
-use engine_native_politics::{cpolitical_party, cpolitical_status};
+use engine_native_parts::{cpolitical_party_layout as cpolitical_party, cpolitical_status_layout as cpolitical_status};
 use engine_sites::Rva;
 
 const ONE: i64 = 100_000;

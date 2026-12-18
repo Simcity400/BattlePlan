@@ -890,16 +890,16 @@ pub fn daily_record_demand(
 }
 
 pub fn lexical_key_demand(memory: &impl Memory, base: usize) -> Result<usize, &'static str> {
-    let address = engine_native_memory::cpdx_lexer::witness_address(base)?;
+    let address = engine_native_parts::cpdx_lexer::witness_address(base)?;
     let header = read::<[u8; 64]>(memory, address).ok_or("lexer witness unreadable")?;
-    let witness = engine_native_memory::cpdx_lexer::PreparedWitness::from_header(header)?;
+    let witness = engine_native_parts::cpdx_lexer::PreparedWitness::from_header(header)?;
     let mut longest = 0;
     for token in 0..=witness.maximum() {
         let address = witness
             .table()
             .checked_add(
                 (token as usize)
-                    .checked_mul(engine_native_memory::cpdx_lexer::TOKEN_NAME_STRIDE)
+                    .checked_mul(engine_native_parts::cpdx_lexer::TOKEN_NAME_STRIDE)
                     .ok_or("lexer key index overflow")?,
             )
             .ok_or("lexer key address overflow")?;

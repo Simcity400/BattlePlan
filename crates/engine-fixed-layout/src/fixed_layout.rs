@@ -1,5 +1,6 @@
 use engine_executable::fixed_tokens::FixedToken;
-use engine_native_memory::{Memory, cpdx_lexer, msvc_string, read};
+use engine_native_memory::{Memory, msvc_string, read};
+use engine_native_parts::cpdx_lexer;
 use engine_native_parts::modifier_definition as definition;
 
 pub use crate::build::FIXED_MODIFIER_GAP as GAP;

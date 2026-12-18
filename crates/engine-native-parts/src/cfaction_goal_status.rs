@@ -1,6 +1,7 @@
 
 use engine_sites::Rva;
-use engine_native_memory::{Memory, cgame_date, cpdx_array::Array, read};
+use crate::cgame_date;
+use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_allocation as allocation;
 
 pub const STATUS: usize = 0x620;

@@ -1,8 +1,8 @@
 
-use engine_native::cunit_leader::{CommanderLearningTrait, CommanderTrait};
+use crate::cunit_leader::{CommanderLearningTrait, CommanderTrait};
 use engine_native_memory::memory::Raw;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native::{ccharacter, cunit_leader};
+use crate::{ccharacter, cunit_leader};
 use engine_native_parts::{cnavy_leader, cunit_leader_skill, cunit_leader_trait};
 use engine_sites::Rva;
 
@@ -292,7 +292,7 @@ pub fn capture_presentation(
                 Ok(())
             })();
             let array = character.wrapping_add(ccharacter::PORTRAIT_DATA);
-            engine_native_politics::portrait_cache::settled(array, live, |image| {
+            crate::portrait_cache::settled(array, live, |image| {
                 let count = engine_native_memory::cpdx_array::Array::from_header(image.header, 0x38)
                     .ok_or("commander array invalid")?
                     .count as usize;
@@ -394,7 +394,7 @@ impl<M: Memory> Reader<'_, M> {
             vtable as usize,
             &[
                 cunit_leader::VTABLE_RVA,
-                engine_native::carmy_leader::VTABLE_RVA,
+                crate::carmy_leader::VTABLE_RVA,
                 cnavy_leader::VTABLE_RVA,
                 engine_native_parts::coperative_leader_layout::VTABLE_RVA,
             ],
@@ -1076,7 +1076,7 @@ mod tests {
                 b"portrait"
             );
         }
-        use engine_native_politics::portrait_cache::{
+        use crate::portrait_cache::{
             EntryImage,
             HolderImage,
             test_images,

@@ -252,14 +252,14 @@ fn world(shape: &Shape) -> Built {
         table + 0x29 * modifier_definition::STRIDE + modifier_definition::CATEGORY_MASK,
         5,
     );
-    let navy_manager = w.object(0x100, engine_native_naval::cstrategic_navy_manager::VTABLE_RVA.0);
+    let navy_manager = w.object(0x100, engine_native::cstrategic_navy_manager::VTABLE_RVA.0);
     w.u64(
         GAME + cgame_state::STRATEGIC_NAVY_MANAGER,
         navy_manager as u64,
     );
     let navies = w.alloc(slots * 8);
     w.array(
-        navy_manager + engine_native_naval::cstrategic_navy_manager::NAVIES,
+        navy_manager + engine_native::cstrategic_navy_manager::NAVIES,
         navies,
         slots as u32,
     );
@@ -291,17 +291,17 @@ fn world(shape: &Shape) -> Built {
             country + ccountry::FOG_NETWORK_TABLE_COUNT,
             u32::from(owner % 4 != 3),
         );
-        let navy = w.object(0x100, engine_native_naval::cstrategic_navy::VTABLE_RVA.0);
+        let navy = w.object(0x100, engine_native::cstrategic_navy::VTABLE_RVA.0);
         w.u64(
             navy + 8,
-            engine_native_naval::cstrategic_navy::SECONDARY_VTABLE_RVA.0 as u64,
+            engine_native::cstrategic_navy::SECONDARY_VTABLE_RVA.0 as u64,
         );
-        w.u32(navy + engine_native_naval::cstrategic_navy::OWNER, slot as u32);
+        w.u32(navy + engine_native::cstrategic_navy::OWNER, slot as u32);
         let regional = w.alloc(16);
         w.u64(regional, 700 + owner as u64);
         w.u64(regional + 8, 800 + owner as u64);
         w.array(
-            navy + engine_native_naval::cstrategic_navy::REGIONAL_OPERANDS,
+            navy + engine_native::cstrategic_navy::REGIONAL_OPERANDS,
             regional,
             2,
         );
@@ -335,17 +335,17 @@ fn world(shape: &Shape) -> Built {
     let mut intel_tables = Vec::new();
     let mut enemy_lists = Vec::new();
     for (index, (&country, &diplomacy)) in objects.iter().zip(&diplomacies).enumerate() {
-        let intel = w.object(0x100, engine_native_intelligence::ccountry_intel::VTABLE_RVA.0);
-        w.u32(intel + engine_native_intelligence::ccountry_intel::OWNER, owners[index]);
-        let rows = w.alloc(slots * engine_native_intelligence::country_intel_row::STRIDE);
+        let intel = w.object(0x100, engine_native::ccountry_intel::VTABLE_RVA.0);
+        w.u32(intel + engine_native::ccountry_intel::OWNER, owners[index]);
+        let rows = w.alloc(slots * engine_native::country_intel_row::STRIDE);
         for (other, &slot) in owners.iter().enumerate() {
             w.u64(
-                rows + slot as usize * engine_native_intelligence::country_intel_row::STRIDE
-                    + engine_native_intelligence::country_intel_row::NAVY,
+                rows + slot as usize * engine_native::country_intel_row::STRIDE
+                    + engine_native::country_intel_row::NAVY,
                 (index * 100 + other) as u64,
             );
         }
-        w.array(intel + engine_native_intelligence::ccountry_intel::DATA, rows, slots as u32);
+        w.array(intel + engine_native::ccountry_intel::DATA, rows, slots as u32);
         w.u64(country + ccountry::INTEL_TABLE, intel as u64);
         intel_tables.push(intel);
         let enemies: Vec<usize> = if index % 3 == 0 {
@@ -364,7 +364,7 @@ fn world(shape: &Shape) -> Built {
         );
         enemy_lists.push(enemies);
         w.put(
-            diplomacy + engine_native_politics::cdiplomacy_status::CAPITULATED,
+            diplomacy + engine_native::cdiplomacy_status::CAPITULATED,
             &[u8::from(index % 5 == 4)],
         );
     }

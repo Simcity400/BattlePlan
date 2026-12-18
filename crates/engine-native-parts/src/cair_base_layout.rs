@@ -7,3 +7,7 @@ pub const TYPE: u32 = 65;
 pub const HANDLE: usize = 0x08;
 
 pub const HOST_REFERENCE: usize = 0x60;
+
+pub const COUNTRY_CONTAINERS: usize = 0x30;
+
+pub const CAPACITY: usize = 0x78;

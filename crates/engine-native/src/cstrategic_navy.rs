@@ -5,7 +5,7 @@ use engine_native_memory::{
     read,
     walk::{Buffer, Outcome},
 };
-use engine_native::ccountry;
+use crate::ccountry;
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029e_f950);
@@ -238,7 +238,7 @@ pub fn access_modes_buffer(
     let result = (|| {
         let countries = ccountry::Reader::new(memory, base, game_state)?;
         let manager = game_state
-            .checked_add(engine_native::cgame_state::STRATEGIC_NAVY_MANAGER)
+            .checked_add(crate::cgame_state::STRATEGIC_NAVY_MANAGER)
             .and_then(|root| read::<u64>(memory, root))
             .and_then(|pointer| usize::try_from(pointer).ok())
             .filter(|&pointer| pointer != 0)
@@ -352,7 +352,7 @@ pub fn access_modes_buffer(
 #[cfg(test)]
 mod access_tests {
     use super::*;
-    use engine_native::cgame_state;
+    use crate::cgame_state;
     use crate::cstrategic_navy_manager as manager;
     use engine_native_memory::memory::SliceMemory;
 

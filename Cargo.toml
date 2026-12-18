@@ -337,6 +337,10 @@ widget-card = { path = "crates/widget-card" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
 engine-executable = { path = "crates/engine-executable" }
+engine-availability = { path = "crates/engine-availability" }
+engine-build = { path = "crates/engine-build" }
+engine-postern = { path = "crates/engine-postern" }
+engine-rva = { path = "crates/engine-rva" }
 synthetic-game = { path = "crates/synthetic-game" }
 engine-reference-values = { path = "crates/engine-reference-values" }
 content-reader-raids = { path = "crates/content-reader-raids" }

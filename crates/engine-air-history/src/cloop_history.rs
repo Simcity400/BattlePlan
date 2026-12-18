@@ -18,14 +18,7 @@ const SLOT_FIELD: [RecordField; 1] = [RecordField {
 const SLOT_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&SLOT_FIELD, 8).expect("valid record layout");
 
-pub const VTABLE_RVA: Rva = Rva(0x02a4_c388);
-pub const QUEUE: usize = 0x08;
-pub const DAILY_WINDOW: usize = 0x10;
-pub use engine_executable::native_values::air_history::DAILY_WINDOW_CAPACITY;
-pub const WINDOW: usize = 0x20;
-pub const SELF_REFERENCE: usize = 0x28;
-pub const ROLL_UP: usize = 0x30;
-pub const FIELD_COUNT: usize = 0x34;
+pub use engine_native_parts::cloop_history_layout::*;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

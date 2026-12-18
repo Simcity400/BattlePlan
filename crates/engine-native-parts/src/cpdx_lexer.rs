@@ -1,6 +1,6 @@
 
 use engine_sites::Rva;
-use crate::{Memory, msvc_string, read, read_slice, walk::Outcome};
+use engine_native_memory::{Memory, msvc_string, read, read_slice, walk::Outcome};
 use std::sync::atomic::{Ordering, compiler_fence};
 
 pub const INITIALIZED_RVA: Rva = Rva(0x0368f570);
@@ -386,7 +386,7 @@ impl TokenText {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::SliceMemory;
+    use engine_native_memory::memory::SliceMemory;
     use std::cell::Cell;
 
     struct WitnessMemory {

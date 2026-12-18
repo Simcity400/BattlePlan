@@ -210,14 +210,14 @@ pub fn read(
     } else {
         countries.resolve(crowd_country)?.canonical_slot
     };
-    let containers = array(memory, air_base, engine_native_air::cair_base::COUNTRY_CONTAINERS, 8)?;
+    let containers = array(memory, air_base, engine_native_parts::cair_base_layout::COUNTRY_CONTAINERS, 8)?;
     let container = ptr(memory, element(containers, slot, 8)?, 0)?;
     if container != 0 {
         auth(
             memory,
             base,
             container,
-            engine_native_air::ccountry_air_container::VTABLE_RVA,
+            engine_native_parts::ccountry_air_container::VTABLE_RVA,
         )?;
         row.container_present = 1;
         row.base_crowding = field(memory, container, 0xd8)?;

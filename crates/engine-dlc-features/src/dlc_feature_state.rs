@@ -1,5 +1,5 @@
 
-use engine_sites::Rva;
+use engine_rva::Rva;
 pub const MASK_RVA: Rva = Rva(0x033d_d698);
 #[cfg(test)]
 pub const EQUIPMENT_LOSSES_FEATURE: u32 = 3;

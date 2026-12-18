@@ -2309,6 +2309,7 @@ dependencies = [
  "engine-executable",
  "engine-native-intelligence",
  "engine-native-memory",
+ "engine-native-parts",
  "replay-data",
  "replay-frame",
  "replay-identity",
@@ -5139,6 +5140,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-availability"
+version = "0.1.0"
+
+[[package]]
+name = "engine-build"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+]
+
+[[package]]
 name = "engine-characters"
 version = "0.1.0"
 dependencies = [
@@ -5198,7 +5210,7 @@ version = "0.1.0"
 dependencies = [
  "engine-executable",
  "engine-reference-values",
- "engine-sites",
+ "engine-rva",
  "test-unify",
 ]
 
@@ -5211,7 +5223,6 @@ dependencies = [
  "engine-native",
  "engine-native-memory",
  "engine-native-parts",
- "engine-native-politics",
  "engine-sites",
  "test-unify",
 ]
@@ -5230,7 +5241,6 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-peace",
- "engine-production",
  "engine-sites",
  "game-base",
  "test-unify",
@@ -5240,6 +5250,8 @@ dependencies = [
 name = "engine-executable"
 version = "0.1.0"
 dependencies = [
+ "engine-availability",
+ "engine-build",
  "engine-executable",
  "engine-reference-values",
  "iced-x86",
@@ -5271,7 +5283,6 @@ dependencies = [
  "engine-native",
  "engine-native-memory",
  "engine-native-politics",
- "engine-research",
  "engine-sites",
  "test-unify",
 ]
@@ -5329,7 +5340,6 @@ dependencies = [
  "engine-native-intelligence",
  "engine-native-memory",
  "engine-native-parts",
- "engine-occupation",
  "engine-sites",
  "test-unify",
 ]
@@ -5338,7 +5348,6 @@ dependencies = [
 name = "engine-land-inputs"
 version = "0.1.0"
 dependencies = [
- "engine-air-history",
  "engine-allocation",
  "engine-deployment",
  "engine-executable",
@@ -5384,11 +5393,8 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-projects",
- "engine-railways",
- "engine-research",
  "engine-resources",
  "engine-sites",
- "engine-stability",
  "test-unify",
 ]
 
@@ -5420,7 +5426,6 @@ dependencies = [
  "engine-native-air",
  "engine-native-memory",
  "engine-native-parts",
- "engine-native-politics",
  "engine-sites",
  "game-base",
  "test-unify",
@@ -5433,7 +5438,6 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "engine-native",
- "engine-native-air",
  "engine-native-intelligence",
  "engine-native-memory",
  "engine-native-parts",
@@ -5448,12 +5452,9 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "engine-native",
- "engine-native-intelligence",
  "engine-native-land",
  "engine-native-memory",
- "engine-native-naval",
  "engine-native-parts",
- "engine-native-politics",
  "engine-sites",
  "test-unify",
 ]
@@ -5466,7 +5467,8 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "engine-native-memory",
- "engine-sites",
+ "engine-postern",
+ "engine-rva",
  "game-base",
  "test-unify",
 ]
@@ -5478,11 +5480,9 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "engine-native",
- "engine-native-air",
  "engine-native-memory",
  "engine-native-naval",
  "engine-native-parts",
- "engine-native-politics",
  "engine-sites",
  "test-unify",
 ]
@@ -5495,6 +5495,7 @@ dependencies = [
  "engine-executable",
  "engine-native",
  "engine-native-memory",
+ "engine-reference-values",
  "engine-sites",
  "game-base",
  "test-unify",
@@ -5523,13 +5524,10 @@ dependencies = [
  "engine-executable",
  "engine-native",
  "engine-native-air",
- "engine-native-intelligence",
  "engine-native-memory",
  "engine-native-naval",
  "engine-native-parts",
- "engine-native-politics",
  "engine-sites",
- "engine-stability",
  "game-base",
  "test-unify",
 ]
@@ -5561,6 +5559,10 @@ dependencies = [
  "engine-sites",
  "test-unify",
 ]
+
+[[package]]
+name = "engine-postern"
+version = "0.1.0"
 
 [[package]]
 name = "engine-power-balance"
@@ -5598,7 +5600,6 @@ name = "engine-projects"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "engine-characters",
  "engine-executable",
  "engine-native",
  "engine-native-memory",
@@ -5615,17 +5616,16 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "engine-executable",
- "engine-intelligence",
  "engine-native",
  "engine-native-air",
  "engine-native-intelligence",
  "engine-native-land",
  "engine-native-memory",
  "engine-native-parts",
+ "engine-native-politics",
  "engine-projects",
  "engine-resources",
  "engine-sites",
- "engine-stability",
  "game-base",
  "test-unify",
 ]
@@ -5644,8 +5644,6 @@ dependencies = [
  "engine-native-memory",
  "engine-native-naval",
  "engine-native-parts",
- "engine-native-politics",
- "engine-naval-history",
  "engine-sites",
  "game-base",
  "test-unify",
@@ -5664,7 +5662,6 @@ name = "engine-research"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "engine-characters",
  "engine-executable",
  "engine-governance-tests",
  "engine-native",
@@ -5684,12 +5681,14 @@ dependencies = [
  "engine-executable",
  "engine-native",
  "engine-native-memory",
- "engine-native-naval",
  "engine-native-parts",
- "engine-native-politics",
  "engine-sites",
  "test-unify",
 ]
+
+[[package]]
+name = "engine-rva"
+version = "0.1.0"
 
 [[package]]
 name = "engine-scripts"
@@ -5709,7 +5708,12 @@ dependencies = [
 name = "engine-sites"
 version = "0.1.0"
 dependencies = [
+ "engine-availability",
+ "engine-build",
  "engine-executable",
+ "engine-postern",
+ "engine-reference-values",
+ "engine-rva",
  "test-unify",
 ]
 

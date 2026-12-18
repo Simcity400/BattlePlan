@@ -1,5 +1,5 @@
 
-use crate::{Memory, read};
+use engine_native_memory::{Memory, read};
 use engine_sites::Rva;
 
 pub const NEXT_ID_RVA: Rva = Rva(0x030f_f228);
@@ -81,7 +81,7 @@ impl AllocationCounters {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::SliceMemory;
+    use engine_native_memory::memory::SliceMemory;
 
     struct Globals<'a> {
         bytes: &'a [u8],

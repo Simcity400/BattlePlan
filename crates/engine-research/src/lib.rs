@@ -1,5 +1,5 @@
 
-use engine_characters::cscientist;
+use engine_native_parts::cscientist;
 use engine_executable::modifier_keys;
 use engine_allocation as allocation;
 use engine_projects::nproject_cprogram_status;

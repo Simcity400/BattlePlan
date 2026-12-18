@@ -22,10 +22,7 @@ engine-deployment.workspace = true
 engine-focus.workspace = true
 engine-native.workspace = true
 engine-projects.workspace = true
-engine-railways.workspace = true
-engine-research.workspace = true
 engine-resources.workspace = true
-engine-stability.workspace = true
 
 [dev-dependencies]
 engine-native-politics = { workspace = true, features = ["test-support"] }

@@ -1,6 +1,6 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use crate::nproject_cprogram as program;
-use engine_characters::{cscientist, scientist_skill_entry};
+use engine_native_parts::{cscientist, scientist_skill_entry};
 use engine_native_parts::{
     cbuilding,
     cbuilding_template,

@@ -863,7 +863,7 @@ pub fn visit_sources<const TERMINAL: bool>(
     if air_base != 0 {
         auth(memory, base, air_base, engine_native_parts::cair_base_layout::VTABLE_RVA)?;
         row.air_base = field(memory, air_base, engine_native_parts::cair_base_layout::HANDLE)?;
-        row.air_base_maximum = field(memory, air_base, engine_native_air::cair_base::CAPACITY)?;
+        row.air_base_maximum = field(memory, air_base, engine_native_parts::cair_base_layout::CAPACITY)?;
     }
     let equipment = add(ship, engine_native::cship::EQUIPMENT_POOL)?;
     let variants = engine_native::cequipment_variant::pool::entries(memory, base, equipment)?;

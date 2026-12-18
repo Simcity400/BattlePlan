@@ -16,15 +16,14 @@ use engine_native::{
     cprovince,
     cweather_manager::{self, region_weather as sweather_per_region},
 };
-use engine_native_intelligence::{ccountry_intel, country_intel_row};
-use engine_native_politics::cdiplomacy_status;
+use engine_native::{ccountry_intel, cdiplomacy_status, country_intel_row};
 use engine_native_parts::{
     cstatic_modifier,
     cstrategic_region,
     modifier_accumulator,
     modifier_definition,
 };
-use engine_native_naval::{cstrategic_navy, cstrategic_navy_manager};
+use crate::{cstrategic_navy, cstrategic_navy_manager};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transfer {
@@ -76,8 +75,8 @@ const MAXIMUM_TOTAL_RVA: Rva = Rva(0x033e_1d68);
 const MINIMUM_INTEL_RVA: Rva = Rva(0x033e_1000);
 const MAXIMUM_INTEL_RVA: Rva = Rva(0x033e_1088);
 const INTEL_REDUCTION_RVA: Rva = Rva(0x033e_2200);
-const SPEED_TOKEN: u32 = crate::modifier_keys::NAVAL_SPEED_FACTOR;
-const REDUCTION_TOKEN: u32 = crate::modifier_keys::NAVAL_MINES_EFFECT_REDUCTION;
+const SPEED_TOKEN: u32 = engine_executable::modifier_keys::NAVAL_SPEED_FACTOR;
+const REDUCTION_TOKEN: u32 = engine_executable::modifier_keys::NAVAL_MINES_EFFECT_REDUCTION;
 const P: i64 = 100_000;
 
 fn at(pointer: usize, offset: usize) -> Result<usize, &'static str> {

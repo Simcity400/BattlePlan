@@ -436,7 +436,7 @@ fn transport_intel_lane(
     target: usize,
     target_country: engine_native_memory::country_identity::Country,
 ) -> Result<i64, &'static str> {
-    use engine_native_intelligence::{ccountry_intel, country_intel_row};
+    use engine_native::{ccountry_intel, country_intel_row};
     let raw = field::<i32>(memory, target, ccountry_intel::OWNER)?;
     if raw <= 0 {
         return Ok(0);
@@ -473,10 +473,10 @@ fn transport_context(
     terms: &mut Vec<TransportTerm>,
     start: usize,
 ) -> Result<ContextRow, &'static str> {
-    use engine_native_intelligence::ccountry_intel;
-    use engine_native_politics::cdiplomacy_status;
+    use engine_native::ccountry_intel;
+    use engine_native::cdiplomacy_status;
     use engine_native::cweather_manager::{self, region_weather as sweather_per_region};
-    use engine_native_naval::cstrategic_navy_manager;
+    use engine_native::cstrategic_navy_manager;
     use engine_native_parts::{
         cstatic_modifier,
         cstrategic_region,

@@ -2,7 +2,7 @@ use engine_native_parts::cdiplomacy_status_layout::{OWNED_WARGOALS, ENEMY_COUNTR
 use engine_native_parts::cdiplomacy_status_layout::{VTABLE_RVA, COUNTRY};
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
-use engine_native::{ccountry, cwar_relation::goals as cwar_goal};
+use crate::{ccountry, cwar_relation::goals as cwar_goal};
 use engine_sites::Rva;
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00d9_6000);
@@ -174,7 +174,7 @@ fn read_capitulation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native::cgame_state;
+    use crate::cgame_state;
     use engine_native_memory::memory::SliceMemory;
 
     const BASE: usize = 0x0001_4000_0000;

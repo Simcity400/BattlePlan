@@ -6,7 +6,7 @@ use engine_native_memory::{
     read,
     walk::Outcome,
 };
-use engine_native::ccountry;
+use crate::ccountry;
 use crate::country_intel_row;
 use engine_sites::Rva;
 
@@ -436,7 +436,7 @@ fn copy_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native::cgame_state;
+    use crate::cgame_state;
     use engine_native_memory::memory::SliceMemory;
 
     const BASE: usize = 0;

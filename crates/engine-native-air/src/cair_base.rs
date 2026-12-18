@@ -1,4 +1,5 @@
 use engine_native_parts::cair_base_layout::{HOST_REFERENCE, VTABLE_RVA};
+pub use engine_native_parts::cair_base_layout::{CAPACITY, COUNTRY_CONTAINERS};
 
 use engine_native_memory::{
     Memory,
@@ -109,12 +110,10 @@ pub fn carrier_host_name_demand(
 
 pub const SIZE: usize = 0x90;
 pub const INCOMING_WINGS: usize = 0x18;
-pub const COUNTRY_CONTAINERS: usize = 0x30;
 pub const COUNTRY_CONTAINERS_COUNT: usize = 0x3c;
 pub const REGISTERED_CONTAINERS: usize = 0x48;
 pub const STATE: usize = 0x68;
 pub const PROVINCE: usize = 0x70;
-pub const CAPACITY: usize = 0x78;
 pub const KIND: usize = 0x7c;
 pub const CREATE_COUNTRY_CONTAINER_RVA: Rva = Rva(0x00ca_8ca0);
 pub const REGISTER_POOL_RVA: Rva = Rva(0x00ca_9250);

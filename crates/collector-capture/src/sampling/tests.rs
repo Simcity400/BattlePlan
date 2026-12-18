@@ -223,9 +223,9 @@ fn the_daily_hour_stores_both_id_counters_and_later_hours_compare_by_handle_type
     struct Counterset(i32, u32);
     impl Memory for Counterset {
         fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            let bytes = if address == engine_native_memory::save_allocation_counters::NEXT_ID_RVA.0 {
+            let bytes = if address == engine_native_parts::save_allocation_counters::NEXT_ID_RVA.0 {
                 self.0.to_le_bytes()
-            } else if address == engine_native_memory::save_allocation_counters::ID_COUNTER_RVA.0 {
+            } else if address == engine_native_parts::save_allocation_counters::ID_COUNTER_RVA.0 {
                 self.1.to_le_bytes()
             } else {
                 return false;
