@@ -169,8 +169,6 @@ pub fn kind_of(kind: &str) -> Option<&'static str> {
 pub const NEWS_KIND: &str = NEWS_EVENT;
 
 impl FeedEntry {
-    // War and subject relations are inferred from snapshots. At the opening hour
-    // they describe the starting position. Dispatched events have their own evidence.
     pub fn is_event_since(&self, first: i32) -> bool {
         self.hour > first || !matches!(self.kind, WAR_STARTED | BECAME_SUBJECT)
     }
@@ -859,7 +857,6 @@ fn faction_flags(moments: &mut [Moment], beside: &Beside<'_>, labels: &Labels, h
     }
     let (runs, _) = crate::idea_timelines::replay(slice, hour);
     for moment in changes {
-        // A departure names the faction the actor belonged to just before the change.
         let at = if moment.kind == FACTION_LEFT { moment.hour.saturating_sub(1) } else { moment.hour };
         let Some(actor) = moment.side else { continue };
         let Some(member) = runs.iter().find(|run| run.key == actor && run.start <= at && run.end.is_none_or(|end| at <= end)) else { continue };

@@ -482,7 +482,6 @@ fn noise(p: vec2f, seed: u32) -> f32 {
 }
 
 fn dithered(col: vec4f, px: vec2f) -> vec4f {
-    // At pure black the negative half of the noise clips, lifting the surface.
     if (all(col.rgb == vec3f(0.0))) {
         return col;
     }

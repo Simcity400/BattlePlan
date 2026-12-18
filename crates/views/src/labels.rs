@@ -280,8 +280,6 @@ impl Labels {
         }
     }
 
-    /// Membership is indexed by country, but all members share the faction's
-    /// recorded name and leader flag. Index those cells by faction instead.
     pub fn factions(members: &Arc<State>) -> Labels {
         let table = &members.table;
         let Some(faction) = table.column(dataset::factions::FACTION.key) else { return Labels::default() };

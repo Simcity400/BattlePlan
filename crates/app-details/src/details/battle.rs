@@ -1383,7 +1383,6 @@ impl Battles {
     pub fn set_reduced(&mut self, reduced: bool) {
         if reduced && !self.reduced {
             for held in self.held.values_mut().filter(|held| held.fading) {
-                // Finish active mark fades before the next scene patch.
                 held.scene.advance(f32::MAX);
             }
         }

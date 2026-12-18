@@ -115,7 +115,6 @@ pub(super) fn feedback(ui: &egui::Ui, kit: &kit_ui::Kit, nodes: &mut [super::Nod
         live.hover_phase = if live.dim || live.pressed || snap {
             target
         } else if live.hovered != was.hovered {
-            // Time before the pointer crossed this control belongs to the old state.
             was.hover_phase
         } else {
             target.clamp(was.hover_phase - step, was.hover_phase + step)
@@ -286,7 +285,6 @@ impl Menu<'_> {
             let Kind::SlidingSegment { from, started } = *self.prev_kind(slider)? else { return None };
             (from, started)
         } else {
-            // A second click starts where the indicator was actually painted.
             let from = relative(slider).or_else(|| relative(id.with(was)))?;
             (from, self.ui.input(|i| i.time))
         };

@@ -878,8 +878,6 @@ pub fn foot(model: &TimeChartModel, state: &ChartState) -> widget_core::frame::F
         return Foot::total(crate::months::total(model, state.drill, window_of(model, state.zoom)));
     }
     let unit = spec.unit.as_deref();
-    // A measure such as "Fielded Manpower" already names its unit. Use the
-    // same words as the toolbar so the frame can show them once at any width.
     let line_unit = unit.map(|unit| match spec.measure.strip_suffix(unit) {
         Some(prefix) if prefix.ends_with(' ') => spec.measure.as_ref(),
         _ => unit,

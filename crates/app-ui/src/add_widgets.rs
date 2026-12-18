@@ -186,7 +186,6 @@ pub fn listing<'c, 'a>(cards: &'c [Card<'a>], query: &str, filter: &Filter, plac
             _ => groups.push((card.category, vec![card])),
         }
     }
-    // A widget's own name takes priority over a match in another widget's measures.
     let query = query.trim();
     if !query.is_empty() {
         for (_, cards) in &mut groups {
@@ -238,8 +237,6 @@ struct Previews {
     maps: Vec<(egui::Rect, egui::Rect)>,
 }
 
-// Dashboard scenes and map textures are separate layers. Both follow the
-// exact sheet being painted, including the last frame retained during exit.
 pub fn previews(ctx: &egui::Context, kit: &Kit, menus: &[crate::menu::Sheet], map: Option<&MapStill>) -> Vec<Preview> {
     let mut sheets = menus.iter();
     let Some(picker) = sheets.find(|m| m.id == picker_id()) else {
@@ -250,7 +247,6 @@ pub fn previews(ctx: &egui::Context, kit: &Kit, menus: &[crate::menu::Sheet], ma
     for preview in &mut previews.widgets {
         preview.opacity = picker.opacity;
     }
-    // Dashboard scenes are raised above the menu layer. Clip them like the map texture.
     for sheet in sheets.filter(|sheet| sheet.opacity > 0.0) {
         let cover = crate::menu::egui_rect(sheet.rect());
         previews.widgets.retain_mut(|preview| {
@@ -786,7 +782,9 @@ fn preview_slot(m: &mut Menu<'_>, key: Id, card: &Card<'_>, available: bool, sti
         m.inside(at, |m| match still {
             Some(MapStill::Shown { .. }) => {}
             Some(MapStill::Drawing) => m.note(MAP_DRAWING),
-            Some(MapStill::Failed(why)) => m.note(&format!("{MAP_NO_STILL}: {why}")),
+            Some(MapStill::Failed(why)) => {
+                m.status(key.with("map error"), &crate::components::Status::failed(MAP_NO_STILL).reason(why));
+            }
             None => m.icon(card.glyph(), c.catalogue_preview_glyph_size, c.overlay_quiet_ink, false),
         });
     } else {

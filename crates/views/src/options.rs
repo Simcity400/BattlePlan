@@ -5,7 +5,6 @@ use dataset::{Descriptor, State};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionKind {
-    /// The primary metric selector in the widget toolbar. Stored as a regular choice.
     Measure { choices: &'static [(&'static str, &'static str)], default: &'static str },
     Choice { choices: &'static [(&'static str, &'static str)], default: &'static str },
     Toggle { default: bool },

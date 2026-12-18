@@ -15,7 +15,6 @@ pub struct Paint<'a> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Live {
     pub hovered: bool,
-    /// Animated pointer feedback, independent of hit testing and keyboard focus.
     pub hover_amount: Option<f32>,
     pub pressed: bool,
     pub ring: bool,

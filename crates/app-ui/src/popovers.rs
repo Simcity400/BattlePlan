@@ -1320,7 +1320,6 @@ fn choice_option(m: &mut Menu<'_>, label: &str, choices: &[(&str, &str)], defaul
     let labels: Vec<&str> = choices.iter().map(|(_, shown)| *shown).collect();
     let menu_id = Id::new(("choice menu", label));
     let c = m.kit.c;
-    // Reserve the reset affordance even while following a default, so choosing a value keeps the same control.
     let reset = if inherit.is_some() { c.calendar_dot_size + m.kit.icon_button().hit + c.button_gap + c.button_gap } else { 0.0 };
     let inset = c.widget_menu_pad + m.kit.row().pad_x;
     let room = c.widget_settings_width - inset - inset - reset;

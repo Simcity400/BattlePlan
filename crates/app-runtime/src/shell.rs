@@ -1079,8 +1079,6 @@ impl ChoiceRows {
 
     fn new(choices: &views::Choices, state: Arc<dataset::State>, members: Option<Arc<dataset::State>>) -> Self {
         let mut rows = views::choices::listed(choices, &state);
-        // The list retains dissolved factions. Supply flags only for leaders
-        // recorded in the membership snapshot at the displayed hour.
         if let Some(members) = &members {
             let labels = views::series::Labels::factions(members);
             for row in &mut rows {
@@ -2861,7 +2859,6 @@ impl Shell {
     }
 
     fn set_interface_scale(&mut self, next: f32) {
-        // Pointer events are in interface points. The physical cursor can stay still through a zoom.
         if next != self.pixels_per_point && let Some(at) = &mut self.routing.pointer {
             *at = (at.to_vec2() * (self.pixels_per_point / next)).to_pos2();
         }

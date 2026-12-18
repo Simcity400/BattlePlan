@@ -122,7 +122,6 @@ fn date_column(hour: i32, size: Size) -> String {
 }
 
 fn date_width(size: Size, cx: &Ctx<'_>) -> f32 {
-    // In the feed's label font May takes more space than Sep, even with tabular figures.
     let sample = if size >= Size::Medium { "30 May 1948" } else { "30 May '48" };
     cx.text.width(sample, &cx.ty(TypeRole::Label)).ceil()
 }

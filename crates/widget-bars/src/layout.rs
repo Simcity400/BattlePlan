@@ -1875,8 +1875,6 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let least_w = if flag_least > 0.0 { flag_least + st.ordered_name_pad } else { 0.0 };
     let wanted = |room: f32| {
         if spec.require_names {
-            // A country flag alone cannot distinguish its country from its faction.
-            // Let the label share the space between the preferred and minimum plot widths.
             let plot = f32::midpoint(named_keep(room), keep);
             names_w.min((room - plot).max(0.0)).max(header.ceil())
         } else if flag_names && (!cx.names || names_w <= 0.0 || least_w.ceil() > room - named_keep(room)) {

@@ -867,7 +867,6 @@ impl BarsBuilder {
         self
     }
 
-    /// A leader's flag identifies the country, but its faction still needs a name.
     pub fn require_names(&mut self) -> &mut Self {
         self.spec.require_names = true;
         self

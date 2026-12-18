@@ -43,8 +43,6 @@ fn reserve(ctx: &egui::Context) -> usize {
     })
 }
 
-// Retain only the painted sheet on exit. Its controls leave the focus and
-// pointer paths as soon as their owner stops building them.
 #[derive(Clone)]
 struct Fade {
     id: Id,
