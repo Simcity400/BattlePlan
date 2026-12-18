@@ -1,6 +1,6 @@
 use content_reader_layers::{ResolvedLayers, script_files};
 use content_reader_parser::{fields::invalid, parser::c_string};
-use content_reader_script::{key_names::KeyNames, native::{self, Shape}};
+use content_reader_script::{key_names::{KeyNames, KeyNamesSource}, native::{self, Shape}};
 use std::io;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,10 +67,11 @@ pub fn parse(input: &[u8], names: &KeyNames) -> io::Result<Locations> {
     })
 }
 
-pub fn read(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<Locations> {
+pub fn read(layers: &ResolvedLayers, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Locations> {
+    let names = names(layers)?;
     let mut all = Locations::default();
     for path in script_files::paths(layers, "common/strategic_locations/", Some(".txt"))? {
-        match parse(&path.read(layers)?, names) {
+        match parse(&path.read(layers)?, &**names) {
             Ok(file) => all.locations.extend(file.locations),
             Err(why) => {
                 all.gap.get_or_insert_with(|| format!("{path}: {why}"));

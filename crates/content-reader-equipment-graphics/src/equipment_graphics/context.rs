@@ -65,7 +65,7 @@ impl Content {
                 .map(|row| u32::from(row.id))
                 .collect();
         Ok(Self {
-            continent_by_state: states::read(layers, defines, provinces, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))?
+            continent_by_state: states::read(layers, defines, provinces, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?
                 .0
                 .definitions()
                 .iter()

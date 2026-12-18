@@ -2396,7 +2396,7 @@ impl Document {
                         decode,
                     )
                 })?;
-                let states = content_reader_states::states::read(layers, &defines, &map.definitions, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))?;
+                let states = content_reader_states::states::read(layers, &defines, &map.definitions, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
                 let adjacencies = content_reader_map::adjacencies::read(layers)?;
                 Ok((Arc::new(border_assets), states, adjacencies))
             });
@@ -2577,7 +2577,7 @@ impl Document {
                 dag.add(&[], move || {
                     let _stage = viewer_runtime::load_record::stage("wave1.adjacency_icons");
                     let mut warning = None;
-                    let icons = match content_reader_map::adjacency_rules::read(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read)) {
+                    let icons = match content_reader_map::adjacency_rules::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)) {
                         Ok(rules) => {
                             viewer_map_icons::adjacency_icons::AdjacencyIcons::new(&rules, defines)
                                 .with_build(gv)

@@ -106,7 +106,7 @@ fn sites(
     roster: &mesh::Roster,
 ) -> io::Result<(Sites, BTreeMap<String, usize>)> {
     let types = content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read)?;
-    let (states, _) = content_reader_states::states::read(layers, defines, &map.definitions, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))?;
+    let (states, _) = content_reader_states::states::read(layers, defines, &map.definitions, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
     let provinces = ProvinceMap {
         width: map.width,
         height: map.height,

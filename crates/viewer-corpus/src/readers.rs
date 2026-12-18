@@ -514,7 +514,7 @@ fn interface(
     {
         log.typed("abilities", abilities.warnings);
     }
-    log.read("ambient", || content_reader_map::ambient::read(layers, &**layers.key_names(content_reader_defines::defines::read)?));
+    log.read("ambient", || content_reader_map::ambient::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)));
     (interface, localisation)
 }
 
@@ -542,9 +542,9 @@ fn map(
     defines: Option<&Defines>,
     decode: content_reader_image::native::Decode,
 ) -> Map {
-    let map = log.read("map", || content_reader_map::map::load(layers, &**layers.key_names(content_reader_defines::defines::read)?));
+    let map = log.read("map", || content_reader_map::map::load(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)));
     log.read("map.country_colors", || {
-        content_reader_map::map::read_country_colors(layers, &**layers.key_names(content_reader_defines::defines::read)?)
+        content_reader_map::map::read_country_colors(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     });
     let terrain = log.read("terrain", || content_reader_map::terrain::read(layers));
     match &terrain {
@@ -563,7 +563,7 @@ fn map(
     let regions = regions.map(|database| database.regions);
     log.read("adjacencies", || content_reader_map::adjacencies::read(layers));
     if let Some(rules) = log.read("adjacency_rules", || {
-        content_reader_map::adjacency_rules::read(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))
+        content_reader_map::adjacency_rules::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     }) {
         for rule in &rules {
             if let Some(why) = &rule.unsupported {
@@ -585,7 +585,7 @@ fn map(
         content_reader_map::positions::read_buildings(layers)
     });
     let graph = log.read("province_graph", || {
-        content_reader_map::province_graph::ProvinceGraph::read(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))
+        content_reader_map::province_graph::ProvinceGraph::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     });
     if let Some((graph, _)) = &graph {
         for ((from, to), why) in &graph.unavailable {
@@ -713,7 +713,7 @@ fn map(
         };
     };
     let states = read_states(log, || {
-        content_reader_states::states::read(layers, defines, &data.definitions, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))
+        content_reader_states::states::read(layers, defines, &data.definitions, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     });
     match states {
         Some(states) => {
@@ -892,7 +892,7 @@ fn units(
         }
     }
     if let Some((_, warnings)) = log.read("division_names", || {
-        content_reader_division_names::division_names::read::<content_reader_parser::Diagnostic>(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))
+        content_reader_division_names::division_names::read::<content_reader_parser::Diagnostic>(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     }) {
         log.typed("division_names", warnings);
     }

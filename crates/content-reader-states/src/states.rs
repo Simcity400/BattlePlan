@@ -627,7 +627,7 @@ pub fn read<P>(
     layers: &ResolvedLayers,
     defines: &Defines,
     provinces: &BTreeMap<u32, P>,
-    names: KeyNamesSource<'_>,
+    names: KeyNamesSource<'_, ResolvedLayers>,
 ) -> io::Result<(States, Vec<crate::Diagnostic>)> {
     read_with_diagnostics(layers, defines, provinces, names).map(|(states, notes)| {
         (
@@ -641,7 +641,7 @@ pub fn read_with_diagnostics<P>(
     layers: &ResolvedLayers,
     defines: &Defines,
     provinces: &BTreeMap<u32, P>,
-    names: KeyNamesSource<'_>,
+    names: KeyNamesSource<'_, ResolvedLayers>,
 ) -> io::Result<(States, Vec<Diagnostic>)> {
     let maximum = defines.int32("NBuildings", "MAX_BUILDING_LEVELS")?;
     let counted = province_count(provinces);
@@ -662,9 +662,9 @@ pub fn read_with_diagnostics<P>(
     }).map(|value| value.as_ref().clone())
 }
 
-fn read_templates(layers: &ResolvedLayers, max_building_levels: i32, counted: u32, names: KeyNamesSource<'_>) -> io::Result<(States, Vec<Diagnostic>)> {
+fn read_templates(layers: &ResolvedLayers, max_building_levels: i32, counted: u32, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<(States, Vec<Diagnostic>)> {
     let resources = resources(layers)?;
-    let names = names()?;
+    let names = names(layers)?;
     let paths = script_files::paths(layers, DIRECTORY, Some(".txt"))?;
     let parsed = content_reader_layers::parallel::map(&paths, |listed| {
         let context = Context {

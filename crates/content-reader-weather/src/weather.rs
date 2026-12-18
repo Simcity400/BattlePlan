@@ -417,10 +417,14 @@ fn read_weather(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<native::Re
     })
 }
 
-pub fn temperature_ranges(layers: &ResolvedLayers, identifiers: Identifiers) -> io::Result<TemperatureRanges> {
+pub fn temperature_ranges(
+    layers: &ResolvedLayers,
+    identifiers: impl FnOnce(&ResolvedLayers, &[&str]) -> io::Result<Identifiers>,
+) -> io::Result<TemperatureRanges> {
     let document = read_weather(layers)?;
     let ranges = read_ranges(&document, "temperature", &TEMPERATURE_MODIFIERS)
         .map_err(|error| invalid(format!("{PATH}: {error}")))?;
+    let identifiers = identifiers(layers, &TEMPERATURE_MODIFIERS)?;
     let mut out = std::array::from_fn(|slot| TemperatureRange {
         lower: ranges[slot][0],
         upper: ranges[slot][1],

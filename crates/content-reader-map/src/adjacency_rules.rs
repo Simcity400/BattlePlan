@@ -236,7 +236,7 @@ enum Node {
 
 enum TriggerNames<'a> {
     None,
-    Lazy(KeyNamesSource<'a>),
+    Lazy(&'a ResolvedLayers, KeyNamesSource<'a, ResolvedLayers>),
 }
 
 fn trigger_registry_status() -> Option<Result<(), String>> {
@@ -295,13 +295,13 @@ fn parse_inner(input: &[u8], names: TriggerNames<'_>) -> io::Result<Vec<Adjacenc
                     return Shape::Unsettled(withheld);
                 }
                 match names {
-                    TriggerNames::Lazy(source) => {
+                    TriggerNames::Lazy(layers, source) => {
                         let shaper = shaper
                             .get_or_insert_with(|| content_reader_script::trigger_grammar::Shaper::new(None));
                         if shaper.needs_names(target, field) {
                             let loaded = lazy_names.get_or_init(|| {
                                 key_names_tables_status()?;
-                                match source() {
+                                match source(layers) {
                                     Ok(names) => Ok(names),
                                     Err(error)
                                         if !content_reader_parser::fields::is_content_error(
@@ -496,16 +496,16 @@ pub fn map_file(map: &DefaultMap, key: &str) -> io::Result<String> {
     })
 }
 
-pub fn read(layers: &ResolvedLayers, names: KeyNamesSource<'_>) -> io::Result<Vec<AdjacencyRule>> {
+pub fn read(layers: &ResolvedLayers, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Vec<AdjacencyRule>> {
     read_map(layers, &crate::terrain::read_default_map(layers)?, names)
 }
 
-pub fn read_map(layers: &ResolvedLayers, map: &DefaultMap, names: KeyNamesSource<'_>) -> io::Result<Vec<AdjacencyRule>> {
+pub fn read_map(layers: &ResolvedLayers, map: &DefaultMap, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<Vec<AdjacencyRule>> {
     let path = map_file(map, "adjacency_rules")?;
     let bytes = layers
         .read(&path)
         .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?;
-    parse_inner(&bytes, TriggerNames::Lazy(names)).map_err(|error| {
+    parse_inner(&bytes, TriggerNames::Lazy(layers, names)).map_err(|error| {
         if content_reader_parser::fields::is_content_error(&error) {
             invalid(format!("{path}: {error}"))
         } else if error.kind() == io::ErrorKind::Interrupted {

@@ -31,11 +31,11 @@ pub struct Crossing {
 }
 
 impl ProvinceGraph {
-    pub fn read(layers: &ResolvedLayers, names: KeyNamesSource<'_>) -> io::Result<(Self, ProvinceGeometry)> {
+    pub fn read(layers: &ResolvedLayers, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<(Self, ProvinceGeometry)> {
         Self::read_shared(layers, names).map(|(graph, geometry)| (graph, geometry.as_ref().clone()))
     }
 
-    pub fn read_shared(layers: &ResolvedLayers, names: KeyNamesSource<'_>) -> io::Result<(Self, Arc<ProvinceGeometry>)> {
+    pub fn read_shared(layers: &ResolvedLayers, names: KeyNamesSource<'_, ResolvedLayers>) -> io::Result<(Self, Arc<ProvinceGeometry>)> {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("province_graph/v1");
         hasher.update_fixed(&layers.context_digest());

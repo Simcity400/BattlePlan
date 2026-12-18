@@ -25,7 +25,7 @@ pub struct KeyNames {
 
 pub type SharedKeyNames = std::sync::Arc<dyn std::ops::Deref<Target = KeyNames> + Send + Sync>;
 
-pub type KeyNamesSource<'a> = &'a (dyn Fn() -> std::io::Result<SharedKeyNames> + Sync);
+pub type KeyNamesSource<'a, L> = &'a (dyn Fn(&L) -> std::io::Result<SharedKeyNames> + Sync);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Point {

@@ -1,6 +1,5 @@
 use content_reader_mesh::mesh::MeshProducts as _;
 use content_reader_layers::ResolvedLayers;
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use content_reader_map::ambient;
 use content_reader_image::IndexedImage;
 use content_reader_image::native::Decode;
@@ -74,7 +73,7 @@ impl FrameAssets {
         heights: &IndexedImage,
         warnings: &mut Vec<String>,
     ) -> io::Result<Self> {
-        let (types, refused_scripts) = ambient::read(layers, &**layers.key_names(content_reader_defines::defines::read)?)?;
+        let (types, refused_scripts) = ambient::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
         warnings.extend(refused_scripts.into_iter().map(|note| format!("Map frame ambient objects: {note}")));
         let triggers = facts.triggers.map_err(io::Error::other)?;
         let world =

@@ -2,7 +2,6 @@ use crate::witness::ContentReads;
 use dashboard_text::triggers::{LeaderRoles, SurrenderLimits};
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
 use content_reader_map::map::MapData;
 use std::{
     collections::BTreeMap,
@@ -50,7 +49,7 @@ impl Loader {
     }
 
     pub fn map(&self) -> io::Result<MapData> {
-        self.result(self.layers.key_names(content_reader_defines::defines::read).and_then(|names| content_reader_map::map::load(&self.reader(&self.layers, "map"), &names)))
+        self.result(content_reader_map::map::load(&self.reader(&self.layers, "map"), &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)))
     }
 
     pub fn terrain(
@@ -301,7 +300,7 @@ impl TriggerLoader {
         self.checked(content_reader_states::states::read(
             &self.layers,
             defines,
-            &map.definitions, &content_reader_key_names::key_name_products::key_names_source(&self.layers, content_reader_defines::defines::read),
+            &map.definitions, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read),
         ))
     }
 
@@ -311,7 +310,7 @@ impl TriggerLoader {
         Result<content_reader_map::province_graph::ProvinceGraph, String>,
         Arc<content_reader_map::province_geometry::ProvinceGeometry>,
     )> {
-        let result = self.checked(match content_reader_map::province_graph::ProvinceGraph::read_shared(&self.layers, &content_reader_key_names::key_name_products::key_names_source(&self.layers, content_reader_defines::defines::read)) {
+        let result = self.checked(match content_reader_map::province_graph::ProvinceGraph::read_shared(&self.layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)) {
             Ok((graph, geometry)) => Ok((Ok(graph), geometry)),
             Err(error) => content_reader_map::province_geometry::ProvinceGeometry::shared(&self.layers).map(|geometry| (Err(error.to_string()), geometry)),
         })?;

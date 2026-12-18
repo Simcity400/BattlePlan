@@ -1151,7 +1151,7 @@ impl Decoded {
     fn states(&self, from: &dyn Holder) -> Result<&States, String> {
         let defines = self.defines(from)?;
         let provinces = self.provinces(from)?;
-        self.read(from, &self.states, "state definitions", |layers| content_reader_states::states::read(layers, defines, provinces, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read)).map(|(states, _)| states))
+        self.read(from, &self.states, "state definitions", |layers| content_reader_states::states::read(layers, defines, provinces, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)).map(|(states, _)| states))
     }
 
     pub fn buildings(&self, from: &dyn Holder) -> Result<&Buildings, String> {
@@ -1734,7 +1734,7 @@ impl Decoded {
             let _loading = from.loading_guard();
             let built = (|| {
                 let layers = from.layers()?;
-                scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(&layers, content_reader_defines::defines::read)))?
+                scripted(from, || content_reader_division_names::division_names::read_directories::<String>(&layers, &content_reader_division_names::division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)))?
                     .map(|(database, _)| Arc::new(database))
                     .map_err(|error| format!("Division name groups unavailable: {error}"))
             })();

@@ -317,7 +317,7 @@ impl CachedContent {
         let division_names = alongside(threads, || {
             content_reader_division_names::division_names::read_directories::<String>(
                 layers,
-                &content_reader_division_names::division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read),
+                &content_reader_division_names::division_names::DIRECTORIES, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read),
             )
         });
         let politics = alongside(threads, || politics::PoliticsContent::read(layers));

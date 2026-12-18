@@ -16,7 +16,7 @@ use crate::{
 };
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<Content> {
-    let (graph, geometry) = ProvinceGraph::read(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))?;
+    let (graph, geometry) = ProvinceGraph::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
     read_with(layers, &graph, &geometry)
 }
 

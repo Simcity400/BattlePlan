@@ -129,7 +129,7 @@ fn read_state_templates(
 )> {
     let provinces = content_reader_map::map::load_definitions(layers)?;
     let (states, warnings) =
-        content_reader_states::states::read_with_diagnostics(layers, defines, &provinces, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))?;
+        content_reader_states::states::read_with_diagnostics(layers, defines, &provinces, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
     let names = states
         .definitions()
         .iter()

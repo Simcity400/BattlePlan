@@ -178,13 +178,12 @@ impl PreloadedCombatExtras {
                     super::naval_terrain::Content::load(layers, defines, terrain)
                         .map_err(|error| error.to_string())
                 });
-                let temperature = content_reader_politics::static_modifiers::read_identifiers(layers, &content_reader_weather::weather::TEMPERATURE_MODIFIERS)
-                    .and_then(|identifiers| content_reader_weather::weather::temperature_ranges(layers, identifiers))
+                let temperature = content_reader_weather::weather::temperature_ranges(layers, content_reader_politics::static_modifiers::read_identifiers)
                     .map_err(|error| error.to_string());
                 let province_weather =
                     content_reader_weather::weather::province_modifier_rules(layers)
                         .map_err(|error| error.to_string());
-                let required_rules = content_reader_map::adjacency_rules::read(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))
+                let required_rules = content_reader_map::adjacency_rules::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
                     .map(RequiredRules::new)
                     .map_err(|error| error.to_string());
                 (
@@ -1008,7 +1007,7 @@ impl CombatContent {
             .with_inventories(traits.clone(), sub_units.as_ref(), scripted)
             .with_country_leader_traits(country_leader_traits.clone());
         let (division_names, mut warnings) =
-            content_reader_division_names::division_names::read(layers, &content_reader_key_names::key_name_products::key_names_source(layers, content_reader_defines::defines::read))?;
+            content_reader_division_names::division_names::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
         let (commander_tooltips, skills) = super::commander_tooltips::Content::load(
             layers,
             defines,
