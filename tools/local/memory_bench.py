@@ -213,8 +213,16 @@ def _seed_startup_caches(src_data, dst_data):
             shutil.copy2(src, dst)
 
 
-def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
-    budget = load_budget()
+def _seed_pages(src_data, dst_data, pages):
+    """Install a pages file as the one the app reads from `dst_data`, in the app folder a run made under `src_data`."""
+    (folder,) = [found for found in src_data.iterdir() if found.is_dir()]
+    target = dst_data / folder.name
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(pages, target / "pages.json")
+
+
+def run_bench(exe, recording, page, size, out_dir, game=None, user=None, judged=True, pages=None):
+    budget = load_budget() if judged else {}
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -225,6 +233,8 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
     _run_script(exe, out_dir / "warmup", warmup_steps, size, game=game, user=user)
     _seed_startup_caches(out_dir / "warmup" / "data", out_dir / "library" / "data")
     _seed_startup_caches(out_dir / "warmup" / "data", out_dir / "campaign" / "data")
+    if pages is not None:
+        _seed_pages(out_dir / "warmup" / "data", out_dir / "campaign" / "data", pages)
 
     library_steps = [
         {"scratch": str(out_dir / "library")},
@@ -237,12 +247,18 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
     ]
     lib = _run_script(exe, out_dir / "library", library_steps, size, game=game, user=user)
 
+    turn = {"frames": {"count": 1, "dt": 1 / 60}}
     campaign_steps = [
         {"scratch": str(out_dir / "campaign")},
         {"say": "PHASE:analytics_idle"},
         "wait-input",
         {"app": {"Go": "Analytics"}},
         {"app": {"Pages": {"Show": page}}},
+        turn,
+        {"app": {"Load": str(recording)}},
+        "settle",
+        turn,
+        "settle",
         {"until-pictured": {"name": "analytics_idle", "seconds": 60.0}},
         {"frames": {"count": 10, "dt": 1 / 60}},
         "settle",
@@ -274,15 +290,7 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
         {"say": "MARK:after_map"},
         "wait-input",
     ]
-    campaign = _run_script(
-        exe,
-        out_dir / "campaign",
-        campaign_steps,
-        size,
-        recording=recording,
-        game=game,
-        user=user,
-    )
+    campaign = _run_script(exe, out_dir / "campaign", campaign_steps, size, game=game, user=user)
 
     scenarios = {
         "library": lib["marks"]["library"],
@@ -292,7 +300,7 @@ def run_bench(exe, recording, page, size, out_dir, game=None, user=None):
         "after_map": campaign["marks"]["after_map"],
     }
     passed = True
-    for name in ("library", "analytics_idle", "analytics_play", "after_map", "map_open"):
+    for name in ("library", "analytics_idle", "analytics_play", "after_map", "map_open") if judged else ():
         entry = scenarios[name]
         pws = _mib(entry["private_ws"])
         com = _mib(entry["commit"])

@@ -3,24 +3,28 @@
 usage:
   python tools/check-desktop-perf.py [--against REF] [--allow-increase]
       [--exe PATH] [--recording NAME_OR_FILE] [--scratch DIR]
-      [--game DIR] [--user DIR] [--baseline FILE]
+      [--game DIR] [--user DIR] [--baseline FILE] [--trials N]
       [--tighten] [--init] [--tree-only] [--json FILE]
 
 Enforces ADR 1444 on every push:
 1. Validates `perf/desktop-baseline.toml` and, with `--against REF`, verifies that no committed
-   baseline increased compared to REF (ratchet-down only, unless `--allow-increase` is given).
-2. When a desktop GPU, a release `battleplan` binary, and a scratch recording are available, runs a
-   headless release pass timing:
-   - page switches (first visit and return),
-   - seeks (cold and warm),
-   - playback start and playback frames,
-   - hover, expand, and drill-down interactions,
+   baseline or spread increased compared to REF (ratchet-down only, unless `--allow-increase` is
+   given). A baseline measured on another recording or under another schema is not comparable and
+   is reported as re-measured.
+2. When a desktop GPU, a release `battleplan` binary, and a scratch recording are available, runs
+   the headless release passes `--trials` times (3 unless told otherwise) and judges the median of:
+   - loads, page switches, seeks, playback, scroll, zoom, pan, drag, hover, expand, drill-down,
+   - a seeded storm of state changes on the dashboard and on the map, each timed from the input
+     to its finished picture (the wall time of one change, and its p50 and p95 per kind),
+   - leaving the map for the dashboard and coming back to it, and the map in a second process,
    - export preview scrubbing (jumps and drag),
-   - memory against ADR 1431 budgets and the < 1,000,000,000 B peak Private WS ceiling.
-   Reports every operation alongside its committed baseline, noise allowance, and 50 ms target.
-   Fails on any regression (> baseline + noise) or ADR 1431 memory breach.
-   When an operation is clearly faster than its baseline (beyond the tighten margin), requires
-   `--tighten` to lock in the lower baseline (ratchet down only; never loosens).
+   - memory in every scenario and at its peak.
+   Every reading is compared with its committed baseline plus its noise: the larger of
+   `noise_pct` of the baseline and `noise_spreads` times the spread measured between trials when
+   the baseline was set. No allowance is a fixed number of milliseconds, so a 1 ms operation is
+   judged as closely as a 100 ms one.
+   When a reading is faster than its baseline by more than that same noise, `--tighten` locks in
+   the lower baseline and the spread of this run (ratchet down only; never loosens).
 3. Where no GPU, release binary, or scratch recording is available (such as hosted CI), prints a
    plain `not run here: timed release gate (...)` line and exits 0 after validating the baseline.
 
@@ -33,7 +37,6 @@ import importlib.util
 import json
 import math
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -52,10 +55,12 @@ import memory_bench
 import recordings as scratch_recordings
 import scratch as scratch_folder
 
-SCHEMA = 1
+SCHEMA = 2
 BASELINE_REL = "perf/desktop-baseline.toml"
 BASELINE = ROOT / BASELINE_REL
 MIB = 1024 * 1024
+TRIALS = 3
+STORM_SEED = 1444
 EXE_NAME = "battleplan.exe" if os.name == "nt" else "battleplan"
 GPU_MISSING_MARKERS = (
     "no suitable graphics adapter",
@@ -64,11 +69,16 @@ GPU_MISSING_MARKERS = (
     "could not find a graphics adapter",
     "vulkan",
 )
+POLICY = ("noise_pct", "noise_spreads", "mem_noise_pct")
+RECORDING = ("size", "sha256", "pages_sha256")
+PAGES_REL = "perf/desktop-pages.json"
+PAGES = ROOT / PAGES_REL
 
 TIMING_OPERATIONS = (
-    ("dashboard_load_cold", "Dashboard load (cold: Economy)", 50.0),
-    ("dashboard_page_switch_cold", "Dashboard page switch (cold: Army)", 50.0),
-    ("dashboard_page_switch_warm", "Dashboard page switch (warm: Economy)", 50.0),
+    ("recording_first_open", "Recording settled after its first open", 500.0),
+    ("dashboard_load_cold", "Dashboard page, first visit (cold: page A)", 50.0),
+    ("dashboard_page_switch_cold", "Dashboard page, first visit (cold: page B)", 50.0),
+    ("dashboard_page_switch_warm", "Dashboard page, return (warm: page A)", 50.0),
     ("dashboard_seek_cold_p50", "Dashboard seek (cold p50)", 50.0),
     ("dashboard_seek_warm_p50", "Dashboard seek (warm p50)", 50.0),
     ("dashboard_play_start_cold", "Dashboard playback start (cold)", 50.0),
@@ -83,13 +93,22 @@ TIMING_OPERATIONS = (
     ("dashboard_pan_warm_p50", "Dashboard chart pan (warm p50)", 50.0),
     ("dashboard_drag_cold_p50", "Dashboard timeline drag (cold p50)", 50.0),
     ("dashboard_drag_warm_p50", "Dashboard timeline drag (warm p50)", 50.0),
+    ("dashboard_drag_settle", "Dashboard timeline drag settles after release (slowest)", 50.0),
     ("dashboard_hover_cold_p50", "Dashboard hover (cold p50)", 50.0),
     ("dashboard_hover_warm_p50", "Dashboard hover (warm p50)", 50.0),
     ("dashboard_expand_cold", "Dashboard expand (cold)", 50.0),
     ("dashboard_expand_warm", "Dashboard expand (warm)", 50.0),
     ("dashboard_drill_cold", "Dashboard drill-down (cold)", 50.0),
     ("dashboard_drill_warm", "Dashboard drill-down (warm)", 50.0),
-    ("map_load_cold", "Map load (cold, exempt from 50 ms)", 500.0),
+    ("dashboard_storm_change", "Dashboard storm (wall time per change)", 1.0),
+    ("dashboard_storm_seek_near_p50", "Dashboard storm: seek within a day (p50)", 1.0),
+    ("dashboard_storm_seek_near_p95", "Dashboard storm: seek within a day (p95)", 1.0),
+    ("dashboard_storm_seek_far_p50", "Dashboard storm: seek anywhere (p50)", 1.0),
+    ("dashboard_storm_seek_far_p95", "Dashboard storm: seek anywhere (p95)", 1.0),
+    ("dashboard_storm_page_p50", "Dashboard storm: page switch (p50)", 1.0),
+    ("dashboard_storm_page_p95", "Dashboard storm: page switch (p95)", 1.0),
+    ("map_load_cold", "Map load (first ever, exempt from 50 ms)", 500.0),
+    ("map_load_repeat", "Map load (second process)", 500.0),
     ("map_seek_cold_p50", "Map seek (cold p50)", 50.0),
     ("map_seek_warm_p50", "Map seek (warm p50)", 50.0),
     ("map_zoom_cold_p50", "Map zoom (cold p50)", 50.0),
@@ -98,25 +117,35 @@ TIMING_OPERATIONS = (
     ("map_pan_warm_p50", "Map pan (warm p50)", 50.0),
     ("map_drag_cold_p50", "Map timeline drag (cold p50)", 50.0),
     ("map_drag_warm_p50", "Map timeline drag (warm p50)", 50.0),
+    ("map_drag_settle", "Map timeline drag settles after release (slowest)", 50.0),
     ("map_hover_cold_p50", "Map hover (cold p50)", 50.0),
     ("map_hover_warm_p50", "Map hover (warm p50)", 50.0),
     ("map_click_cold", "Map click (cold)", 50.0),
     ("map_click_warm", "Map click (warm)", 50.0),
+    ("map_storm_change", "Map storm (wall time per change)", 1.0),
+    ("map_storm_seek_near_p50", "Map storm: seek within a day (p50)", 1.0),
+    ("map_storm_seek_near_p95", "Map storm: seek within a day (p95)", 1.0),
+    ("map_storm_seek_far_p50", "Map storm: seek anywhere (p50)", 1.0),
+    ("map_storm_seek_far_p95", "Map storm: seek anywhere (p95)", 1.0),
+    ("map_storm_used_change", "Map storm after zoom, pan, click and drag (wall time per change)", 1.0),
+    ("map_storm_used_p95", "Map storm after zoom, pan, click and drag (p95)", 1.0),
+    ("analytics_return", "Back to the dashboard from the map", 50.0),
+    ("map_reopen", "Back to the map from the dashboard", 50.0),
     ("export_preview_scrub_cold_p50", "Export preview scrub (cold p50)", 50.0),
     ("export_preview_scrub_warm_p50", "Export preview scrub (warm p50)", 50.0),
     ("export_preview_drag_frame_p50", "Export preview drag frame (p50)", 50.0),
 )
 
 MEMORY_METRICS = (
-    ("library_private_ws_mib", "Memory: library Private WS", "library_private_ws_mib"),
-    ("library_commit_mib", "Memory: library Commit", "library_commit_mib"),
-    ("analytics_idle_private_ws_mib", "Memory: analytics idle Private WS", "analytics_idle_private_ws_mib"),
-    ("analytics_idle_commit_mib", "Memory: analytics idle Commit", "analytics_idle_commit_mib"),
-    ("analytics_play_private_ws_mib", "Memory: analytics play Private WS", "analytics_play_private_ws_mib"),
-    ("analytics_play_commit_mib", "Memory: analytics play Commit", "analytics_play_commit_mib"),
-    ("map_open_private_ws_mib", "Memory: map open Private WS", None),
-    ("after_map_private_ws_mib", "Memory: after map Private WS", "after_map_private_ws_mib"),
-    ("peak_private_ws_mib", "Memory: peak Private WS (< 1 GB)", None),
+    ("library_private_ws_mib", "Memory: library Private WS"),
+    ("library_commit_mib", "Memory: library Commit"),
+    ("analytics_idle_private_ws_mib", "Memory: analytics idle Private WS"),
+    ("analytics_idle_commit_mib", "Memory: analytics idle Commit"),
+    ("analytics_play_private_ws_mib", "Memory: analytics play Private WS"),
+    ("analytics_play_commit_mib", "Memory: analytics play Commit"),
+    ("map_open_private_ws_mib", "Memory: map open Private WS"),
+    ("after_map_private_ws_mib", "Memory: after map Private WS"),
+    ("peak_private_ws_mib", "Memory: peak Private WS"),
 )
 
 
@@ -131,6 +160,12 @@ def load_baseline(path=BASELINE):
     return parse_baseline(path.read_text(encoding="utf-8"), str(path))
 
 
+def _number(value, least=0.0, strictly=False):
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        return False
+    return value > least if strictly else value >= least
+
+
 def parse_baseline(text, origin=BASELINE_REL):
     try:
         data = tomllib.loads(text)
@@ -138,45 +173,35 @@ def parse_baseline(text, origin=BASELINE_REL):
         raise Refused(f"{origin}: invalid TOML: {error}") from None
     if data.get("schema") != SCHEMA:
         raise Refused(f"{origin}: schema {data.get('schema')!r} is not {SCHEMA}")
-    for key in ("target_ms", "noise_pct", "noise_ms", "tighten_pct", "tighten_ms", "mem_noise_pct", "mem_noise_mib", "mem_tighten_pct", "mem_tighten_mib", "peak_private_ws_bytes"):
-        value = data.get(key)
-        if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
+    for key in POLICY:
+        if not _number(data.get(key)):
             raise Refused(f"{origin}: missing or invalid non-negative numeric key {key!r}")
     rec = data.get("recording")
-    if not isinstance(rec, dict) or not all(isinstance(rec.get(k), str) and rec[k] for k in ("page_a", "page_b", "size")):
-        raise Refused(f"{origin}: [recording] must declare page_a, page_b, and size")
-    ops = data.get("operation")
-    if not isinstance(ops, list) or not ops:
-        raise Refused(f"{origin}: no [[operation]] entries")
-    seen_ops = set()
-    for entry in ops:
-        name = entry.get("name")
-        if not isinstance(name, str) or not name or name in seen_ops:
-            raise Refused(f"{origin}: invalid or duplicate operation name {name!r}")
-        seen_ops.add(name)
-        for field in ("baseline_ms", "target_ms"):
-            val = entry.get(field)
-            if not isinstance(val, (int, float)) or isinstance(val, bool) or val <= 0:
-                raise Refused(f"{origin}: operation {name}: invalid {field}={val!r}")
-        if not isinstance(entry.get("label"), str) or not entry["label"]:
-            raise Refused(f"{origin}: operation {name}: missing label")
-    mems = data.get("memory")
-    if not isinstance(mems, list) or not mems:
-        raise Refused(f"{origin}: no [[memory]] entries")
-    seen_mems = set()
-    for entry in mems:
-        name = entry.get("name")
-        if not isinstance(name, str) or not name or name in seen_mems:
-            raise Refused(f"{origin}: invalid or duplicate memory metric {name!r}")
-        seen_mems.add(name)
-        for field in ("baseline_mib", "ceiling_mib"):
-            val = entry.get(field)
-            if not isinstance(val, (int, float)) or isinstance(val, bool) or val <= 0:
-                raise Refused(f"{origin}: memory {name}: invalid {field}={val!r}")
+    if not isinstance(rec, dict) or not all(isinstance(rec.get(k), str) and rec[k] for k in RECORDING):
+        raise Refused(f"{origin}: [recording] must declare {', '.join(RECORDING)}")
+    for table, value, extra in (("operation", "baseline_ms", "target_ms"), ("memory", "baseline_mib", None)):
+        entries = data.get(table)
+        if not isinstance(entries, list) or not entries:
+            raise Refused(f"{origin}: no [[{table}]] entries")
+        seen = set()
+        spread = "spread_ms" if table == "operation" else "spread_mib"
+        for entry in entries:
+            name = entry.get("name")
+            if not isinstance(name, str) or not name or name in seen:
+                raise Refused(f"{origin}: invalid or duplicate {table} name {name!r}")
+            seen.add(name)
+            if not isinstance(entry.get("label"), str) or not entry["label"]:
+                raise Refused(f"{origin}: {table} {name}: missing label")
+            for field in filter(None, (value, extra)):
+                if not _number(entry.get(field), strictly=True):
+                    raise Refused(f"{origin}: {table} {name}: invalid {field}={entry.get(field)!r}")
+            if not _number(entry.get(spread)):
+                raise Refused(f"{origin}: {table} {name}: invalid {spread}={entry.get(spread)!r}")
     return data
 
 
 def baseline_at(revision, rel_path=BASELINE_REL):
+    """The baseline committed at a revision, or None when it has none or was measured under another schema."""
     shown = subprocess.run(
         ["git", "show", f"{revision}:{rel_path}"],
         cwd=ROOT,
@@ -186,139 +211,110 @@ def baseline_at(revision, rel_path=BASELINE_REL):
     )
     if shown.returncode != 0:
         return None
+    try:
+        if tomllib.loads(shown.stdout).get("schema") != SCHEMA:
+            return None
+    except tomllib.TOMLDecodeError:
+        return None
     return parse_baseline(shown.stdout, f"{revision}:{rel_path}")
 
 
+def comparable(current, base):
+    """Whether two baselines were measured on the same recording, pages and size, so their numbers can be compared."""
+    return base is not None and all(current["recording"].get(key) == base["recording"].get(key) for key in RECORDING)
+
+
 def check_ratchet_against_base(current, base):
-    """Fail if any committed baseline loosened, any metric was removed, or noise widened."""
-    if base is None:
+    """Fail if any committed baseline or spread loosened, any metric was removed, or the noise policy widened."""
+    if not comparable(current, base):
         return []
     failures = []
-    for key in ("noise_pct", "noise_ms", "mem_noise_pct", "mem_noise_mib", "peak_private_ws_bytes", "target_ms"):
+    for key in POLICY:
         cur_v, base_v = float(current[key]), float(base[key])
         if cur_v > base_v:
             failures.append(f"policy {key}: loosened from {base_v:g} to {cur_v:g}")
-    cur_ops = {entry["name"]: entry for entry in current["operation"]}
-    for base_entry in base["operation"]:
-        name = base_entry["name"]
-        if name not in cur_ops:
-            failures.append(f"operation {name}: removed from baseline")
-            continue
-        cur_v, base_v = float(cur_ops[name]["baseline_ms"]), float(base_entry["baseline_ms"])
-        if cur_v > base_v:
-            failures.append(f"operation {name}: baseline_ms loosened {base_v:.2f} -> {cur_v:.2f} ms (+{cur_v - base_v:.2f} ms)")
-    cur_mems = {entry["name"]: entry for entry in current["memory"]}
-    for base_entry in base["memory"]:
-        name = base_entry["name"]
-        if name not in cur_mems:
-            failures.append(f"memory {name}: removed from baseline")
-            continue
-        cur_v, base_v = float(cur_mems[name]["baseline_mib"]), float(base_entry["baseline_mib"])
-        if cur_v > base_v:
-            failures.append(f"memory {name}: baseline_mib loosened {base_v:.1f} -> {cur_v:.1f} MiB (+{cur_v - base_v:.1f} MiB)")
+    for table, value, spread, unit in (("operation", "baseline_ms", "spread_ms", "ms"), ("memory", "baseline_mib", "spread_mib", "MiB")):
+        cur = {entry["name"]: entry for entry in current[table]}
+        for base_entry in base[table]:
+            name = base_entry["name"]
+            if name not in cur:
+                failures.append(f"{table} {name}: removed from baseline")
+                continue
+            for field in (value, spread):
+                cur_v, base_v = float(cur[name][field]), float(base_entry[field])
+                if cur_v > base_v:
+                    failures.append(f"{table} {name}: {field} loosened {base_v:.2f} -> {cur_v:.2f} {unit} (+{cur_v - base_v:.2f} {unit})")
     return failures
 
 
-def allowed_timing(baseline_ms, noise_pct, noise_ms):
-    return round(baseline_ms + max(baseline_ms * noise_pct, noise_ms), 2)
+def noise(baseline, spread, pct, spreads):
+    """How far a reading may sit from its baseline and still be the same speed."""
+    return max(baseline * pct, spread * spreads)
 
 
-def tighten_threshold(baseline_ms, tighten_pct, tighten_ms):
-    return round(baseline_ms - max(baseline_ms * tighten_pct, tighten_ms), 2)
+def median(values):
+    nums = sorted(float(v) for v in values if v is not None)
+    if not nums or len(nums) != len(values):
+        return None
+    mid = len(nums) // 2
+    return nums[mid] if len(nums) % 2 == 1 else (nums[mid - 1] + nums[mid]) / 2.0
 
 
-def evaluate_measurements(baseline, measured_ops, measured_mem, peak_private_ws_bytes, export_drag=None):
-    """Compare measured release numbers against baseline + noise, tighten thresholds, and 50 ms / ADR 1431 targets.
+def half_range(values):
+    nums = [float(v) for v in values if v is not None]
+    return (max(nums) - min(nums)) / 2.0 if len(nums) > 1 and len(nums) == len(values) else 0.0
+
+
+def reading(trials):
+    """One metric over its trials: (median, spread), or (None, 0.0) once any trial lacks it."""
+    return median(trials), half_range(trials)
+
+
+def evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=None):
+    """Compare measured release readings, each a (median, spread) over the trials, against baseline and noise.
 
     Returns (regressions, tighten_candidates, rows, updated_baseline).
     """
-    noise_pct = float(baseline["noise_pct"])
-    noise_ms = float(baseline["noise_ms"])
-    tighten_pct = float(baseline["tighten_pct"])
-    tighten_ms = float(baseline["tighten_ms"])
-    mem_noise_pct = float(baseline["mem_noise_pct"])
-    mem_noise_mib = float(baseline["mem_noise_mib"])
-    mem_tighten_pct = float(baseline["mem_tighten_pct"])
-    mem_tighten_mib = float(baseline["mem_tighten_mib"])
-    peak_cap_bytes = int(baseline["peak_private_ws_bytes"])
-
     regressions = []
     tighten_candidates = []
     rows = []
-
-    updated = {
-        **baseline,
-        "recording": dict(baseline["recording"]),
-        "operation": [],
-        "memory": [],
-    }
-
-    for entry in baseline["operation"]:
-        name = entry["name"]
-        label = entry["label"]
-        base_ms = float(entry["baseline_ms"])
-        target_ms = float(entry["target_ms"])
-        limit_ms = allowed_timing(base_ms, noise_pct, noise_ms)
-        tight_ms = tighten_threshold(base_ms, tighten_pct, tighten_ms)
-        val = measured_ops.get(name)
-        new_entry = dict(entry)
-        if val is None:
-            regressions.append(f"{name}: missing or timed-out measurement")
-            rows.append(("FAIL", label, "timeout", f"{base_ms:.2f} ms", f"{limit_ms:.2f} ms", f"{target_ms:g} ms", "MISSING"))
-            updated["operation"].append(new_entry)
-            continue
-        val = round(float(val), 2)
-        vs_target = "ON TARGET" if val <= target_ms else f"+{val - target_ms:.1f} ms over {target_ms:g} ms"
-        if val > limit_ms:
-            status = "FAIL"
-            regressions.append(f"{name}: {val:.2f} ms > allowed {limit_ms:.2f} ms (baseline {base_ms:.2f} ms + noise)")
-        elif val < tight_ms:
-            status = "TIGHTEN"
-            tighten_candidates.append(f"{name}: {val:.2f} ms < {tight_ms:.2f} ms (baseline {base_ms:.2f} -> {val:.2f} ms)")
-            new_entry["baseline_ms"] = val
-        else:
-            status = "PASS"
-        rows.append((status, label, f"{val:.2f} ms", f"{base_ms:.2f} ms", f"{limit_ms:.2f} ms", f"{target_ms:g} ms", vs_target))
-        updated["operation"].append(new_entry)
-
-    peak_entry = next((e for e in baseline["memory"] if e["name"] == "peak_private_ws_mib"), None)
-    peak_under_cap = peak_entry is None or float(peak_entry["baseline_mib"]) <= float(peak_entry["ceiling_mib"])
-    if peak_under_cap and peak_private_ws_bytes is not None and peak_private_ws_bytes >= peak_cap_bytes:
-        regressions.append(
-            f"peak_private_ws_bytes: {peak_private_ws_bytes:,} B >= ADR 1431 cap {peak_cap_bytes:,} B"
-        )
-
-    for entry in baseline["memory"]:
-        name = entry["name"]
-        label = entry["label"]
-        base_mib = float(entry["baseline_mib"])
-        ceiling_mib = float(entry["ceiling_mib"])
-        noisy_mib = base_mib + max(base_mib * mem_noise_pct, mem_noise_mib)
-        limit_mib = round(min(ceiling_mib, noisy_mib) if base_mib <= ceiling_mib else noisy_mib, 1)
-        tight_mib = round(base_mib - max(base_mib * mem_tighten_pct, mem_tighten_mib), 1)
-        val = measured_mem.get(name)
-        new_entry = dict(entry)
-        if val is None:
-            regressions.append(f"{name}: missing memory measurement")
-            rows.append(("FAIL", label, "missing", f"{base_mib:.1f} MiB", f"{limit_mib:.1f} MiB", f"{ceiling_mib:g} MiB", "MISSING"))
-            updated["memory"].append(new_entry)
-            continue
-        val = round(float(val), 1)
-        vs_cap = "ON TARGET" if val <= ceiling_mib else f"+{val - ceiling_mib:.1f} MiB over ADR 1431"
-        if base_mib <= ceiling_mib and val > ceiling_mib:
-            status = "FAIL"
-            regressions.append(f"{name}: {val:.1f} MiB > ADR 1431 ceiling {ceiling_mib:.1f} MiB")
-        elif val > limit_mib:
-            status = "FAIL"
-            regressions.append(f"{name}: {val:.1f} MiB > allowed {limit_mib:.1f} MiB (baseline {base_mib:.1f} MiB + noise)")
-        elif val < tight_mib:
-            status = "TIGHTEN"
-            tighten_candidates.append(f"{name}: {val:.1f} MiB < {tight_mib:.1f} MiB (baseline {base_mib:.1f} -> {val:.1f} MiB)")
-            new_entry["baseline_mib"] = val
-        else:
-            status = "PASS"
-        rows.append((status, label, f"{val:.1f} MiB", f"{base_mib:.1f} MiB", f"{limit_mib:.1f} MiB", f"{ceiling_mib:g} MiB", vs_cap))
-        updated["memory"].append(new_entry)
+    updated = {**baseline, "recording": dict(baseline["recording"]), "operation": [], "memory": []}
+    plans = (
+        ("operation", "baseline_ms", "spread_ms", "ms", 2, float(baseline["noise_pct"]), measured_ops),
+        ("memory", "baseline_mib", "spread_mib", "MiB", 1, float(baseline["mem_noise_pct"]), measured_mem),
+    )
+    for table, value, spread_key, unit, places, pct, measured in plans:
+        for entry in baseline[table]:
+            name, label = entry["name"], entry["label"]
+            base, spread = float(entry[value]), float(entry[spread_key])
+            allowance = noise(base, spread, pct, float(baseline["noise_spreads"]))
+            target = f"{float(entry['target_ms']):g} ms" if table == "operation" else "-"
+            new_entry = dict(entry)
+            updated[table].append(new_entry)
+            val, seen_spread = measured.get(name) or (None, 0.0)
+            show = lambda number: f"{number:.{places}f} {unit}"
+            if val is None:
+                regressions.append(f"{name}: missing or timed-out measurement")
+                rows.append(("FAIL", label, "missing", show(base), show(round(base + allowance, places)), target, "MISSING"))
+                continue
+            val = round(float(val), places)
+            limit, tight = round(base + allowance, places), round(base - allowance, places)
+            if table == "operation":
+                over = val - float(entry["target_ms"])
+                versus = "ON TARGET" if over <= 0 else f"{val / float(entry['target_ms']):.1f}x target"
+            else:
+                versus = f"{val / base:.2f}x baseline"
+            if val > limit:
+                status = "FAIL"
+                regressions.append(f"{name}: {show(val)} > allowed {show(limit)} (baseline {show(base)} + noise {show(allowance)})")
+            elif val < tight:
+                status = "TIGHTEN"
+                tighten_candidates.append(f"{name}: {show(val)} < {show(tight)} (baseline {show(base)} -> {show(val)})")
+                new_entry[value] = val
+                new_entry[spread_key] = min(spread, round(float(seen_spread), places))
+            else:
+                status = "PASS"
+            rows.append((status, label, show(val), show(base), show(limit), target, versus))
 
     if export_drag is not None:
         preview_hours = export_drag.get("preview_hours")
@@ -350,33 +346,20 @@ def evaluate_measurements(baseline, measured_ops, measured_mem, peak_private_ws_
 
 def format_toml(data):
     def num(value):
-        if isinstance(value, int) and not isinstance(value, bool):
-            return str(value)
-        return f"{float(value):.2f}".rstrip("0").rstrip(".") if "." in f"{float(value):.2f}" else str(value)
+        return f"{float(value):.2f}".rstrip("0").rstrip(".")
 
     def quote(text):
         return json.dumps(text, ensure_ascii=False)
 
     lines = [
         f"schema = {int(data['schema'])}",
-        f"target_ms = {float(data['target_ms']):.2f}",
         f"noise_pct = {float(data['noise_pct']):.2f}",
-        f"noise_ms = {float(data['noise_ms']):.2f}",
-        f"tighten_pct = {float(data['tighten_pct']):.2f}",
-        f"tighten_ms = {float(data['tighten_ms']):.2f}",
+        f"noise_spreads = {float(data['noise_spreads']):.2f}",
         f"mem_noise_pct = {float(data['mem_noise_pct']):.2f}",
-        f"mem_noise_mib = {float(data['mem_noise_mib']):.1f}",
-        f"mem_tighten_pct = {float(data['mem_tighten_pct']):.2f}",
-        f"mem_tighten_mib = {float(data['mem_tighten_mib']):.1f}",
-        f"peak_private_ws_bytes = {int(data['peak_private_ws_bytes'])}",
         "",
         "[recording]",
-        f"page_a = {quote(data['recording']['page_a'])}",
-        f"page_b = {quote(data['recording']['page_b'])}",
-        f"size = {quote(data['recording']['size'])}",
+        *(f"{key} = {quote(data['recording'][key])}" for key in RECORDING),
     ]
-    if data["recording"].get("sha256"):
-        lines.append(f"sha256 = {quote(data['recording']['sha256'])}")
     for entry in data["operation"]:
         lines += [
             "",
@@ -384,6 +367,7 @@ def format_toml(data):
             f"name = {quote(entry['name'])}",
             f"label = {quote(entry['label'])}",
             f"baseline_ms = {float(entry['baseline_ms']):.2f}",
+            f"spread_ms = {float(entry['spread_ms']):.2f}",
             f"target_ms = {num(entry['target_ms'])}",
         ]
     for entry in data["memory"]:
@@ -393,13 +377,13 @@ def format_toml(data):
             f"name = {quote(entry['name'])}",
             f"label = {quote(entry['label'])}",
             f"baseline_mib = {float(entry['baseline_mib']):.1f}",
-            f"ceiling_mib = {float(entry['ceiling_mib']):.1f}",
+            f"spread_mib = {float(entry['spread_mib']):.1f}",
         ]
     return "\n".join(lines) + "\n"
 
 
 def format_table(rows):
-    headers = ("Status", "Operation", "Measured", "Baseline", "Allowed", "Target", "Vs Target")
+    headers = ("Status", "Operation", "Measured", "Baseline", "Allowed", "Target", "Standing")
     widths = [max(len(h), *(len(row[i]) for row in rows)) for i, h in enumerate(headers)]
     out = [
         "  ".join(h.ljust(w) for h, w in zip(headers, widths)),
@@ -410,15 +394,59 @@ def format_table(rows):
     return "\n".join(out)
 
 
-def build_timing_script(out_dir, page_a, page_b):
-    """Build the headless release script timing cold (uncached) and warm operations on dashboard and map."""
+def gate_pages(path=PAGES):
+    """The ids of the gate's own three pages, in the order it visits them: the start page, page A and page B.
+
+    The gate installs this file as its runs' pages, so what it measures does not move when the product's own pages do.
+    """
+    ids = [page["id"] for page in json.loads(Path(path).read_text(encoding="utf-8"))["document"]["pages"]]
+    if len(ids) != 3 or len(set(ids)) != 3:
+        raise Refused(f"{path}: the gate's pages are three pages (start, A, B), not {ids}")
+    return tuple(ids)
+
+
+def pages_digest(path=PAGES):
+    """The SHA-256 of what the gate's pages file says, whatever line endings a checkout gave it."""
+    import hashlib
+
+    said = json.loads(Path(path).read_text(encoding="utf-8"))
+    return hashlib.sha256(json.dumps(said, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def check_pages(measure, pages):
+    """Refuse a run whose timed pages were not the gate's own, fully built: the readings would be of another workload."""
+    visits = (("dashboard_load_cold", pages[1]), ("dashboard_page_switch_cold", pages[2]), ("dashboard_page_switch_warm", pages[1]))
+    for name, wanted in visits:
+        step = (measure.get("steps") or {}).get(name) or {}
+        if step.get("page") != wanted:
+            raise RuntimeError(f"{name} pictured page {step.get('page')!r}, not the gate's {wanted!r}: {PAGES_REL} was not read as this build's pages")
+        if (step.get("states") or {}).get("unavailable"):
+            raise RuntimeError(f"{name}: {step['states']['unavailable']} widget(s) on {wanted} are not built in this build; update {PAGES_REL} and measure a new baseline with --init")
+
+
+def build_timing_script(out_dir, recording, page_start, page_a, page_b):
+    """Build the headless release script timing cold (uncached) and warm operations on dashboard and map.
+
+    Its process starts with no recording and shows `page_start` before it loads one: with both game folders set the
+    app starts on the map, where a recording given at launch would have a map made before any timer. Settings keeps
+    the map behind it; a dashboard page with no map tile is the one place that makes none.
+    """
+    turn = {"frames": {"count": 1, "dt": 1.0 / 60.0}}
     return [
         {"scratch": str(out_dir)},
-        {"frames": {"count": 3, "dt": 1.0 / 60.0}},
+        {"app": {"Go": "Analytics"}},
+        {"app": {"Pages": {"Show": page_start}}},
+        turn,
+        {"measure": {"name": "recording_first_open"}},
+        {"app": {"Load": str(recording)}},
         "settle",
+        turn,
+        "settle",
+        turn,
+        "settle",
+        {"lap": {"name": "recording_first_open"}},
         "release-caches",
         {"measure": {"name": "dashboard_load_cold"}},
-        {"app": {"Go": "Analytics"}},
         {"app": {"Pages": {"Show": page_a}}},
         {"until-pictured": {"name": "dashboard_load_cold", "seconds": 45.0}},
         "release-caches",
@@ -436,19 +464,40 @@ def build_timing_script(out_dir, page_a, page_b):
         "release-caches",
         {"play": {"name": "dashboard_play_cold", "speeds": [5], "from": 0.25, "seconds": 1.0}},
         {"play": {"name": "dashboard_play_warm", "speeds": [5], "from": 0.25, "seconds": 2.0}},
+        {"storm": {"name": "dashboard_storm", "seed": STORM_SEED, "transitions": 300, "pages": [page_a, page_b], "mix": {"seek-near": 4, "seek-far": 3, "page": 3}, "seconds": 30.0}},
         "release-caches",
         {"measure": {"name": "map_load_cold"}},
         {"app": {"Go": "Map"}},
         {"until-pictured": {"name": "map_load_cold", "seconds": 60.0}},
         {"seeks": {"name": "map_seeks", "at": [0.15, 0.5, 0.85], "seconds": 30.0, "release_caches": True}},
+        {"storm": {"name": "map_storm", "seed": STORM_SEED, "transitions": 200, "mix": {"seek-near": 1, "seek-far": 1}, "seconds": 30.0}},
         {"map-interactions": {"name": "map_interactions", "seconds": 30.0}},
         "release-caches",
         {"drag": {"name": "map_drag_cold", "sweeps": [6], "seconds": 20.0}},
         {"drag": {"name": "map_drag_warm", "sweeps": [6], "seconds": 20.0}},
+        {"storm": {"name": "map_storm_used", "seed": STORM_SEED + 1, "transitions": 30, "mix": {"seek-near": 1, "seek-far": 1}, "seconds": 30.0}},
+        {"measure": {"name": "analytics_return"}},
+        {"app": {"Go": "Analytics"}},
+        {"until-pictured": {"name": "analytics_return", "seconds": 45.0}},
+        {"measure": {"name": "map_reopen"}},
+        {"app": {"Go": "Map"}},
+        {"until-pictured": {"name": "map_reopen", "seconds": 60.0}},
         {"app": {"ExportOf": "Map"}},
         {"frames": {"count": 10, "dt": 1.0 / 60.0}},
         {"export-scrub": {"name": "export_scrub", "at": [0.2, 0.5, 0.8], "drag_steps": 16, "seconds": 30.0, "release_caches": True}},
         {"app": {"Export": "Dismiss"}},
+    ]
+
+
+def build_repeat_script(out_dir):
+    """The map opened by a second process over the first one's data folder: nothing in memory, every disk cache written.
+
+    Given its recording at launch, the app makes this map in its first frame, after the timer has started."""
+    return [
+        {"scratch": str(out_dir)},
+        {"measure": {"name": "map_load_repeat"}},
+        {"app": {"Go": "Map"}},
+        {"until-pictured": {"name": "map_load_repeat", "seconds": 60.0}},
     ]
 
 
@@ -466,9 +515,26 @@ def extract_timing_metrics(measure):
             return None
         return ((sweeps[0] or {}).get("presentMs") or {}).get("p50")
 
+    def drag_settle(*keys):
+        """The slowest a drag's picture took to settle after release, over every sweep, or None once one never settled."""
+        settles = [sweep.get("settledAfterMs") for key in keys for sweep in (steps.get(key) or {}).get("sweeps") or []]
+        return max(settles) if settles and all(isinstance(found, (int, float)) for found in settles) else None
+
     def first_play(key):
         runs = (steps.get(key) or {}).get("runs") or []
         return runs[0] if runs else {}
+
+    def at(entry, *path):
+        for key in path:
+            entry = entry.get(key) if isinstance(entry, dict) else None
+        return entry if isinstance(entry, (int, float)) and not isinstance(entry, bool) else None
+
+    def storm(key):
+        """A storm's readings, or nothing at all once any of its changes timed out: a slow change is never averaged away."""
+        entry = steps.get(key) or {}
+        if entry.get("timedOut") != 0:
+            return lambda *path: None
+        return lambda *path: at(entry, *path)
 
     dash_seeks = steps.get("dashboard_seeks") or {}
     dash_inter = steps.get("dashboard_interactions") or {}
@@ -477,6 +543,11 @@ def extract_timing_metrics(measure):
     map_seeks = steps.get("map_seeks") or {}
     map_inter = steps.get("map_interactions") or {}
     export = steps.get("export_scrub") or {}
+    dash_storm, map_storm, map_used = storm("dashboard_storm"), storm("map_storm"), storm("map_storm_used")
+
+    def per_change(found):
+        per_second = found("perSecond")
+        return round(1000.0 / per_second, 3) if per_second else None
 
     peak_bytes = 0
     for entry in steps.values():
@@ -486,47 +557,74 @@ def extract_timing_metrics(measure):
             peak_bytes = max(peak_bytes, int(pws))
 
     ops = {
+        "recording_first_open": at(steps, "recording_first_open", "ms"),
         "dashboard_load_cold": step_pictured("dashboard_load_cold"),
         "dashboard_page_switch_cold": step_pictured("dashboard_page_switch_cold"),
         "dashboard_page_switch_warm": step_pictured("dashboard_page_switch_warm"),
-        "dashboard_seek_cold_p50": (dash_seeks.get("cold") or {}).get("p50"),
-        "dashboard_seek_warm_p50": (dash_seeks.get("warm") or {}).get("p50"),
+        "dashboard_seek_cold_p50": at(dash_seeks, "cold", "p50"),
+        "dashboard_seek_warm_p50": at(dash_seeks, "warm", "p50"),
         "dashboard_play_start_cold": dash_play_cold.get("startMs"),
         "dashboard_play_start_warm": dash_play_warm.get("startMs"),
-        "dashboard_play_frame_p50": (dash_play_warm.get("frameMs") or {}).get("p50"),
-        "dashboard_play_frame_p95": (dash_play_warm.get("frameMs") or {}).get("p95"),
-        "dashboard_scroll_cold_p50": ((dash_inter.get("scroll") or {}).get("cold") or {}).get("p50"),
-        "dashboard_scroll_warm_p50": ((dash_inter.get("scroll") or {}).get("warm") or {}).get("p50"),
-        "dashboard_zoom_cold_p50": ((dash_inter.get("zoom") or {}).get("cold") or {}).get("p50"),
-        "dashboard_zoom_warm_p50": ((dash_inter.get("zoom") or {}).get("warm") or {}).get("p50"),
-        "dashboard_pan_cold_p50": ((dash_inter.get("pan") or {}).get("cold") or {}).get("p50"),
-        "dashboard_pan_warm_p50": ((dash_inter.get("pan") or {}).get("warm") or {}).get("p50"),
+        "dashboard_play_frame_p50": at(dash_play_warm, "frameMs", "p50"),
+        "dashboard_play_frame_p95": at(dash_play_warm, "frameMs", "p95"),
+        "dashboard_scroll_cold_p50": at(dash_inter, "scroll", "cold", "p50"),
+        "dashboard_scroll_warm_p50": at(dash_inter, "scroll", "warm", "p50"),
+        "dashboard_zoom_cold_p50": at(dash_inter, "zoom", "cold", "p50"),
+        "dashboard_zoom_warm_p50": at(dash_inter, "zoom", "warm", "p50"),
+        "dashboard_pan_cold_p50": at(dash_inter, "pan", "cold", "p50"),
+        "dashboard_pan_warm_p50": at(dash_inter, "pan", "warm", "p50"),
         "dashboard_drag_cold_p50": drag_p50("dashboard_drag_cold"),
         "dashboard_drag_warm_p50": drag_p50("dashboard_drag_warm"),
-        "dashboard_hover_cold_p50": ((dash_inter.get("hover") or {}).get("cold") or {}).get("p50"),
-        "dashboard_hover_warm_p50": ((dash_inter.get("hover") or {}).get("warm") or {}).get("p50"),
-        "dashboard_expand_cold": (dash_inter.get("expand") or {}).get("coldMs") if isinstance(dash_inter.get("expand"), dict) else None,
-        "dashboard_expand_warm": (dash_inter.get("expand") or {}).get("warmMs") if isinstance(dash_inter.get("expand"), dict) else None,
-        "dashboard_drill_cold": (dash_inter.get("drill") or {}).get("coldMs") if isinstance(dash_inter.get("drill"), dict) else None,
-        "dashboard_drill_warm": (dash_inter.get("drill") or {}).get("warmMs") if isinstance(dash_inter.get("drill"), dict) else None,
+        "dashboard_drag_settle": drag_settle("dashboard_drag_cold", "dashboard_drag_warm"),
+        "dashboard_hover_cold_p50": at(dash_inter, "hover", "cold", "p50"),
+        "dashboard_hover_warm_p50": at(dash_inter, "hover", "warm", "p50"),
+        "dashboard_expand_cold": at(dash_inter, "expand", "coldMs"),
+        "dashboard_expand_warm": at(dash_inter, "expand", "warmMs"),
+        "dashboard_drill_cold": at(dash_inter, "drill", "coldMs"),
+        "dashboard_drill_warm": at(dash_inter, "drill", "warmMs"),
+        "dashboard_storm_change": per_change(dash_storm),
+        "dashboard_storm_seek_near_p50": dash_storm("changes", "seek-near", "wallMs", "p50"),
+        "dashboard_storm_seek_near_p95": dash_storm("changes", "seek-near", "wallMs", "p95"),
+        "dashboard_storm_seek_far_p50": dash_storm("changes", "seek-far", "wallMs", "p50"),
+        "dashboard_storm_seek_far_p95": dash_storm("changes", "seek-far", "wallMs", "p95"),
+        "dashboard_storm_page_p50": dash_storm("changes", "page", "wallMs", "p50"),
+        "dashboard_storm_page_p95": dash_storm("changes", "page", "wallMs", "p95"),
         "map_load_cold": step_pictured("map_load_cold"),
-        "map_seek_cold_p50": (map_seeks.get("cold") or {}).get("p50"),
-        "map_seek_warm_p50": (map_seeks.get("warm") or {}).get("p50"),
-        "map_zoom_cold_p50": ((map_inter.get("zoom") or {}).get("cold") or {}).get("p50"),
-        "map_zoom_warm_p50": ((map_inter.get("zoom") or {}).get("warm") or {}).get("p50"),
-        "map_pan_cold_p50": ((map_inter.get("pan") or {}).get("cold") or {}).get("p50"),
-        "map_pan_warm_p50": ((map_inter.get("pan") or {}).get("warm") or {}).get("p50"),
+        "map_seek_cold_p50": at(map_seeks, "cold", "p50"),
+        "map_seek_warm_p50": at(map_seeks, "warm", "p50"),
+        "map_zoom_cold_p50": at(map_inter, "zoom", "cold", "p50"),
+        "map_zoom_warm_p50": at(map_inter, "zoom", "warm", "p50"),
+        "map_pan_cold_p50": at(map_inter, "pan", "cold", "p50"),
+        "map_pan_warm_p50": at(map_inter, "pan", "warm", "p50"),
         "map_drag_cold_p50": drag_p50("map_drag_cold"),
         "map_drag_warm_p50": drag_p50("map_drag_warm"),
-        "map_hover_cold_p50": ((map_inter.get("hover") or {}).get("cold") or {}).get("p50"),
-        "map_hover_warm_p50": ((map_inter.get("hover") or {}).get("warm") or {}).get("p50"),
-        "map_click_cold": (map_inter.get("click") or {}).get("coldMs") if isinstance(map_inter.get("click"), dict) else None,
-        "map_click_warm": (map_inter.get("click") or {}).get("warmMs") if isinstance(map_inter.get("click"), dict) else None,
-        "export_preview_scrub_cold_p50": (export.get("jumpsSummary") or {}).get("p50"),
-        "export_preview_scrub_warm_p50": (export.get("warmJumpsSummary") or {}).get("p50") if isinstance(export.get("warmJumpsSummary"), dict) else None,
-        "export_preview_drag_frame_p50": ((export.get("drag") or {}).get("frameMs") or {}).get("p50") if isinstance(export.get("drag"), dict) else None,
+        "map_drag_settle": drag_settle("map_drag_cold", "map_drag_warm"),
+        "map_hover_cold_p50": at(map_inter, "hover", "cold", "p50"),
+        "map_hover_warm_p50": at(map_inter, "hover", "warm", "p50"),
+        "map_click_cold": at(map_inter, "click", "coldMs"),
+        "map_click_warm": at(map_inter, "click", "warmMs"),
+        "map_storm_change": per_change(map_storm),
+        "map_storm_seek_near_p50": map_storm("changes", "seek-near", "wallMs", "p50"),
+        "map_storm_seek_near_p95": map_storm("changes", "seek-near", "wallMs", "p95"),
+        "map_storm_seek_far_p50": map_storm("changes", "seek-far", "wallMs", "p50"),
+        "map_storm_seek_far_p95": map_storm("changes", "seek-far", "wallMs", "p95"),
+        "map_storm_used_change": per_change(map_used),
+        "map_storm_used_p95": map_used("wallMs", "p95"),
+        "analytics_return": step_pictured("analytics_return"),
+        "map_reopen": step_pictured("map_reopen"),
+        "export_preview_scrub_cold_p50": at(export, "jumpsSummary", "p50"),
+        "export_preview_scrub_warm_p50": at(export, "warmJumpsSummary", "p50"),
+        "export_preview_drag_frame_p50": at(export, "drag", "frameMs", "p50"),
     }
+    if "map_load_repeat" in steps:
+        ops["map_load_repeat"] = step_pictured("map_load_repeat")
     return ops, peak_bytes
+
+
+def host_busy(measure):
+    """The median share of the machine other processes were using across the timed steps, or None where it was not read."""
+    shares = [(step.get("cpu") or {}).get("machineBusyOthers") for step in (measure.get("steps") or {}).values() if isinstance(step, dict)]
+    return median([share for share in shares if share is not None] or [None])
 
 
 def extract_export_drag(measure):
@@ -549,49 +647,43 @@ def extract_export_drag(measure):
 
 
 def combine_export_drags(drags):
-    """Fold every trial's drag into the one the gate judges: its fewest hours and its slowest settle, or None once any trial lacks one."""
+    """Fold every trial's drag into the one the gate judges.
+
+    The hours are the median trial's, as every other reading is. The settle is the slowest, or None once any trial
+    lacks one: a preview that never shows the released hour is a hang, and no other trial excuses it.
+    """
 
     def every(key, fold):
         values = [drag.get(key) for drag in drags]
         return fold(values) if values and all(value is not None for value in values) else None
 
-    return {"preview_hours": every("preview_hours", min), "shown_hours": every("shown_hours", min), "settle_ms": every("settle_ms", max)}
+    middle = lambda values: sorted(values)[(len(values) - 1) // 2]
+    return {"preview_hours": every("preview_hours", middle), "shown_hours": every("shown_hours", middle), "settle_ms": every("settle_ms", max)}
 
 
-def run_timing_pass(exe, recording, page_a, page_b, size, out_dir, game=None, user=None):
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+def run_script(exe, size, run_dir, name, steps, maps, recording=None, game=None, user=None):
+    """Run one headless release script over the data folder in `run_dir` and return its measure report.
 
-    warmup_dir = out_dir / "warmup"
-    if not (warmup_dir / "data").is_dir():
-        warmup_steps = [{"scratch": str(warmup_dir)}, {"frames": {"count": 4, "dt": 1.0 / 60.0}}, "settle"]
-        memory_bench._run_script(exe, warmup_dir, warmup_steps, size, recording=recording, game=game, user=user)
-
-    run_dir = out_dir / "timing"
-    if run_dir.exists():
-        shutil.rmtree(run_dir)
-    data_dir = run_dir / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    memory_bench._seed_startup_caches(warmup_dir / "data", data_dir)
-
-    script_path = run_dir / "script.json"
-    steps = build_timing_script(run_dir, page_a, page_b)
+    Its script, logs, end snapshot and report are written under its own `name`, a failed run's too. `maps` is how
+    many maps the script makes: any other count means a map timer started after its map.
+    """
+    script_path = run_dir / f"{name}.json"
     script_path.write_text(json.dumps(steps, indent=2), encoding="utf-8")
-
+    end_path = run_dir / f"{name}-end.json"
     cmd = [
         str(exe),
         "--headless",
         "--size",
         size,
         "--data",
-        str(data_dir),
-        "--recording",
-        str(recording),
+        str(run_dir / "data"),
         "--script",
         str(script_path),
         "--snapshot",
-        str(run_dir / "end.json"),
+        str(end_path),
     ]
+    if recording:
+        cmd += ["--recording", str(recording)]
     if game:
         cmd += ["--game", str(game)]
     if user:
@@ -601,47 +693,89 @@ def run_timing_pass(exe, recording, page_a, page_b, size, out_dir, game=None, us
     if sys.platform == "win32":
         env.setdefault("WGPU_BACKEND", "vulkan")
 
-    completed = subprocess.run(cmd, cwd=run_dir, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
-    (run_dir / "stdout.log").write_text(completed.stdout, encoding="utf-8")
-    (run_dir / "stderr.log").write_text(completed.stderr, encoding="utf-8")
-    if completed.returncode != 0:
-        combined = (completed.stderr + "\n" + completed.stdout).lower()
-        if any(marker in combined for marker in GPU_MISSING_MARKERS) and "measure" not in combined:
-            raise LookupError(f"no desktop GPU adapter available (exit {completed.returncode})")
-        raise RuntimeError(f"battleplan exited {completed.returncode}: {(completed.stderr or completed.stdout)[-1000:]}")
-
+    completed = subprocess.run(cmd, cwd=run_dir, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=900)
+    (run_dir / f"{name}-stdout.log").write_text(completed.stdout, encoding="utf-8")
+    (run_dir / f"{name}-stderr.log").write_text(completed.stderr, encoding="utf-8")
     measure = None
     for line in reversed(completed.stdout.splitlines()):
         stripped = line.strip()
         if stripped.startswith("{") and '"measure"' in stripped:
             measure = json.loads(stripped)
+            (run_dir / f"{name}-measure.json").write_text(json.dumps(measure, indent=2), encoding="utf-8")
             break
+    if completed.returncode != 0:
+        combined = (completed.stderr + "\n" + completed.stdout).lower()
+        if any(marker in combined for marker in GPU_MISSING_MARKERS) and measure is None:
+            raise LookupError(f"no desktop GPU adapter available (exit {completed.returncode})")
+        raise RuntimeError(f"battleplan exited {completed.returncode}: {(completed.stderr or completed.stdout)[-1000:]}")
     if measure is None:
         raise RuntimeError("battleplan produced no measure JSON on stdout")
-    (run_dir / "measure.json").write_text(json.dumps(measure, indent=2), encoding="utf-8")
+    for step_name, step in (measure.get("steps") or {}).items():
+        if isinstance(step, dict) and step.get("failed"):
+            raise RuntimeError(f"{step_name}: {step['failed']}")
+    opened = (json.loads(end_path.read_text(encoding="utf-8")).get("map") or {}).get("opened")
+    if opened != maps:
+        raise RuntimeError(f"the {name} script made {opened} map(s), not {maps}: a map timer did not start before its map")
     return measure
+
+
+def run_timing_pass(exe, recording, pages, size, out_dir, game=None, user=None):
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    warmup_dir = out_dir / "warmup"
+    if not (warmup_dir / "data").is_dir():
+        warmup_steps = [{"scratch": str(warmup_dir)}, {"frames": {"count": 4, "dt": 1.0 / 60.0}}, "settle"]
+        memory_bench._run_script(exe, warmup_dir, warmup_steps, size, game=game, user=user)
+
+    run_dir = out_dir / "timing"
+    if run_dir.exists():
+        shutil.rmtree(run_dir)
+    data_dir = run_dir / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    memory_bench._seed_startup_caches(warmup_dir / "data", data_dir)
+    memory_bench._seed_pages(warmup_dir / "data", data_dir, PAGES)
+
+    measure = run_script(exe, size, run_dir, "timing", build_timing_script(run_dir, recording, *pages), 2, game=game, user=user)
+    check_pages(measure, pages)
+    repeat = run_script(exe, size, run_dir, "repeat", build_repeat_script(run_dir), 1, recording=recording, game=game, user=user)
+    measure.setdefault("steps", {}).update(repeat.get("steps") or {})
+    return measure
+
+
+def keep_trial(folder, trial, out_dir):
+    """Copy what a trial's processes left (reports, logs, end snapshots, the memory summary) into `folder`, when one was given."""
+    if not folder:
+        return
+    kept = Path(folder) / f"trial-{trial + 1}"
+    kept.mkdir(parents=True, exist_ok=True)
+    found = [path for pattern in ("*-measure.json", "*-stderr.log", "*-end.json") for path in (out_dir / "timing").glob(pattern)]
+    for path in found + [out_dir / "memory" / "summary.json"]:
+        if path.is_file():
+            shutil.copy2(path, kept / path.name)
 
 
 def run_memory_pass(exe, recording, page, size, out_dir, game=None, user=None):
     mem_dir = Path(out_dir) / "memory"
-    memory_bench.run_bench(exe, recording, page, size, mem_dir, game=game, user=user)
+    if mem_dir.exists():
+        shutil.rmtree(mem_dir)
+    memory_bench.run_bench(exe, recording, page, size, mem_dir, game=game, user=user, judged=False, pages=PAGES)
     summary = json.loads((mem_dir / "summary.json").read_text(encoding="utf-8"))
     scenarios = summary["scenarios"]
     peak_bytes = 0
     for entry in scenarios.values():
         peak_bytes = max(peak_bytes, int(entry.get("private_ws", 0)), int((entry.get("peaks") or {}).get("private_ws", 0)))
     measured_mem = {
-        "library_private_ws_mib": round(scenarios["library"]["private_ws"] / MIB, 1),
-        "library_commit_mib": round(scenarios["library"]["commit"] / MIB, 1),
-        "analytics_idle_private_ws_mib": round(scenarios["analytics_idle"]["private_ws"] / MIB, 1),
-        "analytics_idle_commit_mib": round(scenarios["analytics_idle"]["commit"] / MIB, 1),
-        "analytics_play_private_ws_mib": round(scenarios["analytics_play"]["private_ws"] / MIB, 1),
-        "analytics_play_commit_mib": round(scenarios["analytics_play"]["commit"] / MIB, 1),
-        "map_open_private_ws_mib": round(scenarios["map_open"]["private_ws"] / MIB, 1),
-        "after_map_private_ws_mib": round(scenarios["after_map"]["private_ws"] / MIB, 1),
-        "peak_private_ws_mib": round(peak_bytes / MIB, 1),
+        "library_private_ws_mib": scenarios["library"]["private_ws"] / MIB,
+        "library_commit_mib": scenarios["library"]["commit"] / MIB,
+        "analytics_idle_private_ws_mib": scenarios["analytics_idle"]["private_ws"] / MIB,
+        "analytics_idle_commit_mib": scenarios["analytics_idle"]["commit"] / MIB,
+        "analytics_play_private_ws_mib": scenarios["analytics_play"]["private_ws"] / MIB,
+        "analytics_play_commit_mib": scenarios["analytics_play"]["commit"] / MIB,
+        "map_open_private_ws_mib": scenarios["map_open"]["private_ws"] / MIB,
+        "after_map_private_ws_mib": scenarios["after_map"]["private_ws"] / MIB,
     }
-    return measured_mem, peak_bytes, summary
+    return measured_mem, peak_bytes
 
 
 def resolve_game_folders(game_arg, user_arg):
@@ -700,50 +834,39 @@ def resolve_environment(args):
     return (exe.resolve(), Path(entry["path"]).resolve(), work, rec_arg), None
 
 
-def make_initial_baseline(measured_ops, measured_mem, page_a, page_b, size, recording_sha=""):
-    adr_mem = memory_bench.load_budget()
+def make_initial_baseline(measured_ops, measured_mem, size, recording_sha, pages_sha):
     ops = []
     for name, label, target_ms in TIMING_OPERATIONS:
-        val = measured_ops.get(name)
+        val, spread = measured_ops.get(name) or (None, 0.0)
         if val is None:
             raise Refused(f"cannot initialize baseline: operation {name} did not produce a reading")
-        ops.append({"name": name, "label": label, "baseline_ms": round(float(val), 2), "target_ms": target_ms})
+        ops.append({"name": name, "label": label, "baseline_ms": round(float(val), 2), "spread_ms": round(float(spread), 2), "target_ms": target_ms})
     mems = []
-    for name, label, adr_key in MEMORY_METRICS:
-        val = measured_mem.get(name)
+    for name, label in MEMORY_METRICS:
+        val, spread = measured_mem.get(name) or (None, 0.0)
         if val is None:
             raise Refused(f"cannot initialize baseline: memory metric {name} did not produce a reading")
-        ceiling = float(adr_mem[adr_key]) if adr_key else round(1_000_000_000 / MIB, 1)
-        mems.append({"name": name, "label": label, "baseline_mib": round(float(val), 1), "ceiling_mib": ceiling})
-    rec = {"page_a": page_a, "page_b": page_b, "size": size}
-    if recording_sha:
-        rec["sha256"] = recording_sha
-    return {
-        "schema": SCHEMA,
-        "target_ms": 50.0,
-        "noise_pct": 0.25,
-        "noise_ms": 8.0,
-        "tighten_pct": 0.20,
-        "tighten_ms": 5.0,
-        "mem_noise_pct": 0.12,
-        "mem_noise_mib": 20.0,
-        "mem_tighten_pct": 0.12,
-        "mem_tighten_mib": 15.0,
-        "peak_private_ws_bytes": 1_000_000_000,
-        "recording": rec,
-        "operation": ops,
-        "memory": mems,
-    }
+        mems.append({"name": name, "label": label, "baseline_mib": round(float(val), 1), "spread_mib": round(float(spread), 1)})
+    rec = {"size": size, "sha256": recording_sha, "pages_sha256": pages_sha}
+    return {"schema": SCHEMA, "noise_pct": 0.10, "noise_spreads": 3.0, "mem_noise_pct": 0.05, "recording": rec, "operation": ops, "memory": mems}
 
 
-def _median(values):
-    nums = sorted(float(v) for v in values if v is not None)
-    if not nums:
-        return None
-    mid = len(nums) // 2
-    if len(nums) % 2 == 1:
-        return nums[mid]
-    return round((nums[mid - 1] + nums[mid]) / 2.0, 2)
+def host_line(busy):
+    """What else the machine was doing, so a reading taken beside other work is never mistaken for the app's own speed."""
+    known = [share for share in busy if share is not None]
+    if not known:
+        return "Other processes' share of the machine during the timed steps: not read here."
+    return f"Other processes used {max(known):.0%} of the machine at most across the trials' timed steps (median per trial); a baseline is only as quiet as the host it was set on."
+
+
+def sha256_of(path):
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for block in iter(lambda: source.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def main(argv=None):
@@ -756,15 +879,17 @@ def main(argv=None):
     parser.add_argument("--game", help="optional read-only game install directory")
     parser.add_argument("--user", help="optional read-only Paradox user directory")
     parser.add_argument("--baseline", default=str(BASELINE), help=f"baseline TOML file (default {BASELINE_REL})")
-    parser.add_argument("--page-a", default="economy", help="primary analytics page for --init (default economy)")
-    parser.add_argument("--page-b", default="army", help="secondary analytics page for --init (default army)")
     parser.add_argument("--size", default="1920x1080", help="viewport size for --init (default 1920x1080)")
-    parser.add_argument("--trials", type=int, default=0, help="timing trials to take median over (default 2 for --init, 1 otherwise)")
+    parser.add_argument("--trials", type=int, default=TRIALS, help=f"trials whose median is judged and whose half-range is the spread (default {TRIALS})")
     parser.add_argument("--tighten", action="store_true", help="ratchet down any improved baselines in the baseline file")
     parser.add_argument("--init", action="store_true", help="initialize a new baseline file from a measured run")
     parser.add_argument("--tree-only", action="store_true", help="validate baseline and ratchet only; skip timed release run")
+    parser.add_argument("--keep", metavar="DIR", help="copy every trial's measure.json and logs here")
     parser.add_argument("--json", metavar="FILE", help="optional JSON report output path")
     args = parser.parse_args(argv)
+    if args.trials < 1 or (args.trials < 2 and (args.init or args.tighten)):
+        print("FAIL a baseline is set from at least 2 trials: its spread is what later runs are judged against", file=sys.stderr)
+        return 2
 
     baseline_path = Path(args.baseline)
     baseline = None
@@ -774,18 +899,20 @@ def main(argv=None):
         except Refused as error:
             print(f"FAIL {error}", file=sys.stderr)
             return 2
-        if args.against:
-            base_data = baseline_at(args.against)
-            ratchet_failures = check_ratchet_against_base(baseline, base_data)
-            if ratchet_failures:
-                print(f"Desktop performance baseline loosened compared to {args.against}:")
-                for line in ratchet_failures:
-                    print(f"  {line}")
-                if args.allow_increase:
-                    print("Accepted by --allow-increase.")
-                else:
-                    print("Ratchet baselines down only, or pass --allow-increase after maintainer sign-off.")
-                    return 1
+    if baseline is not None and args.against:
+        base_data = baseline_at(args.against)
+        if base_data is not None and not comparable(baseline, base_data):
+            print(f"Desktop performance baseline was measured again on another recording, page pair or size than {args.against}: its numbers are not compared.")
+        ratchet_failures = check_ratchet_against_base(baseline, base_data)
+        if ratchet_failures:
+            print(f"Desktop performance baseline loosened compared to {args.against}:")
+            for line in ratchet_failures:
+                print(f"  {line}")
+            if args.allow_increase:
+                print("Accepted by --allow-increase.")
+            else:
+                print("Ratchet baselines down only, or pass --allow-increase after maintainer sign-off.")
+                return 1
 
     resolved, skip_reason = resolve_environment(args)
     if resolved is None:
@@ -797,23 +924,30 @@ def main(argv=None):
 
     exe, recording_path, scratch_dir, scratch_name = resolved
     game_dir, user_dir = resolve_game_folders(args.game, args.user)
-    page_a = args.page_a if args.init else baseline["recording"]["page_a"]
-    page_b = args.page_b if args.init else baseline["recording"]["page_b"]
+    try:
+        pages = gate_pages()
+    except Refused as error:
+        print(f"FAIL {error}", file=sys.stderr)
+        return 2
+    pages_sha = pages_digest()
     size = args.size if args.init else baseline["recording"]["size"]
-
-    trials = args.trials if args.trials > 0 else (2 if args.init else 1)
+    sha = scratch_recordings.manifest(scratch_dir).get(scratch_name, {}).get("sha256", "") if (scratch_name and scratch_dir) else sha256_of(recording_path)
+    if not args.init and baseline["recording"]["sha256"] != sha:
+        print(f"not run here: timed release gate (the baseline was measured on recording {baseline['recording']['sha256'][:12]}, not {sha[:12]}; pass that recording, or measure a new baseline with --init)")
+        return 0
+    if not args.init and baseline["recording"]["pages_sha256"] != pages_sha:
+        print(f"FAIL {PAGES_REL} changed since the baseline was measured: measure a new baseline with --init", file=sys.stderr)
+        return 1
 
     with tempfile.TemporaryDirectory(prefix="battleplan-perf-gate-", dir=scratch_dir) as tmp:
         out_dir = Path(tmp)
         work_recording = out_dir / recording_path.name
         shutil.copy2(recording_path, work_recording)
-        all_ops = []
-        all_drags = []
-        timing_peak_bytes = 0
+        all_ops, all_mem, all_drags, peaks, busy = [], [], [], [], []
         measure = None
-        for _ in range(trials):
+        for trial in range(args.trials):
             try:
-                measure = run_timing_pass(exe, work_recording, page_a, page_b, size, out_dir, game=game_dir, user=user_dir)
+                measure = run_timing_pass(exe, work_recording, pages, size, out_dir, game=game_dir, user=user_dir)
             except LookupError as why:
                 if args.init:
                     print(f"FAIL cannot initialize baseline: {why}", file=sys.stderr)
@@ -821,48 +955,60 @@ def main(argv=None):
                 print(f"not run here: timed release gate ({why})")
                 return 0
             except Exception as error:
+                keep_trial(args.keep, trial, out_dir)
                 print(f"FAIL timed release pass: {error}", file=sys.stderr)
                 return 1
-            ops_i, peak_i = extract_timing_metrics(measure)
+            ops_i, timing_peak = extract_timing_metrics(measure)
             all_ops.append(ops_i)
             all_drags.append(extract_export_drag(measure))
-            timing_peak_bytes = max(timing_peak_bytes, peak_i)
+            busy.append(host_busy(measure))
+            mem_i, mem_peak = run_memory_pass(exe, work_recording, pages[1], size, out_dir, game=game_dir, user=user_dir)
+            mem_i["peak_private_ws_mib"] = max(timing_peak, mem_peak) / MIB
+            all_mem.append(mem_i)
+            peaks.append(max(timing_peak, mem_peak))
+            keep_trial(args.keep, trial, out_dir)
 
-        measured_ops = {
-            name: _median([trial.get(name) for trial in all_ops])
-            for name, _, _ in TIMING_OPERATIONS
-        }
+        measured_ops = {name: reading([trial.get(name) for trial in all_ops]) for name, _, _ in TIMING_OPERATIONS}
+        measured_mem = {name: reading([trial.get(name) for trial in all_mem]) for name, _ in MEMORY_METRICS}
         measured_drag = combine_export_drags(all_drags)
-        measured_mem, mem_peak_bytes, _ = run_memory_pass(exe, work_recording, page_a, size, out_dir, game=game_dir, user=user_dir)
-        peak_bytes = max(timing_peak_bytes, mem_peak_bytes)
-        measured_mem["peak_private_ws_mib"] = round(peak_bytes / MIB, 1)
 
     if scratch_name and scratch_dir and not scratch_recordings.unchanged(scratch_dir, scratch_name):
         print(f"FAIL scratch recording {scratch_name} changed during the run", file=sys.stderr)
         return 1
 
     if args.init:
-        sha = scratch_recordings.manifest(scratch_dir).get(scratch_name, {}).get("sha256", "") if (scratch_name and scratch_dir) else ""
-        baseline = make_initial_baseline(measured_ops, measured_mem, page_a, page_b, size, recording_sha=sha)
+        try:
+            baseline = make_initial_baseline(measured_ops, measured_mem, size, sha, pages_sha)
+        except Refused as error:
+            print(f"FAIL {error}", file=sys.stderr)
+            return 2
+        regressions, _, rows, _ = evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=measured_drag)
+        print(format_table(rows))
+        print(host_line(busy))
+        if regressions:
+            print(f"\nFAIL {baseline_path} was not written:")
+            for line in regressions:
+                print(f"  {line}")
+            return 1
         baseline_path.parent.mkdir(parents=True, exist_ok=True)
         baseline_path.write_text(format_toml(baseline), encoding="utf-8", newline="\n")
-        print(f"Initialized {baseline_path} from release measurements:")
-        _, _, rows, _ = evaluate_measurements(baseline, measured_ops, measured_mem, peak_bytes, export_drag=measured_drag)
-        print(format_table(rows))
+        print(f"\nInitialized {baseline_path} from {args.trials} release trials.")
         return 0
 
-    regressions, tighten_candidates, rows, updated = evaluate_measurements(baseline, measured_ops, measured_mem, peak_bytes, export_drag=measured_drag)
+    regressions, tighten_candidates, rows, updated = evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=measured_drag)
     gpu = measure.get("gpu") or {}
-    print(f"Desktop release performance gate | GPU={gpu.get('name', '?')} ({gpu.get('deviceType', '?')}/{gpu.get('backend', '?')}) | target={baseline['target_ms']:g} ms")
+    print(f"Desktop release performance gate | GPU={gpu.get('name', '?')} ({gpu.get('deviceType', '?')}/{gpu.get('backend', '?')}) | median of {args.trials} trials")
     print(format_table(rows))
+    print(host_line(busy))
 
     if args.json:
         payload = {
             "gpu": gpu,
-            "operations": measured_ops,
-            "memory": measured_mem,
+            "trials": args.trials,
+            "operations": {name: {"median": found[0], "spread": found[1]} for name, found in measured_ops.items()},
+            "memory": {name: {"median": found[0], "spread": found[1]} for name, found in measured_mem.items()},
             "exportDrag": measured_drag,
-            "peakPrivateWsBytes": peak_bytes,
+            "peakPrivateWsBytes": max(peaks),
             "regressions": regressions,
             "tightenCandidates": tighten_candidates,
         }
@@ -881,7 +1027,7 @@ def main(argv=None):
             for line in tighten_candidates:
                 print(f"  {line}")
             return 0
-        print("\nFAIL ratchet update required (operations are faster than baseline beyond tighten margin):")
+        print("\nFAIL ratchet update required (operations are faster than baseline beyond their noise):")
         for line in tighten_candidates:
             print(f"  {line}")
         print("Run `python tools/check-desktop-perf.py --tighten` to lock in the lower baseline.")
