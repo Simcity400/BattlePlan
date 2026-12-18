@@ -368,12 +368,21 @@ class Routing(unittest.TestCase):
         with mock.patch.object(ci, "fetch_shader_compiler", return_value=3), self.assertRaises(SystemExit):
             cargo.shader_compiler(["test"], {})
 
+    def test_a_local_windows_test_of_app_shell_links_the_dev_dylibs_and_nothing_else_is_rewritten(self):
+        plain = ["test", "-p", "app-shell", "--test", "integration", "--", "name"]
+        self.assertEqual(cargo.linked_test(plain, environ={}, windows=True), ["test", *cargo.TEST_LINK, *plain[1:]])
+        for environ, windows, args in [({}, False, plain), ({"GITHUB_ACTIONS": "true"}, True, plain), ({cargo.STATIC_TESTS_ENV: "1"}, True, plain),
+                                       ({}, True, ["test", "-p", "app-shell", "--release"]), ({}, True, ["test", "-p", "dataset"]),
+                                       ({}, True, ["nextest", "run", "-p", "app-shell"])]:
+            with self.subTest(environ=environ, windows=windows, args=args):
+                self.assertEqual(cargo.linked_test(args, environ=environ, windows=windows), args)
+
     def test_the_shader_compiler_reaches_an_installed_scheduler_that_knows_nothing_of_it(self):
         import ci
         seen = []
         older = mock.Mock(main=lambda args: seen.append((args, os.environ.get(ci.SHADER_COMPILER_ENV))) or 0)
         with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder}), \
+                mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder, cargo.STATIC_TESTS_ENV: "1"}), \
                 mock.patch.object(ci, "fetch_shader_compiler", return_value=0), \
                 mock.patch.object(cargo, "recorder_build", return_value=None), \
                 mock.patch.object(cargo, "git_directory", return_value=Path(folder)), \
@@ -414,7 +423,7 @@ class Routing(unittest.TestCase):
         real = cargo.recorder_build
         tests = ["--local", "test", "-p", "app-shell"]
         with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder}), \
+                mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder, cargo.STATIC_TESTS_ENV: "1"}), \
                 mock.patch.object(cargo, "shader_compiler", return_value=None), \
                 mock.patch.object(cargo, "recorder_build", lambda args: real(args, windows=True)), \
                 mock.patch.object(cargo, "git_directory", return_value=Path(folder)), \
