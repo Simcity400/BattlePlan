@@ -27,6 +27,7 @@ tiers = ["check", "main"]
 implementation = ["tools/ci.py"]
 [group.all]
 setup = ["python"]
+runs-on = "ubuntu-24.04"
 [toolchain.python]
 files = []
 [toolchain.rust]
@@ -498,14 +499,16 @@ class ReviewOfFourteen(unittest.TestCase):
 
     def test_every_group_runs_on_a_fixed_github_hosted_label(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
-        workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-        found = re.search(r"runs-on: \$\{\{ fromJSON\('(\{.*?\})'\)\[matrix\.group\] \}\}", workflow)
-        self.assertIsNotNone(found)
-        labels = ci.json.loads(found.group(1))
-        self.assertEqual(sorted(labels), sorted(pipeline.groups))
-        for label in labels.values():
-            self.assertRegex(label, r"^(ubuntu|windows)-(latest|\d{2,4}(\.\d+)?)$")
-        self.assertNotIn("matrix.os", workflow)
+        workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+        for name, group in pipeline.groups.items():
+            self.assertRegex(group.get("runs-on", ""), r"^(ubuntu|windows)-(latest|\d{2,4}(\.\d+)?)$", name)
+        for phase in ci.PHASES:
+            self.assertEqual(workflow["jobs"][phase]["runs-on"], "${{ matrix.runs_on }}", phase)
+        decisions = [ci.Decision(job, "run", crates=["app-shell", "other"]) if job.kind == "crates" else ci.Decision(job, "run")
+                     for job in pipeline.jobs]
+        for leg in ci.matrix_legs(pipeline, decisions):
+            self.assertEqual(leg["runs_on"], pipeline.groups[leg["group"]]["runs-on"], leg["name"])
+        self.assertNotIn("matrix.os", str(workflow))
 
     def test_a_pull_request_compares_with_the_commit_it_was_merged_into(self):
         workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
@@ -567,11 +570,12 @@ class Sharding(unittest.TestCase):
             return result
 
         count = jobs["rust-test"].partition.count
-        alone = [["-p", "app-shell", "--partition", f"count:{at}/{count}"] for at in range(1, count + 1)]
+        alone = [["--partition", f"count:{at}/{count}"] for at in range(1, count + 1)]
         self.assertGreater(count, 1)
-        self.assertEqual(commands("rust-test", ["app-shell"]), alone)
-        self.assertEqual(commands("rust-test", ["a", "b"]), [["-p", "a", "-p", "b"]])
-        self.assertEqual(commands("rust-test", ["a", "app-shell", "b"]), [*alone, ["-p", "a", "-p", "b"]])
+        self.assertEqual(commands("rust-test", ["app-shell"]), [["-p", "app-shell"], *alone],
+                         "the package builds alone once and each of its runners runs its share of the archive")
+        self.assertEqual(commands("rust-test", ["a", "b"]), [["-p", "a", "-p", "b"], []])
+        self.assertEqual(commands("rust-test", ["a", "app-shell", "b"]), [["-p", "app-shell"], ["-p", "a", "-p", "b"], *alone, []])
         self.assertEqual(jobs["rust-linux"].partition.count, 1)
         self.assertEqual(commands("rust-linux", ["a", "app-shell", "b"]), [["-p", "app-shell"], ["-p", "a", "-p", "b"]],
                          "a count of one builds the package alone and runs every test of it")
@@ -604,7 +608,7 @@ class Sharding(unittest.TestCase):
                         patch.object(ci, "DRAFT_SKIPS", {"test"}), contextlib.redirect_stdout(io.StringIO()):
                     self.assertEqual(ci.changes(args), 0)
                 lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
-            jobs = {job for leg in ci.json.loads(lines["matrix"]) for job in leg["jobs"].split()}
+            jobs = {job for phase in ci.PHASES for leg in ci.json.loads(lines[phase]) for job in leg["jobs"].split()}
             self.assertEqual((lines["held"], "test" in jobs, "clippy" in jobs), (held, not draft, True), draft)
 
     def test_a_runner_that_would_split_otherwise_fails_its_leg(self):
@@ -670,6 +674,160 @@ class Sharding(unittest.TestCase):
             ci.load_pipeline(PIPELINE.replace('command = ["scan", "{files}"]\n', 'command = ["scan", "{files}"]\nwarm = ["cargo"]\n'))
         warmed = ci.load_pipeline(PIPELINE.replace('command = ["scan"]\n', 'command = ["scan"]\nwarm = ["cargo"]\n'))
         self.assertEqual(next(job for job in warmed.jobs if job.name == "scan").warm, ("cargo",))
+
+
+class Archives(unittest.TestCase):
+    WARM = 'warm = ["cargo", "test", "--no-run", "{packages}"]'
+    ARCHIVED = PIPELINE.replace(TESTS, 'command = ["cargo", "nextest", "run", "--archive-file", "{archive}", "{packages}"]\n'
+                                       'archive = ["cargo", "nextest", "archive", "--archive-file", "{archive}", "{packages}"]\n'
+                                       'build = "elsewhere"\nshards = 1\npartition = { package = "app", count = 2 }\n' + WARM + '\n'
+                                ) + '[group.elsewhere]\nsetup = ["rust", "cross"]\nruns-on = "ubuntu-24.04"\n'
+
+    def planned(self, changed, text=None):
+        tree = {f"crates/{name}/src/lib.rs" for name in Sharding.WORKSPACE}
+        ctx = context(changed, tree=tree, workspace=Sharding.WORKSPACE)
+        ctx.pipeline = ci.load_pipeline(text or self.ARCHIVED)
+        ctx.definitions = {job.name: job.definition for job in ctx.pipeline.jobs}
+        return ctx, [ci.decide(job, ctx, "check") for job in ctx.pipeline.jobs]
+
+    def test_a_job_that_builds_elsewhere_builds_each_selection_once_and_its_test_legs_compile_nothing(self):
+        ctx, decisions = self.planned(["crates/hub/src/lib.rs"])
+        legs = [leg for leg in ci.matrix_legs(ctx.pipeline, decisions) if leg["jobs"] == "test"]
+        self.assertEqual([(leg["phase"], leg["group"], leg["runs_on"], leg["name"], leg["cache"], leg["archive"]) for leg in legs], [
+            ("build", "elsewhere", "ubuntu-24.04", "test build app", "test-elsewhere", "test-app"),
+            ("build", "elsewhere", "ubuntu-24.04", "test build others", "test-elsewhere", "test-others"),
+            ("test", "all", "ubuntu-24.04", "test app 1/2", "", "test-app"),
+            ("test", "all", "ubuntu-24.04", "test app 2/2", "", "test-app"),
+            ("test", "all", "ubuntu-24.04", "test others", "", "test-others")])
+        self.assertTrue(all(leg["needs_rust"] and leg["needs_cross"] for leg in legs if leg["phase"] == "build"))
+        self.assertEqual([sorted(key for key in leg if key.startswith("needs_")) for leg in legs if leg["phase"] == "test"],
+                         [["needs_nextest"]] * 3, "a leg that runs an archive installs no toolchain and restores no target folder")
+        mine = [d for d in decisions if d.job.name == "test"]
+        taken = []
+        for leg in legs:
+            cut, refused = ci.take_shard(mine, leg["shard"], group=leg["group"])
+            self.assertEqual(refused, [])
+            taken.append((cut[0].phase, cut[0].archive, cut[0].arguments))
+            _, refused = ci.take_shard(mine, leg["shard"], group="all" if leg["group"] == "elsewhere" else "elsewhere")
+            self.assertEqual([outcome.state for outcome in refused], ["fail"], "a leg on the other group's runner fails")
+        self.assertEqual(taken, [
+            ("build", "test-app", ["-p", "app"]),
+            ("build", "test-others", ["-p", "hub", "-p", "leaf", "-p", "mid", "-p", "other", "-p", "tool"]),
+            ("test", "test-app", ["--partition", "count:1/2"]),
+            ("test", "test-app", ["--partition", "count:2/2"]),
+            ("test", "test-others", [])])
+        _, elsewhere = self.planned(["crates/leaf/src/lib.rs"])
+        _, refused = ci.take_shard([d for d in elsewhere if d.job.name == "test"], legs[0]["shard"])
+        self.assertEqual([outcome.state for outcome in refused], ["fail"], "a build leg that sees another change plans other legs")
+
+    def test_a_build_leg_writes_the_archive_its_test_legs_run_and_neither_runs_otherwise(self):
+        ctx, decisions = self.planned(["crates/hub/src/lib.rs"])
+        mine = [d for d in decisions if d.job.name == "test"]
+        legs = [leg for leg in ci.matrix_legs(ctx.pipeline, decisions) if leg["jobs"] == "test"]
+        with tempfile.TemporaryDirectory() as folder:
+            archives = Path(folder, "archives")
+            runner = ci.Runner(Path(folder), {}, ctx.crates, archives=archives)
+            seen = []
+            with patch.object(runner, "execute", side_effect=lambda command, log, extra_env=None: seen.append(command) or log.touch() or 0):
+                for leg in (legs[0], legs[2]):
+                    cut, _ = ci.take_shard(mine, leg["shard"])
+                    self.assertEqual(runner.run(cut[0]).state, "pass")
+                self.assertEqual(runner.run(mine[0]).state, "not run", "a job that builds elsewhere never runs whole")
+            archive = str(archives / "test-app.tar.zst")
+            self.assertEqual(seen, [["cargo", "nextest", "archive", "--archive-file", archive, "-p", "app"],
+                                    ["cargo", "nextest", "run", "--archive-file", archive, "--partition", "count:1/2"]])
+            self.assertEqual(ci.Runner(Path(folder), {}, ctx.crates).run(cut[0]).state, "not run", "nor without an archives folder")
+
+    def test_a_job_builds_elsewhere_only_as_a_sharded_nextest_job_whose_commands_name_its_archive(self):
+        self.assertEqual(next(job for job in ci.load_pipeline(self.ARCHIVED).jobs if job.name == "test").build, "elsewhere")
+        archive = 'archive = ["cargo", "nextest", "archive", "--archive-file", "{archive}", "{packages}"]\n'
+        for broken in (self.ARCHIVED.replace('build = "elsewhere"\n', ""), self.ARCHIVED.replace('build = "elsewhere"', 'build = "nowhere"'),
+                       self.ARCHIVED.replace('"run", "--archive-file", "{archive}", ', '"run", '), self.ARCHIVED.replace(archive, ""),
+                       self.ARCHIVED.replace(archive, archive.replace('"--archive-file", "{archive}", ', "")),
+                       self.ARCHIVED.replace("shards = 1\npartition = { package = \"app\", count = 2 }\n", "")):
+            with self.subTest(broken=broken), self.assertRaisesRegex(SystemExit, "build or archive"):
+                ci.load_pipeline(broken)
+
+    def test_changes_writes_each_phase_and_a_draft_holds_back_a_suite_built_elsewhere(self):
+        ctx, decisions = self.planned(["crates/hub/src/lib.rs"])
+        for draft in (False, True):
+            with tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "output"
+                args = argparse.Namespace(tier="check", base="base", exact_base=False, everything=False, draft=draft, github_output=output)
+                with patch.object(ci, "plan", return_value=(ctx, {}, decisions, "base")), \
+                        patch.object(ci, "DRAFT_SKIPS", {"test"}), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ci.changes(args), 0)
+                lines = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+            self.assertEqual({phase: [leg["phase"] for leg in ci.json.loads(lines[phase])] for phase in ci.PHASES},
+                             {"build": [] if draft else ["build"] * 2, "run": ["run"], "test": [] if draft else ["test"] * 3}, draft)
+            self.assertEqual(lines["held"], "true" if draft else "false")
+
+    def test_the_cache_warms_exactly_what_the_build_legs_build(self):
+        original = ci.PIPELINE
+        with tempfile.TemporaryDirectory() as folder:
+            seen = Path(folder, "seen")
+            record = [sys.executable, "-c", f"import sys; open({str(seen)!r}, 'a').write(' '.join(sys.argv[1:-1]) + chr(10))", "{packages}"]
+            text = self.ARCHIVED.replace(self.WARM, "warm = " + ci.json.dumps(record))
+            Path(folder, "ci.toml").write_text(text, encoding="utf-8")
+            ci.PIPELINE = Path(folder, "ci.toml")
+            try:
+                Path(folder, "target", "debug").mkdir(parents=True)
+                with patch.object(ci, "crates_from_manifests", return_value=Sharding.WORKSPACE), contextlib.redirect_stdout(io.StringIO()):
+                    ci.warm("test-elsewhere", Path(folder, "target"))
+            finally:
+                ci.PIPELINE = original
+            warmed = seen.read_text(encoding="utf-8").splitlines()
+        ctx, decisions = self.planned(["Cargo.lock"], text)
+        cut = [next(d for d in ci.take_shard(decisions, leg["shard"])[0] if d.job.name == "test")
+               for leg in ci.matrix_legs(ctx.pipeline, decisions) if leg["phase"] == "build"]
+        built = [" ".join(decision.arguments) for decision in cut]
+        self.assertEqual(built, warmed, "a build leg selects the packages a warmed build selected, so Cargo resolves the same features")
+        job = next(job for job in ci.load_pipeline(ci.PIPELINE.read_text(encoding="utf-8")).jobs if job.build)
+        archive = list(job.archive)
+        del archive[archive.index("--archive-file"):archive.index("--archive-file") + 2]
+        self.assertEqual((archive[:3], list(job.warm[:3])), (["cargo", "nextest", "archive"], ["cargo", "test", "--no-run"]))
+        self.assertEqual(archive[3:], list(job.warm[3:]), "nextest archives what `cargo test --no-run` builds with the same options, so the cache warms what is archived")
+
+    def test_each_phase_is_a_job_and_a_test_leg_runs_the_archive_its_build_leg_kept(self):
+        jobs = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
+        for phase in ci.PHASES:
+            self.assertEqual(jobs["changes"]["outputs"][phase], f"${{{{ steps.plan.outputs.{phase} }}}}")
+            self.assertEqual(jobs[phase]["strategy"]["matrix"]["include"], f"${{{{ fromJSON(needs.changes.outputs.{phase}) }}}}")
+            self.assertEqual(jobs[phase]["if"], f"needs.changes.outputs.{phase} != '[]'")
+        self.assertEqual(jobs["test"]["needs"], ["changes", "build"])
+        self.assertEqual(sorted(jobs["check"]["needs"]), sorted(["changes", *ci.PHASES]))
+        step = lambda job, action: next(step for step in jobs[job]["steps"] if str(step.get("uses", "")).startswith(action))
+        folder = lambda job: next(step["env"]["ARCHIVES"] for step in jobs[job]["steps"] if "tools/ci.py job" in step.get("run", ""))
+        upload, download = step("build", "actions/upload-artifact")["with"], step("test", "actions/download-artifact")["with"]
+        self.assertEqual((upload["name"], download["name"]), ("${{ matrix.archive }}", "${{ matrix.archive }}"))
+        self.assertEqual((upload["path"], download["path"]), (folder("build") + "/${{ matrix.archive }}.tar.zst", folder("test")))
+        self.assertEqual(folder("build"), folder("test"))
+        uses = [str(step.get("uses", "")) for step in jobs["test"]["steps"]]
+        self.assertEqual([use for use in uses if use.startswith("actions/cache") or "xwin" in use], [], "a test leg restores no target folder")
+        self.assertNotIn("rustup", " ".join(step.get("run", "") for step in jobs["test"]["steps"]), "and installs no toolchain")
+
+    def test_the_check_fails_unless_every_planned_phase_passed(self):
+        script = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]["check"]["steps"][0]["run"]
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash)
+
+        def check(changes="success", held="false", **phases):
+            env = dict(os.environ, CHANGES=changes, HELD=held)
+            for phase in ci.PHASES:
+                env[f"{phase.upper()}_LEGS"], env[phase.upper()] = phases.get(phase, ("[]", "skipped"))
+            return subprocess.run([bash, "-e", "-c", script], env=env, capture_output=True).returncode
+
+        leg = '[{"name":"x"}]'
+        self.assertEqual(check(), 0)
+        self.assertEqual(check(run=(leg, "success")), 0)
+        self.assertEqual(check(build=(leg, "success"), run=(leg, "success"), test=(leg, "success")), 0)
+        self.assertEqual(check(build=(leg, "success"), test=(leg, "skipped")), 1, "a planned test leg cannot pass by being skipped")
+        self.assertEqual(check(build=(leg, "failure"), test=(leg, "skipped")), 1)
+        self.assertEqual(check(build=(leg, "skipped"), test=(leg, "skipped")), 1)
+        self.assertEqual(check(run=("[]", "success")), 1)
+        self.assertEqual(check(test=("", "skipped")), 1)
+        self.assertEqual(check(held="true"), 1)
+        self.assertEqual(check(changes="failure"), 1)
 
 
 class RestoredTarget(unittest.TestCase):
@@ -817,12 +975,16 @@ class RestoredTarget(unittest.TestCase):
 
             try:
                 units = Path(folder, "target", "debug", "build")
+                crossed = Path(folder, "target", "x86_64-pc-windows-msvc", "debug", "build", "c", stale)
                 for package, unit in (("a", "a" * 16), ("b", "b" * 16), ("c", stale)):
                     Path(units, package, unit).mkdir(parents=True)
+                crossed.mkdir(parents=True)
                 self.assertEqual(run(build("b", code=1)), "save=false\n")
                 self.assertEqual(len(list(units.iterdir())), 3)
+                self.assertTrue(crossed.is_dir())
                 self.assertEqual(run(build("b")), "save=true\n")
                 self.assertEqual(sorted(path.relative_to(units).as_posix() for path in units.glob("*/*")), [f"a/{'a' * 16}", f"b/{'b' * 16}"])
+                self.assertFalse(crossed.exists(), "a cross build's profile, a folder deeper, is pruned too")
             finally:
                 ci.PIPELINE = original
 
@@ -940,16 +1102,20 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(sorted(warm["strategy"]["matrix"]["cache"]), ci.caches(pipeline))
         builds = [job for job in pipeline.jobs if job.toolchain == "rust"]
         self.assertEqual([job.name for job in builds if not job.warm], [])
-        labels = lambda text: re.search(r"fromJSON\('(\{.*?\})'\)\[matrix\.(?:group|cache)\](?: \|\| '([\w.-]+)')?", text).groups()
-        legs, legs_default = labels(ci_workflow["jobs"]["run"]["runs-on"])
-        warms, warms_default = labels(warm["runs-on"])
-        legs, warms = ci.json.loads(legs), ci.json.loads(warms)
+        warms, warms_default = re.search(r"fromJSON\('(\{.*?\})'\)\[matrix\.cache\] \|\| '([\w.-]+)'", warm["runs-on"]).groups()
+        warms = ci.json.loads(warms)
         for job in builds:
             with self.subTest(cache=ci.leg_cache(job)):
-                self.assertEqual(warms.get(ci.leg_cache(job), warms_default), legs.get(job.group, legs_default),
+                self.assertEqual(warms.get(ci.leg_cache(job), warms_default), pipeline.groups[job.build or job.group]["runs-on"],
                                  "a cache is warmed on the runner its legs restore it on")
-        steps = [step["with"] for step in [*warm["steps"], *ci_workflow["jobs"]["run"]["steps"]] if str(step.get("uses", "")).startswith("actions/cache/")]
-        self.assertEqual(len(steps), 3)
+        cross = [step for step in warm["steps"] if step.get("uses") == "./.github/actions/xwin"]
+        self.assertEqual([(step["if"], step["with"]["export-env"]) for step in cross], [("endsWith(matrix.cache, '-cross')", "true")])
+        self.assertEqual({ci.leg_cache(job) for job in builds if "cross" in pipeline.groups[job.build or job.group].get("setup", [])},
+                         {cache for cache in ci.caches(pipeline) if cache.endswith("-cross")},
+                         "a cache is warmed with the cross-compilation environment exactly when its legs build with it")
+        steps = [step["with"] for step in [*warm["steps"], *ci_workflow["jobs"]["build"]["steps"], *ci_workflow["jobs"]["run"]["steps"]]
+                 if str(step.get("uses", "")).startswith("actions/cache/")]
+        self.assertEqual(len(steps), 4)
         self.assertEqual(len({step["path"] for step in steps}), 1)
         self.assertEqual(len({step["key"] for step in steps}), 1)
         self.assertIn("matrix.cache", steps[0]["key"])
@@ -958,15 +1124,6 @@ class Pipeline(unittest.TestCase):
     def test_an_unknown_tier_is_refused(self):
         with self.assertRaises(SystemExit):
             ci.load_pipeline(re.sub(r'(name = "scan"\ngroup = "all"\ntier = )"check"', r'\1"weekly"', PIPELINE))
-
-    def test_the_test_jobs_list_their_binaries_as_they_build_them_without_running_any(self):
-        pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
-        for name in ci.SHADER_COMPILER_JOB.values():
-            job = next(job for job in pipeline.jobs if job.name == name)
-            with self.subTest(job=name):
-                self.assertEqual(ci.nextest_list_command(ci.expand(job.command, {"packages": ["-p", "viewer"]})),
-                                 ["cargo", "nextest", "list", "--profile", "hosted", "-p", "viewer",
-                                  "--list-type", "binaries-only", "--message-format", "json"])
 
     def test_stage_shader_compiler_places_cached_dlls_in_each_folder(self):
         import tempfile

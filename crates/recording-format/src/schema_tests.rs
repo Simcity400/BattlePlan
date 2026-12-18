@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::PathBuf;
 
 use replay_data::rows::{Kind, TableId};
 use serde_json::{Value, json};
@@ -110,7 +110,7 @@ fn compared(released: &Value, now: &Value) -> (Vec<String>, Vec<String>) {
 
 #[test]
 fn every_released_recorded_table_and_column_stays_as_it_was() {
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("schema-v1.json");
+    let golden = std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from).join("schema-v1.json");
     let lost = |why: String| -> ! {
         panic!(
             "{} {why}. It lists every table and column released recordings hold, so it is never written from scratch: restore it from git (`git checkout -- crates/recording-format/schema-v1.json`) and run this test again.",

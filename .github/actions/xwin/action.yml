@@ -1,0 +1,62 @@
+name: Windows cross-compilation
+description: Prepares an Ubuntu runner to build for x86_64-pc-windows-msvc with cargo-xwin, clang-cl and lld-link against the cached Windows SDK.
+inputs:
+  export-env:
+    description: Also give later steps the environment cargo-xwin gives Cargo, so that a plain cargo or cargo nextest command cross-compiles.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Install Rust and cross-compilation tools
+      shell: bash
+      run: |
+        (rustup toolchain install && rustup target add x86_64-pc-windows-msvc) &
+        pid_rust=$!
+        tools/linux-setup.sh --cross
+        python -m pip install --disable-pip-version-check --quiet cargo-xwin==0.23.1
+        wait "$pid_rust"
+        mkdir -p "$RUNNER_TEMP/xwin-bin"
+        cat > "$RUNNER_TEMP/xwin-bin/clang-cl" <<'EOF'
+        #!/usr/bin/env python3
+        import os, sys
+        args = ['/FIstring.h' if arg == '-includestring.h' else arg for arg in sys.argv[1:]]
+        extra = ['/D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH'] if not any(a in ('--version', '-v', '/?', '-?') for a in args) else []
+        os.execv('/usr/bin/clang-19', ['clang-cl', '--driver-mode=cl', *extra, *args])
+        EOF
+        chmod +x "$RUNNER_TEMP/xwin-bin/clang-cl"
+        echo "$RUNNER_TEMP/xwin-bin" >> "$GITHUB_PATH"
+        echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
+        { echo "XWIN_CACHE_DIR=$GITHUB_WORKSPACE/.xwin-sdk"; echo "XWIN_ARCH=x86_64"; } >> "$GITHUB_ENV"
+
+    - name: Restore Windows SDK cache
+      id: xwin-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: .xwin-sdk
+        key: release-xwin-sdk-v1-x86_64
+        enableCrossOsArchive: true
+
+    - name: Prepare Windows SDK
+      shell: bash
+      env:
+        RESTORED: ${{ steps.xwin-cache.outputs.cache-hit }}
+      run: |
+        if [[ "$RESTORED" == true ]]; then
+          python tools/release_cache.py lowercase-xwin --dir "$XWIN_CACHE_DIR"
+        else
+          cargo xwin cache xwin
+        fi
+
+    - name: Export the cross-compilation environment
+      if: inputs.export-env == 'true'
+      shell: bash
+      run: |
+        exported=$(cargo xwin env --target x86_64-pc-windows-msvc)
+        pattern='^export ([A-Za-z_][A-Za-z0-9_]*)="(.*)";$'
+        while IFS= read -r line; do
+          [[ $line =~ $pattern ]] || continue
+          if [[ ${BASH_REMATCH[1]} != PATH && -n ${BASH_REMATCH[2]} ]]; then
+            printf '%s=%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" >> "$GITHUB_ENV"
+          fi
+        done <<< "$exported"
+        grep '^CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=' "$GITHUB_ENV"
