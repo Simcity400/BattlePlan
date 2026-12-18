@@ -1,8 +1,8 @@
 
 use std::io;
 
-use crate::codec::{Decoder, invalid_static as invalid, put_string};
-use crate::{BranchId, Hour, SessionId};
+use replay_rows::codec::{Decoder, invalid_static as invalid, put_string};
+use replay_rows::{BranchId, Hour, SessionId};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Parentage {

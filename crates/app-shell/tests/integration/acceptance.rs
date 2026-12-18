@@ -1,4 +1,4 @@
-﻿use crate::common::{self, battleplan};
+use crate::common::{self, battleplan};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,7 +78,7 @@ impl Drop for Run {
 }
 
 fn synthetic(path: &Path) {
-    synthetic_of(path, dashboard_core::test_fixtures::CAMPAIGN);
+    synthetic_of(path, dashboard_base::test_fixtures::CAMPAIGN);
 }
 
 fn synthetic_of(path: &Path, campaign: &[u8]) {
@@ -442,7 +442,7 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
     app_shell::install();
     let run = Run::new("export-picture");
     let backup = run.dir.join("backup.battleplan");
-    synthetic_hours(&backup, dashboard_core::test_fixtures::CAMPAIGN, 12);
+    synthetic_hours(&backup, dashboard_base::test_fixtures::CAMPAIGN, 12);
     let recording = native_recording(&run, "campaign");
     pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
     let out = run.path("page.png");
@@ -1913,7 +1913,7 @@ fn compared_widgets_follow_their_campaign_and_player_slot() {
     let run = Run::new("compared-countries");
     let first = run.dir.join("first.battleplan");
     let late = run.dir.join("late.battleplan");
-    let origin = i64::from(common::player_campaign(&first, dashboard_core::test_fixtures::CAMPAIGN, "1936.1.1", 701));
+    let origin = i64::from(common::player_campaign(&first, dashboard_base::test_fixtures::CAMPAIGN, "1936.1.1", 701));
     let start = common::player_campaign(&late, SECOND, "1939.4.14", 801);
     let card = ("factories", "country");
     let losses = ("naval-losses", "race");
@@ -4048,7 +4048,7 @@ fn twenty_armies(run: &Run) -> String {
     const TAGS: [&str; 20] = ["Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15", "Q16", "Q17", "Q18", "Q19", "Q20"];
     let armies: Vec<Army> = NAMES.iter().zip(TAGS).zip((1..=20u32).rev()).map(|((name, tag), divisions)| Army { tag, name, divisions }).collect();
     let path = run.dir.join("twenty-armies.battleplan");
-    dashboard_base::test_fixtures::fixture_army_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48, &armies);
+    dashboard_base::test_fixtures::fixture_army_recording(&path, dashboard_base::test_fixtures::CAMPAIGN, 48, &armies);
     path.to_string_lossy().into_owned()
 }
 fn custom_page(placements: Vec<app_state::layout::Placement>) -> app_state::layout::PagesDocument {
@@ -4627,7 +4627,7 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
     use app_shell::header::{FIND_COUNTRY, HEADER};
     let run = Run::new("header-country-picker");
     let recording = run.dir.join("campaign.battleplan");
-    let first = i64::from(common::player_campaign(&recording, dashboard_core::test_fixtures::CAMPAIGN, "1936.1.1", 801));
+    let first = i64::from(common::player_campaign(&recording, dashboard_base::test_fixtures::CAMPAIGN, "1936.1.1", 801));
     pages_file(&run, &fixture::of(&[("factories", "country")]));
     let steps = script([
         opened(&recording.to_string_lossy()),

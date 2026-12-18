@@ -7,8 +7,6 @@ pub mod presentation;
 pub mod protocol;
 mod query_error;
 pub use query_error::{duplicate, refusal, refused};
-#[cfg(feature = "test-support")]
-pub mod test_fixtures;
 pub mod transport;
 
 pub fn invalid(message: impl Into<String>) -> std::io::Error {
