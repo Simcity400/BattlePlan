@@ -124,23 +124,24 @@ DEV_APP_PATIENCE = 60
 BOAT_DID_NOT_BUILD = frozenset({2, 75})
 
 
-def profile(args):
-    """The Cargo profile a command builds with (before `--`)."""
+def profile(args, option="--profile"):
+    """The Cargo profile a command builds with (before `--`), named by `option`: nextest names it
+    `--cargo-profile`, since its own `--profile` picks its runner's settings."""
     flags = args[:args.index("--")] if "--" in args else args
     chosen = "dev"
     for index, arg in enumerate(flags):
         if arg in {"--release", "-r"}:
             chosen = "release"
-        elif arg.startswith("--profile="):
+        elif arg.startswith(option + "="):
             chosen = arg.split("=", 1)[1]
-        elif arg == "--profile" and index + 1 < len(flags):
+        elif arg == option and index + 1 < len(flags):
             chosen = flags[index + 1]
     return chosen
 
 
-def profile_folder(args):
+def profile_folder(args, option="--profile"):
     """The folder under `target` where Cargo leaves a build's binaries, and where an overflowed build's come back to."""
-    chosen = profile(args)
+    chosen = profile(args, option)
     return {"dev": "debug", "test": "debug", "bench": "release"}.get(chosen, chosen)
 
 
@@ -175,6 +176,27 @@ def shader_compiler(args, environ=None):
             raise SystemExit(f"The pinned shader compiler could not be fetched into {cache} (exit {code}); tests "
                              f"that draw would not match CI. Set {ci.SHADER_COMPILER_ENV} to a folder holding it.\n{detail}")
     return cache
+
+
+def recorder_build(args, environ=None, windows=os.name == "nt"):
+    """The build that puts battleplan-recorder.exe beside the app a Windows test run of app-shell
+    (`test`, `t` or `nextest run`) starts, whose `dev` tools start the recorder, as CI builds it, and
+    the folder it lands in. None
+    when the command runs no such tests or the caller already named the recorder's folder. `main`
+    names that folder once built, so an installed scheduler neither builds it again nor misses it."""
+    import ci
+    base = os.environ if environ is None else environ
+    flags = args[:args.index("--")] if "--" in args else args
+    named = {flags[at + 1] for at, flag in enumerate(flags[:-1]) if flag in {"-p", "--package"}}
+    named |= {flag.split("=", 1)[1] for flag in flags if flag.startswith(("-p=", "--package="))}
+    selects = "app-shell" in named or not named or {"--workspace", "--all"} & set(flags)
+    nextest = flags[:1] == ["nextest"] and flags[1:2] in (["run"], ["r"])
+    if not windows or not (nextest or flags[:1] in (["test"], ["t"])) or not selects or ci.RECORDER_DIR_ENV in base:
+        return None
+    option = "--cargo-profile" if nextest else "--profile"
+    chosen = profile(flags, option)
+    build = [*ci.RECORDER_BUILD[1:], *([] if chosen == "dev" else ["--profile", chosen])]
+    return build, (ci.cargo_target_dir(ci.ROOT, base) / profile_folder(flags, option)).resolve()
 
 
 def run_local(args, slot):
@@ -362,10 +384,19 @@ def main(args):
             print(f"Local Cargo cap {config['cap']}, Boat {'on' if config['boat'] else 'off'}, "
                   f"up to {config['boat_heavy']} heavy and {config['boat_light']} light Boat machines")
         return 0
-    staged = shader_compiler(args[1:] if args[:1] in (["--local"], ["--portable"]) else args)
+    mode = args[:1] if args[:1] in (["--local"], ["--portable"]) else []
+    staged = shader_compiler(args[len(mode):])
     if staged is not None:
         import ci
         os.environ[ci.SHADER_COMPILER_ENV] = str(staged)
+    built = recorder_build(args[len(mode):])
+    if built is not None:
+        import ci
+        build, folder = built
+        code = main([*mode, *build])
+        if code != 0:
+            return code
+        os.environ[ci.RECORDER_DIR_ENV] = str(folder)
     installed = load_installed(root)
     if installed is not None:
         return installed.main(args)

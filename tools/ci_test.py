@@ -298,6 +298,40 @@ class Crates(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "cfg"):
             ci.load_pipeline(PIPELINE + platform.replace("'target_os = \"linux\"'", "'target_os = linux'"))
 
+    def test_a_declared_run_reaches_the_tests_that_start_its_binary_only_where_its_cfg_holds(self):
+        app = '[package]\nname = "app-shell"\n'
+        manifests = {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+            "crates/recorder/Cargo.toml": '[package]\nname = "recorder"\n',
+            "crates/recorder/src/lib.rs": "",
+            "crates/recorder-app/Cargo.toml": '[package]\nname = "recorder-app"\n[dependencies]\nrecorder = { path = "../recorder" }\n',
+            "crates/recorder-app/src/main.rs": "",
+            "crates/app-shell/Cargo.toml": app + '[package.metadata.battleplan.target.\'cfg(windows)\']\nruns = ["recorder-app"]\n',
+            "crates/app-shell/src/lib.rs": "",
+        }
+        pipeline = ci.load_pipeline(PIPELINE.replace(TESTS, TESTS + 'shards = 1\npartition = { package = "app-shell", count = 2 }\n'))
+        job = next(job for job in pipeline.jobs if job.name == "test")
+        elsewhere = ci.load_pipeline(PIPELINE.replace(TESTS, TESTS + 'platform = "elsewhere"\n')
+                                     + '[platform.elsewhere]\nroots = ["app-shell", "recorder"]\ncfg = [\'target_family = "unix"\', \'target_os = "linux"\']\n')
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in manifests.items():
+                Path(folder, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(folder, name).write_text(text, encoding="utf-8")
+            workspace = ci.crates_from_manifests(folder)
+            self.assertEqual((workspace["app-shell"].deps, workspace["app-shell"].libraries), ({"recorder-app"}, set()),
+                             "the app's tests start the recorder app; its library does not build on it")
+            ctx = context(["crates/recorder/src/lib.rs"], workspace=workspace)
+            ctx.pipeline, ctx.definitions = pipeline, {job.name: job.definition for job in pipeline.jobs}
+            self.assertEqual(ci.decide(job, ctx, "check").arguments, ["-p", "app-shell", "-p", "recorder"], "a change in the recorder runs the app's tests")
+            self.assertEqual(ci.platform_crates(workspace, elsewhere.platforms["elsewhere"]), {"app-shell", "recorder"},
+                             "where the run's cfg does not hold, the app is planned without the recorder app")
+            Path(folder, "crates/app-shell/Cargo.toml").write_text(app, encoding="utf-8")
+            ctx.crates = ci.crates_from_manifests(folder)
+            self.assertEqual(ci.decide(job, ctx, "check").arguments, ["-p", "recorder"], "without the declared run nothing ties them")
+            Path(folder, "crates/app-shell/Cargo.toml").write_text(app + '[package.metadata.battleplan]\nruns = ["recorder-ap"]\n', encoding="utf-8")
+            with self.assertRaisesRegex(SystemExit, "recorder-ap"):
+                ci.crates_from_manifests(folder)
+
     def test_a_changed_crate_job_definition_checks_the_workspace(self):
         ctx = context(["docs/x.md"])
         ctx.definitions = dict(ctx.definitions, clippy="before")
@@ -859,6 +893,28 @@ class RestoredTarget(unittest.TestCase):
             built.add(" ".join(cut[0].arguments).split(" --partition")[0])
         self.assertEqual(built, set(warmed), "a runner selects the packages a warmed build selected, so Cargo resolves the same features")
 
+    def test_the_windows_test_cache_holds_the_recorder_its_app_shell_legs_build_first(self):
+        original = ci.PIPELINE
+        with tempfile.TemporaryDirectory() as folder:
+            seen = Path(folder, "seen")
+            record = lambda *tail: [sys.executable, "-c", f"import sys; open({str(seen)!r}, 'a').write(' '.join(sys.argv[1:-1]) + chr(10))", *tail]
+            text = PIPELINE.replace('name = "test"', 'name = "rust-test"').replace(
+                TESTS, TESTS + 'shards = 1\npartition = { package = "app-shell", count = 2 }\nwarm = ' + ci.json.dumps(record("{packages}")) + "\n")
+            Path(folder, "ci.toml").write_text(text, encoding="utf-8")
+            ci.PIPELINE = Path(folder, "ci.toml")
+            try:
+                for index, (workspace, expected) in enumerate([(crates(**{"app-shell": [], "hub": []}), ["-p app-shell", "-p hub", "recorder"]), (crates(hub=[]), ["-p hub"])]):
+                    seen.unlink(missing_ok=True)
+                    target = Path(folder, f"target-{index}")
+                    Path(target, "debug").mkdir(parents=True)
+                    with self.subTest(expected=expected), patch.object(ci, "crates_from_manifests", return_value=workspace), \
+                            patch.object(ci, "RECORDER_BUILD", tuple(record("recorder"))), \
+                            patch.object(ci, "fetch_shader_compiler", return_value=0), contextlib.redirect_stdout(io.StringIO()):
+                        ci.warm("rust-test", target)
+                        self.assertEqual(seen.read_text(encoding="utf-8").splitlines(), expected)
+            finally:
+                ci.PIPELINE = original
+
     TRACKED = ["crates/a/src/lib.rs", "crates/a/src/x.rs", "crates/b/src/lib.rs", "Cargo.lock"]
 
     def test_a_changed_path_and_every_folder_above_it_are_newer(self):
@@ -1212,6 +1268,38 @@ class Pipeline(unittest.TestCase):
                             self.assertIn(ci.SHADER_COMPILER_ENV, seen[0][1])
                         else:
                             self.assertIsNone(seen[0][1])
+
+    def test_the_leg_that_builds_the_app_shell_tests_builds_the_recorder_they_start_first(self):
+        workspace = crates(**{"app-shell": [], "other": []})
+        pipeline = ci.load_pipeline(PIPELINE.replace('name = "test"', 'name = "rust-test"'))
+        job = next(job for job in pipeline.jobs if job.name == "rust-test")
+        build, tests = list(ci.RECORDER_BUILD), ["cargo", "nextest", "run"]
+        with tempfile.TemporaryDirectory() as folder:
+            runner = ci.Runner(Path(folder), {}, workspace)
+            seen, failing = [], set()
+            def ran(command, log, extra_env=None):
+                Path(log).touch()
+                seen.append(command)
+                return 1 if tuple(command) in failing else 0
+
+            with patch.object(runner, "execute", side_effect=ran):
+                for shard, expected in [(["app-shell"], [build, tests]), (["other"], [tests])]:
+                    with self.subTest(shard=shard):
+                        seen.clear()
+                        self.assertEqual(runner.run(ci.Decision(job, "run", crates=shard)).state, "pass")
+                        self.assertEqual(seen, expected)
+                seen.clear()
+                self.assertEqual(runner.run(ci.Decision(job, "run", crates=["app-shell"], phase="test")).state, "pass")
+                self.assertEqual(seen, [tests], "a leg that only runs a built archive compiles nothing")
+                seen.clear()
+                failing.add(ci.RECORDER_BUILD)
+                outcome = runner.run(ci.Decision(job, "run", crates=["app-shell"]))
+                self.assertEqual((outcome.state, seen), ("fail", [build]), "the tests do not run without the recorder they start")
+                self.assertIn("battleplan-recorder.exe", outcome.detail)
+        with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true", ci.CARGO_ENV: "mbx"}):
+            self.assertEqual(ci.scheduled_command(build), ["mbx", *build[1:]], "the recorder builds through the compile cache like every other build")
+        self.assertEqual(ci.recorder_build(["cargo", "nextest", "archive", "--target", "some-target", "{packages}"]), [*build, "--target", "some-target"],
+                         "it is built for the target the tests are built for, so it lands beside the app in the archive")
 
     def test_windows_and_linux_cover_every_workspace_crate_without_duplicating_portable_ones(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))

@@ -77,7 +77,7 @@ pub fn launch(command: &mut Command) -> Result<Child, String> {
     Err(refused)
 }
 
-fn beside_replay() -> Result<std::path::PathBuf, String> {
+pub fn beside_replay() -> Result<std::path::PathBuf, String> {
     std::env::current_exe().map(|path| path.with_file_name(RECORDER)).map_err(|error| format!("{NOT_STARTED}: {error}"))
 }
 

@@ -29,7 +29,7 @@ Plan JSON:
     { "name": "candidate", "frozen": "candidate-bin" }
   ]
 }
-"frozen" is a directory holding battleplan-cli.exe and collector.dll. A recorder
+"frozen" is a directory holding battleplan-cli.exe, battleplan.exe, battleplan-recorder.exe and collector.dll. A recorder
 candidate's "capture_mode" ("full" or "map", default the recorder's own) is passed
 to it as --capture-mode. "speed" is the native game speed 0-4 (default 4). "max_hours"
 defaults to 420; choose a cap above the expected progress for a full-duration run.
@@ -342,7 +342,7 @@ function Get-BuildProcesses { @(Get-Process -Name $buildNames -ErrorAction Silen
 
 $OtherCpuMachineShare = 0.08
 $OtherCpuProcessCores = 1.0
-$OtherCpuExcluded = @('the game', 'battleplan-cli', 'battleplan', 'Idle', 'System')
+$OtherCpuExcluded = @('the game', 'battleplan-cli', 'battleplan', 'battleplan-recorder', 'Idle', 'System')
 function Get-OtherCpuSnapshot {
     $snapshot = @{}
     foreach ($process in (Get-Process -ErrorAction SilentlyContinue)) {
@@ -510,7 +510,7 @@ function Start-Candidate($candidate, [string]$runDir) {
     if ($diagnostic -and [string]$candidate.name -notlike 'diag-*') { throw 'Diagnostic candidates must be named diag-*.' }
     $frozen = [string]$candidate.frozen
     $recorderExe = Join-Path $frozen 'battleplan-cli.exe'
-    if (-not (Test-Path -LiteralPath $recorderExe) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'battleplan.exe')) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'collector.dll'))) { throw "Frozen candidate incomplete: $frozen" }
+    if (-not (Test-Path -LiteralPath $recorderExe) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'battleplan.exe')) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'battleplan-recorder.exe')) -or -not (Test-Path -LiteralPath (Join-Path $frozen 'collector.dll'))) { throw "Frozen candidate incomplete: $frozen" }
     if (@($script:game.Modules | Where-Object { $_.ModuleName -ieq 'collector.dll' }).Count -ne 0) { throw 'A collector is already loaded; detach it first.' }
     $recording = Join-Path $runDir 'recording'
     $null = New-Item -ItemType Directory -Force -Path $recording

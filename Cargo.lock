@@ -473,7 +473,6 @@ dependencies = [
  "platform",
  "playback-clock",
  "png",
- "recorder",
  "recorder-derive",
  "recorder-forms",
  "recorder-replay",

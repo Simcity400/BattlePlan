@@ -68,12 +68,44 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
 
 #[cfg(windows)]
 fn run(tool: &str, passed: Vec<String>, name: &str) -> ExitCode {
-    let argv: Vec<OsString> = std::iter::once(OsString::from(tool)).chain(passed.into_iter().map(OsString::from)).collect();
-    let reply = match recorder::recording::command(argv) {
-        Ok(()) => Reply::ok(serde_json::json!({ "exitCode": 0 })),
-        Err(why) => Reply::failed(Failure::failed("dev.failed", why).details(serde_json::json!({ "exitCode": 1 }))),
+    use crate::recorder_launch::{RECORDER, beside_replay};
+    let recorder = match std::env::var_os("BATTLEPLAN_RECORDER_DIR").filter(|dir| !dir.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join(RECORDER),
+        None => match beside_replay() {
+            Ok(recorder) => recorder,
+            Err(why) => return failed(why, name),
+        },
     };
-    print(&reply, name)
+    if !recorder.is_file() {
+        let folder = recorder.parent().unwrap_or(recorder.as_path());
+        return failed(format!("{RECORDER} was not found in {}.", folder.display()), name);
+    }
+    let mut command = std::process::Command::new(&recorder);
+    command.arg("dev").arg(tool).args(passed);
+    leave_interrupts_to_the_recorder();
+    let (_tied, waiting) = match platform::child::spawn(&mut command, false) {
+        Ok(spawned) => spawned,
+        Err(error) => return failed(format!("{} could not start: {error}", recorder.display()), name),
+    };
+    match waiting.wait() {
+        Ok(code) => std::process::exit(code.unwrap_or(1)),
+        Err(error) => failed(format!("{} could not be waited for: {error}", recorder.display()), name),
+    }
+}
+
+#[cfg(windows)]
+fn failed(why: String, name: &str) -> ExitCode {
+    print(&Reply::failed(Failure::failed("dev.failed", why).details(serde_json::json!({ "exitCode": 1 }))), name)
+}
+
+#[cfg(windows)]
+fn leave_interrupts_to_the_recorder() {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+    unsafe extern "system" fn wait_for_recorder(kind: u32) -> i32 {
+        i32::from(matches!(kind, CTRL_C_EVENT | CTRL_BREAK_EVENT))
+    }
+    // SAFETY: the handler is a plain function that lives as long as the process and only declines interrupts, which the recorder on the same console receives and answers by saving.
+    unsafe { SetConsoleCtrlHandler(Some(wait_for_recorder), 1) };
 }
 
 #[cfg(not(windows))]
