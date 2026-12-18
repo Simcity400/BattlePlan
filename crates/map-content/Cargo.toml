@@ -25,13 +25,10 @@ viewer-gpu.workspace = true
 content-witness.workspace = true
 dashboard-text.workspace = true
 content-reader-equipment-graphics.workspace = true
-content-reader-country-names.workspace = true
 content-reader-image.workspace = true
 content-reader-localisation.workspace = true
-content-reader-regions.workspace = true
 content-reader-sound.workspace = true
 content-reader-states.workspace = true
-product-codec.workspace = true
 sha2.workspace = true
 viewer-audio = { path = "../viewer-audio" }
 

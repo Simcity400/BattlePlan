@@ -12,10 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-content-reader-layers.workspace = true
 content-reader-parser.workspace = true
-content-reader-politics.workspace = true
-content-reader-script.workspace = true
 engine-research.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

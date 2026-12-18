@@ -28,7 +28,6 @@ collector-memory.workspace = true
 collector-naval-history.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
-collector-workers.workspace = true
 engine-allocation.workspace = true
 engine-land-inputs.workspace = true
 engine-native.workspace = true

@@ -17,7 +17,6 @@ content-reader-key-names.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
 content-reader-politics.workspace = true
-content-reader-script.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 viewer-runtime.workspace = true

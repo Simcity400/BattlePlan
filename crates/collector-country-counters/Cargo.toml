@@ -20,7 +20,6 @@ engine-native-memory.workspace = true
 engine-allocation.workspace = true
 engine-native.workspace = true
 engine-naval-history.workspace = true
-engine-occupation.workspace = true
 engine-stability.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
@@ -39,7 +38,6 @@ engine-native-naval = { workspace = true, features = ["test-support"] }
 engine-executable.workspace = true
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 collector-test-support.workspace = true
-serde_json.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }

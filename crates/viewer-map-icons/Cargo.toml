@@ -17,7 +17,6 @@ content-reader-gui.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-politics.workspace = true
-content-reader-script.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 viewer-native-gui.workspace = true

@@ -14,7 +14,6 @@ bench = false
 [dependencies]
 replay.workspace = true
 replay-recording.workspace = true
-engine-allocation.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 serde_json.workspace = true

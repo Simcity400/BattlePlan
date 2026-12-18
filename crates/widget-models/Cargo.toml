@@ -15,8 +15,6 @@ bench = false
 test-support = []
 
 [dependencies]
-game-base.workspace = true
-scene-marks.workspace = true
 scene-style.workspace = true
 widget-data.workspace = true
 

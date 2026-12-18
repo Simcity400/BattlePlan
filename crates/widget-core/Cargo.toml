@@ -13,11 +13,9 @@ bench = false
 
 [dependencies]
 foldhash = "0.2"
-game-base.workspace = true
 scene-controls.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
-unheld.workspace = true
 widget-data.workspace = true
 
 [lints]

@@ -12,9 +12,6 @@ test = false
 bench = false
 
 [dependencies]
-engine-native-parts.workspace = true
-engine-native-memory.workspace = true
-engine-native-naval.workspace = true
 engine-native.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

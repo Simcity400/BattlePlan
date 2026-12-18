@@ -17,7 +17,6 @@ content-reader-save-core.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
-content-reader-script.workspace = true
 content-reader-states.workspace = true
 replay-data.workspace = true
 [lints]

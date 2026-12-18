@@ -18,7 +18,6 @@ content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
-content-reader-script.workspace = true
 dashboard-text.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true

@@ -26,7 +26,6 @@ content-reader-parser.workspace = true
 content-reader-script.workspace = true
 content-reader-settings.workspace = true
 dashboard-base.workspace = true
-dashboard-core.workspace = true
 dashboard-effects.workspace = true
 dashboard-text.workspace = true
 dataset.workspace = true
@@ -39,7 +38,6 @@ pollster.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
-scene-marks.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true

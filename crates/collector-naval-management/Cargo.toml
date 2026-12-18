@@ -23,9 +23,7 @@ replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 collector-certificates.workspace = true
 collector-hooks.workspace = true
-collector-status.workspace = true
 collector-timing.workspace = true
-serde.workspace = true
 
 [dev-dependencies]
 collector-timing = { workspace = true, features = ["test-support"] }

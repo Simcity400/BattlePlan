@@ -19,7 +19,6 @@ content-reader-parser.workspace = true
 content-reader-script.workspace = true
 engine-executable.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 
 [features]
 test-support = ["content-reader-image/test-support", "content-reader-layers/test-support", "content-reader-script/test-support"]

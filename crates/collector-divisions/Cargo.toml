@@ -40,7 +40,6 @@ collector-timing.workspace = true
 collector-workers.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
-engine-land-inputs.workspace = true
 engine-mutations.workspace = true
 engine-native.workspace = true
 engine-naval-history.workspace = true
