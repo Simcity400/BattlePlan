@@ -300,6 +300,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let (mut app, mut events) = (Vec::new(), Vec::new());
     let mut pointer = egui::Pos2::ZERO;
     let mut measured = crate::measure::Session::default();
+    measured.wake_with(driver.woken.clone());
     let peak = measured.peak();
     let play = || -> Result<(), String> {
     for step in steps {
@@ -420,6 +421,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                 };
                 match step {
                     Step::Measure { name, beside } => measured.start(&shell, name, beside),
+                    Step::Lap { name } => measured.lap(&shell, name),
                     Step::UntilPictured { name, seconds } => measured.until_pictured(&mut shell, &mut paced, name, seconds)?,
                     Step::Seeks { name, at, seconds, release_caches } => measured.seeks(&mut shell, &mut paced, name, &at, seconds, release_caches)?,
                     Step::Drag { name, sweeps, seconds } => measured.drag(&mut shell, &mut paced, name, &sweeps, seconds)?,
@@ -428,6 +430,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     Step::ExportScrub { name, at, drag_steps, seconds, release_caches } => measured.export_scrub(&mut shell, &mut paced, name, &at, drag_steps, seconds, release_caches)?,
                     Step::Interactions { name, seconds } => measured.interactions(&mut shell, &mut paced, name, seconds)?,
                     Step::MapInteractions { name, seconds } => measured.map_interactions(&mut shell, &mut paced, name, seconds)?,
+                    Step::Storm { name, seed, transitions, pages, mix, seconds } => measured.storm(&mut shell, &mut paced, name, seed, transitions, &pages, mix, seconds)?,
                     Step::Catalogue(path) => crate::measure::catalogue(&shell, &path)?,
                     _ => {}
                 }
@@ -446,7 +449,8 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     }
     Ok(())
     };
-    let played = play().and_then(|()| measured.print(&shell));
+    let played = play();
+    let played = measured.print(&shell).and(played);
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| driver.shot(&shell).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));

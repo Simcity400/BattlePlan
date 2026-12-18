@@ -243,6 +243,41 @@ mod memory {
 }
 
 #[test]
+fn a_storm_times_every_seeded_change_to_its_finished_picture() {
+    app_shell::install();
+    let run = Run::new("storm");
+    let recording = run.recording("campaign");
+    let pages: Vec<String> = app_shell::catalogue::build().pages.iter().take(2).map(|page| page.id.0.clone()).collect();
+    let steps = vec![
+        json!({ "draw": true }),
+        json!({ "measure": { "name": "opened" } }),
+        app(json!({ "Go": "Analytics" })),
+        app(json!({ "Pages": { "Show": pages[0] } })),
+        json!({ "until-pictured": { "name": "pictured", "seconds": 60 } }),
+        json!({ "lap": { "name": "opened" } }),
+        json!({ "storm": { "name": "storm", "seed": 7, "transitions": 24, "pages": pages, "mix": { "seek-near": 2, "seek-far": 1, "page": 1 }, "seconds": 30 } }),
+    ];
+    let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--recording", &recording]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let report: Value = serde_json::from_str(stdout.lines().rev().find(|line| line.starts_with('{')).unwrap()).unwrap();
+    assert!(report["steps"]["opened"]["ms"].as_f64().is_some_and(|ms| ms > 0.0), "a lap is the time since its measure: {:#}", report["steps"]["opened"]);
+    let storm = &report["steps"]["storm"];
+    assert_eq!((storm["transitions"].as_u64(), storm["timedOut"].as_u64()), (Some(24), Some(0)), "every change reaches its finished picture: {:#}", storm["timedOutPending"]);
+    assert!(storm["perSecond"].as_f64().is_some_and(|rate| rate > 0.0));
+    let changes = storm["changes"].as_object().unwrap();
+    assert_eq!(changes.keys().map(String::as_str).collect::<Vec<_>>(), ["page", "seek-far", "seek-near"], "the seed gives every kind in the mix");
+    assert_eq!(changes.values().map(|change| change["transitions"].as_u64().unwrap()).sum::<u64>(), 24);
+    for (kind, change) in changes {
+        assert!(change["wallMs"]["p50"].as_f64().is_some_and(|ms| ms > 0.0), "{kind}: {change:#}");
+        assert!(change["frames"]["max"].as_f64().is_some_and(|frames| frames >= 1.0), "{kind} drew its picture: {change:#}");
+    }
+    let end = run.snapshot("end.json");
+    assert_eq!(end["app"]["location"], "Analytics");
+    assert_eq!(end["app"]["playback"]["playing"], false);
+}
+
+#[test]
 fn a_seek_moves_the_sample_and_playing_advances_it_by_the_frames_given() {
     app_shell::install();
     let run = Run::new("play");
