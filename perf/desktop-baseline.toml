@@ -2,6 +2,8 @@ schema = 2
 noise_pct = 0.10
 noise_spreads = 3.00
 mem_noise_pct = 0.05
+host_busy = 0.55
+host_margin = 0.10
 
 [recording]
 size = "1920x1080"

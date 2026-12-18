@@ -201,3 +201,42 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
     };
     assert!(was == text, "The map no longer shows what the golden file says. First difference {}\nThe new document is at {}. If the change is intended, run with BATTLEPLAN_BLESS=1 to replace {}.", first_difference(&was, &text), fresh.display(), golden.display());
 }
+
+fn counts(session: &Session) -> (u64, u64, u64, u64) {
+    let (output, reply) = session.cli(&["app", "state", "--debug"]);
+    assert!(output.status.success() && reply["ok"] == true, "the debug snapshot was not written: {reply:#}");
+    let path = reply["result"]["path"].as_str().expect("the reply names the snapshot");
+    let snapshot: Value = serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("{path} could not be read: {e}"))).expect("the snapshot is JSON");
+    let count = |part: &str, name: &str| snapshot[part][name].as_u64().unwrap_or_else(|| panic!("the snapshot has no {part}.{name}: {:#}", snapshot[part]));
+    (count("map", "opened"), count("map", "revived"), count("map", "destroyed"), count("dashboard", "generation"))
+}
+
+#[test]
+fn leaving_the_map_parks_it_coming_back_shows_it_again_and_the_dashboard_stays_as_it_stood() {
+    let session = Session::new("map-parked");
+    let recording = session.folder.join("map.battleplan");
+    let game = common::map::world(&recording);
+    session.open(&game, &recording);
+    session.loaded(0, &[]);
+    let (opened, revived, destroyed, _) = counts(&session);
+    assert!(opened >= 1, "the map was made");
+
+    session.ok(&["app", "show", "analytics", "--timeout", "120"]);
+    let (.., built) = counts(&session);
+    assert!(built > 0, "the dashboard page was built");
+    assert_eq!(counts(&session), (opened, revived, destroyed, built), "leaving the map parks it: none is made and none is ended");
+
+    for visit in 1..=2 {
+        session.ok(&["app", "show", "map", "--timeout", "120"]);
+        session.loaded(0, &[]);
+        assert_eq!(counts(&session), (opened, revived + visit, destroyed, built), "visit {visit}: coming back shows the parked map again and makes none");
+        session.ok(&["app", "show", "analytics", "--timeout", "120"]);
+        assert_eq!(counts(&session), (opened, revived + visit, destroyed, built), "visit {visit}: the map left the dashboard as it stood, and coming back builds no page again");
+    }
+
+    let last = common::map::HOURS - 1;
+    session.ok(&["app", "playback", "--seek", &last.to_string(), "--timeout", "120"]);
+    session.ok(&["app", "show", "map", "--timeout", "120"]);
+    session.loaded(last, &[]);
+    assert_eq!(counts(&session).0, opened, "a parked map revived at another hour shows that hour, and is still the one map");
+}

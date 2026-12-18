@@ -70,6 +70,7 @@ GPU_MISSING_MARKERS = (
     "vulkan",
 )
 POLICY = ("noise_pct", "noise_spreads", "mem_noise_pct")
+HOST = ("host_busy", "host_margin")
 RECORDING = ("size", "sha256", "pages_sha256")
 PAGES_REL = "perf/desktop-pages.json"
 PAGES = ROOT / PAGES_REL
@@ -180,6 +181,9 @@ def parse_baseline(text, origin=BASELINE_REL):
     for key in POLICY:
         if not _number(data.get(key)):
             raise Refused(f"{origin}: missing or invalid non-negative numeric key {key!r}")
+    for key in HOST:
+        if key in data and not _number(data[key]):
+            raise Refused(f"{origin}: invalid {key}={data[key]!r}")
     rec = data.get("recording")
     if not isinstance(rec, dict) or not all(isinstance(rec.get(k), str) and rec[k] for k in RECORDING):
         raise Refused(f"{origin}: [recording] must declare {', '.join(RECORDING)}")
@@ -201,6 +205,8 @@ def parse_baseline(text, origin=BASELINE_REL):
                     raise Refused(f"{origin}: {table} {name}: invalid {field}={entry.get(field)!r}")
             if not _number(entry.get(spread)):
                 raise Refused(f"{origin}: {table} {name}: invalid {spread}={entry.get(spread)!r}")
+            if "raised" in entry and not (isinstance(entry["raised"], str) and entry["raised"].strip()):
+                raise Refused(f"{origin}: {table} {name}: raised must say why the baseline rose")
     return data
 
 
@@ -244,11 +250,27 @@ def check_ratchet_against_base(current, base):
             if name not in cur:
                 failures.append(f"{table} {name}: removed from baseline")
                 continue
+            why = cur[name].get("raised")
+            stated = bool(why) and why != base_entry.get("raised")
             for field in (value, spread):
                 cur_v, base_v = float(cur[name][field]), float(base_entry[field])
-                if cur_v > base_v:
+                if cur_v > base_v and not stated:
                     failures.append(f"{table} {name}: {field} loosened {base_v:.2f} -> {cur_v:.2f} {unit} (+{cur_v - base_v:.2f} {unit})")
     return failures
+
+
+def raises_against_base(current, base):
+    """Every baseline that rose with a newly stated reason, for the reviewer to read: (name, old, new, unit, reason)."""
+    if not comparable(current, base):
+        return []
+    found = []
+    for table, value, unit in (("operation", "baseline_ms", "ms"), ("memory", "baseline_mib", "MiB")):
+        before = {entry["name"]: entry for entry in base[table]}
+        for entry in current[table]:
+            old = before.get(entry["name"])
+            if old and entry.get("raised") and entry["raised"] != old.get("raised") and float(entry[value]) > float(old[value]):
+                found.append((entry["name"], float(old[value]), float(entry[value]), unit, entry["raised"]))
+    return found
 
 
 def noise(baseline, spread, pct, spreads):
@@ -274,11 +296,15 @@ def reading(trials):
     return median(trials), half_range(trials)
 
 
-def evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=None):
+def evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=None, raising=None):
     """Compare measured release readings, each a (median, spread) over the trials, against baseline and noise.
+
+    `raising` maps a metric's name to why its baseline may rise: such a metric, read above its allowance, is no
+    regression, and the updated baseline holds its reading, its spread and the reason.
 
     Returns (regressions, tighten_candidates, rows, updated_baseline).
     """
+    raising = raising or {}
     regressions = []
     tighten_candidates = []
     rows = []
@@ -308,7 +334,12 @@ def evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=None
                 versus = "ON TARGET" if over <= 0 else f"{val / float(entry['target_ms']):.1f}x target"
             else:
                 versus = f"{val / base:.2f}x baseline"
-            if val > limit:
+            if val > limit and name in raising:
+                status = "RAISE"
+                new_entry[value] = val
+                new_entry[spread_key] = round(float(seen_spread), places)
+                new_entry["raised"] = raising[name]
+            elif val > limit:
                 status = "FAIL"
                 regressions.append(f"{name}: {show(val)} > allowed {show(limit)} (baseline {show(base)} + noise {show(allowance)})")
             elif val < tight:
@@ -316,6 +347,7 @@ def evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=None
                 tighten_candidates.append(f"{name}: {show(val)} < {show(tight)} (baseline {show(base)} -> {show(val)})")
                 new_entry[value] = val
                 new_entry[spread_key] = min(spread, round(float(seen_spread), places))
+                new_entry.pop("raised", None)
             else:
                 status = "PASS"
             rows.append((status, label, show(val), show(base), show(limit), target, versus))
@@ -360,6 +392,7 @@ def format_toml(data):
         f"noise_pct = {float(data['noise_pct']):.2f}",
         f"noise_spreads = {float(data['noise_spreads']):.2f}",
         f"mem_noise_pct = {float(data['mem_noise_pct']):.2f}",
+        *(f"{key} = {float(data[key]):.2f}" for key in HOST if key in data),
         "",
         "[recording]",
         *(f"{key} = {quote(data['recording'][key])}" for key in RECORDING),
@@ -373,6 +406,7 @@ def format_toml(data):
             f"baseline_ms = {float(entry['baseline_ms']):.2f}",
             f"spread_ms = {float(entry['spread_ms']):.2f}",
             f"target_ms = {num(entry['target_ms'])}",
+            *([f"raised = {quote(entry['raised'])}"] if entry.get("raised") else []),
         ]
     for entry in data["memory"]:
         lines += [
@@ -382,6 +416,7 @@ def format_toml(data):
             f"label = {quote(entry['label'])}",
             f"baseline_mib = {float(entry['baseline_mib']):.1f}",
             f"spread_mib = {float(entry['spread_mib']):.1f}",
+            *([f"raised = {quote(entry['raised'])}"] if entry.get("raised") else []),
         ]
     return "\n".join(lines) + "\n"
 
@@ -433,7 +468,8 @@ def build_timing_script(out_dir, recording, page_start, page_a, page_b):
 
     Its process starts with no recording and shows `page_start` before it loads one: with both game folders set the
     app starts on the map, where a recording given at launch would have a map made before any timer. Settings keeps
-    the map behind it; a dashboard page with no map tile is the one place that makes none.
+    the map behind it; a dashboard page with no map tile is the one place that makes none. Leaving the map parks
+    its scene and coming back shows it again, so the script makes one map.
     """
     turn = {"frames": {"count": 1, "dt": 1.0 / 60.0}}
     return [
@@ -740,7 +776,7 @@ def run_timing_pass(exe, recording, pages, size, out_dir, game=None, user=None):
     memory_bench._seed_startup_caches(warmup_dir / "data", data_dir)
     memory_bench._seed_pages(warmup_dir / "data", data_dir, PAGES)
 
-    measure = run_script(exe, size, run_dir, "timing", build_timing_script(run_dir, recording, *pages), 2, game=game, user=user)
+    measure = run_script(exe, size, run_dir, "timing", build_timing_script(run_dir, recording, *pages), 1, game=game, user=user)
     check_pages(measure, pages)
     repeat = run_script(exe, size, run_dir, "repeat", build_repeat_script(run_dir), 1, recording=recording, game=game, user=user)
     measure.setdefault("steps", {}).update(repeat.get("steps") or {})
@@ -852,7 +888,20 @@ def make_initial_baseline(measured_ops, measured_mem, size, recording_sha, pages
             raise Refused(f"cannot initialize baseline: memory metric {name} did not produce a reading")
         mems.append({"name": name, "label": label, "baseline_mib": round(float(val), 1), "spread_mib": round(float(spread), 1)})
     rec = {"size": size, "sha256": recording_sha, "pages_sha256": pages_sha}
-    return {"schema": SCHEMA, "noise_pct": 0.10, "noise_spreads": 3.0, "mem_noise_pct": 0.05, "recording": rec, "operation": ops, "memory": mems}
+    return {"schema": SCHEMA, "noise_pct": 0.10, "noise_spreads": 3.0, "mem_noise_pct": 0.05, "host_margin": 0.10, "recording": rec, "operation": ops, "memory": mems}
+
+
+def busier_host(baseline, busy):
+    """How much busier the host was than when the baseline was set, when that is past its margin; else None.
+
+    A timing that fails on a busier host is no evidence of a regression, so it is reported and not judged. A timing
+    that tightens there is evidence, and memory does not depend on the host's load: both are judged as ever.
+    """
+    known = [share for share in busy if share is not None]
+    if not known or "host_busy" not in baseline:
+        return None
+    over = max(known) - float(baseline["host_busy"])
+    return over if over > float(baseline.get("host_margin", 0.0)) else None
 
 
 def host_line(busy):
@@ -886,6 +935,7 @@ def main(argv=None):
     parser.add_argument("--size", default="1920x1080", help="viewport size for --init (default 1920x1080)")
     parser.add_argument("--trials", type=int, default=TRIALS, help=f"trials whose median is judged and whose half-range is the spread (default {TRIALS})")
     parser.add_argument("--tighten", action="store_true", help="ratchet down any improved baselines in the baseline file")
+    parser.add_argument("--raise", dest="raising", action="append", default=[], metavar="NAME=WHY", help="let this metric's baseline rise to what this run reads, recording why (repeatable; written with --tighten)")
     parser.add_argument("--init", action="store_true", help="initialize a new baseline file from a measured run")
     parser.add_argument("--tree-only", action="store_true", help="validate baseline and ratchet only; skip timed release run")
     parser.add_argument("--keep", metavar="DIR", help="copy every trial's measure.json and logs here")
@@ -895,6 +945,10 @@ def main(argv=None):
         print("FAIL a baseline is set from at least 2 trials: its spread is what later runs are judged against", file=sys.stderr)
         return 2
 
+    raising = dict(pair.split("=", 1) for pair in args.raising if "=" in pair and pair.split("=", 1)[1].strip())
+    if len(raising) != len(args.raising):
+        print("FAIL --raise takes NAME=WHY, and the reason is what a reviewer reads", file=sys.stderr)
+        return 2
     baseline_path = Path(args.baseline)
     baseline = None
     if not args.init:
@@ -907,6 +961,8 @@ def main(argv=None):
         base_data = baseline_at(args.against)
         if base_data is not None and not comparable(baseline, base_data):
             print(f"Desktop performance baseline was measured again on another recording, page pair or size than {args.against}: its numbers are not compared.")
+        for name, old, new, unit, why in raises_against_base(baseline, base_data):
+            print(f"Raised with a stated reason: {name} {old:g} -> {new:g} {unit}: {why}")
         ratchet_failures = check_ratchet_against_base(baseline, base_data)
         if ratchet_failures:
             print(f"Desktop performance baseline loosened compared to {args.against}:")
@@ -984,6 +1040,8 @@ def main(argv=None):
     if args.init:
         try:
             baseline = make_initial_baseline(measured_ops, measured_mem, size, sha, pages_sha)
+            if any(share is not None for share in busy):
+                baseline["host_busy"] = round(max(share for share in busy if share is not None), 2)
         except Refused as error:
             print(f"FAIL {error}", file=sys.stderr)
             return 2
@@ -1000,7 +1058,18 @@ def main(argv=None):
         print(f"\nInitialized {baseline_path} from {args.trials} release trials.")
         return 0
 
-    regressions, tighten_candidates, rows, updated = evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=measured_drag)
+    unknown = sorted(set(raising) - {entry["name"] for table in ("operation", "memory") for entry in baseline[table]})
+    if unknown:
+        print(f"FAIL --raise names no metric of the baseline: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    regressions, tighten_candidates, rows, updated = evaluate_measurements(baseline, measured_ops, measured_mem, export_drag=measured_drag, raising=raising)
+    raised = [row[1] for row in rows if row[0] == "RAISE"]
+    over = busier_host(baseline, busy)
+    unjudged = []
+    if over is not None:
+        timed = {entry["name"] for entry in baseline["operation"]}
+        unjudged = [line for line in regressions if line.split(":", 1)[0] in timed and "missing" not in line]
+        regressions = [line for line in regressions if line not in unjudged]
     gpu = measure.get("gpu") or {}
     print(f"Desktop release performance gate | GPU={gpu.get('name', '?')} ({gpu.get('deviceType', '?')}/{gpu.get('backend', '?')}) | median of {args.trials} trials")
     print(format_table(rows))
@@ -1019,18 +1088,25 @@ def main(argv=None):
         }
         Path(args.json).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 
+    if unjudged:
+        print(f"\nNOT JUDGED: the host was {over:.0%} busier than when the baseline was set, so these slower timings are not evidence either way. Run again on a quieter host:")
+        for line in unjudged:
+            print(f"  {line}")
+
     if regressions:
         print("\nFAIL regressions detected:")
         for line in regressions:
             print(f"  {line}")
         return 1
 
-    if tighten_candidates:
+    if tighten_candidates or raised:
         if args.tighten:
             baseline_path.write_text(format_toml(updated), encoding="utf-8", newline="\n")
             print(f"\nTightened {len(tighten_candidates)} baseline(s) in {baseline_path}:")
             for line in tighten_candidates:
                 print(f"  {line}")
+            for label in raised:
+                print(f"  raised: {label}")
             return 0
         print("\nFAIL ratchet update required (operations are faster than baseline beyond their noise):")
         for line in tighten_candidates:

@@ -179,6 +179,7 @@ pub struct Map {
     generation: u64,
     feedback: ViewerFeedback,
     kept: Kept,
+    parked: Option<Token>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -201,6 +202,7 @@ pub enum MapEffect {
     Create { token: Token, generation: u64, camera: Camera, showing: Showing, kept: Box<Kept> },
     Configure { token: Token, generation: u64, camera: Camera },
     PointerGone,
+    Park { token: Token },
     Destroy { token: Token },
 }
 
@@ -215,7 +217,7 @@ impl Event for MapEvent {
 
 impl Default for Map {
     fn default() -> Self {
-        Map { state: MapView::Closed { camera: Camera::default(), showing: None }, mint: Mint::default(), generation: 0, feedback: ViewerFeedback::default(), kept: Kept::default() }
+        Map { state: MapView::Closed { camera: Camera::default(), showing: None }, mint: Mint::default(), generation: 0, feedback: ViewerFeedback::default(), kept: Kept::default(), parked: None }
     }
 }
 
@@ -275,6 +277,7 @@ impl Map {
     }
 
     fn create(&mut self, showing: Showing, mut effects: Vec<MapEffect>) -> Outcome<MapEffect> {
+        self.parked = None;
         let (token, camera) = (self.mint.next(), self.camera().clone());
         self.generation += 1;
         self.feedback = ViewerFeedback::default();
@@ -288,15 +291,16 @@ impl Map {
             return Outcome::Ignored(Ignored::Unchanged);
         }
         let camera = self.camera().clone();
-        let live: Vec<MapEffect> = self.awaiting().into_iter().map(|token| MapEffect::Destroy { token }).collect();
         let same = self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_history(next));
+        let parked = self.parked.take_if(|_| !same);
+        let live: Vec<MapEffect> = self.awaiting().into_iter().chain(parked).map(|token| MapEffect::Destroy { token }).collect();
         if !self.showing().zip(next.as_ref()).is_some_and(|(held, next)| held.same_campaign(next)) {
             self.kept = Kept::default();
         }
         match (&mut self.state, next) {
             (MapView::Closed { showing, .. }, next) => {
                 *showing = next;
-                Outcome::none()
+                Outcome::Applied(live)
             }
             (MapView::Creating { showing, .. } | MapView::Ready { showing, .. } | MapView::Failed { showing, .. }, Some(next)) if same => {
                 *showing = next;
@@ -419,7 +423,8 @@ impl Machine for Map {
                 let (token, camera, showing) = (*token, camera.clone(), Some(showing.clone()));
                 self.feedback = ViewerFeedback::default();
                 self.state = MapView::Closed { camera, showing };
-                Outcome::one(MapEffect::Destroy { token })
+                self.parked = Some(token);
+                Outcome::one(MapEffect::Park { token })
             }
             (MapView::Failed { camera, showing, .. }, MapEvent::Close) => {
                 let (camera, showing) = (camera.clone(), Some(showing.clone()));

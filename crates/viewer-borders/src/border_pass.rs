@@ -502,13 +502,15 @@ pub(super) fn draw_indices(draw: &BorderDraw, fine: &mut Vec<u16>, coarse: &mut 
     run_indices(draw.coarse_base_vertex, draw.coarse_vertex_count / 2, coarse);
 }
 
-pub(super) fn joined(mut fine: Vec<u16>, coarse: Vec<u16>) -> (u32, Arc<[u16]>) {
+pub(super) fn joined(mut fine: Vec<u16>, coarse: Vec<u16>) -> (u32, Vec<u16>) {
     let count = fine.len() as u32;
     fine.extend(coarse);
-    (count, Arc::from(fine))
+    (count, fine)
 }
 
-fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap<usize, (u32, Arc<[u16]>)> {
+type Planned = Arc<Vec<u16>>;
+
+fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap<usize, (u32, Planned)> {
     let mut lists: BTreeMap<usize, (Vec<u16>, Vec<u16>)> = BTreeMap::new();
     for draw in draws {
         if (draw.chunk as usize) >= chunks {
@@ -520,7 +522,10 @@ fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap
     lists
         .into_iter()
         .filter(|(_, (fine, _))| !fine.is_empty())
-        .map(|(chunk, (fine, coarse))| (chunk, joined(fine, coarse)))
+        .map(|(chunk, (fine, coarse))| {
+            let (fine, indices) = joined(fine, coarse);
+            (chunk, (fine, Arc::new(indices)))
+        })
         .collect()
 }
 
@@ -541,7 +546,7 @@ struct PlannedRun {
     source: usize,
     chunk: usize,
     fine: u32,
-    indices: Arc<[u16]>,
+    indices: Planned,
 }
 
 impl ClassPlan {
@@ -679,7 +684,7 @@ impl ClassPlan {
                         source: BorderClass::Province.bucket(),
                         chunk,
                         fine: fine_len,
-                        indices: Arc::from(combined),
+                        indices: Arc::new(combined),
                     };
                 } else if let Err(place) = pos {
                     let mut combined = std::mem::take(&mut fines[slot]);
@@ -690,7 +695,7 @@ impl ClassPlan {
                             source: BorderClass::Province.bucket(),
                             chunk,
                             fine: fine_len,
-                            indices: Arc::from(combined),
+                            indices: Arc::new(combined),
                         },
                     );
                 }
@@ -734,12 +739,22 @@ fn remember_device(device: &wgpu::Device) {
 #[derive(Default)]
 struct PlannedBuffers {
     lists: std::collections::HashMap<usize, Vec<PlannedBuffer>>,
-    since_sweep: usize,
+    swept: usize,
+}
+
+impl PlannedBuffers {
+    fn sweep(&mut self, keep: impl Fn(&PlannedBuffer) -> bool) {
+        self.lists.retain(|_, entries| {
+            entries.retain(&keep);
+            !entries.is_empty()
+        });
+        self.swept = self.lists.len();
+    }
 }
 
 struct PlannedBuffer {
     device: wgpu::Device,
-    list: std::sync::Weak<[u16]>,
+    list: std::sync::Weak<Vec<u16>>,
     buffer: std::sync::Weak<wgpu::Buffer>,
 }
 
@@ -754,11 +769,7 @@ static PLANNED: std::sync::LazyLock<std::sync::Mutex<PlannedBuffers>> =
 
 pub fn prune_planned() {
     let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
-    planned.since_sweep = 0;
-    planned.lists.retain(|_, entries| {
-        entries.retain(PlannedBuffer::live);
-        !entries.is_empty()
-    });
+    planned.sweep(PlannedBuffer::live);
     planned.lists.shrink_to_fit();
 }
 
@@ -773,11 +784,7 @@ pub fn drop_device(device: &wgpu::Device) {
     };
     drop(retired_warm);
     let mut planned = PLANNED.lock().unwrap_or_else(|error| error.into_inner());
-    planned.since_sweep = 0;
-    planned.lists.retain(|_, entries| {
-        entries.retain(|entry| entry.device != *device && entry.live());
-        !entries.is_empty()
-    });
+    planned.sweep(|entry| entry.device != *device && entry.live());
     planned.lists.shrink_to_fit();
 }
 
@@ -800,12 +807,12 @@ pub fn warm_plan(device: &wgpu::Device, plan: &ClassPlan) -> io::Result<Vec<Arc<
     Ok(buffers)
 }
 
-fn planned_buffer(device: &wgpu::Device, indices: &Arc<[u16]>) -> io::Result<Arc<wgpu::Buffer>> {
-    let key = Arc::as_ptr(indices).cast::<()>() as usize;
+fn planned_buffer(device: &wgpu::Device, indices: &Planned) -> io::Result<Arc<wgpu::Buffer>> {
+    let key = Arc::as_ptr(indices) as usize;
     let lookup = |planned: &PlannedBuffers| {
         planned.lists.get(&key).and_then(|entries| {
             entries.iter().find_map(|entry| {
-                (entry.device == *device && std::ptr::eq(entry.list.as_ptr().cast::<()>(), Arc::as_ptr(indices).cast::<()>()))
+                (entry.device == *device && std::ptr::eq(entry.list.as_ptr(), Arc::as_ptr(indices)))
                     .then(|| entry.buffer.upgrade())
                     .flatten()
             })
@@ -823,13 +830,8 @@ fn planned_buffer(device: &wgpu::Device, indices: &Arc<[u16]>) -> io::Result<Arc
         return Ok(held);
     }
     let planned = &mut *planned;
-    planned.since_sweep += 1;
-    if planned.since_sweep >= planned.lists.len() {
-        planned.since_sweep = 0;
-        planned.lists.retain(|_, entries| {
-            entries.retain(PlannedBuffer::live);
-            !entries.is_empty()
-        });
+    if planned.lists.len() > 2 * planned.swept {
+        planned.sweep(PlannedBuffer::live);
     }
     let entries = planned.lists.entry(key).or_default();
     entries.retain(PlannedBuffer::live);
@@ -855,7 +857,7 @@ struct Run {
     indices: Arc<wgpu::Buffer>,
     fine: u32,
     coarse: u32,
-    planned: Option<Arc<[u16]>>,
+    planned: Option<Planned>,
 }
 
 #[derive(Clone, Copy)]

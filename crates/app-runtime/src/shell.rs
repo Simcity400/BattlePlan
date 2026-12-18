@@ -2514,7 +2514,7 @@ impl Shell {
 
     pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
         let (gpu, cache) = self.gpu_recycle.poll()?;
-        if self.map.is_open() {
+        if self.map.holds_scene() {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
@@ -2528,7 +2528,7 @@ impl Shell {
 
     pub fn wait_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
         let (gpu, cache) = self.gpu_recycle.wait_open()?;
-        if self.map.is_open() {
+        if self.map.holds_scene() {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
@@ -4247,12 +4247,6 @@ impl Shell {
         if self.app.campaigns().shown().is_none() {
             self.tab_prewarm.reset(None);
             self.dashboard.clear(&mut self.renderer);
-        } else if self.app.page() == Location::Map && self.dashboard.shown().is_some() {
-            self.tab_prewarm.reset(None);
-            self.dashboard.clear(&mut self.renderer);
-            for reader in self.readers.values() {
-                reader.native().release_caches(false);
-            }
         }
     }
 
@@ -8328,6 +8322,10 @@ impl Shell {
         if !engaged_arrived {
             return;
         }
+        self.map.end_parked();
+        for teardown in self.map.take_teardowns() {
+            self.gpu_recycle.run_teardown(teardown);
+        }
         if let Some(surface) = self.app.map_place()
             && (self.map.is_open() || self.map.loading())
             && self.app.map().showing().is_some_and(|showing| {
@@ -9067,6 +9065,9 @@ impl Shell {
                         let settings = self.map_settings();
                         let host = self.map_host();
                         let created = self.map.create((token, generation), (camera, &kept), &showing, source, &self.gpu.map, self.gpu.format, (&folders, &settings, host));
+                        for teardown in self.map.take_teardowns() {
+                            self.gpu_recycle.run_teardown(teardown);
+                        }
                         if created.is_ok() {
                             self.map.options(&self.app.map_options());
                         }
@@ -9085,19 +9086,22 @@ impl Shell {
                 self.map_cursor = egui::CursorIcon::Default;
                 self.redraw = true;
             }
+            AppEffect::Map(_, MapEffect::Park { token }) => {
+                self.map.park(token);
+            }
             AppEffect::Map(_, MapEffect::Destroy { token }) => {
                 let Some(teardown) = self.map.destroy_async(token) else { return };
+                if self.map.holds_scene() {
+                    self.gpu_recycle.run_teardown(teardown);
+                    return;
+                }
                 for reader in self.readers.values() {
                     reader.native().release_map();
                 }
                 content_reader_layers::release_playback_caches();
                 shader_pipeline::artwork::release_caches();
-                if !self.map.is_open() {
-                    let cache_path = pipeline_cache_dir(&self.folders.data).join(crate::gpu_startup::PIPELINE_CACHE_FILE);
-                    self.gpu_recycle.start(teardown, &self.gpu, cache_path, Arc::clone(&self.wake));
-                } else {
-                    self.gpu_recycle.run_teardown(teardown);
-                }
+                let cache_path = pipeline_cache_dir(&self.folders.data).join(crate::gpu_startup::PIPELINE_CACHE_FILE);
+                self.gpu_recycle.start(teardown, &self.gpu, cache_path, Arc::clone(&self.wake));
             }
             AppEffect::Files(FilesEffect::Import { token, from }) => {
                 let source = from.clone();
