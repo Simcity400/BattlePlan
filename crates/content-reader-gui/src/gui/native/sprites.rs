@@ -462,7 +462,7 @@ pub const BOOTSTRAP: [&str; 3] = [
 ];
 
 pub fn gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
-    let listed = content_reader_defines::defines::load_order_paths(
+    let listed = content_reader_layers::script_files::load_order_paths(
         b"interface/",
         b".gfx",
         layers
@@ -543,7 +543,7 @@ pub fn read_layers_direct(layers: &ResolvedLayers) -> io::Result<Vec<(String, Sp
 
 pub fn object_gfx_order(layers: &ResolvedLayers) -> io::Result<Vec<Vec<u8>>> {
     let mut order = gfx_order(layers)?;
-    order.extend(content_reader_defines::defines::load_order_paths(
+    order.extend(content_reader_layers::script_files::load_order_paths(
         b"gfx/",
         b".gfx",
         layers.listed_layer_paths(b"gfx/")?.iter().map(Vec::as_slice),

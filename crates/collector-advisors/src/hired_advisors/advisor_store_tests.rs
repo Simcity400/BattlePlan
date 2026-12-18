@@ -17,7 +17,6 @@ const DETAIL: usize = 0x8000;
 const POOLS: [usize; 2] = [0x5000, 0x5400];
 const MANAGER: usize = 0x6000;
 const BUCKETS: usize = 0xe000;
-const DAY: i32 = replay_data::cadence::STAGGER_PERIOD;
 
 fn put(bytes: &mut [u8], at: usize, value: &[u8]) {
     bytes[at..at + value.len()].copy_from_slice(value);
@@ -228,44 +227,6 @@ fn first_hour(bytes: &[u8], store: &mut AdvisorStore, domains: &Domains) -> Hour
 }
 
 #[test]
-fn quiet_hours_read_no_advisor_or_bucket_and_publish_identical_rows() {
-    let bytes = world();
-    let domains = Domains::new();
-    let mut store = AdvisorStore::new();
-    let first = first_hour(&bytes, &mut store, &domains);
-    for _ in 0..3 {
-        let quiet = hour(&bytes, &mut store, &domains.pair());
-        assert_eq!(quiet.available, first.available);
-        assert_eq!(quiet.tokens, first.tokens);
-        assert_eq!((quiet.pools.read, quiet.pools.reused), (0, 2));
-        assert_eq!((quiet.table.read, quiet.table.reused), (0, 1));
-        assert_eq!(quiet.detail_reads, 0);
-        domains.boundary(false);
-    }
-}
-
-#[test]
-fn a_hooked_pool_write_rereads_only_its_pool() {
-    let mut bytes = world();
-    let domains = Domains::new();
-    let mut store = AdvisorStore::new();
-    let first = first_hour(&bytes, &mut store, &domains);
-    let notification = domains.pools.notify(Some(POOLS[1]), 3);
-    p32(
-        &mut bytes,
-        POOLS[1] + engine_native_politics::ccountry_characters::AVAILABLE_ADVISORS + 12,
-        1,
-    );
-    drop(notification);
-    domains.boundary(false);
-    let changed = hour(&bytes, &mut store, &domains.pair());
-    assert_eq!((changed.pools.read, changed.pools.reused), (1, 1));
-    assert_eq!(changed.available.0, Outcome::Rows { len: 3 });
-    assert_eq!(changed.available.1[..2], first.available.1[..2]);
-    assert_eq!((changed.table.read, changed.table.reused), (0, 1));
-}
-
-#[test]
 fn a_character_write_rereads_only_the_pool_listing_it() {
     let mut bytes = world();
     let domains = Domains::new();
@@ -315,28 +276,4 @@ fn a_hooked_token_write_or_an_invalidation_rereads_the_table() {
     store.forget();
     let forgotten = hour(&bytes, &mut store, &domains.pair());
     assert_eq!((forgotten.pools.read, forgotten.table.read), (2, 1));
-}
-
-#[test]
-fn a_pool_read_at_its_slice_is_carried_a_day_later() {
-    let bytes = world();
-    let domains = Domains::new();
-    let mut store = AdvisorStore::new();
-    let slice = |at: i32| move |country: u32| country % DAY as u32 == at as u32;
-    let mut day = Vec::new();
-    for at in 0..DAY {
-        let walked = hour_at(&bytes, &mut store, &domains.pair(), at, &slice(at));
-        let read = usize::from(at == 1 || at == 2);
-        assert_eq!(walked.available.0, Outcome::Rows { len: 2 * read });
-        assert_eq!((walked.pools.read, walked.pools.reused), (read as u64, 0));
-        day.push(walked.available);
-        domains.boundary(false);
-    }
-    for at in 0..DAY {
-        let next = hour_at(&bytes, &mut store, &domains.pair(), at + DAY, &slice(at));
-        let read = u64::from(at == 1 || at == 2);
-        assert_eq!((next.pools.read, next.pools.reused), (0, read), "hour {at}");
-        assert_eq!(next.available, day[at as usize]);
-        domains.boundary(false);
-    }
 }

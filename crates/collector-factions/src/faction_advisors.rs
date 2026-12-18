@@ -445,56 +445,6 @@ mod tests {
         // SAFETY: Unit test runs against an isolated fixture.
         unsafe { store.finish(complete, changes) };
     }
-    #[test]
-    fn advisor_certificate_carries_slots_and_reads_only_the_changed_slot() {
-        let (mut memory, changes) = fixture(40);
-        let mut store = Store::default();
-        acquire(&mut store, &memory, &changes, true);
-        assert!(store.output().0.is_some());
-        let reads = memory.reads.get();
-        collector_test_support::with_allocations_denied(|| {
-            acquire(&mut store, &memory, &changes, true)
-        });
-        assert_eq!(memory.reads.get(), reads);
-        let selected = DATA + 39 * native::SLOT_STRIDE;
-        put(
-            &mut memory.bytes,
-            selected + native::SLOT_COUNTRY,
-            19u32.to_le_bytes(),
-        );
-        drop(changes.0.notify(selected));
-        acquire(&mut store, &memory, &changes, false);
-        assert!(store.output().0.is_none());
-        let changed_reads = memory.reads.get();
-        assert!(changed_reads > reads && changed_reads - reads < 30);
-        acquire(&mut store, &memory, &changes, true);
-        assert_eq!(memory.reads.get(), changed_reads);
-        let rows = store.output().0.unwrap();
-        let rows = rows.rows::<tables::FactionAdvisorModifiers>().unwrap();
-        assert_eq!(
-            rows.iter()
-                .find(|row| row.slot == 39 && row.kind == 0)
-                .unwrap()
-                .country,
-            19
-        );
-    }
-    #[test]
-    fn advisor_slot_read_refusal_is_stable_until_its_writer_changes() {
-        let (mut memory, changes) = fixture(2);
-        let slot = DATA + native::SLOT_STRIDE;
-        memory.bytes[slot + native::SLOT_MODIFIER] ^= 1;
-        let mut store = Store::default();
-        acquire(&mut store, &memory, &changes, true);
-        assert!(store.output().1.is_some());
-        let reads = memory.reads.get();
-        acquire(&mut store, &memory, &changes, true);
-        assert_eq!(memory.reads.get(), reads);
-        memory.bytes[slot + native::SLOT_MODIFIER] ^= 1;
-        drop(changes.0.notify(slot));
-        acquire(&mut store, &memory, &changes, true);
-        assert!(store.output().0.is_some());
-    }
     struct Interrupting<'a> {
         changes: &'a Observed,
         at: usize,

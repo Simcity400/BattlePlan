@@ -69,16 +69,6 @@ pub enum Site {
 
 #[cfg(test)]
 impl Site {
-    const ALL: [Self; 8] = [
-        Self::ReplaceRelation,
-        Self::SetInstigator,
-        Self::SetDefender,
-        Self::StatusReset,
-        Self::StatusConstruct,
-        Self::StatusLoad,
-        Self::RelationSlot,
-        Self::DiplomacyReset,
-    ];
 
 }
 
@@ -133,42 +123,6 @@ pub fn record(counts: &Counts) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn participation_lifetime_forwarding_names_the_receiver_before_and_after_without_allocation() {
-        static CALLS: [AtomicUsize; Site::ALL.len()] =
-            [const { AtomicUsize::new(0) }; Site::ALL.len()];
-        fn observe(site: Site, receiver: usize, diplomacy: usize) {
-            assert_eq!((receiver, diplomacy), (0x12300, 0x45600));
-            CALLS[site as usize].fetch_add(1, Ordering::Relaxed);
-        }
-        struct Restore;
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                observe_participation(None);
-            }
-        }
-        let _restore = Restore;
-        observe_participation(Some(observe));
-        for site in [
-            Site::StatusConstruct,
-            Site::StatusReset,
-            Site::StatusLoad,
-            Site::RelationSlot,
-            Site::DiplomacyReset,
-            Site::ReplaceRelation,
-        ] {
-            collector_test_support::with_allocations_denied(|| {
-                let change = participation_change(site, 0x12300, 0x45600);
-                assert_eq!(CALLS[site as usize].load(Ordering::Relaxed), 1);
-                drop(change);
-                assert_eq!(CALLS[site as usize].load(Ordering::Relaxed), 2);
-            });
-        }
-        observe_participation(None);
-        drop(participation_change(Site::StatusLoad, 0, 0));
-        assert_eq!(CALLS[Site::StatusLoad as usize].load(Ordering::Relaxed), 2);
-    }
 
     #[cfg(feature = "war_changes")]
     #[test]

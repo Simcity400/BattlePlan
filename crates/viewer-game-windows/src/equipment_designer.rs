@@ -17,11 +17,9 @@ use content_reader_key_names::{
 use content_reader_layers::{ResolveOptions, ResolvedLayers, content::ResolvedContent};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use content_reader_parser::parser::c_string;
-use dashboard_base::{
-    products::{
-        artwork::resolver::{ArtProvenance, NativeIconResolution, resolve_native_equipment_icon},
-        equipment_icon::{Icon, IconHour, variant_icon},
-    },
+use content_art::{
+    equipment_icon::{Icon, IconHour, variant_icon},
+    resolver::{ArtProvenance, NativeIconResolution, resolve_native_equipment_icon},
 };
 use dashboard_text::metadata::link_slot;
 use game_model::equipment_designer::{self as designer_rules, Candidate, Design};
@@ -931,7 +929,7 @@ pub(super) fn designer_database(
             "The designer for '{equipment_key}' cannot be shown: equipment scripts are read through the recording's executable tables, and {withheld}."
         ))
     })?;
-    Database::shared(layers).map_err(|error| {
+    Database::shared(layers, content_reader_defines::defines::read).map_err(|error| {
         GameWindowError::failed(format!(
             "Could not load recorded equipment definitions: {error}"
         ))
@@ -1648,7 +1646,7 @@ fn made(
             }
 
             let icon_content_res = shared.icon_content(layers, &equipment_db, || {
-                dashboard_base::catalogue::read_scripted_content(
+                dashboard_effects::read_scripted_content(
                     Arc::clone(content),
                     recorded_language.clone(),
                 )
@@ -4841,7 +4839,7 @@ fn cached_technologies(layers: &ResolvedLayers) -> Result<Arc<content_reader_mil
         .derived::<Cached>()
         .0
         .get_or_init(|| {
-            let names = content_reader_key_names::key_name_products::KeyNamesExt::key_names(layers).map_err(|error| error.to_string())?;
+            let names = content_reader_key_names::key_name_products::KeyNamesExt::key_names(layers, content_reader_defines::defines::read).map_err(|error| error.to_string())?;
             content_reader_military::technology::Catalog::read(layers, &names)
                 .map(Arc::new)
                 .map_err(|error| error.to_string())

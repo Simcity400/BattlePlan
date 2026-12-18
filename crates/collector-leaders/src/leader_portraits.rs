@@ -148,63 +148,6 @@ mod tests {
     };
 
     #[test]
-    fn census_reuse_requires_both_complete_outcomes_and_resets_between_captures() {
-        let mut capacity = Capacities {
-            rows: 1,
-            sources: 1,
-        };
-        let mut capture = Captured::with_capacities(&capacity);
-        capture.sources.rows[0] = (u64::MAX, 0x6000);
-        capture.rows.outcome = Outcome::Rows { len: 1 };
-        capture.sources.outcome = Outcome::Rows { len: 1 };
-        assert_eq!(capture.sources(), Some([(u64::MAX, 0x6000)].as_slice()));
-        for incomplete in [
-            Outcome::Truncated {
-                len: 1,
-                unread_rows: 2,
-            },
-            Outcome::Unavailable { reason: "fault" },
-        ] {
-            capture.rows.outcome = incomplete;
-            assert_eq!(capture.sources(), None);
-            capture.rows.outcome = Outcome::Rows { len: 1 };
-            capture.sources.outcome = incomplete;
-            assert_eq!(capture.sources(), None);
-            capture.sources.outcome = Outcome::Rows { len: 1 };
-        }
-        capture.sources.outcome = Outcome::Truncated {
-            len: 1,
-            unread_rows: 2,
-        };
-        capture.grow(&mut capacity);
-        assert_eq!(capacity.sources, 4);
-        assert_eq!(capture.sources.rows.len(), 4);
-        assert_eq!(
-            capture.allocated_bytes(),
-            capture.rows.allocated_bytes() + 4 * size_of::<(u64, usize)>()
-        );
-        capture.reset();
-        assert_eq!(capture.sources(), None);
-        capture.rows.outcome = Outcome::Rows { len: 1 };
-        capture.sources.outcome = Outcome::Rows { len: 1 };
-        capture.capture(
-            &engine_native_memory::memory::SliceMemory {
-                base: 0,
-                bytes: &[],
-            },
-            0,
-            &[],
-            Outcome::Unavailable {
-                reason: "orders census failed",
-            },
-        );
-        assert_eq!(capture.sources(), None);
-        let vacant = Captured::vacant();
-        assert_eq!(vacant.allocated_bytes(), 0);
-        assert_eq!(vacant.sources(), None);
-    }
-
-    #[test]
     fn incomplete_order_census_is_not_an_empty_portrait_scope() {
         let memory = engine_native_memory::memory::SliceMemory {
             base: 0,

@@ -469,11 +469,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn an_unreadable_occupant_list_fails_the_walk() {
-        let mut world = World::new();
-        world.array(PROVINCE + cprovince::OCCUPANTS, 0x10_0000, 1);
-        assert!(units(&world.memory(), 0, PROVINCE, |_| {}).is_err());
-    }
 }

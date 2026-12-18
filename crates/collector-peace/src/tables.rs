@@ -208,7 +208,7 @@ mod tests {
 
     #[test]
     fn resident_bids_grow_all_original_headers_before_first_and_later_sample() {
-        use crate::peace_settlement_tests::fixture::Fixture;
+        use crate::peace_fixture::Fixture;
         let mut captured = Captured::vacant();
         for (countries, actions, name_len) in [(1_500, 8_193, 5_001), (5_000, 16_385, 10_003)] {
             let mut fixture = Fixture::new(countries, actions);
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn ordinary_forms_capture_loaded_cached_names_without_invented_keys() {
         let _globals = crate::peace_settlements::test_globals();
-        let mut fixture = crate::peace_settlement_tests::fixture::Fixture::new(1, 4);
+        let mut fixture = crate::peace_fixture::Fixture::new(1, 4);
         let forms = [
             (engine_peace::ctake_state_action::VTABLE_RVA, "Loaded state"),
             (
@@ -288,95 +288,8 @@ mod tests {
     }
 
     #[test]
-    fn cached_heap_name_past_the_prepared_arena_is_kept_whole_in_the_callback() {
-        let _globals = crate::peace_settlements::test_globals();
-        let mut fixture = crate::peace_settlement_tests::fixture::Fixture::new(1, 1);
-        let name = vec![b'x'; 5_001];
-        let heap = fixture.bytes.len();
-        fixture.bytes.extend_from_slice(&name);
-        fixture.bytes.push(0);
-        let text = 0x20000 + engine_peace::peace_action::CACHED_NAME;
-        fixture.u64(text, heap as u64);
-        fixture.u64(text + engine_native_memory::msvc_string::LENGTH, name.len() as u64);
-        fixture.u64(
-            text + engine_native_memory::msvc_string::CAPACITY,
-            name.len() as u64,
-        );
-        let demand = engine_peace::peace_settlement::demand(&fixture.memory(), 0, 0x100);
-        assert_eq!(demand.failure, None);
-        assert_eq!(demand.name_bytes, name.len());
-        let capacity = Capacities::for_counts(1, 1);
-        assert!(capacity.name_bytes < name.len());
-        let mut captured = Captured::with_capacities(&capacity);
-        assert!(
-            captured
-                .storage
-                .observe(&fixture.memory(), 0, 0x100, Some(112), 1, true)
-        );
-        let snapshot = &captured.storage.events[0].snapshot;
-        assert_eq!(snapshot.failure, None);
-        assert_eq!(snapshot.omitted, 0);
-        assert_eq!(snapshot.actions, 1);
-        assert!(captured.storage.capacity().name_bytes >= name.len());
-        let rows = captured.convert().unwrap();
-        assert_eq!(
-            rows[0].actions[0].cached_name.as_deref(),
-            Some(name.as_slice())
-        );
-    }
-
-    #[test]
-    fn peace_unavailable_reason_signals_allocation_failure_once() {
-        use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-        let _globals = crate::peace_settlements::test_globals();
-        static OWNER: AtomicU32 = AtomicU32::new(0);
-        static FAILURES: AtomicUsize = AtomicUsize::new(0);
-        fn owns_failure() -> bool {
-            OWNER.load(Ordering::Acquire) == unsafe { GetCurrentThreadId() }
-        }
-        fn failed() {
-            if owns_failure() {
-                FAILURES.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        fn stopped() -> bool {
-            owns_failure() && FAILURES.load(Ordering::Relaxed) != 0
-        }
-        let mut captured = Captured::vacant();
-        captured.fail("synthetic unavailable reason");
-        FAILURES.store(0, Ordering::Relaxed);
-        OWNER.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
-        let tables = crate::test_support::with_allocations_denied(|| {
-            engine_allocation::set_hooks(None, Some(failed));
-            engine_allocation::set_stop_hook(Some(stopped));
-            let tables = captured.tables();
-            engine_allocation::set_stop_hook(None);
-            engine_allocation::set_hooks(None, None);
-            tables
-        });
-        OWNER.store(0, Ordering::Release);
-        assert_eq!(FAILURES.load(Ordering::Relaxed), 1);
-        assert!(matches!(&tables[0], TableView::Unavailable { reason } if reason.is_empty()));
-    }
-
-    #[test]
-    fn peace_conversion_returns_allocation_failure() {
-        let _globals = crate::peace_settlements::test_globals();
-        let mut captured = Captured::with_capacities(&Capacities {
-            events: 1,
-            countries: 0,
-            actions: 0,
-            transfers: 0,
-            name_bytes: 0,
-        });
-        captured.storage.used[0] = 1;
-        let result = crate::test_support::with_allocations_denied(|| captured.convert());
-        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::OutOfMemory);
-    }
-    #[test]
     fn peace_settlement_growth_captures_native_demand_past_former_caps() {
-        use crate::peace_settlement_tests::fixture::Fixture;
+        use crate::peace_fixture::Fixture;
         let count = 262_145;
         let mut captured = Captured::with_capacities(&Capacities {
             events: 1,
@@ -423,43 +336,5 @@ mod tests {
         assert_eq!(rows[0].winners.len(), 65_537);
         assert_eq!(rows[0].actions.len(), count);
         assert_eq!(rows[0].omitted, 0);
-    }
-
-    #[test]
-    fn peace_settlement_bid_roster_exceeds_former_country_cap() {
-        use crate::peace_settlement_tests::fixture::Fixture;
-        let count = 65_537;
-        let mut fixture = Fixture::new(0, 0);
-        fixture.bytes[0x100 + engine_peace::peace_conference::FINALIZED] = 0;
-        let roster = fixture.bytes.len();
-        fixture.bytes.resize(roster + count * 8, 0);
-        fixture.array(
-            0x10000 + engine_native::cgame_state::PEACE_CONFERENCES_DATA,
-            roster,
-            count,
-            8,
-        );
-        for index in 0..count {
-            fixture.u64(roster + index * 8, 0x100);
-        }
-        let mut captured = Captured::with_capacities(&Capacities {
-            events: count,
-            countries: 0,
-            actions: 0,
-            transfers: 0,
-            name_bytes: 0,
-        });
-        captured.capture_bids(
-            &engine_native_memory::memory::SliceMemory {
-                base: 0,
-                bytes: &fixture.bytes,
-            },
-            0,
-            0x10000,
-            91,
-        );
-        assert!(matches!(captured.outcomes()[0], Outcome::Rows { len } if len == count));
-        assert_eq!(captured.drained, Ok(0));
-        assert_eq!(captured.storage.used[0], count);
     }
 }

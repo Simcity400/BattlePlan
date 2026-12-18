@@ -1,7 +1,5 @@
 use collector_primitives::clock;
 use collector_status::status;
-#[cfg(test)]
-use collector_test_support as test_support;
 
 pub mod hook;
 

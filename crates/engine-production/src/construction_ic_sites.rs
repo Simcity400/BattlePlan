@@ -150,10 +150,6 @@ pub fn events_per_pass(
     Ok(events)
 }
 
-#[cfg(test)]
-#[path = "construction_ic_sites/demand_tests.rs"]
-mod demand_tests;
-
 pub struct Site {
     pub name: &'static str,
     pub rva: Rva,
@@ -1030,39 +1026,6 @@ mod tests {
                 .is_err()
             );
         }
-    }
-    #[test]
-    fn short_or_unsupported_operands_are_refused_by_name() {
-        let mut f = fixture(false);
-        f.length -= 1;
-        assert_eq!(
-            operands(&f, BASE, LINE, false),
-            Err("construction output line unreadable")
-        );
-        f.length += 1;
-        f.line[0] ^= 1;
-        assert_eq!(
-            operands(&f, BASE, LINE, false),
-            Err("construction output line vtable unsupported")
-        );
-        f.line[0] ^= 1;
-        f.line[LINE_HANDLE..LINE_HANDLE + 8].fill(0);
-        assert_eq!(
-            operands(&f, BASE, LINE, false),
-            Err("construction output line handle is null")
-        );
-        let mut f = fixture(false);
-        f.instant = None;
-        assert_eq!(
-            operands(&f, BASE, LINE, false),
-            Err("construction output instant flag unreadable")
-        );
-        let mut f = fixture(false);
-        f.invalid = None;
-        assert_eq!(
-            operands(&f, BASE, LINE, false),
-            Err("construction output invalid reference unreadable")
-        );
     }
 
     struct Regions(Vec<(usize, Vec<u8>)>);

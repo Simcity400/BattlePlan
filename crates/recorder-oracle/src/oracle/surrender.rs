@@ -17,7 +17,7 @@ pub(super) fn recounted_weights(
             String::from_utf8_lossy(tag)
         ))
     })?;
-    let (terrain, map) = content_reader_key_names::terrain::read(layers)?;
+    let (terrain, map) = content_reader_map::terrain::read(layers)?;
     let provinces =
         content_reader_map::map::province_terrains(&layers.read(&map.file("definitions")?)?)?;
     let factor = defines.fixed5("NDiplomacy", "VICTORY_POINT_WORTH_FACTOR")?;

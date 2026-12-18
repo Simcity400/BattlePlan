@@ -1989,7 +1989,7 @@ fn gui_window_index(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<GuiWin
     let index = layers.retained_recorded_product("gui window index", 3, &[], |layers| {
         layers.cached_serde("gui", "window_index", 4, key, |layers| {
             let listed = layers.listed_layer_paths(b"interface/")?;
-            let paths: Vec<Vec<u8>> = content_reader_defines::defines::load_order_paths(
+            let paths: Vec<Vec<u8>> = content_reader_layers::script_files::load_order_paths(
                 b"interface/",
                 b".gui",
                 listed.iter().map(Vec::as_slice),
@@ -2201,7 +2201,7 @@ fn read_layer_definitions(layers: &ResolvedLayers) -> io::Result<Vec<(String, Gu
 
     }
     let paths: Vec<Vec<u8>> =
-        content_reader_defines::defines::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
+        content_reader_layers::script_files::load_order_paths(b"interface/", b".gui", listed.iter().map(Vec::as_slice))
             .into_iter()
             .filter(|path| path != LOAD_SCREEN.as_bytes())
             .collect();

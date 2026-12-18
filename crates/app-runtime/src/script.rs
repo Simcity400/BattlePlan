@@ -73,6 +73,7 @@ pub enum Step {
     Draw(bool),
     FullScreen(bool),
     Measure { name: String, #[serde(default)] beside: Option<PathBuf> },
+    Lap { name: String },
     UntilPictured { name: String, seconds: f64 },
     Seeks { name: String, at: Vec<f64>, seconds: f64, #[serde(default)] release_caches: bool },
     Drag { name: String, sweeps: Vec<u32>, seconds: f64 },
@@ -81,6 +82,7 @@ pub enum Step {
     ExportScrub { name: String, at: Vec<f64>, #[serde(default)] drag_steps: u32, seconds: f64, #[serde(default)] release_caches: bool },
     Interactions { name: String, seconds: f64 },
     MapInteractions { name: String, seconds: f64 },
+    Storm { name: String, seed: u64, transitions: u32, #[serde(default)] pages: Vec<String>, mix: crate::measure::Mix, seconds: f64 },
     Catalogue(PathBuf),
     #[serde(skip_deserializing)]
     Input(Vec<egui::Event>),

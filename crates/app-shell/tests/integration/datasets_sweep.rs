@@ -3,7 +3,7 @@ use crate::common;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -45,7 +45,7 @@ fn every_dataset_answers_and_answers_the_same_as_last_time() {
     let valued: BTreeSet<&str> = sections.iter().filter(|(_, body)| holds_value(body)).map(|((name, _, _), _)| name.as_str()).collect();
     println!("{} of {} datasets returned at least one row with a recorded value", valued.len(), names.len());
 
-    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/integration/golden/datasets.txt");
+    let golden = common::manifest_dir().join("tests/integration/golden/datasets.txt");
     if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
         std::fs::create_dir_all(golden.parent().expect("the golden file has a folder")).expect("the golden folder is created");
         std::fs::write(&golden, &document).expect("the golden file is written");
@@ -275,7 +275,7 @@ fn form_groups() -> String {
 }
 
 fn kept_as_before(file: &str, now: &str) {
-    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/integration/golden").join(file);
+    let golden = common::manifest_dir().join("tests/integration/golden").join(file);
     if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
         std::fs::write(&golden, now).expect("the golden file is written");
         return;

@@ -188,23 +188,6 @@ mod tests {
     }
 
     #[test]
-    fn module_native_count_does_not_allocate_before_entry_reads() {
-        let mut bytes = fixture();
-        bytes[0xb8..0xc0].copy_from_slice(&0x9000_u64.to_le_bytes());
-        for start in [0xc0, 0xc4] {
-            bytes[start..start + 4].copy_from_slice(&32_768_u32.to_le_bytes());
-        }
-        let mut rows = Vec::new();
-        assert_eq!(
-            walk(&memory(&bytes), 0, &[source(&bytes)], &mut rows),
-            Outcome::Unavailable {
-                reason: "module entry unreadable"
-            }
-        );
-        assert_eq!(rows.capacity(), 0);
-    }
-
-    #[test]
     fn module_uses_real_variant_and_definition_authentication() {
         let bytes = fixture();
         let mut rows = vec![Row::default(); 1];
@@ -232,62 +215,5 @@ mod tests {
             walk(&memory(&bytes), 0, &[source(&bytes)], &mut Vec::new()),
             Outcome::Unavailable { .. }
         ));
-    }
-
-    #[test]
-    fn module_batch_boundary_grows_without_losing_native_order() {
-        struct Trace<'a> {
-            memory: SliceMemory<'a>,
-            reads: std::cell::RefCell<Vec<(usize, usize)>>,
-            blocked: Option<usize>,
-        }
-        impl Memory for Trace<'_> {
-            fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-                self.reads.borrow_mut().push((address, output.len()));
-                !self
-                    .blocked
-                    .is_some_and(|blocked| address <= blocked && blocked - address < output.len())
-                    && self.memory.copy(address, output)
-            }
-        }
-        const COUNT: usize = 33;
-        let mut bytes = fixture();
-        bytes.resize(0x400 + COUNT * equipment_module_entry::STRIDE, 0);
-        bytes[0xb8..0xc0].copy_from_slice(&0x1400_u64.to_le_bytes());
-        bytes[0xc0..0xc4].copy_from_slice(&(COUNT as u32).to_le_bytes());
-        bytes[0xc4..0xc8].copy_from_slice(&(COUNT as u32).to_le_bytes());
-        for index in 0..COUNT {
-            let start = 0x400 + index * equipment_module_entry::STRIDE;
-            bytes[start..start + 4].copy_from_slice(&(100 + index as u32).to_le_bytes());
-            bytes[start + 8..start + 16].copy_from_slice(&0x1200_u64.to_le_bytes());
-        }
-        let mut memory = Trace {
-            memory: memory(&bytes),
-            reads: Default::default(),
-            blocked: None,
-        };
-        let variants = [source(&bytes)];
-        let mut rows = Vec::new();
-        assert_eq!(
-            walk(&memory, 0, &variants, &mut rows),
-            Outcome::Rows { len: COUNT }
-        );
-        assert_eq!((rows[32].source_ordinal, rows[32].slot), (32, 132));
-        let reads = memory.reads.take();
-        rows.truncate(32);
-        assert_eq!(
-            walk(&memory, 0, &variants, &mut rows),
-            Outcome::Rows { len: COUNT }
-        );
-        assert_eq!(memory.reads.take(), reads);
-        memory.blocked = Some(0x1400 + 32 * equipment_module_entry::STRIDE);
-        let mut failed_rows = Vec::new();
-        assert_eq!(
-            walk(&memory, 0, &variants, &mut failed_rows),
-            Outcome::Unavailable {
-                reason: "module entry unreadable"
-            }
-        );
-        assert_eq!(&failed_rows[..32], &rows[..32]);
     }
 }

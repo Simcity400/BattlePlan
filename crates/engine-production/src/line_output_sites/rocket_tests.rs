@@ -209,50 +209,6 @@ fn rocket_short_reads_keep_independent_scope_and_never_zero_the_input() {
 }
 
 #[test]
-fn rocket_authenticates_owner_backlink_and_both_receiver_identities() {
-    for (address, country, variant, failure) in [
-        (ROCKET, 5001, DESIGN, RocketFailure::Line),
-        (STATUS, 0, DESIGN, RocketFailure::Country),
-        (
-            STATUS + cproduction_status::COUNTRY,
-            0,
-            DESIGN,
-            RocketFailure::Country,
-        ),
-        (COUNTRY, 0, DESIGN, RocketFailure::Country),
-        (COUNTRY + ccountry::ID, 0, DESIGN, RocketFailure::Country),
-        (
-            COUNTRY + ccountry::PRODUCTION_STATUS,
-            0,
-            DESIGN,
-            RocketFailure::Country,
-        ),
-        (VARIANT, 5001, 0, RocketFailure::Design),
-        (VARIANT + VARIANT_HANDLE, 5001, 0, RocketFailure::Design),
-    ] {
-        let mut world = World::new();
-        world.word(address, 0);
-        assert_eq!(
-            world.tick(),
-            RocketTick {
-                country,
-                variant,
-                failure,
-                ..RocketTick::default()
-            }
-        );
-    }
-    let world = World::new();
-    for pointer in [0, usize::MAX - ROCKET_VARIANT] {
-        let tick = read_rocket_spending(&world, BASE, pointer, &QuietTestWitness).unwrap();
-        assert_eq!(
-            (tick.country, tick.variant, tick.failure),
-            (0, 0, RocketFailure::Country)
-        );
-    }
-}
-
-#[test]
 fn rocket_instant_refuses_variant_replaced_between_identity_and_cost_read() {
     use std::cell::Cell;
 

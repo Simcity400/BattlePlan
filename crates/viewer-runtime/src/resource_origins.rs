@@ -37,7 +37,7 @@ impl Content {
         }
         Ok(Self {
             resources: resources.declarations,
-            buildings: content_reader_key_names::buildings::read(layers)?,
+            buildings: content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read)?,
             bonuses: resource_bonuses(defines)?,
             oil: defines.text("NGame", "OIL_RESOURCE")?,
             warnings: notes.into_iter().map(|(_, note)| note).collect(),

@@ -33,7 +33,6 @@ engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native-memory = { workspace = true, features = ["test-support"] }
 engine-native-air = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["test-support"] }
-engine-events.workspace = true
 
 [lints]
 workspace = true

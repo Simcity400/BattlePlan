@@ -5,28 +5,28 @@ pub enum ReworkTarget {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct VariantStatEntry {
     pub index: u32,
     pub value: i64,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct VariantModuleMissionExclusion {
     pub module_token: u32,
     pub mask: u32,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct VariantMissionStats {
     pub mask: u32,
     pub stats: Vec<VariantStatEntry>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct VariantNamedBonus {
     pub owner: u32,
     pub handle: u32,
@@ -35,7 +35,7 @@ pub struct VariantNamedBonus {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct VariantBonusSource {
     pub named: Option<VariantNamedBonus>,
     pub idea: Option<Vec<u8>>,
@@ -46,7 +46,7 @@ pub struct VariantBonusSource {
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct VariantDesignState<S = VariantBonusSource> {
     pub parent: Option<u64>,
     pub max_version: u8,
@@ -115,7 +115,7 @@ impl<S> VariantDesignState<S> {
     }
 }
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
-#[derive(replay_spool::Spooled)]
+#[derive(replay_spool_derive::Spooled)]
 pub struct OrganisationBonus {
     pub key: u32,
     pub value_raw: i64,

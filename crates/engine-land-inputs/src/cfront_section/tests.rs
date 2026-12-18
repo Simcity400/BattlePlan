@@ -1,5 +1,4 @@
 use super::*;
-use engine_native_memory::memory::CountingMemory;
 
 const PAIRS_AT: usize = 0x1000;
 const FIRST: usize = 0x100;

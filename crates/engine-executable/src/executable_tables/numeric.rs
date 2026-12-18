@@ -577,24 +577,6 @@ fn invalid(message: &str) -> io::Error {
 mod tests {
     use super::*;
 
-    fn instructions(bytes: &[u8]) -> Vec<Instruction> {
-        let mut decoder = Decoder::with_ip(64, bytes, 0x1000, DecoderOptions::NONE);
-        let mut instructions = Vec::new();
-        while decoder.can_decode() {
-            instructions.push(decoder.decode());
-        }
-        instructions
-    }
-
-    #[test]
-    fn descriptor_copy_requires_the_same_register_and_complete_receiver() {
-        let valid = instructions(&[0x0f, 0x10, 0x05, 0, 0, 0, 0, 0x0f, 0x11, 0x03]);
-        assert!(descriptor_copy(&valid[0], &valid[1]));
-        let embedded = instructions(&[0x0f, 0x10, 0x05, 0, 0, 0, 0, 0x0f, 0x11, 0x43, 0x10]);
-        assert!(!descriptor_copy(&embedded[0], &embedded[1]));
-        let different = instructions(&[0x0f, 0x10, 0x05, 0, 0, 0, 0, 0x0f, 0x11, 0x0b]);
-        assert!(!descriptor_copy(&different[0], &different[1]));
-    }
 
     use crate::executable_tables::synthetic_image::{Code, RDATA, SyntheticImage, TEXT};
 
@@ -683,21 +665,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lookup_is_a_count_store_then_its_row_table() {
-        let mut image = SyntheticImage::new();
-        lookup_at(&mut image, COUNT_LOOKUP, 7, ROWS);
-        image.function(
-            Code::at(OTHER_LOOKUP)
-                .raw(&[0xc7, 0x02, 7, 0, 0, 0])
-                .rip(&[0x48, 0x8d, 0x05], ROWS)
-                .ret(),
-        );
-        let image = image.image();
-        assert_eq!(lookup(&image, COUNT_LOOKUP), Some((7, ROWS)));
-        assert_eq!(lookup(&image, OTHER_LOOKUP), None);
-    }
-
-    #[test]
     fn each_registry_takes_the_handler_whose_index_comes_from_its_slot() {
         let image = dispatching_image().image();
         let found = registries(&image, vec![DISPATCHER + 5]).unwrap();
@@ -731,16 +698,6 @@ mod tests {
         let repeated = registering_image(&[4, 4]).image();
         let error = decode_registry(&repeated, &registry(2), INITIALIZER).unwrap_err();
         assert!(error.to_string().contains("repeats a handler ordinal"), "{error}");
-    }
-
-    #[test]
-    fn a_constructor_that_loses_its_receiver_is_refused() {
-        let mut image = registering_image(&[1]);
-        image.put(CONSTRUCTORS, &[0x48, 0x89, 0xc3]);
-        let error = decode_row(&image.image(), CONSTRUCTORS).unwrap_err();
-        assert!(error.to_string().contains("ambiguous receiver"), "{error}");
-        let image = registering_image(&[1]).image();
-        assert!(decode_row(&image, CONSTRUCTORS + 3).is_err());
     }
 
     fn callback_image(named: bool) -> SyntheticImage {

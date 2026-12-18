@@ -13,7 +13,6 @@ doctest = false
 test-support = ["collector-memory/test-support"]
 
 [dependencies]
-blake3.workspace = true
 engine-native-intelligence.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true

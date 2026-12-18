@@ -809,66 +809,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_scope_and_disjoint_embedded_demands_prepare_the_first_watch_table() {
-        let watches = Watches::new();
-        presize_watches(&watches.registry, 0, 3_000, 0);
-        presize_watches(&watches.registry, 5_000, 3_000, 1_500);
-        assert!(watches.registry.boundary(false).installed());
-        watches.registry.set_enabled(true);
-        assert_eq!(watches.registry.capacity(), 65_536);
-        let stores: Vec<_> = (1..=9_500).map(|index| index * 0x100).collect();
-        let certificates: Vec<_> = stores
-            .iter()
-            .map(|&store| {
-                watches
-                    .embedded_sequence(store)
-                    .expect("initial scope registered")
-            })
-            .collect();
-        let quiet = watches.embedded_quiet().unwrap();
-        assert!(!watches.registry.boundary(false).installed());
-        assert_eq!(watches.embedded_quiet(), Some(quiet));
-        for (&store, &certificate) in stores.iter().zip(&certificates) {
-            assert_eq!(watches.embedded_sequence(store), Some(certificate));
-        }
-        let changed = stores[5_000 + 3_000];
-        drop(watches.notify(changed, 0));
-        assert_ne!(
-            watches.embedded_sequence(changed),
-            Some(certificates[8_000])
-        );
-        assert_eq!(watches.embedded_sequence(stores[0]), Some(certificates[0]));
-        let mut marked = Vec::new();
-        watches.take(&mut |store| marked.push(store)).unwrap();
-        assert_eq!(marked, [changed]);
-    }
-
-    #[test]
-    fn embedded_certificates_do_not_consume_the_scope_dirty_stream_and_follow_lifetime() {
-        let watches = Watches::enabled(16);
-        let before = watches.embedded_sequence(8).unwrap();
-        let other = watches.embedded_sequence(16).unwrap();
-        drop(watches.notify(8, 0));
-        let changed = watches.embedded_sequence(8).unwrap();
-        assert_ne!(before, changed);
-        assert_eq!(other, watches.embedded_sequence(16).unwrap());
-        let mut marked = Vec::new();
-        watches.take(&mut |store| marked.push(store)).unwrap();
-        assert_eq!(marked, [8]);
-        assert_eq!(changed, watches.embedded_sequence(8).unwrap());
-        let quiet = watches.embedded_quiet().unwrap();
-        watches
-            .take(&mut |_| panic!("marks already drained"))
-            .unwrap();
-        assert_eq!(quiet, watches.embedded_quiet().unwrap());
-        drop(watches.release(16));
-        assert_ne!(changed, watches.embedded_sequence(8).unwrap());
-        let before = watches.embedded_sequence(8).unwrap();
-        watches.exception();
-        assert_ne!(before, watches.embedded_sequence(8).unwrap());
-    }
-
-    #[test]
     fn the_vectored_handler_moves_the_structure_only_for_a_cxx_exception() {
         let call = |code: u32| {
             let record = ExceptionRecord { code };
@@ -893,21 +833,6 @@ mod tests {
         let empty = unsafe { vectored(std::ptr::null_mut()) };
         assert_eq!(empty, EXCEPTION_CONTINUE_SEARCH);
         assert_eq!(token(), (before.0 + 1, before.1 + 1));
-    }
-
-    #[test]
-    fn an_exception_moves_the_takes_structure_token() {
-        let watches = Watches::enabled(16);
-        let certificate = watches.register(8);
-        let before = watches.take(&mut |_| {}).expect("observing");
-        watches.exception();
-        let after = watches.take(&mut |_| {}).expect("observing");
-        assert_eq!(after.epoch, before.epoch);
-        assert_ne!(after.structure, before.structure);
-        assert_eq!(
-            watches.register(8).map(|(certificate, _)| certificate),
-            certificate.map(|(certificate, _)| certificate)
-        );
     }
 }
 

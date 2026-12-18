@@ -249,6 +249,12 @@ pub fn variable_hash(name: &[u8]) -> u32 {
     })
 }
 
+pub fn folded_hash(text: &[u8]) -> u32 {
+    c_string(text).iter().fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte.to_ascii_lowercase())).wrapping_mul(0x0100_0193)
+    })
+}
+
 pub fn looked_up(key: &[u8], quoted: bool) -> bool {
     !quoted
         && key.first().is_some_and(|first| {

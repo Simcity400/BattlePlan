@@ -11,22 +11,13 @@ doctest = false
 test = false
 bench = false
 
-[features]
-test-support = ["dep:replay-capture-spool", "dep:content-reader-script", "dep:synthetic-game", "content-reader-key-names/test-support", "content-reader-layers/test-support"]
-
 [dependencies]
-content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
-content-reader-script = { workspace = true, optional = true, features = ["test-support"] }
 platform.workspace = true
-synthetic-game = { workspace = true, optional = true }
-replay-capture-spool = { workspace = true, optional = true }
 replay-settings.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
-replay-data.workspace = true
-replay-frame.workspace = true
 content-reader-settings.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true

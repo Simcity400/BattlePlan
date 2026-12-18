@@ -69,20 +69,6 @@ fn note_arena_hints(sites: usize, wings: usize) -> bool {
     let previous_wings = WINGS_HINT.fetch_max(wings, Ordering::Relaxed);
     sites > previous_sites || wings > previous_wings
 }
-#[cfg(test)]
-struct TestHints(Option<[usize; 2]>);
-#[cfg(test)]
-impl TestHints {
-    fn new() -> Self {
-        Self(TEST_HINTS.with(|current| current.replace(Some([0; 2]))))
-    }
-}
-#[cfg(test)]
-impl Drop for TestHints {
-    fn drop(&mut self) {
-        TEST_HINTS.with(|current| current.set(self.0));
-    }
-}
 
 pub const N: usize = 3;
 pub const TABLES: [TableId; N] = [

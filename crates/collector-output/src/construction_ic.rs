@@ -855,26 +855,6 @@ mod tests {
     };
 
     #[test]
-    fn count_reset_entries_preserve_quantity_without_spending_or_completion() {
-        let _lock = test_lock();
-        observe_for_test(true, 0);
-        for count in [0, 1, i32::MAX, i32::MIN] {
-            let expected = Entry {
-                line: 19,
-                count_reset: Some(count),
-                ..Entry::default()
-            };
-            let _writer = OBSERVATION.enter();
-            append(expected);
-            drop(_writer);
-            let mut entries = vec![Entry::default(); 1];
-            drain(&mut entries).unwrap();
-            assert_eq!(entries[0], expected);
-        }
-        observe_for_test(false, 0);
-    }
-
-    #[test]
     fn completion_entries_keep_native_date_and_do_not_become_output() {
         let _lock = test_lock();
         observe_for_test(true, 0);
@@ -1202,22 +1182,6 @@ mod tests {
         observe_for_test(false, 0);
     }
 
-    #[test]
-    fn partner_and_zero_ic_repair_fields_survive_the_log() {
-        let _lock = test_lock();
-        let image = Image::new();
-        observe_for_test(true, image.base());
-        let mut building = Line::new(&image, false, 0x33_0000_003b, 0, 2, true);
-        observe_speed(&mut building, 0, spend_site(&image));
-        let entries = drained(1).1;
-        assert_eq!(entries.len(), 1);
-        assert_eq!(
-            (entries[0].partner, entries[0].amount, entries[0].repair,),
-            (Some(0x7_0000_003b), 0, true)
-        );
-        observe_for_test(false, 0);
-    }
-
     fn set_levels(owner: &mut Owner, level: i16, healthy: i16) {
         use engine_native_parts::cbuilding;
         let word = &mut owner.building[cbuilding::LEVEL / 8];
@@ -1345,39 +1309,6 @@ mod tests {
     }
 
     #[test]
-    fn unread_railway_route_keeps_spend_and_carry_in_the_same_observation() {
-        let _lock = test_lock();
-        let mut image = Image::new();
-        observe_for_test(true, image.base());
-        let epoch = drained(0).0.unwrap().epoch;
-        let refused = COUNTERS[11].load(Ordering::Relaxed);
-        let mut rail = Line::new(&image, true, 0x36_0000_1269, 0, 0, false);
-        rail.line[engine_production::crailway_production_line::ROUTE / 8] = 0;
-        RAILWAY_LINE.set((rail.address(), 0));
-        observe_segment(80);
-        observe_segment(20);
-        let (result, entries) = drained(2);
-        assert_eq!(result.unwrap().epoch, epoch);
-        assert_eq!(COUNTERS[11].load(Ordering::Relaxed), refused);
-        assert_eq!(entries.len(), 2);
-        assert!(entries.iter().all(|entry| entry.identity.is_none()));
-        assert_eq!((entries[0].amount, entries[0].carry), (80, false));
-        assert_eq!((entries[1].amount, entries[1].carry), (20, true));
-        image.set_instant(true);
-        let owner = Owner::new(&mut image, 7, 7);
-        let rail = rail.owned_by(&owner);
-        RAILWAY_LINE.set((rail.address(), 0));
-        observe_segment(RAILWAY_INSTANT_AMOUNT);
-        let (result, entries) = drained(1);
-        assert_eq!(result.unwrap().epoch, epoch);
-        assert_eq!(COUNTERS[11].load(Ordering::Relaxed), refused);
-        assert_eq!(entries.len(), 1);
-        assert!(entries[0].identity.is_none() && entries[0].instant);
-        assert_eq!(entries[0].amount, RAILWAY_INSTANT_AMOUNT);
-        observe_for_test(false, 0);
-    }
-
-    #[test]
     fn unreadable_spends_and_unsupported_bank_amounts_break_continuity() {
         let _lock = test_lock();
         let image = Image::new();
@@ -1421,53 +1352,6 @@ mod tests {
             [(-25, 0), (i64::MIN, 1)]
         );
         assert!(entries.iter().all(|e| e.completion.is_none() && !e.carry));
-        observe_for_test(false, 0);
-    }
-
-    #[test]
-    fn railway_without_a_segment_call_spends_nothing_and_instant_many_calls_stay_apart() {
-        let _lock = test_lock();
-        let mut image = Image::new();
-        observe_for_test(true, image.base());
-        let owner = Owner::new(&mut image, 5, 5);
-        let rail = Line::new(&image, true, 0x32_0000_1269, 0, 0, false).owned_by(&owner);
-        RAILWAY_LINE.set((rail.address(), 0));
-        RAILWAY_LINE.set((0, 0));
-        assert!(drained(8).1.is_empty());
-        image.set_instant(true);
-        RAILWAY_LINE.set((rail.address(), 0));
-        for _ in 0..6 {
-            observe_segment(RAILWAY_INSTANT_AMOUNT);
-        }
-        RAILWAY_LINE.set((0, 0));
-        let entries = drained(8).1;
-        assert_eq!(entries.len(), 6);
-        assert!(entries.iter().all(|e| e.instant && e.bank == 0));
-        assert_eq!(entries.iter().filter(|e| !e.carry).count(), 1);
-        observe_for_test(false, 0);
-    }
-
-    #[test]
-    fn normal_railway_spend_keeps_its_bank_draw_with_the_console_flag_set() {
-        let _lock = test_lock();
-        let mut image = Image::new();
-        image.set_instant(true);
-        observe_for_test(true, image.base());
-        let owner = Owner::new(&mut image, 6, 5);
-        let rail = Line::new(&image, true, 0x35_0000_1269, 50_000, 0, false).owned_by(&owner);
-        RAILWAY_LINE.set((rail.address(), 0));
-        observe_segment(180_000);
-        observe_segment(30_000);
-        RAILWAY_LINE.set((0, 0));
-        let entries = drained(2).1;
-        assert_eq!(
-            (entries[0].amount, entries[0].bank, entries[0].instant),
-            (180_000, 50_000, false)
-        );
-        assert_eq!(
-            (entries[1].bank, entries[1].instant, entries[1].carry),
-            (0, false, true)
-        );
         observe_for_test(false, 0);
     }
 

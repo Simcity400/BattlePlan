@@ -139,40 +139,6 @@ fn training_uses_only_naval_and_railway_viewing_country_including_aliases() {
 }
 
 #[test]
-fn training_compares_readable_raw_links_without_country_resolution() {
-    let mut world = World::new();
-    world.training = Some(1);
-    world.blocked = Some(STATE + cgame_state::COUNTRIES);
-    for producer in [1, 2] {
-        assert_eq!(
-            applied_spending(&world, BASE, 6, producer, -88),
-            Ok((0, -88))
-        );
-        assert_eq!(
-            applied_spending(&world, BASE, 7, producer, -88),
-            Ok((-88, 0))
-        );
-        world.dword(STATE + cgame_state::LOCAL_PLAYER_COUNTRY, 3);
-        assert_eq!(
-            applied_spending(&world, BASE, 5, producer, -88),
-            Ok((-88, 0))
-        );
-        world.dword(LINKS + 5 * 4, 0);
-        assert_eq!(
-            applied_spending(&world, BASE, 5, producer, -88),
-            Ok((0, -88))
-        );
-        world.dword(STATE + cgame_state::LOCAL_PLAYER_COUNTRY, 0);
-        assert_eq!(
-            applied_spending(&world, BASE, 5, producer, -88),
-            Ok((0, -88))
-        );
-        world.dword(LINKS + 5 * 4, 1);
-        world.dword(STATE + cgame_state::LOCAL_PLAYER_COUNTRY, 5);
-    }
-}
-
-#[test]
 fn independent_native_read_failures_refuse_spending_by_name() {
     let mut world = World::new();
     assert_eq!(

@@ -1,4 +1,4 @@
-use crate::key_name_products::KeyNamesExt as _;
+use crate::key_name_products::{DefinesRead, KeyNamesExt as _};
 
 use content_reader_script::key_names::KeyNames;
 use std::{
@@ -65,7 +65,7 @@ impl BuildingType {
         self.province_max.is_some_and(|maximum| maximum > 0)
     }
 
-    pub fn base_maximum(&self, defines: &content_reader_defines::defines::Defines) -> io::Result<i32> {
+    pub fn base_maximum(&self, defines: &content_reader_define_values::Defines) -> io::Result<i32> {
         let province_max = self.province_max.unwrap_or(0) as i32;
         if province_max > 0 {
             Ok(province_max)
@@ -934,7 +934,7 @@ pub(crate) fn read_trigger_info(
     Ok(Some(out))
 }
 
-pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
+pub fn read(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Buildings> {
     let direct = layers.product("building types direct", 1, &content_reader_script::availability(), |layers| {
         let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
         hasher.update_str("key-names");
@@ -957,7 +957,7 @@ pub fn read(layers: &ResolvedLayers) -> io::Result<Buildings> {
         return Ok(buildings.clone());
     }
     layers
-        .key_name_products()?
+        .key_name_products(defines)?
         .buildings
         .as_ref()
         .map(|buildings| buildings.as_ref().clone())

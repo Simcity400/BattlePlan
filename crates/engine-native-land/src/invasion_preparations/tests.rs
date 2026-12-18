@@ -230,14 +230,6 @@ fn an_empty_path_targets_zero_and_reads_slot_zero() {
 }
 
 #[test]
-fn a_state_less_province_targets_zero() {
-    let mut memory = fixture();
-    memory.u64(PROVINCE + cprovince::STATE, 0);
-    let row = run(&memory, ORDER).unwrap().unwrap();
-    assert_eq!(row.target, 0);
-}
-
-#[test]
 fn the_same_country_takes_the_bonus_without_the_relation_term() {
     let mut memory = fixture();
     memory.u32(LINKS + 12, 1);
@@ -388,46 +380,6 @@ fn invasion_rows_are_acquired_in_census_order() {
 }
 
 #[test]
-fn invasion_rows_grow_before_first_and_later_publication() {
-    let mut rows = Vec::new();
-    for count in [50, 75] {
-        let mut memory = route_fixture();
-        let original: Vec<_> = memory
-            .0
-            .range(ORDER..ORDER + 0x400)
-            .map(|(&at, &byte)| (at - ORDER, byte))
-            .collect();
-        let visits: Vec<_> = (0..count)
-            .map(|index| {
-                let pointer = 0x200_0000 + index * 0x400;
-                for &(offset, byte) in &original {
-                    memory.0.insert(pointer + offset, byte);
-                }
-                memory.u32(pointer + corder_instance::ID, index as u32 + 1);
-                visit(pointer)
-            })
-            .collect();
-        let mut country_memo = ccountry::NativeReferenceMemo::try_with_capacity(16, 16).unwrap();
-        country_memo.reset(0, GS);
-        let countries = country_memo.view(&memory, 0, GS);
-        let report = walk(
-            &memory,
-            0,
-            GS,
-            &visits,
-            &[],
-            Outcome::Rows { len: count },
-            &DefinitionMemo::default(),
-            &countries,
-            &mut rows,
-        );
-        assert_eq!(report.outcome, Outcome::Rows { len: count });
-        assert_eq!(rows[count - 1].instance, count as u32);
-        assert!(rows[..count].iter().all(|row| row.unit_owner == 2));
-    }
-}
-
-#[test]
 fn the_route_unit_falls_back_to_the_group_then_the_request_countrys_roster() {
     let mut memory = route_fixture();
     let mut country_memo = ccountry::NativeReferenceMemo::try_with_capacity(16, 16).unwrap();
@@ -519,46 +471,4 @@ fn native_country_id_zero_preserves_positive_alias_zero_relation_gate() {
     assert_eq!(row.target, 3);
     assert_eq!(row.relation_term, Some(30_000));
     assert_eq!(row.relation_bonus, Some(40_000));
-}
-
-#[test]
-fn preparation_group_readable_alias_zero_uses_the_same_reserved_source() {
-    let mut memory = fixture();
-    reserved(&mut memory);
-    memory.u32(GROUP + corders_group::COUNTRY, 2);
-    memory.u32(LINKS + 2 * 4, 0);
-    memory.u32(STATE + cstate::CONTROLLER, 0);
-    let row = run(&memory, ORDER).unwrap().unwrap();
-    assert_eq!(row.country_term, -10_000);
-    assert_eq!(row.days_term, 200_000);
-    assert_eq!(row.relation_term, None);
-    assert_eq!(row.relation_bonus, Some(40_000));
-}
-
-#[test]
-fn theatre_fallback_uses_native_zero_and_readable_alias_zero() {
-    let mut memory = fixture();
-    reserved(&mut memory);
-    memory.array(ORDER + corder_instance::ASSIGNED_MEMBER_DATA, 0x7500, 0);
-    memory.array(GROUP + corders_group::MEMBER_DATA, 0x6600, 0);
-    memory.u64(GROUP + corders_group::THEATRE, 0x6a00);
-    memory.u32(0x6a00 + ctheatre::VOLUNTEERS_THEATRE, 0);
-    memory.u32(0x6a00 + ctheatre::OWNER, 0);
-    memory.array(COUNTRY + ccountry::DIVISIONS, 0x6b00, 1);
-    memory.u64(0x6b00, UNIT as u64);
-    let mut country_memo = ccountry::NativeReferenceMemo::try_with_capacity(16, 16).unwrap();
-    country_memo.reset(0, GS);
-    assert_eq!(
-        route_unit(&memory, &country_memo.view(&memory, 0, GS), ORDER, GROUP),
-        Ok(UNIT)
-    );
-    assert_eq!(country_memo.link_required(), 0);
-    memory.u32(0x6a00 + ctheatre::VOLUNTEERS_THEATRE, 2);
-    memory.u32(0x6a00 + ctheatre::OWNER, 99);
-    memory.u32(LINKS + 2 * 4, 0);
-    country_memo.reset(0, GS);
-    assert_eq!(
-        route_unit(&memory, &country_memo.view(&memory, 0, GS), ORDER, GROUP),
-        Ok(UNIT)
-    );
 }

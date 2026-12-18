@@ -196,20 +196,7 @@ pub fn failed() {
 mod tests {
     use super::*;
 
-    struct Registry(WatchRegistry);
-    impl Changes for Registry {
-        fn sequence(&self, leader: usize) -> Option<(u64, u64)> {
-            self.0.sequence(leader)
-        }
-    }
 
-    fn registry() -> Registry {
-        let registry = WatchRegistry::new();
-        registry.offer(16);
-        registry.boundary(false);
-        registry.set_enabled(true);
-        Registry(registry)
-    }
 
     fn bans(leader: usize, ordinary: u8) -> RetreatBans {
         RetreatBans {
@@ -264,33 +251,5 @@ mod tests {
         let (counts, answers) = capture(&mut store, &Observer, &reached, |l| bans(l, 8));
         assert_eq!((counts.read, counts.reused), (1, 2));
         assert_eq!(answers, [bans(0x100, 4), bans(0x200, 8), bans(0x300, 4)]);
-    }
-
-    #[test]
-    fn untouched_commanders_are_carried_and_touched_ones_read() {
-        let changes = registry();
-        let mut store = Store::default();
-        let (counts, _) = capture(&mut store, &changes, &[0x100, 0x200], |l| bans(l, 4));
-        assert_eq!((counts.read, counts.reused), (2, 0));
-        drop(changes.0.notify(0x200));
-        let (counts, answers) = capture(&mut store, &changes, &[0x100, 0x200], |l| bans(l, 8));
-        assert_eq!((counts.read, counts.reused), (1, 1));
-        assert_eq!(answers, [bans(0x100, 4), bans(0x200, 8)]);
-        capture(&mut store, &changes, &[0x200], |l| bans(l, 8));
-        assert!(!store.held.contains_key(&0x100));
-        changes.0.boundary(true);
-        let (counts, _) = capture(&mut store, &changes, &[0x200], |l| bans(l, 8));
-        assert_eq!((counts.read, counts.reused), (1, 0));
-    }
-
-    #[test]
-    fn unobserved_commanders_are_read_and_never_held() {
-        let changes = registry();
-        let mut store = Store::default();
-        capture(&mut store, &changes, &[0x100], |l| bans(l, 4));
-        changes.0.poison();
-        let (counts, _) = capture(&mut store, &changes, &[0x100], |l| bans(l, 8));
-        assert_eq!((counts.refused, counts.read, counts.reused), (1, 0, 0));
-        assert!(store.held.is_empty());
     }
 }

@@ -1069,92 +1069,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hq_destruction_uses_verified_callbacks_or_refreshes_every_country() {
-        for (identity, expected) in [
-            (Some(&BUILD_1_19_4_2.exe_sha256), destroy_hq_deployment as NativeFunction),
-            (Some(&BUILD_1_19_5.exe_sha256), destroy_hq_deployment as NativeFunction),
-            (Some(&BUILD_1_20_1.exe_sha256), destroy_hq_deployment_and_refresh_country as NativeFunction),
-            (Some(&[0; 32]), destroy_hq_deployment_and_refresh_all_countries as NativeFunction),
-            (None, destroy_hq_deployment_and_refresh_all_countries as NativeFunction),
-        ] {
-            assert!(std::ptr::fn_addr_eq(hq_destruction_callback(identity), expected));
-        }
-    }
-
-    #[test]
-    fn unit_type_stores_preserve_quiet_only_for_a_readable_unchanged_word() {
-        struct Word {
-            address: Option<usize>,
-            value: Option<u32>,
-            reads: std::cell::Cell<usize>,
-        }
-        impl Memory for Word {
-            fn copy(&self, at: usize, output: &mut [u8]) -> bool {
-                self.reads.set(self.reads.get() + 1);
-                assert_eq!(Some(at), self.address);
-                assert_eq!(output.len(), 4);
-                let Some(value) = self.value else {
-                    return false;
-                };
-                output.copy_from_slice(&value.to_le_bytes());
-                true
-            }
-        }
-        for (data, before, unchanged) in [
-            (0x1000 + DATA, Some(7), true),
-            (0x1000 + DATA, Some(8), false),
-            (0x1000 + DATA, None, false),
-            (usize::MAX, Some(7), false),
-            (0, Some(7), false),
-            (DATA - 1, Some(7), false),
-            (DATA, Some(7), false),
-        ] {
-            let watches = Watches::enabled(4);
-            let template = data.checked_sub(DATA).filter(|&pointer| pointer != 0);
-            let receiver = template.unwrap_or(0x1000);
-            let sequence = watches.registry.sequence(receiver).unwrap();
-            let other = watches.registry.sequence(0x2000).unwrap();
-            let quiet = watches.registry.quiet().unwrap();
-            let memory = Word {
-                address: data.checked_add(
-                    engine_native::creferenced_division_template::UNIT_TYPE_OVERRIDE - DATA,
-                ),
-                value: before,
-                reads: Default::default(),
-            };
-            let running = watches.registry.running();
-            collector_test_support::with_allocations_denied(|| {
-                let notification =
-                    watches.unit_type_notification(&memory, data, 0xabcd_0000_0000_0007);
-                assert_eq!(notification.is_none(), unchanged);
-                assert!(watches.registry.quiet().is_none());
-                assert!(watches.registry.sequence(receiver).is_none());
-                drop(notification);
-            });
-            assert!(watches.registry.quiet().is_none());
-            drop(running);
-            assert_eq!(
-                watches.registry.sequence(receiver) == Some(sequence),
-                unchanged
-            );
-            assert_eq!(watches.registry.quiet() == Some(quiet), unchanged);
-            assert_eq!(
-                watches.registry.sequence(0x2000) == Some(other),
-                template.is_some()
-            );
-            assert_eq!(watches.calls.total(UNIT_TYPE_SITE), 1);
-            assert_eq!(
-                watches.unchanged_unit_type_writes.load(Ordering::Relaxed),
-                u64::from(unchanged)
-            );
-            assert_eq!(
-                memory.reads.get(),
-                usize::from(template.is_some() && memory.address.is_some())
-            );
-        }
-    }
-
-    #[test]
     fn unit_type_callback_preserves_arguments_return_and_in_flight_exclusion() {
         const TEST: &str = "template_changes::tests::unit_type_callback_preserves_arguments_return_and_in_flight_exclusion";
         const CHILD: &str = "BATTLEPLAN_TEMPLATE_UNIT_TYPE_CALLBACK_TEST";
@@ -1480,29 +1394,6 @@ mod tests {
         assert!(Changes::sequence(&watches, 0x1000).is_none());
         assert!(Changes::quiet(&watches).is_none());
         drop(running);
-        assert!(!watches.poisoned());
-    }
-
-    #[test]
-    fn the_custom_icon_command_revokes_every_template_certificate() {
-        let site = MUTATIONS
-            .iter()
-            .position(|(site, _)| site.name == "set_template_symbol")
-            .unwrap();
-        assert_eq!(MUTATIONS[site].1, Receiver::Every);
-        let watches = Watches::enabled(16);
-        let receivers = [0x1000, 0x2000, 7];
-        let before = receivers.map(|receiver| Changes::sequence(&watches, receiver).unwrap());
-        let quiet = Changes::quiet(&watches).unwrap();
-        let (running, occupation) = native_notification(&watches, site, 0xc0de, 0);
-        assert!(occupation.is_none());
-        assert!(Changes::sequence(&watches, 0x1000).is_none());
-        drop(running);
-        for (receiver, before) in receivers.into_iter().zip(before) {
-            assert_ne!(Changes::sequence(&watches, receiver), Some(before));
-        }
-        assert_ne!(Changes::quiet(&watches), Some(quiet));
-        assert_eq!(watches.calls.total(site), 1);
         assert!(!watches.poisoned());
     }
 

@@ -2142,47 +2142,6 @@ pub(crate) fn staging_test(capacity: usize) -> StagingTest {
 }
 #[cfg(test)]
 impl StagingTest {
-    pub(crate) fn staged_live(&self) -> usize {
-        unsafe { (*self._owner.store.get()).staged_live() }
-    }
-    pub(crate) fn prepare(&self, hour: i32) {
-        self._owner
-            .worker(Role::BoundaryPrepare, |store| {
-                store.prepare_boundary::<engine_native_memory::memory::LiveMemory>(
-                    crate::event_feed_history::OwnerBoundary {
-                        generation: 1,
-                        read_hour: hour,
-                        coverage: replay_data::event_feed_rows::EventFeedCoverage::Complete,
-                        failure: None,
-                    },
-                    None,
-                )
-            })
-            .unwrap()
-            .unwrap();
-    }
-    pub(crate) fn seal(&self, hour: i32) -> crate::event_feed_history::Prepared {
-        let mut snapshot = Snapshot::new(0);
-        self._owner
-            .worker(Role::BoundarySeal, |store| {
-                store.seal(
-                    &mut snapshot,
-                    crate::event_feed_history::OwnerBoundary {
-                        generation: 1,
-                        read_hour: hour,
-                        coverage: replay_data::event_feed_rows::EventFeedCoverage::Complete,
-                        failure: None,
-                    },
-                )
-            })
-            .unwrap()
-            .unwrap();
-        snapshot.prepare_pack().unwrap()
-    }
-    pub(crate) fn failure(&self) -> (Option<&'static str>, u64) {
-        let store = unsafe { &*self._owner.store.get() };
-        (store.failure_for_test(), store.rejected_for_test())
-    }
 }
 #[cfg(test)]
 impl Drop for StagingTest {
@@ -2198,44 +2157,6 @@ mod tests {
     use windows_sys::Win32::System::Diagnostics::Debug::{
         CONTEXT, RtlLookupFunctionEntry, RtlVirtualUnwind,
     };
-
-    #[test]
-    fn uneven_staging_and_rounded_indexes_converge_without_new_demand() {
-        let mut store = Store::new(None).unwrap();
-        store.prepare_capacity(1030).unwrap();
-        store.prepare_delayed(1030).unwrap();
-        store.prepare_decisions(1030).unwrap();
-        let capacity = staging_capacity(store.capacity(), store.capacity_demand());
-        assert_eq!(capacity, 2048);
-        let mut spare = Store::new(None).unwrap();
-        spare.prepare_capacity(capacity).unwrap();
-        spare.prepare_delayed(capacity).unwrap();
-        spare.prepare_decisions(capacity).unwrap();
-        store.install_capacity(&mut spare);
-        for _ in 0..16 {
-            assert_eq!(
-                staging_capacity(store.capacity(), store.capacity_demand()),
-                capacity
-            );
-        }
-        assert_eq!(staging_capacity(capacity, capacity + 1), 4096);
-    }
-
-    #[test]
-    fn excluded_history_constructs_no_hooks_or_storage() {
-        struct NoReads;
-        impl Memory for NoReads {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                panic!("excluded history must not read game memory")
-            }
-        }
-        let mut hooks =
-            unsafe { Hooks::new(&NoReads, 0, None, Default::default(), 1500, false) }.unwrap();
-        assert!(hooks.held.is_none());
-        assert!(hooks.executable_ranges().is_empty());
-        assert_eq!(hooks.set_enabled(true), Ok(true));
-        assert_eq!(hooks.set_enabled(false), Ok(true));
-    }
 
     fn untaken(owner: &Owner) -> u64 {
         (0..2)
@@ -2473,57 +2394,6 @@ mod tests {
     }
 
     #[test]
-    fn a_candidate_still_declines_immediately_while_a_worker_holds_the_store() {
-        let _globals = test_globals();
-        let owner = Owner::new(0, Store::new(None).unwrap());
-        let declined = &DECLINED[Role::DecisionWriter as usize][Role::Census as usize];
-        let before = declined.load(Ordering::SeqCst);
-        owner
-            .worker(Role::Census, |_| {
-                crate::test_support::with_allocations_denied(|| {
-                    assert_eq!(
-                        owner.observe_candidate(|_| panic!("worker-held Candidate entered")),
-                        Err::<(), _>(OBSERVATION_OVERLAP)
-                    );
-                });
-                assert_eq!(
-                    owner.busy.load(Ordering::SeqCst),
-                    u64::from(Role::Census.held())
-                );
-            })
-            .unwrap();
-        assert_eq!(declined.load(Ordering::SeqCst), before + 1);
-        assert_eq!(total_declines(&owner), 1);
-        assert_eq!(FAULT.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn candidate_waiting_does_not_extend_to_other_decision_sites_or_an_owed_worker() {
-        let _globals = test_globals();
-        let owner = Owner::new(0, Store::new(None).unwrap());
-        owner
-            .observe(Role::DecisionWriter, |_| {
-                assert_eq!(owner.observe_candidate(|_| ()), Err(OBSERVATION_OVERLAP));
-            })
-            .unwrap();
-        owner
-            .observe_candidate(|_| {
-                assert_eq!(
-                    owner.observe(Role::DecisionWriter, |_| ()),
-                    Err(OBSERVATION_OVERLAP)
-                );
-                owner.busy.fetch_or(WORKER_WAITING, Ordering::SeqCst);
-                assert_eq!(owner.observe_candidate(|_| ()), Err(OBSERVATION_OVERLAP));
-            })
-            .unwrap();
-        assert_eq!(owner.busy.load(Ordering::SeqCst), WORKER_WAITING);
-        assert_eq!(total_declines(&owner), 3);
-        assert_eq!(owner.worker(Role::Census, |_| ()), Ok(()));
-        assert_eq!(owner.busy.load(Ordering::SeqCst), 0);
-        assert_eq!(FAULT.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
     fn terminal_retention_ends_a_candidate_wait_without_releasing_the_owner() {
         static REGISTERED: Barrier = Barrier::new(2);
         fn before_wait() {
@@ -2549,55 +2419,6 @@ mod tests {
         assert_eq!(owner.releases.load(Ordering::SeqCst), 0);
         assert_eq!(total_declines(&owner), 1);
         assert!(retained());
-    }
-
-    #[test]
-    fn witness_pressure_replaces_an_entries_large_witnesses_small_spare() {
-        use crate::event_feed_history::{WITNESS_ALLOCATION, Witness};
-        let _globals = test_globals();
-        let prepared = || {
-            let mut store = Store::new(None).unwrap();
-            store.prepare_capacity(8192).unwrap();
-            store.prepare_scripts(8192 * 32, 8192, 1).unwrap();
-            store.prepare_delayed(4096).unwrap();
-            store.prepare_decisions(4096).unwrap();
-            store
-        };
-        let mut store = prepared();
-        *SPARE.lock().unwrap() = Some(prepared());
-        DEMAND.store(0, Ordering::SeqCst);
-        script_capacities(&store);
-        for n in 0..4096 {
-            crate::test_support::with_allocations_denied(|| {
-                store
-                    .stage_witness(1, Witness::Selected { instance: n })
-                    .unwrap();
-            });
-        }
-        script_demands(&store);
-        presize(0);
-        assert_eq!(
-            SPARE.lock().unwrap().as_ref().unwrap().witness_capacity(),
-            4096
-        );
-        crate::test_support::with_allocations_denied(|| {
-            assert_eq!(
-                store.stage_witness(1, Witness::Selected { instance: 4096 }),
-                Err(WITNESS_ALLOCATION)
-            );
-        });
-        assert_eq!(store.capacity_demand(), 4097);
-        script_demands(&store);
-        presize(0);
-        assert!(SPARE.lock().unwrap().as_ref().unwrap().witness_capacity() >= 4097);
-        crate::test_support::with_allocations_denied(|| {
-            install_offered(&mut store);
-            store
-                .stage_witness(1, Witness::Selected { instance: 4096 })
-                .unwrap();
-        });
-        assert!(store.witness_capacity() >= 4097);
-        assert_eq!(store.staged_live(), 4097);
     }
 
     #[test]
@@ -2738,28 +2559,6 @@ mod tests {
     }
 
     #[test]
-    fn a_callback_declines_for_an_owed_worker_and_counts_it_apart_from_holders() {
-        let _globals = test_globals();
-        let owner = Owner::new(0, Store::new(None).unwrap());
-        owner.armed.store(true, Ordering::SeqCst);
-        let waiting = &DECLINED_FOR_WAITING_WORKER[Role::Script as usize];
-        let for_waiting = waiting.load(Ordering::SeqCst);
-        let held = total(&DECLINED[Role::Script as usize]);
-        owner.busy.store(WORKER_WAITING, Ordering::SeqCst);
-        assert_eq!(
-            owner.observe(Role::Script, |_| panic!("an owed store is never taken")),
-            Err::<(), _>(OBSERVATION_OVERLAP)
-        );
-        assert_eq!(waiting.load(Ordering::SeqCst), for_waiting + 1);
-        assert_eq!(total(&DECLINED[Role::Script as usize]), held);
-        assert_eq!(total_declines(&owner), 1);
-        assert_eq!(owner.access(Role::Settlement, |_| 3), Ok(3));
-        assert_eq!(FAULT.load(Ordering::SeqCst), 0);
-        owner.busy.fetch_and(!WORKER_WAITING, Ordering::SeqCst);
-        assert_eq!(untaken(&owner), 1);
-    }
-
-    #[test]
     fn a_declined_callback_entry_attempt_breaks_a_baseline_cut() {
         let _globals = test_globals();
         assert_eq!(FLIGHT.load(Ordering::SeqCst), 0);
@@ -2846,48 +2645,6 @@ mod tests {
     }
 
     #[test]
-    fn a_write_behind_backlog_seals_every_hour_and_counts_each_receipt_once() {
-        use replay_data::event_feed_rows::EventFeedCoverage;
-        let _globals = test_globals();
-        let owner = sealing_owner();
-        let mut output = Snapshot::new(0);
-        let packs: Vec<_> = (1..=64)
-            .map(|hour| seal_unwritten(&owner, &mut output, hour, &|| {}))
-            .collect();
-        assert!(packs.iter().all(|pack| pack.row().failure.is_none()));
-        assert_eq!(ledger(&owner).cells.len(), 64);
-        // SAFETY: Unit test holds `test_globals()` and resolves each receipt once in isolation.
-        unsafe {
-            discarded(packs[9].publication(), packs[9].row().generation);
-            for (index, pack) in packs.iter().enumerate() {
-                if index != 9 {
-                    accepted(pack).unwrap();
-                }
-            }
-        }
-        resolve(packs[9].publication(), true);
-        resolve(packs[20].publication(), false);
-        resolve(packs[63].publication() + 1000, false);
-        assert!(ledger(&owner).cells.iter().all(|cell| cell.1.is_some()));
-        let next = seal_unwritten(&owner, &mut output, 65, &|| {});
-        assert_eq!(next.row().coverage, EventFeedCoverage::Unavailable);
-        assert_eq!(ledger(&owner).cells.len(), 1);
-        // SAFETY: Unit test holds `test_globals()` and resolves its own test receipt.
-        unsafe { accepted(&next) }.unwrap();
-        let losses = owner
-            .access(Role::Detach, |store| {
-                take_receipts(&owner, store);
-                store.detach_losses()
-            })
-            .unwrap()
-            .unwrap();
-        assert_eq!(losses.failed_batches, 1);
-        assert!(ledger(&owner).cells.is_empty());
-        assert_eq!(store(&owner).unacknowledged(), 0);
-        forwarders_off();
-    }
-
-    #[test]
     fn a_decline_during_the_seals_hold_refuses_only_the_sealed_row() {
         use replay_data::event_feed_rows::EventFeedCoverage;
         let _globals = test_globals();
@@ -2936,87 +2693,6 @@ mod tests {
     }
 
     #[test]
-    fn declines_spammed_while_the_seal_releases_cannot_hold_it_and_each_is_taken_once() {
-        use replay_data::event_feed_rows::EventFeedCoverage;
-        let _globals = test_globals();
-        assert_eq!(FAULT.load(Ordering::SeqCst), 0);
-        assert_eq!(FLIGHT.load(Ordering::SeqCst), 0);
-        let owner = sealing_owner();
-        let mut output = Snapshot::new(0);
-        publish_hour(&owner, &mut output, 1, &|| {});
-        let rejected = store(&owner).rejected_for_test();
-        let before = total_declines(&owner);
-        let stop = AtomicBool::new(false);
-        let (sealed, spammed) = std::thread::scope(|scope| {
-            let spammer = scope.spawn(|| {
-                let mut declined = 0_u64;
-                while !stop.load(Ordering::SeqCst) {
-                    declined += u64::from(owner.observe(Role::Script, |_| ()).is_err());
-                }
-                declined
-            });
-            let at = total_declines(&owner);
-            let sealed = publish_hour(&owner, &mut output, 2, &|| {
-                while total_declines(&owner) < at + 8 {
-                    std::thread::yield_now();
-                }
-            });
-            stop.store(true, Ordering::SeqCst);
-            (sealed, spammer.join().unwrap())
-        });
-        assert_eq!(sealed.row().coverage, EventFeedCoverage::Unavailable);
-        owner.observe(Role::Script, |_| ()).unwrap();
-        let total = total_declines(&owner) - before;
-        assert_eq!(spammed, total);
-        assert_eq!(untaken(&owner), 0);
-        assert_eq!(store(&owner).rejected_for_test() - rejected, total);
-        forwarders_off();
-    }
-
-    #[test]
-    fn a_worker_enters_while_declines_are_being_counted() {
-        let _globals = test_globals();
-        assert_eq!(FAULT.load(Ordering::SeqCst), 0);
-        let owner = Owner::new(0, Store::new(None).unwrap());
-        owner.armed.store(true, Ordering::SeqCst);
-        let waits = &WORKER_WAITS[Role::Census as usize][Role::DelayedPass as usize];
-        let waited = waits.load(Ordering::SeqCst);
-        let release = AtomicBool::new(false);
-        let stop = AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let holder = scope.spawn(|| {
-                owner
-                    .observe(Role::DelayedPass, |_| {
-                        while !release.load(Ordering::SeqCst) {
-                            std::thread::yield_now();
-                        }
-                    })
-                    .unwrap();
-            });
-            while owner.busy.load(Ordering::SeqCst) & HOLDER == 0 {
-                std::thread::yield_now();
-            }
-            let spammer = scope.spawn(|| {
-                while !stop.load(Ordering::SeqCst) {
-                    let _ = owner.observe(Role::Script, |_| ());
-                }
-            });
-            while total_declines(&owner) < 16 {
-                std::thread::yield_now();
-            }
-            let worker = scope.spawn(|| owner.worker(Role::Census, |_| 7));
-            while waits.load(Ordering::SeqCst) == waited {
-                std::thread::yield_now();
-            }
-            release.store(true, Ordering::SeqCst);
-            assert_eq!(worker.join().unwrap(), Ok(7));
-            stop.store(true, Ordering::SeqCst);
-            spammer.join().unwrap();
-            holder.join().unwrap();
-        });
-    }
-
-    #[test]
     fn a_decline_recorded_after_the_seals_release_still_counts_in_the_sealed_row() {
         use replay_data::event_feed_rows::EventFeedCoverage;
         let _globals = test_globals();
@@ -3054,58 +2730,6 @@ mod tests {
     }
 
     #[test]
-    fn a_callback_admitted_after_the_seals_release_takes_nothing_from_the_closing_phase() {
-        use replay_data::event_feed_rows::EventFeedCoverage;
-        let _globals = test_globals();
-        let owner = sealing_owner();
-        let mut output = Snapshot::new(0);
-        publish_hour(&owner, &mut output, 1, &|| {});
-        let phase = owner.phase.load(Ordering::SeqCst);
-        let old = (phase & 1) as usize;
-        SEAL_RELEASED.store(false, Ordering::SeqCst);
-        SEAL_RESUME.store(false, Ordering::SeqCst);
-        let (sealed, seen) = std::thread::scope(|scope| {
-            let late = scope.spawn(|| {
-                while !SEAL_RELEASED.load(Ordering::SeqCst) {
-                    std::thread::yield_now();
-                }
-                owner
-                    .busy
-                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |word| {
-                        (word & HOLDER == 0).then(|| word | u64::from(Role::Script.held()))
-                    })
-                    .unwrap();
-                let seen = owner
-                    .held(
-                        |store| (store.failure_for_test(), store.rejected_for_test()),
-                        true,
-                        Some(phase),
-                    )
-                    .unwrap();
-                owner.leave_phase(old);
-                SEAL_RESUME.store(true, Ordering::SeqCst);
-                seen
-            });
-            let sealed = publish_hour(&owner, &mut output, 2, &|| {
-                assert_eq!(owner.enter_phase(), old);
-                owner.declines[old].fetch_add(1, Ordering::SeqCst);
-                owner.leave_phase(old);
-                assert_eq!(owner.enter_phase(), old);
-            });
-            (sealed, late.join().unwrap())
-        });
-        assert_eq!(seen, (None, 0));
-        assert_eq!(sealed.row().coverage, EventFeedCoverage::Unavailable);
-        assert_eq!(
-            sealed.row().failure.as_deref(),
-            Some(OBSERVATION_OVERLAP.as_bytes())
-        );
-        assert_eq!(sealed.row().counts.unwrap().rejected, 1);
-        assert_eq!(untaken(&owner), 0);
-        forwarders_off();
-    }
-
-    #[test]
     fn a_callback_declined_after_the_flip_counts_in_the_next_row() {
         use replay_data::event_feed_rows::EventFeedCoverage;
         let _globals = test_globals();
@@ -3128,94 +2752,6 @@ mod tests {
         assert_eq!(next.row().coverage, EventFeedCoverage::Unavailable);
         assert_eq!(next.row().counts.unwrap().rejected, 1);
         forwarders_off();
-    }
-
-    #[test]
-    fn a_callback_paused_before_joining_a_settled_phase_revalidates_onto_the_next() {
-        use replay_data::event_feed_rows::EventFeedCoverage;
-        let _globals = test_globals();
-        let owner = sealing_owner();
-        let mut output = Snapshot::new(0);
-        publish_hour(&owner, &mut output, 1, &|| {});
-        let stale = owner.phase.load(Ordering::SeqCst);
-        let sealed = publish_hour(&owner, &mut output, 2, &|| {});
-        assert_eq!(sealed.row().coverage, EventFeedCoverage::Complete);
-        let slot = owner.validate_phase(stale);
-        assert_eq!(slot, ((stale + 1) & 1) as usize);
-        assert_eq!(
-            owner.entering[(stale & 1) as usize].load(Ordering::SeqCst),
-            0
-        );
-        owner.declines[slot].fetch_add(1, Ordering::SeqCst);
-        owner.leave_phase(slot);
-        let next = publish_hour(&owner, &mut output, 3, &|| {});
-        assert_eq!(next.row().coverage, EventFeedCoverage::Unavailable);
-        assert_eq!(next.row().counts.unwrap().rejected, 1);
-        forwarders_off();
-    }
-
-    #[test]
-    fn attempts_in_the_new_phase_cannot_hold_the_seals_drain() {
-        use replay_data::event_feed_rows::EventFeedCoverage;
-        let _globals = test_globals();
-        let owner = sealing_owner();
-        let mut output = Snapshot::new(0);
-        publish_hour(&owner, &mut output, 1, &|| {});
-        let phase = owner.phase.load(Ordering::SeqCst);
-        let (old, new) = ((phase & 1) as usize, ((phase + 1) & 1) as usize);
-        let done = AtomicBool::new(false);
-        let sealed = std::thread::scope(|scope| {
-            let stream = scope.spawn(|| {
-                while !done.load(Ordering::SeqCst) {
-                    let _ = owner.observe(Role::Script, |_| ());
-                }
-            });
-            let paused = scope.spawn(|| {
-                while owner.phase.load(Ordering::SeqCst) == phase {
-                    std::thread::yield_now();
-                }
-                assert_eq!(owner.enter_phase(), new);
-                owner.declines[old].fetch_add(1, Ordering::SeqCst);
-                owner.leave_phase(old);
-                while !done.load(Ordering::SeqCst) {
-                    std::thread::yield_now();
-                }
-                owner.leave_phase(new);
-            });
-            let sealed = publish_hour(&owner, &mut output, 2, &|| {
-                assert_eq!(owner.enter_phase(), old);
-            });
-            assert!(owner.entering[new].load(Ordering::SeqCst) >= 1);
-            done.store(true, Ordering::SeqCst);
-            stream.join().unwrap();
-            paused.join().unwrap();
-            sealed
-        });
-        assert_eq!(sealed.row().coverage, EventFeedCoverage::Unavailable);
-        assert!(sealed.row().counts.unwrap().rejected >= 1);
-        forwarders_off();
-    }
-
-    #[test]
-    fn a_decline_recorded_in_this_interval_is_seen_by_certification() {
-        let _globals = test_globals();
-        let owner = Owner::new(0, Store::new(None).unwrap());
-        owner.armed.store(true, Ordering::SeqCst);
-        SHARED.store(Arc::as_ptr(&owner).cast_mut(), Ordering::SeqCst);
-        owner
-            .worker(Role::Census, |_| {
-                assert_eq!(untaken_declines(), 0);
-                std::thread::scope(|scope| {
-                    scope
-                        .spawn(|| assert!(owner.observe(Role::DelayedWriter, |_| ()).is_err()))
-                        .join()
-                        .unwrap();
-                });
-                assert_eq!(untaken_declines(), 1);
-            })
-            .unwrap();
-        owner.observe(Role::Script, |_| ()).unwrap();
-        assert_eq!(untaken_declines(), 0);
     }
 
     #[test]

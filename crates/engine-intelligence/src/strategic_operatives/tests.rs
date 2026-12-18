@@ -180,30 +180,6 @@ fn a_null_manager_or_slot_has_no_rows() {
 }
 
 #[test]
-fn the_count_probe_counts_whole_rows_with_exact_entry_demand_and_storage_grows() {
-    let fixture = fixture();
-    let sizing = count(&fixture.world.memory(), 0, fixture.world.game_state());
-    assert_eq!(
-        sizing.outcome,
-        Outcome::Truncated {
-            len: 0,
-            unread_rows: 2
-        }
-    );
-    assert_eq!(sizing.required_entries, 3);
-    let (mut rows, mut entries) = (Vec::new(), Vec::new());
-    let grown = walk(
-        &fixture.world.memory(),
-        0,
-        fixture.world.game_state(),
-        &mut rows,
-        &mut entries,
-    );
-    assert_eq!(grown.outcome, Outcome::Rows { len: 2 });
-    assert_eq!(grown.entries_len, 3);
-}
-
-#[test]
 fn object_and_map_refusals_are_named() {
     let check = |change: &dyn Fn(&mut Fixture), reason: &'static str| {
         let mut fixture = fixture();

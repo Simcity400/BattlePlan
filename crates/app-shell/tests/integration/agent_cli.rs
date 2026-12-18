@@ -23,7 +23,7 @@ impl Dir {
 
     fn recording(&self) -> PathBuf {
         let path = self.path.join("campaign.battleplan");
-        common::cached_fixture_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48);
+        common::cached_fixture_recording(&path, dashboard_base::test_fixtures::CAMPAIGN, 48);
         path
     }
 }
@@ -90,7 +90,7 @@ fn the_committed_schema_is(printed: &Value) {
     let mut printed = printed.clone();
     printed["build"] = json!("");
     let text = format!("{}\n", serde_json::to_string_pretty(&printed).unwrap());
-    let committed = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("app-agent").join(format!("schema-v{}.json", app_agent::SCHEMA_VERSION));
+    let committed = common::manifest_dir().with_file_name("app-agent").join(format!("schema-v{}.json", app_agent::SCHEMA_VERSION));
     if std::env::var_os("BATTLEPLAN_BLESS").is_some() {
         std::fs::write(&committed, &text).unwrap_or_else(|e| panic!("the schema file {} could not be written: {e}", committed.display()));
         return;

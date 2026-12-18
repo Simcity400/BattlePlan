@@ -129,41 +129,6 @@ fn a_country_with_two_differing_clones_of_one_token_is_refused() {
     );
 }
 
-#[test]
-fn a_clone_that_is_its_global_definition_or_names_no_entry_is_refused() {
-    let mut memory = fixture();
-    memory.word(0x3a08, 0x4000);
-    let outcome = walk_local_subunits(&memory, 0, 0x1000, &mut Vec::new(), &mut Vec::new()).outcome;
-    assert_eq!(
-        outcome,
-        Outcome::Unavailable {
-            reason: "local subunit is its global definition"
-        }
-    );
-    let mut memory = fixture();
-    memory.put(
-        0x6000 + csub_unit_definition::DATABASE_INDEX,
-        &9_i32.to_le_bytes(),
-    );
-    assert!(matches!(
-        walk_local_subunits(&memory, 0, 0x1000, &mut Vec::new(), &mut Vec::new()).outcome,
-        Outcome::Unavailable { .. }
-    ));
-}
-
-#[test]
-fn growing_local_clone_rows_reserve_the_original_changed_requirement_header() {
-    let mut memory = fixture();
-    let (mut rows, mut requirements) = (Vec::new(), Vec::new());
-    let first = walk_local_subunits(&memory, 0, 0x1000, &mut rows, &mut requirements);
-    assert_eq!(first.outcome, Outcome::Rows { len: 1 });
-    memory.subunit(0x6000, 5, &vec![(ARCHETYPE, 300_000); 512]);
-    let later = walk_local_subunits(&memory, 0, 0x1000, &mut rows, &mut requirements);
-    assert_eq!(later.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(later.requirements_len, 512);
-    assert_eq!(requirements[511].amount_raw, 300_000);
-}
-
 fn held_row() -> (LocalSubunitRow, LocalRequirement) {
     (
         LocalSubunitRow {

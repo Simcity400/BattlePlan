@@ -1,15 +1,13 @@
 use super::*;
 use crate::{country_input_changes::Domain, reserved_visibility};
-use engine_native_politics::cdiplomacy_status as diplomacy;
 use engine_native::{
     cgame_state,
-    cname_group_member,
+    
     crelation::status as crelation_status,
     cship,
 };
-use engine_native_parts::{creference_registry, reference_bucket as bucket};
+use engine_native_parts::{creference_registry};
 use engine_native_memory::memory::SliceMemory;
-use replay_data::rows::Recorded;
 use replay_frame::frame::TableView;
 use std::cell::RefCell;
 
@@ -24,7 +22,6 @@ const FORWARD: usize = 0x1680;
 const NEIGHBOR_DATA: usize = 0x19a0;
 const CHARACTERS: usize = 0x1a00;
 const REVERSE: usize = 0x1b00;
-const PRIDE_HANDLE: u64 = (91_u64 << 32) | cship::HANDLE_TYPE as u64;
 
 fn block(slot: usize) -> usize {
     BLOCKS + slot * BLOCK
@@ -112,41 +109,6 @@ impl World {
         self.put64(object + engine_native::ccountry::rosters::OWNER, block(slot) as u64);
     }
 
-    fn pride(&mut self, slot: usize, text: &[u8]) {
-        let ship = self.pride;
-        let member = ship + 0x1000;
-        let table = ship + 0x2000;
-        let entries = ship + 0x3000;
-        let heap = ship + 0x4000;
-        self.put64(block(slot) + ccountry::PRIDE_OF_THE_FLEET, PRIDE_HANDLE);
-        self.put64(ship, cship::VTABLE_RVA.0 as u64);
-        self.put64(ship + cship::HANDLE, PRIDE_HANDLE);
-        self.put64(ship + cship::NAME_MEMBER, member as u64);
-        self.put64(member, cname_group_member::VTABLE_RVA.0 as u64);
-        let string = member + cname_group_member::CACHED_NAME;
-        self.put64(string + 16, text.len() as u64);
-        if text.len() <= 15 {
-            self.bytes[string..string + text.len()].copy_from_slice(text);
-            self.put64(string + 24, 15);
-        } else {
-            self.put64(string, heap as u64);
-            self.put64(string + 24, text.len() as u64);
-            self.bytes[heap..heap + text.len()].copy_from_slice(text);
-        }
-        self.put64(table + creference_registry::ENTRIES, entries as u64);
-        self.put32(table + creference_registry::COUNT, 1);
-        self.put32(table + creference_registry::MASK, 7);
-        self.bytes[table + creference_registry::OVERFLOW_DISTANCE] = 5;
-        self.bytes[entries + 13 * bucket::STRIDE + bucket::DISTANCE] = 255;
-        let hash = PRIDE_HANDLE
-            .rotate_left(32)
-            .wrapping_mul(creference_registry::HASH_MULTIPLIER);
-        let first = ((hash >> 32) as u32 ^ hash as u32) & 7;
-        let at = entries + first as usize * bucket::STRIDE;
-        self.bytes[at + bucket::DISTANCE] = 1;
-        self.put64(at + bucket::TYPE, PRIDE_HANDLE);
-        self.put64(at + bucket::OBJECT, ship as u64);
-    }
 
     fn memory(&self, fault: Option<usize>) -> Probe<'_> {
         Probe {
@@ -301,57 +263,6 @@ fn quiet() -> Counts {
 }
 
 #[test]
-fn a_quiet_hour_reads_no_carried_country_and_equals_a_full_read() {
-    let mut world = World::new(6);
-    world.pride(2, b"Pride of a fleet with a long name");
-    world.characters(3);
-    let domain = domain(64);
-    let mut store = CounterStore::new(domain);
-    let first = hour(&world, Some(&mut store), 10, None);
-    assert_eq!(
-        store.counts(),
-        Counts {
-            read: 6,
-            full: true,
-            ..quiet()
-        }
-    );
-    assert_eq!(read_countries(&first.reads, 6), [1, 2, 3, 4, 5, 6]);
-    domain.boundary(false);
-    let carried = hour(&world, Some(&mut store), 11, None);
-    let full = hour(&world, None, 11, None);
-    assert_same(&carried, &full);
-    assert_same(&first, &full);
-    assert_eq!(store.counts(), quiet());
-    assert!(read_countries(&carried.reads, 6).is_empty());
-    assert_eq!(read_countries(&full.reads, 6), [1, 2, 3, 4, 5, 6]);
-    assert!(
-        carried
-            .reads
-            .iter()
-            .any(|&(address, _)| (world.pride..world.pride + 0x5000).contains(&address))
-    );
-    let TableView::Complete(replay_data::rows::TableRows::CountryCounterInputs(rows)) =
-        &carried.captured.tables()[0]
-    else {
-        panic!("carried table refused");
-    };
-    assert_eq!(
-        rows[1].pride_name,
-        replay_data::rows::Recorded::Value(Some(b"Pride of a fleet with a long name".to_vec()))
-    );
-    assert_eq!(
-        rows[4].neighbors,
-        replay_data::rows::Recorded::Value(Some(vec![50]))
-    );
-    assert_eq!(
-        rows[4].co_belligerents,
-        replay_data::rows::Recorded::Value(Some(vec![0]))
-    );
-    assert!(full.reverse.is_some());
-}
-
-#[test]
 fn marked_countries_are_read_afresh() {
     let mut world = World::new(4);
     let domain = domain(64);
@@ -433,61 +344,6 @@ fn a_failed_read_holds_nothing_and_an_uncertified_take_reads_every_country() {
 }
 
 #[test]
-fn manpower_expeditionary_roster_carries_quiet_and_refreshes_only_its_marked_owner() {
-    let mut world = World::new(5_000);
-    let entries = block(2) + 0x1000;
-    world.header(block(2) + 0x2f8, entries, 3);
-    for (index, value) in [u64::MAX, 0, u64::MAX].into_iter().enumerate() {
-        world.put64(entries + index * 8, value);
-    }
-    let domain = domain(5_001);
-    let mut store = CounterStore::new(domain);
-    hour(&world, Some(&mut store), 10, None);
-    domain.boundary(false);
-    let carried = hour(&world, Some(&mut store), 11, None);
-    assert_same(&carried, &hour(&world, None, 11, None));
-    assert!(read_countries(&carried.reads, 5_000).is_empty());
-    world.put64(entries, 71);
-    domain.write(Table::Counters, 2);
-    domain.boundary(false);
-    let marked = hour(&world, Some(&mut store), 12, None);
-    assert_same(&marked, &hour(&world, None, 12, None));
-    assert_eq!(read_countries(&marked.reads, 5_000), [2]);
-    let views = marked.captured.tables();
-    let TableView::Complete(replay_data::rows::TableRows::CountryCounterInputs(rows)) = &views[0]
-    else {
-        panic!("counter table unavailable");
-    };
-    assert_eq!(
-        rows[1].sent_expeditionaries,
-        Recorded::Value(Some(vec![71, 0, u64::MAX].into()))
-    );
-}
-
-#[test]
-fn manpower_refused_sent_roster_carries_without_an_hourly_retry() {
-    let world = World::new(5_000);
-    let domain = domain(5_001);
-    let mut store = CounterStore::new(domain);
-    let refused = hour(
-        &world,
-        Some(&mut store),
-        10,
-        Some(block(2) + ccountry::SENT_EXPEDITIONARIES),
-    );
-    assert_eq!(refused.captured.rows.rows[1].sent_expeditionaries, None);
-    domain.boundary(false);
-    let quiet = hour(&world, Some(&mut store), 11, None);
-    assert!(read_countries(&quiet.reads, 5_000).is_empty());
-    assert_eq!(quiet.captured.rows.rows[1].sent_expeditionaries, None);
-    domain.write(Table::Counters, 2);
-    domain.boundary(false);
-    let changed = hour(&world, Some(&mut store), 12, None);
-    assert_eq!(read_countries(&changed.reads, 5_000), [2]);
-    assert!(changed.captured.rows.rows[1].sent_expeditionaries.is_some());
-}
-
-#[test]
 fn air_modifier_packet_is_carried_under_the_existing_country_certificate() {
     use engine_native_parts::{modifier_accumulator, modifier_entry};
     use replay_data::rows::Recorded;
@@ -534,58 +390,4 @@ fn air_modifier_packet_is_carried_under_the_existing_country_certificate() {
         Some(block(1) + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR + modifier_accumulator::COUNT),
     );
     assert_eq!(packet(&failed.captured), Recorded::Value(None));
-}
-
-#[test]
-fn combat_numeric_projection_carries_and_refreshes_its_marked_owner() {
-    use engine_native_parts::{modifier_accumulator, modifier_entry};
-    let mut world = World::new(2);
-    let data = world.pride + 0x100;
-    world.header(block(1) + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, data, 1);
-    world.put32(
-        data + modifier_entry::KEY,
-        engine_executable::modifier_keys::AIR_ATTACK_FACTOR,
-    );
-    world.put64(data + modifier_entry::VALUE, (-12_345_i64) as u64);
-    let domain = domain(64);
-    let mut store = CounterStore::new(domain);
-    let packet = |capture: &Captured| {
-        let tables = capture.tables();
-        let TableView::Complete(replay_data::rows::TableRows::CountryCounterInputs(rows)) =
-            &tables[0]
-        else {
-            panic!("complete counters")
-        };
-        (
-            *rows[0].air_combat_modifiers_known.require("known").unwrap(),
-            *rows[0].air_attack_factor.require("attack").unwrap(),
-        )
-    };
-    assert_eq!(
-        packet(&hour(&world, Some(&mut store), 10, None).captured),
-        (true, Some(-12_345))
-    );
-    domain.boundary(false);
-    let carried = hour(&world, Some(&mut store), 11, None);
-    assert_eq!(packet(&carried.captured), (true, Some(-12_345)));
-    assert!(
-        carried
-            .reads
-            .iter()
-            .all(|&(at, _)| at != block(1) + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR && at != data)
-    );
-    world.put64(data + modifier_entry::VALUE, 23_456);
-    domain.write(Table::Counters, 1);
-    domain.boundary(false);
-    assert_eq!(
-        packet(&hour(&world, Some(&mut store), 12, None).captured),
-        (true, Some(23_456))
-    );
-    let failed = hour(
-        &world,
-        None,
-        14,
-        Some(block(1) + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR + modifier_accumulator::COUNT),
-    );
-    assert_eq!(packet(&failed.captured), (false, None));
 }

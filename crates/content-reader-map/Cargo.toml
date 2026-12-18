@@ -18,9 +18,8 @@ workspace = true
 test-support = ["content-reader-layers/test-support", "content-reader-script/test-support", "content-reader-image/test-support"]
 
 [dependencies]
-content-reader-defines.workspace = true
+content-reader-define-values.workspace = true
 content-reader-image.workspace = true
-content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true

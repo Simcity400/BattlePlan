@@ -7,12 +7,7 @@ use content_reader_image::Rgba8Image;
 use content_reader_layers::content::diagnostics::Once as OnceLock;
 
 use crate::products::artwork::{ArtFile, Searched, art_file};
-
-pub fn safe_flag_key(key: &str) -> bool {
-    key.split('/').all(|part| {
-        !part.is_empty() && part != "." && part != ".." && !part.contains(['\\', '\0', ':'])
-    })
-}
+use content_art::resolver::safe_flag_key;
 
 #[derive(Debug)]
 pub enum FlagSearch {
@@ -29,7 +24,7 @@ pub enum FlagSearch {
 
 pub fn flag_cells(layers: &content_reader_layers::ResolvedLayers) -> io::Result<[[u32; 2]; 3]> {
     let recorded = crate::catalogue::defines_for_layers(layers)?;
-    let graphics = recorded.graphics_for(layers);
+    let graphics = content_reader_defines::defines::graphics_for(&recorded, layers);
     layers.graphics_define("flag cells", &graphics, &recorded, |defines| {
         Ok::<_, io::Error>([
             FlagSet::Normal.cell(defines)?,

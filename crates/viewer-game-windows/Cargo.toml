@@ -25,8 +25,7 @@ content-reader-military.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
 content-reader-settings.workspace = true
-dashboard-base.workspace = true
-dashboard-core.workspace = true
+content-art.workspace = true
 dashboard-effects.workspace = true
 dashboard-text.workspace = true
 dataset.workspace = true
@@ -39,7 +38,6 @@ pollster.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
-scene-marks.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
@@ -49,6 +47,7 @@ viewer-gpu.workspace = true
 viewer-native-gui.workspace = true
 viewer-playback-support.workspace = true
 wgpu.workspace = true
+content-reader-map.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }

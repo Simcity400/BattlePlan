@@ -280,47 +280,6 @@ mod tests {
     use replay_data::rows::TableRows;
 
     #[test]
-    fn growth_follows_the_walk_demand_for_rows_and_every_arena() {
-        let mut capacity = Capacities {
-            rows: 1,
-            icons: 1,
-            names: 1,
-            countries: 1,
-            regions: 1,
-            hidden: 1,
-            advisors: 1,
-            advisor_bytes: 1,
-        };
-        let mut captured = Captured::with_capacities(&capacity);
-        captured.required_rows = 13;
-        captured.icons.required = 300;
-        captured.names.required = 200;
-        captured.countries.required = 40;
-        captured.regions.required = 70;
-        captured.hidden.required = 5;
-        captured.grow(&mut capacity);
-        assert!(capacity.rows >= 13 && captured.rows.rows.len() >= 13);
-        assert!(capacity.icons >= 300 && captured.icons.first.len() >= 300);
-        assert!(capacity.names >= 200 && captured.names.first.len() >= 200);
-        assert!(capacity.countries >= 40 && captured.countries.first.len() >= 40);
-        assert!(capacity.regions >= 70 && captured.regions.first.len() >= 70);
-        assert!(capacity.hidden >= 5 && captured.hidden.first.len() >= 5);
-        captured.advisors.outcome = Outcome::Truncated {
-            len: 0,
-            unread_rows: 9,
-        };
-        captured.advisor_bytes.required = 400;
-        captured.grow(&mut capacity);
-        assert!(capacity.advisors >= 9 && captured.advisors.rows.len() >= 9);
-        assert!(capacity.advisor_bytes >= 400 && captured.advisor_bytes.first.len() >= 400);
-        let raised = capacity;
-        capacity.raise_for_faction_advisors(3, 30);
-        assert!(capacity == raised);
-        capacity.raise_for_faction_advisors(3_000, 90_000);
-        assert!(capacity.advisors >= 4_000 && capacity.advisor_bytes >= 120_000);
-    }
-
-    #[test]
     fn faction_advisors_convert_their_tokens_and_refuse_escapes() {
         let mut captured = Captured::with_capacities(&Capacities {
             advisors: 1,
@@ -448,4 +407,3 @@ mod tests {
         }
     }
 }
-

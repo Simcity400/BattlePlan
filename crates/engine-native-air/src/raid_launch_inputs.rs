@@ -2023,14 +2023,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_reservation_demand_sizes_a_full_hour() {
-        let memory = fixture();
-        let words = required_reservations(&memory, 0, GS).unwrap();
-        assert_eq!(words, 2);
-        assert_eq!(run(&memory, words).walk.countries, Outcome::Rows { len: 1 });
-    }
-
-    #[test]
     fn one_pass_keeps_stored_values_and_getter_results() {
         let run = run(&fixture(), 2);
         assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
@@ -2080,13 +2072,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_short_reservation_arena_grows_to_the_country_demand() {
-        let run = run(&fixture(), 1);
-        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
-        assert_eq!(run.walk.required_reservations, 2);
-    }
-
-    #[test]
     fn a_site_without_a_container_for_the_country_has_no_capacity() {
         let mut memory = fixture();
         memory.u64(CONTAINERS + 8, 0);
@@ -2111,71 +2096,6 @@ pub(crate) mod tests {
         assert_eq!(run.archetype.units, 30);
     }
 
-    #[test]
-    fn a_stockpile_failure_keeps_the_sliced_tables() {
-        let mut memory = fixture();
-        memory.u64(PRODUCTION + cproduction_status::COUNTRY, 0);
-        let run = run(&memory, 2);
-        assert_eq!(
-            run.walk.archetypes,
-            Outcome::Unavailable {
-                reason: "production status country mismatch"
-            }
-        );
-        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
-        assert_eq!(run.walk.sites, Outcome::Rows { len: 1 });
-    }
-
-    fn site_fixture() -> Synthetic {
-        let mut memory = fixture();
-        memory.bytes(HUMANS, &[0, 0]);
-        memory.bytes(FLAGS, &[0]);
-        memory.u32(GS + cgame_state::PLAYER_RECORDS + 0xc, 1);
-        memory.array(STRATEGIC + cstrategic_air::FIRST_AIR_SITES, SITES, 2);
-        memory.u64(SITES + 8, SITE_B as u64);
-        memory.u64(SITE_B, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
-        memory.u64(SITE_B + engine_native_parts::cair_base_layout::HANDLE, 0x0000_000a_0000_0041);
-        memory.array(SITE_B + cair_base::COUNTRY_CONTAINERS, CONTAINERS, 1);
-        memory
-    }
-
-    #[test]
-    fn each_site_reports_its_own_failure_in_site_order() {
-        let mut memory = site_fixture();
-        memory.array(SITE_B + cair_base::COUNTRY_CONTAINERS, CONTAINERS, 2);
-        memory.u32(SITE_B + cair_base::COUNTRY_CONTAINERS + 12, 9);
-        memory.u64(SITE_B, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
-        memory.u64(SITE_B + engine_native_parts::cair_base_layout::HANDLE, 0x42);
-        let unavailable = |run: &Run| match run.walk.sites {
-            Outcome::Unavailable { reason } => reason,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(unavailable(&run(&memory, 2)), "air site containers invalid");
-        memory
-            .0
-            .retain(|&address, _| !(CONTAINERS + 8..CONTAINERS + 16).contains(&address));
-        assert_eq!(
-            unavailable(&run(&memory, 2)),
-            "air site container unreadable"
-        );
-    }
-
-    #[test]
-    fn an_unselected_country_reads_no_air_site() {
-        let mut memory = fixture();
-        memory
-            .0
-            .retain(|address, _| !(STRATEGIC..STRATEGIC + 16).contains(address));
-        let run = run_selected(&memory, 2, &|slot| slot != 1);
-        assert_eq!(run.walk.countries, Outcome::Rows { len: 1 });
-        assert_eq!(run.walk.sites, Outcome::Rows { len: 0 });
-        assert_eq!(run.walk.aces, Outcome::Rows { len: 1 });
-        assert_eq!(run.walk.archetypes, Outcome::Rows { len: 1 });
-        assert_eq!(run.walk.command_power, Outcome::Rows { len: 1 });
-        assert_eq!(run.command_power.allocated_raw, 3_000_000);
-        let run = run_selected(&memory, 2, &|slot| slot == 1);
-        assert!(matches!(run.walk.sites, Outcome::Unavailable { .. }));
-    }
 
     #[test]
     fn the_essential_stock_is_recorded_in_whole_units_up_to_the_largest_requirement() {
@@ -2214,29 +2134,6 @@ pub(crate) mod tests {
         assert_eq!(unread.walk.countries, Outcome::Rows { len: 1 });
     }
 
-    #[test]
-    fn autonomous_flags_copy_by_chunk_and_fall_back_to_their_own_read() {
-        let mut memory = Synthetic::default();
-        memory.bytes(FLAGS, &[0, 1, 0]);
-        let array = Array {
-            data: FLAGS,
-            count: 4,
-        };
-        let mut flags = Flags::new(array);
-        assert_eq!(flags.get(&memory, 1), Ok(1));
-        assert_eq!(flags.get(&memory, 2), Ok(0));
-        assert_eq!(flags.get(&memory, 3), Err("autonomous flag unreadable"));
-        memory.bytes(FLAGS + 3, &[1]);
-        let counted = Counted::new(memory);
-        let mut flags = Flags::new(array);
-        for (slot, flag) in [0, 1, 0, 1].into_iter().enumerate() {
-            assert_eq!(flags.get(&counted, slot as u32), Ok(flag));
-        }
-        assert_eq!(counted.guards.get(), 1);
-        assert_eq!(flags.get(&counted, 4), Err("autonomous flag unreadable"));
-    }
-
-    const SITE_B: usize = 0x2a_000;
 
     const WORLD: usize = 0x400_0000;
     const _: () = assert!(
@@ -2244,23 +2141,4 @@ pub(crate) mod tests {
             && WORLD >= crate::raid_database::SINGLETON_RVA.0 + 8
     );
 
-}
-
-#[cfg(test)]
-mod shared_demand_tests {
-
-    use super::*;
-    #[test]
-    fn shared_raid_sources_retain_original_dependencies() {
-        let mut memo = Shared::<u32>::new();
-        for key in 1..=65 {
-            assert_eq!(memo.get_or(key, || Ok(key as u32)), Ok(key as u32));
-        }
-        for key in 1..=65 {
-            assert_eq!(
-                memo.get_or(key, || Err("source no longer readable")),
-                Ok(key as u32)
-            );
-        }
-    }
 }

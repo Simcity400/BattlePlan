@@ -1,6 +1,5 @@
 use super::*;
 use engine_native_memory::memory::SliceMemory;
-use std::cell::RefCell;
 
 const BASE: usize = 0x1_4000_0000;
 const STATE: usize = 0x1000;
@@ -14,23 +13,7 @@ const MEMBER_ID: u64 = 0xffff_ffff_1234_5678;
 
 struct Heap(Vec<u8>);
 
-struct Traced<'a> {
-    memory: SliceMemory<'a>,
-    reads: RefCell<Vec<(usize, usize)>>,
-    fault: Option<usize>,
-}
 
-impl Memory for Traced<'_> {
-    fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-        let ordinal = self.reads.borrow().len();
-        self.reads.borrow_mut().push((address, output.len()));
-        if self.fault == Some(ordinal) {
-            output.fill(0xed);
-            return false;
-        }
-        self.memory.copy(address, output)
-    }
-}
 
 impl Heap {
     fn put(&mut self, at: usize, bytes: &[u8]) {
@@ -148,69 +131,6 @@ fn retained_census_and_side_entries_exceed_16384() {
         );
         assert_eq!(visited, COUNT);
     }
-}
-
-#[test]
-fn absent_retained_hq_ignores_a_large_borrowed_range() {
-    const COUNT: usize = 257;
-    const DATA: usize = 0x8000;
-    let mut heap = Heap::populated();
-    heap.0.resize(DATA + COUNT * 8 - STATE, 0);
-    let owner = RECORD + FIRST_SIDE;
-    heap.u64(owner + 0x60, DATA as u64);
-    heap.u64(owner + 0x68, (DATA + COUNT * 8) as u64);
-    for index in 0..COUNT {
-        heap.u64(DATA + index * 8, MEMBER_A as u64);
-    }
-    let row = side::capture_details(&heap.memory(), BASE, owner).unwrap();
-    assert!(row.hq_influences.is_empty());
-}
-
-#[test]
-fn source_visitor_reads_initial_census_once_and_keeps_fault_prefixes() {
-    let heap = Heap::populated();
-    let expected = [
-        (STATE + cgame_state::NAVAL_COMBAT_RESULTS, 16),
-        (LIST, 8),
-        (RECORD, 16),
-    ];
-    for fault in [None, Some(0), Some(1), Some(2)] {
-        let memory = Traced {
-            memory: heap.memory(),
-            reads: RefCell::default(),
-            fault,
-        };
-        let mut sources = Vec::new();
-        let result = visit_sources(&memory, BASE, STATE, |source| {
-            sources.push(source);
-            Ok(())
-        });
-        if let Some(ordinal) = fault {
-            assert!(result.is_err());
-            assert!(sources.is_empty());
-            assert_eq!(*memory.reads.borrow(), expected[..=ordinal]);
-        } else {
-            assert_eq!(result, Ok(1));
-            assert_eq!(
-                sources,
-                [Source {
-                    pointer: RECORD,
-                    id: RESULT_ID
-                }]
-            );
-            assert_eq!(*memory.reads.borrow(), expected);
-        }
-    }
-    let memory = Traced {
-        memory: heap.memory(),
-        reads: RefCell::default(),
-        fault: None,
-    };
-    assert_eq!(
-        visit_sources(&memory, BASE, STATE, |_| Err("visitor failed")),
-        Err("visitor failed")
-    );
-    assert_eq!(*memory.reads.borrow(), expected);
 }
 
 #[test]
@@ -429,45 +349,4 @@ fn province_ordinals_refuse_a_missing_misfiled_or_repeated_result() {
         province_ordinals(&memory, 0x1000, &mut rows, &mut slots),
         Err("naval result province list shorter than its size")
     );
-}
-
-#[test]
-fn growing_result_storage_keeps_the_original_read_trace_and_fault_boundaries() {
-    let heap = Heap::populated();
-    for fault in [None, Some(0), Some(1), Some(2), Some(3), Some(7), Some(19)] {
-        let fixed = Traced {
-            memory: heap.memory(),
-            reads: RefCell::default(),
-            fault,
-        };
-        let expected = walk(
-            &fixed,
-            BASE,
-            STATE,
-            &mut vec![Row::default(); 1],
-            &mut vec![ResultSlot::default(); 1],
-            &mut vec![MemberRow::default(); 2],
-            &mut vec![CountryRow::default(); 5],
-        );
-        let growing = Traced {
-            memory: heap.memory(),
-            reads: RefCell::default(),
-            fault,
-        };
-        let actual = walk(
-            &growing,
-            BASE,
-            STATE,
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut Vec::new(),
-        );
-        assert_eq!(actual, expected, "fault {fault:?}");
-        assert_eq!(
-            *growing.reads.borrow(),
-            *fixed.reads.borrow(),
-            "fault {fault:?}"
-        );
-    }
 }

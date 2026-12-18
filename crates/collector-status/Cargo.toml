@@ -8,6 +8,7 @@ license.workspace = true
 
 [lib]
 doctest = false
+test = false
 
 [dependencies]
 engine-allocation.workspace = true

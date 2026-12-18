@@ -1,3 +1,5 @@
+extern crate replay_spool_core as replay_spool;
+
 pub mod acclimatization;
 pub mod air_participants;
 pub mod air_power;
@@ -23,6 +25,7 @@ pub mod naval_supremacy;
 pub mod occupation_effect;
 pub mod occupation_map;
 pub mod place_names;
+pub mod player_name;
 pub mod production;
 pub mod raids;
 pub mod railways;

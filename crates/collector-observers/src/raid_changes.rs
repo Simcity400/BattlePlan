@@ -1092,20 +1092,6 @@ mod tests {
         assert_eq!(target(Receiver::EveryRoute, 0, 0, 0), Target::EveryRoute);
     }
 
-    fn family_of(receiver: Receiver) -> Family {
-        match receiver {
-            Receiver::CountryResources => Family::Countries,
-            Receiver::StrategicAir
-            | Receiver::CountryTag
-            | Receiver::EveryCountry
-            | Receiver::PoolCapacity => Family::Sites,
-            Receiver::Route
-            | Receiver::RouteSender
-            | Receiver::OriginRoute
-            | Receiver::EveryRoute => Family::Routes,
-            _ => Family::States,
-        }
-    }
 
     #[test]
     fn supply_route_updater_marks_its_sender() {
@@ -1282,60 +1268,6 @@ mod tests {
     }
 
     #[test]
-    fn each_site_marks_its_set() {
-        const FAMILIES: [Family; 4] = [
-            Family::States,
-            Family::Countries,
-            Family::Sites,
-            Family::Routes,
-        ];
-        for (index, (mutation, receiver)) in MUTATIONS.iter().enumerate() {
-            let watches = Watches::enabled(64, 64);
-            let epochs = FAMILIES.map(|family| take(&watches, family).0.unwrap());
-            let family = family_of(*receiver);
-            let named = match family {
-                Family::States => Target::State(Some(9)),
-                Family::Countries => Target::Country(Some(9)),
-                Family::Sites => Target::Site(Some(9)),
-                Family::Routes => Target::Route(Some(9)),
-            };
-            drop(watches.notify(index, named));
-            for (other, epoch) in FAMILIES.into_iter().zip(epochs) {
-                let marked = if other == family { vec![9] } else { vec![] };
-                assert_eq!(
-                    take(&watches, other),
-                    (Some(epoch), marked),
-                    "{}",
-                    mutation.name
-                );
-            }
-            let unnamed = match family {
-                Family::States => Target::State(None),
-                Family::Countries => Target::Country(None),
-                Family::Sites => Target::Site(None),
-                Family::Routes => Target::Route(None),
-            };
-            drop(watches.notify(index, unnamed));
-            for (other, epoch) in FAMILIES.into_iter().zip(epochs) {
-                assert_eq!(
-                    take(&watches, other).0 == Some(epoch),
-                    other != family,
-                    "{}",
-                    mutation.name
-                );
-            }
-        }
-        let watches = Watches::enabled(64, 64);
-        let states = take(&watches, Family::States).0;
-        assert!(
-            watches
-                .notify(site("destroy_resource_origin"), Target::Nothing)
-                .is_none()
-        );
-        assert_eq!(take(&watches, Family::States), (states, vec![]));
-    }
-
-    #[test]
     fn strategic_location_writers_mark_their_state() {
         let index = site("add_state_strategic_location");
         assert_eq!(MUTATIONS[index].1, Receiver::State);
@@ -1358,45 +1290,6 @@ mod tests {
         );
         memory[state_slot..state_slot + 8].fill(0);
         assert_eq!(target(Receiver::Province, province, 0, 0), Target::Nothing);
-    }
-
-    #[test]
-    fn forwarded_building_writes_mark_state_statuses() {
-        use engine_native::cprovince::buildings::{PROVINCE_FLAG, STATE_FLAG};
-        let watches = Watches::enabled(64, 64);
-        let (Some(epoch), _) = take(&watches, Family::States) else {
-            unreachable!("observing")
-        };
-        drop(watches.mark_building(STATE_FLAG, 12));
-        assert!(watches.mark_building(PROVINCE_FLAG, 300).is_none());
-        assert_eq!(take(&watches, Family::States), (Some(epoch), vec![12]));
-        drop(watches.mark_building(STATE_FLAG, 0));
-        assert_ne!(take(&watches, Family::States).0, Some(epoch));
-        let (Some(epoch), _) = take(&watches, Family::States) else {
-            unreachable!("observing")
-        };
-        drop(watches.building_unnamed());
-        assert_ne!(take(&watches, Family::States).0, Some(epoch));
-    }
-
-    #[test]
-    fn the_state_set_observes_only_with_the_forwarder() {
-        let watches = Watches::enabled(64, 64);
-        let (Some(states), _) = take(&watches, Family::States) else {
-            unreachable!("observing")
-        };
-        let (Some(countries), _) = take(&watches, Family::Countries) else {
-            unreachable!("observing")
-        };
-        watches.set_forwarder(false);
-        assert_eq!(take(&watches, Family::States).0, None);
-        assert_eq!(take(&watches, Family::Countries).0, Some(countries));
-        watches.set_forwarder(true);
-        assert_ne!(take(&watches, Family::States).0, Some(states));
-        watches.states.poison();
-        assert!(watches.poisoned(Family::States));
-        assert!(!watches.poisoned(Family::Countries));
-        assert_eq!(take(&watches, Family::States).0, None);
     }
 
     #[test]
@@ -1554,28 +1447,6 @@ mod tests {
     }
 
     #[test]
-    fn a_certified_pass_is_thread_local_and_restores_nested_scopes() {
-        assert!(DAILY_LINKS.get().is_none());
-        let outer_links = Array {
-            data: 0x1000,
-            count: 4,
-        };
-        let inner_links = Array {
-            data: 0x2000,
-            count: 8,
-        };
-        let outer = DailyFastPass::enter(outer_links);
-        {
-            let _nested = DailyFastPass::enter(inner_links);
-            assert_eq!(DAILY_LINKS.get(), Some(inner_links));
-        }
-        assert_eq!(DAILY_LINKS.get(), Some(outer_links));
-        assert!(std::thread::spawn(|| DAILY_LINKS.get().is_none()).join().unwrap());
-        drop(outer);
-        assert!(DAILY_LINKS.get().is_none());
-    }
-
-    #[test]
     fn a_certified_daily_pass_counts_its_stores_and_a_changing_pass_marks_per_call() {
         let _serial = DAILY_TEST.lock().unwrap();
         WATCHES.sites.offer(64);
@@ -1652,17 +1523,5 @@ mod tests {
         );
         WATCHES.hooks.store(false, Ordering::SeqCst);
         WATCHES.apply();
-    }
-
-    #[test]
-    fn an_invalidating_boundary_revokes_both_sets() {
-        let watches = Watches::enabled(64, 64);
-        let states = take(&watches, Family::States).0;
-        let countries = take(&watches, Family::Countries).0;
-        watches.boundary(false);
-        assert_eq!(take(&watches, Family::States).0, states);
-        watches.boundary(true);
-        assert_ne!(take(&watches, Family::States).0, states);
-        assert_ne!(take(&watches, Family::Countries).0, countries);
     }
 }

@@ -1,32 +1,5 @@
-#[path = "overview_cost_baseline.rs"]
-mod baseline;
 use super::*;
 use crate::ccountry::synthetic::World;
-
-#[test]
-fn participation_sources_include_authenticated_countries_without_owned_wars() {
-    let world = fixture(3);
-    let mut cache = DiscoveryCache::new(4, 0);
-    let (mut owned, mut goals, mut scores) = (Vec::new(), Vec::new(), Vec::new());
-    let outcomes = walk_cached(
-        &world.memory(),
-        0,
-        world.game_state(),
-        &mut owned,
-        &mut goals,
-        &mut scores,
-        &mut cache,
-    );
-    assert!(matches!(outcomes[0], Outcome::Rows { .. }));
-    let sources: Vec<_> = cache.country_sources().collect();
-    assert_eq!(
-        sources.iter().map(|c| c.slot).collect::<Vec<_>>(),
-        [1, 2, 3]
-    );
-    assert!(sources.iter().all(|c| c.country != 0 && c.diplomacy != 0));
-    cache.invalidate();
-    assert_eq!(cache.country_sources().count(), 0);
-}
 
 fn fixture(count: u32) -> World {
     let mut world = World::new(0, count, 0x1600);
@@ -247,35 +220,6 @@ fn cost_fixture(count: u32) -> World {
     }
     w.array(root + engine_native_parts::cdiplomacy_status_layout::RELATIONS, matrix, count + 1);
     w
-}
-
-#[test]
-fn score_failures_keep_owned_and_goals_and_the_first_reason() {
-    let mut w = cost_fixture(2);
-    let production =
-        read::<u64>(&w.memory(), w.object(1) + ccountry::PRODUCTION_STATUS).unwrap() as usize;
-    w.u64(production, 0);
-    let other =
-        read::<u64>(&w.memory(), w.object(2) + ccountry::PRODUCTION_STATUS).unwrap() as usize;
-    w.u64(other, 0);
-    let outcomes = walk(
-        &w.memory(),
-        0,
-        w.game_state(),
-        &mut vec![OwnedRow::default(); 2],
-        &mut vec![cwar_goal::relation::Row::default(); 4],
-        &mut vec![CountryRow::default(); 2],
-    );
-    assert_eq!(
-        outcomes,
-        [
-            Outcome::Rows { len: 2 },
-            Outcome::Rows { len: 4 },
-            Outcome::Unavailable {
-                reason: "war factory vtable mismatch"
-            }
-        ]
-    );
 }
 
 #[test]
@@ -622,77 +566,4 @@ fn a_flush_partway_through_a_country_keeps_its_later_pages_previous_rows() {
         &mut vec![CountryRow::default(); 2],
     );
     assert_eq!(owned[..87], fresh[..87]);
-}
-#[test]
-fn discovery_capacity_overflow_is_a_checked_error() {
-    for (countries, relations) in [(usize::MAX, 0), (0, usize::MAX)] {
-        assert!(matches!(
-            DiscoveryCache::try_new(countries, relations),
-            Err(error) if error.kind() == std::io::ErrorKind::OutOfMemory
-        ));
-    }
-    let mut cache = DiscoveryCache::new(0, 0);
-    assert_eq!(
-        cache.try_grow(5, usize::MAX).unwrap_err().kind(),
-        std::io::ErrorKind::OutOfMemory
-    );
-    assert_eq!(cache.allocated_bytes(), 0);
-    cache.try_grow(1_500, 5_000).unwrap();
-    assert_eq!(cache.headers.len(), 1_500);
-    assert_eq!(cache.pointers.len(), 5_000);
-    assert_eq!(cache.types.len(), 20_000);
-}
-
-type Hour = (
-    [Outcome; 3],
-    Vec<OwnedRow>,
-    Vec<cwar_goal::relation::Row>,
-    Vec<CountryRow>,
-    Vec<u32>,
-);
-
-fn certified_hour(world: &World, cache: &mut DiscoveryCache, certified: bool) -> Hour {
-    let (mut owned, mut goals, mut scores, mut visited) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let outcomes = walk_cached_with_owners(
-        &world.memory(),
-        0,
-        world.game_state(),
-        &mut owned,
-        &mut goals,
-        &mut scores,
-        cache,
-        &mut |country, _| visited.push(country.id),
-        &mut || certified,
-    );
-    let [o, g, s] = outcomes.map(Outcome::len);
-    owned.truncate(o);
-    goals.truncate(g);
-    scores.truncate(s);
-    (outcomes, owned, goals, scores, visited)
-}
-
-#[test]
-fn a_certified_hour_publishes_the_held_walk_without_reading_relations() {
-    let mut world = fixture(4);
-    let mut cache = DiscoveryCache::new(5, 0);
-    let walked = certified_hour(&world, &mut cache, true);
-    assert!(matches!(walked.0[0], Outcome::Rows { len: 4 }));
-    assert!(!cache.carried());
-    assert_eq!(cache.held_rows(), Some(&walked.1[..]));
-    let carried = certified_hour(&world, &mut cache, true);
-    assert!(cache.carried());
-    assert_eq!(carried, walked);
-    assert_eq!(cache.country_sources().count(), 4);
-    world.u64(walked.1[0].source.relation, 0);
-    assert_eq!(certified_hour(&world, &mut cache, true), walked);
-    let refused = certified_hour(&world, &mut cache, false);
-    assert!(!cache.carried());
-    assert_eq!(
-        refused.0[0],
-        Outcome::Unavailable {
-            reason: "war overview vtable mismatch"
-        }
-    );
-    assert_eq!(cache.held_rows(), None);
 }

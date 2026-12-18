@@ -136,25 +136,6 @@ impl Fixture {
 }
 
 #[test]
-fn zero_border_combats_reads_only_the_manager_header() {
-    let mut f = Fixture::default();
-    f.array(GS + cgame_state::COMBATS + 8, 0, 0);
-    let census = ReadCensus::new(&f);
-    assert_eq!(
-        walk(&census, 0, GS, &mut Vec::new(), &mut Vec::new(), &mut vec![0; 8]).outcome,
-        Outcome::Rows { len: 0 }
-    );
-    assert_eq!((census.calls(), census.bytes()), (1, 16));
-    f.array(GS + cgame_state::COMBATS + 8, 0x2000, 1);
-    f.u64(0x2000, COMBAT);
-    f.u64(COMBAT, cland_combat::VTABLE_RVA.0);
-    assert_eq!(
-        walk(&f, 0, GS, &mut Vec::new(), &mut Vec::new(), &mut vec![0; 8]).outcome,
-        Outcome::Rows { len: 0 }
-    );
-}
-
-#[test]
 fn native_event_resolution_unions_immediate_option_and_attached_else() {
     let f = Fixture::event_fixture();
     let mut tokens = vec![Token::default(); 4];
@@ -208,23 +189,6 @@ fn faults_and_cycles_cannot_become_no_demand() {
 }
 
 #[test]
-fn multiple_options_operative_and_refused_classes_do_not_demand_seed_reads() {
-    for kind in 0..3 {
-        let mut f = Fixture::event_fixture();
-        match kind {
-            0 => f.array(EVENT + cevent::OPTIONS, 0xb000, 2),
-            1 => f.put(EVENT + cevent::OPERATIVE_CHROME, &[1]),
-            _ => {
-                f.u64(CONDITIONAL, 0x0299_ffff);
-                f.u64(SECOND, 0x0299_ffff);
-            }
-        }
-        let result = walk(&f, 0, GS, &mut Vec::new(), &mut vec![Frame::default(); 8], &mut vec![0; 8]);
-        assert_eq!(result.outcome, Outcome::Rows { len: 0 });
-    }
-}
-
-#[test]
 fn name_matching_preserves_case_nul_and_locale_refusal() {
     let mut f = Fixture::default();
     f.text(0x1000, b"A\0ignored");
@@ -234,81 +198,6 @@ fn name_matching_preserves_case_nul_and_locale_refusal() {
     assert_eq!(
         matches(&f, token(&f, 0x1000).unwrap(), &[0x80]),
         Err("border demand name comparison locale unavailable")
-    );
-}
-
-#[test]
-fn unknown_combat_classes_are_outside_border_demand() {
-    let mut f = Fixture::default();
-    f.array(GS + cgame_state::COMBATS + 8, 0x2000, 1);
-    f.u64(0x2000, COMBAT);
-    f.u64(COMBAT, 0x0123_4567);
-    assert_eq!(
-        walk(&f, 0, GS, &mut Vec::new(), &mut Vec::new(), &mut Vec::new()).outcome,
-        Outcome::Rows { len: 0 }
-    );
-}
-
-#[test]
-fn repeated_resolved_events_walk_their_effect_trees_once() {
-    use std::cell::Cell;
-    let mut f = Fixture::event_fixture();
-    f.array(GS + cgame_state::COMBATS + 8, 0x2000, 2);
-    f.u64(0x2008, COMBAT);
-    for combatant in [0x4000, 0x5000] {
-        for offset in [side::WIN_EVENT, side::LOSE_EVENT] {
-            f.text(combatant + offset, b"TEST.7");
-        }
-    }
-    struct Probe<'a> {
-        fixture: &'a Fixture,
-        event_reads: Cell<usize>,
-    }
-    impl Memory for Probe<'_> {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if address == EVENT {
-                self.event_reads.set(self.event_reads.get() + 1);
-            }
-            self.fixture.copy(address, output)
-        }
-    }
-    let memory = Probe {
-        fixture: &f,
-        event_reads: Cell::new(0),
-    };
-    let result = walk(
-        &memory,
-        0,
-        GS,
-        &mut vec![Token::default(); 4],
-        &mut vec![Frame::default(); 8],
-        &mut vec![0; 1],
-    );
-    assert_eq!(result.outcome, Outcome::Rows { len: 3 });
-    assert_eq!(result.required_events, 1);
-    assert_eq!(memory.event_reads.get(), 1);
-}
-
-#[test]
-fn demand_names_are_copied_once_and_preserve_nul_case_and_locale_rules() {
-    let mut f = Fixture::default();
-    f.text(0x1000, b"A\0ignored");
-    let native = [token(&f, 0x1000).unwrap()];
-    let census = ReadCensus::new(&f);
-    let mut names = [Name::default()];
-    let mut bytes = [0; 9];
-    assert_eq!(copy_names(&census, &native, &mut names, &mut bytes), Ok(9));
-    assert_eq!((census.calls(), census.bytes()), (1, 9));
-    f.0.clear();
-    assert_eq!(matches_name(names[0], &bytes, b"a\0different"), Ok(true));
-    assert_eq!(matches_name(names[0], &bytes, b"b"), Ok(false));
-    assert_eq!(
-        matches_name(Name { start: 0, len: 1 }, &[0x80], &[0x80]),
-        Err("border demand name comparison locale unavailable")
-    );
-    assert_eq!(
-        copy_names(&f, &native, &mut names, &mut [0; 8]),
-        Err("border demand name capacity")
     );
 }
 

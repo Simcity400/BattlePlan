@@ -1,4 +1,4 @@
-use crate::key_name_products::KeyNamesExt as _;
+use crate::key_name_products::{DefinesRead, KeyNamesExt as _};
 
 use content_reader_layers::{ResolvedLayers, script_files::ScriptPath};
 use content_reader_parser::{coverage::{Coverage, Gap}, parser::{self, Item, Unheld, Value}};
@@ -1438,8 +1438,8 @@ pub fn officer_template(
 
 pub type ParsedFile = (String, std::sync::Arc<Result<(Characters, Option<String>), String>>);
 
-pub fn read_files(layers: &ResolvedLayers) -> io::Result<Vec<ParsedFile>> {
-    let names = layers.key_names()?;
+pub fn read_files(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Vec<ParsedFile>> {
+    let names = layers.key_names(defines)?;
     let listed_paths = paths(layers)?;
     let per_file: Vec<io::Result<ParsedFile>> =
         content_reader_layers::parallel::map(&listed_paths, |listed| {
@@ -1495,9 +1495,10 @@ pub fn merge_files(
 
 pub fn read(
     layers: &ResolvedLayers,
+    defines: DefinesRead,
     templates: Characters,
 ) -> io::Result<(Characters, Vec<content_reader_parser::Diagnostic>)> {
-    let per_file = read_files(layers)?;
+    let per_file = read_files(layers, defines)?;
     Ok(merge_files(templates, per_file))
 }
 

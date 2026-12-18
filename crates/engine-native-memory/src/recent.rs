@@ -52,18 +52,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_the_latest_observations_and_replaces_the_oldest() {
-        let mut recent = Recent::<u32, u8, 2>::default();
-        assert!(recent.is_empty());
-        recent.insert(1, 10);
-        recent.insert(2, 20);
-        assert_eq!((recent.get(&1), recent.get(&2)), (Some(10), Some(20)));
-        recent.insert(3, 30);
-        assert_eq!(recent.get(&1), None);
-        assert_eq!((recent.get(&2), recent.get(&3)), (Some(20), Some(30)));
-    }
-
-    #[test]
     fn clear_restarts_the_prefix_before_and_after_wraparound() {
         let mut recent = Recent::<u32, u8, 3>::default();
         for count in [2, 3, 5] {

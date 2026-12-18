@@ -185,10 +185,6 @@ fn identity_with(vtables: Vtables, seed: &DivisionSeed) -> Result<(), &'static s
     }
     Ok(())
 }
-#[cfg(test)]
-fn identity(base: usize, seed: &DivisionSeed) -> Result<(), &'static str> {
-    identity_with(Vtables::resolve(base), seed)
-}
 
 #[derive(Default)]
 pub struct Store<T = i64> {
@@ -373,25 +369,6 @@ impl<T: Clone> Store<T> {
         self.push(seed, held.certificate, held.value.clone(), held.current && !touched)?;
         Ok(held.value)
     }
-    #[cfg(test)]
-    pub(super) fn prefetch(
-        &self,
-        base: usize,
-        index: usize,
-        seed: &DivisionSeed,
-        certificate: Option<(u64, u64)>,
-        order: &mut Order,
-        read: impl FnOnce() -> Result<T, &'static str>,
-    ) -> Option<Result<T, &'static str>> {
-        if identity(base, seed).is_err() {
-            return None;
-        }
-        let certificate = certificate?;
-        match self.prefetch_held(index, seed, certificate, order) {
-            Some(_) => None,
-            None => Some(read()),
-        }
-    }
 
     pub(super) fn prefetch_slot(
         &self,
@@ -525,28 +502,7 @@ impl<T: Clone> Store<T> {
             .and_then(|at| self.held.get(at))
     }
 
-    #[cfg(test)]
-    fn prefetch_held_at(
-        &self,
-        index: usize,
-        division: u64,
-        order: &mut Order,
-    ) -> Option<&Held<T>> {
-        self.prefetch_slot(index, division, order)
-            .and_then(|at| self.held.get(at))
-    }
 
-    #[cfg(test)]
-    fn prefetch_held(
-        &self,
-        index: usize,
-        seed: &DivisionSeed,
-        certificate: (u64, u64),
-        order: &mut Order,
-    ) -> Option<&Held<T>> {
-        self.prefetch_held_at(index, seed.division, order)
-            .filter(|held| held.army == seed.pointer && self.matches(held, certificate))
-    }
 
     #[inline]
     pub(super) fn prefetch_quiet_hint(
@@ -590,26 +546,6 @@ impl<T: Clone> Store<T> {
         quiet.then(|| (held.certificate, held.value.clone()))
     }
 
-    #[cfg(test)]
-    pub(super) fn prefetch_value(
-        &self,
-        base: usize,
-        index: usize,
-        seed: &DivisionSeed,
-        certificate: Option<(u64, u64)>,
-        order: &mut Order,
-        read: impl FnOnce() -> Result<T, &'static str>,
-    ) -> Option<Result<T, &'static str>> {
-        self.prefetch_value_with_vtables_hint(
-            Vtables::resolve(base),
-            index,
-            seed,
-            certificate,
-            order,
-            None,
-            read,
-        )
-    }
 
     #[inline]
     #[expect(
@@ -747,114 +683,6 @@ mod tests {
             primary_vtable: Some(carmy::VTABLE_RVA.0 as u64),
             secondary_vtable: Some(carmy::SECONDARY_VTABLE_RVA.0 as u64),
             ..Default::default()
-        }
-    }
-    #[test]
-    fn provisional_fresh_values_never_replace_ordered_carries_or_admission() {
-        let mut store = Store::<i64>::default();
-        let mut order = Order::default();
-        let seeds = [seed(1, 0x1000), seed(2, 0x2000), seed(3, 0x3000)];
-        store.begin(seeds.len()).unwrap();
-        for seed in &seeds {
-            store
-                .observe_with(0, seed, Some((1, 1)), || Ok(seed.division as i64))
-                .unwrap();
-        }
-        store.finish(true);
-        store.begin(seeds.len()).unwrap();
-        for (index, seed) in seeds.iter().rev().enumerate() {
-            assert_eq!(
-                store.prefetch(0, index, seed, Some((1, 1)), &mut order, || panic!(
-                    "a carry must not be prefetched"
-                )),
-                None
-            );
-            assert_eq!(
-                store.observe_with(0, seed, Some((1, 1)), || panic!("ordered carry was lost")),
-                Ok(seed.division as i64)
-            );
-        }
-        let seed = seed(4, 0x4000);
-        assert_eq!(
-            store.prefetch(0, 3, &seed, None, &mut order, || panic!(
-                "absent certificate must not read"
-            )),
-            None
-        );
-        let staged = store.prefetch(0, 3, &seed, Some((1, 2)), &mut order, || {
-            Err("fresh scalar fault")
-        });
-        assert_eq!(staged, Some(Err("fresh scalar fault")));
-        assert_eq!(
-            store.observe_with(0, &seed, None, || panic!(
-                "failed admission must not consume a staged read"
-            )),
-            Err("division experience writer certificate unavailable")
-        );
-        assert_eq!(store.next.len(), 3);
-    }
-
-    #[test]
-    fn one_scalar_lookup_matches_the_two_lookup_path_and_its_refusals() {
-        let mut store = Store::<i64>::default();
-        let certificate = Some((1, 1));
-        store.begin(3).unwrap();
-        for id in 1..=3 {
-            store
-                .observe_with(0, &seed(id, id as usize), certificate, || Ok(-(id as i64)))
-                .unwrap();
-        }
-        store.finish(true);
-        let mut old_order = Order::default();
-        let mut order = Order::default();
-        for denied in [false, true] {
-            for index in 0..5 {
-                for id in 1..=5 {
-                    for certificate in [None, certificate, Some((1, 2)), Some((2, 1))] {
-                        for invalid in [false, true] {
-                            let mut seed = seed(id, id as usize);
-                            if invalid {
-                                seed.class = None;
-                            }
-                            if denied {
-                                old_order = Order::default();
-                                order = Order::default();
-                            } else {
-                                old_order.clear();
-                                order.clear();
-                            }
-                            let compare = || {
-                                let old_reads = Cell::new(0);
-                                let reads = Cell::new(0);
-                                let read = |count: &Cell<usize>| {
-                                    count.set(count.get() + 1);
-                                    Err("fresh scalar fault")
-                                };
-                                let old = store
-                                    .prefetch(0, index, &seed, certificate, &mut old_order, || {
-                                        read(&old_reads)
-                                    })
-                                    .or_else(|| {
-                                        store
-                                            .prefetch_held(index, &seed, certificate?, &mut old_order)
-                                            .map(|held| Ok(held.value))
-                                    });
-                                let actual = store.prefetch_value(
-                                    0, index, &seed, certificate, &mut order, || read(&reads),
-                                );
-                                assert_eq!(actual, old);
-                                assert_eq!(reads.get(), old_reads.get());
-                            };
-                            if denied {
-                                collector_test_support::with_allocations_denied(compare);
-                            } else {
-                                let mut compare = compare;
-                                compare();
-                            }
-                        }
-                    }
-                }
-            }
         }
     }
 

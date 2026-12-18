@@ -28,7 +28,6 @@ name = "tap_foreign_unwind"
 required-features = ["tap-foreign-probe"]
 
 [dev-dependencies]
-serde_json.workspace = true
 collector-test-support.workspace = true
 
 [lints]

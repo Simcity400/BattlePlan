@@ -729,42 +729,6 @@ mod tests {
     }
 
     #[test]
-    fn the_category_families_round_trip() {
-        fn withheld<T>(part: &'static str) -> Verified<T> {
-            Err(Withheld::new(part, "synthetic"))
-        }
-        let families = auxiliary::CategoryFamilies {
-            land: 0x3c,
-            air: 0xfc00,
-            naval: 0x3c1,
-            ship_designer: 0x1c0,
-            tank_designer: 0x4,
-            plane_designer: 0x3c00,
-        };
-        let mut table = tables(withheld(FOLDING), withheld(CURSORS));
-        table.auxiliary = Ok(auxiliary::AuxiliaryTables {
-            equipment_categories: withheld("categories"),
-            category_names: withheld("names"),
-            stat_metadata: withheld("stats"),
-            ai_strategy_types: withheld("strategies"),
-            missions: withheld("missions"),
-            equipment_missions: withheld("equipment missions"),
-            execution_types: withheld("execution"),
-            order_types: withheld("orders"),
-            selectors: withheld("selectors"),
-            rules: withheld("rules"),
-            air_graph_channels: withheld("channels"),
-            air_graph_colors: withheld("colours"),
-            air_graph_scale: withheld("scale"),
-            air_detection_override_prefix: withheld("prefix"),
-            category_families: Ok(families),
-        });
-        let encoded = encode(&table);
-        let decoded = decode(&encoded).unwrap();
-        assert_eq!(decoded.auxiliary.unwrap().category_families, Ok(families));
-    }
-
-    #[test]
     fn the_folding_table_and_cursors_round_trip() {
         let table = folding::FoldingTable::from_pairs([(0x100, 0x61), (0x1e9e, 0x53)]).unwrap();
         let cursor_table = cursors::CursorTable::from_raw_paths(

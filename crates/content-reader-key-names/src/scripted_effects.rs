@@ -72,7 +72,7 @@ pub fn read(
             .collect(),
     };
     let paths = layers.listed_layer_paths(b"common/scripted_effects/")?;
-    for path in content_reader_defines::defines::load_order_paths(
+    for path in content_reader_layers::script_files::load_order_paths(
         b"common/scripted_effects/",
         b".txt",
         paths.iter().map(Vec::as_slice),

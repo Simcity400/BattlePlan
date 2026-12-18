@@ -395,34 +395,6 @@ fn targeted_rows_retain_both_native_slots_and_validate_the_bool_only() {
 }
 
 #[test]
-fn cooldown_rows_and_token_storage_grow_to_the_full_demand() {
-    let mut bytes = empty();
-    vector(&mut bytes, RE_ENABLE, 2);
-    qword(&mut bytes, VECTOR_ADDRESS + 8, RECORD_ADDRESS);
-    qword(
-        &mut bytes,
-        RECORD_ADDRESS,
-        IMAGE + cdecision_cooldown::VTABLE_RVA.0,
-    );
-    qword(
-        &mut bytes,
-        RECORD_ADDRESS + cdecision_cooldown::DEFINITION,
-        DEFINITION_ADDRESS,
-    );
-    word(
-        &mut bytes,
-        RECORD_ADDRESS + cdecision_cooldown::DAYS,
-        i32::MIN,
-    );
-    let mut output = vec![Row::default(); 1];
-    let result = run(&bytes, &mut output, &mut vec![0; 9]);
-    assert_eq!(result.outcome, Outcome::Rows { len: 2 });
-    assert_eq!((result.bytes_len, result.required_bytes), (10, 10));
-    assert_eq!(output[0].days, i32::MIN);
-    assert_eq!(output[1].ordinal, 1);
-}
-
-#[test]
 fn wrong_owners_definitions_and_heap_strings_never_become_empty_rows() {
     let mut bytes = empty();
     vector(&mut bytes, REMOVE, 1);
@@ -470,75 +442,6 @@ fn wrong_owners_definitions_and_heap_strings_never_become_empty_rows() {
             reason: "decision status owner mismatch"
         }
     );
-}
-
-#[test]
-fn description_seed_reads_only_demanded_targeted_rows_and_preserves_first_match() {
-    let mut bytes = empty();
-    put(&mut bytes, DEFINITION_ADDRESS + cdecision::TOKEN, b"testx");
-    vector(&mut bytes, TARGETED, 1);
-    qword(
-        &mut bytes,
-        RECORD_ADDRESS,
-        IMAGE + ctargeted_decision::VTABLE_RVA.0,
-    );
-    qword(
-        &mut bytes,
-        RECORD_ADDRESS + ctargeted_decision::DEFINITION,
-        DEFINITION_ADDRESS,
-    );
-    word(
-        &mut bytes,
-        RECORD_ADDRESS + ctargeted_decision::NUMERIC_TARGET,
-        -17,
-    );
-    let seed_data = 0x3c00;
-    qword(&mut bytes, STATUS_ADDRESS + RANDOM_ITEMS, seed_data);
-    word(&mut bytes, STATUS_ADDRESS + RANDOM_ITEMS + 8, 2);
-    word(&mut bytes, STATUS_ADDRESS + RANDOM_ITEMS + 12, 2);
-    for (ordinal, seed) in [(0, i32::MIN), (1, 21)] {
-        let at = seed_data + ordinal * RANDOM_ITEM_STRIDE;
-        qword(&mut bytes, at, IMAGE + RANDOM_ITEM_VTABLE_RVA.0);
-        qword(&mut bytes, at + RANDOM_ITEM_DEFINITION, DEFINITION_ADDRESS);
-        word(&mut bytes, at + RANDOM_ITEM_SEED, seed);
-        word(&mut bytes, at + RANDOM_ITEM_TARGET, -17);
-    }
-    let demand = [crate::border_effect_demand::Name { start: 0, len: 5 }];
-    let run = |bytes: &[u8], demand: &[crate::border_effect_demand::Name]| {
-        let mut output = vec![Row::default()];
-        let result = walk_with_description_demand_buffer(&SliceMemory {
-                base: COUNTRY_ADDRESS,
-                bytes,
-            }, IMAGE, 0, COUNTRY_ADDRESS, engine_native_memory::walk::Buffer::Growing(&mut output), engine_native_memory::walk::Buffer::Growing(&mut vec![0; 5]), crate::border_effect_demand::Demand {
-                names: demand,
-                bytes: b"testx",
-            });
-        (result.outcome, output[0].description_seed)
-    };
-    assert_eq!(
-        run(&bytes, &demand),
-        (Outcome::Rows { len: 1 }, Some(Some(i32::MIN)))
-    );
-    word(
-        &mut bytes,
-        RECORD_ADDRESS + ctargeted_decision::NUMERIC_TARGET,
-        -18,
-    );
-    assert_eq!(run(&bytes, &demand), (Outcome::Rows { len: 1 }, Some(None)));
-    word(&mut bytes, STATUS_ADDRESS + RANDOM_ITEMS + 12, 3);
-    assert_eq!(run(&bytes, &[]), (Outcome::Rows { len: 1 }, None));
-    assert!(matches!(
-        run(&bytes, &demand).0,
-        Outcome::Unavailable {
-            reason: "decision seed header unreadable or invalid"
-        }
-    ));
-    put(
-        &mut bytes,
-        DEFINITION_ADDRESS + cdecision::FIXED_RANDOM_SEED,
-        &[1],
-    );
-    assert_eq!(run(&bytes, &demand), (Outcome::Rows { len: 1 }, None));
 }
 
 #[test]

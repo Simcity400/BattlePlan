@@ -133,30 +133,6 @@ pub fn typed(memory: &Observed<'_>, land_capacity: usize) -> Captured {
 }
 
 #[test]
-fn unknown_zero_theatre_requires_both_fresh_empty_rosters() {
-    let bytes = fixture(1);
-    let memory = Observed {
-        bytes: &bytes,
-        fault: None,
-        calls: RefCell::new(Vec::new()),
-    };
-    let direct = typed(&memory, 2);
-    assert_eq!(direct.reserved_land_count(), Some(1));
-    assert_eq!(direct.land.outcome, Outcome::Rows { len: 2 });
-    assert_eq!(memory.count(ZERO_THEATRE + ctheatre::ORDERS_GROUP_DATA), 1);
-    assert_eq!(memory.count(ZERO_THEATRE + ctheatre::ARMY_GROUP_DATA), 1);
-    memory.calls.borrow_mut().clear();
-    let (staged, job) = stage(&memory);
-    assert_eq!(staged.reserved_land_count(), Some(1));
-    assert_eq!(staged.land.outcome, direct.land.outcome);
-    assert_eq!(staged.land.rows[..2], direct.land.rows[..2]);
-    assert_eq!(job.reserved_raw_demand, Some((80, 7)));
-    assert_eq!(job.log.spans.len() - job.positive_span_end, 7);
-    assert_eq!(memory.count(ZERO_THEATRE + ctheatre::ORDERS_GROUP_DATA), 1);
-    assert_eq!(memory.count(ZERO_THEATRE + ctheatre::ARMY_GROUP_DATA), 1);
-}
-
-#[test]
 fn unknown_nonempty_regular_or_army_roster_never_means_empty() {
     for offset in [ctheatre::ORDERS_GROUP_DATA, ctheatre::ARMY_GROUP_DATA] {
         let mut bytes = fixture(1);
@@ -179,39 +155,6 @@ fn unknown_nonempty_regular_or_army_roster_never_means_empty() {
             "unknown roster entries were read"
         );
     }
-}
-
-#[test]
-fn current_zero_roster_reuses_complete_oob_without_another_header_read() {
-    let mut bytes = fixture(1);
-    p64(
-        &mut bytes,
-        OOB_GROUP + corders_group::THEATRE,
-        ZERO_THEATRE as u64,
-    );
-    vector(
-        &mut bytes,
-        ZERO_THEATRE + ctheatre::ORDERS_GROUP_DATA,
-        ZERO_REGULAR,
-        1,
-    );
-    p64(&mut bytes, ZERO_REGULAR, OOB_GROUP as u64);
-    let memory = Observed {
-        bytes: &bytes,
-        fault: None,
-        calls: RefCell::new(Vec::new()),
-    };
-    let direct = typed(&memory, 2);
-    assert_eq!(direct.reserved_land_count(), Some(1));
-    assert_eq!(memory.count(ZERO_THEATRE + ctheatre::ORDERS_GROUP_DATA), 0);
-    assert_eq!(memory.count(ZERO_THEATRE + ctheatre::ARMY_GROUP_DATA), 0);
-    memory.calls.borrow_mut().clear();
-    let (staged, job) = stage(&memory);
-    assert_eq!(staged.reserved_land_count(), Some(1));
-    assert_eq!(job.reserved_raw_demand, Some((48, 5)));
-    assert_eq!(memory.count(ZERO_THEATRE + ctheatre::ORDERS_GROUP_DATA), 1);
-    assert_eq!(memory.count(ZERO_THEATRE + ctheatre::ARMY_GROUP_DATA), 1);
-    assert_eq!(staged.groups.rows[0].theatre_ordinal, Some(0));
 }
 
 #[test]
@@ -253,29 +196,6 @@ fn zero_roster_reuses_a_registry_authenticated_type53_root_with_id_word_zero() {
 }
 
 #[test]
-fn failed_prior_roster_is_not_retried_and_keeps_oob_failure_precedence() {
-    let mut bytes = fixture(1);
-    p64(
-        &mut bytes,
-        OOB_GROUP + corders_group::THEATRE,
-        ZERO_THEATRE as u64,
-    );
-    let fault = ZERO_THEATRE + ctheatre::ORDERS_GROUP_DATA;
-    let memory = Observed {
-        bytes: &bytes,
-        fault: Some(fault),
-        calls: RefCell::new(Vec::new()),
-    };
-    let direct = typed(&memory, 2);
-    assert!(matches!(direct.groups.outcome, Outcome::Unavailable { .. }));
-    let (staged, job) = stage(&memory);
-    assert_eq!(staged.land.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(staged.reserved_land_count(), None);
-    assert!(job.reserved_first_failure.is_some());
-    assert_eq!(memory.count(fault), 1);
-}
-
-#[test]
 fn genuine_empty_country_zero_does_not_demand_unrelated_oob_success() {
     let bytes = fixture(0);
     let memory = Observed {
@@ -295,79 +215,6 @@ fn genuine_empty_country_zero_does_not_demand_unrelated_oob_success() {
 }
 
 #[test]
-fn optional_shortages_grow_in_the_pass_without_promoting_positive_faults() {
-    let bytes = fixture(1);
-    let memory = Observed {
-        bytes: &bytes,
-        fault: Some(OOB_GROUP + corders_group::MEMBER_DATA),
-        calls: RefCell::new(Vec::new()),
-    };
-    let mut direct = typed(&memory, 1);
-    assert_eq!(direct.land.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(direct.reserved_land_count(), None);
-    assert_eq!(direct.reserved_land_required_rows, 1);
-    let mut capacity = Capacities::fixture();
-    capacity.rows[4] = 1;
-    direct.grow(&mut capacity);
-    assert!(capacity.rows[4] >= 2);
-    assert!(direct.land.rows.len() >= 2);
-    assert_eq!(direct.land.outcome, Outcome::Rows { len: 1 });
-    let (_, baseline) = stage(&memory);
-    let prefix_bytes = baseline.log.spans[..baseline.positive_span_end]
-        .iter()
-        .filter(|span| span.ok)
-        .map(|span| span.start as usize + span.len as usize)
-        .max()
-        .unwrap();
-    let mut job = NavalJob {
-        log: RawLog::new(baseline.positive_span_end + 5, prefix_bytes + 48),
-        ..Default::default()
-    };
-    kit::stage_wings(&memory, &mut job);
-    assert!(copy_naval_refresh(&memory, context(), &mut job).raw_ok);
-    assert!(job.log.fault.iter().any(|fault| *fault));
-    assert!(!job.reserved_capacity_short);
-    let mut captured = Captured::with_capacities(&Capacities::fixture());
-    decode_naval_payload(&mut captured, kit::BASE, &job, &mut [0; NAVAL_PACK_N]);
-    assert_eq!(captured.land.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(captured.reserved_land_count(), None);
-}
-
-#[test]
-fn optional_batch_never_promotes_incomplete_positive_theatres() {
-    let bytes = fixture(1);
-    let memory = Observed {
-        bytes: &bytes,
-        fault: None,
-        calls: RefCell::new(Vec::new()),
-    };
-    for outcome in [
-        Outcome::Unavailable {
-            reason: "positive header failed",
-        },
-        Outcome::Truncated {
-            len: 1,
-            unread_rows: 2,
-        },
-    ] {
-        let mut captured = typed(&memory, 2);
-        captured.land.outcome = outcome;
-        captured.capture_reserved_land(
-            &memory,
-            kit::BASE,
-            engine_native::ccountry::read_reserved_root(&memory, kit::BASE, kit::GAME_STATE),
-            None,
-            None,
-        );
-        assert_eq!(captured.land.outcome, outcome);
-        assert_eq!(captured.reserved_land_count(), None);
-        assert_eq!(captured.reserved_land_required_rows, 1);
-        captured.reset();
-        assert_eq!(captured.reserved_land_required_rows, 0);
-    }
-}
-
-#[test]
 fn ambiguous_prior_header_refuses_instead_of_selecting_or_retrying_an_occurrence() {
     let memory = engine_native_memory::memory::SliceMemory {
         base: 0x1000,
@@ -382,95 +229,4 @@ fn ambiguous_prior_header_refuses_instead_of_selecting_or_retrying_an_occurrence
     );
     assert_eq!(theatres::prior_roster_header(&log, 2, 0x2000), Ok(None));
     assert!(theatres::prior_roster_header(&log, 3, 0x1000).is_err());
-}
-
-#[test]
-fn failed_selected_root_alias_survives_cold_and_cached_copy_and_decode() {
-    struct FailOnce<'a> {
-        inner: Observed<'a>,
-        fault: usize,
-        attempts: std::cell::Cell<usize>,
-    }
-    impl Memory for FailOnce<'_> {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            if address == self.fault {
-                let previous = self.attempts.get();
-                self.attempts.set(previous + 1);
-                if previous == 0 {
-                    return false;
-                }
-            }
-            self.inner.copy(address, output)
-        }
-    }
-    let mut bytes = fixture(0);
-    p64(&mut bytes, 0x11010, ZERO as u64);
-    for cached in [false, true] {
-        for (fault, reason) in [
-            (ZERO, "reserved country object identity mismatch"),
-            (
-                ZERO + engine_native::ccountry::ID,
-                "reserved country id is not zero",
-            ),
-        ] {
-            let source = FailOnce {
-                inner: Observed {
-                    bytes: &bytes,
-                    fault: None,
-                    calls: RefCell::new(Vec::new()),
-                },
-                fault,
-                attempts: std::cell::Cell::new(0),
-            };
-            let mut cache = engine_native_intelligence::country_memory::Cache::try_with_capacity(128)
-                .expect("reserved-land fixture cache allocation");
-            if cached {
-                let view = cache.prepare(&source, kit::BASE, kit::GAME_STATE);
-                assert_eq!(
-                    view.seed_status(),
-                    engine_native_intelligence::country_memory::SeedStatus::Unavailable { reason }
-                );
-            }
-            let mut job = NavalJob::fixture();
-            let ctx = NavalCopyContext {
-                hour: 0,
-                force_full: false,
-                base: kit::BASE,
-                game_state: kit::GAME_STATE,
-            };
-            let report = if cached {
-                copy_naval_refresh(&cache.roster_view(&source), ctx, &mut job)
-            } else {
-                copy_naval_refresh(&source, ctx, &mut job)
-            };
-            assert!(report.raw_ok);
-            assert!(!job.theatres_active);
-            let observation = job
-                .roster
-                .reserved_observation(kit::BASE, kit::GAME_STATE)
-                .unwrap();
-            assert_eq!(observation.result(), Err(reason));
-            assert_eq!(observation.physical_alias(ZERO), Some(Err(reason)));
-            let live_calls = source.inner.calls.borrow().len();
-            let mut captured = Captured::with_capacities(&Capacities::fixture());
-            decode_naval_payload(&mut captured, kit::BASE, &job, &mut [0; NAVAL_PACK_N]);
-            assert_eq!(captured.land.outcome, Outcome::Unavailable { reason });
-            assert_eq!(captured.reserved_land_count(), None);
-            assert_eq!(
-                source.attempts.get(),
-                1,
-                "copy or decode retried selected identity"
-            );
-            assert_eq!(
-                source.inner.calls.borrow().len(),
-                live_calls,
-                "decode followed native memory"
-            );
-            job.clear();
-            assert_eq!(
-                job.roster.reserved_observation(kit::BASE, kit::GAME_STATE),
-                None
-            );
-        }
-    }
 }

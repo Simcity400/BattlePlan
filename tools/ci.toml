@@ -19,18 +19,26 @@ files = ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/**", "clippy
 implementation = ["tools/ci.py", "tools/ci.toml", ".github/workflows/ci.yml"]
 
 [group.linux]
+runs-on = "ubuntu-24.04"
 setup = ["python"]
 lint-setup = ["rust", "apt-build"]
 
 [group.windows]
+runs-on = "windows-latest"
 setup = ["python"]
 lint-setup = ["rust"]
 
 [group.rust]
+runs-on = "windows-latest"
 setup = ["rust"]
 
 [group.rust-linux]
+runs-on = "ubuntu-24.04"
 setup = ["rust", "apt"]
+
+[group.cross]
+runs-on = "ubuntu-24.04"
+setup = ["rust", "cross"]
 
 [platform.linux]
 roots = ["replay*", "playhead", "dashboard*", "viewer", "viewer-*", "map-*", "scene-*", "widget-*", "app-shell", "app-state", "dataset", "views", "catalogue", "timeline", "native-*", "shader-pipeline", "content-reader*", "video-export", "job-priority", "game-base", "game-model", "product-codec", "weather-period", "content-witness", "platform", "app-update"]
@@ -75,6 +83,7 @@ toolchain = "python"
 base = true
 inputs = [
   "perf/desktop-baseline.toml",
+  "perf/desktop-pages.json",
   "tools/check-desktop-perf.py",
   "tools/local/memory_bench.py",
   "crates/app-*/**",
@@ -252,7 +261,7 @@ name = "tool-tests"
 group = "windows"
 tier = "check"
 toolchain = "tools"
-inputs = ["tools/**", ".github/workflows/**"]
+inputs = ["tools/**", ".github/workflows/**", ".github/actions/**"]
 ci-only = true
 command = ["{python}", "tools/test-python.py"]
 
@@ -282,7 +291,6 @@ kind = "crates"
 toolchain = "rust"
 platform = "windows"
 base = true
-dependents = false
 shared = ["tools/check-clippy.py"]
 command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 ci-only = true
@@ -325,16 +333,18 @@ warm = ["cargo", "test", "--locked", "--manifest-path", "tools/release-signer/Ca
 [[job]]
 name = "rust-test"
 group = "rust"
+build = "cross"
 tier = "check"
 kind = "crates"
 toolchain = "rust"
 platform = "windows"
-command = ["cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
+archive = ["cargo", "nextest", "archive", "--archive-file", "{archive}", "--target", "x86_64-pc-windows-msvc", "{packages}"]
+command = ["cargo", "nextest", "run", "--archive-file", "{archive}", "--workspace-remap", ".", "--profile", "hosted", "--no-fail-fast", "--no-tests=fail", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
-shards = 6
-partition = { package = "app-shell", seconds = 1319, limit = 3 }
-warm = ["cargo", "test", "--tests", "--no-run", "--no-fail-fast", "{packages}"]
-widen = [".config/nextest.toml"]
+shards = 1
+partition = { package = "app-shell", count = 8 }
+warm = ["cargo", "test", "--no-run", "--target", "x86_64-pc-windows-msvc", "{packages}"]
+widen = [".config/nextest.toml", ".github/actions/xwin/**", "tools/linux-setup.sh", "tools/release_cache.py"]
 
 [[job]]
 name = "rust-linux"
@@ -345,7 +355,8 @@ toolchain = "rust"
 platform = "linux"
 command = ["xvfb-run", "--auto-servernum", "--server-args=-screen 0 1920x1080x24 -nolisten tcp -dpi 96 -noreset", "cargo", "nextest", "run", "--profile", "hosted", "--no-fail-fast", "--no-tests=pass", "{packages}"]
 report = "target/nextest/hosted/junit.xml"
-shards = 6
+shards = 1
+partition = { package = "app-shell", count = 1 }
 warm = ["cargo", "test", "--tests", "--no-run", "--no-fail-fast", "{packages}"]
 widen = [".config/nextest.toml", "tools/linux-setup.sh"]
 
@@ -357,7 +368,6 @@ kind = "crates"
 toolchain = "rust"
 platform = "linux"
 base = true
-dependents = false
 shared = ["tools/check-clippy.py"]
 command = ["{python}", "tools/check-clippy.py", "--against", "{base}", "--", "cargo", "clippy", "--all-targets", "--keep-going", "--no-deps", "{packages}"]
 ci-only = true

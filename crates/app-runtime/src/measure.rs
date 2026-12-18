@@ -9,6 +9,7 @@ use dashboard_engine::Shown;
 use serde_json::{Map, Value, json};
 use widget_core::Body;
 
+use crate::headless::Woken;
 use crate::passes::Pass;
 use crate::shell::Shell;
 
@@ -278,6 +279,21 @@ impl Pace {
         self.last = now;
         dt
     }
+
+    pub fn wait_woken(&mut self, woken: Option<&Woken>) -> f64 {
+        let now = Instant::now();
+        if self.next > now {
+            match woken {
+                Some(woken) => drop(woken.wait(self.next - now)),
+                None => std::thread::sleep(self.next - now),
+            }
+        }
+        let now = Instant::now();
+        self.next = now + FRAME;
+        let dt = now.duration_since(self.last).as_secs_f64();
+        self.last = now;
+        dt
+    }
 }
 
 impl Default for Pace {
@@ -297,6 +313,11 @@ fn playback(event: PlaybackEvent) -> AppEvent {
 }
 
 fn failed_open(shell: &Shell) -> Option<String> {
+    if on_map(shell)
+        && let app_state::map::MapView::Failed { why, .. } = shell.app.map().state()
+    {
+        return Some(why.clone());
+    }
     shell.app.campaigns().roles().find_map(|(_, slot)| match slot.state() {
         Campaign::Failed { why, .. } => Some(why.clone()),
         _ => None,
@@ -442,12 +463,12 @@ struct Settled {
     last: Option<(i32, Census)>,
 }
 
-fn settle(shell: &mut Shell, turn: &mut Turn<'_>, start: &Reading, seconds: f64, target: Option<i32>, first: Vec<AppEvent>) -> Result<Settled, String> {
+fn settle(shell: &mut Shell, turn: &mut Turn<'_>, woken: Option<&Woken>, start: &Reading, seconds: f64, target: Option<i32>, first: Vec<AppEvent>) -> Result<Settled, String> {
     let mut pace = Pace::new();
     let mut first = Some(first);
     let mut out = Settled { frames: 0, passes: Passes::default(), first_frame_ms: None, same_frame: None, done_ms: None, failed: None, since: BTreeMap::new(), last: None };
     loop {
-        let dt = pace.wait();
+        let dt = pace.wait_woken(woken);
         turn(shell, dt, first.take().unwrap_or_default(), Vec::new())?;
         let _ = shell.take_gpu_frame_ms();
         out.frames += 1;
@@ -482,7 +503,8 @@ fn settle(shell: &mut Shell, turn: &mut Turn<'_>, start: &Reading, seconds: f64,
             }
             out.last = Some((hour, census));
             if done {
-                out.done_ms = Some(elapsed);
+                presented(shell)?;
+                out.done_ms = Some(round(start.at.elapsed().as_secs_f64() * 1000.0));
                 return Ok(out);
             }
         }
@@ -753,11 +775,238 @@ pub struct Session {
     watches: BTreeMap<String, Start>,
     report: Map<String, Value>,
     peak: Peak,
+    woken: Option<Woken>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Change {
+    SeekNear,
+    SeekFar,
+    Page,
+    Place,
+}
+
+impl Change {
+    const ALL: [Change; 4] = [Change::SeekNear, Change::SeekFar, Change::Page, Change::Place];
+
+    fn name(self) -> &'static str {
+        match self {
+            Change::SeekNear => "seek-near",
+            Change::SeekFar => "seek-far",
+            Change::Page => "page",
+            Change::Place => "place",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Mix {
+    #[serde(default)]
+    pub seek_near: u32,
+    #[serde(default)]
+    pub seek_far: u32,
+    #[serde(default)]
+    pub page: u32,
+    #[serde(default)]
+    pub place: u32,
+}
+
+impl Mix {
+    fn weight(&self, change: Change) -> u32 {
+        match change {
+            Change::SeekNear => self.seek_near,
+            Change::SeekFar => self.seek_far,
+            Change::Page => self.page,
+            Change::Place => self.place,
+        }
+    }
+}
+
+struct Wanted {
+    hour: i32,
+    page: Option<String>,
+    map: bool,
+}
+
+impl Wanted {
+    fn shown(&self, shell: &Shell) -> bool {
+        if on_map(shell) != self.map || playhead(shell).is_none_or(|sample| sample.hour() != self.hour) {
+            return false;
+        }
+        if !self.map && self.page.as_ref().is_some_and(|wanted| page(shell).as_ref() != Some(wanted)) {
+            return false;
+        }
+        let census = census(shell, |shown| shown == self.hour);
+        census.visible() > 0 && census.pending() == 0
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    wall_ms: Vec<f64>,
+    frame_cpu_ms: Vec<f64>,
+    frames: Vec<f64>,
+    timed_out: usize,
+}
+
+impl Tally {
+    fn report(&mut self) -> Value {
+        json!({
+            "transitions": self.wall_ms.len() + self.timed_out,
+            "timedOut": self.timed_out,
+            "wallMs": fine_spread(&mut self.wall_ms),
+            "frameThreadCpuMs": fine_spread(&mut self.frame_cpu_ms),
+            "frames": spread(&mut self.frames),
+        })
+    }
+}
+
+fn fine_spread(values: &mut [f64]) -> Value {
+    values.sort_by(f64::total_cmp);
+    let fine = |value: f64| (value * 1000.0).round() / 1000.0;
+    let at = |share| percentile(values, share).map(fine);
+    json!({ "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": values.last().copied().map(fine) })
+}
+
+fn next_random(state: &mut u64) -> u64 {
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut mixed = *state;
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^ (mixed >> 31)
 }
 
 impl Session {
     pub fn peak(&self) -> Peak {
         std::rc::Rc::clone(&self.peak)
+    }
+
+    pub fn wake_with(&mut self, woken: Woken) {
+        self.woken = Some(woken);
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "a storm takes the shell, turn driver, step label, seed, count, pages, mix and per-transition limit")]
+    pub fn storm(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seed: u64, transitions: u32, pages: &[String], mix: Mix, seconds: f64) -> Result<(), String> {
+        let start = self.begun(shell, &name);
+        let woken = self.woken.clone();
+        turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], vec![egui::Event::PointerGone])?;
+        let ready = settle(shell, turn, woken.as_ref(), &Reading::now(shell), seconds.max(60.0), None, Vec::new())?;
+        if let Some(why) = ready.failed {
+            return Err(why);
+        }
+        if ready.done_ms.is_none() {
+            return Err(format!("The storm “{name}” needs a finished picture to start from; none came within {} s.", seconds.max(60.0)));
+        }
+        let extent = extent(shell)?;
+        let span = i64::from(extent.1) - i64::from(extent.0);
+        let mut state = seed;
+        let mut tallies: BTreeMap<Change, Tally> = BTreeMap::new();
+        let mut all = Tally::default();
+        let mut stuck = Vec::new();
+        let begun = Instant::now();
+        for index in 0..transitions {
+            let on_map_now = on_map(shell);
+            let hour = playhead(shell).map_or(extent.0, |sample| sample.hour());
+            let current = page(shell);
+            let others: Vec<&String> = pages.iter().filter(|candidate| Some(*candidate) != current.as_ref()).collect();
+            let open: Vec<Change> = Change::ALL
+                .into_iter()
+                .filter(|change| mix.weight(*change) > 0)
+                .filter(|change| match change {
+                    Change::SeekNear | Change::SeekFar => span > 0,
+                    Change::Page => !on_map_now && !others.is_empty(),
+                    Change::Place => true,
+                })
+                .collect();
+            let total: u64 = open.iter().map(|change| u64::from(mix.weight(*change))).sum();
+            if total == 0 {
+                return Err(format!("The storm “{name}” has no transition it can make here: give it a mix, and another page for page switches."));
+            }
+            let mut pick = next_random(&mut state) % total;
+            let change = open
+                .iter()
+                .copied()
+                .find(|change| {
+                    let weight = u64::from(mix.weight(*change));
+                    if pick < weight {
+                        return true;
+                    }
+                    pick -= weight;
+                    false
+                })
+                .unwrap_or(open[0]);
+            let roll = next_random(&mut state);
+            let (events, wanted) = match change {
+                Change::SeekNear | Change::SeekFar => {
+                    let reach = if change == Change::SeekNear { span.min(24) } else { span };
+                    let step = 1 + (roll >> 1) as i64 % reach;
+                    let forward = i64::from(hour) + step <= i64::from(extent.1);
+                    let back = i64::from(hour) - step >= i64::from(extent.0);
+                    let to = if forward && (roll & 1 == 0 || !back) { i64::from(hour) + step } else if back { i64::from(hour) - step } else { i64::from(extent.0) + step };
+                    let to = to as i32;
+                    (vec![playback(PlaybackEvent::Seek(to))], Wanted { hour: to, page: None, map: on_map_now })
+                }
+                Change::Page => {
+                    let to = others[roll as usize % others.len()].clone();
+                    let event = AppEvent::from_json(json!({ "Pages": { "Show": to } })).map_err(|error| error.to_string())?;
+                    (vec![event], Wanted { hour, page: Some(to), map: false })
+                }
+                Change::Place => {
+                    let to = if on_map_now { app_state::app::Location::Analytics } else { app_state::app::Location::Map };
+                    (vec![AppEvent::Go(to)], Wanted { hour, page: None, map: !on_map_now })
+                }
+            };
+            let frames_before = shell.frames_drawn();
+            let cpu_before = platform::meter::precise_thread_ns();
+            let asked = Instant::now();
+            let mut pace = Pace::new();
+            let mut events = Some(events);
+            let wall = loop {
+                let dt = pace.wait_woken(woken.as_ref());
+                turn(shell, dt, events.take().unwrap_or_default(), Vec::new())?;
+                if let Some(why) = failed_open(shell) {
+                    return Err(why);
+                }
+                if wanted.shown(shell) {
+                    presented(shell)?;
+                    break Some(asked.elapsed().as_secs_f64() * 1000.0);
+                }
+                if asked.elapsed().as_secs_f64() > seconds {
+                    break None;
+                }
+            };
+            let _ = shell.take_gpu_frame_ms();
+            let cpu = platform::meter::precise_thread_ns().saturating_sub(cpu_before) as f64 / 1e6;
+            let frames = shell.frames_drawn().saturating_sub(frames_before) as f64;
+            for tally in [tallies.entry(change).or_default(), &mut all] {
+                match wall {
+                    Some(wall) => {
+                        tally.wall_ms.push(wall);
+                        tally.frame_cpu_ms.push(cpu);
+                        tally.frames.push(frames);
+                    }
+                    None => tally.timed_out += 1,
+                }
+            }
+            if wall.is_none() {
+                let census = census(shell, |shown| shown == wanted.hour);
+                stuck.push(json!({ "index": index, "change": change.name(), "hour": wanted.hour, "page": wanted.page, "map": wanted.map, "pending": pending(shell, Some(&census)) }));
+                break;
+            }
+        }
+        let wall = begun.elapsed().as_secs_f64();
+        let made = all.wall_ms.len() + all.timed_out;
+        let mut entry = all.report();
+        entry["seed"] = json!(seed);
+        entry["asked"] = json!(transitions);
+        entry["seconds"] = json!(round(wall));
+        entry["perSecond"] = json!((wall > 0.0 && all.timed_out == 0).then(|| round(made as f64 / wall)));
+        entry["changes"] = Value::Object(tallies.iter_mut().map(|(change, tally)| (change.name().to_owned(), tally.report())).collect());
+        entry["timedOutPending"] = json!(stuck);
+        entry["page"] = json!(page(shell));
+        self.insert(shell, name, &start, entry);
+        Ok(())
     }
 
     pub fn start(&mut self, shell: &Shell, name: String, beside: Option<PathBuf>) {
@@ -793,9 +1042,15 @@ impl Session {
         self.report.insert(name, entry);
     }
 
+    pub fn lap(&mut self, shell: &Shell, name: String) {
+        let start = self.begun(shell, &name);
+        let entry = json!({ "ms": round(start.reading.at.elapsed().as_secs_f64() * 1000.0), "page": page(shell) });
+        self.insert(shell, name, &start, entry);
+    }
+
     pub fn until_pictured(&mut self, shell: &mut Shell, turn: &mut Turn<'_>, name: String, seconds: f64) -> Result<(), String> {
         let start = self.begun(shell, &name);
-        let settled = settle(shell, turn, &start.reading, seconds, None, Vec::new())?;
+        let settled = settle(shell, turn, self.woken.clone().as_ref(), &start.reading, seconds, None, Vec::new())?;
         let (stages, counts) = if on_map(shell) {
             viewer_runtime::load_record::take()
         } else {
@@ -854,7 +1109,7 @@ impl Session {
                     shell.release_all_caches();
                 }
                 let begun = Reading::now(shell);
-                let settled = settle(shell, turn, &begun, seconds, Some(hour), vec![playback(PlaybackEvent::Seek(hour))])?;
+                let settled = settle(shell, turn, self.woken.clone().as_ref(), &begun, seconds, Some(hour), vec![playback(PlaybackEvent::Seek(hour))])?;
                 if let Some(why) = settled.failed {
                     return Err(why);
                 }
@@ -943,8 +1198,8 @@ impl Session {
                     }
                 }
             }
-            turn(shell, 0.0, vec![playback(PlaybackEvent::ScrubEnd)], Vec::new())?;
-            let after = settle(shell, turn, &Reading::now(shell), seconds, None, Vec::new())?;
+            let released = Reading::now(shell);
+            let after = settle(shell, turn, self.woken.clone().as_ref(), &released, seconds, None, vec![playback(PlaybackEvent::ScrubEnd)])?;
             all_exact += exact;
             all_frames += widget_frames;
             let end = Reading::now(shell);
@@ -981,7 +1236,7 @@ impl Session {
         for &index in speeds {
             let speed = Speed::try_from(index)?;
             turn(shell, 0.0, vec![playback(PlaybackEvent::Pause)], Vec::new())?;
-            let ready = settle(shell, turn, &Reading::now(shell), seconds.max(60.0), Some(from), vec![playback(PlaybackEvent::Seek(from))])?;
+            let ready = settle(shell, turn, self.woken.clone().as_ref(), &Reading::now(shell), seconds.max(60.0), Some(from), vec![playback(PlaybackEvent::Seek(from))])?;
             let begun = Reading::now(shell);
             let mut pace = Pace::new();
             let mut first = Some(vec![playback(PlaybackEvent::Speed(speed)), playback(PlaybackEvent::Play)]);

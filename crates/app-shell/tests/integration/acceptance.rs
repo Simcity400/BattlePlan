@@ -1,4 +1,4 @@
-﻿use crate::common::{self, battleplan};
+use crate::common::{self, battleplan};
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -78,7 +78,7 @@ impl Drop for Run {
 }
 
 fn synthetic(path: &Path) {
-    synthetic_of(path, dashboard_core::test_fixtures::CAMPAIGN);
+    synthetic_of(path, dashboard_base::test_fixtures::CAMPAIGN);
 }
 
 fn synthetic_of(path: &Path, campaign: &[u8]) {
@@ -240,6 +240,41 @@ mod memory {
             assert!((1..1_000_000_000).contains(&bytes), "{name} used {bytes} bytes");
         }
     }
+}
+
+#[test]
+fn a_storm_times_every_seeded_change_to_its_finished_picture() {
+    app_shell::install();
+    let run = Run::new("storm");
+    let recording = run.recording("campaign");
+    let pages: Vec<String> = app_shell::catalogue::build().pages.iter().take(2).map(|page| page.id.0.clone()).collect();
+    let steps = vec![
+        json!({ "draw": true }),
+        json!({ "measure": { "name": "opened" } }),
+        app(json!({ "Go": "Analytics" })),
+        app(json!({ "Pages": { "Show": pages[0] } })),
+        json!({ "until-pictured": { "name": "pictured", "seconds": 60 } }),
+        json!({ "lap": { "name": "opened" } }),
+        json!({ "storm": { "name": "storm", "seed": 7, "transitions": 24, "pages": pages, "mix": { "seek-near": 2, "seek-far": 1, "page": 1 }, "seconds": 30 } }),
+    ];
+    let out = run.attempt(Value::Array(steps), &run.dir.join("end.json"), &["--recording", &recording]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let report: Value = serde_json::from_str(stdout.lines().rev().find(|line| line.starts_with('{')).unwrap()).unwrap();
+    assert!(report["steps"]["opened"]["ms"].as_f64().is_some_and(|ms| ms > 0.0), "a lap is the time since its measure: {:#}", report["steps"]["opened"]);
+    let storm = &report["steps"]["storm"];
+    assert_eq!((storm["transitions"].as_u64(), storm["timedOut"].as_u64()), (Some(24), Some(0)), "every change reaches its finished picture: {:#}", storm["timedOutPending"]);
+    assert!(storm["perSecond"].as_f64().is_some_and(|rate| rate > 0.0));
+    let changes = storm["changes"].as_object().unwrap();
+    assert_eq!(changes.keys().map(String::as_str).collect::<Vec<_>>(), ["page", "seek-far", "seek-near"], "the seed gives every kind in the mix");
+    assert_eq!(changes.values().map(|change| change["transitions"].as_u64().unwrap()).sum::<u64>(), 24);
+    for (kind, change) in changes {
+        assert!(change["wallMs"]["p50"].as_f64().is_some_and(|ms| ms > 0.0), "{kind}: {change:#}");
+        assert!(change["frames"]["max"].as_f64().is_some_and(|frames| frames >= 1.0), "{kind} drew its picture: {change:#}");
+    }
+    let end = run.snapshot("end.json");
+    assert_eq!(end["app"]["location"], "Analytics");
+    assert_eq!(end["app"]["playback"]["playing"], false);
 }
 
 #[test]
@@ -407,7 +442,7 @@ fn the_app_exports_the_chosen_page_as_a_verified_picture_through_the_one_job() {
     app_shell::install();
     let run = Run::new("export-picture");
     let backup = run.dir.join("backup.battleplan");
-    synthetic_hours(&backup, dashboard_core::test_fixtures::CAMPAIGN, 12);
+    synthetic_hours(&backup, dashboard_base::test_fixtures::CAMPAIGN, 12);
     let recording = native_recording(&run, "campaign");
     pages_file(&run, &fixture::of(&[("factories", "race"), ("army-size", "race")]));
     let out = run.path("page.png");
@@ -1878,7 +1913,7 @@ fn compared_widgets_follow_their_campaign_and_player_slot() {
     let run = Run::new("compared-countries");
     let first = run.dir.join("first.battleplan");
     let late = run.dir.join("late.battleplan");
-    let origin = i64::from(common::player_campaign(&first, dashboard_core::test_fixtures::CAMPAIGN, "1936.1.1", 701));
+    let origin = i64::from(common::player_campaign(&first, dashboard_base::test_fixtures::CAMPAIGN, "1936.1.1", 701));
     let start = common::player_campaign(&late, SECOND, "1939.4.14", 801);
     let card = ("factories", "country");
     let losses = ("naval-losses", "race");
@@ -4013,7 +4048,7 @@ fn twenty_armies(run: &Run) -> String {
     const TAGS: [&str; 20] = ["Q01", "Q02", "Q03", "Q04", "Q05", "Q06", "Q07", "Q08", "Q09", "Q10", "Q11", "Q12", "Q13", "Q14", "Q15", "Q16", "Q17", "Q18", "Q19", "Q20"];
     let armies: Vec<Army> = NAMES.iter().zip(TAGS).zip((1..=20u32).rev()).map(|((name, tag), divisions)| Army { tag, name, divisions }).collect();
     let path = run.dir.join("twenty-armies.battleplan");
-    dashboard_base::test_fixtures::fixture_army_recording(&path, dashboard_core::test_fixtures::CAMPAIGN, 48, &armies);
+    dashboard_base::test_fixtures::fixture_army_recording(&path, dashboard_base::test_fixtures::CAMPAIGN, 48, &armies);
     path.to_string_lossy().into_owned()
 }
 fn custom_page(placements: Vec<app_state::layout::Placement>) -> app_state::layout::PagesDocument {
@@ -4592,7 +4627,7 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
     use app_shell::header::{FIND_COUNTRY, HEADER};
     let run = Run::new("header-country-picker");
     let recording = run.dir.join("campaign.battleplan");
-    let first = i64::from(common::player_campaign(&recording, dashboard_core::test_fixtures::CAMPAIGN, "1936.1.1", 801));
+    let first = i64::from(common::player_campaign(&recording, dashboard_base::test_fixtures::CAMPAIGN, "1936.1.1", 801));
     pages_file(&run, &fixture::of(&[("factories", "country")]));
     let steps = script([
         opened(&recording.to_string_lossy()),

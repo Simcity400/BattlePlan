@@ -1,4 +1,4 @@
-use crate::key_name_products::KeyNamesExt;
+use crate::key_name_products::{DefinesRead, KeyNamesExt};
 use content_reader_layers::ResolvedLayers;
 use content_reader_parser::parser::c_string;
 use content_reader_script::scripted_trigger_grammar::{ScriptedTriggers, Template};
@@ -13,16 +13,17 @@ use std::{
 
 const DIRECTORY: &str = "common/scripted_triggers/";
 
-pub fn read(layers: &ResolvedLayers) -> io::Result<ScriptedTriggers> {
-    read_with_bindings(layers, false)
+pub fn read(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<ScriptedTriggers> {
+    read_with_bindings(layers, defines, false)
 }
 
-pub fn read_descriptions(layers: &ResolvedLayers) -> io::Result<ScriptedTriggers> {
-    read_with_bindings(layers, true)
+pub fn read_descriptions(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<ScriptedTriggers> {
+    read_with_bindings(layers, defines, true)
 }
 
 fn read_with_bindings(
     layers: &ResolvedLayers,
+    defines: DefinesRead,
     tooltip_bindings: bool,
 ) -> io::Result<ScriptedTriggers> {
     let name = if tooltip_bindings {
@@ -31,12 +32,12 @@ fn read_with_bindings(
         "scripted_triggers"
     };
     layers.cached_content("combat", name, 1, |layers| {
-        let names = layers.key_names()?;
+        let names = layers.key_names(defines)?;
         let mut triggers = ScriptedTriggers::default();
         let listed = layers.listed_layer_paths(DIRECTORY.as_bytes())?;
         read_all_names(&mut triggers, layers)?;
         let body_paths: Vec<content_reader_layers::script_files::ScriptPath> =
-            content_reader_defines::defines::load_order_paths(
+            content_reader_layers::script_files::load_order_paths(
                 DIRECTORY.as_bytes(),
                 b".txt",
                 listed.iter().map(Vec::as_slice),
@@ -186,7 +187,7 @@ fn load_order_body_paths(
     layers: &ResolvedLayers,
 ) -> io::Result<Vec<content_reader_layers::script_files::ScriptPath>> {
     let listed = layers.listed_layer_paths_with_suffix(DIRECTORY.as_bytes(), b".txt")?;
-    Ok(content_reader_defines::defines::load_order_paths(
+    Ok(content_reader_layers::script_files::load_order_paths(
         DIRECTORY.as_bytes(),
         b".txt",
         listed.iter().map(Vec::as_slice),
@@ -280,16 +281,18 @@ pub struct LazyScriptedTriggers {
     name_index: OnceLock<Arc<LazyTriggerIndex>>,
     direct_lookups: AtomicUsize,
     lookup_cache: Mutex<HashMap<Vec<u8>, Option<Arc<Template>>>>,
+    defines: DefinesRead,
 }
 
 impl LazyScriptedTriggers {
-    pub fn load(layers: &ResolvedLayers) -> io::Result<Self> {
+    pub fn load(layers: &ResolvedLayers, defines: DefinesRead) -> io::Result<Self> {
         let body_paths = load_order_body_paths(layers)?;
         Ok(Self {
             body_paths,
             name_index: OnceLock::new(),
             direct_lookups: AtomicUsize::new(0),
             lookup_cache: Mutex::new(HashMap::new()),
+            defines,
         })
     }
 
@@ -397,7 +400,7 @@ impl LazyScriptedTriggers {
                     if !needs_names && fast_read.unsettled.is_none() {
                         fast_read
                     } else if fast_read.unsettled.is_none() {
-                        let key_names = layers.trigger_key_names()?;
+                        let key_names = layers.trigger_key_names(self.defines)?;
                         let retry = ScriptedTriggers::parse_bodies_for_known(
                             &only_target,
                             slice,
@@ -413,7 +416,7 @@ impl LazyScriptedTriggers {
                             )
                         }
                     } else {
-                        let key_names = layers.trigger_key_names()?;
+                        let key_names = layers.trigger_key_names(self.defines)?;
                         ScriptedTriggers::parse_bodies_for_known(
                             &only_target,
                             bytes,
@@ -424,7 +427,7 @@ impl LazyScriptedTriggers {
                     let (fast_read, needs_names) =
                         ScriptedTriggers::parse_bodies_for_known_opt(&only_target, bytes, None);
                     if needs_names || fast_read.unsettled.is_some() {
-                        let key_names = layers.trigger_key_names()?;
+                        let key_names = layers.trigger_key_names(self.defines)?;
                         ScriptedTriggers::parse_bodies_for_known(&only_target, bytes, &key_names)
                     } else {
                         fast_read

@@ -25,9 +25,10 @@ ROOT = Path(__file__).resolve().parents[1]
 OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-text"}
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
-DEPTH = {"app-shell": 33, "viewer": 29, "viewer-foundation": 17, "views": 15, "dataset": 14, "native-*": 18}
-NATIVE_TEST_CLOSURE = {"native-*": 81, "native-air": 80, "native-players": 78}
-VISITORS = {"dashboard-text": 3, "replay-data": 1, "replay-frame": 4}
+LONGEST = 28
+DEPTH = {"app-shell": 27, "viewer": 23, "viewer-foundation": 11, "views": 7, "dataset": 6, "native-*": 10}
+NATIVE_TEST_CLOSURE = {"native-*": 39, "native-air": 50}
+VISITORS = {"dashboard-text": 1, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
 ENGINE_LEAVES = {"engine-allocation", "engine-executable", "engine-heap", "engine-reference-values"}
 APP_SIDE = {"replay-derive", "dataset", "recorder-derive"}
@@ -60,7 +61,7 @@ def check(normal, all_targets):
     layers.update({
         name: {"replay-frame", "replay-derive", "replay"}
         for name in all_targets
-        if name.startswith(("replay-rows-", "replay-tables-"))
+        if name.startswith("replay-rows-")
     })
     content = {name for name in all_targets if name.startswith("content-reader")}
     for name, forbidden in layers.items():
@@ -104,7 +105,7 @@ def check(normal, all_targets):
         "engine-allocation", "engine-reference-values", "engine-heap", "engine-sites", "engine-tga"
     }
     for name in sorted(normal):
-        if name in {"game-base", "game-model", "replay-data"} or name.startswith(("replay-rows", "replay-tables-")):
+        if name in {"game-base", "game-model", "replay-data"} or name.startswith("replay-rows"):
             path = path_to(normal, name, readers)
             if path:
                 failures.append(" -> ".join(path) + ": row contracts must not compile native readers")
@@ -198,6 +199,11 @@ def ratchets(normal, all_targets, root):
                 failures.append(f"{name}: its longest chain of normal dependencies is {found} crates, above the recorded {recorded}")
             elif found < recorded and pattern == name:
                 notes.append(f"{name}: its longest chain is {found} crates; lower the recorded number from {recorded}")
+    deepest = max(sorted(normal), key=longest)
+    if longest(deepest) > LONGEST:
+        failures.append(f"{deepest}: the workspace's longest chain of normal dependencies is {longest(deepest)} crates, above the recorded {LONGEST}")
+    elif longest(deepest) < LONGEST:
+        notes.append(f"the workspace's longest chain is {longest(deepest)} crates, ending at {deepest}; lower the recorded number from {LONGEST}")
     natives = {name: len(test_reach(normal, all_targets, name)) for name in normal if name.startswith("native-")}
     for name, count in sorted(natives.items()):
         recorded = NATIVE_TEST_CLOSURE.get(name, NATIVE_TEST_CLOSURE["native-*"])
@@ -208,11 +214,9 @@ def ratchets(normal, all_targets, root):
         if counts and max(counts) < recorded:
             notes.append(f"{pattern}: the largest test build compiles {max(counts)} workspace crates; lower the recorded number from {recorded}")
     for name, count in sorted(visitors(root, normal).items()):
-        if name.startswith("replay-tables-"):
-            continue
         recorded = VISITORS.get(name, 0)
         if count > recorded:
-            failures.append(f"{name}: {count} generic row visitors outside the table shards, above the recorded {recorded}; dispatch through each table's row operations")
+            failures.append(f"{name}: {count} generic row visitors, above the recorded {recorded}; dispatch through the row operations each row crate's `row_ops!` makes")
         elif count < recorded:
             notes.append(f"{name}: {count} generic row visitors; lower the recorded number from {recorded}")
     return failures, notes

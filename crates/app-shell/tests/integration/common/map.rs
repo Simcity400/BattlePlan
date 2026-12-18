@@ -61,6 +61,7 @@ pub struct Variant<'a> {
     pub unrecorded: Option<&'a str>,
     pub raid_cache: Option<&'a str>,
     pub truncated: Option<(TableId, i32, u32)>,
+    pub unavailable: Option<(TableId, std::ops::RangeInclusive<i32>, &'a str)>,
 }
 
 pub fn world(recording: &Path) -> synthetic_game::Built {
@@ -77,7 +78,7 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         .file("common/units/zz_walkers.txt", SUB_UNITS)
         .file("interface/zz_walkers.gfx", UNIT_ICONS);
     let game = variant.files.iter().fold(installation, |installation, &(path, contents)| installation.file(path, contents)).build();
-    let executable = dashboard_core::test_fixtures::game::executable().words(synthetic_game::SETTINGS.iter().map(|(key, _)| *key)).executable(EXECUTABLE);
+    let executable = dashboard_base::test_fixtures::game::executable().words(synthetic_game::SETTINGS.iter().map(|(key, _)| *key)).executable(EXECUTABLE);
     let tables = variant.withheld.iter().fold(executable, |executable, &(part, reason)| executable.withhold(part, reason)).build();
     engine_executable::executable_tables::enter(Some(tables));
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
@@ -98,10 +99,10 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
         recorded,
         &game.cache_dir,
         &|| false,
-        content_reader_key_names::equipment_facts::gather,
+        |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
     )
     .expect("the game facts of the synthetic map installation are packed");
-    let mut records = dashboard_core::test_fixtures::records(1, (0..HOURS).map(|hour| truncated(raided(frame(hour), variant.raid_cache), variant.truncated)).collect());
+    let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(raided(frame(hour), variant.raid_cache), variant.truncated), variant.unavailable.as_ref())).collect());
     let Record::SessionStart(session) = &mut records[0] else {
         unreachable!("a capture's records start with its session")
     };
@@ -264,6 +265,15 @@ fn truncated(mut frame: DecodedFrame, cut: Option<(TableId, i32, u32)>) -> Decod
         && frame.hour == hour
     {
         frame.tables[table.index()] = TableView::Truncated { rows: TableRows::empty(table), missing }.into();
+    }
+    frame
+}
+
+fn unavailable(mut frame: DecodedFrame, lost: Option<&(TableId, std::ops::RangeInclusive<i32>, &str)>) -> DecodedFrame {
+    if let Some((table, hours, reason)) = lost
+        && hours.contains(&frame.hour)
+    {
+        frame.tables[table.index()] = TableView::Unavailable { reason: (*reason).to_owned() }.into();
     }
     frame
 }

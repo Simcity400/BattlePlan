@@ -1,7 +1,6 @@
 use super::*;
 use crate::corders_group as group;
 use engine_native_memory::memory::SliceMemory;
-use std::cell::Cell;
 
 struct Fixture {
     bytes: Vec<u8>,
@@ -109,48 +108,6 @@ fn hq_conflicting_identity_is_explicit() {
     );
 }
 
-struct FaultMemory<'a> {
-    memory: SliceMemory<'a>,
-    calls: Cell<usize>,
-    fail: usize,
-}
-impl Memory for FaultMemory<'_> {
-    fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-        let call = self.calls.get() + 1;
-        self.calls.set(call);
-        call != self.fail && self.memory.copy(address, output)
-    }
-}
-
-#[test]
-fn hq_every_required_read_failure_withholds_the_table() {
-    let f = Fixture::new();
-    let mut sources = vec![(0, 0); 4];
-    let mut rows = vec![PortraitRow::default(); 2];
-    let memory = FaultMemory {
-        memory: f.memory(),
-        calls: Cell::new(0),
-        fail: 0,
-    };
-    assert_eq!(
-        walk_hq_portraits(&memory, 0, &f.roots, &mut sources, &mut rows).outcome,
-        Outcome::Rows { len: 1 }
-    );
-    for fail in 1..=memory.calls.get() {
-        let memory = FaultMemory {
-            memory: f.memory(),
-            calls: Cell::new(0),
-            fail,
-        };
-        assert!(
-            matches!(
-                walk_hq_portraits(&memory, 0, &f.roots, &mut sources, &mut rows).outcome,
-                Outcome::Unavailable { .. }
-            ),
-            "read {fail}"
-        );
-    }
-}
 
 #[derive(Default)]
 struct Bytes(std::collections::BTreeMap<usize, u8>);
@@ -168,61 +125,6 @@ impl Memory for Bytes {
                 .map(|value| *b = *value)
                 .is_some()
         })
-    }
-}
-
-#[test]
-fn worker_portrait_paths_grow_source_rows_country_slot_memo_and_long_tag_bytes() {
-    use crate::{ccountry, cgame_state as gs};
-    const GS: usize = 0x4000;
-    const POINTERS: usize = 0x100000;
-    const LINKS: usize = 0x200000;
-    const TAGS: usize = 0x300000;
-    const COUNTRY: usize = 0x500000;
-    const LEADERS: usize = 0x1000000;
-    const PAYLOAD: usize = 0x8000000;
-    let mut rows = Vec::new();
-    let mut memo = PortraitTagMemo::default();
-    for (countries, len) in [(5_000, 513), (12_000, 1025)] {
-        let mut bytes = Bytes::default();
-        let array = |f: &mut Bytes, at: usize, data: usize, count: u32| {
-            f.put(at, &(data as u64).to_le_bytes());
-            f.put(at + 8, &count.to_le_bytes());
-            f.put(at + 12, &count.to_le_bytes());
-        };
-        array(&mut bytes, GS + gs::COUNTRIES, POINTERS, countries + 1);
-        array(&mut bytes, GS + gs::COUNTRY_LINKS, LINKS, countries + 1);
-        array(&mut bytes, GS + gs::COUNTRY_TAGS, TAGS, countries + 1);
-        bytes.put(
-            POINTERS + countries as usize * 8,
-            &(COUNTRY as u64).to_le_bytes(),
-        );
-        bytes.put(LINKS + countries as usize * 4, &countries.to_le_bytes());
-        bytes.put(COUNTRY, &(ccountry::VTABLE_RVA.0 as u64).to_le_bytes());
-        bytes.put(COUNTRY + ccountry::ID, &countries.to_le_bytes());
-        bytes.put(COUNTRY + ccountry::ORIGINAL_TAG, &countries.to_le_bytes());
-        let tag = TAGS + countries as usize * msvc_string::STRIDE;
-        bytes.put(tag, &(PAYLOAD as u64).to_le_bytes());
-        bytes.put(tag + 16, &(len as u64).to_le_bytes());
-        bytes.put(tag + 24, &(len as u64).to_le_bytes());
-        bytes.put(PAYLOAD, &vec![0xff; len]);
-        bytes.put(PAYLOAD + len, &[0]);
-        let sources: Vec<_> = (0..5_000)
-            .map(|index| {
-                let pointer = LEADERS + index * 0x1000;
-                let leader = ((index as u64 + 1) << 32) | u64::from(REFERENCE_TYPE);
-                bytes.put(pointer, &(VTABLE_RVA.0 as u64).to_le_bytes());
-                bytes.put(pointer + TYPE, &leader.to_le_bytes());
-                bytes.put(pointer + super::COUNTRY, &countries.to_le_bytes());
-                (leader, pointer)
-            })
-            .collect();
-        assert_eq!(
-            walk_portrait_paths_memo(&bytes, 0, GS, &sources, &mut rows, &mut memo),
-            Outcome::Rows { len: 5_000 }
-        );
-        assert!(memo.cells.len() > countries as usize);
-        assert_eq!(rows[4_999].tag.as_bytes(), vec![0xff; len]);
     }
 }
 

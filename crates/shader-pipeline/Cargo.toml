@@ -14,9 +14,7 @@ bench = false
 [dependencies]
 content-reader-gui.workspace = true
 content-reader-image.workspace = true
-content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
-content-reader-script.workspace = true
 job-priority.workspace = true
 platform.workspace = true
 wgpu = "30.0.0"
@@ -26,8 +24,8 @@ pollster.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 sha2.workspace = true
 serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 libloading.workspace = true
+content-reader-map.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Com"] }

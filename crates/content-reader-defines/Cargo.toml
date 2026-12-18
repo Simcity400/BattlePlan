@@ -15,5 +15,5 @@ bench = false
 workspace = true
 
 [dependencies]
+content-reader-define-values.workspace = true
 content-reader-layers.workspace = true
-mlua = { version = "0.12", default-features = false, features = ["lua51", "vendored", "send"] }

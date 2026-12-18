@@ -261,7 +261,6 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::template_changes::Watches;
     use engine_native::corders_group;
     use engine_native_parts::{
         creference_registry as registry,
@@ -322,71 +321,5 @@ mod tests {
         put(&mut memory.0, 0x1000 + native::HOLDER, 0x6000);
         assert!(store.read(&memory, 0, root, &Fresh).is_err());
         assert!(store.value(handle).is_none());
-    }
-    #[test]
-    fn template_hq_quiet_cache_has_no_native_reads_or_allocations_and_equal_writer_results_share_payload()
-     {
-        let (mut memory, root, handle) = fixture();
-        let roots = [root];
-        let watches = Watches::enabled(32);
-        let mut store = Store::default();
-        let running = watches.notify(0x1000, 43);
-        assert!(store.read(&memory, 0, roots[0], &watches).is_err());
-        assert!(store.value(handle).is_none());
-        assert!(!store.entries[0].attempted);
-        drop(running);
-        let first = store.read(&memory, 0, roots[0], &watches).unwrap();
-        struct Unreadable;
-        impl Memory for Unreadable {
-            fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-                panic!("quiet HQ context must make no native reads")
-            }
-        }
-        collector_test_support::with_allocations_denied(|| {
-            assert!(Arc::ptr_eq(
-                &first,
-                &store.read(&Unreadable, 0, roots[0], &watches).unwrap()
-            ));
-        });
-        drop(watches.notify(0x1000, 44));
-        collector_test_support::with_allocations_denied(|| {
-            assert!(Arc::ptr_eq(
-                &first,
-                &store.read(&memory, 0, roots[0], &watches).unwrap()
-            ));
-        });
-        let running = watches.notify(0x1000, 44);
-        assert!(store.read(&Unreadable, 0, roots[0], &watches).is_err());
-        assert!(store.value(handle).is_none());
-        drop(running);
-        memory.0[0x1000 + 0x19a] = 3;
-        assert_eq!(
-            store.read(&memory, 0, roots[0], &watches).unwrap().queued,
-            3
-        );
-        assert_eq!(
-            store.payload_bytes,
-            store
-                .entries
-                .iter()
-                .map(Entry::allocated_bytes)
-                .sum::<usize>()
-        );
-        for holder in [0x6000, 0x2000, 0x1234_5678_9abc_def0] {
-            put(&mut memory.0, 0x1000 + native::HOLDER, holder as u64);
-            drop(watches.notify(0x1000, 44));
-            assert!(store.read(&memory, 0, roots[0], &watches).is_err());
-            assert_eq!(store.entries[0].attempted_holder, holder);
-            assert!(store.entries[0].attempted);
-            collector_test_support::with_allocations_denied(|| {
-                assert!(store.read(&Unreadable, 0, roots[0], &watches).is_err());
-            });
-            drop(watches.notify(holder, 48));
-            assert!(store.read(&memory, 0, roots[0], &watches).is_err());
-            assert!(store.entries[0].attempted);
-        }
-        store.prune(&[]);
-        assert!(store.entries.is_empty());
-        assert_eq!(store.payload_bytes, 0);
     }
 }

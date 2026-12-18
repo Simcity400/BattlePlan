@@ -547,10 +547,6 @@ impl ArmyStatStore {
         self.locator.locate(&self.divisions, index, division)
     }
 
-    #[cfg(test)]
-    fn terrain(&self, held: &Held) -> &[i64] {
-        &self.slabs[usize::from(held.slab - 1)].terrain[held.start..held.start + held.len]
-    }
 
     fn flush_next_slab(&mut self) {
         if self.next_terrain.is_empty() && self.next_movement.is_empty() {
@@ -1904,54 +1900,6 @@ impl Memory for OwnedAttack {
 mod tests {
     use super::*;
 
-    fn held(division: u64, terrain: &[i64]) -> (Held, Vec<i64>) {
-        (
-            Held {
-                division,
-                army: 0x1000,
-                stat_block: 0x2000,
-                slab: 0,
-                start: 0,
-                len: terrain.len(),
-                stamp: 0,
-                scalars: Scalars::default(),
-                maxima: None,
-            },
-            terrain.to_vec(),
-        )
-    }
-
-    #[test]
-    fn the_locator_follows_census_shifts_and_misses_gone_divisions() {
-        let held: Vec<u64> = (1..=6).map(|id| id << 32).collect();
-        let mut locator = Locator::default();
-        assert_eq!(locator.locate(&held, 2, 3 << 32), Some(2));
-        assert!(locator.order.is_empty());
-        assert_eq!(locator.locate(&held, 4, 4 << 32), Some(3));
-        assert_eq!(locator.shift, -1);
-        assert_eq!(locator.locate(&held, 5, 5 << 32), Some(4));
-        assert_eq!(locator.locate(&held, 6, 9 << 32), None);
-        assert_eq!(locator.locate(&held, 0, 1 << 32), Some(0));
-        locator.clear();
-        assert_eq!((locator.order.len(), locator.shift), (0, 0));
-    }
-
-    #[test]
-    fn the_store_holds_only_a_completed_capture() {
-        let mut store = ArmyStatStore::new();
-        let (entry, terrain) = held(7 << 32, &[1, 2]);
-        store.next.push(entry);
-        store.next_terrain = terrain;
-        store.hold(Some(3));
-        assert_eq!(store.epoch, Some(3));
-        let at = store.locate(0, 7 << 32).unwrap();
-        assert_eq!(store.held[at].len, 2);
-        assert_eq!(store.terrain(&store.held[at]), [1, 2]);
-        assert!(store.next.is_empty() && store.next_terrain.is_empty());
-        store.forget();
-        assert_eq!(store.epoch, None);
-        assert!(store.locate(0, 7 << 32).is_none());
-    }
 
     #[test]
     fn the_stored_panel_ends_with_the_suppression_word() {

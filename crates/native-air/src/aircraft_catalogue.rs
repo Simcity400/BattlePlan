@@ -3,7 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use content_reader_equipment_graphics::equipment_graphics::{self, aircraft};
-use content_reader_key_names::{country_tags, equipment, terrain};
+use content_reader_key_names::{country_tags, equipment};
+use content_reader_map::terrain;
 use content_reader_layers::{LayerRole, ResolvedLayers};
 use content_reader_localisation::localisation::{self, Localisation};
 use content_reader_mesh::mesh::{self, MeshProducts as _};
@@ -124,7 +125,7 @@ impl RecordingIndex {
             .unwrap_or_else(|| recorded_layers.clone());
         let recorded_stack_key = base_layers.art_stack_key();
         let mut warnings = recorded_designs.warnings;
-        let equipment = equipment::Database::shared_complete(&base_layers).unwrap_or_else(|why| {
+        let equipment = equipment::Database::shared_complete(&base_layers, content_reader_defines::defines::read).unwrap_or_else(|why| {
             warnings.push(format!(
                 "Which names are aircraft cannot be told from equipment: the equipment database is refused ({why}), so no aircraft is listed"
             ));
@@ -299,7 +300,7 @@ pub fn installed_entries(
         return Ok(Vec::new());
     }
 
-    let equipment = equipment::Database::for_aircraft_catalogue(layers)?;
+    let equipment = equipment::Database::for_aircraft_catalogue(layers, content_reader_defines::defines::read)?;
     let default_map = terrain::read_default_map(layers)?;
     let mut warnings = Vec::new();
     let names = equipment_graphics::Names::read(layers, &default_map, &mut warnings)?;

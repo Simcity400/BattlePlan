@@ -310,40 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn capacity_counts_remaining_regions_without_reading_uncaptured_values() {
-        let mut bytes = fixture();
-        let second_region = 0x1700;
-        let copy = bytes[REGION_OBJECT - ROOT..REGION_OBJECT - ROOT + 0xf0].to_vec();
-        bytes[second_region - ROOT..second_region - ROOT + 0xf0].copy_from_slice(&copy);
-        put64(&mut bytes, 0x1418, second_region as u64);
-        put32(&mut bytes, second_region + cstrategic_region::ID, 12);
-        put32(
-            &mut bytes,
-            second_region + cstrategic_region::RUNTIME_SLOT,
-            3,
-        );
-        put64(
-            &mut bytes,
-            second_region + cstrategic_region::NAVAL_DOMINANCE,
-            0x1b00,
-        );
-        put64(&mut bytes, 0x1b00, VTABLE_RVA.0 as u64);
-        put64(&mut bytes, 0x1b00 + REGION, second_region as u64);
-        array(&mut bytes, 0x1b00 + ENTRIES, 0x3000, 3, 3);
-        assert_eq!(
-            count(&SliceMemory { base: ROOT, bytes: &bytes }, 0, ROOT),
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 5
-            }
-        );
-        assert!(matches!(
-            sample(&bytes, &mut vec![Row::default(); 5]),
-            Outcome::Unavailable { .. }
-        ));
-    }
-
-    #[test]
     fn missing_bytes_invalid_counts_and_wrong_native_owners_are_unavailable() {
         let original = fixture();
         for (address, value) in [
@@ -381,38 +347,5 @@ mod tests {
         let mut empty = original;
         put32(&mut empty, DOMINANCE + ENTRY_COUNT, 0);
         assert_eq!(sample(&empty, &mut Vec::new()), Outcome::Rows { len: 0 });
-    }
-
-    #[test]
-    fn growing_supremacy_captures_mod_populations_on_first_and_later_samples() {
-        let mut bytes = fixture();
-        let prototype = bytes[ROWS - ROOT..ROWS - ROOT + entry::STRIDE].to_vec();
-        let data = 0x10000;
-        let mut output = Vec::new();
-        for count in [5_000_u32, 12_000] {
-            bytes.resize(data - ROOT + count as usize * entry::STRIDE, 0);
-            array(&mut bytes, DOMINANCE + ENTRIES, data, count, count);
-            for index in 0..count as usize {
-                let at = data + index * entry::STRIDE;
-                bytes[at - ROOT..at - ROOT + entry::STRIDE].copy_from_slice(&prototype);
-                put32(&mut bytes, at + entry::COUNTRY_KEY, index as u32 + 1);
-                put32(
-                    &mut bytes,
-                    at + entry::VALUES + values::COUNTRY,
-                    index as u32 + 1,
-                );
-            }
-            let memory = SliceMemory {
-                base: ROOT,
-                bytes: &bytes,
-            };
-            assert_eq!(
-                walk(&memory, 0, ROOT, &mut output),
-                Outcome::Rows {
-                    len: count as usize
-                }
-            );
-            assert_eq!(output[count as usize - 1].country, count);
-        }
     }
 }

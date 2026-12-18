@@ -29,7 +29,6 @@ collector-timing.workspace = true
 [dev-dependencies]
 engine-native = { workspace = true, features = ["test-support"] }
 collector-test-support.workspace = true
-serde_json.workspace = true
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }

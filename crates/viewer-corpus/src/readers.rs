@@ -279,7 +279,7 @@ pub fn run(
         ),
     }
     log.read("dashboard.scripted_content", || {
-        let content = dashboard_base::catalogue::read_scripted_content(Arc::clone(&resolved), language.clone())
+        let content = dashboard_effects::read_scripted_content(Arc::clone(&resolved), language.clone())
             .map_err(io::Error::other)?;
         let names = content_reader_scripted_localisation::scripted_localisation::names(&resolved.layers)?;
         Ok((
@@ -514,7 +514,7 @@ fn interface(
     {
         log.typed("abilities", abilities.warnings);
     }
-    log.read("ambient", || content_reader_map::ambient::read(layers));
+    log.read("ambient", || content_reader_map::ambient::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)));
     (interface, localisation)
 }
 
@@ -542,11 +542,11 @@ fn map(
     defines: Option<&Defines>,
     decode: content_reader_image::native::Decode,
 ) -> Map {
-    let map = log.read("map", || content_reader_map::map::load(layers));
+    let map = log.read("map", || content_reader_map::map::load(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read)));
     log.read("map.country_colors", || {
-        content_reader_map::map::read_country_colors(layers)
+        content_reader_map::map::read_country_colors(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     });
-    let terrain = log.read("terrain", || content_reader_key_names::terrain::read(layers));
+    let terrain = log.read("terrain", || content_reader_map::terrain::read(layers));
     match &terrain {
         Some((definitions, default_map)) => {
             log.notes("terrain", Kind::Misread, &definitions.skipped);
@@ -563,7 +563,7 @@ fn map(
     let regions = regions.map(|database| database.regions);
     log.read("adjacencies", || content_reader_map::adjacencies::read(layers));
     if let Some(rules) = log.read("adjacency_rules", || {
-        content_reader_map::adjacency_rules::read(layers)
+        content_reader_map::adjacency_rules::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     }) {
         for rule in &rules {
             if let Some(why) = &rule.unsupported {
@@ -585,7 +585,7 @@ fn map(
         content_reader_map::positions::read_buildings(layers)
     });
     let graph = log.read("province_graph", || {
-        content_reader_map::province_graph::ProvinceGraph::read(layers)
+        content_reader_map::province_graph::ProvinceGraph::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     });
     if let Some((graph, _)) = &graph {
         for ((from, to), why) in &graph.unavailable {
@@ -597,7 +597,7 @@ fn map(
             );
         }
     }
-    let buildings = log.read("buildings", || content_reader_key_names::buildings::read(layers));
+    let buildings = log.read("buildings", || content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read));
     if let Some(buildings) = &buildings {
         for slot in &buildings.ambiguous_slots {
             log.about(
@@ -713,7 +713,7 @@ fn map(
         };
     };
     let states = read_states(log, || {
-        content_reader_states::states::read(layers, defines, &data.definitions)
+        content_reader_states::states::read(layers, defines, &data.definitions, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     });
     match states {
         Some(states) => {
@@ -788,7 +788,7 @@ fn politics(log: &mut Log, layers: &ResolvedLayers, defines: Option<&Defines>) {
         Some((_, advisors, warnings)) => {
             log.typed("ideas", warnings);
             if let Some((_, warnings)) = log.read("characters", || {
-                content_reader_key_names::characters::read(layers, advisors)
+                content_reader_key_names::characters::read(layers, content_reader_defines::defines::read, advisors)
             }) {
                 log.typed("characters", warnings);
             }
@@ -797,7 +797,7 @@ fn politics(log: &mut Log, layers: &ResolvedLayers, defines: Option<&Defines>) {
     }
     let values = log.values.clone();
     if let Some(stops) = log.read("characters.portraits", || {
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         content_reader_key_names::characters::paths(layers)?
             .into_iter()
             .map(|path| {
@@ -874,7 +874,7 @@ fn units(
     localisation: Option<&content_reader_localisation::localisation::Localisation>,
 ) {
     let equipment = log.read("equipment", || {
-        content_reader_key_names::equipment::Database::load(layers)
+        content_reader_key_names::equipment::Database::load(layers, content_reader_defines::defines::read)
     });
     if let Some(equipment) = &equipment {
         log.notes("equipment", Kind::Misread, &equipment.misreads);
@@ -892,7 +892,7 @@ fn units(
         }
     }
     if let Some((_, warnings)) = log.read("division_names", || {
-        content_reader_division_names::division_names::read::<content_reader_parser::Diagnostic>(layers)
+        content_reader_division_names::division_names::read::<content_reader_parser::Diagnostic>(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
     }) {
         log.typed("division_names", warnings);
     }
@@ -911,7 +911,7 @@ fn units(
             };
             if let Some(leaders) = log.read("unit_leader", || {
                 content_reader_key_names::unit_leader::Leaders::<content_reader_parser::Diagnostic>::load(
-                    layers, &spelling,
+                    layers, content_reader_defines::defines::read, &spelling,
                 )
             }) {
                 log.typed("unit_leader", leaders.misreads);
@@ -1269,7 +1269,7 @@ fn sounds(log: &mut Log, layers: &ResolvedLayers, defines: Option<&Defines>) {
 
 fn triggers(log: &mut Log, layers: &ResolvedLayers, defines: Option<&Defines>) {
     if let Some(scripted) = log.read("scripted_triggers", || {
-        content_reader_key_names::scripted_triggers::read(layers)
+        content_reader_key_names::scripted_triggers::read(layers, content_reader_defines::defines::read)
     }) {
         log.notes("scripted_triggers", Kind::Logged, &scripted.logged);
         for (name, template) in &scripted.templates {
@@ -1283,7 +1283,7 @@ fn triggers(log: &mut Log, layers: &ResolvedLayers, defines: Option<&Defines>) {
             }
         }
     }
-    if let Some(aliases) = log.read("tag_aliases", || content_reader_key_names::tag_aliases::read(layers)) {
+    if let Some(aliases) = log.read("tag_aliases", || content_reader_key_names::tag_aliases::read(layers, content_reader_defines::defines::read)) {
         log.notes("tag_aliases", Kind::Unsettled, &aliases.unknown);
     }
     if let Some(names) = log.read("scripted_localisation", || {

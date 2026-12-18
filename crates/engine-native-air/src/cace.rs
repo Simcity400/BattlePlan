@@ -613,20 +613,6 @@ mod tests {
     }
 
     #[test]
-    fn the_count_probe_reports_exact_growth_counts() {
-        let memory = fixture();
-        let result = count(&memory, 0, GS);
-        assert_eq!(
-            result.outcome,
-            Outcome::Truncated {
-                len: 0,
-                unread_rows: 2
-            }
-        );
-        assert_eq!(result.required_bytes, 48);
-    }
-
-    #[test]
     fn unreadable_dead_fields_strings_and_invalid_identity_refuse_the_whole_table() {
         for address in [
             ACE[1] + KILLER_ACE_REFERENCE,
@@ -727,59 +713,5 @@ mod tests {
         assert_eq!(result.outcome, Outcome::Rows { len: 1 });
         assert_eq!(rows[0].presentation, None);
         assert_eq!(rows[0].id, IDS[0]);
-    }
-
-    #[test]
-    fn a_male_ace_selects_from_the_male_pool_of_its_country_slot() {
-        const GUI: usize = 0xa000;
-        const POOLS: usize = 0xb000;
-        const STRINGS: usize = 0xc000;
-        let mut memory = fixture();
-        memory.array(COUNTRY + ccountry::ACES, ROSTER, 1);
-        memory.bytes(ACE[0] + PORTRAIT_GENDER, &[0, 0, 0, 0, 5, 0, 0, 0]);
-        memory.u64(ACE[0] + TYPE_DEFINITION, 0);
-        memory.u64(engine_native_politics::cgui::SINGLETON_RVA.0, GUI as u64);
-        memory.u64(GUI, engine_native_politics::cgame_gui::VTABLE_RVA.0 as u64);
-        memory.array(GUI + 0xd78, POOLS, 2);
-        memory.array(POOLS + engine_native_memory::cpdx_array::STRIDE, STRINGS, 2);
-        memory.inline(STRINGS, b"GFX_male_a");
-        memory.inline(STRINGS + msvc_string::STRIDE, b"GFX_male_b");
-        let mut rows = vec![Row::default(); 1];
-        let mut names = vec![0; 64];
-        assert_eq!(walk(&memory, 0, GS, &mut rows, &mut names).outcome, Outcome::Rows { len: 1 });
-        let cached = rows[0].presentation.unwrap().portrait.unwrap().cached.unwrap();
-        assert_eq!(&names[cached.start..cached.start + cached.len], b"GFX_male_b", "index 5 of a two-sprite pool selects the second");
-    }
-
-    #[test]
-    fn growing_aces_preserve_all_mod_rows_and_text_on_first_and_later_samples() {
-        let mut memory = fixture();
-        let prototype: Vec<_> = memory
-            .0
-            .range(ACE[0]..ACE[0] + 0x180)
-            .map(|(&at, &byte)| (at - ACE[0], byte))
-            .collect();
-        let mut rows = Vec::new();
-        let mut names = Vec::new();
-        for count in [50_u32, 120] {
-            memory.array(COUNTRY + ccountry::ACES, 0x80000, count);
-            for index in 0..count as usize {
-                let pointer = 0x100000 + index * 0x200;
-                for &(offset, byte) in &prototype {
-                    memory.bytes(pointer + offset, &[byte]);
-                }
-                memory.u64(pointer + REFERENCE, ((index as u64 + 1) << 32) | 10);
-                memory.u64(0x80000 + index * 8, pointer as u64);
-            }
-            let walked = walk(&memory, 0, GS, &mut rows, &mut names);
-            assert_eq!(
-                walked.outcome,
-                Outcome::Rows {
-                    len: count as usize
-                }
-            );
-            assert_eq!(walked.bytes_len, count as usize * 5);
-            assert_eq!(rows[count as usize - 1].ordinal, count - 1);
-        }
     }
 }

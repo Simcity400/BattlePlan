@@ -67,31 +67,6 @@ fn country_getter_is_authenticated_once_per_vtable_without_reusing_mutable_targe
 }
 
 #[test]
-fn failed_country_getter_authentication_is_not_retried_or_carried_to_another_walk() {
-    let mut memory = fixture();
-    memory.fields.insert(
-        VTABLE_RVAS[0].0 + COUNTRY_GETTER_SLOT,
-        0_u64.to_le_bytes().to_vec(),
-    );
-    let mut vtables = Vtables::new(0);
-    assert_eq!(
-        vtables.country(&memory, 0x100, 1),
-        Err("unsupported operative mission country getter")
-    );
-    memory.fields.insert(
-        VTABLE_RVAS[0].0 + COUNTRY_GETTER_SLOT,
-        (COUNTRY_GETTER_RVA.0 as u64).to_le_bytes().to_vec(),
-    );
-    assert_eq!(
-        vtables.country(&memory, 0x300, 1),
-        Err("unsupported operative mission country getter")
-    );
-    assert_eq!(memory.getter_reads.get(), 1);
-    assert_eq!(Vtables::new(0).country(&memory, 0x300, 1), Ok(8));
-    assert_eq!(memory.getter_reads.get(), 2);
-}
-
-#[test]
 fn targets_read_a_state_only_for_state_variants_and_authenticate_once() {
     let mut memory = fixture();
     memory

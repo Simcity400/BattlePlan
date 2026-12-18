@@ -479,6 +479,3 @@ fn resolve_bonus_roster(
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod serial;

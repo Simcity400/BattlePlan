@@ -29,7 +29,7 @@ pub(super) fn read(layers: &ResolvedLayers, names: &KeyNames) -> io::Result<(Eff
             .modifiers
             .extend(sub_units.modifiers().iter().cloned());
         let mut definitions = terrain::TerrainDefinitions::default();
-        for path in terrain::definition_paths(layers)? {
+        for path in layers.directory_files(terrain::DEFINITIONS_DIRECTORY, ".txt")? {
             if let Err(error) = definitions.append(&path.read(layers)?) {
                 result.terrains_gap = Some(format!("{path}: {error}"));
                 break;

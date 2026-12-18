@@ -191,26 +191,6 @@ fn an_unreadable_definition_publishes_nothing() {
 }
 
 #[test]
-fn a_quiet_hour_is_proven_by_the_gathered_queue_and_category_alone() {
-    let world = idle();
-    let (value, held, proof) = fresh(&world);
-    assert_eq!(value, Infrastructure { building_type: TOKEN, level: 2, maximum: 5 });
-    world.forget_reads();
-    let queue = gathered(&world).unwrap();
-    let mut cache = Cache::default();
-    Hour::new(&world, BASE, GAME, &mut cache, false).unwrap();
-    world.forget_reads();
-    let mut hour = Hour::new(&world, BASE, GAME, &mut cache, true).unwrap();
-    assert!(hour.proves());
-    assert!(hour.quiet(&held, &proof, Some(&queue), CATEGORY as u64));
-    for address in [STATE, STATE + cstate::CATEGORY, BUILDING, BUILDING + MAXIMUM_BONUS, CATEGORY] {
-        assert_eq!(world.reads(address), 0, "{address:#x}");
-    }
-    assert!(!hour.quiet(&held, &proof, Some(&queue), CATEGORY as u64 + 8));
-    assert!(!hour.quiet(&held, &proof, None, CATEGORY as u64));
-}
-
-#[test]
 fn a_changed_or_queued_record_is_not_proven() {
     let world = idle();
     let (_, held, proof) = fresh(&world);

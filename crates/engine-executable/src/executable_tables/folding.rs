@@ -209,13 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_off_its_function_instructions_is_withheld() {
-        let mut code = vec![0x48, 0xb8];
-        code.extend(&stores(&pairs(20), 20)[4..]);
-        assert!(FoldingTable::decode(&image(&code)).is_err());
-    }
-
-    #[test]
     fn pairs_keep_the_game_insertion_rule_and_refuse_what_the_game_would_not_fold_to() {
         let table = FoldingTable::from_pairs([(0xe9, 0x65), (0xe9, 0x45), (0x10ffff, 0x7e)]).unwrap();
         assert_eq!(

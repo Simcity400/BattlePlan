@@ -30,3 +30,43 @@ mod transport_risk_ships;
 pub use transport_risk_ships::*;
 mod transport_spotting_context;
 pub use transport_spotting_context::*;
+
+#[doc(hidden)]
+pub mod ops {
+    use super::*;
+    replay_rows::row_ops! {
+        Fleets => FleetRow,
+        TaskForces => TaskForceRow,
+        Ships => ShipRow,
+        NavalCombats => NavalCombatRow,
+        NavalCombatParticipants => NavalCombatParticipantRow,
+        NavalMissionTaskForces => NavalMissionTaskForceRow,
+        NavalMissionLedgers => NavalMissionLedgerRow,
+        NavalMissionCountries => NavalMissionCountryRow,
+        NavalMissionCommanders => NavalMissionCommanderRow,
+        ReservedNearestNavies => ReservedNearestNavyRow,
+        ReservedNearestBases => ReservedNearestBaseRow,
+        TransportNavies => TransportNavyRow,
+        TransportLedgers => TransportLedgerRow,
+        TransportReceivers => TransportReceiverRow,
+        TransportSearchRegions => TransportSearchRegionRow,
+        TransportSpottingOwners => TransportSpottingOwnerRow,
+        TransportSpottingRegions => TransportSpottingRegionRow,
+        TransportAirRoots => TransportAirRootRow,
+        TransportAirRegions => TransportAirRegionRow,
+        TransportRiskShips => TransportRiskShipsRow,
+        NavalRepairCountries => NavalRepairCountryRow,
+        NavalRepairFleets => NavalRepairFleetRow,
+        NavalRepairTaskForces => NavalRepairTaskForceRow,
+        NavalTaskForceComposition => NavalTaskForceCompositionRow,
+        NavalRepairBases => NavalRepairBaseRow,
+        NavalRepairQueue => NavalRepairQueueRow,
+        NavalRefitShips => NavalRefitShipRow,
+        NavalRefitProgress => NavalRefitProgressRow,
+        NavalRepairChildren => NavalRepairChildRow,
+        NavalRegionalMines => NavalRegionalMineRow,
+        NavalAccidentReports => NavalAccidentReportRow,
+        NavalDominanceTaskForceRanges => NavalMissionTaskForceRow,
+        NavalPatrolMissionInputs => NavalPatrolMissionInputRow,
+    }
+}

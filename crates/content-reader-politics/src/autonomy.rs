@@ -159,7 +159,7 @@ fn from_definitions(
 }
 
 pub fn read(layers: &ResolvedLayers) -> io::Result<(AutonomyStates, Vec<Diagnostic>)> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut reading = Reading::default();
     for path in script_files::paths(layers, "common/autonomous_states/", Some(".txt"))? {
         reading.file(&path.to_string(), &path.read(layers)?, &names);

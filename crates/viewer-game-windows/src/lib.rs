@@ -453,7 +453,7 @@ pub struct SharedInterface {
     pub registry: Arc<resources::Registry>,
     pub recorded_registry: Option<Arc<resources::Registry>>,
     icon_content: std::sync::OnceLock<
-        Result<Arc<dashboard_base::products::equipment_icon::IconContent>, String>,
+        Result<Arc<content_art::equipment_icon::IconContent>, String>,
     >,
 }
 
@@ -506,11 +506,11 @@ impl SharedInterface {
         layers: &ResolvedLayers,
         units: &Arc<content_reader_key_names::equipment::Database>,
         make_scripted: impl FnOnce() -> Result<dashboard_text::scripted_text::ScriptedContent, String>,
-    ) -> Result<Arc<dashboard_base::products::equipment_icon::IconContent>, String> {
+    ) -> Result<Arc<content_art::equipment_icon::IconContent>, String> {
         self.icon_content
             .get_or_init(|| {
                 let scripted = make_scripted();
-                dashboard_base::products::equipment_icon::IconContent::native(
+                content_art::equipment_icon::IconContent::native(
                     Arc::new(layers.clone()),
                     Arc::clone(units),
                     &scripted,

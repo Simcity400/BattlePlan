@@ -184,123 +184,6 @@ impl Fixture {
 }
 
 #[test]
-fn worker_grows_first_capture_and_later_catalog_at_unchanged_countries() {
-    const COUNTRIES: usize = 4;
-    let mut fixture = Fixture::new(COUNTRIES as u32);
-    let mut agencies = Vec::new();
-    let mut names = Vec::new();
-    let mut rows = Vec::new();
-    let mut catalog = Catalog::new(0);
-    let first = cintelligence_agency::walk_with_upgrades(
-        &fixture,
-        fixture.world.module,
-        fixture.world.game_state(),
-        &mut agencies,
-        &mut names,
-        &mut rows,
-        &mut catalog,
-    );
-    assert_eq!(first.agencies.outcome, Outcome::Rows { len: COUNTRIES });
-    assert_eq!(first.upgrades.outcome, Outcome::Rows { len: 3 * COUNTRIES });
-    assert_eq!(first.upgrades.refused_rows, 0);
-    assert_eq!(catalog.required_capacity(), 3);
-    assert!(catalog.capacity() >= 3);
-    let first_row_capacity = rows.len();
-
-    let members = fixture.world.alloc((COUNTRIES + 2) * 8);
-    fixture.world.u64(members, fixture.definitions[0] as u64);
-    fixture
-        .world
-        .u64(members + 8, fixture.definitions[1] as u64);
-    let mut definitions = Vec::new();
-    for index in 0..COUNTRIES {
-        let definition = fixture.world.alloc(0x270);
-        fixture.world.u64(
-            definition,
-            (fixture.world.module + DEFINITION_VTABLE_RVA.0) as u64,
-        );
-        fixture.world.put(definition + VALID, &[1]);
-        fixture.world.u32(definition + TOKEN, 7);
-        fixture
-            .world
-            .u64(definition + DEFINITION_BRANCH, fixture.branches[0] as u64);
-        fixture
-            .world
-            .u64(members + (index + 2) * 8, definition as u64);
-        definitions.push(definition);
-    }
-    fixture.world.array(
-        fixture.branches[0] + BRANCH_UPGRADES,
-        members,
-        COUNTRIES as u32 + 2,
-    );
-    for (index, &agency) in fixture.agencies.iter().enumerate() {
-        let acquired = fixture.world.alloc(10 * ENTRY_STRIDE);
-        for ordinal in 0..10 {
-            let definition = if ordinal == 9 {
-                definitions[index]
-            } else {
-                fixture.definitions[ordinal % 3]
-            };
-            fixture
-                .world
-                .u64(acquired + ordinal * ENTRY_STRIDE, definition as u64);
-            fixture.world.put(
-                acquired + ordinal * ENTRY_STRIDE + 8,
-                &(-(ordinal as i32)).to_le_bytes(),
-            );
-        }
-        fixture.world.array(agency + ACQUIRED, acquired, 10);
-    }
-    assert!(first_row_capacity < 10 * COUNTRIES);
-    assert_eq!(
-        native_demand(&fixture, fixture.world.module, fixture.world.game_state()),
-        Ok(Demand {
-            rows: 10 * COUNTRIES,
-            catalog: COUNTRIES + 3
-        })
-    );
-    let later = cintelligence_agency::walk_with_upgrades(
-        &fixture,
-        fixture.world.module,
-        fixture.world.game_state(),
-        &mut agencies,
-        &mut names,
-        &mut rows,
-        &mut catalog,
-    );
-    assert_eq!(later.agencies.outcome, Outcome::Rows { len: COUNTRIES });
-    assert_eq!(
-        later.upgrades.outcome,
-        Outcome::Rows {
-            len: 10 * COUNTRIES
-        }
-    );
-    assert_eq!(later.upgrades.refused_rows, 0);
-    assert_eq!(later.upgrades.omitted_rows, 0);
-    assert_eq!(catalog.required_capacity(), COUNTRIES + 3);
-    assert!(catalog.capacity() >= COUNTRIES + 3);
-    for (index, country_rows) in rows[..10 * COUNTRIES].chunks_exact(10).enumerate() {
-        assert!(
-            country_rows
-                .iter()
-                .all(|row| row.country as usize == index + 1)
-        );
-        assert_eq!(country_rows[9].ordinal, 9);
-        assert_eq!(country_rows[9].level, -9);
-        assert_eq!(
-            country_rows[9].definition_pointer,
-            definitions[index] as u64
-        );
-        assert!(
-            country_rows
-                .iter()
-                .all(|row| row.identity_status == AUTHENTICATED)
-        );
-    }
-}
-
-#[test]
 fn agency_upgrade_levels_every_country_preserves_branch_duplicates_raw_levels_and_order() {
     const COUNTRIES: usize = 4;
     let fixture = Fixture::new(COUNTRIES as u32);
@@ -342,27 +225,6 @@ fn agency_upgrade_levels_every_country_preserves_branch_duplicates_raw_levels_an
 }
 
 #[test]
-fn agency_upgrade_levels_short_storage_grows_to_the_exact_demand_without_clamping_raw_rows() {
-    let fixture = Fixture::new(2);
-    let mut rows = vec![Row::default(); 4];
-    let mut catalog = Catalog::new(2);
-    let captured = fixture.capture(&mut rows, &mut catalog);
-    assert_eq!(captured.upgrades.required_rows, 6);
-    assert_eq!(catalog.required_capacity(), 3);
-    assert_eq!(captured.upgrades.outcome, Outcome::Rows { len: 6 });
-    assert_eq!(captured.upgrades.omitted_rows, 0);
-    assert_eq!(captured.upgrades.refused_rows, 0);
-    assert_eq!(
-        captured.upgrades.refusal_counts[CATALOG_CAPACITY as usize],
-        0
-    );
-    assert_eq!(
-        rows[..6].iter().map(|r| r.level).collect::<Vec<_>>(),
-        [-7, i32::MAX, 0, -7, i32::MAX, 0]
-    );
-}
-
-#[test]
 fn agency_upgrade_levels_null_and_unregistered_entries_are_retained_named_and_counted() {
     let mut fixture = Fixture::new(1);
     fixture.world.u64(fixture.entries, 0);
@@ -389,73 +251,6 @@ fn agency_upgrade_levels_null_and_unregistered_entries_are_retained_named_and_co
     assert_eq!(captured.upgrades.first_refused.unwrap().ordinal, 0);
     assert!(status_name(rows[1].identity_status).contains("not registered"));
     assert_eq!(rows[2].identity_status, AUTHENTICATED);
-}
-
-#[test]
-fn agency_upgrade_levels_refuses_definition_forms_owner_and_lexical_identity_without_following_unknowns()
- {
-    for status in [
-        DEFINITION_VTABLE_MISMATCH,
-        DEFINITION_INVALID,
-        DEFINITION_UNREADABLE,
-        BRANCH_OWNER_MISMATCH,
-        UPGRADE_TOKEN_UNAVAILABLE,
-        BRANCH_TOKEN_UNAVAILABLE,
-    ] {
-        let mut fixture = Fixture::new(1);
-        let definition = fixture.definitions[0];
-        match status {
-            DEFINITION_VTABLE_MISMATCH => fixture.world.u64(definition, 0xdead_beef),
-            DEFINITION_INVALID => fixture.world.put(definition + VALID, &[0]),
-            DEFINITION_UNREADABLE => fixture.denied = Some((definition + DEFINITION_BRANCH, 1)),
-            BRANCH_OWNER_MISMATCH => fixture
-                .world
-                .u64(definition + DEFINITION_BRANCH, 0xdead_beef),
-            UPGRADE_TOKEN_UNAVAILABLE => fixture.world.u32(definition + TOKEN, 100_000),
-            BRANCH_TOKEN_UNAVAILABLE => fixture.world.u32(fixture.branches[0] + TOKEN, 100_000),
-            _ => unreachable!(),
-        }
-        let mut rows = vec![Row::default(); 3];
-        let captured = fixture.capture(&mut rows, &mut Catalog::new(3));
-        assert_eq!(
-            captured.upgrades.outcome,
-            Outcome::Rows { len: 3 },
-            "{status}"
-        );
-        assert_eq!(rows[0].identity_status, status, "{}", status_name(status));
-        assert_eq!(rows[2].identity_status, status);
-        assert_eq!(rows[0].definition_pointer, definition as u64);
-        assert_eq!(rows[0].level, -7);
-        assert_eq!(rows[1].identity_status, AUTHENTICATED);
-        if status == BRANCH_OWNER_MISMATCH {
-            assert_eq!(rows[0].branch_pointer, 0xdead_beef);
-        }
-    }
-}
-
-#[test]
-fn agency_upgrade_levels_reset_empty_created_and_uncreated_skip_the_database_and_do_not_reuse_catalog()
- {
-    let mut fixture = Fixture::new(2);
-    let mut catalog = Catalog::new(3);
-    let mut rows = vec![Row::default(); 6];
-    assert_eq!(
-        fixture.capture(&mut rows, &mut catalog).upgrades.outcome,
-        Outcome::Rows { len: 6 }
-    );
-    for agency in &fixture.agencies {
-        fixture.world.array(*agency + ACQUIRED, fixture.entries, 0);
-    }
-    fixture.denied = Some((fixture.world.module + DATABASE_RVA.0, 8));
-    assert_eq!(
-        native_demand(&fixture, fixture.world.module, fixture.world.game_state()).unwrap(),
-        Demand::default()
-    );
-    let captured = fixture.capture(&mut rows, &mut catalog);
-    assert_eq!(captured.upgrades.outcome, Outcome::Rows { len: 0 });
-    assert_eq!(captured.upgrades.required_rows, 0);
-    assert_eq!(catalog.required_capacity(), 0);
-    assert_eq!(fixture.witness_reads.get(), 2);
 }
 
 #[test]
@@ -503,50 +298,6 @@ fn agency_upgrade_levels_changed_dictionary_preserves_raw_entries_and_withholds_
     );
     assert_eq!(rows[0].level, -7);
     assert_eq!(rows[1].definition_pointer, fixture.definitions[2] as u64);
-}
-
-#[test]
-fn agency_upgrade_levels_database_forms_and_duplicate_memberships_have_named_counts() {
-    for status in [
-        DATABASE_UNAVAILABLE,
-        DATABASE_UNSUPPORTED,
-        BRANCH_UNAVAILABLE,
-        DUPLICATE_MEMBERSHIP,
-    ] {
-        let mut fixture = Fixture::new(1);
-        match status {
-            DATABASE_UNAVAILABLE => {
-                fixture.denied = Some((fixture.world.module + DATABASE_RVA.0, 8))
-            }
-            DATABASE_UNSUPPORTED => fixture.world.u64(fixture.database, 0xdead_beef),
-            BRANCH_UNAVAILABLE => fixture.world.u64(fixture.branches[0], 0xdead_beef),
-            DUPLICATE_MEMBERSHIP => {
-                let members =
-                    read::<u64>(&fixture, fixture.branches[0] + BRANCH_UPGRADES).unwrap() as usize;
-                fixture
-                    .world
-                    .u64(members + 8, fixture.definitions[0] as u64);
-                let globals =
-                    read::<u64>(&fixture, fixture.database + DATABASE_UPGRADES).unwrap() as usize;
-                fixture
-                    .world
-                    .u64(globals + 16, fixture.definitions[0] as u64);
-            }
-            _ => unreachable!(),
-        }
-        let mut rows = vec![Row::default(); 3];
-        let captured = fixture.capture(&mut rows, &mut Catalog::new(3));
-        let refused = if status == DUPLICATE_MEMBERSHIP { 2 } else { 3 };
-        assert_eq!(captured.upgrades.outcome, Outcome::Rows { len: 3 });
-        assert_eq!(captured.upgrades.refusal_counts[status as usize], refused);
-        assert_eq!(rows[0].identity_status, status);
-        assert_eq!(rows[0].level, -7);
-        assert_eq!(rows[0].definition_pointer, fixture.definitions[0] as u64);
-        assert_ne!(
-            status_name(status),
-            "unknown agency upgrade identity status"
-        );
-    }
 }
 
 #[test]

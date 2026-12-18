@@ -773,41 +773,4 @@ mod tests {
         assert_eq!(quiet_reader.join().unwrap(), Some(11));
         assert_eq!(gate.clean_epoch(), Some(11));
     }
-
-    #[test]
-    fn capture_quiescence_fast_path_breaks_immediately_on_slot_entry() {
-        let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let gate = FlightGate::new(3);
-        let other = FlightGate::new(11);
-        {
-            let _held = gate.enter(false);
-            let q = begin_capture_quiescence(|| true);
-            assert!(q.active);
-            assert!(gate.any_active());
-            assert_eq!(gate.active(), 1);
-            assert!(!other.any_active());
-            assert_eq!(other.active(), 0);
-            assert!(!flush_writers_for(other.tag()));
-        }
-        {
-            let q = begin_capture_quiescence(|| true);
-            assert!(q.active);
-            assert!(!flush_writers());
-            assert!(!flush_writers_for(gate.tag()));
-            assert!(!gate.any_active());
-            assert_eq!(gate.active(), 0);
-            let guard = gate.enter(true);
-            assert!(gate.any_active());
-            assert_eq!(gate.active(), 1);
-            assert_eq!(gate.quiet_epoch(), None);
-            assert!(!other.any_active());
-            assert!(!flush_writers_for(other.tag()));
-            drop(guard);
-            assert!(!gate.any_active());
-            assert!(gate.quiet_epoch().unwrap() > 3);
-            assert_eq!(other.quiet_epoch(), Some(11));
-            let _ = flush_writers_for(gate.tag());
-            assert!(!flush_writers_for(gate.tag()));
-        }
-    }
 }

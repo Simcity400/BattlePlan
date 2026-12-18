@@ -4,7 +4,7 @@ use std::io;
 use content_reader_layers::{ResolvedLayers, content::normalize_relative};
 use content_reader_parser::fields::invalid;
 use crate::movement::terrain::TerrainDatabase;
-use content_reader_key_names::terrain::DefaultMap;
+use crate::terrain::DefaultMap;
 
 pub(crate) struct TerrainCosts {
     width: i32,

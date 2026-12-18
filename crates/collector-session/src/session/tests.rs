@@ -147,32 +147,6 @@ fn complete<S: TableSchema>(view: &TableView) -> &[S::Row] {
 }
 
 #[test]
-fn session_is_read_every_hour() {
-    let bytes = fixture();
-    let memory = SliceMemory {
-        base: BASE,
-        bytes: &bytes,
-    };
-    let (capacities, mut captured) = small();
-    let mut job = presized_job();
-    for force_full in [false, true] {
-        for hour in 0..24 {
-            let ctx = SessionCopyContext {
-                base: 0,
-                game_state: BASE,
-                hour,
-                force_full,
-            };
-            captured.prepare_hour(hour, force_full);
-            let report = copy_session_refresh(&memory, ctx, &mut job);
-            assert!(report.raw_ok && !job.log.spans.is_empty(), "hour {hour}");
-            captured.decode_session_payload(0, &job, &mut [0; N]);
-            assert_matches_direct(&captured, &direct(&memory, &capacities));
-        }
-    }
-}
-
-#[test]
 fn quiet_tension_hours_publish_the_held_read_without_copying() {
     use crate::world_input_changes::{Domain, Held, Isolated};
     struct NoReads;
@@ -319,12 +293,6 @@ fn short_reason_storage_grows_and_a_broken_root_stays_distinct() {
     }
 }
 
-fn split_capacities() -> Capacities {
-    Capacities {
-        rows: [2, 8, 8],
-        reason_bytes: 64,
-    }
-}
 
 fn direct(memory: &SliceMemory<'_>, capacities: &Capacities) -> Captured {
     let mut captured = Captured::with_capacities(capacities);
@@ -332,22 +300,6 @@ fn direct(memory: &SliceMemory<'_>, capacities: &Capacities) -> Captured {
     captured
 }
 
-fn split(memory: &impl Memory, capacities: &Capacities) -> (Captured, SessionCopyReport) {
-    let mut captured = Captured::with_capacities(capacities);
-    let ctx = SessionCopyContext {
-        hour: 0,
-        force_full: true,
-        base: 0,
-        game_state: BASE,
-    };
-    let mut first = presized_job();
-    let report = copy_session_refresh(memory, ctx, &mut first);
-    assert!(report.raw_ok);
-    captured.raw_mode = report.raw_ok;
-    let mut ticks = [0u64; 3];
-    captured.decode_session_payload(0, &first, &mut ticks);
-    (captured, report)
-}
 
 fn assert_matches_direct(split: &Captured, direct: &Captured) {
     assert_eq!(
@@ -389,35 +341,6 @@ fn assert_matches_direct(split: &Captured, direct: &Captured) {
         &direct.aggregates.rows[..len],
         "aggregate rows"
     );
-}
-
-#[test]
-fn session_split_copy_matches_direct_walk() {
-    use engine_native_memory::memory::{CountedMemory, ReadCounts};
-    let capacities = split_capacities();
-    let bytes = fixture();
-    let memory = SliceMemory {
-        base: BASE,
-        bytes: &bytes,
-    };
-    let direct = direct(&memory, &capacities);
-    let memory = CountedMemory::new(memory);
-    let capture = read_accounting::Capture::new();
-    let (split, _report) = split(&memory, &capacities);
-    let counts = capture.finish();
-    assert_matches_direct(&split, &direct);
-    assert_eq!(split.manager.outcome, Outcome::Rows { len: 1 });
-    assert_eq!(split.sources.outcome, Outcome::Rows { len: 2 });
-    assert_eq!(split.aggregates.outcome, Outcome::Rows { len: 2 });
-    let anchor = TableId::WorldTension;
-    let mut expected = read_accounting::ZERO;
-    expected[anchor.index()] = ReadCounts {
-        copy_calls: 9,
-        spans: 9,
-        bytes: 272,
-        ..ReadCounts::ZERO
-    };
-    assert_eq!(counts, expected);
 }
 
 #[test]

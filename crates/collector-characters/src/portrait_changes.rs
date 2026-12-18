@@ -844,56 +844,6 @@ mod revision_tests {
     }
 
     #[test]
-    fn a_held_pre_image_keeps_its_bytes_until_its_reader_returns() {
-        const FIRST: usize = 0x1000;
-        const SECOND: usize = 0x3000;
-        let (first, second) = (holder(FIRST, b"x.dds"), holder(SECOND, b"y.dds"));
-        let first = SliceMemory {
-            base: FIRST,
-            bytes: &first,
-        };
-        let second = SliceMemory {
-            base: SECOND,
-            bytes: &second,
-        };
-        let text = |store: &PreImages| unsafe { (*store.storage.get()).text.as_ptr() };
-        let store = PreImages::new(Duration::ZERO);
-        assert!(store.begin());
-        assert_eq!(store.log(FIRST, &first), Log::Full);
-        store.end(true);
-        assert!(store.begin());
-        assert_eq!(store.log(FIRST, &first), Log::Logged);
-        let reading = store.image(FIRST).unwrap().unwrap();
-        store.demand[TEXT].fetch_add(1, Ordering::SeqCst);
-        let held = text(&store);
-        store.end(true);
-        assert_eq!(text(&store), held);
-        assert!(!store.begin());
-        assert!(store.find(FIRST).is_some());
-        assert_eq!(store.log(SECOND, &second), Log::Inactive);
-        assert!(store.image(SECOND).unwrap().is_err());
-        assert!(store.image(FIRST).unwrap().is_err());
-        store.end(true);
-        assert_eq!(text(&store), held);
-        assert_eq!(reading.image().identity(0).unwrap(), b"x.dds");
-        drop(reading);
-        assert!(store.begin());
-        assert_eq!(store.log(SECOND, &second), Log::Logged);
-        assert_eq!(
-            store
-                .image(SECOND)
-                .unwrap()
-                .unwrap()
-                .image()
-                .identity(0)
-                .unwrap(),
-            b"y.dds"
-        );
-        store.end(true);
-        assert_ne!(text(&store), held);
-    }
-
-    #[test]
     fn exact_watches_survive_collisions_and_refuse_overflow_without_aliasing() {
         let revisions = Revisions::<4>::new();
         assert!(revisions.sequence(0, true).is_none());

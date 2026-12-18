@@ -21,7 +21,7 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
     name: cache ${{ matrix.cache }}
-    runs-on: ${{ fromJSON('{"rust-linux":"ubuntu-24.04","rust-linux-clippy":"ubuntu-24.04"}')[matrix.cache] || 'windows-latest' }}
+    runs-on: ${{ fromJSON('{"rust-linux":"ubuntu-24.04","rust-linux-clippy":"ubuntu-24.04","rust-test-cross":"ubuntu-24.04"}')[matrix.cache] || 'windows-latest' }}
     timeout-minutes: 300
     concurrency:
       group: rust-cache-${{ matrix.cache }}
@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cache: [rust-clippy, rust-linux, rust-linux-clippy, rust-test, group-rust]
+        cache: [rust-clippy, rust-linux, rust-linux-clippy, rust-test-cross, group-rust]
     steps:
       - if: runner.os == 'Windows'
         shell: powershell
@@ -48,13 +48,18 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'Linux' && !endsWith(matrix.cache, '-cross')
         shell: bash
         run: |
           rustup toolchain install &
           pid_rust=$!
           tools/linux-setup.sh --build
           wait "$pid_rust"
+      - if: endsWith(matrix.cache, '-cross')
+        uses: ./.github/actions/xwin
+        with:
+          export-env: 'true'
+          downloaded-sdk: 'true'
       - if: runner.os != 'Linux'
         run: rustup toolchain install
       - uses: actions/cache/restore@v6

@@ -18,6 +18,7 @@ workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
-content-reader-politics.workspace = true
 content-reader-script.workspace = true
 serde = { workspace = true, features = ["derive"] }
+content-reader-defines.workspace = true
+content-reader-map.workspace = true

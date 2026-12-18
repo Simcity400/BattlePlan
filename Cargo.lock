@@ -217,23 +217,14 @@ dependencies = [
  "blake3",
  "catalogue",
  "chrome-controls",
- "content-reader-gfx",
  "content-reader-image",
- "content-reader-key-names",
  "content-reader-layers",
- "content-reader-military",
- "content-reader-parser",
  "content-reader-settings",
  "dashboard-base",
  "dashboard-core",
- "dashboard-effects",
- "dashboard-text",
  "dataset",
  "egui",
- "egui-wgpu",
- "engine-executable",
  "engine-heap",
- "game-model",
  "native-air",
  "notify",
  "platform",
@@ -245,8 +236,6 @@ dependencies = [
  "replay",
  "replay-data",
  "replay-files",
- "replay-frame",
- "replay-recording",
  "replay-settings",
  "rfd",
  "same-file",
@@ -256,13 +245,10 @@ dependencies = [
  "scene-text",
  "serde",
  "serde_json",
- "shader-pipeline",
  "timeline",
  "unheld",
  "video-export",
  "viewer",
- "viewer-audio",
- "viewer-runtime",
  "views",
  "wgpu",
  "widget-core",
@@ -296,7 +282,6 @@ dependencies = [
  "catalogue",
  "chrome-controls",
  "content-reader-gfx",
- "content-reader-image",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-military",
@@ -310,8 +295,6 @@ dependencies = [
  "egui",
  "engine-executable",
  "game-model",
- "native-air",
- "native-economy",
  "native-land",
  "native-naval",
  "native-politics",
@@ -319,7 +302,6 @@ dependencies = [
  "native-research",
  "native-wars",
  "native-world",
- "platform",
  "playback-clock",
  "recorder-forms",
  "recording",
@@ -331,13 +313,11 @@ dependencies = [
  "replay-files",
  "replay-frame",
  "replay-recording",
- "replay-settings",
  "rfd",
  "same-file",
  "scene-marks",
  "scene-render",
  "scene-style",
- "scene-text",
  "serde",
  "serde_json",
  "unheld",
@@ -346,7 +326,6 @@ dependencies = [
  "wgpu",
  "widget-core",
  "widget-data",
- "widget-models",
  "windows-sys 0.61.2",
 ]
 
@@ -366,7 +345,6 @@ dependencies = [
  "native-world",
  "scene-marks",
  "scene-style",
- "viewer",
  "views",
  "widget-core",
  "widget-data",
@@ -416,26 +394,19 @@ dependencies = [
  "content-reader-weather",
  "dashboard-base",
  "dashboard-core",
- "dashboard-effects",
  "dashboard-engine",
- "dashboard-text",
  "dataset",
  "egui",
- "egui-wgpu",
  "egui-winit",
- "engine-executable",
  "engine-heap",
  "game-model",
  "job-priority",
  "libc",
- "native-air",
  "native-land",
  "native-naval",
- "notify",
  "platform",
  "playback-clock",
  "png",
- "pollster",
  "recorder-forms",
  "recording",
  "recording-facts",
@@ -444,9 +415,7 @@ dependencies = [
  "replay-data",
  "replay-files",
  "replay-frame",
- "replay-recording",
  "replay-settings",
- "rfd",
  "same-file",
  "scene-controls",
  "scene-marks",
@@ -460,7 +429,6 @@ dependencies = [
  "unheld",
  "video-export",
  "viewer",
- "viewer-audio",
  "viewer-runtime",
  "views",
  "wgpu",
@@ -486,49 +454,30 @@ dependencies = [
  "app-update",
  "blake3",
  "catalogue",
- "content-reader-gfx",
- "content-reader-image",
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
- "content-reader-military",
- "content-reader-parser",
  "dashboard-base",
  "dashboard-core",
- "dashboard-effects",
  "dashboard-engine",
  "dashboard-host",
- "dashboard-text",
  "dataset",
  "egui",
- "egui-wgpu",
  "egui-winit",
  "engine-executable",
  "engine-heap",
  "game-model",
- "libc",
  "native-air",
- "native-diplomacy",
- "native-economy",
- "native-intelligence",
  "native-land",
- "native-naval",
- "native-players",
- "native-politics",
- "native-production",
  "native-research",
- "native-wars",
- "native-world",
- "notify",
  "platform",
  "playback-clock",
  "png",
- "pollster",
  "recorder",
  "recorder-derive",
  "recorder-forms",
  "recorder-replay",
  "recording",
- "recording-facts",
  "recording-format",
  "replay",
  "replay-capture-spool",
@@ -536,26 +485,18 @@ dependencies = [
  "replay-files",
  "replay-frame",
  "replay-live",
- "replay-recording",
  "replay-settings",
- "rfd",
- "same-file",
  "scene-marks",
  "scene-render",
  "scene-style",
  "scene-text",
  "serde",
  "serde_json",
- "shader-pipeline",
  "synthetic-game",
- "taffy",
  "timeline",
- "unheld",
  "video-export",
  "viewer",
- "viewer-audio",
  "viewer-chrome",
- "viewer-runtime",
  "viewer-tooltip",
  "views",
  "wgpu",
@@ -1167,7 +1108,7 @@ dependencies = [
  "scene-controls",
  "scene-marks",
  "scene-style",
- "widget-core",
+ "widget-data",
 ]
 
 [[package]]
@@ -1287,7 +1228,6 @@ dependencies = [
  "engine-allocation",
  "engine-characters",
  "engine-executable",
- "engine-mutations",
  "engine-native",
  "engine-native-intelligence",
  "engine-native-land",
@@ -1297,7 +1237,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1324,7 +1263,6 @@ dependencies = [
  "engine-air-history",
  "engine-allocation",
  "engine-deployment",
- "engine-events",
  "engine-executable",
  "engine-map-air",
  "engine-mutations",
@@ -1371,7 +1309,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1388,7 +1325,6 @@ dependencies = [
  "collector-memory",
  "collector-primitives",
  "collector-projection",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-air-history",
@@ -1402,7 +1338,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1421,7 +1356,6 @@ dependencies = [
  "collector-observers",
  "collector-primitives",
  "collector-projection",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-air-history",
@@ -1437,7 +1371,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1464,7 +1397,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.61.2",
 ]
@@ -1493,7 +1425,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1613,7 +1544,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1693,7 +1623,6 @@ dependencies = [
  "collector-observers",
  "collector-primitives",
  "collector-projection",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-allocation",
@@ -1765,7 +1694,6 @@ dependencies = [
  "collector-primitives",
  "collector-projection",
  "collector-raw",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-allocation",
@@ -1786,7 +1714,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1819,13 +1746,11 @@ dependencies = [
  "engine-native-parts",
  "engine-native-politics",
  "engine-naval-history",
- "engine-occupation",
  "engine-stability",
  "replay-data",
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1865,7 +1790,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -1938,7 +1862,6 @@ dependencies = [
  "engine-allocation",
  "engine-deployment",
  "engine-executable",
- "engine-land-inputs",
  "engine-mutations",
  "engine-native",
  "engine-native-air",
@@ -2042,7 +1965,6 @@ dependencies = [
  "collector-memory",
  "collector-primitives",
  "collector-projection",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-allocation",
@@ -2057,7 +1979,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2070,7 +1991,6 @@ dependencies = [
  "collector-extended-support",
  "collector-memory",
  "collector-primitives",
- "collector-status",
  "collector-test-support",
  "engine-allocation",
  "engine-executable",
@@ -2153,7 +2073,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2172,7 +2091,6 @@ dependencies = [
  "collector-observers",
  "collector-primitives",
  "collector-projection",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-allocation",
@@ -2196,7 +2114,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2242,7 +2159,6 @@ dependencies = [
  "engine-sites",
  "retour",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2341,7 +2257,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.61.2",
 ]
@@ -2376,7 +2291,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2400,7 +2314,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.61.2",
 ]
@@ -2413,7 +2326,6 @@ dependencies = [
  "collector-lifetime",
  "collector-memory",
  "collector-primitives",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-allocation",
@@ -2438,7 +2350,6 @@ dependencies = [
  "collector-hooks",
  "collector-memory",
  "collector-primitives",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-allocation",
@@ -2527,7 +2438,6 @@ dependencies = [
  "replay-data",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2560,7 +2470,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2597,7 +2506,6 @@ dependencies = [
  "engine-fixed-layout",
  "engine-native-land",
  "engine-native-memory",
- "engine-research",
  "replay-data",
  "replay-derive",
  "replay-frame",
@@ -2650,7 +2558,6 @@ dependencies = [
  "collector-model-inputs",
  "collector-primitives",
  "collector-projection",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-allocation",
@@ -2667,7 +2574,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2699,7 +2605,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2736,7 +2641,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2791,7 +2695,6 @@ dependencies = [
  "collector-memory",
  "collector-naval-management",
  "collector-primitives",
- "collector-status",
  "collector-test-support",
  "collector-timing",
  "engine-allocation",
@@ -2804,7 +2707,6 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-identity",
- "serde",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -2852,7 +2754,6 @@ version = "0.1.0"
 dependencies = [
  "collector-naval-movement",
  "collector-primitives",
- "collector-status",
  "collector-test-support",
  "engine-allocation",
  "engine-executable",
@@ -2865,7 +2766,6 @@ dependencies = [
  "replay-data",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.61.2",
 ]
@@ -2916,7 +2816,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.61.2",
 ]
@@ -3050,7 +2949,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3125,7 +3023,6 @@ dependencies = [
  "engine-native-memory",
  "engine-native-naval",
  "engine-native-parts",
- "engine-native-politics",
  "engine-sites",
  "replay-capture-spool",
  "replay-data",
@@ -3133,7 +3030,6 @@ dependencies = [
  "replay-identity",
  "replay-recording",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3159,7 +3055,6 @@ dependencies = [
  "engine-executable",
  "engine-focus",
  "engine-land-inputs",
- "engine-mutations",
  "engine-native",
  "engine-native-land",
  "engine-native-memory",
@@ -3171,7 +3066,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3197,7 +3091,6 @@ dependencies = [
 name = "collector-production"
 version = "0.1.0"
 dependencies = [
- "blake3",
  "collector-certificates",
  "collector-hooks",
  "collector-lifetime",
@@ -3260,7 +3153,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3322,7 +3214,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3359,7 +3250,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3393,7 +3283,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3484,7 +3373,6 @@ dependencies = [
  "collector-session",
  "collector-ship-models",
  "collector-slow-tables",
- "collector-snapshots",
  "collector-spool",
  "collector-stability",
  "collector-states",
@@ -3524,7 +3412,6 @@ dependencies = [
  "engine-equipment",
  "engine-events",
  "engine-executable",
- "engine-fixed-layout",
  "engine-fuel",
  "engine-intelligence",
  "engine-land-inputs",
@@ -3542,15 +3429,10 @@ dependencies = [
  "engine-occupation",
  "engine-peace",
  "engine-production",
- "engine-raid-inputs",
  "engine-railways",
  "engine-research",
- "engine-resources",
  "engine-scripts",
  "engine-sites",
- "engine-stability",
- "engine-visibility",
- "proc-macro2",
  "recorder-derive-framework",
  "recorder-replay",
  "replay",
@@ -3566,7 +3448,6 @@ dependencies = [
  "serde_json",
  "smallvec",
  "syn 3.0.5",
- "synthetic-game",
  "test-unify",
  "widget-models",
  "windows-sys 0.52.0",
@@ -3600,7 +3481,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3636,7 +3516,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3671,7 +3550,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3826,7 +3704,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3926,7 +3803,6 @@ dependencies = [
  "replay-data",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.61.2",
 ]
@@ -3963,7 +3839,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -3997,7 +3872,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -4031,7 +3905,6 @@ dependencies = [
  "replay-frame",
  "replay-identity",
  "serde",
- "serde_json",
  "test-unify",
  "windows-sys 0.52.0",
  "windows-sys 0.61.2",
@@ -4110,11 +3983,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "content-art"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "content-reader-defines",
+ "content-reader-equipment-graphics",
+ "content-reader-gfx",
+ "content-reader-gui",
+ "content-reader-image",
+ "content-reader-key-names",
+ "content-reader-layers",
+ "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-military",
+ "content-reader-parser",
+ "content-reader-script",
+ "dashboard-text",
+ "dataset",
+ "engine-executable",
+ "recording-facts",
+ "replay-data",
+ "replay-frame",
+ "replay-spool",
+ "serde",
+]
+
+[[package]]
 name = "content-reader-abilities"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-map",
  "content-reader-parser",
  "content-reader-script",
 ]
@@ -4123,6 +4025,7 @@ dependencies = [
 name = "content-reader-country-names"
 version = "0.1.0"
 dependencies = [
+ "content-reader-country-tags",
  "content-reader-localisation",
  "replay-data",
  "replay-frame",
@@ -4130,18 +4033,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "content-reader-country-tags"
+version = "0.1.0"
+dependencies = [
+ "replay-data",
+ "replay-frame",
+]
+
+[[package]]
+name = "content-reader-define-values"
+version = "0.1.0"
+dependencies = [
+ "content-reader-parser",
+ "mlua",
+]
+
+[[package]]
 name = "content-reader-defines"
 version = "0.1.0"
 dependencies = [
+ "content-reader-define-values",
  "content-reader-layers",
- "mlua",
 ]
 
 [[package]]
 name = "content-reader-division-names"
 version = "0.1.0"
 dependencies = [
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
@@ -4171,6 +4089,7 @@ dependencies = [
 name = "content-reader-events"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -4203,7 +4122,7 @@ dependencies = [
 name = "content-reader-gui"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
+ "content-reader-define-values",
  "content-reader-image",
  "content-reader-layers",
  "content-reader-parser",
@@ -4218,7 +4137,6 @@ name = "content-reader-image"
 version = "0.1.0"
 dependencies = [
  "image",
- "png",
  "sha2",
 ]
 
@@ -4226,7 +4144,7 @@ dependencies = [
 name = "content-reader-key-names"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
+ "content-reader-define-values",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
@@ -4270,9 +4188,8 @@ dependencies = [
 name = "content-reader-map"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
+ "content-reader-define-values",
  "content-reader-image",
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
@@ -4284,7 +4201,6 @@ dependencies = [
 name = "content-reader-mesh"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-script",
@@ -4297,10 +4213,11 @@ dependencies = [
 name = "content-reader-military"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-map",
  "content-reader-parser",
- "content-reader-politics",
  "content-reader-script",
  "serde",
 ]
@@ -4346,17 +4263,15 @@ dependencies = [
 name = "content-reader-province-area"
 version = "0.1.0"
 dependencies = [
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
- "content-reader-parser",
 ]
 
 [[package]]
 name = "content-reader-raids"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
+ "content-reader-country-tags",
  "content-reader-defines",
  "content-reader-division-names",
  "content-reader-key-names",
@@ -4384,11 +4299,11 @@ name = "content-reader-save"
 version = "0.1.0"
 dependencies = [
  "content-reader-defines",
+ "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
  "content-reader-parser",
  "content-reader-save-core",
- "content-reader-script",
  "content-reader-states",
  "replay-data",
 ]
@@ -4396,11 +4311,6 @@ dependencies = [
 [[package]]
 name = "content-reader-save-core"
 version = "0.1.0"
-dependencies = [
- "content-reader-key-names",
- "content-reader-layers",
- "content-reader-map",
-]
 
 [[package]]
 name = "content-reader-script"
@@ -4417,6 +4327,7 @@ dependencies = [
 name = "content-reader-scripted-localisation"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -4434,7 +4345,6 @@ dependencies = [
  "content-reader-script",
  "engine-executable",
  "serde",
- "serde_json",
  "windows-sys 0.61.2",
 ]
 
@@ -4454,6 +4364,7 @@ dependencies = [
 name = "content-reader-state-categories"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -4464,10 +4375,8 @@ dependencies = [
 name = "content-reader-states"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
- "content-reader-key-names",
+ "content-reader-define-values",
  "content-reader-layers",
- "content-reader-map",
  "content-reader-parser",
  "content-reader-script",
  "serde",
@@ -4485,6 +4394,7 @@ dependencies = [
 name = "content-reader-wargoals"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
@@ -4495,12 +4405,12 @@ dependencies = [
 name = "content-reader-weather"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
- "content-reader-politics",
  "content-reader-regions",
  "content-reader-script",
  "replay-data",
@@ -4684,16 +4594,14 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 name = "dashboard-base"
 version = "0.1.0"
 dependencies = [
- "blake3",
+ "content-art",
  "content-reader-defines",
- "content-reader-equipment-graphics",
  "content-reader-gfx",
  "content-reader-gui",
  "content-reader-image",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
- "content-reader-map",
  "content-reader-military",
  "content-reader-parser",
  "content-reader-script",
@@ -4701,9 +4609,7 @@ dependencies = [
  "dashboard-core",
  "dashboard-effects",
  "dashboard-text",
- "dataset",
  "engine-executable",
- "game-model",
  "platform",
  "recorder-derive",
  "recording-facts",
@@ -4711,8 +4617,8 @@ dependencies = [
  "replay-data",
  "replay-frame",
  "replay-live",
- "replay-spool",
  "serde",
+ "synthetic-game",
  "uuid",
 ]
 
@@ -4720,21 +4626,15 @@ dependencies = [
 name = "dashboard-core"
 version = "0.1.0"
 dependencies = [
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-parser",
- "content-reader-script",
  "content-reader-settings",
  "engine-allocation",
  "engine-executable",
  "platform",
- "replay-capture-spool",
- "replay-data",
- "replay-frame",
  "replay-settings",
  "serde",
  "serde_json",
- "synthetic-game",
 ]
 
 [[package]]
@@ -4779,15 +4679,9 @@ dependencies = [
  "job-priority",
  "platform",
  "rayon",
- "recorder-forms",
  "recording",
- "recording-facts",
- "recording-identities",
- "replay-columnar",
- "replay-data",
  "scene-marks",
  "timeline",
- "unheld",
  "views",
  "widget-core",
  "widget-models",
@@ -4799,9 +4693,7 @@ version = "0.1.0"
 dependencies = [
  "dashboard-engine",
  "dataset",
- "platform",
  "scene-marks",
- "unheld",
  "views",
  "widget-core",
  "widget-models",
@@ -4813,8 +4705,6 @@ version = "0.1.0"
 dependencies = [
  "dataset",
  "job-priority",
- "platform",
- "rayon",
  "recorder-forms",
  "recording",
  "recording-facts",
@@ -4822,9 +4712,7 @@ dependencies = [
  "recording-line",
  "replay-columnar",
  "replay-data",
- "scene-marks",
  "timeline",
- "unheld",
  "views",
  "widget-data",
 ]
@@ -4860,14 +4748,12 @@ dependencies = [
  "engine-executable",
  "game-base",
  "job-priority",
- "platform",
  "png",
  "replay-data",
  "replay-derive",
  "replay-frame",
  "replay-spool",
  "serde",
- "serde_json",
  "shader-pipeline",
  "windows-sys 0.61.2",
 ]
@@ -4890,7 +4776,6 @@ dependencies = [
  "rayon",
  "replay-columnar",
  "replay-data",
- "replay-recording",
  "scene-marks",
  "scene-style",
  "timeline",
@@ -5371,7 +5256,6 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "engine-executable",
- "engine-native-air",
  "engine-native-memory",
  "engine-native-parts",
  "synthetic-game",
@@ -5405,7 +5289,6 @@ dependencies = [
  "engine-native-parts",
  "engine-sites",
  "game-base",
- "replay-spool",
  "test-unify",
 ]
 
@@ -5492,7 +5375,6 @@ version = "0.1.0"
 dependencies = [
  "engine-allocation",
  "engine-deployment",
- "engine-events",
  "engine-executable",
  "engine-focus",
  "engine-native",
@@ -5526,7 +5408,6 @@ dependencies = [
  "engine-native-politics",
  "engine-sites",
  "game-base",
- "replay-spool",
  "test-unify",
 ]
 
@@ -5667,7 +5548,6 @@ dependencies = [
  "engine-reference-values",
  "engine-sites",
  "game-base",
- "replay-spool",
  "test-unify",
 ]
 
@@ -5704,7 +5584,6 @@ dependencies = [
  "engine-allocation",
  "engine-dlc-features",
  "engine-executable",
- "engine-land-inputs",
  "engine-native",
  "engine-native-land",
  "engine-native-memory",
@@ -5712,7 +5591,6 @@ dependencies = [
  "engine-scripts",
  "engine-sites",
  "game-base",
- "replay-spool",
  "test-unify",
 ]
 
@@ -5825,7 +5703,6 @@ dependencies = [
  "engine-native-parts",
  "engine-sites",
  "game-base",
- "replay-spool",
  "test-unify",
 ]
 
@@ -6166,7 +6043,8 @@ dependencies = [
 name = "game-base"
 version = "0.1.0"
 dependencies = [
- "replay-spool",
+ "replay-spool-core",
+ "replay-spool-derive",
 ]
 
 [[package]]
@@ -6967,7 +6845,6 @@ checksum = "dae608c151f68243f2b000364e1f7b186d9c29845f7d2d85bd31b9ad77ad552b"
 name = "map-content"
 version = "0.1.0"
 dependencies = [
- "content-reader-country-names",
  "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-image",
@@ -6978,13 +6855,11 @@ dependencies = [
  "content-reader-military",
  "content-reader-parser",
  "content-reader-politics",
- "content-reader-regions",
  "content-reader-script",
  "content-reader-sound",
  "content-reader-states",
  "content-witness",
  "dashboard-text",
- "product-codec",
  "sha2",
  "viewer-audio",
  "viewer-foundation",
@@ -7004,27 +6879,18 @@ name = "map-products"
 version = "0.1.0"
 dependencies = [
  "content-reader-defines",
- "content-reader-equipment-graphics",
  "content-reader-image",
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",
- "content-reader-military",
  "content-reader-parser",
- "content-reader-politics",
  "content-reader-regions",
- "content-reader-script",
- "content-reader-sound",
- "content-reader-states",
- "content-witness",
  "dashboard-text",
  "map-content",
  "map-display-data",
  "map-snow",
  "replay-data",
  "replay-frame",
- "sha2",
  "viewer-audio",
  "viewer-borders",
  "viewer-buildings",
@@ -7256,10 +7122,12 @@ dependencies = [
 name = "native-air"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
+ "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
  "dataset",
@@ -7339,7 +7207,6 @@ version = "0.1.0"
 dependencies = [
  "dataset",
  "game-model",
- "replay-data",
  "views",
  "widget-data",
  "widget-models",
@@ -8400,6 +8267,7 @@ dependencies = [
 name = "recorder"
 version = "0.1.0"
 dependencies = [
+ "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
@@ -8438,7 +8306,6 @@ dependencies = [
  "serde",
  "serde_json",
  "windows-sys 0.61.2",
- "zstd",
 ]
 
 [[package]]
@@ -8658,7 +8525,6 @@ dependencies = [
 name = "recorder-metrics"
 version = "0.1.0"
 dependencies = [
- "engine-allocation",
  "replay",
  "replay-data",
  "replay-frame",
@@ -8691,14 +8557,12 @@ dependencies = [
  "content-reader-layers",
  "content-reader-map",
  "content-reader-military",
- "content-reader-parser",
  "content-reader-raids",
  "content-reader-regions",
  "content-reader-save",
  "content-reader-script",
  "content-reader-weather",
  "engine-executable",
- "engine-native-naval",
  "engine-native-parts",
  "recorder-oracle-air",
  "recorder-oracle-air-ledger",
@@ -8756,7 +8620,6 @@ dependencies = [
 name = "recorder-oracle-air"
 version = "0.1.0"
 dependencies = [
- "content-reader-parser",
  "content-reader-save",
  "recorder-oracle-support",
  "replay-data",
@@ -8769,7 +8632,6 @@ name = "recorder-oracle-air-ledger"
 version = "0.1.0"
 dependencies = [
  "content-reader-key-names",
- "content-reader-parser",
  "content-reader-regions",
  "content-reader-save",
  "engine-air-history",
@@ -8794,12 +8656,10 @@ dependencies = [
 name = "recorder-oracle-characters"
 version = "0.1.0"
 dependencies = [
- "content-reader-layers",
  "content-reader-military",
  "content-reader-parser",
  "content-reader-save",
  "engine-native",
- "engine-native-memory",
  "recorder-oracle-support",
  "replay-data",
  "replay-frame",
@@ -8811,7 +8671,6 @@ version = "0.1.0"
 dependencies = [
  "content-reader-parser",
  "content-reader-save",
- "engine-native-memory",
  "recorder-oracle-support",
  "replay-data",
  "replay-frame",
@@ -8837,7 +8696,6 @@ version = "0.1.0"
 dependencies = [
  "content-reader-parser",
  "content-reader-save",
- "content-reader-script",
  "engine-native-naval",
  "engine-native-parts",
  "engine-resources",
@@ -8854,7 +8712,6 @@ dependencies = [
  "content-reader-defines",
  "content-reader-key-names",
  "content-reader-save",
- "engine-native-parts",
  "recorder-oracle-support",
  "replay-data",
  "replay-frame",
@@ -8884,10 +8741,7 @@ dependencies = [
 name = "recorder-oracle-economy"
 version = "0.1.0"
 dependencies = [
- "content-reader-parser",
  "content-reader-save",
- "engine-air-history",
- "engine-production",
  "recorder-oracle-fuel-demand",
  "recorder-oracle-support",
  "replay-data",
@@ -8933,7 +8787,6 @@ version = "0.1.0"
 dependencies = [
  "content-reader-key-names",
  "content-reader-save",
- "content-reader-script",
  "recorder-oracle-support",
  "replay-data",
  "replay-frame",
@@ -8975,11 +8828,8 @@ dependencies = [
 name = "recorder-oracle-governance"
 version = "0.1.0"
 dependencies = [
- "content-reader-layers",
  "content-reader-parser",
- "content-reader-politics",
  "content-reader-save",
- "content-reader-script",
  "engine-research",
  "recorder-oracle-support",
  "replay-data",
@@ -8990,9 +8840,7 @@ dependencies = [
 name = "recorder-oracle-intel"
 version = "0.1.0"
 dependencies = [
- "content-reader-layers",
  "content-reader-military",
- "content-reader-parser",
  "content-reader-save",
  "engine-intelligence",
  "engine-native-intelligence",
@@ -9012,7 +8860,6 @@ dependencies = [
  "replay",
  "replay-data",
  "replay-frame",
- "serde_json",
 ]
 
 [[package]]
@@ -9071,9 +8918,6 @@ version = "0.1.0"
 dependencies = [
  "content-reader-save",
  "engine-native",
- "engine-native-memory",
- "engine-native-naval",
- "engine-native-parts",
  "recorder-oracle-support",
  "replay-data",
  "replay-frame",
@@ -9143,11 +8987,8 @@ dependencies = [
 name = "recorder-oracle-politics"
 version = "0.1.0"
 dependencies = [
- "content-reader-key-names",
  "content-reader-parser",
  "content-reader-save",
- "content-reader-script",
- "engine-executable",
  "engine-native",
  "recorder-oracle-characters",
  "recorder-oracle-support",
@@ -9172,10 +9013,8 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-parser",
  "content-reader-save",
- "content-reader-script",
  "engine-executable",
  "engine-native",
- "engine-native-memory",
  "engine-native-parts",
  "game-base",
  "recorder-oracle-support",
@@ -9193,7 +9032,6 @@ dependencies = [
  "content-reader-save",
  "engine-native",
  "engine-native-air",
- "engine-native-memory",
  "engine-projects",
  "recorder-oracle-support",
  "replay-data",
@@ -9204,7 +9042,6 @@ dependencies = [
 name = "recorder-oracle-railway-guns"
 version = "0.1.0"
 dependencies = [
- "content-reader-parser",
  "content-reader-save",
  "recorder-oracle-support",
  "replay-data",
@@ -9292,7 +9129,6 @@ dependencies = [
  "content-reader-layers",
  "content-reader-parser",
  "content-reader-save",
- "content-reader-script",
  "engine-reference-values",
  "replay",
  "replay-data",
@@ -9313,7 +9149,6 @@ name = "recorder-oracle-visibility"
 version = "0.1.0"
 dependencies = [
  "content-reader-save",
- "engine-native-parts",
  "engine-reference-values",
  "recorder-oracle-support",
  "replay-data",
@@ -9559,6 +9394,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "replay-branches"
+version = "0.1.0"
+dependencies = [
+ "engine-allocation",
+ "replay-rows",
+]
+
+[[package]]
 name = "replay-capture-spool"
 version = "0.1.0"
 dependencies = [
@@ -9609,18 +9452,7 @@ dependencies = [
  "replay-rows-weather",
  "replay-rows-world",
  "replay-spool",
- "replay-tables-air",
- "replay-tables-derived",
- "replay-tables-economy",
- "replay-tables-events",
- "replay-tables-land",
- "replay-tables-naval",
- "replay-tables-presentation",
- "replay-tables-wars",
- "replay-tables-weather",
- "replay-tables-world",
  "serde",
- "weather-period",
 ]
 
 [[package]]
@@ -9651,6 +9483,7 @@ dependencies = [
  "engine-allocation",
  "job-priority",
  "libc",
+ "replay-branches",
  "replay-columnar",
  "replay-data",
  "replay-spool",
@@ -9663,7 +9496,8 @@ name = "replay-identity"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "replay-spool",
+ "replay-spool-core",
+ "replay-spool-derive",
 ]
 
 [[package]]
@@ -9715,9 +9549,10 @@ name = "replay-recording"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
+ "game-base",
+ "replay-branches",
  "replay-columnar",
  "replay-data",
- "replay-frame",
  "serde",
 ]
 
@@ -9797,8 +9632,6 @@ dependencies = [
  "game-base",
  "replay-rows",
  "replay-rows-land",
- "replay-rows-weather",
- "replay-rows-world",
  "replay-spool",
 ]
 
@@ -9821,8 +9654,6 @@ dependencies = [
  "engine-allocation",
  "replay-rows",
  "replay-rows-politics",
- "replay-rows-presentation",
- "replay-rows-world",
  "replay-spool",
 ]
 
@@ -9833,9 +9664,7 @@ dependencies = [
  "engine-allocation",
  "engine-reference-values",
  "replay-rows",
- "replay-rows-land",
  "replay-rows-presentation",
- "replay-rows-world",
  "replay-spool",
 ]
 
@@ -9868,7 +9697,6 @@ dependencies = [
  "game-base",
  "replay-rows",
  "replay-rows-weather",
- "replay-rows-world",
  "replay-spool",
  "weather-period",
 ]
@@ -9878,7 +9706,6 @@ name = "replay-rows-world"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
- "game-base",
  "replay-rows",
  "replay-rows-world",
  "replay-spool",
@@ -9902,92 +9729,17 @@ dependencies = [
 name = "replay-spool"
 version = "0.1.0"
 dependencies = [
+ "replay-spool-core",
  "replay-spool-derive",
 ]
 
 [[package]]
+name = "replay-spool-core"
+version = "0.1.0"
+
+[[package]]
 name = "replay-spool-derive"
 version = "0.1.0"
-
-[[package]]
-name = "replay-tables-air"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-air",
-]
-
-[[package]]
-name = "replay-tables-derived"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-derived",
-]
-
-[[package]]
-name = "replay-tables-economy"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-economy",
-]
-
-[[package]]
-name = "replay-tables-events"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-events",
-]
-
-[[package]]
-name = "replay-tables-land"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-land",
-]
-
-[[package]]
-name = "replay-tables-naval"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-naval",
-]
-
-[[package]]
-name = "replay-tables-presentation"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-presentation",
-]
-
-[[package]]
-name = "replay-tables-wars"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-wars",
-]
-
-[[package]]
-name = "replay-tables-weather"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-weather",
-]
-
-[[package]]
-name = "replay-tables-world"
-version = "0.1.0"
-dependencies = [
- "replay-rows",
- "replay-rows-world",
-]
 
 [[package]]
 name = "retour"
@@ -10407,9 +10159,8 @@ dependencies = [
  "bytemuck",
  "content-reader-gui",
  "content-reader-image",
- "content-reader-key-names",
  "content-reader-layers",
- "content-reader-script",
+ "content-reader-map",
  "job-priority",
  "libc",
  "libloading 0.9.1",
@@ -10417,7 +10168,6 @@ dependencies = [
  "platform",
  "pollster",
  "serde",
- "serde_json",
  "sha2",
  "uuid",
  "wgpu",
@@ -11246,56 +10996,25 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "chrome-controls",
- "content-reader-abilities",
- "content-reader-country-names",
- "content-reader-defines",
- "content-reader-division-names",
- "content-reader-equipment-graphics",
- "content-reader-focus",
- "content-reader-gfx",
- "content-reader-gui",
- "content-reader-image",
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",
- "content-reader-mesh",
- "content-reader-military",
- "content-reader-parser",
  "content-reader-politics",
- "content-reader-raids",
- "content-reader-regions",
- "content-reader-script",
- "content-reader-scripted-localisation",
  "content-reader-settings",
- "content-reader-sound",
- "content-reader-state-categories",
- "content-reader-states",
- "content-reader-weather",
- "dashboard-base",
  "dashboard-core",
- "dashboard-effects",
- "dashboard-text",
  "eframe",
  "egui-winit",
- "engine-allocation",
  "engine-executable",
  "engine-heap",
- "foldhash 0.2.0",
  "game-base",
  "job-priority",
- "libc",
- "map-content",
  "map-display-data",
- "map-products",
- "map-snow",
  "platform",
  "playback-clock",
  "playhead",
  "png",
  "pollster",
  "recording",
- "replay-columnar",
  "replay-data",
  "replay-files",
  "replay-frame",
@@ -11310,7 +11029,6 @@ dependencies = [
  "viewer-aircraft",
  "viewer-audio",
  "viewer-borders",
- "viewer-buildings",
  "viewer-combat",
  "viewer-corpus",
  "viewer-counter-kit",
@@ -11334,12 +11052,10 @@ dependencies = [
  "viewer-raids",
  "viewer-rail",
  "viewer-runtime",
- "viewer-scene-base",
  "viewer-terrain",
  "viewer-unit-history",
  "viewer-unit-models",
  "viewer-unit-reads",
- "viewer-weather-effects",
  "viewer-world",
  "windows-sys 0.61.2",
  "winit",
@@ -11360,7 +11076,6 @@ dependencies = [
  "content-reader-mesh",
  "content-reader-parser",
  "content-reader-regions",
- "content-reader-script",
  "content-reader-states",
  "dashboard-core",
  "dashboard-text",
@@ -11435,7 +11150,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
- "content-reader-script",
  "content-reader-states",
  "dashboard-text",
  "map-display-data",
@@ -11462,12 +11176,12 @@ dependencies = [
 name = "viewer-combat"
 version = "0.1.0"
 dependencies = [
+ "content-art",
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
  "content-reader-events",
  "content-reader-gui",
- "content-reader-image",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
@@ -11479,7 +11193,6 @@ dependencies = [
  "content-reader-regions",
  "content-reader-script",
  "content-reader-weather",
- "dashboard-base",
  "dashboard-effects",
  "dashboard-text",
  "engine-executable",
@@ -11518,14 +11231,13 @@ dependencies = [
  "content-reader-politics",
  "content-reader-raids",
  "content-reader-regions",
- "content-reader-script",
  "content-reader-scripted-localisation",
  "content-reader-settings",
  "content-reader-sound",
  "content-reader-states",
  "content-reader-weather",
- "dashboard-base",
  "dashboard-core",
+ "dashboard-effects",
  "dashboard-text",
  "engine-executable",
  "job-priority",
@@ -11542,7 +11254,6 @@ dependencies = [
  "viewer-native-gui",
  "viewer-raids",
  "viewer-rail",
- "viewer-runtime",
  "viewer-scene-base",
  "viewer-terrain",
  "viewer-unit-models",
@@ -11589,7 +11300,6 @@ dependencies = [
  "content-reader-country-names",
  "content-reader-defines",
  "content-reader-division-names",
- "content-reader-gui",
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
@@ -11623,7 +11333,6 @@ name = "viewer-counters"
 version = "0.1.0"
 dependencies = [
  "content-reader-abilities",
- "content-reader-country-names",
  "content-reader-defines",
  "content-reader-gfx",
  "content-reader-gui",
@@ -11634,14 +11343,11 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-regions",
- "content-reader-script",
  "content-reader-states",
  "dashboard-text",
- "engine-executable",
  "job-priority",
  "map-content",
  "replay-data",
- "replay-derive",
  "replay-frame",
  "serde",
  "viewer-counter-kit",
@@ -11660,9 +11366,7 @@ name = "viewer-counters-land"
 version = "0.1.0"
 dependencies = [
  "content-reader-gui",
- "content-reader-layers",
  "content-reader-map",
- "content-reader-script",
  "dashboard-text",
  "replay-data",
  "replay-derive",
@@ -11686,13 +11390,11 @@ dependencies = [
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",
- "content-reader-mesh",
  "content-reader-naval-path",
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-regions",
  "content-reader-script",
- "content-reader-states",
  "dashboard-text",
  "engine-executable",
  "game-base",
@@ -11739,7 +11441,6 @@ dependencies = [
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-regions",
- "content-reader-save-core",
  "content-reader-script",
  "content-reader-states",
  "content-reader-unit-path",
@@ -11757,6 +11458,7 @@ name = "viewer-game-windows"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "content-art",
  "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-gui",
@@ -11764,12 +11466,11 @@ dependencies = [
  "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
+ "content-reader-map",
  "content-reader-military",
  "content-reader-parser",
  "content-reader-script",
  "content-reader-settings",
- "dashboard-base",
- "dashboard-core",
  "dashboard-effects",
  "dashboard-text",
  "dataset",
@@ -11783,7 +11484,6 @@ dependencies = [
  "replay-data",
  "replay-derive",
  "replay-frame",
- "scene-marks",
  "serde",
  "serde_json",
  "sha2",
@@ -11829,7 +11529,6 @@ version = "0.1.0"
 dependencies = [
  "content-reader-map",
  "dashboard-core",
- "dashboard-text",
  "engine-executable",
  "foldhash 0.2.0",
  "job-priority",
@@ -11847,7 +11546,6 @@ dependencies = [
  "viewer-borders",
  "viewer-buildings",
  "viewer-counter-kit",
- "viewer-counter-products",
  "viewer-counters",
  "viewer-engagements",
  "viewer-foundation",
@@ -11868,7 +11566,6 @@ name = "viewer-layers-counters"
 version = "0.1.0"
 dependencies = [
  "content-reader-map",
- "content-reader-script",
  "dashboard-text",
  "engine-executable",
  "playhead",
@@ -11951,12 +11648,8 @@ name = "viewer-layers-political"
 version = "0.1.0"
 dependencies = [
  "content-reader-country-names",
- "content-reader-key-names",
  "content-reader-localisation",
  "content-reader-map",
- "content-reader-parser",
- "content-reader-politics",
- "content-reader-script",
  "dashboard-text",
  "engine-executable",
  "map-display-data",
@@ -11992,7 +11685,6 @@ dependencies = [
  "content-reader-localisation",
  "content-reader-map",
  "content-reader-politics",
- "content-reader-script",
  "map-display-data",
  "replay-data",
  "replay-frame",
@@ -12015,7 +11707,6 @@ dependencies = [
  "content-reader-parser",
  "content-reader-politics",
  "content-reader-regions",
- "content-reader-script",
  "content-reader-state-categories",
  "dashboard-text",
  "map-display-data",
@@ -12047,7 +11738,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-parser",
  "content-reader-regions",
- "content-reader-script",
  "dashboard-text",
  "engine-allocation",
  "map-display-data",
@@ -12075,7 +11765,6 @@ dependencies = [
  "content-reader-layers",
  "content-reader-mesh",
  "content-reader-parser",
- "content-reader-script",
  "dashboard-text",
  "job-priority",
  "map-display-data",
@@ -12117,11 +11806,8 @@ dependencies = [
 name = "viewer-playback"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "content-reader-country-names",
  "content-reader-defines",
- "content-reader-gfx",
- "content-reader-gui",
  "content-reader-image",
  "content-reader-key-names",
  "content-reader-layers",
@@ -12134,12 +11820,11 @@ dependencies = [
  "content-reader-settings",
  "content-reader-state-categories",
  "content-reader-states",
- "dashboard-base",
  "dashboard-core",
+ "dashboard-effects",
  "dashboard-text",
  "egui",
  "egui-wgpu",
- "engagement-fold",
  "engine-executable",
  "job-priority",
  "map-content",
@@ -12149,15 +11834,13 @@ dependencies = [
  "png",
  "pollster",
  "recording",
+ "recording-facts",
  "replay",
  "replay-columnar",
  "replay-data",
- "replay-derive",
  "replay-frame",
  "replay-recording",
  "replay-settings",
- "rmp-serde",
- "serde",
  "serde_json",
  "shader-pipeline",
  "viewer-aircraft",
@@ -12168,7 +11851,6 @@ dependencies = [
  "viewer-counter-kit",
  "viewer-counter-products",
  "viewer-counters",
- "viewer-counters-land",
  "viewer-counters-naval",
  "viewer-engagements",
  "viewer-foundation",
@@ -12193,7 +11875,6 @@ dependencies = [
  "viewer-unit-reads",
  "viewer-weather-effects",
  "viewer-world",
- "weather-period",
  "wgpu",
  "windows-sys 0.61.2",
 ]
@@ -12211,8 +11892,8 @@ dependencies = [
  "content-reader-localisation",
  "content-reader-map",
  "content-reader-regions",
- "dashboard-base",
  "dashboard-core",
+ "dashboard-text",
  "egui",
  "engagement-fold",
  "engine-executable",
@@ -12299,7 +11980,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
- "content-reader-script",
  "dashboard-text",
  "engine-allocation",
  "map-display-data",
@@ -12352,12 +12032,8 @@ dependencies = [
  "content-reader-gui",
  "content-reader-image",
  "content-reader-layers",
- "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
- "content-reader-regions",
- "content-reader-script",
- "engine-executable",
  "job-priority",
  "map-display-data",
  "map-snow",
@@ -12379,7 +12055,6 @@ dependencies = [
  "content-reader-image",
  "content-reader-layers",
  "content-reader-mesh",
- "content-reader-script",
  "map-display-data",
  "map-snow",
  "shader-pipeline",
@@ -12393,7 +12068,6 @@ dependencies = [
 name = "viewer-tooltip"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
  "content-reader-gui",
  "viewer-native-gui",
 ]
@@ -12403,10 +12077,8 @@ name = "viewer-unit-history"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "content-reader-defines",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-script",
  "viewer-buildings",
  "viewer-gpu",
  "viewer-models",
@@ -12480,7 +12152,6 @@ dependencies = [
  "content-reader-mesh",
  "content-reader-parser",
  "content-reader-regions",
- "content-reader-script",
  "content-reader-weather",
  "job-priority",
  "map-display-data",
@@ -12506,7 +12177,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-regions",
- "content-reader-script",
  "dashboard-core",
  "dashboard-text",
  "map-content",
@@ -13049,11 +12719,9 @@ name = "widget-core"
 version = "0.1.0"
 dependencies = [
  "foldhash 0.2.0",
- "game-base",
  "scene-controls",
  "scene-marks",
  "scene-style",
- "unheld",
  "widget-data",
 ]
 
@@ -13086,14 +12754,12 @@ dependencies = [
  "scene-marks",
  "scene-style",
  "widget-core",
- "widget-data",
 ]
 
 [[package]]
 name = "widget-heat"
 version = "0.1.0"
 dependencies = [
- "game-base",
  "scene-marks",
  "scene-style",
  "widget-core",
@@ -13104,8 +12770,6 @@ dependencies = [
 name = "widget-models"
 version = "0.1.0"
 dependencies = [
- "game-base",
- "scene-marks",
  "scene-style",
  "widget-data",
 ]
@@ -13136,7 +12800,6 @@ dependencies = [
 name = "widget-timeline"
 version = "0.1.0"
 dependencies = [
- "game-base",
  "scene-marks",
  "scene-style",
  "widget-core",

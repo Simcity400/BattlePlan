@@ -90,37 +90,7 @@ pub struct Actor {
     pub tag: Vec<u8>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PlayerName {
-    Set(String),
-    NotSet,
-    Unreadable,
-}
-
-impl PlayerName {
-    pub fn of(recorded: &[u8]) -> Self {
-        match std::str::from_utf8(recorded) {
-            Ok(name) if !name.trim().is_empty() => Self::Set(name.to_owned()),
-            Ok(_) => Self::NotSet,
-            Err(_) => Self::Unreadable,
-        }
-    }
-
-    pub fn label(&self, player: i32) -> String {
-        match self {
-            Self::Set(name) => name.clone(),
-            Self::NotSet => format!("Player {player} (name not set)"),
-            Self::Unreadable => format!("Player {player} (name unreadable)"),
-        }
-    }
-
-    pub fn memory_bytes(&self) -> usize {
-        match self {
-            Self::Set(name) => name.capacity(),
-            Self::NotSet | Self::Unreadable => 0,
-        }
-    }
-}
+pub use game_base::player_name::PlayerName;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -192,7 +162,7 @@ pub struct Batch {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Phase {
-    pub start: replay_frame::branches::BranchStart,
+    pub start: replay_branches::BranchStart,
     pub campaign: [u8; 36],
     pub qpc: u64,
     pub hour: i32,
@@ -288,7 +258,7 @@ impl Packet {
     fn store(raw: &[u8]) -> io::Result<(u32, bool, Vec<u8>)> {
         let raw_length =
             u32::try_from(raw.len()).map_err(|_| invalid("command packet too large"))?;
-        if raw.len() > replay_frame::envelope::MAX_RECORD_BYTES {
+        if raw.len() > replay_data::MAX_RECORD_BYTES {
             return Err(invalid("command packet exceeds record bound"));
         }
         let compressed = if raw.len() > 1024 {
@@ -317,7 +287,7 @@ impl Packet {
             return Ok(std::borrow::Cow::Borrowed(&self.data));
         }
         let expected = self.raw_length as usize;
-        if expected > replay_frame::envelope::MAX_RECORD_BYTES {
+        if expected > replay_data::MAX_RECORD_BYTES {
             return Err(invalid("command packet exceeds record bound"));
         }
         let mut raw = engine_allocation::vec(expected)?;
@@ -438,7 +408,7 @@ impl Packet {
             phase: match input.u8()? {
                 0 => None,
                 1 => {
-                    let start = replay_frame::branches::BranchStart::decode(input)?;
+                    let start = replay_branches::BranchStart::decode(input)?;
                     let mut campaign = [0; 36];
                     for byte in &mut campaign {
                         *byte = input.u8()?;
@@ -460,7 +430,7 @@ impl Packet {
             raw_length: narrow(input.varint()?)?,
             data: {
                 let length = narrow::<usize>(input.varint()?)?;
-                if length > replay_frame::envelope::MAX_RECORD_BYTES {
+                if length > replay_data::MAX_RECORD_BYTES {
                     return Err(invalid("command packet exceeds record bound"));
                 }
                 engine_allocation::copy_vec(input.take(length)?)?
@@ -469,7 +439,7 @@ impl Packet {
         if value.world == 0
             || value.capture == 0
             || value.from_qpc > value.to_qpc
-            || value.raw_length as usize > replay_frame::envelope::MAX_RECORD_BYTES
+            || value.raw_length as usize > replay_data::MAX_RECORD_BYTES
             || (!value.compressed && value.data.len() != value.raw_length as usize)
             || value
                 .phase

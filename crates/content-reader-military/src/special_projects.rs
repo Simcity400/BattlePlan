@@ -308,7 +308,7 @@ impl Catalog {
     fn read_uncached(layers: &ResolvedLayers) -> io::Result<Self> {
         let mut result = Self::default();
         let mut project_tokens = BTreeMap::<Token, String>::new();
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let reward_paths = script_files::paths(
             layers,
             "common/special_projects/prototype_rewards/",

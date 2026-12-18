@@ -33,7 +33,7 @@ impl ProvinceGeometry {
     }
 
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
-        let files = content_reader_key_names::terrain::read_default_map(layers)?;
+        let files = crate::terrain::read_default_map(layers)?;
         let map = engine_map(
             &layers.read(&files.file("definitions")?)?,
             &layers.read(&files.file("provinces")?)?,

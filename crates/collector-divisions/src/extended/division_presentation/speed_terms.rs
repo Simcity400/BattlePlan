@@ -16,8 +16,6 @@ use replay_data::{
     rows::tables,
 };
 use replay_frame::frame::TableInput;
-#[cfg(test)]
-use replay_frame::frame::TableView;
 use std::sync::Mutex;
 
 use collector_observers::{
@@ -675,13 +673,6 @@ impl SpeedTerms {
         ]
     }
 
-    #[cfg(test)]
-    pub(super) fn tables(&self) -> [TableView; N] {
-        self.table_inputs(None).map(|input| match input {
-            TableInput::Sampled(view) => view,
-            _ => unreachable!("projection without a baseline always samples"),
-        })
-    }
 
     #[cfg(test)]
     fn capture_holding<T>(
@@ -1116,17 +1107,6 @@ impl SpeedTerms {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn prepare(
-        &mut self,
-        memory: &impl Memory,
-        base: usize,
-        game: usize,
-        seeds: &[DivisionSeed],
-    ) -> Result<(), &'static str> {
-        let mut countries = None;
-        self.prepare_with(memory, base, game, &mut countries, seeds)
-    }
 
     fn prepare_with<'a, M: Memory>(
         &mut self,
@@ -1863,11 +1843,6 @@ impl SpeedTerms {
         self.finish(result, 0)
     }
 
-    #[cfg(test)]
-    fn capture_access(&mut self, memory: &impl Memory, base: usize, game: usize) -> Outcome {
-        let mut countries = None;
-        self.capture_access_with(memory, base, game, &mut countries)
-    }
 
     fn capture_access_with<'a, M: Memory>(
         &mut self,

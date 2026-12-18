@@ -13,17 +13,9 @@ doctest = false
 
 [dependencies]
 platform.workspace = true
-content-reader-defines.workspace = true
-content-reader-equipment-graphics.workspace = true
-content-reader-gui.workspace = true
-content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
-content-reader-mesh.workspace = true
-content-reader-military.workspace = true
-content-reader-parser.workspace = true
 content-reader-politics.workspace = true
-content-reader-script.workspace = true
 replay-settings.workspace = true
 replay-files.workspace = true
 replay-recording.workspace = true
@@ -36,21 +28,16 @@ viewer-native-gui.workspace = true
 viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
 dashboard-core.workspace = true
-dashboard-text.workspace = true
-dashboard-effects.workspace = true
 viewer-aircraft.workspace = true
 viewer-borders.workspace = true
-viewer-buildings.workspace = true
 viewer-map-icons.workspace = true
 viewer-map-modes.workspace = true
 viewer-map-text.workspace = true
 viewer-models.workspace = true
 viewer-rail.workspace = true
-viewer-scene-base.workspace = true
 viewer-terrain.workspace = true
 viewer-unit-history.workspace = true
 viewer-unit-models.workspace = true
-viewer-weather-effects.workspace = true
 viewer-world.workspace = true
 viewer-corpus.workspace = true
 viewer-game-windows.workspace = true
@@ -61,32 +48,13 @@ viewer-layers-counters.workspace = true
 viewer-layers-forces.workspace = true
 viewer-layers-political.workspace = true
 viewer-layers-infrastructure.workspace = true
-map-content.workspace = true
-foldhash = "0.2"
-dashboard-base.workspace = true
 job-priority.workspace = true
-engine-allocation.workspace = true
 map-display-data.workspace = true
-map-products.workspace = true
-map-snow.workspace = true
-replay-columnar.workspace = true
 playhead = { path = "../playhead" }
 engine-executable.workspace = true
 game-base.workspace = true
-content-reader-abilities.workspace = true
-content-reader-country-names.workspace = true
-content-reader-division-names.workspace = true
-content-reader-focus.workspace = true
-content-reader-gfx.workspace = true
-content-reader-image.workspace = true
 content-reader-localisation.workspace = true
-content-reader-raids.workspace = true
-content-reader-regions.workspace = true
-content-reader-scripted-localisation.workspace = true
 content-reader-settings.workspace = true
-content-reader-state-categories.workspace = true
-content-reader-states.workspace = true
-content-reader-weather.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 viewer-counter-products = { path = "../viewer-counter-products" }
@@ -97,7 +65,6 @@ viewer-combat = { path = "../viewer-combat" }
 shader-pipeline = { path = "../shader-pipeline" }
 scene-style.workspace = true
 chrome-controls.workspace = true
-content-reader-sound.workspace = true
 eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
 bytemuck = { workspace = true, features = ["derive"] }
 pollster.workspace = true
@@ -112,9 +79,6 @@ egui-winit = { version = "0.36.2", default-features = false, features = ["clipbo
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
-
-[target.'cfg(unix)'.dependencies]
-libc.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }

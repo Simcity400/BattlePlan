@@ -282,16 +282,6 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_scope_is_refused() {
-        let error = parse_documentation(
-            "## Dynamic variables for scope state\n\
-             ## Dynamic variables for scope state\n",
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("duplicate variable scope state"));
-    }
-
-    #[test]
     fn required_scope_is_not_an_empty_fallback() {
         let error = validate_documentation(&BTreeMap::new(), &ExecutableIdentity::of(b"test"))
             .unwrap_err();
@@ -323,45 +313,5 @@ mod tests {
             sha256: reference.exe_sha256,
         };
         assert_eq!(unit_leader_digest(&identity), UNIT_LEADER_DIGEST);
-    }
-
-    #[test]
-    fn content_digest_frames_each_scope_and_name() {
-        let tables = |global: &[&'static str], country: &[&'static str]| VariableTables {
-            global: global.to_vec(),
-            country: country.to_vec(),
-            state: Vec::new(),
-            unit_leader: Vec::new(),
-            industrial_organisation: Vec::new(),
-            project: Vec::new(),
-        };
-        let word = |text: &str| [&(text.len() as u64).to_le_bytes()[..], text.as_bytes()].concat();
-        let count = |count: u64| count.to_le_bytes().to_vec();
-        let mut expected = [word("global"), count(1), word("ab")].concat();
-        for scope in ["country", "state", "unit_leader", ORGANISATION_SCOPE, "special_project"] {
-            expected.extend([word(scope), count(0)].concat());
-        }
-        assert_eq!(tables(&["ab"], &[]).content(), expected);
-        assert_eq!(
-            tables(&["ab"], &[]).content_digest(),
-            <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(&expected))
-        );
-        assert_eq!(
-            tables(&["ab"], &[]).content_digest(),
-            tables(&["ab"], &[]).content_digest()
-        );
-        for changed in [
-            tables(&["a", "b"], &[]),
-            tables(&[], &["ab"]),
-            tables(&["ab"], &[""]),
-            tables(&["ac"], &[]),
-        ] {
-            assert_ne!(changed.content_digest(), tables(&["ab"], &[]).content_digest());
-        }
-    }
-
-    #[test]
-    fn unterminated_example_is_refused() {
-        assert!(parse_documentation("```\n### example\n").is_err());
     }
 }

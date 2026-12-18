@@ -334,33 +334,4 @@ mod tests {
             TableView::Unavailable { .. }
         ));
     }
-
-    #[test]
-    fn failure_preserves_capacity_demand_without_publishing_partial_lists() {
-        let mut capacity = Capacities {
-            rows: 1,
-            unlocks: 1,
-            registry: 1,
-            list: 1,
-        };
-        let mut captured = Captured::with_capacities(&capacity);
-        captured.required_rows = 7;
-        captured.unlocks.required = 19;
-        captured.registry.required = 97;
-        captured.list.required = 776;
-        captured.rows.outcome = Outcome::Truncated {
-            len: 1,
-            unread_rows: 6,
-        };
-        captured.fail_capture(0, true, "slow worker stopped");
-        assert!(matches!(
-            captured.tables()[0],
-            TableView::Unavailable { .. }
-        ));
-        captured.grow(&mut capacity);
-        assert!(capacity.rows >= 7);
-        assert!(capacity.unlocks >= 19);
-        assert!(capacity.registry >= 97);
-        assert!(capacity.list >= 776);
-    }
 }

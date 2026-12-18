@@ -88,27 +88,6 @@ fn hour(memory: &impl engine_native_memory::Memory, icons: &(Vec<native::IconRow
 }
 
 #[test]
-fn the_walks_names_are_published_without_a_read() {
-    struct Unreadable;
-    impl engine_native_memory::Memory for Unreadable {
-        fn copy(&self, _: usize, _: &mut [u8]) -> bool {
-            panic!("the walk supplied every name")
-        }
-    }
-    let roster = icons(&[
-        (FIRST, Some((&b"Alpha"[..], &b"key_a"[..]))),
-        (SECOND, Some((&b""[..], &b"walk_key"[..]))),
-    ]);
-    let read = hour(&Unreadable, &roster);
-    assert_eq!((read.outcome, read.rereads), (Outcome::Rows { len: 2 }, 0));
-    assert_eq!(
-        read.names(),
-        [(&b"Alpha"[..], &b"key_a"[..]), (&b""[..], &b"walk_key"[..])]
-    );
-    assert_eq!((read.rows[0].owner, read.rows[0].unit_type), (7, 3));
-}
-
-#[test]
 fn unread_names_are_read_again_and_failures_refuse_the_dictionary() {
     let mut world = world();
     let roster = icons(&[

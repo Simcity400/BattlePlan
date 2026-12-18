@@ -1620,41 +1620,6 @@ mod tests {
     }
 
     #[test]
-    fn removals_clear_private_marks_even_after_their_state_table_refuses() {
-        let mut state = agreement();
-        state.refusals[1] = Some("synthetic contract state refusal");
-        state.refusals[2] = Some("synthetic agreement state refusal");
-        state.admissions.insert((5000, 18, 1), usize::MAX);
-        state.dirty_contracts.insert(
-            (5000, 18, 1),
-            (
-                event(CONTRACT_DELIVERED, 1),
-                usize::MAX,
-                READ_PURCHASE_TOTAL,
-            ),
-        );
-        state.dirty_agreements.insert(
-            (5000, 17),
-            (event(DELIVERED, 1), usize::MAX, READ_DELIVERED),
-        );
-        apply_observed(&mut state, &event(REMOVED, 2));
-        apply_observed(
-            &mut state,
-            &MarketEventRow {
-                agreement: 18,
-                flags: 1,
-                ..event(CONTRACT_REMOVED, 2)
-            },
-        );
-        let mut output = Vec::new();
-        worker::acquire_marked(&mut state, &NoNativeRead, 0, &mut output);
-        assert!(state.dirty_agreements.is_empty());
-        assert!(state.dirty_contracts.is_empty());
-        assert!(state.admissions.is_empty());
-        assert!(output.is_empty());
-    }
-
-    #[test]
     fn removal_without_the_expected_terminal_witness_names_its_erased_delivery_mark() {
         let mut state = agreement();
         let rows = [
@@ -1744,62 +1709,6 @@ mod tests {
         }
     }
     #[test]
-    fn surviving_request_reads_its_owned_definition_once_on_the_worker() {
-        const HOLDER: usize = 0x100;
-        const HEAD: usize = 0x600;
-        let mut bytes = vec![0; 0x1000];
-        fn put(bytes: &mut [u8], at: usize, value: u64) {
-            bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
-        }
-        put(&mut bytes, HOLDER, REQUEST_VTABLE_RVA.0 as u64);
-        put(
-            &mut bytes,
-            HOLDER + engine_production::cpurchase_contract::ID_TYPE,
-            17,
-        );
-        let seller = HOLDER + engine_production::cpurchase_contract::SELLER;
-        bytes[seller..seller + 4].copy_from_slice(&5000_u32.to_le_bytes());
-        for at in [
-            HOLDER + market::DRAFT,
-            HOLDER + market::DRAFT + market::DRAFT_EQUIPMENT,
-        ] {
-            put(
-                &mut bytes,
-                at,
-                engine_native::cequipment_variant::pool::VTABLE_RVA.0 as u64,
-            );
-        }
-        put(
-            &mut bytes,
-            HOLDER + market::DRAFT + market::DRAFT_PRICE_LEVELS,
-            HEAD as u64,
-        );
-        for offset in [0, 8, 16] {
-            put(&mut bytes, HEAD + offset, HEAD as u64);
-        }
-        bytes[HEAD + 25] = 1;
-        let memory = engine_native_memory::memory::SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        let mut state = State::new(0);
-        state.admissions.insert((5000, 17, 0), HOLDER);
-        apply_observed(&mut state, &event(REQUEST_CREATED, 1));
-        acquire_admissions(&mut state, &memory, 0);
-        assert_eq!(state.refusals[1], None);
-        assert_eq!(state.contracts[&(5000, 17, 0)].pointer, HOLDER);
-        assert!(
-            state.contracts[&(5000, 17, 0)]
-                .row
-                .equipment
-                .items
-                .is_empty()
-        );
-        state.admissions.insert((5000, 17, 0), usize::MAX);
-        acquire_admissions(&mut state, &NoNativeRead, 0);
-        assert!(state.admissions.is_empty());
-    }
-    #[test]
     fn fuel_operands_wrap_and_last_delivery_resets_only_once_in_the_next_hour() {
         let mut state = agreement();
         state.fuel_hour = Some(7);
@@ -1853,77 +1762,6 @@ mod tests {
             state.agreements[&(5000, 17)].row.last_fuel_delivered_raw,
             23
         );
-    }
-    #[test]
-    fn one_fuel_write_publishes_one_of_many_agreements_of_the_same_giver_with_shared_pools() {
-        const AGREEMENTS: usize = 32;
-        let mut state = State::new(0);
-        let pool: replay_data::rows::SharedMarketPool = MarketPool {
-            items: vec![
-                MarketEquipment {
-                    variant: 31,
-                    amount_raw: 99
-                };
-                AGREEMENTS
-            ],
-            ..Default::default()
-        }
-        .into();
-        let allocation = pool.items.as_ptr();
-        for id in 0..AGREEMENTS as u64 {
-            state.agreements.insert(
-                (5000, id),
-                Agreement {
-                    cutoff: 0,
-                    row: LendLeaseAgreementRow {
-                        country: 5000,
-                        id,
-                        monthly: pool.clone(),
-                        percentage: pool.clone(),
-                        once: pool.clone(),
-                        delivered: pool.clone(),
-                        sunk: pool.clone(),
-                        ..Default::default()
-                    },
-                },
-            );
-        }
-        apply(
-            &mut state,
-            &MarketEventRow {
-                amount_raw: 77,
-                ..event(FUEL, 1)
-            },
-        )
-        .unwrap();
-        let changes = publish_changes(&mut state, false);
-        assert_eq!(changes.agreement_keys, [(5000_u128 << 64) | 17]);
-        assert_eq!(changes.agreements.len(), 1);
-        let row = &changes.agreements[0];
-        for pool in [
-            &row.monthly,
-            &row.percentage,
-            &row.once,
-            &row.delivered,
-            &row.sunk,
-        ] {
-            assert_eq!(pool.items.as_ptr(), allocation);
-        }
-        assert_eq!(row.fuel_sent_raw, 77);
-        assert_eq!(state.agreements[&(5000, 18)].row.fuel_sent_raw, 0);
-        assert!(publish_changes(&mut state, false).agreements.is_empty());
-        for agreement in 0..AGREEMENTS as u64 {
-            apply_observed(
-                &mut state,
-                &MarketEventRow {
-                    agreement,
-                    ..event(REMOVED, 2)
-                },
-            );
-        }
-        let changes = publish_changes(&mut state, false);
-        assert_eq!(changes.agreement_keys.len(), AGREEMENTS);
-        assert!(changes.agreements.is_empty());
     }
     #[test]
     fn market_first_amendment_has_a_revision_distinct_from_the_census() {

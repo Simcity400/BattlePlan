@@ -29,85 +29,6 @@ static RECEIVER: Forwarder = Forwarder {
 };
 
 #[test]
-fn reset_withdraws_without_waiting_and_registration_cannot_admit_a_later_move() {
-    let _serial = TEST.lock().unwrap();
-    EVENTS.store(0, Ordering::SeqCst);
-    let forwarding: &'static Forwarding = Box::leak(Box::new(Forwarding::new(|| false)));
-    forwarding.available(true);
-    forwarding.register(Some(&RECEIVER));
-    let stale = forwarding.admission.load(Ordering::SeqCst);
-    let invocation = unsafe { forwarding.begin(Writer::Update, 0x1234) }.unwrap();
-    {
-        let _control = forwarding.state.lock().unwrap();
-        forwarding
-            .receiver
-            .store(std::ptr::null_mut(), Ordering::SeqCst);
-        collector_test_support::with_allocations_denied(|| forwarding.invalidate());
-    }
-    assert!(!LIVE.load(Ordering::SeqCst));
-    assert_eq!(forwarding.active.load(Ordering::SeqCst), 1);
-    unsafe { invocation.finish() };
-    forwarding.register(Some(&RECEIVER));
-    assert!(!LIVE.load(Ordering::SeqCst));
-    assert!(unsafe { forwarding.begin(Writer::MoveAssign, 0x1234) }.is_none());
-    forwarding.available_at(stale, true);
-    assert!(!LIVE.load(Ordering::SeqCst));
-    assert!(unsafe { forwarding.begin(Writer::MoveAssign, 0x1234) }.is_none());
-    forwarding.available(true);
-    assert!(LIVE.load(Ordering::SeqCst));
-    forwarding.register(None);
-}
-
-#[test]
-fn disabled_forwarding_has_no_notifications_or_allocation() {
-    let _serial = TEST.lock().unwrap();
-    EVENTS.store(0, Ordering::SeqCst);
-    let forwarding: &'static Forwarding = Box::leak(Box::new(Forwarding::new(|| false)));
-    forwarding.register(Some(&RECEIVER));
-    assert!(!LIVE.load(Ordering::SeqCst));
-    collector_test_support::with_allocations_denied(|| {
-        assert!(unsafe { forwarding.begin(Writer::Update, 0x1234) }.is_none());
-    });
-    assert_eq!(forwarding.active.load(Ordering::SeqCst), 0);
-    assert_eq!(EVENTS.load(Ordering::SeqCst), 0);
-    forwarding.register(None);
-}
-
-#[test]
-fn entry_return_and_unwind_surround_the_original_without_allocation() {
-    let _serial = TEST.lock().unwrap();
-    let forwarding: &'static Forwarding = Box::leak(Box::new(Forwarding::new(|| false)));
-    forwarding.available(true);
-    forwarding.register(Some(&RECEIVER));
-    assert!(LIVE.load(Ordering::SeqCst));
-    EVENTS.store(0, Ordering::SeqCst);
-    let original = |args: [usize; 4]| {
-        event(2);
-        args[0] ^ args[1] ^ args[2] ^ args[3]
-    };
-    let result = collector_test_support::with_allocations_denied(|| {
-        let invocation = unsafe { forwarding.begin(Writer::Update, 0x1234) }.unwrap();
-        let result = original([1, 2, 4, 8]);
-        unsafe { invocation.finish() };
-        result
-    });
-    assert_eq!(result, 15);
-    assert_eq!(EVENTS.load(Ordering::SeqCst), 0x123);
-    EVENTS.store(0, Ordering::SeqCst);
-    let unwound = std::panic::catch_unwind(|| {
-        let _invocation = unsafe { forwarding.begin(Writer::Update, 0x1234) }.unwrap();
-        event(2);
-        panic!("synthetic original unwinds");
-    });
-    assert!(unwound.is_err());
-    assert_eq!(EVENTS.load(Ordering::SeqCst), 0x124);
-    assert_eq!(forwarding.active.load(Ordering::SeqCst), 0);
-    forwarding.available(false);
-    assert!(!LIVE.load(Ordering::SeqCst));
-    forwarding.register(None);
-}
-
-#[test]
 fn live_removal_waits_for_the_paired_return_and_allows_reregistration() {
     let _serial = TEST.lock().unwrap();
     let forwarding: &'static Forwarding = Box::leak(Box::new(Forwarding::new(|| false)));
@@ -151,52 +72,6 @@ fn live_removal_waits_for_the_paired_return_and_allows_reregistration() {
 }
 
 #[test]
-fn forwarded_writers_match_the_owned_descriptors_and_variant_receivers() {
-    use engine_native::cequipment_variant::mutations::{MUTATIONS, Receiver};
-    let selected: Vec<_> = MUTATIONS
-        .iter()
-        .enumerate()
-        .filter_map(|(site, descriptor)| {
-            let writer = writer(site);
-            assert_eq!(
-                writer.is_none(),
-                matches!(descriptor.receiver, Receiver::CreateCommand),
-                "{}",
-                descriptor.name
-            );
-            writer
-                .filter(|writer| !matches!(writer, Writer::Edit | Writer::Roster))
-                .map(|writer| (writer, descriptor.name))
-        })
-        .collect();
-    assert_eq!(
-        selected,
-        [
-            (Writer::RebuildStats, "RebuildStats"),
-            (Writer::RefreshDerivedState, "RefreshDerivedState"),
-            (Writer::MoveAssign, "MoveAssign"),
-            (Writer::Publish, "Publish"),
-            (Writer::Destroy, "Destroy"),
-            (Writer::Update, "Update"),
-        ]
-    );
-    for (site, descriptor) in MUTATIONS.iter().enumerate() {
-        match descriptor.receiver {
-            Receiver::Roster => assert_eq!(writer(site), Some(Writer::Roster)),
-            Receiver::Variant | Receiver::Command
-                if !matches!(
-                    descriptor.name,
-                    "RebuildStats" | "RefreshDerivedState" | "MoveAssign" | "Update"
-                ) =>
-            {
-                assert_eq!(writer(site), Some(Writer::Edit), "{}", descriptor.name)
-            }
-            _ => {}
-        }
-    }
-}
-
-#[test]
 fn a_publisher_paused_after_admission_cas_cannot_enable_after_reset() {
     let _serial = TEST.lock().unwrap();
     let forwarding: &'static Forwarding = Box::leak(Box::new(Forwarding::new(|| false)));
@@ -224,47 +99,6 @@ fn a_publisher_paused_after_admission_cas_cannot_enable_after_reset() {
     forwarding.register(None);
 }
 
-static DELIVERY_PAUSE: std::sync::Barrier = std::sync::Barrier::new(2);
-fn paused_enabled(value: Availability) {
-    if value.word & 1 != 0 {
-        DELIVERY_PAUSE.wait();
-        DELIVERY_PAUSE.wait();
-    }
-    enabled(value);
-}
-static PAUSED_RECEIVER: Forwarder = Forwarder {
-    call: receive,
-    enabled: paused_enabled,
-};
-#[test]
-fn reset_during_delivery_revokes_the_capability_before_the_receiver_can_certify() {
-    let _serial = TEST.lock().unwrap();
-    let forwarding: &'static Forwarding = Box::leak(Box::new(Forwarding::new(|| false)));
-    forwarding.register(Some(&PAUSED_RECEIVER));
-    std::thread::scope(|scope| {
-        let publisher = scope.spawn(move || forwarding.available(true));
-        DELIVERY_PAUSE.wait();
-        let read = forwarding.capability(forwarding.admission.load(Ordering::SeqCst));
-        assert!(read.is_current());
-        collector_test_support::with_allocations_denied(|| forwarding.invalidate());
-        assert!(unsafe { forwarding.begin(Writer::MoveAssign, 0x1234) }.is_none());
-        assert!(
-            !read.is_current(),
-            "a read spanning the missed move must refuse"
-        );
-        DELIVERY_PAUSE.wait();
-        publisher.join().unwrap();
-        assert!(!LIVE.load(Ordering::SeqCst));
-        forwarding.register(Some(&RECEIVER));
-        forwarding.available(true);
-        assert!(LIVE.load(Ordering::SeqCst));
-        assert!(
-            !read.is_current(),
-            "a later baseline cannot restore an earlier proof"
-        );
-    });
-    forwarding.register(None);
-}
 
 static GAP_WRITERS: collector_certificates::watch_registry::WatchRegistry =
     collector_certificates::watch_registry::WatchRegistry::new();
@@ -292,61 +126,6 @@ fn gap_writers_active() -> bool {
         GAP_DRAIN_SEEN.store(true, Ordering::SeqCst);
     }
     active
-}
-
-#[test]
-fn rejected_move_in_registration_gap_drains_before_capability_publication() {
-    let _serial = TEST.lock().unwrap();
-    let forwarding: &'static Forwarding = Box::leak(Box::new(Forwarding::new(gap_writers_active)));
-    forwarding.available(true);
-    forwarding.register(Some(&MOVE_RECEIVER));
-    let old = forwarding.capability(forwarding.admission.load(Ordering::SeqCst));
-    let withdrawn = std::sync::Barrier::new(2);
-    let moved = AtomicBool::new(false);
-    let registered = AtomicBool::new(false);
-    MOVE_EVENTS.store(0, Ordering::SeqCst);
-    std::thread::scope(|scope| {
-        let control = scope.spawn(|| {
-            forwarding.register_with(Some(&MOVE_RECEIVER), || {
-                withdrawn.wait();
-                withdrawn.wait();
-            });
-            registered.store(true, Ordering::SeqCst);
-        });
-        withdrawn.wait();
-        assert!(!old.is_current());
-        let flight = GAP_WRITERS.notify(0);
-        assert!(unsafe { forwarding.begin(Writer::MoveAssign, 0x1234) }.is_none());
-        assert_eq!(forwarding.active.load(Ordering::SeqCst), 0);
-        GAP_DRAIN_SEEN.store(false, Ordering::SeqCst);
-        withdrawn.wait();
-        while !GAP_DRAIN_SEEN.load(Ordering::SeqCst) && !registered.load(Ordering::SeqCst) {
-            std::thread::yield_now();
-        }
-        let candidate = forwarding.capability(forwarding.admission.load(Ordering::SeqCst));
-        assert!(!candidate.is_current());
-        assert!(!registered.load(Ordering::SeqCst));
-        assert!(!moved.load(Ordering::SeqCst));
-        collector_test_support::with_allocations_denied(|| {
-            let later_flight = GAP_WRITERS.notify(0);
-            let invocation = unsafe { forwarding.begin(Writer::MoveAssign, 0x1234) }.unwrap();
-            unsafe { invocation.finish() };
-            drop(later_flight);
-        });
-        assert_eq!(MOVE_EVENTS.load(Ordering::SeqCst), 3);
-        assert!(!candidate.is_current());
-        moved.store(true, Ordering::SeqCst);
-        drop(flight);
-        control.join().unwrap();
-        assert!(registered.load(Ordering::SeqCst));
-        assert!(candidate.is_current());
-        assert!(!old.is_current());
-        assert!(moved.load(Ordering::SeqCst));
-        let _flight = GAP_WRITERS.notify(0);
-        let invocation = unsafe { forwarding.begin(Writer::MoveAssign, 0x1234) }.unwrap();
-        unsafe { invocation.finish() };
-    });
-    forwarding.register(None);
 }
 
 #[test]

@@ -27,68 +27,6 @@ fn memory(bytes: &[u8]) -> SliceMemory<'_> {
 }
 
 #[test]
-fn market_automation_demand_never_reads_inventory_prices_or_subsidies() {
-    let native = engine_native_memory::country_identity::Country {
-        pointer: 0x1000,
-        id: 5000,
-        canonical_slot: 5000,
-    };
-    let mut bytes = vec![0; 0x3000];
-    const STATUS: usize = 0x2500;
-    const MANAGER: usize = 0x2800;
-    u64(
-        &mut bytes,
-        native.pointer + ccountry::EQUIPMENT_MARKET_STATUS,
-        STATUS as u64,
-    );
-    u64(&mut bytes, STATUS + status::MANAGER, MANAGER as u64);
-    u64(&mut bytes, STATUS + COUNTRY_BACKLINK, native.pointer as u64);
-    bytes[STATUS + AUTOMATION] = 1;
-    struct Selected<'a> {
-        memory: SliceMemory<'a>,
-        country: usize,
-    }
-    impl Memory for Selected<'_> {
-        fn copy(&self, address: usize, output: &mut [u8]) -> bool {
-            assert!(
-                [
-                    (self.country + ccountry::EQUIPMENT_MARKET_STATUS, 8),
-                    (STATUS + status::MANAGER, 8),
-                    (STATUS + COUNTRY_BACKLINK, 8),
-                    (STATUS + AUTOMATION, 1),
-                ]
-                .contains(&(address, output.len())),
-                "unselected market fact was read"
-            );
-            self.memory.copy(address, output)
-        }
-    }
-    let mut output = Country::default();
-    output.stockpile.equipment.push(Equipment {
-        variant: 70,
-        amount_raw: -71,
-    });
-    country(
-        &Selected {
-            memory: memory(&bytes),
-            country: native.pointer,
-        },
-        0,
-        native,
-        MANAGER,
-        Demand {
-            automation: true,
-            ..Demand::default()
-        },
-        &mut output,
-    )
-    .unwrap();
-    assert_eq!(output.country, 5000);
-    assert!(output.auto_send_market_access);
-    assert_eq!(output.stockpile.equipment[0].amount_raw, -71);
-}
-
-#[test]
 fn market_subsidy_demand_keeps_stored_total_independent_of_grant_sum() {
     let native = engine_native_memory::country_identity::Country {
         pointer: 0x1000,

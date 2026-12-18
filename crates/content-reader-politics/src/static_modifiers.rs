@@ -32,7 +32,7 @@ impl Descriptions {
                 .files
                 .get_or_init(|| {
                     let mut names = layers
-                        .key_names()
+                        .key_names(content_reader_defines::defines::read)
                         .map_err(|why| why.to_string())?
                         .at(Point::StaticModifiers);
                     names.effects.modifiers = names.effects.early_modifiers.clone();
@@ -111,13 +111,7 @@ pub struct Request<'a> {
     pub key: &'a str,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal {
-    pub file: String,
-    pub modifier: String,
-    pub key: String,
-    pub reason: String,
-}
+pub use content_reader_script::modifiers::{Identifiers, Refusal};
 
 pub type Resolved = Result<i64, Refusal>;
 
@@ -130,12 +124,6 @@ pub struct Values {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Blocks {
     pub blocks: Vec<Result<modifiers::Modifiers, Refusal>>,
-    pub notes: Vec<String>,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Identifiers {
-    pub identifiers: Vec<Result<Option<String>, Refusal>>,
     pub notes: Vec<String>,
 }
 
@@ -175,7 +163,7 @@ pub fn read_blocks(layers: &ResolvedLayers, names: &[&str]) -> io::Result<Blocks
 
 fn parsed_files(layers: &ResolvedLayers) -> io::Result<std::sync::Arc<Vec<(String, File)>>> {
     layers.recorded_product("static modifier definitions", 1, &[], |layers| {
-        let key_names = layers.key_names()?.at(Point::StaticModifiers);
+        let key_names = layers.key_names(content_reader_defines::defines::read)?.at(Point::StaticModifiers);
         layers.directory_files(DIRECTORY, ".txt")?.into_iter().map(|path| {
             let bytes = path.read_uncovered(layers)?;
             Ok((path.to_string(), read_file(&bytes, Some(&key_names))))

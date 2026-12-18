@@ -45,7 +45,7 @@ impl Catalog {
             equipment: names.effects.equipment.clone(),
         };
         let mut catalog = Self {
-            equipment: content_reader_key_names::equipment::Database::shared_complete(layers)?,
+            equipment: content_reader_key_names::equipment::Database::shared_complete(layers, content_reader_defines::defines::read)?,
             ..Self::default()
         };
         for path in layers.directory_files("common/technology_tags", ".txt")? {

@@ -1,7 +1,6 @@
 
 use content_reader_layers::ResolvedLayers;
-use content_reader_map::map::{MapData, ProvinceKind};
-use content_reader_save_core::RailwayAdjacency;
+use content_reader_map::{map::{MapData, ProvinceKind}, railways::RailwayAdjacency};
 use replay_data::rows::tables;
 pub use replay_derive::visibility::{event_shared, forward_zero_shared_of};
 pub(crate) use replay_derive::visibility::owner_rows;

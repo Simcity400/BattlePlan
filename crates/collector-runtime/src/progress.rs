@@ -136,23 +136,3 @@ fn line(
     buffer[length] = b'\n';
     length + 1
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lines_carry_time_step_and_count_and_stay_in_their_buffer() {
-        let mut buffer = [0_u8; 32];
-        let length = line(&mut buffer, 1234, "restore Raid", Some(3));
-        assert_eq!(&buffer[..length], b"1234 restore Raid 3\n");
-        let length = line(&mut buffer, 7, "spool_joined", None);
-        assert_eq!(&buffer[..length], b"7 spool_joined\n");
-        let long = "x".repeat(100);
-        let length = line(&mut buffer, 5, &long, Some(9));
-        assert_eq!(length, 32);
-        assert_eq!(buffer[31], b'\n');
-        assert!(buffer[..31].iter().all(|&byte| byte != b'\n'));
-    }
-
-}

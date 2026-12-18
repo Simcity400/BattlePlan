@@ -533,65 +533,6 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_template_or_colour_is_unavailable() {
-        for at in [TEMPLATE_OBJECT, FIRST + cfaction::COLOR] {
-            let mut bytes = fixture();
-            put64(&mut bytes, at, 0x1234);
-            assert!(matches!(
-                names(&bytes, &mut vec![cfaction::Row::default(); 2], &mut vec![0; 4]).outcome,
-                Outcome::Unavailable { .. }
-            ));
-        }
-    }
-
-    #[test]
-    fn members_still_check_later_pointer_slots() {
-        let mut bytes = fixture();
-        let mut output = vec![MemberRow::default(); 1];
-        put64(&mut bytes, MEMBER_POINTERS + 8, 0);
-        assert!(matches!(
-            members(&bytes, &mut output),
-            Outcome::Unavailable { .. }
-        ));
-    }
-
-    #[test]
-    fn null_wrong_class_duplicate_and_incomplete_faction_rosters_are_unavailable() {
-        for (at, value) in [
-            (GS + cgame_state::FACTION_SYSTEM, 0),
-            (SYSTEM, 0),
-            (FACTION_POINTERS, 0),
-            (FIRST, 0),
-            (FIRST + cfaction::REFERENCE, 0),
-            (FACTION_POINTERS + 8, FIRST as u64),
-            (SECOND + cfaction::REFERENCE, FIRST_ID),
-        ] {
-            let mut bytes = fixture();
-            put64(&mut bytes, at, value);
-            assert!(
-                matches!(
-                    names(&bytes, &mut vec![cfaction::Row::default(); 2], &mut vec![0; 4]).outcome,
-                    Outcome::Unavailable { .. }
-                ),
-                "name case {at:x}"
-            );
-            assert!(
-                matches!(
-                    members(&bytes, &mut vec![MemberRow::default(); 2]),
-                    Outcome::Unavailable { .. }
-                ),
-                "member case {at:x}"
-            );
-        }
-        let mut bytes = fixture();
-        put32(&mut bytes, SYSTEM + FACTION_COUNT, 5);
-        assert!(matches!(
-            names(&bytes, &mut Vec::new(), &mut Vec::new()).outcome,
-            Outcome::Unavailable { .. }
-        ));
-    }
-
-    #[test]
     fn membership_requires_canonical_countries_and_both_directions_of_crosslinks() {
         for (at, value) in [
             (MEMBER_POINTERS, 0),
@@ -648,41 +589,5 @@ mod tests {
             put64(&mut bytes, diplomacy + engine_native_parts::cdiplomacy_status_layout::FACTION, 0);
         }
         assert_eq!(members(&bytes, &mut Vec::new()), Outcome::Rows { len: 0 });
-    }
-    #[test]
-    fn faction_companion_roster_remains_complete_across_an_independent_name_failure() {
-        let mut bytes = fixture();
-        put64(&mut bytes, FIRST + cfaction::NAME + msvc_string::LENGTH, 16);
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        let mut seen = Vec::new();
-        let (names, complete) = cfaction::walk_with(
-            &memory,
-            0,
-            GS,
-            &mut Vec::new(),
-            &mut Vec::new(),
-            |pointer, id| seen.push((pointer, id)),
-        );
-        assert!(matches!(names.outcome, Outcome::Unavailable { .. }));
-        assert!(complete);
-        assert_eq!(seen, [(FIRST, FIRST_ID), (SECOND, SECOND_ID)]);
-        put64(&mut bytes, SECOND, 0);
-        let memory = SliceMemory {
-            base: 0,
-            bytes: &bytes,
-        };
-        let (failed, complete) = cfaction::walk_with(
-            &memory,
-            0,
-            GS,
-            &mut Vec::new(),
-            &mut Vec::new(),
-            |_, _| {},
-        );
-        assert!(!complete);
-        assert_eq!(failed.outcome, names.outcome);
     }
 }

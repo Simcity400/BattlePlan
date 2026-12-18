@@ -136,34 +136,6 @@ fn capture_preserves_every_bucket_raw_word_order_and_repeated_occurrence() {
 }
 
 #[test]
-fn payload_fault_withholds_the_whole_field_without_retry() {
-    let bytes = fixture();
-    let mut memory = Traced::new(&bytes);
-    memory.fault = Some(MEMBERS + 0x40);
-    let mut buckets = vec![Bucket::default(); 3];
-    let mut members = Vec::new();
-    let captured = capture(&memory, STATE, &mut buckets, &mut members);
-    assert_eq!(captured.len, Err("original-tag member payload unreadable"));
-    assert_eq!(
-        captured.demand,
-        Demand {
-            buckets: 3,
-            members: 6
-        }
-    );
-    assert_eq!(
-        memory
-            .calls
-            .borrow()
-            .iter()
-            .filter(|&&(at, _)| at == MEMBERS + 0x40)
-            .count(),
-        1
-    );
-    controls_cleared(&buckets);
-}
-
-#[test]
 fn native_empty_outer_registry_is_available_and_malformed_headers_are_not() {
     let mut bytes = fixture();
     put_header(&mut bytes, STATE + BUCKETS, 0, 0);

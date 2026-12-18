@@ -3,7 +3,7 @@ use std::{collections::HashMap, io};
 
 use content_reader_layers::ResolvedLayers;
 use content_reader_parser::fields::invalid;
-use content_reader_key_names::terrain::DefaultMap;
+use crate::terrain::DefaultMap;
 
 pub fn read_authored(
     layers: &ResolvedLayers,

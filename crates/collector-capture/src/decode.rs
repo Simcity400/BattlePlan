@@ -180,8 +180,6 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 static STOP: AtomicBool = AtomicBool::new(false);
 static WORKER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 
-#[cfg(test)]
-use collector_workers::panic_failure::HookGuard as PanicHook;
 use collector_workers::panic_failure::{self as failure, first as panic_failure};
 
 pub fn worker_finished() -> bool {
@@ -293,10 +291,6 @@ impl Retirement {
         self.lock().len()
     }
 
-    #[cfg(test)]
-    fn pop(&self) -> Option<RetiredPayload> {
-        self.lock().pop()
-    }
 
     #[cfg(test)]
     fn is_empty(&self) -> bool {
@@ -517,22 +511,6 @@ fn reclaim_payloads() {
 
 static SPARE_RETIREMENT: Mutex<Vec<RetiredPayload>> = Mutex::new(Vec::new());
 
-#[cfg(test)]
-/// # Safety
-/// The caller must own the named frame's unpublished decode job and transfer it to the active
-/// session's sole decode worker exactly once, before recycling the frame or releasing the payload
-/// pools.
-pub(crate) unsafe fn enqueue(shared: &Shared, mut job: DecodeJob) -> Option<DecodeJob> {
-    if collector_memory::terminal::failed() {
-        return Some(job);
-    }
-    job.queued_qpc = collector_primitives::clock::qpc();
-    // SAFETY: The decode consumer is returning a job for its original slot before releasing the
-    // slot.
-    unsafe { push(shared, job) };
-    enqueued(shared);
-    None
-}
 
 /// # Safety
 /// The caller must own the named frame's unpublished decode job and transfer it to the active
@@ -1757,9 +1735,3 @@ pub(crate) fn reset_for_test() {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-pub(crate) use tests::retire_and_reacquire_two_carrier_jobs_for_test;
-
-#[cfg(test)]
-mod order_group_loan_tests;

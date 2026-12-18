@@ -23,7 +23,7 @@ pub struct Railway {
     pub cooldown: Option<i32>,
 }
 
-pub use content_reader_save_core::RailwayAdjacency;
+pub use content_reader_map::railways::RailwayAdjacency;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TheatreCountry {

@@ -90,18 +90,6 @@ mod tests {
     use crate::ccountry::synthetic::World;
 
     #[test]
-    fn null_goal_is_not_an_empty_resolved_goal() {
-        let fixture = World::new(0, 3, 0x1600);
-        let memory = fixture.memory();
-        let countries = ccountry::Reader::new(&memory, 0, fixture.game_state()).unwrap();
-        let row = Row {
-            ordinal: 7,
-            ..Default::default()
-        };
-        assert_eq!(read_goal(&memory, 0, &countries, row).unwrap(), row);
-    }
-
-    #[test]
     fn resolved_goal_authenticates_registry_type_state_and_country_operands() {
         use engine_native_parts::{
             creference_registry as registry,

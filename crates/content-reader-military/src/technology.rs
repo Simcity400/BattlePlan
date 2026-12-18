@@ -528,7 +528,7 @@ pub struct UnreadFile {
 impl Database {
     pub fn read(layers: &ResolvedLayers) -> io::Result<Self> {
         let registry = units::Registry::read(layers)?;
-        let names = layers.key_names()?;
+        let names = layers.key_names(content_reader_defines::defines::read)?;
         let mut definitions = Vec::new();
         let mut tokens = Vec::new();
         let mut equipment_warnings = Vec::new();
@@ -623,7 +623,7 @@ pub struct Folders {
 }
 
 pub fn read_folders(layers: &ResolvedLayers) -> io::Result<Folders> {
-    let names = layers.key_names()?;
+    let names = layers.key_names(content_reader_defines::defines::read)?;
     let mut read = Folders::default();
     for path in layers.directory_files("common/technology_tags", ".txt")? {
         match parse_folders(&path.read(layers)?, &names) {
@@ -1057,7 +1057,7 @@ pub fn read_enablers(
     let raw_paths: Vec<&[u8]> = paths.iter().map(|path| path.as_bytes()).collect();
     let (registry_res, raw_files, trig_opt) = std::thread::scope(|scope| {
         let t_files = content_reader_layers::parallel::spawn(scope, || layers.read_paths(&raw_paths));
-        let t_trig = content_reader_layers::parallel::spawn(scope, || layers.trigger_key_names().ok());
+        let t_trig = content_reader_layers::parallel::spawn(scope, || layers.trigger_key_names(content_reader_defines::defines::read).ok());
         let reg = units::Registry::read(layers);
         (
             reg,
@@ -1105,7 +1105,7 @@ pub fn read_enablers(
         }
     }
     if !still_retry.is_empty() {
-        let names = match layers.key_names() {
+        let names = match layers.key_names(content_reader_defines::defines::read) {
             Ok(names) => names,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => {

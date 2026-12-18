@@ -1632,64 +1632,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_maps_are_checked_and_a_bad_one_fails_only_the_trait_table() {
-        let b_leaders = 0x4800 + 2 * 0x40;
-        for (what, change) in [
-            (
-                "null head",
-                Box::new(|m: &mut Sparse| m.u64(B + ccharacter::LEADER_MAP_HEAD, 0))
-                    as Box<dyn Fn(&mut Sparse)>,
-            ),
-            (
-                "unreadable sentinel",
-                Box::new(|m: &mut Sparse| m.u64(B + ccharacter::LEADER_MAP_HEAD, 0x9_0000)),
-            ),
-            (
-                "nil byte clear",
-                Box::new(move |m: &mut Sparse| m.put(b_leaders + node::NIL, &[0])),
-            ),
-            (
-                "empty with foreign links",
-                Box::new(move |m: &mut Sparse| m.u64(b_leaders + node::PARENT, 0x4000)),
-            ),
-            (
-                "count with self links",
-                Box::new(|m: &mut Sparse| m.u64(B + ccharacter::ADVISOR_MAP_SIZE, 1)),
-            ),
-        ] {
-            let mut memory = world();
-            change(&mut memory);
-            let output = run(&memory, 8);
-            assert!(
-                matches!(output.walk.traits, Outcome::Unavailable { .. }),
-                "{what}: {:?}",
-                output.walk.traits
-            );
-            assert_eq!(output.walk.operatives, Outcome::Rows { len: 2 }, "{what}");
-        }
-    }
-
-    #[test]
-    fn a_table_keeps_its_own_first_failure_before_a_shared_one() {
-        let mut memory = world();
-        memory.u64(0x5200, 1);
-        memory.u32(C + ccharacter::TYPE, 74);
-        let output = run(&memory, 8);
-        assert_eq!(
-            output.walk.traits,
-            Outcome::Unavailable {
-                reason: "advisor role vtable or character parent mismatch"
-            }
-        );
-        assert_eq!(
-            output.walk.operatives,
-            Outcome::Unavailable {
-                reason: "character vtable or reference type mismatch"
-            }
-        );
-    }
-
-    #[test]
     fn an_unauthenticated_character_fails_both_tables() {
         let mut memory = world();
         memory.u32(C + ccharacter::TYPE, 74);

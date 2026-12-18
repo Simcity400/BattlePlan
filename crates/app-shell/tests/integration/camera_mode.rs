@@ -109,7 +109,7 @@ fn run_chrome(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, ev
 }
 
 fn run_chrome_full(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>, full_screen: bool) -> Vec<Act> {
-    run_chrome_with(chrome, app, detail, events, full_screen, None).acts
+    run_chrome_with(chrome, app, detail, events, full_screen, None, None).acts
 }
 
 fn bundled_text() -> &'static scene_text::TextSystem {
@@ -117,7 +117,7 @@ fn bundled_text() -> &'static scene_text::TextSystem {
     TEXT.get_or_init(scene_text::TextSystem::bundled_only)
 }
 
-fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>, full_screen: bool, map_loading: Option<String>) -> app_shell::chrome::Out {
+fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail>, events: Vec<egui::Event>, full_screen: bool, map_loading: Option<String>, map_refused: Option<&str>) -> app_shell::chrome::Out {
     let map = (!app.map().closed()).then(|| app.map().state().clone());
     let empty_unavailable = BTreeMap::new();
     let draft_refused = DraftRefused::default();
@@ -127,7 +127,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
     let shown = Shown {
         app,
         map: map.as_ref(),
-        map_refused: None,
+        map_refused,
         map_loading,
         page_note: None,
         map_pane_cut: None,
@@ -505,9 +505,25 @@ fn opening_a_dialog_while_flying_releases_grab_and_closing_allows_recapture() {
     assert_eq!(app.leaving(), &Leaving::Staying);
     assert!(app.prompt().is_none());
 
-    let detail = FailureDetail { title: "Map".into(), detail: "Diagnostic detail".into() };
+    let technical = "The recording D:/Games/Strategy/Campaigns/BattlePlan/Recordings/AVeryLongCampaignNameWithNoSpacesAtAll_1936_to_1948.battleplan isn’t there any more.";
+    let shown = app_shell::components::Status::failed("Recording Not Found").reason("The file was moved, renamed or deleted.").details(technical);
+    let detail = FailureDetail::of(&shown).expect("a failure with technical text has details");
     let _ = run_chrome(&mut chrome, &app, Some(&detail), Vec::new());
     assert!(button_id(&chrome, app_shell::chrome::CLOSE_DETAILS).is_some(), "failure details modal is drawn");
+    let tree = chrome.tree();
+    let text = |node: &app_shell::chrome::A11y| node.label.clone().or_else(|| node.value.clone());
+    assert!(tree.iter().any(|node| node.role == "Alert" && text(node).as_deref() == Some("Recording Not Found")), "the modal leads with the failure as an alert");
+    for shown in ["The file was moved, renamed or deleted.", technical] {
+        assert!(tree.iter().any(|node| text(node).as_deref() == Some(shown)), "the modal shows {shown:?}");
+    }
+    let copy = click_node(&chrome, app_shell::chrome::COPY_DETAILS);
+    let copied = run_chrome(&mut chrome, &app, Some(&detail), vec![copy]);
+    assert!(copied.contains(&Act::CopyText(technical.into())), "Copy Details copies the whole technical text: {copied:?}");
+    let width = |text: &str| text.chars().count() as f32 * 7.0;
+    let lines = app_shell::menu::layout::mono_lines(technical, true, 280.0, &width);
+    assert!(lines.iter().all(|line| width(line) <= 280.0), "no line of the details is wider than its box, so none is cut short: {lines:?}");
+    assert_eq!(lines.concat().replace(' ', ""), technical.replace(' ', ""), "wrapping loses no character of the details");
+    assert!(lines.iter().any(|line| line.ends_with("Recordings/")), "a long path breaks after a separator: {lines:?}");
     let cmd = viewer.capture();
     let effects = viewer.reconcile(&mut app, cmd, true, true);
     assert!(effects.is_empty() && app.input().grab().is_none() && !viewer.pointer_grabbed, "grab stays refused while failure details modal is open");
@@ -929,9 +945,9 @@ fn a_loading_map_shows_its_loading_state_centred_in_the_map_area_with_the_parts_
     let (app, _, _) = ready_map_app();
     let mut chrome = offscreen_chrome();
     let parts = || Some("Rivers, Trees".to_owned());
-    let mut out = run_chrome_with(&mut chrome, &app, None, Vec::new(), false, parts());
+    let mut out = run_chrome_with(&mut chrome, &app, None, Vec::new(), false, parts(), None);
     for _ in 0..40 {
-        out = run_chrome_with(&mut chrome, &app, None, Vec::new(), false, parts());
+        out = run_chrome_with(&mut chrome, &app, None, Vec::new(), false, parts(), None);
     }
     let tree = chrome.tree();
     let plate = loading_node(&tree).unwrap_or_else(|| panic!("the loading state is shown: {tree:?}"));
@@ -940,19 +956,19 @@ fn a_loading_map_shows_its_loading_state_centred_in_the_map_area_with_the_parts_
     assert!(tree.iter().filter(|node| node.label.as_deref() == Some(app_shell::map::LOADING_MAP)).all(|node| node.bounds.is_none_or(|bounds| bounds.top() >= map.top())), "nothing of the loading state is in the top bar: {tree:?}");
     assert!(!names_parts(&tree), "the parts still loading are not shown until the pointer is on the plate");
     let on = plate.center();
-    run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(on)], false, parts());
+    run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(on)], false, parts(), None);
     for _ in 0..3 {
-        run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(on + egui::vec2(1.0, 0.0))], false, parts());
+        run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(on + egui::vec2(1.0, 0.0))], false, parts(), None);
     }
     assert!(names_parts(&chrome.tree()), "on hover the plate names the parts still loading");
     for _ in 0..40 {
-        run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(egui::pos2(map.left() + 4.0, map.bottom() - 4.0))], false, None);
+        run_chrome_with(&mut chrome, &app, None, vec![egui::Event::PointerMoved(egui::pos2(map.left() + 4.0, map.bottom() - 4.0))], false, None, None);
     }
     assert!(loading_node(&chrome.tree()).is_none(), "once loaded the loading state fades out and is gone");
     let mut chrome = offscreen_chrome();
-    let mut out = run_chrome_with(&mut chrome, &app, None, Vec::new(), true, parts());
+    let mut out = run_chrome_with(&mut chrome, &app, None, Vec::new(), true, parts(), None);
     for _ in 0..40 {
-        out = run_chrome_with(&mut chrome, &app, None, Vec::new(), true, parts());
+        out = run_chrome_with(&mut chrome, &app, None, Vec::new(), true, parts(), None);
     }
     let plate = loading_node(&chrome.tree()).expect("full screen shows the loading state too");
     assert!(centred(plate, out.central) && out.central.top() <= 0.0, "in full screen it sits at the centre of the screen: {plate:?} in {:?}", out.central);
@@ -1082,6 +1098,52 @@ fn the_pop_out_handles_header_input_full_screen_and_failure_actions() {
     assert!(copied.platform.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == why)), "the pop-out sends its failure details to the clipboard");
 }
 
+fn the_map_page_failure_opens_its_details_in_place_and_copies_them() {
+    app_shell::install();
+    let mut chrome = offscreen_chrome();
+    let (mut app, token, _) = ready_map_app();
+    let why = "Map unavailable.\nNo content was found.";
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Stopped { token, why: why.to_owned() }));
+    let mut frame = |events| run_chrome_with(&mut chrome, &app, None, events, false, None, None);
+    for _ in 0..4 {
+        frame(Vec::new());
+    }
+    let closed = frame(Vec::new());
+    let opened = frame(vec![click_node_in(&closed, app_shell::components::DETAILS)]);
+    assert!(!opened.acts.iter().any(|act| matches!(act, Act::ShowDetail(_))), "the page has room, so Details opens in place, not in a popup: {:?}", opened.acts);
+    let shown = frame(Vec::new());
+    assert!(button_in(&shown, "Hide Details").is_some(), "the open details can be hidden again");
+    let copied = frame(vec![click_node_in(&shown, app_shell::chrome::COPY_DETAILS)]);
+    assert!(copied.platform.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == why)), "Copy Details sends the whole failure to the clipboard");
+}
+
+fn the_map_not_following_note_sits_above_the_map_so_its_details_take_a_click() {
+    app_shell::install();
+    let mut chrome = offscreen_chrome();
+    let (app, _, _) = ready_map_app();
+    let refused = "Playback position refused.\nThe viewer asked for an hour past the end of the recording.";
+    for _ in 0..4 {
+        run_chrome_with(&mut chrome, &app, None, Vec::new(), false, None, Some(refused));
+    }
+    let details = chrome.tree().into_iter().find(|node| node.role == "Button" && node.label.as_deref() == Some(app_shell::components::DETAILS)).expect("the note offers its details");
+    let at = details.bounds.expect("the Details button is drawn").center();
+    let layer = chrome.context().layer_id_at(at).expect("a layer under the Details button");
+    assert_ne!(layer.order, egui::Order::Background, "the note is drawn above the map, so the shell routes a click on it to the chrome and not to the map");
+    let click = click_node(&chrome, app_shell::components::DETAILS);
+    run_chrome_with(&mut chrome, &app, None, vec![click], false, None, Some(refused));
+    run_chrome_with(&mut chrome, &app, None, Vec::new(), false, None, Some(refused));
+    assert!(button_id(&chrome, "Hide Details").is_some(), "the note's details open in place");
+}
+
+fn button_in(out: &app_shell::chrome::Out, label: &str) -> Option<NodeId> {
+    out.platform.accesskit_update.as_ref().and_then(|update| update.nodes.iter().find(|(_, node)| node.role() == egui::accesskit::Role::Button && node.label().as_deref() == Some(label)).map(|(id, _)| *id))
+}
+
+fn click_node_in(out: &app_shell::chrome::Out, label: &str) -> egui::Event {
+    let target_node = button_in(out, label).unwrap_or_else(|| panic!("missing button {label}"));
+    egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None })
+}
+
 #[test]
 fn camera_mode_focus_recapture_full_screen_and_pop_out_controls() {
     focus_and_lost_key_up_release_held_keys_and_route_raw_mouse_look_to_focused_map();
@@ -1093,6 +1155,8 @@ fn camera_mode_focus_recapture_full_screen_and_pop_out_controls() {
     the_map_page_pop_out_controls_open_move_retry_restart_and_bring_back_the_one_map_and_the_page_reads_as_a_plate();
     full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_edge_with_exit();
     the_pop_out_handles_header_input_full_screen_and_failure_actions();
+    the_map_page_failure_opens_its_details_in_place_and_copies_them();
+    the_map_not_following_note_sits_above_the_map_so_its_details_take_a_click();
 }
 
 #[test]

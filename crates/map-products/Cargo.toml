@@ -13,13 +13,9 @@ doctest = false
 
 [dependencies]
 content-reader-defines.workspace = true
-content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
-content-reader-military.workspace = true
 content-reader-parser.workspace = true
-content-reader-politics.workspace = true
-content-reader-script.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 viewer-runtime.workspace = true
@@ -33,18 +29,13 @@ viewer-models.workspace = true
 viewer-rail.workspace = true
 map-content.workspace = true
 map-display-data.workspace = true
-content-witness.workspace = true
 dashboard-text.workspace = true
 content-reader-localisation.workspace = true
-content-reader-equipment-graphics.workspace = true
 content-reader-image.workspace = true
-content-reader-sound.workspace = true
-content-reader-states.workspace = true
 content-reader-regions.workspace = true
 map-snow.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
-sha2.workspace = true
 viewer-audio = { path = "../viewer-audio" }
 viewer-counter-products = { path = "../viewer-counter-products" }
 

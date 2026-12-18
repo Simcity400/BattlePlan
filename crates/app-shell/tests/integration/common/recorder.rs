@@ -40,7 +40,7 @@ impl Campaign {
     }
 
     fn built(root: &Path, modded: bool) -> Self {
-        dashboard_core::test_fixtures::game::enter();
+        dashboard_base::test_fixtures::game::enter();
         let game = root.join("game");
         let descriptor = format!("name=\"{MOD}\"\npath=\"{}\"\n", game.join("mods").join(MOD).display().to_string().replace('\\', "/"));
         let mut files: Vec<(&str, &str)> = vec![BASE_NAMES, UNITS, BUILDINGS];
@@ -58,7 +58,7 @@ impl Campaign {
             dlc_order: Some(Vec::new()),
         })
         .expect("the synthetic installation's content is gathered");
-        let tables = dashboard_core::test_fixtures::game::executable().executable(b"test").build();
+        let tables = dashboard_base::test_fixtures::game::executable().executable(b"test").build();
         let source = content_reader_layers::content::facts::Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
         let (pack, _) = content_reader_layers::content::facts::write(
             &source,
@@ -66,14 +66,14 @@ impl Campaign {
             Ok(engine_executable::executable_tables::recorded::encode(tables)),
             &options.options.cache_dir,
             &|| false,
-            content_reader_key_names::equipment_facts::gather,
+            |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
         )
         .expect("the game facts of the synthetic installation are packed");
         Self { identity, pack }
     }
 
     fn records(&self, hours: Range<i32>) -> Vec<Record> {
-        let mut records = dashboard_core::test_fixtures::records(1, hours.map(frame).collect());
+        let mut records = dashboard_base::test_fixtures::records(1, hours.map(frame).collect());
         let Record::SessionStart(session) = &mut records[0] else {
             unreachable!("a capture's records start with its session")
         };
@@ -91,7 +91,7 @@ impl Campaign {
         replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[self.records(hours)], finished).expect("the collector's journal is written");
         let facts = replay::campaign::encode_session_facts(&self.identity, &self.pack).expect("the session's game facts encode");
         std::fs::write(session.join(replay::campaign::SESSION_FACTS_FILE), facts).unwrap();
-        let mut start = dashboard_core::test_fixtures::session(1);
+        let mut start = dashboard_base::test_fixtures::session(1);
         start.identity = self.identity.clone();
         let mut encoded = Vec::new();
         replay_data::identity::IdentityCodec::encode(&start, &mut encoded).expect("the session start encodes");

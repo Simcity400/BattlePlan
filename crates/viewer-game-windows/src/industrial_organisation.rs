@@ -25,9 +25,9 @@ use content_reader_military::{
     industrial_organisations::{self, Database as OrganisationDatabase, policies::Policy},
     mio_traits::{self, Bonus, TraitName, Tree, is_production_stat},
 };
-use dashboard_base::products::{
-    artwork::resolver::{NativeIconResolution, resolve_native_equipment_icon},
+use content_art::{
     equipment_icon::{Icon, IconHour, variant_icon},
+    resolver::{NativeIconResolution, resolve_native_equipment_icon},
 };
 use dashboard_text::metadata::link_slot;
 use content_reader_layers::content::ResolvedContent;
@@ -470,7 +470,7 @@ pub(crate) fn cached_organisation_database(
         .derived::<Cached>()
         .0
         .get_or_init(|| {
-            let names = layers.key_names().map_err(|error| error.to_string())?;
+            let names = layers.key_names(content_reader_defines::defines::read).map_err(|error| error.to_string())?;
             industrial_organisations::read(layers, &names)
                 .map(Arc::new)
                 .map_err(|error| error.to_string())
@@ -490,7 +490,7 @@ pub(crate) fn cached_scripted_content(
     by_language
         .entry(language.to_owned())
         .or_insert_with(|| {
-            dashboard_base::catalogue::read_scripted_content(Arc::clone(content), language.to_owned())
+            dashboard_effects::read_scripted_content(Arc::clone(content), language.to_owned())
                 .map(Arc::new)
         })
         .clone()
@@ -4036,7 +4036,7 @@ pub fn classify_exhausted_variant_icon(
 
 fn read_icon_hour(
     frame: &DecodedFrame,
-    icon_content: &Result<Arc<dashboard_base::products::equipment_icon::IconContent>, String>,
+    icon_content: &Result<Arc<content_art::equipment_icon::IconContent>, String>,
 ) -> Result<IconHour, String> {
     icon_content.as_ref().map_err(Clone::clone).and_then(|ic| {
         IconHour::read(frame, ic).map_err(|error| format!("equipment icon hour context is unavailable: {error}"))
@@ -4090,7 +4090,7 @@ fn prepare_visible_history_icons(
         .map_err(|error| format!("VariantDefinitions is unavailable: {error}"));
     let lexical = witnessed_rows::<tables::LexicalTokens>(frame).map(|(rows, _)| rows);
     let mut icon_ctx: Option<(
-        Result<Arc<dashboard_base::products::equipment_icon::IconContent>, String>,
+        Result<Arc<content_art::equipment_icon::IconContent>, String>,
         Result<IconHour, String>,
     )> = None;
     for variant_id in visible_ids {
@@ -4124,7 +4124,7 @@ fn prepare_visible_history_icons(
                                             "recorded content handle is unavailable for equipment icons"
                                                 .to_owned()
                                         })?;
-                                        dashboard_base::catalogue::read_scripted_content(
+                                        dashboard_effects::read_scripted_content(
                                             Arc::clone(content),
                                             language.to_owned(),
                                         )

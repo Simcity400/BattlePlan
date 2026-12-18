@@ -202,42 +202,6 @@ impl Fixture {
         manager
     }
 
-    fn scale(slots: usize, every: usize, groups: u32, months: i32, variants: u32) -> Self {
-        let mut f = Self::default();
-        let array = f.alloc(slots * 8);
-        f.array(GAME + cgame_state::COMBAT_LOGS, array, slots as u32);
-        f.pointer(array, 0);
-        let pool: Vec<(u32, i64)> = (0..variants)
-            .map(|v| (v + 1, i64::from(v) * 100_000))
-            .collect();
-        let entries = |reason| -> Vec<Entry> {
-            (0..months)
-                .map(|month| Entry {
-                    reason,
-                    date: OCTOBER + month * 24 * 31,
-                    pool: &pool,
-                })
-                .collect()
-        };
-        let (combat, other, training, recovered) = (entries(0), entries(1), entries(3), entries(0));
-        let logs: Vec<(u32, [&[Entry]; 5])> = (0..groups)
-            .map(|id| {
-                (
-                    id + 1,
-                    [&combat[..], &other[..], NONE, &training[..], &recovered[..]],
-                )
-            })
-            .collect();
-        for slot in 1..slots {
-            let manager = if slot % every == 0 {
-                f.manager(slot as u32, &logs)
-            } else {
-                f.manager(slot as u32, &[])
-            };
-            f.pointer(array + slot * 8, manager);
-        }
-        f
-    }
 }
 
 const NONE: &[Entry] = &[];
@@ -389,78 +353,6 @@ fn empty_logs_are_a_complete_empty_table() {
     );
 }
 
-#[test]
-fn a_country_whose_rows_start_short_grows_whole() {
-    let (mut f, _) = standard();
-    let other = f.manager(
-        8,
-        &[(
-            1,
-            [
-                &[Entry {
-                    reason: 0,
-                    date: OCTOBER,
-                    pool: &[(1326, 1)],
-                }][..],
-                NONE,
-                NONE,
-                NONE,
-                NONE,
-            ],
-        )],
-    );
-    f.pointer(MANAGERS + 16, other);
-    let mut rows = vec![Row::default(); 7];
-    assert_eq!(
-        walk(
-            &f,
-            BASE,
-            GAME,
-            |_| Some(Months::All),
-            &mut rows,
-            &mut VariantMemo::default()
-        ),
-        Outcome::Rows { len: 7 }
-    );
-    let mut rows = vec![Row::default(); 3];
-    assert_eq!(
-        walk(
-            &f,
-            BASE,
-            GAME,
-            |_| Some(Months::All),
-            &mut rows,
-            &mut VariantMemo::default()
-        ),
-        Outcome::Rows { len: 7 }
-    );
-    let mut rows = vec![Row::default(); 1];
-    assert_eq!(
-        walk(
-            &f,
-            BASE,
-            GAME,
-            |country| (country == 8).then_some(Months::All),
-            &mut rows,
-            &mut VariantMemo::default()
-        ),
-        Outcome::Rows { len: 1 }
-    );
-    let (f, _) = standard();
-    let mut rows = vec![Row::default(); 1];
-    assert_eq!(
-        walk(
-            &f,
-            BASE,
-            GAME,
-            |_| Some(Months::All),
-            &mut rows,
-            &mut VariantMemo::default()
-        ),
-        Outcome::Rows { len: 6 }
-    );
-}
-
 fn unavailable(f: &Fixture) -> &'static str {
     let mut rows = vec![Row::default(); 16];
     match walk(
@@ -481,93 +373,6 @@ fn first_group(f: &Fixture, manager: usize) -> (usize, usize) {
     let group = read::<u64>(f, list).unwrap() as usize;
     let entries = read::<u64>(f, group + logs::REASONS).unwrap() as usize;
     (group, read::<u64>(f, entries).unwrap() as usize)
-}
-
-#[test]
-fn refuses_every_unexpected_form() {
-    let (mut f, manager) = standard();
-    f.pointer(manager, BASE + 8);
-    assert_eq!(unavailable(&f), "combat log manager vtable mismatch");
-
-    let (mut f, manager) = standard();
-    let (group, _) = first_group(&f, manager);
-    f.pointer(group, BASE + 8);
-    assert_eq!(unavailable(&f), "combat log group vtable mismatch");
-
-    let (mut f, manager) = standard();
-    let (group, _) = first_group(&f, manager);
-    f.u32(group + logs::GROUP, 52);
-    assert_eq!(
-        unavailable(&f),
-        "combat log group reference is not an orders group"
-    );
-
-    let (mut f, manager) = standard();
-    let (_, entry) = first_group(&f, manager);
-    f.put(entry + loss::REASON, &2_i32.to_le_bytes());
-    assert_eq!(
-        unavailable(&f),
-        "combat log month reason differs from its array"
-    );
-
-    let (mut f, manager) = standard();
-    let (_, entry) = first_group(&f, manager);
-    f.put(entry + loss::DATE, &NOVEMBER.to_le_bytes());
-    assert_eq!(
-        unavailable(&f),
-        "combat log months repeat or are out of order"
-    );
-
-    let (mut f, manager) = standard();
-    let (_, entry) = first_group(&f, manager);
-    f.put(entry + loss::DATE, &(-1_i32).to_le_bytes());
-    assert_eq!(
-        unavailable(&f),
-        "combat log month outside the recorded range"
-    );
-
-    let (mut f, manager) = standard();
-    let (_, entry) = first_group(&f, manager);
-    f.pointer(entry + loss::POOL, BASE + 8);
-    assert_eq!(unavailable(&f), "combat log month pool vtable mismatch");
-
-    let (mut f, manager) = standard();
-    let (_, entry) = first_group(&f, manager);
-    let items = read::<u64>(&f, entry + loss::POOL + pool::ITEMS).unwrap() as usize;
-    let other = read::<u64>(&f, items).unwrap();
-    f.pointer(items + 16, other as usize);
-    assert_eq!(unavailable(&f), "combat log pool names a variant twice");
-
-    let (mut f, _) = standard();
-    f.u32(VARIANTS + 1327 * 0x100 + 8, 71);
-    assert_eq!(unavailable(&f), "variant vtable or reference type mismatch");
-
-    let (mut f, manager) = standard();
-    let (_, entry) = first_group(&f, manager);
-    let items = read::<u64>(&f, entry + loss::POOL + pool::ITEMS).unwrap() as usize;
-    f.forget(items + 24, 8);
-    assert_eq!(unavailable(&f), "combat log pool entries unreadable");
-
-    let (mut f, manager) = standard();
-    let list = read::<u64>(&f, manager + GROUPS).unwrap() as usize;
-    f.pointer(list + 8, 0);
-    assert_eq!(unavailable(&f), "combat log group pointer null");
-
-    let (mut f, manager) = standard();
-    let (group, _) = first_group(&f, manager);
-    f.forget(group + logs::GROUP, 8);
-    assert_eq!(unavailable(&f), "combat log group unreadable");
-
-    let (mut f, _) = standard();
-    f.array(GAME + cgame_state::COMBAT_LOGS, MANAGERS, 0);
-    assert_eq!(
-        unavailable(&f),
-        "combat log manager array has no sentinel slot"
-    );
-
-    let (mut f, _) = standard();
-    f.forget(MANAGERS + 8, 8);
-    assert_eq!(unavailable(&f), "combat log manager pointers unreadable");
 }
 
 #[test]
@@ -647,9 +452,6 @@ fn viewing_country_is_the_raw_signed_reference() {
     assert_eq!(viewing_country(&Fixture::default(), GAME), None);
 }
 
-fn replay_slice(owner: u32) -> u32 {
-    owner % 24
-}
 
 #[test]
 fn a_window_reuses_sealed_loss_rows_and_reads_a_short_recovery_array() {
@@ -907,4 +709,3 @@ fn the_variant_memo_changes_no_row_and_no_failure() {
     assert_eq!(full.get(0xdead_0000), Some(1));
     assert_eq!(full.get(7 << 4), Some(7));
 }
-

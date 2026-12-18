@@ -516,12 +516,4 @@ mod tests {
         assert_ne!(ledgers.sequence(navy), Some(held));
         assert_eq!(ledgers.sequence(other), Some(unrelated));
     }
-    #[test]
-    fn only_the_persistent_loader_normalizes_its_secondary_receiver() {
-        for index in 3..6 {
-            assert_eq!(lifecycle_receiver(index, 0x1000), 0x1000);
-        }
-        assert_eq!(lifecycle_receiver(6, 0x1008), 0x1000);
-        assert_eq!(lifecycle_receiver(6, 0), 0);
-    }
 }

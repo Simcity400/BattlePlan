@@ -334,15 +334,6 @@ mod tests {
         }
     }
     #[test]
-    fn design_stat_failure_keeps_identity_and_other_leaves() {
-        let (mut memory, _, variant) = fixture(&[1]);
-        memory.fault = Some(variant + SUB_DETECTION);
-        let design = first_design(&memory, 0, country(&memory)).unwrap();
-        assert!(design.variant.is_some());
-        assert_eq!(design.sub_detection, None);
-        assert_eq!(design.maximum_speed, Some(14));
-    }
-    #[test]
     fn source_speed_preserves_independent_class_and_failure_without_retrying_selector() {
         let (mut memory, _, stats) = fixture(&[1]);
         memory

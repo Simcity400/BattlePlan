@@ -1,6 +1,8 @@
 .github/dependabot.yml our GitHub configuration
 .github/actionlint.yaml our GitHub configuration
+.github/actions/xwin/action.yml our CI workflows
 .github/workflows/ci.yml our CI workflows
+.github/workflows/compile-cache.yml our CI workflows
 .github/workflows/discord-github-feed.yml our Discord commit feed workflow
 .github/workflows/release-candidate.yml our CI workflows
 .github/workflows/release.yml our CI workflows

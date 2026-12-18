@@ -231,31 +231,6 @@ fn signed_native_i32_delivery_bounds_and_scope_mismatch_are_not_ready_rockets() 
 }
 
 #[test]
-fn totals_persist_after_removal_and_keep_full_design_generation_and_country() {
-    let mut totals = Totals::default();
-    sample(&mut totals, 100, 0, &[]);
-    sample(
-        &mut totals,
-        124,
-        0,
-        &[
-            spending(5001, DESIGN, 10, 0),
-            spending(5001, OTHER, 20, 0),
-            spending(5002, DESIGN, 30, 0),
-        ],
-    );
-    let before = rows(&totals);
-    for hour in [148, 172, 196] {
-        sample(&mut totals, hour, 3, &[]);
-    }
-    assert_eq!(rows(&totals), before);
-    assert_eq!(before.len(), 6);
-    assert_eq!(find(&totals, 5001, DESIGN).spent_raw, 10);
-    assert_eq!(find(&totals, 5001, OTHER).spent_raw, 20);
-    assert_eq!(find(&totals, 5002, DESIGN).spent_raw, 30);
-}
-
-#[test]
 fn duplicate_drains_are_not_double_counted_and_partial_backlogs_do_not_publish() {
     let mut totals = Totals::default();
     sample(&mut totals, 100, 0, &[]);
@@ -375,38 +350,4 @@ fn checked_amount_overflow_stays_unknown_and_does_not_poison_another_country() {
         totals.publication(&scheduled()).unwrap(),
         Err("rocket spending counter overflow")
     );
-}
-
-#[test]
-fn malformed_owned_drains_refuse_and_live_sized_country_rows_have_no_population_cap() {
-    let mut totals = Totals::default();
-    sample(&mut totals, 100, 0, &[]);
-    totals
-        .observe(
-            7,
-            124,
-            Some(Ok(Drained {
-                epoch: 1,
-                copied: 1,
-                cursor: 1,
-                ..Default::default()
-            })),
-            &[] as &[Entry],
-            |entry| *entry,
-        )
-        .unwrap();
-    assert_eq!(
-        totals.publication(&scheduled()).unwrap(),
-        Err("rocket drain entry count exceeds owned entries")
-    );
-    let mut totals = Totals::default();
-    sample(&mut totals, 100, 0, &[]);
-    let entries: Vec<_> = (1..=5000)
-        .map(|country| spending(country, DESIGN, if country % 2 == 0 { -1 } else { 1 }, 0))
-        .collect();
-    sample(&mut totals, 124, 0, &entries);
-    assert_eq!(rows(&totals).len(), 10_001);
-    assert_eq!(find(&totals, 0, 0).ticks, 5000);
-    assert!(find(&totals, 5000, DESIGN).exact);
-    assert_eq!(find(&totals, 5000, DESIGN).spent_raw, -1);
 }

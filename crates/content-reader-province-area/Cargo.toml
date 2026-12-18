@@ -12,10 +12,8 @@ test = false
 bench = false
 
 [dependencies]
-content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-map.workspace = true
-content-reader-parser.workspace = true
 
 [lints]
 workspace = true

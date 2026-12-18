@@ -20,7 +20,6 @@ engine-executable.workspace = true
 game-base.workspace = true
 engine-sites.workspace = true
 engine-native.workspace = true
-replay-spool.workspace = true
 
 [dev-dependencies]
 engine-native-parts = { workspace = true, features = ["test-support"] }

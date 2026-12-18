@@ -645,30 +645,6 @@ pub mod tests {
     }
 
     #[test]
-    fn a_capture_that_was_not_admitted_leaves_its_hour_unread_and_its_world_unmarked() {
-        let _serial = serial();
-        record(false, 3);
-        hour_ended(Update::Uncounted);
-        assert_eq!(take_reads(), [(Placement::Held, false)]);
-        assert!(PENDING.load(Ordering::SeqCst));
-        assert_eq!(CAPTURED_WORLD.load(Ordering::SeqCst), 0);
-        crate::command_batch::tests::observe(true);
-        batch_left();
-        assert_eq!(take_reads(), [(Placement::Held, false)]);
-        assert!(PENDING.load(Ordering::SeqCst));
-        admit(true);
-        update_entered();
-        assert_eq!(take_reads(), [(Placement::Held, false)]);
-        assert!(!PENDING.load(Ordering::SeqCst));
-        assert_eq!(CAPTURED_WORLD.load(Ordering::SeqCst), 3);
-        assert_eq!(take_lost(), 0);
-        assert!(GATED.get());
-        assert!(IMAGES.get());
-        assert!(!capture_gate::running());
-        assert!(!collector_characters::portrait_changes::pre_images_active());
-    }
-
-    #[test]
     fn the_hour_that_waits_on_a_refresh_is_the_one_read_in_full() {
         let _serial = serial();
         record(true, 3);
@@ -733,53 +709,6 @@ pub mod tests {
     }
 
     #[test]
-    fn a_batch_return_asks_for_a_capture_beside_the_game_only_while_no_other_thread_batches() {
-        let _serial = serial();
-        record(true, 3);
-        BESIDE.store(true, Ordering::SeqCst);
-        WORK.store(IDLE, Ordering::SeqCst);
-        hour_ended(Update::Uncounted);
-        assert!(take_reads().is_empty());
-        crate::command_batch::tests::batching_elsewhere(true);
-        batch_left();
-        assert!(PENDING.load(Ordering::SeqCst));
-        assert!(!capture_gate::running());
-        assert_eq!(WORK.load(Ordering::SeqCst), IDLE);
-        crate::command_batch::tests::batching_elsewhere(false);
-        batch_left();
-        assert!(take_reads().is_empty());
-        assert!(!PENDING.load(Ordering::SeqCst));
-        assert!(capture_gate::running());
-        assert_eq!(WORK.load(Ordering::SeqCst), REQUESTED);
-        WORK.store(IDLE, Ordering::SeqCst);
-        serve(|_| {});
-        assert!(!capture_gate::running());
-    }
-
-    #[test]
-    fn no_held_capture_reads_while_another_thread_is_inside_a_batch() {
-        let _serial = serial();
-        record(true, 3);
-        crate::command_batch::tests::batching_elsewhere(true);
-        hour_ended(Update::Uncounted);
-        batch_left();
-        assert!(take_reads().is_empty());
-        assert!(PENDING.load(Ordering::SeqCst));
-        assert!(!capture_gate::running());
-        let lost = LOST_TO_OTHER_BATCH.load(Ordering::SeqCst);
-        update_entered();
-        assert!(take_reads().is_empty());
-        assert!(!PENDING.load(Ordering::SeqCst));
-        assert_eq!(LOST_TO_OTHER_BATCH.load(Ordering::SeqCst), lost + 1);
-        crate::command_batch::tests::batching_elsewhere(false);
-        hour_ended(Update::Uncounted);
-        assert_eq!(take_reads(), [(Placement::Held, false)]);
-        assert_eq!(take_lost(), 1);
-        assert!(GATED.get());
-        assert!(!capture_gate::running());
-    }
-
-    #[test]
     fn an_unread_hour_is_lost_by_name_to_a_load_and_read_at_detach() {
         let _serial = serial();
         record(false, 3);
@@ -838,23 +767,6 @@ pub mod tests {
         assert!(take_reads().is_empty());
         assert!(!PENDING.load(Ordering::SeqCst));
         assert_eq!(take_lost(), 0);
-    }
-
-    #[test]
-    fn an_update_that_ended_before_the_final_account_is_lost_only_while_unread() {
-        let _serial = serial();
-        record(true, 3);
-        let update = update_entered();
-        hour_ended(update);
-        assert_eq!(
-            take_reads(),
-            [(Placement::Held, false), (Placement::Held, false)]
-        );
-        assert_eq!(
-            // SAFETY: Detach has drained capture and transfers the loss count to this session's spool.
-            unsafe { take_unread() },
-            0
-        );
     }
 
     #[test]

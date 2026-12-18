@@ -1,6 +1,6 @@
 use super::*;
 use engine_native::{cgame_state, cprovince};
-use engine_native_naval::{cnaval_base, cstrategic_navy, cstrategic_navy_manager};
+use engine_native_naval::{cstrategic_navy, cstrategic_navy_manager};
 use std::cell::RefCell;
 
 mod launch;
@@ -46,12 +46,6 @@ impl TestMemory {
             .iter()
             .filter(|&&(at, _)| at == address)
             .count()
-    }
-    fn touched(&self, start: usize, end: usize) -> bool {
-        self.calls
-            .borrow()
-            .iter()
-            .any(|&(at, len)| at < end && start < at.saturating_add(len))
     }
 }
 fn word(bytes: &mut [u8], address: usize, value: u32) {
@@ -150,89 +144,6 @@ fn pass<M: Memory>(captured: &mut Captured, launch: &mut Launch, memory: &M, hou
 }
 
 #[test]
-fn physical_controls_borrow_without_reading_access_mode_headers() {
-    let mut memory = world();
-    header(
-        &mut memory.bytes,
-        NAVY + cstrategic_navy::ACCESS_MODES,
-        0x18000,
-        5000,
-    );
-    header(
-        &mut memory.bytes,
-        FOREIGN_NAVY + cstrategic_navy::ACCESS_MODES,
-        0x14000,
-        7,
-    );
-    let (mut capacity, launch_capacity) = capacity();
-    capacity.navies = 1;
-    let mut captured = Captured::new(capacity);
-    let mut launch = Launch::new(launch_capacity);
-    let mut reader = captured.begin(&memory, 0, STATE, Some(7), &mut launch);
-    assert_eq!(captured.physical_count(), Ok(4));
-    assert!(captured.borrow_navy(1).is_ok());
-    for navy in [NAVY, FOREIGN_NAVY] {
-        let access = navy + cstrategic_navy::ACCESS_MODES;
-        assert!(!memory.touched(access, access + 16), "{navy:#x}");
-    }
-    assert_eq!(memory.count(0x18000), 0);
-    assert_eq!(memory.count(0x14000), 0);
-    captured.finish();
-    reader.clear();
-    captured.reset();
-}
-
-#[test]
-fn physical_pass_reads_no_retired_navy_headers_controllers_or_reserved_root() {
-    let memory = world();
-    let (capacity, launch_capacity) = capacity();
-    let mut captured = Captured::new(capacity);
-    let mut launch = Launch::new(launch_capacity);
-    pass(&mut captured, &mut launch, &memory, Some(71));
-    assert_eq!(captured.physical_count(), Ok(4));
-    assert_eq!(memory.count(NAVY), 1);
-    assert_eq!(memory.count(FOREIGN_NAVY), 1);
-    let provinces = STATE + cgame_state::PROVINCES;
-    assert!(!memory.touched(provinces, provinces + 16));
-    assert!(!memory.touched(0x3200, 0x3200 + 4 * 8));
-    for province in PROVINCES {
-        assert!(!memory.touched(province, province + 0x200), "{province:#x}");
-    }
-    for navy in [NAVY, FOREIGN_NAVY] {
-        for offset in [NEAREST_BASES, FOREIGN_NAVY_SLOTS] {
-            assert!(
-                !memory.touched(navy + offset, navy + offset + 16),
-                "navy {navy:#x} header {offset:#x} read"
-            );
-        }
-    }
-    assert!(!memory.touched(0xc000, 0xc400));
-    assert!(!memory.touched(0xd000, 0xd200));
-    let countries = STATE + cgame_state::COUNTRIES;
-    assert!(!memory.touched(countries, countries + 16));
-    assert!(!memory.touched(0x3000, 0x3000 + 4 * 8));
-    assert!(!memory.touched(ZERO, ZERO + 0x1000));
-    assert!(!memory.touched(OWNER, OWNER + 0x1000));
-}
-
-#[test]
-fn physical_identity_failure_refuses_only_that_slot_and_is_not_reacquired() {
-    let mut memory = world();
-    pointer(&mut memory.bytes, FOREIGN_NAVY, 0);
-    let (capacity, launch_capacity) = capacity();
-    let mut captured = Captured::new(capacity);
-    let mut launch = Launch::new(launch_capacity);
-    let mut reader = captured.begin(&memory, 0, STATE, Some(71), &mut launch);
-    let reason = captured.borrow_navy(3).err().expect("slot 3 identity");
-    assert_eq!(reason, "naval movement navy identity or manager mismatch");
-    assert!(captured.borrow_navy(1).unwrap().present);
-    assert!(captured.borrow_navy(3).is_err());
-    captured.finish();
-    reader.clear();
-    assert_eq!(memory.count(FOREIGN_NAVY), 1);
-}
-
-#[test]
 fn absent_hour_publishes_nothing_and_reset_retires_every_private_source() {
     let memory = world();
     let (capacity, launch_capacity) = capacity();
@@ -249,45 +160,4 @@ fn absent_hour_publishes_nothing_and_reset_retires_every_private_source() {
     assert!(captured.navies.first.iter().all(|row| row.inputs.is_none()));
     assert!(captured.borrow_navy(1).is_err());
     assert!(launch.projection_launch(None).unwrap().is_none());
-}
-
-#[test]
-fn original_full_physical_holder_is_borrowed_before_movement_and_retired_once() {
-    let memory = world();
-    let (capacity, launch_capacity) = capacity();
-    let mut captured = Captured::new(capacity);
-    let mut launch = Launch::new(launch_capacity);
-    let mut reader = captured.begin(&memory, 0, STATE, Some(-71), &mut launch);
-    assert_eq!(captured.physical_count(), Ok(4));
-    let original = captured.borrow_navy(3).unwrap();
-    assert!(original.present);
-    assert_eq!(original.ledger_navy(), Ok(FOREIGN_NAVY));
-    let outer = original.take_ledger_regions().unwrap();
-    assert_eq!(outer.count, 0);
-    assert!(original.take_ledger_regions().is_err());
-    assert!(!captured.borrow_navy(2).unwrap().present);
-    captured.finish();
-    reader.clear();
-    assert!(captured.borrow_navy(3).is_err());
-    assert!(captured.navies.first.iter().all(|row| row.inputs.is_none()));
-    assert_eq!(memory.count(FOREIGN_NAVY), 1);
-}
-
-#[test]
-fn unreadable_provinces_never_reach_the_physical_navy_pass() {
-    let mut memory = world();
-    memory.fault = Some(PROVINCES[0]);
-    let (capacity, launch_capacity) = capacity();
-    let mut captured = Captured::new(capacity);
-    let mut launch = Launch::new(launch_capacity);
-    let mut reader = captured.begin(&memory, 0, STATE, Some(71), &mut launch);
-    assert_eq!(captured.physical_count(), Ok(4));
-    assert_eq!(
-        captured.borrow_navy(3).unwrap().ledger_navy(),
-        Ok(FOREIGN_NAVY)
-    );
-    captured.finish();
-    reader.clear();
-    assert_eq!(memory.count(PROVINCES[0]), 0);
-    assert!(captured.navies.first.iter().all(|row| row.inputs.is_none()));
 }

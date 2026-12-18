@@ -11,11 +11,9 @@ test = false
 doctest = false
 
 [features]
-test-support = ["replay-rows/test-support", "replay-rows-presentation/test-support", "replay-rows-world/test-support"]
+test-support = ["replay-rows/test-support"]
 
 [dependencies]
-replay-rows-world.workspace = true
-replay-rows-presentation.workspace = true
 replay-rows.workspace = true
 replay-spool.workspace = true
 engine-allocation.workspace = true

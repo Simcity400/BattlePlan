@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
@@ -21,6 +21,10 @@ pub fn battleplan() -> String {
     std::env::var_os("NEXTEST_BIN_EXE_battleplan")
         .or_else(|| std::env::var_os("CARGO_BIN_EXE_battleplan"))
         .map_or_else(|| env!("CARGO_BIN_EXE_battleplan").to_owned(), |path| path.to_string_lossy().into_owned())
+}
+
+pub fn manifest_dir() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR").map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
 }
 
 pub fn player_campaign(path: &Path, campaign: &[u8], date: &str, country: u32) -> i32 {

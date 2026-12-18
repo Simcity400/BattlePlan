@@ -24,7 +24,7 @@ type PortraitFailures = BTreeMap<String, (Option<native_gui::RefusalKind>, Strin
 pub struct Assets {
     pub(super) layers: Arc<ResolvedLayers>,
     pub(super) air_icons:
-        std::sync::OnceLock<Result<dashboard_base::products::equipment_icon::IconContent, String>>,
+        std::sync::OnceLock<Result<content_art::equipment_icon::IconContent, String>>,
     pub(super) air_timeout: Result<i32, String>,
     pub(super) air_fuel_penalty: Result<i64, String>,
     pub(super) air_day_night: Result<replay_data::day_night::Defines, String>,
@@ -126,7 +126,7 @@ impl PreloadedCombatExtras {
         std::thread::scope(|scope| -> io::Result<_> {
             let h_naval_eq = content_reader_layers::parallel::spawn(scope, || -> io::Result<_> {
                 let mut warnings = Vec::new();
-                let equipment = content_reader_key_names::equipment::Database::shared(layers)
+                let equipment = content_reader_key_names::equipment::Database::shared(layers, content_reader_defines::defines::read)
                     .map_err(|error| format!("the equipment database is unreadable: {error}"));
                 let (convoy_weapon_bound, misreads) = match &equipment {
                     Ok(equipment) => super::naval_environment::convoy_weapon_bound_from_database(equipment),
@@ -171,19 +171,19 @@ impl PreloadedCombatExtras {
                 ))
             });
             let h_terrain = content_reader_layers::parallel::spawn(scope, || {
-                let land_terrain = content_reader_key_names::terrain::read_definitions(layers)
+                let land_terrain = content_reader_map::terrain::read_definitions(layers)
                     .map(Arc::new)
                     .map_err(|error| error.to_string());
                 let naval_terrain = land_terrain.clone().and_then(|terrain| {
                     super::naval_terrain::Content::load(layers, defines, terrain)
                         .map_err(|error| error.to_string())
                 });
-                let temperature = content_reader_weather::weather::temperature_ranges(layers)
+                let temperature = content_reader_weather::weather::temperature_ranges(layers, content_reader_politics::static_modifiers::read_identifiers)
                     .map_err(|error| error.to_string());
                 let province_weather =
                     content_reader_weather::weather::province_modifier_rules(layers)
                         .map_err(|error| error.to_string());
-                let required_rules = content_reader_map::adjacency_rules::read(layers)
+                let required_rules = content_reader_map::adjacency_rules::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
                     .map(RequiredRules::new)
                     .map_err(|error| error.to_string());
                 (
@@ -398,7 +398,7 @@ impl PreloadedCombat {
                     hasher.finish(),
                     |layers| {
                         let mut warnings = Vec::new();
-                        let names = layers.key_names()?;
+                        let names = layers.key_names(content_reader_defines::defines::read)?;
                         let paths: Vec<_> = layers
                             .paths()?
                             .filter(|p| p.starts_with(b"common/characters/") && p.ends_with(b".txt"))
@@ -476,7 +476,7 @@ impl Assets {
                 .naval_air_groups
                 .shared_equipment()
                 .ok_or("air combat equipment definitions are unavailable".to_owned())?;
-            dashboard_base::products::equipment_icon::IconContent::native(
+            content_art::equipment_icon::IconContent::native(
                 Arc::clone(&self.layers),
                 equipment,
                 scripted,
@@ -920,7 +920,7 @@ fn content_named_sprites(layers: &ResolvedLayers, warnings: &mut Vec<String>) ->
     let mut unread = |what: &str, why: io::Error| {
         warnings.push(format!("Combat UI: the {what} do not load: {why} (1 missing_resource)."));
     };
-    match content_reader_key_names::buildings::read(layers) {
+    match content_reader_key_names::buildings::read(layers, content_reader_defines::defines::read) {
         Ok(buildings) => names.extend(buildings.types.into_values().map(|building| building.special_icon)),
         Err(why) => unread("building special icons", why),
     }
@@ -1007,7 +1007,7 @@ impl CombatContent {
             .with_inventories(traits.clone(), sub_units.as_ref(), scripted)
             .with_country_leader_traits(country_leader_traits.clone());
         let (division_names, mut warnings) =
-            content_reader_division_names::division_names::read(layers)?;
+            content_reader_division_names::division_names::read(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))?;
         let (commander_tooltips, skills) = super::commander_tooltips::Content::load(
             layers,
             defines,

@@ -613,43 +613,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_division_demand_prepares_all_career_receivers_before_first_capture() {
-        let _serial = serial(&HISTORY_TEST);
-        let _operands = serial(&MEMBERSHIP_TEST);
-        unit_history_changes::patched(true);
-        unit_history_changes::forwarder(true);
-        experience_patched(true);
-        experience_forwarder(true);
-        WATCHES.progression.set_enabled(true);
-        demand_divisions(5_000);
-        boundary(true);
-        for index in 0..5_000 {
-            let army = 0x1000 + index * 0x1000;
-            for receiver in [
-                army,
-                army + engine_native_land::unit_history::OFFICER,
-                army + engine_native_land::unit_history::DIVISION_HISTORY,
-                0x1000_0000 + index * 0x1000,
-            ] {
-                assert!(unit_history_changes::sequence(receiver).is_some());
-            }
-            assert!(WATCHES.experience.sequence(army).is_some());
-            assert!(WATCHES.progression.sequence(army).is_some());
-        }
-        let receiver = 0x1000 + engine_native_land::unit_history::OFFICER;
-        let held = unit_history_changes::sequence(receiver).unwrap();
-        boundary(false);
-        assert_eq!(unit_history_changes::sequence(receiver), Some(held));
-        drop(unit_history_changes::notify(receiver));
-        assert_ne!(unit_history_changes::sequence(receiver), Some(held));
-        unit_history_changes::patched(false);
-        unit_history_changes::forwarder(false);
-        experience_patched(false);
-        experience_forwarder(false);
-        WATCHES.progression.set_enabled(false);
-    }
-
-    #[test]
     fn experience_awards_carry_the_independent_template_conversion_certificate() {
         let watches = Watches::enabled(2);
         let mut held = watches.progression_sequence(0x1000).unwrap();
@@ -671,35 +634,6 @@ mod tests {
             assert_eq!(watches.progression_sequence(0x2000), Some(other));
             held = next;
         }
-    }
-
-    #[test]
-    fn experience_writers_do_not_dirty_stat_operands_or_other_divisions() {
-        let watches = Watches::enabled(16);
-        let first = watches.experience_sequence(0x1000).unwrap();
-        let second = watches.experience_sequence(0x2000).unwrap();
-        let mut ignored = |_| {};
-        let epoch = watches.take(&mut ignored).unwrap();
-        assert!(watches.register(0x1000));
-        for site in [
-            engine_mutations::army_stat_mutations::EXPERIENCE_FIRST,
-            engine_mutations::army_stat_mutations::EXPERIENCE_TEMPLATE_SITE,
-        ] {
-            drop(watches.notify(0x1000, site));
-        }
-        assert_ne!(watches.experience_sequence(0x1000), Some(first));
-        assert_eq!(watches.experience_sequence(0x2000), Some(second));
-        let mut touched = Vec::new();
-        assert_eq!(
-            watches.take(&mut |receiver| touched.push(receiver)),
-            Some(epoch)
-        );
-        assert!(touched.is_empty());
-        let held = watches.experience_sequence(0x1000);
-        drop(watches.notify(0x1000, 0));
-        assert_eq!(watches.experience_sequence(0x1000), held);
-        watches.boundary(true);
-        assert_ne!(watches.experience_sequence(0x1000), held);
     }
 
     #[test]

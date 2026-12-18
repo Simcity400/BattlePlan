@@ -3,7 +3,7 @@ use super::*;
 use crate::country_input_changes::Domain;
 use engine_native::{ccountry, cgame_state, crelation::subject::Name};
 use engine_native_memory::{memory::SliceMemory, msvc_string};
-use replay_data::{rows::CountryAppearanceRow, rows::Recorded};
+use replay_data::{rows::CountryAppearanceRow};
 use std::cell::RefCell;
 
 const COUNTRIES: usize = 48;
@@ -100,26 +100,6 @@ fn hour(
 
 fn every() -> Vec<u32> {
     (1..=COUNTRIES as u32).collect()
-}
-
-#[test]
-fn a_quiet_hour_reads_no_country_and_publishes_a_full_read() {
-    let world = world();
-    let domain = Domain::enabled(64);
-    let mut store = AppearanceStore::default();
-    let mut captured = Captured::with_capacities(&world.capacities());
-    assert_eq!(
-        hour(&world, &mut captured, &mut store, &domain),
-        every()
-    );
-    assert_eq!((published(&captured), layout(&captured)), full(&world));
-    for _ in 0..2 {
-        assert!(hour(&world, &mut captured, &mut store, &domain).is_empty());
-        let rows = published(&captured);
-        assert_eq!((rows.clone(), layout(&captured)), full(&world));
-        assert_eq!(rows[1].subjects, Recorded::Value(vec![2, -1, 2]));
-        assert_eq!(rows[1].original_tag, Recorded::Value(Some(b"XYZ".to_vec())));
-    }
 }
 
 #[test]

@@ -90,6 +90,7 @@ rayon = "1.11"
 engine-sites = { path = "crates/engine-sites" }
 product-codec = { path = "crates/product-codec" }
 content-witness = { path = "crates/content-witness" }
+content-art = { path = "crates/content-art" }
 map-products = { path = "crates/map-products" }
 map-content = { path = "crates/map-content" }
 viewer-counter-kit = { path = "crates/viewer-counter-kit" }
@@ -139,6 +140,7 @@ recording-facts = { path = "crates/recording-facts" }
 recording-identities = { path = "crates/recording-identities" }
 replay-derive = { path = "crates/replay-derive" }
 replay-spool = { path = "crates/replay-spool" }
+replay-spool-core = { path = "crates/replay-spool-core" }
 replay-spool-derive = { path = "crates/replay-spool-derive" }
 weather-period = { path = "crates/weather-period" }
 recorder-oracle-weather = { path = "crates/recorder-oracle-weather" }
@@ -340,6 +342,7 @@ content-reader-weather = { path = "crates/content-reader-weather" }
 content-reader-sound = { path = "crates/content-reader-sound" }
 content-reader-equipment-graphics = { path = "crates/content-reader-equipment-graphics" }
 content-reader-country-names = { path = "crates/content-reader-country-names" }
+content-reader-country-tags = { path = "crates/content-reader-country-tags" }
 content-reader-wargoals = { path = "crates/content-reader-wargoals" }
 content-reader-unit-path = { path = "crates/content-reader-unit-path" }
 content-reader-states = { path = "crates/content-reader-states" }
@@ -359,6 +362,7 @@ content-reader-abilities = { path = "crates/content-reader-abilities" }
 content-reader-parser = { path = "crates/content-reader-parser" }
 content-reader-layers = { path = "crates/content-reader-layers" }
 content-reader-defines = { path = "crates/content-reader-defines" }
+content-reader-define-values = { path = "crates/content-reader-define-values" }
 content-reader-script = { path = "crates/content-reader-script" }
 content-reader-key-names = { path = "crates/content-reader-key-names" }
 content-reader-gui = { path = "crates/content-reader-gui" }
@@ -382,6 +386,7 @@ platform = { path = "crates/platform" }
 replay = { path = "crates/replay" }
 replay-live = { path = "crates/replay-live" }
 replay-settings = { path = "crates/replay-settings" }
+replay-branches = { path = "crates/replay-branches" }
 replay-recording = { path = "crates/replay-recording" }
 replay-journal = { path = "crates/replay-journal" }
 replay-capture-spool = { path = "crates/replay-capture-spool" }
@@ -408,16 +413,6 @@ replay-rows-land = { path = "crates/replay-rows-land" }
 replay-rows-presentation = { path = "crates/replay-rows-presentation" }
 replay-rows-wars = { path = "crates/replay-rows-wars" }
 replay-rows-economy = { path = "crates/replay-rows-economy" }
-replay-tables-economy = { path = "crates/replay-tables-economy" }
-replay-tables-world = { path = "crates/replay-tables-world" }
-replay-tables-events = { path = "crates/replay-tables-events" }
-replay-tables-air = { path = "crates/replay-tables-air" }
-replay-tables-naval = { path = "crates/replay-tables-naval" }
-replay-tables-weather = { path = "crates/replay-tables-weather" }
-replay-tables-land = { path = "crates/replay-tables-land" }
-replay-tables-presentation = { path = "crates/replay-tables-presentation" }
-replay-tables-wars = { path = "crates/replay-tables-wars" }
-replay-tables-derived = { path = "crates/replay-tables-derived" }
 replay-rows-projects = { path = "crates/replay-rows-projects" }
 replay-rows-intelligence = { path = "crates/replay-rows-intelligence" }
 replay-rows-politics = { path = "crates/replay-rows-politics" }
