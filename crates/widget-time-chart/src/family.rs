@@ -666,6 +666,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         (false, None) => Some(stack_sum(model, &said, h)),
     });
     let ranged = said.iter().any(|(_, s)| s.range);
+    said.retain(|(key, s)| !unheld(key) && !matches!(s.row().value, TipValue::NotRecorded | TipValue::NotApplicable));
     if stacked {
         said.reverse();
     } else {

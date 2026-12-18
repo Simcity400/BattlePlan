@@ -1390,7 +1390,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     let place = |size: Vec2| {
         let mut origin = card_origin(c, pointer, anchor, within, kit.bar, size, viewport, outside);
         if track && tip.hour.is_some() {
-            let above_axis = anchor.bottom() - size.y.max(held.y);
+            let above_axis = anchor.bottom() - size.y;
             origin.y = origin.y.min(above_axis.max(viewport.top() + c.text_tooltip_edge));
         }
         origin
