@@ -1525,7 +1525,7 @@ impl App {
         }
         let shown = self.campaigns.shown_role()?;
         let axis = self.compare_with(shown, branch, self.compared_roles()).axis();
-        (!(axis.first..=axis.last).contains(&hour)).then_some(branch.extent.first)
+        (!(axis.first..=axis.last).contains(&hour)).then_some(branch.extent.last)
     }
 
     pub fn read_by(&self, reads: Reads) -> Option<(&crate::session::Branch, Option<i32>)> {
