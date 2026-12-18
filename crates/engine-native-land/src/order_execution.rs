@@ -19,7 +19,7 @@ use engine_native::{
     cstate,
     cunit,
 };
-use engine_native_parts::{
+use engine_native::{
     csub_unit_definition,
     modifier_accumulator::{SnapshotArena, SnapshotCapacity},
     modifier_definition::{self, DefinitionMemo},

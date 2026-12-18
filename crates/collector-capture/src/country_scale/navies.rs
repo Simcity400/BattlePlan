@@ -112,7 +112,7 @@ fn task_forces<M: Memory>(
                 observed.name_failure.get_or_insert(reason);
             }
         }
-        match engine_native_parts::cunit_supply_inputs::origin_demand(memory, visit.task) {
+        match engine_native::cunit_supply_inputs::origin_demand(memory, visit.task) {
             Ok(count) => match observed.supply_origins.checked_add(count) {
                 Some(count) => observed.supply_origins = count,
                 None => {

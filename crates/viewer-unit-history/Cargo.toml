@@ -20,6 +20,7 @@ viewer-unit-reads.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 viewer-models.workspace = true
 viewer-scene-base.workspace = true
+wgpu.workspace = true
 
 [lints]
 workspace = true

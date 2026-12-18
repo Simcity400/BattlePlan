@@ -48,7 +48,7 @@ fn has_air_capacity_module(
             .and_then(|p| usize::try_from(p).ok())
             .filter(|p| *p != 0)
             .ok_or("carrier capacity variant unreadable or null")?;
-        engine_native_parts::equipment_variant_identity::identity(memory, base, variant)?;
+        crate::equipment_variant_identity::identity(memory, base, variant)?;
         let modules_at = variant
             .checked_add(cequipment_variant::MODULES + 8)
             .ok_or("carrier capacity modules address overflow")?;
@@ -110,7 +110,7 @@ mod tests {
             1 | (1 << 32),
         );
         put(&mut bytes, ENTRIES, VARIANT as u64);
-        put(&mut bytes, VARIANT, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        put(&mut bytes, VARIANT, crate::equipment_variant_identity::VTABLE_RVA.0 as u64);
         put(
             &mut bytes,
             VARIANT + cequipment_variant::TYPE,

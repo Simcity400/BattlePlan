@@ -43,7 +43,7 @@ impl Hasher for FastIntHasher {
 
 type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastIntHasher>>;
 use viewer_foundation::allegiance::{Allegiance, ongoing};
-use viewer_runtime::label_reads::{label_name, overrides_ladder, unreadable};
+use viewer_foundation::label_reads::{label_name, overrides_ladder, unreadable};
 
 #[derive(Clone, Copy)]
 struct Columns {
@@ -257,7 +257,7 @@ impl Labels {
     fn make_notes(&mut self) {
         let unreadable: Vec<u32> = self.unreadable.iter().copied().collect();
         let mut out = viewer_foundation::tables::Limitations::default();
-        map_products::note_unreadable_names(&mut out, &unreadable);
+        viewer_foundation::tables::note_unreadable_names(&mut out, &unreadable);
         viewer_map_icons::labels::note_withheld(&mut out, self.withheld.iter().map(|(&state, &why)| (state, why)));
         self.notes = out.into_lines();
         self.notes_stale = false;
@@ -803,6 +803,8 @@ impl Labels {
         }
     }
 }
+
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for Labels {}
 
 impl Layer for Labels {
     fn held_viewer(&self) -> Option<u32> {

@@ -1,5 +1,6 @@
 
-use viewer_layer_core::layers::{Carried, Settling, Changed, Dirty, Gpu, Inputs, Layer, Num, Number, Upstream, View};
+use crate::SceneAssets;
+use viewer_layer_core::layers::{Carried, Settling, Changed, Dirty, Gpu, Inputs, Layer, Num, Number, Stage, Upstream, View};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use wgpu;
 use playhead::{Step, changes::Changes};
@@ -144,7 +145,7 @@ impl Strips {
         Ok((length, (first < length).then_some(first..last + 1)))
     }
 
-    fn of(&mut self, gpu: &Gpu<'_>, runs: &[Range<u32>]) -> io::Result<Option<(wgpu::Buffer, u32)>> {
+    fn of<S: Stage>(&mut self, gpu: &Gpu<'_, S>, runs: &[Range<u32>]) -> io::Result<Option<(wgpu::Buffer, u32)>> {
         let (length, owed) = self.laid(runs)?;
         if length == 0 {
             *self = Self::default();
@@ -181,15 +182,15 @@ impl Strips {
     }
 }
 
-struct OnGpu<'g, 'a> {
-    gpu: &'g mut Gpu<'a>,
+struct OnGpu<'g, 'a, S: Stage> {
+    gpu: &'g mut Gpu<'a, S>,
     buffer: &'g mut Option<wgpu::Buffer>,
     strips: &'g mut Strips,
     staged: Vec<[f32; 6]>,
     at: u32,
 }
 
-impl OnGpu<'_, '_> {
+impl<S: Stage> OnGpu<'_, '_, S> {
     fn flush(&mut self) {
         if let Some(buffer) = self.buffer.as_ref()
             && !self.staged.is_empty()
@@ -200,7 +201,10 @@ impl OnGpu<'_, '_> {
     }
 }
 
-impl Target for OnGpu<'_, '_> {
+impl<S: Stage<Scene = viewer_world::scene::Scene>> Target for OnGpu<'_, '_, S>
+where
+    S::Content: SceneAssets,
+{
     fn reserve(&mut self, vertices: u32, kept: u32) -> io::Result<()> {
         self.flush();
         let grown = shader_pipeline::gpu::stats::create_buffer(self.gpu.device, &wgpu::BufferDescriptor {
@@ -236,15 +240,15 @@ impl Target for OnGpu<'_, '_> {
         self.flush();
         if runs.is_empty() {
             *self.buffer = None;
-            if !self.gpu.content.rail_assets.is_ready() {
+            if !self.gpu.content.rail_assets().is_ready() {
                 return Ok(true);
             }
         }
-        if !self.gpu.whole && !self.gpu.content.rail_assets.is_ready() {
-            self.gpu.content.rail_assets.warm(|| {});
+        if !self.gpu.whole && !self.gpu.content.rail_assets().is_ready() {
+            self.gpu.content.rail_assets().warm(|| {});
             return Ok(false);
         }
-        let rail_assets = self.gpu.content.rail_assets.try_load()?;
+        let rail_assets = self.gpu.content.rail_assets().try_load()?;
         let strips = self.strips.of(self.gpu, runs)?;
         let geometry = PreparedRailGeometry::held(self.buffer.clone(), strips);
         drop(self.gpu.scene.set_prepared_railways(self.gpu.device, self.gpu.queue, rail_assets, Arc::new(geometry))?);
@@ -252,14 +256,14 @@ impl Target for OnGpu<'_, '_> {
     }
 
     fn bridges(&mut self, bridges: &BTreeMap<(u32, u32), Bridge>) -> io::Result<bool> {
-        if bridges.is_empty() && !self.gpu.content.bridges.is_ready() {
+        if bridges.is_empty() && !self.gpu.content.bridges().is_ready() {
             return Ok(true);
         }
-        if !self.gpu.whole && !self.gpu.content.bridges.is_ready() {
-            self.gpu.content.bridges.warm(|| {});
+        if !self.gpu.whole && !self.gpu.content.bridges().is_ready() {
+            self.gpu.content.bridges().warm(|| {});
             return Ok(false);
         }
-        let bridge_assets = self.gpu.content.bridges.try_load()?;
+        let bridge_assets = self.gpu.content.bridges().try_load()?;
         let field = bridge_assets.field_of(bridges.values());
         self.gpu.scene.set_bridges(bridge_assets, field)?;
         self.gpu.scene.warm_added_bridges(self.gpu.device)?;
@@ -973,6 +977,24 @@ impl Rails {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Rails
+where
+    S::Content: SceneAssets,
+{
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        if self.uploaded() || gpu.scene.awaits(viewer_world::scene::parts::Part::Railways) {
+            return Ok(());
+        }
+        let budget = (!gpu.whole && !viewer_runtime::checks::PUBLICATION.on())
+            .then_some(Duration::from_millis(8));
+        let mut buffer = self.buffer.take();
+        let mut strips = std::mem::take(&mut self.strips_drawn);
+        let pushed = self.push_budgeted(&mut OnGpu { gpu, buffer: &mut buffer, strips: &mut strips, staged: Vec::new(), at: 0 }, budget);
+        (self.buffer, self.strips_drawn) = (buffer, strips);
+        pushed
+    }
+}
+
 impl Layer for Rails {
     fn name(&self) -> &'static str {
         "rails"
@@ -1036,19 +1058,6 @@ impl Layer for Rails {
 
     fn settle_with(&mut self, mirrors: &Mirrors, _upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.settle_dirty(mirrors)
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        if self.uploaded() || gpu.scene.awaits(viewer_world::scene::parts::Part::Railways) {
-            return Ok(());
-        }
-        let budget = (!gpu.whole && !viewer_runtime::checks::PUBLICATION.on())
-            .then_some(Duration::from_millis(8));
-        let mut buffer = self.buffer.take();
-        let mut strips = std::mem::take(&mut self.strips_drawn);
-        let pushed = self.push_budgeted(&mut OnGpu { gpu, buffer: &mut buffer, strips: &mut strips, staged: Vec::new(), at: 0 }, budget);
-        (self.buffer, self.strips_drawn) = (buffer, strips);
-        pushed
     }
 
     fn uploaded(&self) -> bool {

@@ -1,6 +1,7 @@
 use replay_recording::{control::ControlRecord, recording_identity::decode_identity};
 use replay_data::{BranchId, Hour, SessionId, codec::{invalid, invalid_static}, identity::{Identity, IdentityCodec, SessionStart}};
-use replay_frame::{branches::{BranchReason, BranchStart, BranchTracker, Gap}, frame::DecodedFrame};
+use replay_recording::branches::{BranchReason, BranchStart, BranchTracker, Gap};
+use replay_frame::frame::DecodedFrame;
 use std::{collections::{BTreeMap, HashMap, HashSet}, io::{self, Read, Seek, SeekFrom}};
 
 pub mod file;

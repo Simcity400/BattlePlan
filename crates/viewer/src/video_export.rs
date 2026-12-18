@@ -355,7 +355,7 @@ struct OverlayBurner {
     context: egui::Context,
     renderer: egui_wgpu::Renderer,
     card_texture: Option<(wgpu::Texture, wgpu::TextureView, [u32; 2])>,
-    look: viewer_runtime::export_marks::Look,
+    look: viewer_frame::export_marks::Look,
 }
 
 impl OverlayBurner {
@@ -373,7 +373,7 @@ impl OverlayBurner {
             context,
             renderer,
             card_texture: None,
-            look: viewer_runtime::export_marks::Look::default(),
+            look: viewer_frame::export_marks::Look::default(),
         }
     }
 
@@ -383,14 +383,14 @@ impl OverlayBurner {
         queue: &wgpu::Queue,
         target: &wgpu::TextureView,
         size: [u32; 2],
-        marks: &viewer_runtime::export_marks::Marks<'_>,
+        marks: &viewer_frame::export_marks::Marks<'_>,
     ) {
         let [width, height] = size;
         let clear = marks.ground().map(|ground| {
             let [r, g, b, a] = ground.to_array().map(|channel| f64::from(channel) / 255.0);
             wgpu::Color { r, g, b, a }
         });
-        let mut output = viewer_runtime::export_marks::paint(
+        let mut output = viewer_frame::export_marks::paint(
             &self.context,
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -474,7 +474,7 @@ impl OverlayBurner {
             )
         });
         let look = self.look;
-        let marks = viewer_runtime::export_marks::Marks::Plates { look: &look, size, scale, unverified, date: date_text, cut: cut.as_deref() };
+        let marks = viewer_frame::export_marks::Marks::Plates { look: &look, size, scale, unverified, date: date_text, cut: cut.as_deref() };
         self.draw_on_target(device, queue, targets.output_view(), size, &marks);
         Ok(())
     }
@@ -514,7 +514,7 @@ impl OverlayBurner {
         let (_, view, _) = self.card_texture.as_ref().expect("allocated above");
         let view = view.clone();
         let look = self.look;
-        let marks = viewer_runtime::export_marks::Marks::Card { look: &look, size, scale, heading, dates, detail };
+        let marks = viewer_frame::export_marks::Marks::Card { look: &look, size, scale, heading, dates, detail };
         self.draw_on_target(device, queue, &view, size, &marks);
         let (texture, _, _) = self.card_texture.as_ref().expect("allocated above");
         read_texture(device, queue, texture, 4)

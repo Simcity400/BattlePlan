@@ -292,7 +292,7 @@ pub fn template_display_name(
 }
 
 fn modifier_text(name: &str, value: i64) -> String {
-    let percent = content_reader_parser::fixed5::fixed5_percent(value, 2, true);
+    let percent = game_base::fixed5::fixed5_percent(value, 2, true);
     if value > 0 {
         format!("{name}: \u{11}G+{percent}\u{11}!")
     } else {

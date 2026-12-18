@@ -1,6 +1,6 @@
+pub use engine_native_parts::unit_history_layout::*;
 use engine_native_memory::{
     Memory,
-    cgame_date,
     cpdx_array::Array,
     memory::{RecordField, RecordLayout, RecordSources},
     msvc_string::Descriptor,
@@ -10,17 +10,6 @@ use engine_allocation as allocation;
 use engine_native::{carmy, cprovince};
 use engine_sites::Rva;
 
-pub const DIVISION_HISTORY: usize = 0x638;
-pub const HISTORY_VTABLE_RVA: Rva = Rva(0x2a3bcf8);
-pub const STORE_VTABLE_RVA: Rva = Rva(0x2a3bca8);
-pub const ENTRY_VTABLE_RVA: Rva = Rva(0x2a3c018);
-pub const MEDAL_VTABLE_RVA: Rva = Rva(0x2a3bc58);
-pub const NULL_MEDAL_VTABLE_RVA: Rva = Rva(0x29c27b0);
-pub const UNIT_BACKLINK: usize = 8;
-pub const MEDAL_STORE: usize = 0x20;
-pub const HISTORY_ENTRIES: usize = 0x28;
-pub const AWARD_ENTRIES: usize = 8;
-pub const AWARD_AMOUNT: usize = 0x260;
 const ENTRY_SIZE: usize = 0x148;
 const NAME: usize = 8;
 const CUSTOM_NAME: usize = 0x28;
@@ -248,8 +237,8 @@ pub fn entry(memory: &impl Memory, base: usize, address: usize) -> Result<Entry,
     if u64_at(0) != site(base, ENTRY_VTABLE_RVA)? as u64 {
         return Err("unit history entry identity mismatch");
     }
-    if u64_at(DATE) != site(base, cgame_date::VTABLE_RVA)? as u64
-        || u64_at(DATE_PERSISTENT) != site(base, cgame_date::PERSISTENT_VTABLE_RVA)? as u64
+    if u64_at(DATE) != site(base, engine_native_parts::cgame_date_layout::VTABLE_RVA)? as u64
+        || u64_at(DATE_PERSISTENT) != site(base, engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA)? as u64
     {
         return Err("unit history date identity mismatch");
     }
@@ -323,10 +312,8 @@ pub fn entry(memory: &impl Memory, base: usize, address: usize) -> Result<Entry,
     })
 }
 
-pub const OFFICER: usize = 0x4f8;
 const OFFICER_VTABLE_RVA: Rva = Rva(0x29d4838);
 const OFFICER_EXPERIENCE: usize = 0x88;
-pub const CAREER_COUNTER: usize = 0x678;
 pub fn officer_experience(
     memory: &impl Memory,
     base: usize,
@@ -421,11 +408,11 @@ mod tests {
         put(&mut bytes, address, ENTRY_VTABLE_RVA.0 as u64);
         put(&mut bytes, address + NAME + 24, 15);
         put(&mut bytes, address + CUSTOM_NAME + 24, 15);
-        put(&mut bytes, address + DATE, cgame_date::VTABLE_RVA.0 as u64);
+        put(&mut bytes, address + DATE, engine_native_parts::cgame_date_layout::VTABLE_RVA.0 as u64);
         put(
             &mut bytes,
             address + DATE_PERSISTENT,
-            cgame_date::PERSISTENT_VTABLE_RVA.0 as u64,
+            engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA.0 as u64,
         );
         put(&mut bytes, address + MEDAL, medal as u64);
         put(&mut bytes, medal, NULL_MEDAL_VTABLE_RVA.0 as u64);

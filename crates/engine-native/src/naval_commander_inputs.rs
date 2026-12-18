@@ -152,7 +152,7 @@ pub fn capture(
         return Ok(Row::default());
     }
     let r = Reader { memory, base };
-    let pointer = engine_native_parts::creference_registry::resolve(memory, base, handle)?
+    let pointer = crate::creference_registry::resolve(memory, base, handle)?
         .ok_or("naval commander reference unresolved")?;
     r.vtable(pointer, cnavy_leader::VTABLE_RVA)?;
     if r.leader(pointer)? != handle {
@@ -258,7 +258,7 @@ pub fn capture_presentation(
     };
     if row.character != 0 {
         row.character_state = 1;
-        if let Some(character) = engine_native_parts::creference_registry::resolve(memory, base, row.character)? {
+        if let Some(character) = crate::creference_registry::resolve(memory, base, row.character)? {
             r.vtable(character, ccharacter::VTABLE_RVA)?;
             if row.character as u32 != ccharacter::REFERENCE_TYPE
                 || r.field::<u64>(character, ccharacter::TYPE)? != row.character
@@ -330,7 +330,7 @@ pub fn capture_presentation(
                 row.character_role_source = 1;
                 Some(direct)
             } else {
-                let role = engine_native_parts::creference_registry::resolve(
+                let role = crate::creference_registry::resolve(
                     memory,
                     base,
                     row.character_fallback_leader,
@@ -610,7 +610,7 @@ pub(crate) fn capture_modifier_metadata(
     base: usize,
     key: u32,
 ) -> Result<[u32; 3], &'static str> {
-    use engine_native_parts::modifier_definition as md;
+    use crate::modifier_definition as md;
     let root = engine_sites::at(base, md::TABLE_RVA).ok_or("commander metadata root withheld")?;
     let table = read::<u64>(memory, root)
         .filter(|&p| p != 0)
@@ -633,7 +633,7 @@ pub(crate) fn capture_modifier_gate(
     memory: &impl Memory,
     base: usize,
 ) -> Result<(u32, u8), &'static str> {
-    use engine_native_parts::modifier_definition as md;
+    use crate::modifier_definition as md;
     let callback_address = engine_sites::at(base, md::ELIGIBILITY_CALLBACK_RVA)
         .ok_or("commander modifier callback withheld")?;
     let flags_address = engine_sites::at(base, md::TRADE_FEATURE_FLAGS_RVA)
@@ -676,7 +676,7 @@ mod tests {
             if self.fail == Some(address) {
                 return false;
             }
-            use engine_native_parts::modifier_definition as md;
+            use crate::modifier_definition as md;
             if address == md::TABLE_RVA.0 && out.len() == 8 {
                 out.copy_from_slice(&0x200000_u64.to_le_bytes());
                 return true;
@@ -695,9 +695,9 @@ mod tests {
                 }
                 return true;
             }
-            if (address == engine_native_parts::creference_registry::HIGH_ROOT_RVA.0
+            if (address == crate::creference_registry::HIGH_ROOT_RVA.0
                 || address
-                    == engine_native_parts::creference_registry::LOW_ROOTS_RVA.0
+                    == crate::creference_registry::LOW_ROOTS_RVA.0
                         + ccharacter::REFERENCE_TYPE as usize * 8)
                 && out.len() == 8
             {
@@ -738,14 +738,14 @@ mod tests {
         }
     }
     fn fixture() -> Fixture {
-        use engine_native_parts::creference_registry as registry;
+        use crate::creference_registry as registry;
         let mut f = Fixture {
             bytes: vec![0; 0x10000],
             copies: 0.into(),
             bytes_read: 0.into(),
             reads: RefCell::new(Vec::new()),
             fail: None,
-            callback: engine_native_parts::modifier_definition::ELIGIBILITY_FLAGS_GETTER_RVA.0 as u64,
+            callback: crate::modifier_definition::ELIGIBILITY_FLAGS_GETTER_RVA.0 as u64,
         };
         f.u64(0x1000 + registry::ENTRIES, 0x1100);
         f.u32(0x1000 + registry::COUNT, 1);
@@ -877,15 +877,15 @@ mod tests {
         assert_eq!((row.next_skill.present, row.next_skill.valid), (1, 0));
         let reads = f.reads.borrow();
         for address in [
-            engine_native_parts::creference_registry::HIGH_ROOT_RVA.0,
+            crate::creference_registry::HIGH_ROOT_RVA.0,
             LEADER + cunit_leader::CHARACTER_TYPE,
             LEADER + cunit_leader::TRAIT_DATA,
             LEADER + cunit_leader::TRAIT_EXPERIENCE_DATA,
             SKILL_DATABASE_RVA.0,
             0x1800 + 0xe8 + 2 * 0x18,
-            engine_native_parts::modifier_definition::TABLE_RVA.0,
-            engine_native_parts::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0,
-            engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
+            crate::modifier_definition::TABLE_RVA.0,
+            crate::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0,
+            crate::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
         ] {
             assert_eq!(
                 reads.iter().filter(|read| read.0 == address).count(),
@@ -1034,7 +1034,7 @@ mod tests {
 
     #[test]
     fn character_portraits_and_role_traits_follow_native_headers() {
-        use engine_native_parts::creference_registry as registry;
+        use crate::creference_registry as registry;
         const COUNT: usize = 5_001;
         const CHARACTER: usize = 0xa000;
         let character = (0xf000_0002_u64 << 32) | u64::from(ccharacter::REFERENCE_TYPE);

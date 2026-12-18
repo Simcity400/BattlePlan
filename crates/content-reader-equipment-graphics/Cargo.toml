@@ -20,10 +20,7 @@ content-reader-mesh.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
 engine-executable.workspace = true
-replay-data.workspace = true
-replay-frame.workspace = true
 content-reader-states.workspace = true
-replay-spool.workspace = true
 serde = { workspace = true, features = ["derive"] }
 [features]
 test-support = ["content-reader-layers/test-support", "content-reader-script/test-support"]

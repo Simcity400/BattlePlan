@@ -1,6 +1,6 @@
 use chrome_controls::status;
 use egui::{Rect, Ui, UiBuilder};
-use viewer_runtime::map_frame::{Cover, Ended, Frame, Look, Picture};
+use viewer_frame::map_frame::{Cover, Ended, Frame, Look, Picture};
 
 pub(crate) fn opening(ui: &mut Ui, look: &Look) {
     ui.vertical_centered(|ui| {
@@ -26,7 +26,7 @@ fn spinner_at(ui: &mut Ui, centre: egui::Pos2, look: &Look) {
 pub(crate) fn map(ui: &mut Ui, frame: Frame) -> Ended {
     let Frame { rect, look, picture, spinner, drag_box, over, cover, corner } = frame;
     let uv = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-    let corners = viewer_runtime::map_frame::top_left(corner);
+    let corners = viewer_frame::map_frame::top_left(corner);
     match picture {
         Some(Picture::Map(texture)) if corners == egui::CornerRadius::ZERO => {
             ui.painter().image(texture, rect, uv, egui::Color32::WHITE);

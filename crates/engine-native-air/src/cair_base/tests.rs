@@ -29,7 +29,7 @@ impl Memory for CarrierMemory<'_> {
         }
         if address
             == IMAGE
-                + engine_native_parts::creference_registry::LOW_ROOTS_RVA.0
+                + engine_native::creference_registry::LOW_ROOTS_RVA.0
                 + engine_native::cship::HANDLE_TYPE as usize * 8
             && destination.len() == 8
         {
@@ -72,11 +72,11 @@ fn carrier_globals() -> std::collections::BTreeMap<usize, u8> {
     let mut bytes = std::collections::BTreeMap::new();
     for (pointer, value) in [
         (
-            IMAGE + engine_native_parts::csub_unit_definition::DATABASE_RVA.0,
+            IMAGE + engine_native::csub_unit_definition::DATABASE_RVA.0,
             CARRIER_DATABASE as u64,
         ),
         (
-            IMAGE + engine_native_parts::csub_unit_definition::NULL_OBJECT_RVA.0,
+            IMAGE + engine_native::csub_unit_definition::NULL_OBJECT_RVA.0,
             CARRIER_NULL as u64,
         ),
         (
@@ -116,13 +116,13 @@ fn carrier_globals() -> std::collections::BTreeMap<usize, u8> {
 
 fn carrier_definition(bytes: &mut [u8], pointer: usize, real: bool, token: u32) {
     let definition = if real {
-        engine_native_parts::csub_unit_definition::VTABLE_RVA.0
+        engine_native::csub_unit_definition::VTABLE_RVA.0
     } else {
-        engine_native_parts::csub_unit_definition::NULL_VTABLE_RVA.0
+        engine_native::csub_unit_definition::NULL_VTABLE_RVA.0
     };
     qword(bytes, pointer, (IMAGE + definition) as u64);
-    dword(bytes, pointer + engine_native_parts::csub_unit_definition::TOKEN, token);
-    bytes[pointer + engine_native_parts::csub_unit_definition::IS_REAL - GAME] = u8::from(real);
+    dword(bytes, pointer + engine_native::csub_unit_definition::TOKEN, token);
+    bytes[pointer + engine_native::csub_unit_definition::IS_REAL - GAME] = u8::from(real);
 }
 
 fn host_registration_fixture() -> Vec<u8> {
@@ -162,7 +162,7 @@ fn host_registration_fixture() -> Vec<u8> {
     );
     array(
         &mut bytes,
-        CARRIER_DATABASE + engine_native_parts::csub_unit_definition::DATABASE_VECTOR,
+        CARRIER_DATABASE + engine_native::csub_unit_definition::DATABASE_VECTOR,
         CARRIER_DEFINITIONS,
         2,
         2,
@@ -179,7 +179,7 @@ fn host_registration_fixture() -> Vec<u8> {
     );
     dword(
         &mut bytes,
-        CARRIER_CLONE + engine_native_parts::csub_unit_definition::DATABASE_INDEX,
+        CARRIER_CLONE + engine_native::csub_unit_definition::DATABASE_INDEX,
         1,
     );
     dword(&mut bytes, CARRIER_CLONE + 0x60, i32::MIN as u32);

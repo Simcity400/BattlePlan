@@ -1,5 +1,5 @@
 
-use engine_native_air::cair_wing;
+use engine_native_parts::cair_wing_layout as cair_wing;
 use engine_sites::Rva;
 
 #[path = "map_air_sortie_inputs/patrol.rs"]
@@ -8,18 +8,21 @@ pub mod patrol;
 use engine_native_memory::{
     Memory,
     cpdx_array::Array,
-    memory::{PosternLayout, RecordField, RecordLayout, RecordSources, postern_fields},
+    memory::{RecordField, RecordLayout, RecordSources, postern_fields},
     read,
     read_slice,
     walk::Buffer,
 };
-use engine_native_air::{air_mission, cair_base, ccountry_air_container};
+use engine_native::postern_layout::PosternLayout;
+use engine_native_parts::air_mission;
+use engine_native_parts::cair_base_layout as cair_base;
+use engine_native_parts::ccountry_air_container;
 use engine_native::{
     ccountry,
     cgame_state,
     cweather_manager::{self, region_weather as sweather_per_region},
 };
-use engine_native_parts::{
+use engine_native::{
     csub_unit_definition,
     modifier_accumulator,
     modifier_definition,
@@ -88,9 +91,9 @@ fn normalization(
     let Some(wing) = mission.checked_sub(cair_wing::MISSION) else {
         return Normalization::default();
     };
-    let record = cair_wing::mission_stat_index(memory, wing, mask)
+    let record = engine_native::air_wing_mission_stats::mission_stat_index(memory, wing, mask)
         .ok()
-        .and_then(|index| cair_wing::mission_stat_record(memory, wing, index).ok());
+        .and_then(|index| engine_native::air_wing_mission_stats::mission_stat_record(memory, wing, index).ok());
     let night_stat = record
         .and_then(|record| record.checked_add(engine_sites::native_stat_index(cair_wing::NIGHT_OPERATIONS_STAT) * 8))
         .and_then(|at| read(memory, at));
@@ -234,7 +237,7 @@ pub fn read_missions_with_execution(
     memory: &impl Memory,
     base: usize,
     missions: &[usize],
-    execution: &[cair_wing::fuel_inputs::Inputs],
+    execution: &[engine_native::air_wing_fuel_inputs::Inputs],
     output: &mut [Mission],
 ) -> Result<bool, &'static str> {
     read_missions_with_spotting(
@@ -251,7 +254,7 @@ pub fn read_missions_with_spotting(
     memory: &impl Memory,
     base: usize,
     missions: &[usize],
-    execution: Option<&[cair_wing::fuel_inputs::Inputs]>,
+    execution: Option<&[engine_native::air_wing_fuel_inputs::Inputs]>,
     spotting: &mut patrol::SpottingFactors,
     output: &mut [Mission],
 ) -> Result<bool, &'static str> {
@@ -265,7 +268,7 @@ fn read_missions_inner(
     memory: &impl Memory,
     base: usize,
     missions: &[usize],
-    execution: Option<&[cair_wing::fuel_inputs::Inputs]>,
+    execution: Option<&[engine_native::air_wing_fuel_inputs::Inputs]>,
     spotting: &mut patrol::SpottingFactors,
     output: &mut [Mission],
 ) -> Result<bool, &'static str> {
@@ -813,10 +816,10 @@ pub fn storage_demand(
     }
     let mut missions = 0usize;
     let mut reached = 0usize;
-    engine_native_air::cstrategic_air::visit(memory, base, state, |root| {
+    engine_native::cstrategic_air::visit(memory, base, state, |root| {
         let active = root
             .address
-            .checked_add(engine_native_air::cstrategic_air::ALL_ACTIVE_MISSIONS)
+            .checked_add(engine_native::cstrategic_air::ALL_ACTIVE_MISSIONS)
             .and_then(|at| Array::read(memory, at, 8))
             .ok_or("sortie sizing active missions invalid")?;
         missions = missions

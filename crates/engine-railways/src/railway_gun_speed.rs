@@ -1,13 +1,10 @@
 
 use engine_sites::{Rva, after_strength};
-use engine_native_memory::{Memory, cpdx_array::Array, fixed5, read, walk::Buffer};
+use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Buffer};
+use game_base::fixed5;
 use engine_native::{ccountry, cequipment_variant, cproduction_status};
-use engine_native_parts::{
-    cequipment_module,
-    cequipment_type,
-    cequipment_upgrade,
-    modifier_entry,
-};
+use engine_native_parts::{cequipment_module, cequipment_upgrade, modifier_entry};
+use engine_native::cequipment_type;
 use crate::cequipment_upgrades_instance;
 use engine_native_parts::{equipment_module_entry, equipment_upgrade_entry};
 

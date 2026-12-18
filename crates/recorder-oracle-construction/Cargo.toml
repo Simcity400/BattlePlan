@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-engine-native-parts.workspace = true
+engine-native.workspace = true
 engine-native-naval.workspace = true
 content-reader-parser.workspace = true
 replay.workspace = true

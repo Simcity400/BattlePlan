@@ -2888,7 +2888,7 @@ impl Shell {
             _ => {
                 self.lent = None;
                 self.map.release_input();
-                if self.battles.waiting() {
+                if self.battles.waiting(embed::BATTLE_WAITS) {
                     self.map_settle(sample);
                 }
             }
@@ -3109,7 +3109,7 @@ impl Shell {
                     let preview = previews.begin()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
                     let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
-                    crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(hour))
+                    crate::export::preview(&run, video_plan::frame_plan::PreviewTarget::AxisHour(hour))
                 })();
                 Done::MapStill { work, result }
             },
@@ -4219,7 +4219,7 @@ impl Shell {
         self.pool.run(
             move || {
                 let (user, game) = (&asked.0, asked.1.as_deref());
-                let result = dashboard_core::map_settings::read_installed(user, game).map_err(|error| error.to_string());
+                let result = content_reader_settings::map_settings::read_installed(user, game).map_err(|error| error.to_string());
                 Done::GameSettings { map_scale: viewer::embed::game_map_scale(user, game), result, asked }
             },
             move |why| Done::GameSettings { asked: failed, result: Err(why.clone()), map_scale: (1.0, Some(why)) },
@@ -4291,7 +4291,7 @@ impl Shell {
                     let include_installed = job.include_installed;
                     self.pool.run(
                         move || {
-                            let outcome = guard.check(&cache_dir).and_then(|()| app_base::aircraft_state::load_picker_catalogue(held.native().recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, include_installed, &cancel));
+                            let outcome = guard.check(&cache_dir).and_then(|()| app_content::aircraft_state::load_picker_catalogue(held.native().recorded(), &scope.revision, &game, &user, &cache_dir, cached_recording, include_installed, &cancel));
                             Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope, outcome })
                         },
                         move |why| Done::Aircraft(crate::details::aircraft::JobResult { job_id, scope: failed_scope, outcome: Err(why) }),
@@ -6048,7 +6048,6 @@ impl Shell {
     }
 
     fn battles_pass(&mut self, dt: f64) {
-        use crate::details::battle;
         if !self.details_shown() {
             return;
         }
@@ -6086,8 +6085,8 @@ impl Shell {
                 held.presented = None;
                 continue;
             }
-            let Some(chosen) = held.selection().and_then(battle::battle_of) else { continue };
-            if held.view.as_ref().is_some_and(|view| !self.map.holds(view) || view.battle() != chosen) {
+            let Some(chosen) = held.selection().and_then(crate::map::battle_of) else { continue };
+            if held.view.as_deref_mut().and_then(crate::map::battle_view).is_some_and(|view| !self.map.holds(view) || view.battle() != chosen) {
                 held.view = None;
             }
             if held.view.is_none() {
@@ -6104,16 +6103,16 @@ impl Shell {
                 continue;
             }
             let (Some(selection), Some(clock), Some(body)) = (held.selection(), held.clock.as_ref(), held.body()) else { continue };
-            let request = match battle::request(selection, clock, held.ending.as_ref()) {
+            let request = match crate::map::battle_request(selection, clock, held.ending.as_ref()) {
                 Ok(request) => request,
                 Err(why) => {
                     held.note = Some(why);
                     continue;
                 }
             };
-            let pointer = held.pointer.take();
+            let pointer = held.pointer.take().map(crate::map::battle_pointer);
             let size = [body.width().max(1.0) as u32, body.height().max(1.0) as u32];
-            let Some(view) = held.view.as_mut() else { continue };
+            let Some(view) = held.view.as_deref_mut().and_then(crate::map::battle_view) else { continue };
             let out = view.frame(&request, size, ppp * held.arranged.map_or(1.0, |arranged| arranged.scale), pointer);
             if let Some((hour, sequence)) = out.presented {
                 held.presented = Some((hour, sequence));
@@ -6132,7 +6131,6 @@ impl Shell {
                 crate::missing::met("Battle window", why, Some(request.hour));
             }
             held.notes = out.notes;
-            held.hover = out.hover;
             if out.close {
                 closing.push(id);
             }
@@ -6171,7 +6169,7 @@ impl Shell {
                     let preview = previews.begin()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
                     let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
-                    crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(hour))
+                    crate::export::preview(&run, video_plan::frame_plan::PreviewTarget::AxisHour(hour))
                 })();
                 Done::BattleBackdrop { id, key, result }
             },
@@ -6214,7 +6212,7 @@ impl Shell {
             };
             let region = want.province.and_then(|province| facts.definitions.province_strategic_region(province).ok().flatten());
             let walk = crate::details::battle_rows::Walk { kind: want.kind, combat: want.combat, branch: want.branch, hours: want.hours, region };
-            let frames = viewer::embed::reader_frames::Frames::new(native.reader(), native.choices().clone());
+            let frames = playback_frames::Frames::new(native.reader(), native.choices().clone());
             native.scoped(|| {
                 crate::details::battle_rows::walk(&frames, &walk, &facts.names, |rows| {
                     emit(Done::BattleRows { id, result: Ok(rows) });
@@ -7875,7 +7873,7 @@ impl Shell {
             role: Some(role),
             grid: self.grid,
             overwrite: crate::publish::Overwrite::Confirmed,
-            profile: video_export::schedule::frame_plan::ValidationProfile::Gui,
+            profile: video_plan::frame_plan::ValidationProfile::Gui,
             folders: self.app.folders(),
             map: self.map_settings(),
             backdrop: &self.backdrop_pixels,
@@ -7913,7 +7911,7 @@ impl Shell {
                     let preview = previews.begin()?;
                     let recipe = crate::export::freeze(inputs, &reader)?;
                     let run = crate::export::Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker: None, control: &preview.control, work };
-                    crate::export::preview(&run, video_export::schedule::frame_plan::PreviewTarget::AxisHour(framing.hour))
+                    crate::export::preview(&run, video_plan::frame_plan::PreviewTarget::AxisHour(framing.hour))
                 })();
                 Done::ExportThumb { framing, shot }
             },
@@ -10062,8 +10060,8 @@ impl Shell {
         } else {
             None
         };
-        let frames = reading.map(|on| move || Arc::new(viewer::embed::reader_frames::Frames::new(on.reader(), on.choices().clone())));
-        let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<viewer::embed::reader_frames::Frames>);
+        let frames = reading.map(|on| move || Arc::new(playback_frames::Frames::new(on.reader(), on.choices().clone())));
+        let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<playback_frames::Frames>);
         self.games.limit_designers(self.app.settings().value().windows.designers_unlocked_only);
         let steps = self.games.follow(self.app.details(), &mut self.renderer, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
         for step in steps {
@@ -10080,9 +10078,9 @@ impl Shell {
         }
     }
 
-    fn compose_game(&mut self, job: crate::details::game::Job, service: Arc<viewer::game_windows::Service>) {
+    fn compose_game(&mut self, job: crate::details::game::Job, service: Arc<viewer_game_windows::Service>) {
         use crate::details::game::{self, Inputs, Reply};
-        use viewer::game_windows::GameWindowError;
+        use viewer_game_windows::GameWindowError;
         let (id, epoch, hour, scale) = (job.id, job.epoch, job.asked.hour, job.view.scale);
         let refuse = |games: &mut game::Games, why: GameWindowError| {
             games.composed(Reply { id, epoch, hour, scale, result: Err(why) });
@@ -10122,7 +10120,7 @@ impl Shell {
             if hit != Hit::Body {
                 held.focus = Some(hit);
             }
-            held.press(hit, at, viewer::game_windows::Modifiers { shift: modifiers.shift, ctrl: modifiers.ctrl })
+            held.press(hit, at, viewer_game_windows::Modifiers { shift: modifiers.shift, ctrl: modifiers.ctrl })
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -10212,7 +10210,7 @@ impl Shell {
         let focus = self.games.get(id).and_then(|held| held.focus);
         let pressable = self.games.get(id).zip(focus).is_some_and(|(held, focus)| match focus {
             Hit::Close => true,
-            Hit::Region(at) => held.regions().get(at).is_some_and(|region| actionable(region) && region.scroll.as_ref().is_none_or(|scroll| scroll.control != viewer::game_windows::GameWindowScrollControl::List)),
+            Hit::Region(at) => held.regions().get(at).is_some_and(|region| actionable(region) && region.scroll.as_ref().is_none_or(|scroll| scroll.control != viewer_game_windows::GameWindowScrollControl::List)),
             Hit::Body => false,
         });
         if !self.window_key(id, key, modifiers, |shell, back| shell.games.get_mut(id).is_some_and(|held| held.focus_next(back))) {

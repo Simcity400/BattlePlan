@@ -3,12 +3,13 @@ mod fingerprint;
 mod generated;
 mod image;
 mod locate;
+mod postern;
 
 pub use image::{Image, OwnedImage};
 pub use locate::{Located, Summary};
 pub use engine_availability::{Verified, Withheld};
 pub use engine_reference_values::fixed_tokens::FixedToken;
-pub use engine_postern::{postern_1_20_2, with_postern_1_20_2};
+pub use postern::{postern_1_20_2, with_postern_1_20_2};
 pub use engine_rva::Rva;
 
 use std::cell::Cell;
@@ -49,7 +50,7 @@ pub fn production(proof: Proof) {
 
 pub fn install(located: Located) -> &'static Located {
     let leaked: &'static mut Located = Box::leak(Box::new(located));
-    engine_postern::locate(leaked.postern_1_20_2);
+    postern::locate(leaked.postern_1_20_2);
     LOCATED.store(leaked, Ordering::Release);
     MODE.store(INSTALLED, Ordering::Release);
     leaked

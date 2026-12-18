@@ -163,7 +163,7 @@ impl StatusPacket {
                 engine_allocation::reserve(&mut self.supply_origins, additional)
                     .map_err(|_| "division supply origins allocation failed")?;
                 self.supply_origins
-                    .resize(origins, engine_native_parts::cunit_supply_inputs::Origin::default());
+                    .resize(origins, crate::cunit_supply_inputs::Origin::default());
             }
             Ok(self.outcome)
         })();
@@ -192,7 +192,7 @@ impl StatusPacket {
                 engine_allocation::reserve(&mut self.supply_origins, additional)
                     .map_err(|_| "division supply origins allocation failed")?;
                 self.supply_origins
-                    .resize(origins, engine_native_parts::cunit_supply_inputs::Origin::default());
+                    .resize(origins, crate::cunit_supply_inputs::Origin::default());
             }
             self.supply_len = end;
             self.supply_origins_len = 0;

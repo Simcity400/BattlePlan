@@ -2,7 +2,7 @@ use super::*;
 use crate::local_subunit_changes::Watches;
 use engine_deployment::cdeployment_status;
 use engine_native::{ccountry, cgame_state};
-use engine_native_parts::{cequipment_type, csub_unit_definition};
+use engine_native::{cequipment_type, csub_unit_definition};
 
 struct World(Vec<u8>);
 const STATE: usize = 0x1000;

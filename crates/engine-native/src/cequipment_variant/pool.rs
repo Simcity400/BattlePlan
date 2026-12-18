@@ -7,7 +7,7 @@ use engine_native_memory::{
     read,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::{allocation_equipment_row, equipment_entry};
+use crate::{allocation_equipment_row, equipment_entry};
 use crate::{carmy, ccountry, cequipment_variant, cproduction_status};
 
 pub use equipment_entry::Row;
@@ -141,8 +141,8 @@ fn transport_variant_flags(
     }
     let identity =
         read::<[u8; 16]>(memory, variant).ok_or("ship equipment variant identity unreadable")?;
-    engine_native_parts::equipment_variant_identity::identity_from_header(
-        engine_sites::at(module_base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)
+    crate::equipment_variant_identity::identity_from_header(
+        engine_sites::at(module_base, crate::equipment_variant_identity::VTABLE_RVA)
             .ok_or("ship equipment module overflow")?,
         identity,
     )?;
@@ -323,7 +323,7 @@ fn walk_divisions_buffer(
         let mut addresses = [0_usize; BATCH];
         let mut entry_bytes = [0_u8; BATCH * equipment_entry::STRIDE];
         let mut identities = [0_u8; BATCH * 16];
-        let relocated = engine_sites::at(module_base, engine_native_parts::equipment_variant_identity::VTABLE_RVA);
+        let relocated = engine_sites::at(module_base, crate::equipment_variant_identity::VTABLE_RVA);
         let mut len = 0usize;
         let mut unread_rows = 0_u32;
         for division in divisions.iter().filter(|division| keep(division)) {
@@ -397,7 +397,7 @@ fn walk_divisions_buffer(
                             .try_into()
                             .unwrap(),
                     );
-                    let variant_handle = engine_native_parts::equipment_variant_identity::identity_from_header(
+                    let variant_handle = crate::equipment_variant_identity::identity_from_header(
                         expected,
                         identities[slot * 16..slot * 16 + 16].try_into().unwrap(),
                     )?;

@@ -5,7 +5,7 @@ use crate::binding::Bindings;
 use crate::content::Content;
 use crate::tooltips::{hover_text, set_hover};
 use content_reader_map::adjacency_rules::{AdjacencyRule, Verdict};
-use content_reader_country_names::country_names::CountryNames;
+use replay_country_names::country_names::CountryNames;
 use content_reader_localisation::localisation::Argument;
 use content_reader_gui::gui::native;
 use replay_data::rows::tables;
@@ -163,7 +163,7 @@ fn triggers(content: &Content, frame: &DecodedFrame, rule: &AdjacencyRule, viewe
 }
 
 fn reason(content: &Content, frame: &DecodedFrame, rule: &AdjacencyRule, viewer: u32, reason: RuleReason) -> Result<String, String> {
-    let names = CountryNames::read(frame, &content.localisation);
+    let names = replay_country_names::read(frame, &content.localisation);
     match reason {
         RuleReason::Disabled => disabled(content, frame, rule, viewer),
         RuleReason::Contested(first, second) => {

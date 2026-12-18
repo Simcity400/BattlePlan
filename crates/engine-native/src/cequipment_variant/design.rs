@@ -155,7 +155,7 @@ pub(super) fn read_design(
         base,
         object,
         &bytes,
-        &mut engine_native_parts::creference_registry::ScopedResolver::new(base),
+        &mut crate::creference_registry::ScopedResolver::new(base),
     )
     .map(|(state, _, _)| state)
 }
@@ -231,7 +231,7 @@ pub(super) fn read_design_prefetched(
     base: usize,
     object: usize,
     bytes: &[u8],
-    references: &mut engine_native_parts::creference_registry::ScopedResolver,
+    references: &mut crate::creference_registry::ScopedResolver,
 ) -> Result<(VariantDesignState, Option<usize>, DesignSourceLinks), &'static str> {
     struct FieldsMemory<'a, M> {
         source: &'a M,
@@ -269,7 +269,7 @@ fn read_design_fields(
     base: usize,
     object: usize,
     cache: &[u8],
-    references: &mut engine_native_parts::creference_registry::ScopedResolver,
+    references: &mut crate::creference_registry::ScopedResolver,
 ) -> Result<(VariantDesignState, Option<usize>, DesignSourceLinks), &'static str> {
     let parent = word::<u64>(memory, object, PARENT)? as usize;
     let group = word::<u64>(memory, object, DIVISION_NAMES_GROUP)? as usize;

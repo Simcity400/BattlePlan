@@ -787,7 +787,7 @@ pub fn walk_plans_ordered_with_sources(
         let census = || census_orders(visits, census_order).map(|(_, visit)| visit);
         let invalid = plan_field::<u64>(
             memory,
-            engine_sites::at(base, engine_native_parts::creference_registry::INVALID_REFERENCE_RVA)
+            engine_sites::at(base, crate::creference_registry::INVALID_REFERENCE_RVA)
                 .ok_or("plan field unreadable or address overflow")?,
             0,
         )?;

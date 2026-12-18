@@ -32,9 +32,15 @@ pub trait Changes {
     fn take_accounts(&self, visit: &mut dyn FnMut(usize)) -> Option<u64>;
     fn quiet(&self, family: usize) -> Option<(u64, u64, u64)>;
     fn sequence(&self, family: usize, receiver: usize) -> Option<(u64, u64, u64)>;
+    fn demand_variables(&self, _count: usize) {}
 }
-pub struct Observer;
-impl Changes for Observer {
+pub trait EmbeddedVariables {
+    fn quiet(&self) -> Option<(u64, u64, u64)>;
+    fn sequence(&self, store: usize) -> Option<(u64, u64, u64)>;
+    fn demand(&self, count: usize);
+}
+pub struct Observer<V>(pub V);
+impl<V: EmbeddedVariables> Changes for Observer<V> {
     fn take_accounts(&self, visit: &mut dyn FnMut(usize)) -> Option<u64> {
         WATCHES[Family::Accounts as usize].take(visit)
     }
@@ -42,7 +48,7 @@ impl Changes for Observer {
         if family == 6 {
             collector_observers::country_input_changes::sharing_quiet().map(|(e, s)| (e, s, 0))
         } else if family == 5 {
-            collector_intel::variable_changes::Observer.embedded_quiet()
+            self.0.quiet()
         } else {
             WATCHES[if family == 11 {
                 8
@@ -60,7 +66,7 @@ impl Changes for Observer {
             collector_observers::country_input_changes::sharing_sequence(receiver)
                 .map(|(e, s)| (e, s, 0))
         } else if family == 5 {
-            collector_intel::variable_changes::Observer.embedded_sequence(receiver)
+            self.0.sequence(receiver)
         } else {
             WATCHES[if family == 11 {
                 8
@@ -72,6 +78,9 @@ impl Changes for Observer {
             .sequence(receiver)
             .map(|(epoch, sequence)| (epoch, sequence, 0))
         }
+    }
+    fn demand_variables(&self, count: usize) {
+        self.0.demand(count);
     }
 }
 /// # Safety
@@ -395,7 +404,7 @@ macro_rules! callback {
             };
             let flight = ManuallyDrop::new(if let Some(selected) = selected_slot {
                 watch.notify(if $site == 16 {
-                    a.saturating_add(engine_native_parts::cfaction_member_status::UPGRADES)
+                    a.saturating_add(engine_native::cfaction_member_status::UPGRADES)
                 } else {
                     selected
                 })

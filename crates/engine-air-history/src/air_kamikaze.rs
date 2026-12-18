@@ -7,8 +7,8 @@ use engine_native_memory::{
 };
 use engine_native::{cfleet, cnaval_combat, cprovince, ctask_force, cunit};
 use crate::{cloop_history, loop_history_record_fields, loop_history_window};
-use engine_native_air::cstrategic_air;
-use engine_native_parts::cstrategic_region;
+use engine_native::cstrategic_air;
+use engine_native::cstrategic_region;
 use engine_sites::Rva;
 
 pub const ENEMY_SHIPS_SUNK: usize = 43;
@@ -667,7 +667,7 @@ pub fn country_air_roots(
 ) -> Result<usize, &'static str> {
     const MANAGER: [RecordField; 2] = [
         field(0, 0, 8),
-        field(engine_native_air::cstrategic_air_manager::COUNTRY_AIR, 8, 16),
+        field(engine_native_parts::cstrategic_air_manager::COUNTRY_AIR, 8, 16),
     ];
     const ROOTS: usize = 512;
     let manager = game_state
@@ -685,7 +685,7 @@ pub fn country_air_roots(
         &mut bytes,
         "strategic air manager unreadable",
     )?;
-    if qword(&bytes, 0) != rva(base, engine_native_air::cstrategic_air_manager::VTABLE_RVA)? {
+    if qword(&bytes, 0) != rva(base, engine_native_parts::cstrategic_air_manager::VTABLE_RVA)? {
         return Err("strategic air manager vtable mismatch");
     }
     let slots = header(&bytes, 8)?;

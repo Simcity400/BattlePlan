@@ -2,7 +2,7 @@ use recording_format::{Field, OwnedCell, RecordingFile, RunDir, RunStart, scan};
 use replay_columnar::store::Store;
 use replay_data::rows::{ClockRow, TableId};
 use replay_data::{BranchId, Hour};
-use replay_frame::branches::{BranchReason, BranchStart};
+use replay_recording::branches::{BranchReason, BranchStart};
 
 pub trait Clocks {
     fn at(&mut self, segment: BranchId, hour: Hour) -> Option<Counters>;

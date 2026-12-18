@@ -221,7 +221,7 @@ impl SourceCache {
             let total = if root == 0 {
                 Ok(0)
             } else {
-                engine_native_parts::modifier_accumulator::requested_effective_at(memory, base, root, key)
+                engine_native::modifier_accumulator::requested_effective_at(memory, base, root, key)
             };
             if total.is_ok_and(|value| value != 0) && tree_demand(key) {
                 printed.push(key);
@@ -1477,7 +1477,7 @@ mod tests {
             {
                 return false;
             }
-            if address == engine_native_parts::modifier_definition::TABLE_RVA.0 {
+            if address == engine_native::modifier_definition::TABLE_RVA.0 {
                 out.copy_from_slice(&0x3000_0000_u64.to_le_bytes());
                 return true;
             }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::triggers::scope_selector;
-use content_reader_parser::fixed5::fixed5_percent;
+use game_base::fixed5::fixed5_percent;
 use replay_data::rows::ModifierDefinitionRow;
 
 impl Renderer<'_, '_, '_> {

@@ -995,7 +995,7 @@ pub fn movement_priority_unit(
             )?;
             if p != 0 {
                 count = count.wrapping_add(u16::from(
-                    presentation_field::<u8>(memory, p, engine_native_parts::csub_unit_definition::IS_REAL)? != 0,
+                    presentation_field::<u8>(memory, p, crate::csub_unit_definition::IS_REAL)? != 0,
                 ));
             }
         }
@@ -1006,16 +1006,16 @@ pub fn movement_priority_unit(
                 0,
             )?
         } else {
-            presentation_global::<u64>(memory, base, engine_native_parts::csub_unit_definition::NULL_OBJECT_RVA)?
+            presentation_global::<u64>(memory, base, crate::csub_unit_definition::NULL_OBJECT_RVA)?
                 as usize
         };
     }
     let vtable = read::<u64>(memory, selected);
     if selected == 0
         || (vtable
-            != engine_sites::at(base, engine_native_parts::csub_unit_definition::VTABLE_RVA).map(|p| p as u64)
+            != engine_sites::at(base, crate::csub_unit_definition::VTABLE_RVA).map(|p| p as u64)
             && vtable
-                != engine_sites::at(base, engine_native_parts::csub_unit_definition::NULL_VTABLE_RVA)
+                != engine_sites::at(base, crate::csub_unit_definition::NULL_VTABLE_RVA)
                     .map(|p| p as u64))
     {
         return Err("movement selected unit identity mismatch");
@@ -1043,7 +1043,7 @@ pub fn movement_speed_key_demands(
     template: usize,
     keys: &mut Vec<u32>,
 ) -> Result<(), &'static str> {
-    use engine_native_parts::csub_unit_definition as unit;
+    use crate::csub_unit_definition as unit;
 
     let selected = movement_priority_unit(memory, base, template)?;
     let token = presentation_field::<u32>(
@@ -1157,9 +1157,9 @@ pub struct StatusRow {
     pub border_combat_stats: Option<[i64; 3]>,
     pub naming: Option<crate::cname_group_member::Inputs>,
     pub country_ordinal: Option<u32>,
-    pub supply: Option<engine_native_parts::cunit_supply_inputs::Inputs>,
+    pub supply: Option<crate::cunit_supply_inputs::Inputs>,
     pub supply_origins_start: usize,
-    pub supply_failure: Option<engine_native_parts::cunit_supply_inputs::Failure>,
+    pub supply_failure: Option<crate::cunit_supply_inputs::Failure>,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -1199,7 +1199,7 @@ pub struct StatusCapacities {
     pub manpower: usize,
     pub acclimatization_categories: usize,
     pub thresholds: usize,
-    pub modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity,
+    pub modifiers: crate::modifier_accumulator::SnapshotCapacity,
     pub membership: MembershipCapacity,
 }
 
@@ -1211,7 +1211,7 @@ impl StatusCapacities {
             manpower: 0,
             acclimatization_categories: 0,
             thresholds: 0,
-            modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity::default(),
+            modifiers: crate::modifier_accumulator::SnapshotCapacity::default(),
             membership: MembershipCapacity {
                 queries: units,
                 ..Default::default()
@@ -1274,7 +1274,7 @@ struct StatusUnitInputs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct StatusCountryInputs {
     pointer: usize,
-    modifier: engine_native_parts::modifier_accumulator::SnapshotObservation,
+    modifier: crate::modifier_accumulator::SnapshotObservation,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1297,13 +1297,13 @@ pub struct StatusPacket {
     prepared_experience: Vec<Option<i64>>,
     supply_requested: Vec<bool>,
     organisation_memo: organisation_movement::OrganisationMemo,
-    supply: Vec<engine_native_parts::cunit_supply_inputs::UnitCapture>,
+    supply: Vec<crate::cunit_supply_inputs::UnitCapture>,
     supply_len: usize,
-    supply_origins: Vec<engine_native_parts::cunit_supply_inputs::Origin>,
+    supply_origins: Vec<crate::cunit_supply_inputs::Origin>,
     supply_origins_len: usize,
     border_index: Vec<(u64, usize)>,
     border_stats: Vec<Option<[i64; 3]>>,
-    maxima: Vec<engine_native_parts::csub_unit_definition::DivisionMaxima>,
+    maxima: Vec<crate::csub_unit_definition::DivisionMaxima>,
     maxima_index: Vec<usize>,
     #[cfg(test)]
     maxima_probes: std::sync::atomic::AtomicUsize,
@@ -1318,13 +1318,13 @@ pub struct StatusPacket {
     commander_index: Vec<usize>,
     commander_divisions: Vec<(u64, usize)>,
     commander_order: Vec<(u64, u32)>,
-    commander_memo: std::sync::Mutex<engine_native_parts::modifier_definition::DefinitionMemo>,
-    modifiers: engine_native_parts::modifier_accumulator::SnapshotArena,
+    commander_memo: std::sync::Mutex<crate::modifier_definition::DefinitionMemo>,
+    modifiers: crate::modifier_accumulator::SnapshotArena,
     membership: MembershipPacket,
     manpower: Vec<i32>,
     exercise_control: Option<cgame_state::AiControl>,
     exercise_autonomy: std::collections::HashMap<u32, bool>,
-    categories: engine_native_parts::acclimatization_category::Categories,
+    categories: crate::acclimatization_category::Categories,
     categories_loaded: Option<Result<(), &'static str>>,
     camouflage_show_at: Option<Result<i64, &'static str>>,
     category_factors: CategoryFactors,
@@ -1338,7 +1338,7 @@ pub struct StatusPacket {
 }
 
 pub type StagedDivisionMaxima<'a> =
-    dyn Fn(usize) -> Option<Result<engine_native_parts::csub_unit_definition::DivisionMaxima, &'static str>> + 'a;
+    dyn Fn(usize) -> Option<Result<crate::csub_unit_definition::DivisionMaxima, &'static str>> + 'a;
 
 #[derive(Clone, Copy)]
 struct SelectedMaxima {
@@ -1383,7 +1383,7 @@ impl StatusPacket {
             manpower: 0,
             acclimatization_categories: 0,
             thresholds: 0,
-            modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity::default(),
+            modifiers: crate::modifier_accumulator::SnapshotCapacity::default(),
             membership: MembershipCapacity::default(),
         };
         Self {
@@ -1415,14 +1415,14 @@ impl StatusPacket {
             commander_divisions: Vec::new(),
             commander_order: Vec::new(),
             commander_memo: std::sync::Mutex::new(
-                engine_native_parts::modifier_definition::DefinitionMemo::default(),
+                crate::modifier_definition::DefinitionMemo::default(),
             ),
-            modifiers: engine_native_parts::modifier_accumulator::SnapshotArena::vacant(),
+            modifiers: crate::modifier_accumulator::SnapshotArena::vacant(),
             membership: MembershipPacket::vacant(),
             manpower: Vec::new(),
             exercise_control: None,
             exercise_autonomy: std::collections::HashMap::new(),
-            categories: engine_native_parts::acclimatization_category::Categories::default(),
+            categories: crate::acclimatization_category::Categories::default(),
             categories_loaded: None,
             camouflage_show_at: None,
             category_factors: CategoryFactors::default(),
@@ -1453,12 +1453,12 @@ impl StatusPacket {
                 .unwrap_or_else(|_| organisation_movement::OrganisationMemo::vacant()),
             supply: engine_allocation::filled(
                 capacities.units,
-                engine_native_parts::cunit_supply_inputs::UnitCapture::default(),
+                crate::cunit_supply_inputs::UnitCapture::default(),
             )?,
             supply_len: 0,
             supply_origins: engine_allocation::filled(
                 capacities.supply_origins,
-                engine_native_parts::cunit_supply_inputs::Origin::default(),
+                crate::cunit_supply_inputs::Origin::default(),
             )?,
             supply_origins_len: 0,
             border_index: engine_allocation::vec(capacities.units)?,
@@ -1483,11 +1483,11 @@ impl StatusPacket {
             commander_divisions: engine_allocation::vec(capacities.units)?,
             commander_order: engine_allocation::vec(capacities.units)?,
             commander_memo: std::sync::Mutex::new(
-                engine_native_parts::modifier_definition::DefinitionMemo::try_with_capacity(
+                crate::modifier_definition::DefinitionMemo::try_with_capacity(
                     if capacities.units == 0 { 0 } else { 2 },
                 )?,
             ),
-            modifiers: engine_native_parts::modifier_accumulator::SnapshotArena::try_new(capacities.modifiers)?,
+            modifiers: crate::modifier_accumulator::SnapshotArena::try_new(capacities.modifiers)?,
             membership: MembershipPacket::try_with_capacity(
                 capacities.membership.queries,
                 capacities.membership.groups,
@@ -1497,7 +1497,7 @@ impl StatusPacket {
             manpower: engine_allocation::vec(capacities.manpower)?,
             exercise_control: None,
             exercise_autonomy,
-            categories: engine_native_parts::acclimatization_category::Categories::try_with_capacity(
+            categories: crate::acclimatization_category::Categories::try_with_capacity(
                 capacities.acclimatization_categories,
             )?,
             categories_loaded: None,
@@ -1566,7 +1566,7 @@ impl StatusPacket {
         project_status(self, output)
     }
 
-    pub fn supply_origins(&self, row: &StatusRow) -> Option<&[engine_native_parts::cunit_supply_inputs::Origin]> {
+    pub fn supply_origins(&self, row: &StatusRow) -> Option<&[crate::cunit_supply_inputs::Origin]> {
         let len = row.supply?.origins_len.ok()?;
         let end = row.supply_origins_start.checked_add(len)?;
         self.supply_origins
@@ -1585,9 +1585,9 @@ impl StatusPacket {
         &self,
         index: usize,
     ) -> (
-        Option<engine_native_parts::cunit_supply_inputs::Inputs>,
-        Option<engine_native_parts::cunit_supply_inputs::Failure>,
-        Option<&[engine_native_parts::cunit_supply_inputs::Origin]>,
+        Option<crate::cunit_supply_inputs::Inputs>,
+        Option<crate::cunit_supply_inputs::Failure>,
+        Option<&[crate::cunit_supply_inputs::Origin]>,
     ) {
         let unit = self
             .supply
@@ -1665,11 +1665,11 @@ impl StatusPacket {
             + self.prepared_experience.capacity() * size_of::<Option<i64>>()
             + self.supply_requested.capacity() * size_of::<bool>()
             + self.organisation_memo.allocated_bytes()
-            + self.supply.capacity() * size_of::<engine_native_parts::cunit_supply_inputs::UnitCapture>()
-            + self.supply_origins.capacity() * size_of::<engine_native_parts::cunit_supply_inputs::Origin>()
+            + self.supply.capacity() * size_of::<crate::cunit_supply_inputs::UnitCapture>()
+            + self.supply_origins.capacity() * size_of::<crate::cunit_supply_inputs::Origin>()
             + self.border_index.capacity() * size_of::<(u64, usize)>()
             + self.border_stats.capacity() * size_of::<Option<[i64; 3]>>()
-            + self.maxima.capacity() * size_of::<engine_native_parts::csub_unit_definition::DivisionMaxima>()
+            + self.maxima.capacity() * size_of::<crate::csub_unit_definition::DivisionMaxima>()
             + self.countries.capacity() * size_of::<StatusCountryInputs>()
             + self.groups.capacity() * size_of::<StatusGroupInputs>()
             + self.commander_groups.capacity() * size_of::<usize>()
@@ -1712,9 +1712,9 @@ impl StatusPacket {
         memory: &impl Memory,
         base: usize,
         seeds: &[DivisionSeed],
-        held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+        held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
         staged_reads: impl Fn(usize) -> bool,
-        batch: &mut engine_native_parts::csub_unit_definition::MaximaBatch,
+        batch: &mut crate::csub_unit_definition::MaximaBatch,
     ) -> [SelectedMaxima; 64] {
         let mut selected = [SelectedMaxima::default(); 64];
         let mut staged = [StagedMaxima::default(); 64];
@@ -1781,9 +1781,9 @@ impl StatusPacket {
         base: usize,
         pointer: usize,
         selected: SelectedMaxima,
-        held: Option<engine_native_parts::csub_unit_definition::DivisionMaxima>,
-        staged: Option<Result<engine_native_parts::csub_unit_definition::DivisionMaxima, &'static str>>,
-        batch: &engine_native_parts::csub_unit_definition::MaximaBatch,
+        held: Option<crate::csub_unit_definition::DivisionMaxima>,
+        staged: Option<Result<crate::csub_unit_definition::DivisionMaxima, &'static str>>,
+        batch: &crate::csub_unit_definition::MaximaBatch,
     ) -> Result<usize, &'static str> {
         let slot = selected.slot;
         debug_assert_ne!(slot, usize::MAX);
@@ -1803,7 +1803,7 @@ impl StatusPacket {
         Ok(index)
     }
 
-    pub fn unit_maxima(&self, index: usize) -> Option<engine_native_parts::csub_unit_definition::DivisionMaxima> {
+    pub fn unit_maxima(&self, index: usize) -> Option<crate::csub_unit_definition::DivisionMaxima> {
         let unit = self
             .units
             .get(index)
@@ -1827,7 +1827,7 @@ impl StatusPacket {
         if self.modifiers.value(modifier)?.present {
             if self.attrition_metadata.is_none() {
                 self.attrition_metadata = Some((|| {
-                    use engine_native_parts::modifier_definition as metadata;
+                    use crate::modifier_definition as metadata;
                     let table =
                         presentation_global::<u64>(memory, base, metadata::TABLE_RVA)? as usize;
                     let entry = table
@@ -2310,7 +2310,7 @@ impl StatusPacket {
         }
         let deployment = presentation_field::<u64>(memory, seed.pointer, DEPLOYMENT_TYPE)?;
         inputs.deployment_present =
-            Some(engine_native_parts::creference_registry::resolve(memory, base, deployment)?.is_some());
+            Some(crate::creference_registry::resolve(memory, base, deployment)?.is_some());
         if inputs.deployment_present == Some(true) {
             return Ok(inputs);
         }
@@ -2471,7 +2471,7 @@ impl StatusPacket {
         });
         let maximum =
             i64::from_le_bytes(object[data::MAXIMUM..data::MAXIMUM + 8].try_into().unwrap());
-        if !data::shows(weight, maximum, show_at?) {
+        if !game_base::acclimatization::shows(weight, maximum, show_at?) {
             return Ok(Camouflage { category: None });
         }
         let categories = *self.categories_loaded.get_or_insert_with(|| {
@@ -2510,7 +2510,7 @@ impl StatusPacket {
         state: usize,
         seeds: &[DivisionSeed],
         source_outcome: Outcome,
-        held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+        held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
         experience: &[Option<i64>],
     ) -> Outcome {
         let prepared = self.prepare_holding_inner(
@@ -2547,7 +2547,7 @@ impl StatusPacket {
         state: usize,
         seeds: &[DivisionSeed],
         source_outcome: Outcome,
-        held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+        held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
         staged: &StagedDivisionMaxima<'_>,
         defer_membership: bool,
     ) -> Result<(usize, ccountry::Reader<'a, M>), &'static str> {
@@ -2564,7 +2564,7 @@ impl StatusPacket {
             let countries = ccountry::Reader::new(memory, base, state)?;
             self.required.units = self.required.units.max(seeds.len());
             let count = seeds.len();
-            let mut batch = engine_native_parts::csub_unit_definition::MaximaBatch::new();
+            let mut batch = crate::csub_unit_definition::MaximaBatch::new();
             let mut selected = [SelectedMaxima::default(); 64];
             let identity = engine_sites::at(base, VTABLE_RVA).map(|at| at as u64);
             let mut last_country: Option<(u32, usize)> = None;
@@ -2679,7 +2679,7 @@ impl StatusPacket {
         state: usize,
         seeds: &[DivisionSeed],
         source_outcome: Outcome,
-        held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+        held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
         experience: &[Option<i64>],
     ) -> Outcome {
         self.prepare_holding_staged(
@@ -2705,7 +2705,7 @@ impl StatusPacket {
         state: usize,
         seeds: &[DivisionSeed],
         source_outcome: Outcome,
-        held: &[Option<engine_native_parts::csub_unit_definition::DivisionMaxima>],
+        held: &[Option<crate::csub_unit_definition::DivisionMaxima>],
         experience: &[Option<i64>],
         staged: &StagedDivisionMaxima<'_>,
     ) -> Outcome {
@@ -2905,7 +2905,7 @@ impl StatusPacket {
             }
         }
         self.supply_len = self.outcome.len().min(self.supply.len());
-        let used = engine_native_parts::cunit_supply_inputs::capture_selected_units(
+        let used = crate::cunit_supply_inputs::capture_selected_units(
             memory,
             |index| seeds[index].pointer,
             |index| self.supply_requested.get(index).copied().unwrap_or(true),
@@ -2952,7 +2952,7 @@ impl StatusPacket {
                             .get(cache)
                             .ok_or("border combat stat source outside packet")?
                             .pointer;
-                        let value = engine_native_parts::csub_unit_definition::capture_division_combat_stats(
+                        let value = crate::csub_unit_definition::capture_division_combat_stats(
                             memory, base, pointer,
                         )?;
                         *stats = Some(value);
@@ -3039,7 +3039,7 @@ pub fn project_status(packet: &StatusPacket, output: &mut [StatusRow]) -> Outcom
                 if metadata
                     .flags
                     .ok_or("division status metadata flags missing")?
-                    & engine_native_parts::modifier_definition::CLAMP_MAXIMUM
+                    & crate::modifier_definition::CLAMP_MAXIMUM
                     != 0
                 {
                     value = value.clamp(0, 100_000);
@@ -3187,7 +3187,7 @@ fn acclimatization_winner_with_vtable(
     let count = entries.count as usize;
     const SPAN: usize = 32;
     let mut bytes = [std::mem::MaybeUninit::uninit(); SPAN * entry::STRIDE];
-    let mut strongest = data::Strongest::new();
+    let mut strongest = game_base::acclimatization::Strongest::new();
     for first in (0..count).step_by(SPAN) {
         let len = (count - first).min(SPAN);
         let at = entries
@@ -3252,7 +3252,7 @@ fn weather_factor(
         return Ok(100_000);
     };
     let maximum = i64::from_le_bytes(object[data::MAXIMUM..data::MAXIMUM + 8].try_into().unwrap());
-    Ok(data::movement_factor(
+    Ok(game_base::acclimatization::movement_factor(
         weight,
         maximum,
         factors.factor(memory, active)?,
@@ -3267,7 +3267,7 @@ pub fn counter_dig_in_factor(
     let Some(root) = crate::carmy_leader::movement_accumulator_seeded(memory, base, seed)? else {
         return Ok(100_000);
     };
-    engine_native_parts::modifier_accumulator::requested_effective_at(
+    crate::modifier_accumulator::requested_effective_at(
         memory,
         base,
         root,
@@ -3371,7 +3371,7 @@ pub fn commander_entrenchment(
     base: usize,
     root: usize,
 ) -> Result<i64, &'static str> {
-    engine_native_parts::modifier_accumulator::requested_effective_at(
+    crate::modifier_accumulator::requested_effective_at(
         memory,
         base,
         root,
@@ -3411,9 +3411,9 @@ fn exercising(
     });
     packet
         .maxima
-        .push(engine_native_parts::csub_unit_definition::DivisionMaxima {
+        .push(crate::csub_unit_definition::DivisionMaxima {
             strength: maximum_hp,
-            ..engine_native_parts::csub_unit_definition::DivisionMaxima::default()
+            ..crate::csub_unit_definition::DivisionMaxima::default()
         });
     let inputs = packet.capture_exercise(
         memory,

@@ -117,15 +117,15 @@ pub fn network_summary_boundary(invalidate: bool) {
         NETWORK_CACHE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
-static ROOT_OUT_KEY: std::sync::Mutex<engine_native_parts::modifier_definition::NamedKey> =
+static ROOT_OUT_KEY: std::sync::Mutex<engine_native::modifier_definition::NamedKey> =
     std::sync::Mutex::new(operative_missions::root_out_key());
-static OFFER_SPEED_KEY: std::sync::Mutex<engine_native_parts::modifier_definition::NamedKey> =
+static OFFER_SPEED_KEY: std::sync::Mutex<engine_native::modifier_definition::NamedKey> =
     std::sync::Mutex::new(agency_operation_buffers::speed_key());
 
 fn with_held_key<R>(
-    held: &std::sync::Mutex<engine_native_parts::modifier_definition::NamedKey>,
-    fresh: engine_native_parts::modifier_definition::NamedKey,
-    walk: impl FnOnce(&mut engine_native_parts::modifier_definition::NamedKey) -> R,
+    held: &std::sync::Mutex<engine_native::modifier_definition::NamedKey>,
+    fresh: engine_native::modifier_definition::NamedKey,
+    walk: impl FnOnce(&mut engine_native::modifier_definition::NamedKey) -> R,
 ) -> R {
     match held.try_lock() {
         Ok(mut key) => walk(&mut key),

@@ -1,6 +1,6 @@
-use engine_deployment::manpower_value_entry;
+use engine_native::manpower_value_entry;
 use engine_native::{carmy, cland_combat as combat, cland_combatant as side, cnaval_combat, corders_group, cunit};
-use engine_native_land::unit_history;
+use engine_native_parts::unit_history_layout as unit_history;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native_parts::{cland_border_war_combat, cland_border_war_combatant};
 use engine_sites::Rva;
@@ -109,7 +109,7 @@ fn manpower(memory: &impl Memory, army: usize) -> Option<i32> {
 }
 
 fn counter(memory: &impl Memory, army: usize) -> Option<i32> {
-    unit_history::career_counter(memory, army).ok()
+    field::<i32>(memory, army, unit_history::CAREER_COUNTER)
 }
 
 fn division(memory: &impl Memory, base: usize, army: usize) -> Option<u64> {

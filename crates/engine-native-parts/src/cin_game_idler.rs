@@ -1,5 +1,5 @@
 
-use engine_sites::Rva;
+use engine_rva::Rva;
 pub const SINGLETON_A_RVA: Rva = Rva(0x033d_db08);
 pub const VTABLE_RVA: Rva = Rva(0x029e_58d8);
 

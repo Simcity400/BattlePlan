@@ -11,7 +11,7 @@ use dataset::Instance;
 
 use crate::pool::off_frame;
 
-pub use app_base::chrome_host::WRONG_FILE_TYPE as NOT_A_RECORDING;
+pub use app_kit::recorded::WRONG_FILE_TYPE as NOT_A_RECORDING;
 pub const GONE: &str = "isn’t there any more";
 
 fn campaign_start(live: &Live) -> Option<i32> {
@@ -44,7 +44,7 @@ pub struct Reader {
     native: crate::native::Native,
 }
 
-pub use app_base::ui_types::RecordedWith;
+pub use app_kit::recorded::RecordedWith;
 
 impl Reader {
     pub fn recorded_with(&self) -> RecordedWith {
@@ -96,7 +96,7 @@ impl Reader {
         self.native.live(branch)
     }
 
-    pub fn map_source(&self) -> Result<(Arc<viewer::embed::on_reader::OnReader>, String), String> {
+    pub fn map_source(&self) -> Result<(Arc<viewer_playback::on_reader::OnReader>, String), String> {
         self.native.on_reader().map(|on| (on, self.revision()))
     }
 
@@ -254,7 +254,7 @@ pub fn hold_instance(data: &Path) -> Result<(), String> {
     let _ = INSTANCE.set(file);
     Ok(())
 }
-pub use app_base::publish::RECORDING_DESTINATION;
+pub use app_kit::publish::RECORDING_DESTINATION;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Guard(pub crate::publish::Protection);
 
@@ -403,7 +403,7 @@ pub fn attach_overlay_path(
 
 fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {
     recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
-    let dlc = dashboard_base::stamps::span("open: dlc names", || app_base::art::dlc_names(native.recorded()));
+    let dlc = dashboard_base::stamps::span("open: dlc names", || app_kit::recorded::dlc_names(native.recorded()));
     let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), content_generation: AtomicU64::new(0), unheld: Arc::default(), dlc, native };
     (recording, reader)
 }

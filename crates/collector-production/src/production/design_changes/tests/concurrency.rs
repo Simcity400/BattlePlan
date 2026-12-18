@@ -116,7 +116,7 @@ unsafe extern "system-unwind" fn edited(
         let definition =
             std::ptr::read_unaligned((pointer + native::DEFINITION) as *const usize);
         std::ptr::write_unaligned(
-            (definition + engine_native_parts::cequipment_type::STATS_BASE + 46 * 8) as *mut i64,
+            (definition + engine_native::cequipment_type::STATS_BASE + 46 * 8) as *mut i64,
             value as i64,
         );
         std::ptr::write_unaligned((pointer + native::AIR_RANGE_STAT) as *mut i64, value as i64);

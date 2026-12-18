@@ -18,7 +18,6 @@ engine-native-memory.workspace = true
 engine-sites.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true
-engine-projects.workspace = true
 
 [dev-dependencies]
 engine-native-politics = { workspace = true, features = ["test-support"] }

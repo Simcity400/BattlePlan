@@ -97,10 +97,10 @@ unsafe fn invoke<const SITE: usize>(args: [usize; 4]) -> usize {
     if receiver != 0 && matches!(site, Forward::DesignMove | Forward::DesignClone) {
         let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
         let base = BASE.load(Ordering::Acquire);
-        call.before[0] = engine_native_parts::equipment_variant_identity::identity(&memory, base, args[0]).ok();
+        call.before[0] = engine_native::equipment_variant_identity::identity(&memory, base, args[0]).ok();
         if site == Forward::DesignMove {
             call.before[1] =
-                engine_native_parts::equipment_variant_identity::identity(&memory, base, args[1]).ok();
+                engine_native::equipment_variant_identity::identity(&memory, base, args[1]).ok();
         }
     }
     unsafe { invoke_forwarder(receiver, Some(site), call, original) }

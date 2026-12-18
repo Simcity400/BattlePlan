@@ -117,18 +117,18 @@ impl AiControl {
         let players = self
             .state
             .checked_add(PLAYER_RECORDS)
-            .and_then(|p| Array::read(memory, p, engine_native_parts::chuman_layout::STRIDE))
+            .and_then(|p| Array::read(memory, p, crate::chuman_layout::STRIDE))
             .ok_or("live players invalid")?;
         let vtable =
-            engine_sites::at(base, engine_native_parts::chuman_layout::VTABLE_RVA).ok_or("live player identity mismatch")?;
+            engine_sites::at(base, crate::chuman_layout::VTABLE_RVA).ok_or("live player identity mismatch")?;
         for index in 0..players.count {
             let player = players
-                .element(index, engine_native_parts::chuman_layout::STRIDE)
+                .element(index, crate::chuman_layout::STRIDE)
                 .ok_or("live player overflow")?;
             if read::<u64>(memory, player) != Some(vtable as u64) {
                 return Err("live player identity mismatch");
             }
-            let tag = read::<u32>(memory, player + engine_native_parts::chuman_layout::COUNTRY_TAG)
+            let tag = read::<u32>(memory, player + crate::chuman_layout::COUNTRY_TAG)
                 .ok_or("live player tag unreadable")?;
             if tag == raw
                 || (tag != 0 && raw != 0 && reader.resolve(tag)?.canonical_slot == canonical)

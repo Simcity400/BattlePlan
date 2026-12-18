@@ -317,7 +317,7 @@ impl Work {
             for (table, held) in [("UnitIntel", global.truncated_unit_intel), ("CountryIntel", country_intel)] {
                 if held {
                     let mut line = Limitations::default();
-                    map_products::note_truncated_perspective(&mut line, table);
+                    viewer_foundation::tables::note_truncated_perspective(&mut line, table);
                     truncated.extend(line.into_lines());
                 }
             }

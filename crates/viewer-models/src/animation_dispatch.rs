@@ -193,7 +193,7 @@ impl Dispatch {
     ) -> bool {
         self.created.clear();
         let created = &mut self.created;
-        let plan_span = viewer_runtime::profiling::span("animation_dispatch_plan");
+        let plan_span = viewer_gpu::profiling::span("animation_dispatch_plan");
         if self
             .layout
             .as_ref()
@@ -282,7 +282,7 @@ impl Dispatch {
                 })
                 .collect();
             drop(plan_span);
-            run_span = viewer_runtime::profiling::span("animation_dispatch_run_commit");
+            run_span = viewer_gpu::profiling::span("animation_dispatch_run_commit");
             viewer_runtime::parallel::for_each_mut(&mut bound, 24, |(player, task)| {
                 let Task { rig, calls, .. } = &mut **task;
                 for call in calls {

@@ -1,6 +1,8 @@
 
-use engine_deployment::{carmy_upgrades_requests, cupgrade_delivery, manpower_value_entry};
-use engine_peace::peace_conference;
+use engine_native_parts::carmy_upgrades_requests_layout as carmy_upgrades_requests;
+use engine_native_parts::cupgrade_delivery_layout as cupgrade_delivery;
+use engine_native::manpower_value_entry;
+use engine_native_parts::peace_conference_layout as peace_conference;
 use engine_native_parts::{
     industrial_organisation_line_entry, nindustrial_organisation_corganisation_layout as nindustrial_organisation_corganisation,
 };

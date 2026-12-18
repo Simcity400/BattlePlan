@@ -4,6 +4,7 @@ use std::io::Write;
 use app_agent::{Failure, Reply};
 
 pub fn run(args: Vec<OsString>) -> u8 {
+    recorder::recording::register_oracle(recorder::recording::Oracle { usage: recorder_oracle::oracle::USAGE, command: recorder_oracle::oracle::command });
     attach_console();
     let tool = args.first().map(|first| first.to_string_lossy().into_owned()).filter(|first| !first.starts_with('-')).unwrap_or_else(|| "record".to_owned());
     let name = format!("dev {tool}");

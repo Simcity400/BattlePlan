@@ -1,4 +1,3 @@
-use collector_status::status::{DebugValue, map, status};
 use engine_native_memory::{acquisition_profile::Costs, memory::ReadCounts};
 use replay_data::rows::{TABLE_COUNT, TableId};
 use std::{
@@ -7,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-const WIDTH: usize = 11;
+pub const WIDTH: usize = 11;
 static TOTALS: [[AtomicU64; WIDTH]; TABLE_COUNT] =
     [const { [const { AtomicU64::new(0) }; WIDTH] }; TABLE_COUNT];
 static OVERLAPPED: [AtomicU64; TABLE_COUNT] = [const { AtomicU64::new(0) }; TABLE_COUNT];
@@ -69,21 +68,10 @@ pub(crate) fn leave() {
     LAST.with(|last| last.set(Some((Instant::now(), engine_allocation::growths()))));
 }
 
-pub fn status() -> impl serde::Serialize {
-    status!({
-        "scope": "feature-only instrumented acquisition inside live-read leases; requested bytes include failed spans; timings include instrumentation overhead; pointer-width reads include nonpointer integers and are not semantic pointer dereferences; checked_growth_attempts counts checked heap growth requests, not every allocation",
-        "tables": map(TableId::ALL.iter().map(|table| {
-            let [bytes, spans, field_calls, scattered_calls, record_calls, plan_calls,
-                field_ns, bulk_ns, pointer_width_reads, lease_ns, checked_growth_attempts] =
-                TOTALS[table.index()].each_ref().map(|value| value.load(Ordering::Relaxed));
-            (DebugValue(*table), status!({
-                "bytes": bytes, "spans": spans, "field_calls": field_calls,
-                "scattered_calls": scattered_calls, "record_calls": record_calls,
-                "plan_calls": plan_calls, "field_ns": field_ns, "bulk_ns": bulk_ns,
-                "pointer_width_reads": pointer_width_reads, "lease_ns": lease_ns,
-                "checked_growth_attempts": checked_growth_attempts,
-                "overlapped_decode_ns": OVERLAPPED[table.index()].load(Ordering::Relaxed),
-            }))
-        }))
-    })
+pub fn totals(table: TableId) -> [u64; WIDTH] {
+    TOTALS[table.index()].each_ref().map(|value| value.load(Ordering::Relaxed))
+}
+
+pub fn overlapped_ns(table: TableId) -> u64 {
+    OVERLAPPED[table.index()].load(Ordering::Relaxed)
 }

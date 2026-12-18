@@ -10,7 +10,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["engine-native/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "layout-fixtures"]
+test-support = ["engine-native/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support", "layout-fixtures"]
 layout-fixtures = []
 
 [dependencies]

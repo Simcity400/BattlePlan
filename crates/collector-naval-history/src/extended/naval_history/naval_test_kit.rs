@@ -1,24 +1,7 @@
-use super::{Capacities, Captured, NavalCopyContext, NavalCopyReport, NavalJob};
+use super::{Capacities, Captured};
 use engine_native_memory::{Memory, memory::SliceMemory, walk::Outcome};
-
-pub fn stage_wings(memory: &impl Memory, job: &mut NavalJob) {
-    let mut wings = wing_census(memory);
-    job.install_wings(&mut wings);
-}
-
-pub fn wing_census(memory: &impl Memory) -> collector_air::extended::air::AirWingJob {
-    let mut wings = collector_air::extended::air::AirWingJob::fixture();
-    let context = collector_air::extended::air::AirWingCopyContext {
-        hour: 0,
-        force_full: true,
-        base: BASE,
-        game_state: GAME_STATE,
-        limits: [0; 3],
-        game_score: false,
-    };
-    assert!(collector_air::extended::air::copy_air_refresh(memory, context, &mut wings).raw_ok);
-    wings
-}
+#[cfg(test)]
+pub use staged::*;
 
 pub const BASE: usize = 0;
 pub const GAME_STATE: usize = 0x10000;
@@ -62,11 +45,8 @@ pub fn fixture() -> Vec<u8> {
         ctheatre,
         cunit,
     };
-    use engine_native_parts::{
-        creference_registry as registry,
-        ctheater_group,
-        reference_bucket as bucket,
-    };
+    use engine_native::creference_registry as registry;
+    use engine_native_parts::{ctheater_group, reference_bucket as bucket};
     let mut bytes = vec![0; 0x3500000];
     header(
         &mut bytes,
@@ -315,120 +295,8 @@ pub fn decoded(captured: &Captured) -> Split {
     }
 }
 
-fn assert_census_roots_decode_the_same(
-    memory: &impl Memory,
-    capacity: &Capacities,
-    expected: &Split,
-    registry: &NavalJob,
-) {
-    let ctx = NavalCopyContext {
-        hour: 0,
-        force_full: true,
-        base: BASE,
-        game_state: GAME_STATE,
-    };
-    let mut roots = vec![engine_native::corders_group::Root::default(); 64];
-    let outcome = engine_native::corders_group::walk_roots(memory, BASE, &mut roots);
-    let mut job = NavalJob::fixture();
-    stage_wings(memory, &mut job);
-    job.capture_roots(&roots[..outcome.len().min(roots.len())], outcome);
-    assert!(super::copy_naval_refresh(memory, ctx, &mut job).raw_ok);
-    let mut captured = Captured::with_capacities(capacity);
-    super::decode_naval_payload(&mut captured, BASE, &job, &mut [0u64; 9]);
-    assert_eq!(&decoded(&captured), expected, "census {outcome:?}");
-    let spans = |job: &NavalJob| job.log.spans.len();
-    match outcome {
-        Outcome::Rows { len } => {
-            assert_eq!(job.roots_len, Some(len));
-            assert!(spans(&job) < spans(registry), "census {outcome:?}");
-        }
-        _ => {
-            assert_eq!(job.roots_len, None);
-            assert!(spans(&job) < spans(registry), "census {outcome:?}");
-        }
-    }
-}
-
-pub fn split(memory: &impl Memory) -> (Split, NavalCopyReport, NavalJob) {
-    let split = split_registry(memory);
-    assert_census_roots_decode_the_same(memory, &Capacities::fixture(), &split.0, &split.2);
-    split
-}
-
-pub fn split_registry(memory: &impl Memory) -> (Split, NavalCopyReport, NavalJob) {
-    let ctx = NavalCopyContext {
-        hour: 0,
-        force_full: true,
-        base: BASE,
-        game_state: GAME_STATE,
-    };
-    let mut first = NavalJob::fixture();
-    stage_wings(memory, &mut first);
-    let report = super::copy_naval_refresh(memory, ctx, &mut first);
-    assert!(report.raw_ok);
-    let mut captured = Captured::with_capacities(&Capacities::fixture());
-    let mut ticks = [0u64; 9];
-    super::decode_naval_payload(&mut captured, BASE, &first, &mut ticks);
-    (
-        Split {
-            land_outcome: captured.land.outcome,
-            land: captured.land.rows.clone(),
-            groups_outcome: captured.land_groups.outcome,
-            groups: captured.land_groups.rows.clone(),
-            members_outcome: captured.land_members.outcome,
-            members: captured.land_members.rows.clone(),
-            oob_groups_outcome: captured.groups.outcome,
-            oob_groups: captured.groups.rows.clone(),
-            oob_members_outcome: captured.group_members.outcome,
-            oob_members: captured.group_members.rows.clone(),
-            oob_children_outcome: captured.group_children.outcome,
-            oob_children: captured.group_children.rows.clone(),
-        },
-        report,
-        first,
-    )
-}
-
 pub fn direct_with(memory: &impl Memory, capacity: &Capacities) -> Split {
     collect(memory, capacity)
-}
-
-pub fn split_with(
-    memory: &impl Memory,
-    capacity: &Capacities,
-) -> (Split, NavalCopyReport, NavalJob) {
-    let ctx = NavalCopyContext {
-        hour: 0,
-        force_full: true,
-        base: BASE,
-        game_state: GAME_STATE,
-    };
-    let mut first = NavalJob::fixture();
-    stage_wings(memory, &mut first);
-    let report = super::copy_naval_refresh(memory, ctx, &mut first);
-    assert!(report.raw_ok);
-    let mut captured = Captured::with_capacities(capacity);
-    let mut ticks = [0u64; 9];
-    super::decode_naval_payload(&mut captured, BASE, &first, &mut ticks);
-    assert_census_roots_decode_the_same(memory, capacity, &decoded(&captured), &first);
-    (
-        Split {
-            land_outcome: captured.land.outcome,
-            land: captured.land.rows.clone(),
-            groups_outcome: captured.land_groups.outcome,
-            groups: captured.land_groups.rows.clone(),
-            members_outcome: captured.land_members.outcome,
-            members: captured.land_members.rows.clone(),
-            oob_groups_outcome: captured.groups.outcome,
-            oob_groups: captured.groups.rows.clone(),
-            oob_members_outcome: captured.group_members.outcome,
-            oob_members: captured.group_members.rows.clone(),
-            oob_children_outcome: captured.group_children.outcome,
-            oob_children: captured.group_children.rows.clone(),
-        },
-        report,
-        first,
-    )
 }
 
 pub fn direct_truncated(memory: &impl Memory) -> Split {
@@ -442,50 +310,6 @@ pub fn direct_truncated(memory: &impl Memory) -> Split {
         rail_levels: 0,
     };
     collect(memory, &capacity)
-}
-
-pub fn split_truncated(memory: &impl Memory) -> (Split, NavalCopyReport, NavalJob) {
-    let ctx = NavalCopyContext {
-        hour: 0,
-        force_full: true,
-        base: BASE,
-        game_state: GAME_STATE,
-    };
-    let mut first = NavalJob::fixture();
-    stage_wings(memory, &mut first);
-    let report = super::copy_naval_refresh(memory, ctx, &mut first);
-    assert!(report.raw_ok);
-    let capacity = Capacities {
-        rows: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-        theatre_names: 8,
-        sunk_names: 8,
-        orders_sources: 1,
-        wing_sources: 1,
-        roster_scratch: 8,
-        rail_levels: 0,
-    };
-    let mut captured = Captured::with_capacities(&capacity);
-    let mut ticks = [0u64; 9];
-    super::decode_naval_payload(&mut captured, BASE, &first, &mut ticks);
-    assert_census_roots_decode_the_same(memory, &capacity, &decoded(&captured), &first);
-    (
-        Split {
-            land_outcome: captured.land.outcome,
-            land: captured.land.rows.clone(),
-            groups_outcome: captured.land_groups.outcome,
-            groups: captured.land_groups.rows.clone(),
-            members_outcome: captured.land_members.outcome,
-            members: captured.land_members.rows.clone(),
-            oob_groups_outcome: captured.groups.outcome,
-            oob_groups: captured.groups.rows.clone(),
-            oob_members_outcome: captured.group_members.outcome,
-            oob_members: captured.group_members.rows.clone(),
-            oob_children_outcome: captured.group_children.outcome,
-            oob_children: captured.group_children.rows.clone(),
-        },
-        report,
-        first,
-    )
 }
 
 pub fn assert_matches_direct(split: &Split, direct: &Split) {
@@ -574,4 +398,190 @@ pub fn assert_captured_matches_direct(captured: &super::Captured, direct: &Split
 
 thread_local! {
     pub static OOB_PER_FIELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+mod staged {
+    use super::super::{NavalCopyContext, NavalCopyReport, NavalJob, WingMemberships};
+    use super::*;
+
+    pub fn stage_wings(memory: &impl Memory, job: &mut NavalJob) {
+        let mut wings = wing_census(memory);
+        job.install_wings(WingMemberships {
+            theatres_active: wings.theatres_active,
+            outcome: wings.naval_membership_outcome,
+            memberships: &mut wings.naval_memberships,
+            required: wings.required_memberships,
+        });
+    }
+
+    pub fn wing_census(memory: &impl Memory) -> collector_air::extended::air::AirWingJob {
+        let mut wings = collector_air::extended::air::AirWingJob::fixture();
+        let context = collector_air::extended::air::AirWingCopyContext {
+            hour: 0,
+            force_full: true,
+            base: BASE,
+            game_state: GAME_STATE,
+            limits: [0; 3],
+            game_score: false,
+        };
+        assert!(collector_air::extended::air::copy_air_refresh(memory, context, &mut wings).raw_ok);
+        wings
+    }
+
+    fn assert_census_roots_decode_the_same(
+        memory: &impl Memory,
+        capacity: &Capacities,
+        expected: &Split,
+        registry: &NavalJob,
+    ) {
+        let ctx = NavalCopyContext {
+            hour: 0,
+            force_full: true,
+            base: BASE,
+            game_state: GAME_STATE,
+        };
+        let mut roots = vec![engine_native::corders_group::Root::default(); 64];
+        let outcome = engine_native::corders_group::walk_roots(memory, BASE, &mut roots);
+        let mut job = NavalJob::fixture();
+        stage_wings(memory, &mut job);
+        job.capture_roots(&roots[..outcome.len().min(roots.len())], outcome);
+        assert!(super::super::copy_naval_refresh(memory, ctx, &mut job).raw_ok);
+        let mut captured = Captured::with_capacities(capacity);
+        super::super::decode_naval_payload(&mut captured, BASE, &job, &mut [0u64; 9]);
+        assert_eq!(&decoded(&captured), expected, "census {outcome:?}");
+        let spans = |job: &NavalJob| job.log.spans.len();
+        match outcome {
+            Outcome::Rows { len } => {
+                assert_eq!(job.roots_len, Some(len));
+                assert!(spans(&job) < spans(registry), "census {outcome:?}");
+            }
+            _ => {
+                assert_eq!(job.roots_len, None);
+                assert!(spans(&job) < spans(registry), "census {outcome:?}");
+            }
+        }
+    }
+
+    pub fn split(memory: &impl Memory) -> (Split, NavalCopyReport, NavalJob) {
+        let split = split_registry(memory);
+        assert_census_roots_decode_the_same(memory, &Capacities::fixture(), &split.0, &split.2);
+        split
+    }
+
+    pub fn split_registry(memory: &impl Memory) -> (Split, NavalCopyReport, NavalJob) {
+        let ctx = NavalCopyContext {
+            hour: 0,
+            force_full: true,
+            base: BASE,
+            game_state: GAME_STATE,
+        };
+        let mut first = NavalJob::fixture();
+        stage_wings(memory, &mut first);
+        let report = super::super::copy_naval_refresh(memory, ctx, &mut first);
+        assert!(report.raw_ok);
+        let mut captured = Captured::with_capacities(&Capacities::fixture());
+        let mut ticks = [0u64; 9];
+        super::super::decode_naval_payload(&mut captured, BASE, &first, &mut ticks);
+        (
+            Split {
+                land_outcome: captured.land.outcome,
+                land: captured.land.rows.clone(),
+                groups_outcome: captured.land_groups.outcome,
+                groups: captured.land_groups.rows.clone(),
+                members_outcome: captured.land_members.outcome,
+                members: captured.land_members.rows.clone(),
+                oob_groups_outcome: captured.groups.outcome,
+                oob_groups: captured.groups.rows.clone(),
+                oob_members_outcome: captured.group_members.outcome,
+                oob_members: captured.group_members.rows.clone(),
+                oob_children_outcome: captured.group_children.outcome,
+                oob_children: captured.group_children.rows.clone(),
+            },
+            report,
+            first,
+        )
+    }
+
+    pub fn split_with(
+        memory: &impl Memory,
+        capacity: &Capacities,
+    ) -> (Split, NavalCopyReport, NavalJob) {
+        let ctx = NavalCopyContext {
+            hour: 0,
+            force_full: true,
+            base: BASE,
+            game_state: GAME_STATE,
+        };
+        let mut first = NavalJob::fixture();
+        stage_wings(memory, &mut first);
+        let report = super::super::copy_naval_refresh(memory, ctx, &mut first);
+        assert!(report.raw_ok);
+        let mut captured = Captured::with_capacities(capacity);
+        let mut ticks = [0u64; 9];
+        super::super::decode_naval_payload(&mut captured, BASE, &first, &mut ticks);
+        assert_census_roots_decode_the_same(memory, capacity, &decoded(&captured), &first);
+        (
+            Split {
+                land_outcome: captured.land.outcome,
+                land: captured.land.rows.clone(),
+                groups_outcome: captured.land_groups.outcome,
+                groups: captured.land_groups.rows.clone(),
+                members_outcome: captured.land_members.outcome,
+                members: captured.land_members.rows.clone(),
+                oob_groups_outcome: captured.groups.outcome,
+                oob_groups: captured.groups.rows.clone(),
+                oob_members_outcome: captured.group_members.outcome,
+                oob_members: captured.group_members.rows.clone(),
+                oob_children_outcome: captured.group_children.outcome,
+                oob_children: captured.group_children.rows.clone(),
+            },
+            report,
+            first,
+        )
+    }
+
+    pub fn split_truncated(memory: &impl Memory) -> (Split, NavalCopyReport, NavalJob) {
+        let ctx = NavalCopyContext {
+            hour: 0,
+            force_full: true,
+            base: BASE,
+            game_state: GAME_STATE,
+        };
+        let mut first = NavalJob::fixture();
+        stage_wings(memory, &mut first);
+        let report = super::super::copy_naval_refresh(memory, ctx, &mut first);
+        assert!(report.raw_ok);
+        let capacity = Capacities {
+            rows: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+            theatre_names: 8,
+            sunk_names: 8,
+            orders_sources: 1,
+            wing_sources: 1,
+            roster_scratch: 8,
+            rail_levels: 0,
+        };
+        let mut captured = Captured::with_capacities(&capacity);
+        let mut ticks = [0u64; 9];
+        super::super::decode_naval_payload(&mut captured, BASE, &first, &mut ticks);
+        assert_census_roots_decode_the_same(memory, &capacity, &decoded(&captured), &first);
+        (
+            Split {
+                land_outcome: captured.land.outcome,
+                land: captured.land.rows.clone(),
+                groups_outcome: captured.land_groups.outcome,
+                groups: captured.land_groups.rows.clone(),
+                members_outcome: captured.land_members.outcome,
+                members: captured.land_members.rows.clone(),
+                oob_groups_outcome: captured.groups.outcome,
+                oob_groups: captured.groups.rows.clone(),
+                oob_members_outcome: captured.group_members.outcome,
+                oob_members: captured.group_members.rows.clone(),
+                oob_children_outcome: captured.group_children.outcome,
+                oob_children: captured.group_children.rows.clone(),
+            },
+            report,
+            first,
+        )
+    }
 }

@@ -1,6 +1,6 @@
 use viewer_layer_core::counter_rows::{Row, Rows};
 
-use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Gpu, Inputs, Layer, List, Num, Text, Upstream, View}, vision::{SightCopy, Vision as VisionLayer}};
+use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Inputs, Layer, List, Num, Text, Upstream, View}, vision::{SightCopy, Vision as VisionLayer}};
 use super::relations::{self, Relations};
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use playhead::{Step, changes::Changes};
@@ -16,7 +16,7 @@ use std::{
     },
 };
 use viewer_counter_kit::type_tint;
-use viewer_counters::counters::CounterContent;
+use viewer_counter_kit::CounterMap;
 use viewer_counters_land::land::{DivisionStatus, StatusFields};
 use viewer_counters_land::members::{DivisionFields, LandStacks, Member, MemberJoins, division_kind, division_member, member_orders, member_strength};
 use viewer_unit_reads::{
@@ -35,15 +35,26 @@ use viewer_runtime::unit_class::CounterClass;
 pub type Source = (u32, u32);
 
 pub struct Content {
-    counters: Option<Arc<CounterContent>>,
+    anchors: Arc<BTreeMap<(u32, u32), [f32; 3]>>,
+    default_anchors: Arc<BTreeMap<u32, [f32; 3]>>,
+    bounds: Arc<BTreeMap<u32, [f32; 4]>>,
+    icons_cutoff: f32,
     movement: Option<Arc<MovementContent>>,
     map: Option<(MapSize, MapDefines)>,
     tables: Option<engine_executable::executable_tables::Tables>,
 }
 
 impl Content {
-    pub fn new(counters: Arc<CounterContent>, movement: Option<Arc<MovementContent>>, map: (MapSize, MapDefines), tables: Option<engine_executable::executable_tables::Tables>) -> Self {
-        Self { counters: Some(counters), movement, map: Some(map), tables }
+    pub fn new(counters: &CounterMap, movement: Option<Arc<MovementContent>>, map: (MapSize, MapDefines), tables: Option<engine_executable::executable_tables::Tables>) -> Self {
+        Self {
+            anchors: Arc::clone(&counters.anchors),
+            default_anchors: Arc::clone(&counters.default_anchors),
+            bounds: Arc::clone(&counters.bounds),
+            icons_cutoff: counters.defines.icons_cutoff,
+            movement,
+            map: Some(map),
+            tables,
+        }
     }
 
 
@@ -55,7 +66,11 @@ impl Content {
     }
 
     fn icons_cutoff(&self) -> f32 {
-        self.counters.as_ref().map_or(f32::INFINITY, |counters| counters.defines.icons_cutoff)
+        self.icons_cutoff
+    }
+
+    fn anchor(&self, province: u32, kind: u32) -> Option<[f32; 3]> {
+        viewer_unit_reads::counter_anchors::stack_anchor(&self.anchors, &self.default_anchors, province, kind)
     }
 }
 
@@ -468,7 +483,7 @@ impl MemberJoins for Joins<'_> {
             alternate_path: provinces(bytes_of(movement.list(columns.alternate_path, slot)), &mut alternate),
         };
         let content = &self.layer.content;
-        let anchor = |id| content.counters.as_ref().and_then(|counters| counters.anchor(id, viewer_foundation::unit_rules::STANDSTILL));
+        let anchor = |id| content.anchor(id, viewer_foundation::unit_rules::STANDSTILL);
         division_kind(&route, self.province, content.movement.as_deref().map(|movement| &movement.map), &anchor)
     }
 
@@ -782,12 +797,12 @@ impl Counters {
     fn readmit(&mut self) {
         self.camera_dirty = false;
         let content = Arc::clone(&self.content);
-        let admits: Option<Admits> = match (self.camera, content.map, content.counters.as_ref()) {
-            (Some((placement, viewport, projection)), Some((size, mut defines)), Some(counters)) if viewport != [0, 0] => {
+        let admits: Option<Admits> = match (self.camera, content.map) {
+            (Some((placement, viewport, projection)), Some((size, mut defines))) if viewport != [0, 0] => {
                 defines.projection = projection;
                 let admission = Admission::new(placement.on(size, defines), viewport);
-                let counters = Arc::clone(counters);
-                Some(Arc::new(move |province| admission.admits_province(&counters.bounds, province)))
+                let bounds = Arc::clone(&content.bounds);
+                Some(Arc::new(move |province| admission.admits_province(&bounds, province)))
             }
             _ => None,
         };
@@ -1661,11 +1676,6 @@ impl Layer for Counters {
         if self.columns.is_some() && self.camera_dirty && self.refused.is_none() && !self.hidden {
             self.readmit();
         }
-    }
-
-    fn upload(&mut self, _gpu: &mut Gpu<'_>) -> io::Result<()> {
-        self.publish();
-        Ok(())
     }
 
     fn uploaded(&self) -> bool {

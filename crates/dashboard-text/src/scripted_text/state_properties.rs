@@ -45,7 +45,7 @@ impl ScriptedText<'_> {
                 .slot(row.controller)
                 .ok_or("GetContinent: controller is unresolved")?
         };
-        let tag = content_reader_country_names::country_names::original_or_own_tag_in(
+        let tag = replay_country_names::original_or_own_tag_in(
             &self.frame,
             controller,
         )?;

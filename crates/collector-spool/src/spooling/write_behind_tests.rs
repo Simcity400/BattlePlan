@@ -4,7 +4,7 @@ use replay_capture_spool::spool::SegmentSink;
 #[cfg(test)]
 use replay_capture_spool::spool::recover_prefix;
 #[cfg(test)]
-use replay_frame::branches::Parentage;
+use replay_recording::branches::Parentage;
 use std::{
     collections::BTreeMap,
     io::Write,

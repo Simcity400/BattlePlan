@@ -191,11 +191,11 @@ fn copy_sunk_record(
     if u64_at(0) != expected {
         return false;
     }
-    let expected_date = match engine_sites::at(base, cgame_date::VTABLE_RVA) {
+    let expected_date = match engine_sites::at(base, engine_native_parts::cgame_date_layout::VTABLE_RVA) {
         Some(expected) => expected as u64,
         None => return false,
     };
-    let expected_persistent = match engine_sites::at(base, cgame_date::PERSISTENT_VTABLE_RVA) {
+    let expected_persistent = match engine_sites::at(base, engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA) {
         Some(expected) => expected as u64,
         None => return false,
     };

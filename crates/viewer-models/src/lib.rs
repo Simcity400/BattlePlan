@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 use viewer_runtime::debug_fields;
 use viewer_gpu::textures::{load_file, locate_file};
-use viewer_runtime::profiling::BuilderSpans;
+use viewer_gpu::profiling::BuilderSpans;
 mod animation_dispatch;
 mod draw_snapshot;
 mod identity;
@@ -286,7 +286,7 @@ impl ModelTexture {
         match self.0.as_ref() {
             TextureSource::Held(texture) => upload(device, queue, label, texture, space),
             TextureSource::Deferred { path, layers, .. } => {
-                let decode_stage = viewer_runtime::profiling::thread_span("model_art_read_decode");
+                let decode_stage = viewer_gpu::profiling::thread_span("model_art_read_decode");
                 let texture = load_file(path, &|path| layers.read_uncovered_path(path), decode)
                     .map_err(|error| {
                         invalid(format!(
@@ -294,7 +294,7 @@ impl ModelTexture {
                         ))
                     })?;
                 decode_stage.finish();
-                let _upload = viewer_runtime::profiling::thread_span("model_art_upload");
+                let _upload = viewer_gpu::profiling::thread_span("model_art_upload");
                 upload(device, queue, label, &texture, space)
             }
         }
@@ -368,7 +368,7 @@ impl DeviceTextures {
         label: &str,
         slot: usize,
     ) -> io::Result<Arc<Bound>> {
-        let wait = viewer_runtime::profiling::thread_span("model_art_cache_lock");
+        let wait = viewer_gpu::profiling::thread_span("model_art_cache_lock");
         let mut slots = self.0.lock().unwrap_or_else(|error| error.into_inner());
         wait.finish();
         if let Some(Some(bound)) = slots.get(slot) {
@@ -2452,7 +2452,7 @@ impl ModelPass {
     }
 
     pub fn set_clock_records(&mut self, records: &Arc<[ClockRecord]>, time: f32) {
-        let _span = viewer_runtime::profiling::span("set_clock_records");
+        let _span = viewer_gpu::profiling::span("set_clock_records");
         viewer_runtime::view_record::add(self.label, "clock_records", records.len() as u64);
         if !self.redirects.is_empty() {
             self.set_clocks(
@@ -2691,7 +2691,7 @@ impl ModelPass {
         if moved.is_empty() {
             return;
         }
-        let _span = viewer_runtime::profiling::span("model_move_placed");
+        let _span = viewer_gpu::profiling::span("model_move_placed");
         let mut groups: Vec<usize> = Vec::with_capacity(moved.len());
         for &(ordinal, instance) in moved {
             let Some(&(group, index)) = self.field.native_order.get(ordinal) else {
@@ -3478,7 +3478,7 @@ impl ModelPass {
     }
 
     fn rebuild_native_walk(&mut self) {
-        let _span = viewer_runtime::profiling::span("native_walk_install");
+        let _span = viewer_gpu::profiling::span("native_walk_install");
         self.native_walk.rebuild(
             &self.field,
             self.meshes.len(),
@@ -3920,7 +3920,7 @@ fn animate_players_native(
         palette: &'a mut [PaletteJoint],
         events: &'a mut Vec<entity_animation::Event>,
     }
-    let plan_span = viewer_runtime::profiling::span("animation_dispatch_plan");
+    let plan_span = viewer_gpu::profiling::span("animation_dispatch_plan");
     field.prepare_clock_order();
     field.group_work.clear();
     field.group_work.extend(field.groups.iter().map(|group| {
@@ -4043,7 +4043,7 @@ fn animate_players_native(
             .filter_map(|(key, player)| by_player.remove(key).map(|work| (player, work)))
             .collect();
         drop(plan_span);
-        run_span = viewer_runtime::profiling::span("animation_dispatch_run_commit");
+        run_span = viewer_gpu::profiling::span("animation_dispatch_run_commit");
         for (player, work) in &mut tasks {
             for work in work.iter_mut() {
                 let palette = if work.palette.is_empty() {

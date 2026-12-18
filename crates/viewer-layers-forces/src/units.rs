@@ -3,7 +3,9 @@ use viewer_layer_core::counter_rows::{Row, Rows};
 pub mod meshes;
 pub mod models;
 
-use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Gpu, Inputs, Layer, List, Num, Published, Retirement, RetirementFlag, Upstream, View}, vision::Vision as VisionLayer};
+use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Draw, Gpu, Inputs, Layer, List, Num, Published, Retirement, RetirementFlag, Stage, Upstream, View}, vision::Vision as VisionLayer};
+use crate::SceneAssets;
+use viewer_unit_history::unit_history::UnitScene;
 use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use playhead::Step;
 use replay_columnar::manifest::Status;
@@ -1447,6 +1449,26 @@ impl Units {
     }
 }
 
+impl<S: Stage> Draw<S> for Units
+where
+    S::Scene: UnitScene,
+    S::Content: SceneAssets,
+{
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        if self.staged.is_none() {
+            return Ok(());
+        }
+        if !gpu.whole && !gpu.content.unit_models().is_ready() {
+            gpu.content.unit_models().warm(|| {});
+            return Ok(());
+        }
+        let Some((field, land)) = self.staged.take() else { return Ok(()) };
+        gpu.content.unit_models().with_set(|set| gpu.scene.set_unit_models(gpu.device, set, field, false))?;
+        (self.to_upload, self.models_new, self.uploaded) = (false, false, land);
+        Ok(())
+    }
+}
+
 impl Layer for Units {
     fn retirement(&self) -> Option<Retirement> {
         self.window.as_ref().map(|_| self.retiring.handle())
@@ -1637,20 +1659,6 @@ impl Layer for Units {
         };
         let field = prepared.field_with_land(assets, land.clone());
         self.staged = Some((field, land));
-        Ok(())
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        if self.staged.is_none() {
-            return Ok(());
-        }
-        if !gpu.whole && !gpu.content.unit_models.is_ready() {
-            gpu.content.unit_models.warm(|| {});
-            return Ok(());
-        }
-        let Some((field, land)) = self.staged.take() else { return Ok(()) };
-        gpu.content.unit_models.with_set(|set| gpu.scene.set_unit_models(gpu.device, set, field, false))?;
-        (self.to_upload, self.models_new, self.uploaded) = (false, false, land);
         Ok(())
     }
 

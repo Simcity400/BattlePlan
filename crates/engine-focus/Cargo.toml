@@ -12,6 +12,7 @@ doctest = false
 [features]
 
 [dependencies]
+engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-sites.workspace = true
 engine-native.workspace = true

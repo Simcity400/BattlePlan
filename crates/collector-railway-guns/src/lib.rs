@@ -1,6 +1,6 @@
 
-use collector_division_parts::supply_inputs;
-use collector_division_parts::unit_combat_references;
+use collector_unit_inputs::supply_inputs;
+use collector_unit_inputs::unit_combat_references;
 use collector_memory::read_accounting;
 use collector_memory::terminal as allocation;
 use collector_primitives::clock;

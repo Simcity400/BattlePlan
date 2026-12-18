@@ -1,4 +1,4 @@
-use dashboard_text::scripted_text::stored_text;
+use dashboard_tables::stored_text;
 use content_reader_localisation::{
     localisation::Argument, localisation::Argument as Arg, localisation::Localisation,
     localisation::Piece, localisation::pieces,

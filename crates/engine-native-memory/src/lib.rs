@@ -7,12 +7,10 @@ static ALLOCATOR: engine_allocation::test_support::DeniedAllocator =
 pub mod acquisition_profile;
 pub mod batch_fallback;
 pub mod capture_text;
-pub mod cdate;
 pub mod certified_read;
 pub mod cgame_date;
 pub mod clock;
 pub mod cpdx_array;
-pub mod fixed5;
 pub mod governance_batch;
 pub mod memory;
 pub mod msvc_string;

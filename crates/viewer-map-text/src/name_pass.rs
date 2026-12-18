@@ -14,7 +14,6 @@ use map_display_data::landscape::GroupLabels;
 use wgpu;
 use content_reader_layers::ResolvedLayers;
 use content_reader_map::{adjacencies, map::{MapData, ProvinceKind}};
-use content_reader_country_names::country_names::CountryNames;
 use content_reader_image::IndexedImage;
 use content_reader_localisation::{localisation, localisation::Localisation};
 use replay_data::rows::tables;
@@ -329,7 +328,7 @@ impl NameAreas {
                 by_country.entry(*slot).or_default().insert(province.id);
             }
         }
-        let names = CountryNames::read(frame, localisation);
+        let names = replay_country_names::read(frame, localisation);
         let warnings = Vec::new();
         let groups = match groups {
             Some(Ok(labels)) => Some(labels),

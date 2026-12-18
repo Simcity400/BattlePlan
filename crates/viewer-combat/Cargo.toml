@@ -32,7 +32,7 @@ content-art.workspace = true
 viewer-counter-products = { path = "../viewer-counter-products" }
 map-content.workspace = true
 engine-executable.workspace = true
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 content-reader-division-names.workspace = true
 content-reader-events.workspace = true
 content-reader-localisation.workspace = true

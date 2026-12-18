@@ -4,28 +4,6 @@ use std::hint::black_box;
 
 fn instances<M: Memory + 'static>() {
     black_box(
-        crate::faction_companions::Store::visit
-            as fn(
-                &mut _,
-                &CountryMemory<'static, M>,
-                _,
-                _,
-                _,
-                &crate::faction_companion_changes::Observer,
-            ),
-    );
-    black_box(
-        crate::faction_companions::Store::acquire_accounts
-            as unsafe fn(
-                &mut _,
-                &CountryMemory<'static, M>,
-                _,
-                _,
-                &crate::faction_companion_changes::Observer,
-                _,
-            ),
-    );
-    black_box(
         crate::faction_goals::Store::visit
             as fn(
                 &mut _,

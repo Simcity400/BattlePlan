@@ -48,7 +48,7 @@ impl World {
         let variant = heap.alloc(16);
         heap.vtable(
             variant,
-            engine_native_parts::equipment_variant_identity::VTABLE_RVA,
+            engine_native::equipment_variant_identity::VTABLE_RVA,
         );
         heap.u64(
             variant + 8,
@@ -173,7 +173,7 @@ fn sealed_month_identity_changes_read_the_pool_and_a_whole_audit_reports_changed
     let other = world.heap.alloc(16);
     world.heap.vtable(
         other,
-        engine_native_parts::equipment_variant_identity::VTABLE_RVA,
+        engine_native::equipment_variant_identity::VTABLE_RVA,
     );
     world.heap.u64(
         other + 8,

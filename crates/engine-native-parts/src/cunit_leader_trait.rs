@@ -1,5 +1,5 @@
 
-use engine_sites::Rva;
+use engine_rva::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029c_28c0);
 pub const SIZE: usize = 0xa90;
 pub const TOKEN_ID: usize = 0x08;

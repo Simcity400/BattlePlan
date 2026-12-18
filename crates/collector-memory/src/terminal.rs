@@ -413,8 +413,6 @@ impl Drop for Scope {
     fn drop(&mut self) {
         if let Some(previous) = self.0 {
             PHASE.set(previous);
-            #[cfg(any(test, feature = "test-support"))]
-            crate::test_support::phase_enter(previous.unwrap_or(Phase::Unphased) as u8);
         }
     }
 }
@@ -424,8 +422,6 @@ pub fn enter(phase: Phase) -> Scope {
     if previous == Some(phase) {
         return Scope(None);
     }
-    #[cfg(any(test, feature = "test-support"))]
-    crate::test_support::phase_enter(phase as u8);
     PHASE.set(Some(phase));
     Scope(Some(previous))
 }

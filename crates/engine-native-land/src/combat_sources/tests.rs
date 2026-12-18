@@ -13,12 +13,8 @@ use engine_native::{
     cweather_manager::{self, region_weather as sweather_per_region},
 };
 use crate::{division_combat_inputs as inputs, land_reinforcement_inputs as reinforcement};
-use engine_native_parts::{
-    cbuilding_database,
-    cstrategic_region,
-    csub_unit_definition,
-    modifier_definition,
-};
+use engine_native_parts::cbuilding_database;
+use engine_native::{cstrategic_region, csub_unit_definition, modifier_definition};
 use engine_native_memory::{cpdx_array::Array, memory::{RecordLayout, RecordSources}};
 use std::cell::{Cell, RefCell};
 

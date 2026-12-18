@@ -1,6 +1,6 @@
 use engine_sites::Rva;
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Buffer};
-use engine_native_parts::cstrategic_region;
+use engine_native::cstrategic_region;
 
 pub const VTABLE_RVA: Rva = Rva(0x029d_a718);
 pub const REPORTS: usize = 0xe0;

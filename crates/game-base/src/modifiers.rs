@@ -1,5 +1,4 @@
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[derive(replay_spool_derive::Spooled)]
 pub struct RequestedOperand {
     pub raw: Option<i64>,
     pub present: bool,

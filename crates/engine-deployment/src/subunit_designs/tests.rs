@@ -1,6 +1,6 @@
 use super::*;
 use engine_native_memory::memory::SliceMemory;
-use engine_native_parts::cequipment_type;
+use engine_native::cequipment_type;
 
 struct Fixture(Vec<u8>);
 impl Memory for Fixture {

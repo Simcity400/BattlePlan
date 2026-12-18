@@ -1,5 +1,5 @@
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string, read};
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 
 pub use game_base::modifier_breakdown::{Node, SourceValue, SourceNode};
 
@@ -247,7 +247,7 @@ pub fn printed_keys(
     root: usize,
     keys: &[u32],
 ) -> Result<Vec<PrintedTree>, &'static str> {
-    let definitions = engine_native_parts::modifier_definition::DefinitionMemo::default();
+    let definitions = engine_native::modifier_definition::DefinitionMemo::default();
     let mut output =
         engine_allocation::vec(keys.len()).map_err(|_| "modifier breakdown allocation failed")?;
     output.resize_with(keys.len(), || Ok(Vec::new()));
@@ -357,7 +357,7 @@ fn walk(
     key: u32,
     names: Names,
 ) -> Result<Vec<Node>, &'static str> {
-    let definitions = engine_native_parts::modifier_definition::DefinitionMemo::default();
+    let definitions = engine_native::modifier_definition::DefinitionMemo::default();
     let mut nodes = Vec::new();
     let mut stack: Vec<(usize, Array, u32)> = Vec::new();
     let mut address = root;
@@ -371,7 +371,7 @@ fn walk(
             .ok_or("modifier breakdown children unreadable or invalid")?;
         let raw = modifier_accumulator::lookup_at(memory, address, key)?;
         let value = if raw.present {
-            engine_native_parts::modifier_definition::effective_memo(memory, base, key, raw.raw, &definitions)?
+            engine_native::modifier_definition::effective_memo(memory, base, key, raw.raw, &definitions)?
         } else {
             0
         };
@@ -489,7 +489,7 @@ pub fn balance(memory: &impl Memory, base: usize, record: usize) -> Result<Balan
                     .element(i, 16)
                     .and_then(|p| read::<u32>(memory, p))
                     .ok_or("power balance source modifier key unreadable")?;
-                if engine_native_parts::modifier_definition::enabled(memory, base, key)? {
+                if engine_native::modifier_definition::enabled(memory, base, key)? {
                     nonempty = true;
                     break;
                 }
@@ -539,7 +539,7 @@ pub fn balance(memory: &impl Memory, base: usize, record: usize) -> Result<Balan
 mod tests {
     use super::*;
     use engine_native_memory::memory::SliceMemory;
-    use engine_native_parts::modifier_definition as definition;
+    use engine_native::modifier_definition as definition;
     use engine_executable::modifier_keys as keys;
 
     struct Fixture(Vec<u8>);

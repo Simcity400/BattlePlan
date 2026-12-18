@@ -263,7 +263,7 @@ fn equipment_capture_preserves_full_handles_order_and_exact_capacity() {
     bytes[pool + cequipment_variant_pool::COUNT..pool + cequipment_variant_pool::COUNT + 4]
         .copy_from_slice(&2_i32.to_le_bytes());
     bytes[VARIANT - WING..VARIANT - WING + 8]
-        .copy_from_slice(&(engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes());
+        .copy_from_slice(&(engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes());
     bytes[VARIANT - WING + 8..VARIANT - WING + 16].copy_from_slice(&HANDLE.to_le_bytes());
     for (ordinal, amount) in [0_i64, i64::MIN].into_iter().enumerate() {
         let at = ENTRIES - WING + ordinal * equipment_entry::STRIDE;
@@ -433,7 +433,7 @@ fn source_failure_never_certifies_a_prefix_and_capacity_counts_remain_exact() {
 fn wing_copy_includes_assigned_mission_region_and_skips_null_country_slots() {
     use super::wing_test_kit as kit;
     use engine_native_air::air_mission;
-    use engine_native_parts::cstrategic_region;
+    use engine_native::cstrategic_region;
     let mut bytes = kit::fixture();
     let region = 0x3a000;
     let put = |bytes: &mut [u8], address: usize, value: u64| {

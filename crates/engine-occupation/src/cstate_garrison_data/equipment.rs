@@ -1,5 +1,5 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native_parts::cequipment_type as ty;
+use engine_native::cequipment_type as ty;
 use engine_sites::after_strength;
 use engine_native::cequipment_variant::pool as pool;
 use crate::{garrison_equipment_pool, required_equipment_row};
@@ -68,9 +68,9 @@ impl<'a> Arena<'a> {
             let mut allocated = 0;
             for index in 0..allocations.count {
                 let address = allocations
-                    .element(index, engine_native_parts::allocation_equipment_row::STRIDE)
+                    .element(index, engine_native::allocation_equipment_row::STRIDE)
                     .ok_or("garrison allocation entry address overflow")?;
-                let row = engine_native_parts::allocation_equipment_row::read(memory, base, address, index)?;
+                let row = engine_native::allocation_equipment_row::read(memory, base, address, index)?;
                 if target <= row.archetype_id {
                     if target == row.archetype_id {
                         allocated = row.amount_raw;

@@ -20,7 +20,6 @@ pub mod superiority_sides;
 pub mod superiority_sides_timeline;
 pub mod superiority_timeline;
 pub mod theatres;
-pub mod aircraft_catalogue;
 
 pub static DATASETS: &[dataset::Registration] = &[
     dataset::Registration::Chain(&aces::DATASET),

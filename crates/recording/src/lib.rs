@@ -4,6 +4,7 @@ mod cache;
 mod carry;
 mod cells;
 mod clock;
+pub mod columns;
 mod facts;
 mod file;
 pub use file::{File as RecordingSource, run_directories};

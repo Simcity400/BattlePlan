@@ -217,7 +217,7 @@ impl Capacities {
                     for result in [
                         ctask_force::cached_name_demand(memory, base, task.task, task.id)
                             .and_then(|count| add(&mut names, count)),
-                        engine_native_parts::cunit_supply_inputs::origin_demand(memory, task.task)
+                        engine_native::cunit_supply_inputs::origin_demand(memory, task.task)
                             .map_err(|failure| failure.reason())
                             .and_then(|count| add(&mut origins, count)),
                     ] {
@@ -334,7 +334,7 @@ pub struct Captured {
     missions: CaptureRows<ctask_force::MissionRow>,
     regions: Arena<u32>,
     names: Arena<u8>,
-    supply_origins: Arena<engine_native_parts::cunit_supply_inputs::Origin>,
+    supply_origins: Arena<engine_native::cunit_supply_inputs::Origin>,
     port_searchers: Arena<ctask_force::port_mission::Searcher>,
     port_avoided: Arena<Option<engine_native::cname_group_member::Span>>,
     port_bytes: Arena<u8>,
@@ -907,7 +907,7 @@ impl Captured {
     fn supply_origins(
         &self,
         row: &ctask_force::CounterRow,
-    ) -> Option<&[engine_native_parts::cunit_supply_inputs::Origin]> {
+    ) -> Option<&[engine_native::cunit_supply_inputs::Origin]> {
         let len = row.supply?.origins_len.ok()?;
         let end = row.supply_origins_start.checked_add(len)?;
         self.supply_origins
@@ -1389,7 +1389,7 @@ impl Captured {
 fn task(
     r: &ctask_force::CounterRow,
     names: Option<&[u8]>,
-    origins: Option<&[engine_native_parts::cunit_supply_inputs::Origin]>,
+    origins: Option<&[engine_native::cunit_supply_inputs::Origin]>,
     port_mission: Option<NavalPortMissionInputs>,
 ) -> TaskForceCounterInputRow {
     TaskForceCounterInputRow {
@@ -1751,7 +1751,7 @@ mod tests {
 
     #[test]
     fn supply_nodes_fail_independently_and_owned_ship_demand_keeps_names_and_prefixes() {
-        use engine_native_parts::cunit_supply_inputs::{Demand, Failure, Inputs, Origin};
+        use engine_native::cunit_supply_inputs::{Demand, Failure, Inputs, Origin};
         let mut capacity = Capacities {
             task_forces: 1,
             names: 4,

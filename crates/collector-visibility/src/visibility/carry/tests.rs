@@ -2,7 +2,7 @@
 use super::*;
 use crate::country_input_changes::Domain;
 use engine_native::{ccountry, cgame_state};
-use engine_native_parts::modifier_definition as definition;
+use engine_native::modifier_definition as definition;
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,

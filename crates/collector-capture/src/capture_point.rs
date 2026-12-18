@@ -240,7 +240,7 @@ fn world() -> u64 {
     if let Some(world) = tests::WORLD.get() {
         return world;
     }
-    collector_lifetime::world_lifetime::generation()
+    collector_primitives::world_lifetime::generation()
 }
 
 fn forget_replaced(world: u64) {

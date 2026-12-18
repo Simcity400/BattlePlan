@@ -8,7 +8,8 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use engine_native::{ccountry, crelation::subject::Name};
-use engine_native_intelligence::{coperation_instance, operation_assigned_operative};
+use engine_native::coperation_instance;
+use engine_native::operation_assigned_operative;
 
 const COUNTRY_BATCH: usize = 64;
 const OP_MGR_PTR_FIELDS: [RecordField; 1] = [RecordField {
@@ -357,10 +358,10 @@ pub fn walk_buffer(
 mod tests {
     use super::*;
     use engine_native::cgame_state;
-    use engine_native_intelligence::coperation;
+    use engine_native::coperation;
     use engine_native_memory::memory::SliceMemory;
     use coperation_instance::{Equipment, EquipmentTotal, Part, Requirement};
-    use engine_native_parts::cequipment_type;
+    use engine_native::cequipment_type;
     use engine_native::cequipment_variant::{self, pool as cequipment_variant_pool};
 
     const BASE: usize = 0x140_000_000;
@@ -780,7 +781,7 @@ mod tests {
         u64_at(
             &mut bytes,
             VARIANT,
-            (BASE + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0) as u64,
+            (BASE + engine_native::equipment_variant_identity::VTABLE_RVA.0) as u64,
         );
         u64_at(&mut bytes, VARIANT + 8, VARIANT_HANDLE);
         u64_at(
@@ -825,7 +826,7 @@ mod tests {
             2,
         );
         for (index, amount) in [500_000_i64, 0].into_iter().enumerate() {
-            let entry = POOL_ITEMS + index * engine_native_parts::equipment_entry::STRIDE;
+            let entry = POOL_ITEMS + index * engine_native::equipment_entry::STRIDE;
             u64_at(&mut bytes, entry, VARIANT as u64);
             u64_at(&mut bytes, entry + 8, amount as u64);
         }
@@ -838,7 +839,7 @@ mod tests {
         u64_at(&mut bytes, POOL_TOTALS, ARCHETYPE as u64);
         u64_at(
             &mut bytes,
-            POOL_TOTALS + engine_native_parts::allocation_equipment_row::AMOUNT,
+            POOL_TOTALS + engine_native::allocation_equipment_row::AMOUNT,
             500_000,
         );
         bytes[pool + cequipment_variant_pool::ALLOW_ZERO] = 1;

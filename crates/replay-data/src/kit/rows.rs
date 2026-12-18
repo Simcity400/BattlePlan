@@ -1,0 +1,1996 @@
+use crate::kit::codec::{Decoder, invalid_static as invalid, put_bytes, put_varint};
+use crate::kit::display::Step;
+use crate::kit::measurement::{self, Counter};
+use crate::kit::value::{EncodeValue, Value};
+use engine_allocation as allocation;
+pub use extended_rows::*;
+pub use modifier_breakdown_rows::*;
+use std::io;
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    pub static VALIDATED_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub trait RowsVisit {
+    type Output;
+    fn rows<R: RowCodec>(self, rows: &[R]) -> Self::Output;
+}
+
+pub trait RowsPairVisit {
+    type Output;
+    fn rows<R: RowCodec>(self, rows: &[R], other: &[R]) -> Self::Output;
+}
+
+pub trait RowCodec: Default + Clone + Eq {
+    fn try_clone(&self) -> io::Result<Self>;
+    fn try_clone_validated(&self) -> io::Result<Self>;
+    fn heap_bytes(&self) -> usize;
+    fn encoded_bound(&self) -> io::Result<usize>;
+    fn snapshot_bytes(&self) -> io::Result<usize>;
+    const KEY_BITS: u32;
+    fn key(&self) -> u128;
+    fn check_key_fields(&self) -> io::Result<()>;
+    fn check_selected_fields(&self, mask: u64) -> io::Result<()> {
+        let _ = mask;
+        self.check_key_fields()
+    }
+    fn not_recorded_fields(&self) -> u64;
+    fn differing_fields(&self, previous: &Self) -> u64 {
+        let _ = previous;
+        u64::MAX
+    }
+    fn visit_nested_field_gaps(&self, visit: &mut dyn FnMut(&'static str));
+    fn visit_wire(
+        &self,
+        visit: &mut dyn FnMut(usize, Field<'_>) -> io::Result<()>,
+    ) -> io::Result<()>;
+    fn visit_wire_masked(
+        &self,
+        mask: u64,
+        visit: &mut dyn FnMut(usize, Field<'_>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let _ = mask;
+        self.visit_wire(visit)
+    }
+    fn from_wire<'a>(
+        key: u128,
+        wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>,
+    ) -> io::Result<Self>;
+    fn patch_from_wire<'a>(
+        &mut self,
+        mask: u64,
+        wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>,
+    ) -> io::Result<bool> {
+        let _ = (mask, wire);
+        Ok(false)
+    }
+    fn from_wire_fields<'a>(
+        key: u128,
+        mask: u64,
+        wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>,
+    ) -> io::Result<Self> {
+        let _ = mask;
+        Self::from_wire(key, wire)
+    }
+    fn recorded_fields_bytes(&self) -> io::Result<usize>;
+    fn delta(&self, previous: Option<&Self>) -> io::Result<Option<DeltaRow>>;
+    fn encode_change(
+        &self,
+        previous: Option<&Self>,
+        previous_key: u128,
+        output: &mut Vec<u8>,
+    ) -> io::Result<bool> {
+        allocation::reserve(output, self.encoded_bound()?)?;
+        self.encode_change_reserved(previous, previous_key, output)
+    }
+    fn encode_change_reserved(
+        &self,
+        previous: Option<&Self>,
+        previous_key: u128,
+        output: &mut Vec<u8>,
+    ) -> io::Result<bool>;
+    fn encode_fields(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        allocation::reserve(output, self.snapshot_bytes()?)?;
+        self.encode_fields_reserved(output)
+    }
+    fn encode_fields_reserved(&self, output: &mut Vec<u8>) -> io::Result<()>;
+    fn encode_recorded_fields(&self, output: &mut Vec<u8>) -> io::Result<u64> {
+        self.encode_fields(output)?;
+        Ok(0)
+    }
+    fn decode_fields(key: u128, input: &mut Decoder<'_>) -> io::Result<Self>;
+    fn apply_delta(delta: &DeltaRow, previous: Option<Self>) -> io::Result<Self>;
+    fn has_display_steps(&self) -> bool;
+    fn has_recorded_fields(&self) -> bool {
+        true
+    }
+    fn round_to_display(&mut self);
+}
+
+#[doc(hidden)]
+pub trait Fields {
+    const SCHEMA: &'static [Kind];
+    const STEPS: &'static [Option<Step>];
+    const NAMES: &'static [&'static str];
+}
+
+
+
+#[path = "rows/checkpoint.rs"]
+pub mod checkpoint;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded<T> {
+    NotRecorded,
+    Value(T),
+}
+impl<T: Default> Default for Recorded<T> {
+    fn default() -> Self {
+        Self::Value(T::default())
+    }
+}
+impl<T> From<T> for Recorded<T> {
+    fn from(value: T) -> Self {
+        Self::Value(value)
+    }
+}
+impl<T> Recorded<T> {
+    pub fn require_mut(&mut self, field: &str) -> Result<&mut T, String> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::NotRecorded => Err(format!("{field} not recorded")),
+        }
+    }
+    pub fn require(&self, field: &str) -> Result<&T, String> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::NotRecorded => Err(format!("{field} not recorded")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeltaRow {
+    pub format: u16,
+    pub key: u128,
+    pub mask: u64,
+    pub recorded_fields: usize,
+    pub values: Vec<u8>,
+}
+impl DeltaRow {
+    pub fn apply<T: RowCodec>(&self, previous: Option<T>) -> io::Result<T> {
+        T::apply_delta(self, previous)
+    }
+}
+pub fn varint_bytes(value: u128) -> usize {
+    (128 - value.leading_zeros() as usize).div_ceil(7).max(1)
+}
+
+pub const fn full_mask(count: usize) -> u64 {
+    if count == 64 {
+        u64::MAX
+    } else {
+        (1_u64 << count) - 1
+    }
+}
+pub fn check_native_key(key: u128, bits: u32) -> io::Result<()> {
+    if bits == 0 && key != 0 {
+        return Err(invalid("singleton row key must be zero"));
+    }
+    if bits < 128 && key >> bits != 0 {
+        return Err(invalid("row key exceeds native width"));
+    }
+    Ok(())
+}
+#[cfg(any(test, feature = "test-support"))]
+pub fn encode_row<T: RowCodec>(row: &T, previous: u128, output: &mut Vec<u8>) -> io::Result<()> {
+    allocation::reserve(output, row.snapshot_bytes()?)?;
+    encode_row_reserved(row, previous, output)
+}
+pub fn encode_row_reserved<T: RowCodec>(
+    row: &T,
+    previous: u128,
+    output: &mut Vec<u8>,
+) -> io::Result<()> {
+    row.check_key_fields()?;
+    check_native_key(row.key(), T::KEY_BITS)?;
+    let difference = row
+        .key()
+        .checked_sub(previous)
+        .ok_or_else(|| invalid("row keys decreased"))?;
+    put_varint(output, difference);
+    row.encode_fields_reserved(output)
+}
+pub fn decode_row<T: RowCodec>(previous: u128, input: &mut Decoder<'_>) -> io::Result<T> {
+    let key = previous
+        .checked_add(input.varint()?)
+        .ok_or_else(|| invalid("row key addition overflow"))?;
+    check_native_key(key, T::KEY_BITS)?;
+    T::decode_fields(key, input)
+}
+pub fn validate_typed<T: RowCodec>(rows: &[T]) -> io::Result<()> {
+    let mut previous = None;
+    for row in rows {
+        #[cfg(any(test, feature = "test-support"))]
+        VALIDATED_ROWS.with(|count| count.set(count.get() + 1));
+        let key = row.key();
+        check_native_key(key, T::KEY_BITS)?;
+        row.check_key_fields()?;
+        if previous.is_some_and(|old| old >= key) {
+            return Err(invalid(
+                "table rows must have matching types and unique ascending keys",
+            ));
+        }
+        previous = Some(key);
+    }
+    measurement::count(Counter::ValidatedRows, rows.len());
+    Ok(())
+}
+pub fn encode_typed<T: RowCodec>(rows: &[T], output: &mut Vec<u8>) -> io::Result<()> {
+    let bytes = rows
+        .iter()
+        .try_fold(0, |size, row| allocation::add(size, row.snapshot_bytes()?))?;
+    allocation::reserve(output, bytes)?;
+    let mut previous = 0;
+    for row in rows {
+        encode_row_reserved(row, previous, output)?;
+        previous = row.key();
+    }
+    Ok(())
+}
+pub fn patch_typed<'a, T: RowCodec>(
+    rows: &mut [T],
+    patches: &[(u128, u64)],
+    wire: &mut dyn FnMut(usize, usize) -> io::Result<Field<'a>>,
+) -> io::Result<()> {
+    let mut from = 0;
+    for (at, &(key, mask)) in patches.iter().enumerate() {
+        let position = (from < rows.len())
+            .then(|| locate(rows, from, key).ok())
+            .flatten()
+            .ok_or_else(|| invalid("a patched row is not in its table"))?;
+        let row = &mut rows[position];
+        if !row.patch_from_wire(mask, &mut |field| wire(at, field))? {
+            *row = T::from_wire(key, &mut |field| wire(at, field))?;
+        }
+        from = position + 1;
+    }
+    Ok(())
+}
+pub fn rows_from_wire_typed<'a, T: RowCodec>(
+    keys: &[u128],
+    wire: &mut dyn FnMut(usize, usize) -> io::Result<Field<'a>>,
+) -> io::Result<Vec<T>> {
+    let mut rows = allocation::vec(keys.len())?;
+    for (at, &key) in keys.iter().enumerate() {
+        rows.push(T::from_wire(key, &mut |field| wire(at, field))?);
+    }
+    Ok(rows)
+}
+pub fn rows_from_wire_fields_typed<'a, T: RowCodec>(
+    keys: &[u128],
+    mask: u64,
+    wire: &mut dyn FnMut(usize, usize) -> io::Result<Field<'a>>,
+) -> io::Result<Vec<T>> {
+    let mut rows = allocation::vec(keys.len())?;
+    for (at, &key) in keys.iter().enumerate() {
+        rows.push(T::from_wire_fields(key, mask, &mut |field| wire(at, field))?);
+    }
+    Ok(rows)
+}
+pub fn decode_typed<T: RowCodec>(count: usize, input: &mut Decoder<'_>) -> io::Result<Vec<T>> {
+    let mut rows = allocation::vec(count)?;
+    let mut previous = 0;
+    for _ in 0..count {
+        let row = decode_row::<T>(previous, input)?;
+        previous = row.key();
+        rows.push(row);
+    }
+    Ok(rows)
+}
+#[derive(Debug, Default)]
+pub struct ChangedRows {
+    pub pairs: Vec<(u32, Option<u32>)>,
+    pub removed: Vec<u128>,
+    pub lost: bool,
+}
+
+impl ChangedRows {
+    pub fn pair(&mut self, row: u32, baseline: Option<u32>) {
+        if !self.lost && allocation::advisory(|| allocation::reserve(&mut self.pairs, 1)).is_ok() {
+            self.pairs.push((row, baseline));
+        } else {
+            self.lose();
+        }
+    }
+
+    pub fn remove(&mut self, key: u128) {
+        if !self.lost && allocation::advisory(|| allocation::reserve(&mut self.removed, 1)).is_ok() {
+            self.removed.push(key);
+        } else {
+            self.lose();
+        }
+    }
+
+    pub fn lose(&mut self) {
+        self.lost = true;
+        self.pairs = Vec::new();
+        self.removed = Vec::new();
+    }
+}
+
+pub fn count_header(output: &mut Vec<u8>) -> io::Result<usize> {
+    allocation::reserve(output, 8)?;
+    let at = output.len();
+    output.extend_from_slice(&0_u32.to_le_bytes());
+    Ok(at)
+}
+
+pub fn encode_changes_typed<T: RowCodec>(
+    rows: &[T],
+    previous: &[T],
+    output: &mut Vec<u8>,
+    deleted: &mut Vec<u8>,
+    mut changed: Option<&mut ChangedRows>,
+) -> io::Result<bool> {
+    u32::try_from(rows.len()).map_err(|_| invalid("too many rows"))?;
+    u32::try_from(previous.len()).map_err(|_| invalid("too many rows"))?;
+    let start = output.len();
+    let mut count_at = None;
+    if changed.is_none() {
+        count_at = Some(count_header(output)?);
+    }
+    let mut changed_count = 0_u32;
+    let mut changed_key = 0_u128;
+    deleted.clear();
+    let mut deleted_count = 0_u32;
+    let mut deleted_key = 0_u128;
+    let mut delete = |key, changed: &mut Option<&mut ChangedRows>| -> io::Result<()> {
+        allocation::reserve(deleted, (T::KEY_BITS as usize).div_ceil(7).max(1))?;
+        put_varint(deleted, key - deleted_key);
+        deleted_key = key;
+        deleted_count += 1;
+        if let Some(changed) = changed {
+            changed.remove(key);
+        }
+        Ok(())
+    };
+    let mut old = previous.iter().enumerate().peekable();
+    for (at, row) in rows.iter().enumerate() {
+        let key = row.key();
+        while old.peek().is_some_and(|(_, previous)| previous.key() < key) {
+            delete(old.next().unwrap().1.key(), &mut changed)?;
+        }
+        let baseline = if old.peek().is_some_and(|(_, previous)| previous.key() == key) {
+            old.next()
+        } else {
+            None
+        };
+        if baseline.is_some_and(|(_, baseline)| baseline == row) {
+            continue;
+        }
+        if count_at.is_none() {
+            count_at = Some(count_header(output)?);
+        }
+        if row.encode_change(baseline.map(|(_, baseline)| baseline), changed_key, output)? {
+            changed_count += 1;
+            changed_key = key;
+            if let Some(changed) = &mut changed {
+                changed.pair(at as u32, baseline.map(|(before, _)| before as u32));
+            }
+        }
+    }
+    for (_, row) in old {
+        delete(row.key(), &mut changed)?;
+    }
+    if changed.is_some() && changed_count == 0 && deleted_count == 0 {
+        output.truncate(start);
+        return Ok(false);
+    }
+    let count_at = match count_at {
+        Some(at) => at,
+        None => count_header(output)?,
+    };
+    output[count_at..count_at + 4].copy_from_slice(&changed_count.to_le_bytes());
+    allocation::reserve(output, allocation::add(4, deleted.len())?)?;
+    output.extend_from_slice(&deleted_count.to_le_bytes());
+    output.extend_from_slice(deleted);
+    Ok(changed_count != 0 || deleted_count != 0)
+}
+pub fn encode_replacements_typed<T: RowCodec>(
+    rows: &[T],
+    previous: &[T],
+    indices: &[usize],
+    output: &mut Vec<u8>,
+) -> io::Result<bool> {
+    if rows.len() != indices.len()
+        || indices.windows(2).any(|pair| pair[0] >= pair[1])
+        || rows
+            .iter()
+            .zip(indices)
+            .any(|(row, &index)| previous.get(index).is_none_or(|old| row.key() != old.key()))
+    {
+        return Err(invalid(
+            "replacement rows must name unique ascending baseline positions with unchanged keys",
+        ));
+    }
+    u32::try_from(rows.len()).map_err(|_| invalid("too many replacement rows"))?;
+    allocation::reserve(output, 8)?;
+    let count_at = output.len();
+    output.extend_from_slice(&0_u32.to_le_bytes());
+    let mut changed_count = 0_u32;
+    let mut changed_key = 0_u128;
+    for (row, &index) in rows.iter().zip(indices) {
+        let old = &previous[index];
+        if row != old && row.encode_change(Some(old), changed_key, output)? {
+            changed_count += 1;
+            changed_key = row.key();
+        }
+    }
+    output[count_at..count_at + 4].copy_from_slice(&changed_count.to_le_bytes());
+    allocation::reserve(output, 4)?;
+    output.extend_from_slice(&0_u32.to_le_bytes());
+    Ok(changed_count != 0)
+}
+
+pub fn round_rows_to_display<T: RowCodec>(rows: &mut [T]) {
+    if rows.first().is_some_and(RowCodec::has_display_steps) {
+        for row in rows {
+            row.round_to_display();
+        }
+    }
+}
+
+pub fn apply_typed<T: RowCodec>(
+    previous: Vec<T>,
+    changed: &[DeltaRow],
+    deleted: &[u128],
+) -> io::Result<Vec<T>> {
+    apply_typed_at(previous, changed, deleted).map(|(rows, _)| rows)
+}
+
+pub fn apply_typed_at<T: RowCodec>(
+    previous: Vec<T>,
+    changed: &[DeltaRow],
+    deleted: &[u128],
+) -> io::Result<(Vec<T>, Option<Vec<usize>>)> {
+    edit::run(previous, Vec::new(), &[], None, edit::Job::Apply { changed, deleted })
+}
+
+const IN_PLACE_EDITS: usize = 2;
+
+fn locate<T: RowCodec>(rows: &[T], from: usize, key: u128) -> Result<usize, usize> {
+    let rest = &rows[from..];
+    let mut bound = 1;
+    while bound < rest.len() && rest[bound].key() < key {
+        bound *= 2;
+    }
+    let low = bound / 2;
+    let high = (bound + 1).min(rest.len());
+    match rest[low..high].binary_search_by_key(&key, T::key) {
+        Ok(position) => Ok(from + low + position),
+        Err(position) => Err(from + low + position),
+    }
+}
+
+pub fn apply_typed_validated<T: RowCodec>(
+    previous: Vec<T>,
+    changed: &[DeltaRow],
+    deleted: &[u128],
+) -> io::Result<Vec<T>> {
+    let (rows, at) = apply_typed_at(previous, changed, deleted)?;
+    match at {
+        Some(at) => validate_typed_at(&rows, &at)?,
+        None => validate_typed(&rows)?,
+    }
+    Ok(rows)
+}
+
+pub fn validate_typed_at<T: RowCodec>(rows: &[T], at: &[usize]) -> io::Result<()> {
+    let unordered = || invalid("table rows must have matching types and unique ascending keys");
+    for (index, &position) in at.iter().enumerate() {
+        #[cfg(any(test, feature = "test-support"))]
+        VALIDATED_ROWS.with(|count| count.set(count.get() + 1));
+        measurement::count(Counter::ValidatedRows, 1);
+        let key = rows[position].key();
+        check_native_key(key, T::KEY_BITS)?;
+        rows[position].check_key_fields()?;
+        if position > 0 && rows[position - 1].key() >= key {
+            return Err(unordered());
+        }
+        let next = position + 1;
+        if at.get(index + 1) != Some(&next) && rows.get(next).is_some_and(|row| key >= row.key()) {
+            return Err(unordered());
+        }
+    }
+    Ok(())
+}
+
+pub fn apply_typed_shared<T: RowCodec>(
+    previous: &[T],
+    changed: &[DeltaRow],
+    deleted: &[u128],
+) -> io::Result<Vec<T>> {
+    let job = edit::Job::Merge {
+        changed,
+        deleted,
+        at: None,
+    };
+    edit::run(Vec::new(), Vec::new(), previous, Some(false), job).map(|(rows, _)| rows)
+}
+
+pub fn apply_typed_shared_validated<T: RowCodec>(
+    previous: &[T],
+    changed: &[DeltaRow],
+    deleted: &[u128],
+) -> io::Result<Vec<T>> {
+    let mut at = allocation::vec(changed.len())?;
+    let job = edit::Job::Merge {
+        changed,
+        deleted,
+        at: Some(&mut at),
+    };
+    let (rows, _) = edit::run(Vec::new(), Vec::new(), previous, Some(true), job)?;
+    validate_typed_at(&rows, &at)?;
+    Ok(rows)
+}
+
+pub fn merge_typed<T: RowCodec, R: std::borrow::Borrow<T>>(
+    previous: impl IntoIterator<Item = R>,
+    len: usize,
+    changed: &[DeltaRow],
+    deleted: &[u128],
+    own: impl Fn(R) -> io::Result<T>,
+    mut at: Option<&mut Vec<usize>>,
+) -> io::Result<Vec<T>> {
+    let mut rows = allocation::vec(allocation::add(len, changed.len())?)?;
+    measurement::count(Counter::MergedRows, len);
+    let mut changed = changed.iter().peekable();
+    let mut deleted = deleted.iter().peekable();
+    let mut note = |rows: &Vec<T>| {
+        if let Some(at) = at.as_deref_mut() {
+            at.push(rows.len());
+        }
+    };
+    for previous in previous {
+        let key = previous.borrow().key();
+        if deleted.peek().is_some_and(|deleted| **deleted < key) {
+            return Err(invalid("delta deletes an absent key"));
+        }
+        while changed.peek().is_some_and(|delta| delta.key < key) {
+            note(&rows);
+            rows.push(changed.next().unwrap().apply::<T>(None)?);
+        }
+        if deleted.peek().is_some_and(|deleted| **deleted == key) {
+            deleted.next();
+        } else if changed.peek().is_some_and(|delta| delta.key == key) {
+            note(&rows);
+            rows.push(changed.next().unwrap().apply(Some(own(previous)?))?);
+        } else {
+            rows.push(own(previous)?);
+        }
+    }
+    if deleted.next().is_some() {
+        return Err(invalid("delta deletes an absent key"));
+    }
+    for delta in changed {
+        note(&rows);
+        rows.push(delta.apply::<T>(None)?);
+    }
+    Ok(rows)
+}
+
+#[inline(never)]
+pub fn rows_at_typed<T: RowCodec>(rows: &[T], keys: &[u128]) -> io::Result<Vec<T>> {
+    let mut found = Vec::new();
+    allocation::reserve(&mut found, keys.len())?;
+    let mut from = 0;
+    for &key in keys {
+        let at = from
+            + rows[from..]
+                .binary_search_by_key(&key, |row| row.key())
+                .map_err(|_| invalid("a written key is not held"))?;
+        found.push(rows[at].try_clone_validated()?);
+        from = at + 1;
+    }
+    Ok(found)
+}
+
+#[inline(never)]
+pub fn changes_typed<T: RowCodec>(rows: &[T], previous: &[T]) -> io::Result<(Vec<T>, Vec<u128>)> {
+    let (mut changed, mut deleted) = (Vec::new(), Vec::new());
+    let (mut at, mut was) = (0, 0);
+    loop {
+        let order = match (rows.get(at), previous.get(was)) {
+            (None, None) => break,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(row), Some(old)) => row.key().cmp(&old.key()),
+        };
+        match order {
+            std::cmp::Ordering::Greater => {
+                allocation::reserve(&mut deleted, 1)?;
+                deleted.push(previous[was].key());
+                was += 1;
+            }
+            order => {
+                let row = &rows[at];
+                if order == std::cmp::Ordering::Less || *row != previous[was] {
+                    allocation::reserve(&mut changed, 1)?;
+                    changed.push(row.try_clone_validated()?);
+                }
+                at += 1;
+                was += usize::from(order == std::cmp::Ordering::Equal);
+            }
+        }
+    }
+    Ok((changed, deleted))
+}
+
+#[inline(never)]
+pub fn apply_changes_typed<T: RowCodec>(
+    rows: Vec<T>,
+    changed: Vec<T>,
+    deleted: &[u128],
+) -> io::Result<Vec<T>> {
+    edit::run(rows, changed, &[], None, edit::Job::Changes { deleted }).map(|(rows, _)| rows)
+}
+
+pub fn merge_changes<T: RowCodec>(
+    rows: Vec<T>,
+    changed: Vec<T>,
+    deleted: &[u128],
+) -> io::Result<Vec<T>> {
+    edit::run(rows, changed, &[], None, edit::Job::MergeChanges { deleted }).map(|(rows, _)| rows)
+}
+
+#[doc(hidden)]
+pub trait NativeValue: Sized {
+    const HAS_STEPS: bool = false;
+    const RESTORED: bool = false;
+    const CAN_BE_NOT_RECORDED: bool = false;
+    fn restored_tombstone(&self) -> bool {
+        false
+    }
+    fn try_clone(&self) -> io::Result<Self>;
+    fn heap_bytes(&self) -> usize;
+    fn field(&self) -> Field<'_>;
+    fn from_field(field: Field<'_>) -> io::Result<Self>;
+    fn not_recorded() -> io::Result<Self> {
+        Err(invalid("uncatalogued absent row field"))
+    }
+    fn visit_field_gaps(&self, _visit: &mut dyn FnMut(&'static str)) {}
+    fn round_display(&mut self) {}
+    fn round_to(&mut self, _step: Step) {}
+    fn to_units(&self, _step: Step) -> io::Result<Self> {
+        Err(invalid("row field takes no display step"))
+    }
+    fn from_units(self, _step: Step) -> io::Result<Self> {
+        Err(invalid("row field takes no display step"))
+    }
+}
+impl<T: NativeValue> NativeValue for Recorded<T> {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Value(value) => NativeValue::heap_bytes(value),
+            Self::NotRecorded => 0,
+        }
+    }
+    const HAS_STEPS: bool = T::HAS_STEPS;
+    const CAN_BE_NOT_RECORDED: bool = true;
+    fn restored_tombstone(&self) -> bool {
+        T::RESTORED && matches!(self, Self::NotRecorded)
+    }
+    fn visit_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) {
+        if let Self::Value(value) = self {
+            value.visit_field_gaps(visit);
+        }
+    }
+    fn round_display(&mut self) {
+        if let Self::Value(value) = self {
+            value.round_display();
+        }
+    }
+    fn round_to(&mut self, step: Step) {
+        if let Self::Value(value) = self {
+            value.round_to(step);
+        }
+    }
+    fn to_units(&self, step: Step) -> io::Result<Self> {
+        match self {
+            Self::NotRecorded => Ok(Self::NotRecorded),
+            Self::Value(value) => value.to_units(step).map(Self::Value),
+        }
+    }
+    fn from_units(self, step: Step) -> io::Result<Self> {
+        match self {
+            Self::NotRecorded => Ok(Self::NotRecorded),
+            Self::Value(value) => value.from_units(step).map(Self::Value),
+        }
+    }
+    fn try_clone(&self) -> io::Result<Self> {
+        match self {
+            Self::NotRecorded => Ok(Self::NotRecorded),
+            Self::Value(v) => T::try_clone(v).map(Self::Value),
+        }
+    }
+    fn field(&self) -> Field<'_> {
+        match self {
+            Self::NotRecorded => Field::NotRecorded,
+            Self::Value(v) => v.field(),
+        }
+    }
+    fn from_field(field: Field<'_>) -> io::Result<Self> {
+        if T::RESTORED
+            && let Field::Opaque(Opaque::Encoded(bytes, _)) = &field
+            && bytes.is_empty()
+        {
+            return Ok(Self::NotRecorded);
+        }
+        T::from_field(field).map(Self::Value)
+    }
+    fn not_recorded() -> io::Result<Self> {
+        Ok(Self::NotRecorded)
+    }
+}
+pub fn read_field<T: NativeValue>(index: usize, kind: Kind, input: &mut Decoder<'_>) -> io::Result<T> {
+    if index >= input.recorded_fields {
+        T::not_recorded()
+    } else {
+        read_value(kind, input)
+    }
+}
+pub fn read_stepped_field<T: NativeValue>(
+    index: usize,
+    kind: Kind,
+    step: Option<Step>,
+    input: &mut Decoder<'_>,
+) -> io::Result<T> {
+    let value: T = read_field(index, kind, input)?;
+    match step {
+        Some(step) => value.from_units(step),
+        _ => Ok(value),
+    }
+}
+pub fn native_can_be_not_recorded<T: NativeValue>(_value: &T) -> bool {
+    T::CAN_BE_NOT_RECORDED
+}
+pub fn round_native_field<T: NativeValue>(value: &mut T, step: Option<Step>) {
+    match step {
+        Some(step) => value.round_to(step),
+        None if T::HAS_STEPS => value.round_display(),
+        None => {}
+    }
+}
+pub fn native_has_steps<T: NativeValue>(_: &T, step: Option<Step>) -> bool {
+    step.is_some() || T::HAS_STEPS
+}
+pub fn native_wire_field<T: NativeValue>(value: &T) -> Field<'_> {
+    if value.restored_tombstone() {
+        Field::Opaque(Opaque::Encoded(&[], crate::kit::FORMAT_VERSION))
+    } else {
+        value.field()
+    }
+}
+pub fn visit_wire_field<T: NativeValue>(
+    value: &T,
+    index: usize,
+    step: Option<Step>,
+    visit: &mut dyn FnMut(usize, Field<'_>) -> io::Result<()>,
+) -> io::Result<()> {
+    match step {
+        None => visit(index, native_wire_field(value)),
+        Some(step) => visit(index, value.to_units(step)?.field()),
+    }
+}
+
+pub const fn column<R: Fields>(name: &str) -> usize {
+    let mut at = 0;
+    while at < R::NAMES.len() {
+        if same_name(R::NAMES[at], name) {
+            return at;
+        }
+        at += 1;
+    }
+    panic!("no such schema field")
+}
+
+pub const fn mask<R: Fields>(names: &[&str]) -> u64 {
+    let (mut mask, mut at) = (0_u64, 0);
+    while at < names.len() {
+        mask |= 1 << column::<R>(names[at]);
+        at += 1;
+    }
+    mask
+}
+
+pub const fn same_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < a.len() {
+        if a[at] != b[at] {
+            return false;
+        }
+        at += 1;
+    }
+    true
+}
+
+pub fn from_wire_field<T: NativeValue>(field: Field<'_>, step: Option<Step>) -> io::Result<T> {
+    if matches!(field, Field::NotRecorded) {
+        return T::not_recorded();
+    }
+    let value = T::from_field(field)?;
+    match step {
+        Some(step) => value.from_units(step),
+        None => Ok(value),
+    }
+}
+pub fn from_wire_encoded<'a, T: RowCodec>(
+    key: u128,
+    fields: usize,
+    wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>,
+) -> io::Result<T> {
+    let mut bytes = Vec::new();
+    for index in 0..fields {
+        wire(index)?.encode(&mut bytes)?;
+    }
+    let mut input = Decoder::new(&bytes);
+    let row = T::decode_fields(key, &mut input)?;
+    input.finish()?;
+    Ok(row)
+}
+pub fn encode_native_field<T: NativeValue>(
+    value: &T,
+    step: Option<Step>,
+    output: &mut Vec<u8>,
+) -> io::Result<()> {
+    match step {
+        None => native_wire_field(value).encode_reserved(output),
+        Some(step) => value.to_units(step)?.field().encode_reserved(output),
+    }
+}
+pub fn encode_native_change<T: NativeValue>(
+    value: &T,
+    previous: Option<&T>,
+    step: Option<Step>,
+    output: &mut Vec<u8>,
+) -> io::Result<()> {
+    match step {
+        None => native_wire_field(value)
+            .change(previous.map_or(Field::Empty, native_wire_field))?
+            .encode(output),
+        Some(step) => {
+            let units = value.to_units(step)?;
+            let previous = previous.map(|old| old.to_units(step)).transpose()?;
+            units
+                .field()
+                .change(previous.as_ref().map_or(Field::Empty, NativeValue::field))?
+                .encode(output)
+        }
+    }
+}
+pub fn apply_stepped_value<T: NativeValue>(
+    target: &mut T,
+    kind: Kind,
+    step: Option<Step>,
+    input: &mut Decoder<'_>,
+) -> io::Result<()> {
+    match step {
+        Some(step) => {
+            let mut units = target.to_units(step)?;
+            apply_value(&mut units, kind, input)?;
+            *target = units.from_units(step)?;
+            Ok(())
+        }
+        _ => apply_value(target, kind, input),
+    }
+}
+macro_rules! native_scalar {
+    ($ty:ty, $kind:ident) => {
+        impl NativeValue for $ty {
+            fn heap_bytes(&self) -> usize {
+                0
+            }
+            fn try_clone(&self) -> io::Result<Self> {
+                Ok(*self)
+            }
+            fn round_to(&mut self, step: Step) {
+                <$ty as Value>::round_to(self, step);
+            }
+            fn to_units(&self, step: Step) -> io::Result<Self> {
+                <$ty as Value>::to_units(self, step)
+            }
+            fn from_units(self, step: Step) -> io::Result<Self> {
+                <$ty as Value>::from_units(self, step)
+            }
+            fn field(&self) -> Field<'_> {
+                Field::$kind(*self)
+            }
+            fn from_field(field: Field<'_>) -> io::Result<Self> {
+                match field {
+                    Field::$kind(value) => Ok(value),
+                    _ => Err(invalid("field type differs from schema")),
+                }
+            }
+        }
+    };
+}
+native_scalar!(u8, U8);
+native_scalar!(i8, I8);
+native_scalar!(u32, U32);
+native_scalar!(i32, I32);
+native_scalar!(u64, U64);
+native_scalar!(i64, I64);
+native_scalar!(Option<i64>, OptionalI64);
+native_scalar!(Option<u32>, OptionalU32);
+native_scalar!(u16, U16);
+native_scalar!(i16, I16);
+native_scalar!(bool, Bool);
+native_scalar!(Option<i32>, OptionalI32);
+native_scalar!(Option<u64>, OptionalU64);
+impl NativeValue for Vec<u8> {
+    fn heap_bytes(&self) -> usize {
+        self.capacity()
+    }
+    fn try_clone(&self) -> io::Result<Self> {
+        allocation::copy_vec(self)
+    }
+    fn field(&self) -> Field<'_> {
+        Field::Bytes(self)
+    }
+    fn from_field(field: Field<'_>) -> io::Result<Self> {
+        match field {
+            Field::Bytes(value) => allocation::copy_vec(value),
+            _ => Err(invalid("field type differs from schema")),
+        }
+    }
+}
+impl NativeValue for String {
+    fn heap_bytes(&self) -> usize {
+        self.capacity()
+    }
+    fn try_clone(&self) -> io::Result<Self> {
+        allocation::string(self)
+    }
+    fn field(&self) -> Field<'_> {
+        Field::Bytes(self.as_bytes())
+    }
+    fn from_field(field: Field<'_>) -> io::Result<Self> {
+        match field {
+            Field::Bytes(value) => allocation::string(
+                std::str::from_utf8(value).map_err(|_| invalid("invalid UTF-8 string"))?,
+            ),
+            _ => Err(invalid("field type differs from schema")),
+        }
+    }
+}
+macro_rules! native_vector {
+    ($ty:ty, $kind:ident) => {
+        impl NativeValue for Vec<$ty> {
+            fn heap_bytes(&self) -> usize {
+                self.capacity() * size_of::<$ty>()
+            }
+            fn try_clone(&self) -> io::Result<Self> {
+                allocation::copy_vec(self)
+            }
+            fn field(&self) -> Field<'_> {
+                Field::$kind(List::Native(self))
+            }
+            fn from_field(field: Field<'_>) -> io::Result<Self> {
+                match field {
+                    Field::$kind(value) => value.to_vec(),
+                    _ => Err(invalid("field type differs from schema")),
+                }
+            }
+        }
+    };
+}
+native_vector!(u32, U32List);
+native_vector!(u64, U64List);
+pub fn read_value<T: NativeValue>(kind: Kind, input: &mut Decoder<'_>) -> io::Result<T> {
+    T::from_field(kind.decode(input)?)
+}
+pub fn apply_value<T: NativeValue>(
+    target: &mut T,
+    kind: Kind,
+    input: &mut Decoder<'_>,
+) -> io::Result<()> {
+    let value = T::from_field(kind.decode_change(input)?.apply(kind, target.field())?)?;
+    *target = value;
+    Ok(())
+}
+#[doc(hidden)]
+pub fn column_error(key: u128, column: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    move |error| column_context(error, key, column)
+}
+#[cold]
+#[inline(never)]
+fn column_context(error: io::Error, key: u128, column: &str) -> io::Error {
+    crate::kit::codec::error_context(error, format_args!("row {key} column {column}"))
+}
+#[macro_export]
+#[doc(hidden)]
+macro_rules! typed_codec {
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked| $check,
+            |_withheld_field, _withheld_format| false
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked, mask| {
+                let all = $crate::kit::rows::full_mask(Self::SCHEMA.len());
+                if mask & all == all {
+                    $check
+                } else {
+                    Ok(())
+                }
+            },
+            |$wf, $wfmt| $withhold
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked, $mask| $check,
+            |_withheld_field, _withheld_format| false
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked, $mask| $check,
+            |$wf, $wfmt| $withhold,
+            settle |_settled| ()
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr, settle |$settled:ident| $settle:expr) => {
+        $crate::typed_codec!(
+            $ty,
+            $bits,
+            |$row| $key,
+            |$key_name| $initial,
+            { $($index => ($($field)+): $kind $(@ $step)?),+ },
+            |$checked, mask| {
+                let all = $crate::kit::rows::full_mask(Self::SCHEMA.len());
+                if mask & all == all {
+                    $check
+                } else {
+                    Ok(())
+                }
+            },
+            |_withheld_field, _withheld_format| false,
+            settle |$settled| $settle
+        );
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| $initial:expr,
+     { $($index:literal => ($($field:tt)+) : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident, $mask:ident| $check:expr, |$wf:ident, $wfmt:ident| $withhold:expr, settle |$settled:ident| $settle:expr) => {
+        $crate::row!($ty, |$key_name| $initial, { $(($($field)+): $kind),+ });
+        #[cfg(any(test, feature = "test-support"))]
+        impl $crate::kit::checkpoint::endpoint::sparse::SparseReference for $ty {
+            fn sparse_fixture(&self, field: usize) -> $crate::kit::checkpoint::endpoint::sparse::SparseFixture<Self> {
+                use $crate::kit::checkpoint::endpoint::sparse::{SparseFixture, different, native_bytes, native_copy};
+                let baseline = RowCodec::try_clone_validated(self).unwrap();
+                let mut source = RowCodec::try_clone_validated(self).unwrap();
+                $(source.$($field)+ = different(&baseline.$($field)+, Kind::$kind, $index);)+
+                let mut expected = RowCodec::try_clone_validated(&baseline).unwrap();
+                let payload = match field {
+                    $($index => {
+                        expected.$($field)+ = native_copy(&source.$($field)+, Kind::$kind);
+                        native_bytes(&source.$($field)+)
+                    },)+
+                    _ => panic!("unknown schema field {field}"),
+                };
+                SparseFixture { baseline, source, expected, payload }
+            }
+        }
+        impl Fields for $ty {
+            const SCHEMA: &'static [Kind] = &[$(Kind::$kind),+];
+            const STEPS: &'static [Option<$crate::kit::display::Step>] = &[$($crate::display_step!($($step)?)),+];
+            const NAMES: &'static [&'static str] = &[$(stringify!($($field)+)),+];
+        }
+        impl $ty {
+            pub const fn key(&self) -> u128 { let $row = self; $key }
+            fn restored_tombstones(&self) -> u64 {
+                let mut mask = 0;
+                $(if NativeValue::restored_tombstone(&self.$($field)+) { mask |= 1 << $index; })+
+                mask
+            }
+        }
+        impl RowCodec for $ty {
+            const KEY_BITS: u32 = $bits;
+            fn heap_bytes(&self) -> usize {
+                0 $(+ NativeValue::heap_bytes(&self.$($field)+))+
+            }
+            fn key(&self) -> u128 { self.key() }
+            fn has_display_steps(&self) -> bool {
+                [$(native_has_steps(&self.$($field)+, $crate::display_step!($($step)?))),+].contains(&true)
+            }
+            fn has_recorded_fields(&self) -> bool {
+                [$(native_can_be_not_recorded(&self.$($field)+)),+].contains(&true)
+            }
+            fn round_to_display(&mut self) {
+                $(round_native_field(&mut self.$($field)+, $crate::display_step!($($step)?));)+
+            }
+            fn check_key_fields(&self) -> io::Result<()> { self.check_selected_fields(full_mask(Self::SCHEMA.len())) }
+            fn check_selected_fields(&self, $mask: u64) -> io::Result<()> { let $checked = self; $check }
+            fn visit_nested_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) {
+                $(NativeValue::visit_field_gaps(&self.$($field)+, visit);)+
+            }
+            fn visit_wire(
+                &self,
+                visit: &mut dyn FnMut(usize, Field<'_>) -> io::Result<()>,
+            ) -> io::Result<()> {
+                $(visit_wire_field(&self.$($field)+, $index, $crate::display_step!($($step)?), visit).map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?;)+
+                Ok(())
+            }
+            fn visit_wire_masked(
+                &self,
+                mask: u64,
+                visit: &mut dyn FnMut(usize, Field<'_>) -> io::Result<()>,
+            ) -> io::Result<()> {
+                $(if $index >= 64 || (mask >> ($index & 63)) & 1 != 0 {
+                    visit_wire_field(&self.$($field)+, $index, $crate::display_step!($($step)?), visit).map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?;
+                })+
+                Ok(())
+            }
+            fn not_recorded_fields(&self) -> u64 {
+                let mut mask = 0;
+                $(if matches!(self.$($field)+.field(), Field::NotRecorded) { mask |= 1 << $index; })+
+                mask
+            }
+            fn differing_fields(&self, previous: &Self) -> u64 {
+                let mut mask = 0;
+                $(if self.$($field)+ != previous.$($field)+ { mask |= 1 << $index; })+
+                mask
+            }
+            fn try_clone(&self) -> io::Result<Self> {
+                self.check_key_fields()?;
+                check_native_key(self.key(), Self::KEY_BITS)?;
+                self.try_clone_validated()
+            }
+            fn try_clone_validated(&self) -> io::Result<Self> {
+                let $key_name = self.key();
+                let mut row = $initial;
+                $(row.$($field)+ = NativeValue::try_clone(&self.$($field)+)?;)+
+                Ok(row)
+            }
+            fn recorded_fields_bytes(&self) -> io::Result<usize> {
+                let mut bytes = 0;
+                $(if !matches!(self.$($field)+.field(), Field::NotRecorded) { bytes = allocation::add(bytes, self.$($field)+.field().recorded_bytes()?)?; })+
+                Ok(bytes)
+            }
+            fn snapshot_bytes(&self) -> io::Result<usize> {
+                let size = ($bits as usize).div_ceil(7).max(1);
+                $(let size = allocation::add(size, native_wire_field(&self.$($field)+).encoded_bytes().map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?)?;)+
+                Ok(size)
+            }
+            fn encoded_bound(&self) -> io::Result<usize> {
+                let size = ($bits as usize).div_ceil(7).max(1) + Self::SCHEMA.len().div_ceil(8);
+                $(let size = allocation::add(size, native_wire_field(&self.$($field)+).encoded_bound().map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?)?;)+
+                Ok(size)
+            }
+            fn encode_change_reserved(&self, previous: Option<&Self>, previous_key: u128, output: &mut Vec<u8>) -> io::Result<bool> {
+                let missing = self.not_recorded_fields() & !self.restored_tombstones();
+                if missing != 0 { return Err($crate::kit::codec::error_context(invalid("row fields not recorded"), format_args!("row {} column {}", self.key(), Self::NAMES[missing.trailing_zeros() as usize]))); }
+                self.check_key_fields()?;
+                check_native_key(self.key(), Self::KEY_BITS)?;
+                if let Some(previous) = previous {
+                    previous.check_key_fields()?;
+                    if previous.key() != self.key() { return Err(invalid("delta row and baseline have different keys")); }
+                    if previous == self { return Ok(false); }
+                }
+                let mask = match previous { Some(old) => self.differing_fields(old), None => 0 $(| 1_u64 << $index)+ };
+                if mask == 0 { return Ok(false); }
+                put_varint(output, self.key().checked_sub(previous_key).ok_or_else(|| invalid("row keys decreased"))?);
+                output.extend_from_slice(&mask.to_le_bytes()[..Self::SCHEMA.len().div_ceil(8)]);
+                $(if mask & (1_u64 << $index) != 0 {
+                    encode_native_change(&self.$($field)+, match previous { Some(old) => Some(&old.$($field)+), None => None }, $crate::display_step!($($step)?), output).map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?;
+                })+
+                Ok(true)
+            }
+            fn delta(&self, previous: Option<&Self>) -> io::Result<Option<DeltaRow>> {
+                let missing = self.not_recorded_fields() & !self.restored_tombstones();
+                if missing != 0 { return Err($crate::kit::codec::error_context(invalid("row fields not recorded"), format_args!("row {} column {}", self.key(), Self::NAMES[missing.trailing_zeros() as usize]))); }
+                self.check_key_fields()?;
+                check_native_key(self.key(), Self::KEY_BITS)?;
+                if let Some(previous) = previous {
+                    previous.check_key_fields()?;
+                    if previous.key() != self.key() { return Err(invalid("delta row and baseline have different keys")); }
+                    if self == previous { return Ok(None); }
+                }
+                let mask = match previous { Some(old) => self.differing_fields(old), None => 0 $(| 1_u64 << $index)+ };
+                let mut delta = DeltaRow { format: $crate::kit::FORMAT_VERSION, key: self.key(), mask, values: Vec::new(), recorded_fields: Self::SCHEMA.len() };
+                $(
+                    if mask & (1_u64 << $index) != 0 {
+                        encode_native_change(&self.$($field)+, match previous { Some(old) => Some(&old.$($field)+), None => None }, $crate::display_step!($($step)?), &mut delta.values).map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?;
+                    }
+                )+
+                Ok(Some(delta))
+            }
+            fn encode_recorded_fields(&self, output: &mut Vec<u8>) -> io::Result<u64> {
+                let mut size = 0;
+                let mut skipped = 0;
+                $(match native_wire_field(&self.$($field)+) {
+                    Field::NotRecorded => skipped |= 1 << $index,
+                    field => size = allocation::add(size, field.encoded_bytes()?)?,
+                })+
+                allocation::reserve(output, size)?;
+                $(if skipped & 1 << $index == 0 {
+                    encode_native_field(&self.$($field)+, $crate::display_step!($($step)?), output).map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?;
+                })+
+                Ok(skipped)
+            }
+            fn encode_fields_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
+                $(encode_native_field(&self.$($field)+, $crate::display_step!($($step)?), output).map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?;)+
+                Ok(())
+            }
+            fn decode_fields(key: u128, input: &mut Decoder<'_>) -> io::Result<Self> {
+                let $key_name = key;
+                let mut row = $initial;
+                $(row.$($field)+ = if {
+                    let ($wf, $wfmt) = ($index, input.format);
+                    $withhold
+                } {
+                    if $index < input.recorded_fields {
+                        Kind::$kind.decode(input)?;
+                    }
+                    NativeValue::not_recorded()?
+                } else {
+                    read_stepped_field($index, Kind::$kind, $crate::display_step!($($step)?), input)?
+                };)+
+                { let $settled = &mut row; $settle; }
+                Ok(row)
+            }
+            fn patch_from_wire<'a>(&mut self, mask: u64, wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>) -> io::Result<bool> {
+                let key = self.key();
+                $(if mask & (1_u64 << $index) != 0 {
+                    self.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::kit::rows::column_error(key, stringify!($($field)+)))?;
+                })+
+                { let $settled = &mut *self; $settle; }
+                self.check_key_fields()?;
+                Ok(true)
+            }
+            fn from_wire_fields<'a>(key: u128, mask: u64, wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>) -> io::Result<Self> {
+                let all = full_mask(Self::SCHEMA.len());
+                if mask & all == all { return Self::from_wire(key, wire); }
+                check_native_key(key, Self::KEY_BITS)?;
+                let $key_name = key;
+                let mut row = $initial;
+                $(if mask & (1_u64 << $index) != 0 {
+                    row.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::kit::rows::column_error(key, stringify!($($field)+)))?;
+                })+
+                { let $settled = &mut row; $settle; }
+                row.check_selected_fields(mask)?;
+                Ok(row)
+            }
+            fn from_wire<'a>(key: u128, wire: &mut dyn FnMut(usize) -> io::Result<Field<'a>>) -> io::Result<Self> {
+                check_native_key(key, Self::KEY_BITS)?;
+                let $key_name = key;
+                let mut row = $initial;
+                $(row.$($field)+ = from_wire_field(wire($index)?, $crate::display_step!($($step)?)).map_err($crate::kit::rows::column_error(key, stringify!($($field)+)))?;)+
+                { let $settled = &mut row; $settle; }
+                row.check_key_fields()?;
+                Ok(row)
+            }
+            fn apply_delta(delta: &DeltaRow, previous: Option<Self>) -> io::Result<Self> {
+                check_native_key(delta.key, Self::KEY_BITS)?;
+                let fields = delta.recorded_fields;
+                if fields > Self::SCHEMA.len() { return Err(invalid("unknown recorded field count")); }
+                let mask = full_mask(fields);
+                if delta.mask == 0 || delta.mask & !mask != 0 { return Err(invalid("delta field mask is empty or has unknown bits")); }
+                let mut row = if let Some(previous) = previous {
+                    previous.check_key_fields()?;
+                    if previous.key() != delta.key { return Err(invalid("delta row and baseline have different keys")); }
+                    previous
+                } else {
+                    if delta.mask != mask { return Err(invalid("inserted row requires every field")); }
+                    let $key_name = delta.key;
+                    $initial
+                };
+                let mut input = Decoder::new(&delta.values);
+                input.format = delta.format;
+                $(if $index >= fields || {
+                    let ($wf, $wfmt) = ($index, delta.format);
+                    $withhold
+                } {
+                    row.$($field)+ = NativeValue::not_recorded()?;
+                })+
+
+                $(if delta.mask & (1_u64 << $index) != 0 {
+                    if {
+                        let ($wf, $wfmt) = ($index, delta.format);
+                        $withhold
+                    } {
+                        Kind::$kind.decode_change(&mut input)?;
+                        row.$($field)+ = NativeValue::not_recorded()?;
+                    } else {
+                        apply_stepped_value(&mut row.$($field)+, Kind::$kind, $crate::display_step!($($step)?), &mut input)?;
+                    }
+                })+
+                input.finish()?;
+                { let $settled = &mut row; $settle; }
+                Ok(row)
+            }
+        }
+    };
+}
+
+#[macro_export]
+#[doc(hidden)]
+macro_rules! row_codec {
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| { $($key_field:ident : $key_value:expr),* $(,)? },
+     { $($index:literal => $field:ident : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr, settle |$settled:ident| $settle:expr) => {
+        $crate::typed_codec!($ty, $bits, |$row| $key,
+            |$key_name| Self { $($key_field: $key_value,)* $($field: Default::default(),)+ },
+            { $($index => ($field): $kind $(@ $step)?),+ }, |$checked| $check, settle |$settled| $settle);
+    };
+    ($ty:ident, $bits:literal, |$row:ident| $key:expr, |$key_name:ident| { $($key_field:ident : $key_value:expr),* $(,)? },
+     { $($index:literal => $field:ident : $kind:ident $(@ $step:path)?),+ $(,)? }, |$checked:ident| $check:expr) => {
+        $crate::typed_codec!($ty, $bits, |$row| $key,
+            |$key_name| Self { $($key_field: $key_value,)* $($field: Default::default(),)+ },
+            { $($index => ($field): $kind $(@ $step)?),+ }, |$checked| $check);
+    };
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    U8,
+    I8,
+    U16,
+    I16,
+    U32,
+    I32,
+    U64,
+    I64,
+    Bool,
+    OptionalI32,
+    OptionalU32,
+    OptionalI64,
+    OptionalU64,
+    Bytes,
+    U32List,
+    U64List,
+    Opaque,
+}
+impl Kind {
+    pub fn minimum_row_bytes(self) -> usize {
+        match self {
+            Self::U8 => <u8 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I8 => <i8 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U16 => <u16 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I16 => <i16 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U32 => <u32 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I32 => <i32 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::U64 => <u64 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::I64 => <i64 as Value>::MINIMUM_ENCODED_BYTES,
+            Self::Bool => <bool as Value>::MINIMUM_ENCODED_BYTES,
+            Self::OptionalI32 | Self::OptionalU32 | Self::OptionalI64 | Self::OptionalU64 => 1,
+            Self::Bytes | Self::U32List | Self::U64List | Self::Opaque => 4,
+        }
+    }
+    pub fn minimum_change_bytes(self) -> usize {
+        match self {
+            Self::Bytes | Self::U32List | Self::U64List | Self::Opaque => 4,
+            _ => 1,
+        }
+    }
+    pub fn decode_change<'a>(self, decoder: &mut Decoder<'a>) -> io::Result<Change<'a>> {
+        if matches!(
+            self,
+            Self::Bytes | Self::U32List | Self::U64List | Self::Opaque
+        ) {
+            return Ok(match self.decode(decoder)? {
+                Field::Bytes(value) => Change::Bytes(value),
+                Field::U32List(value) => Change::U32List(value),
+                Field::U64List(value) => Change::U64List(value),
+                Field::Opaque(value) => Change::Opaque(value),
+                _ => unreachable!(),
+            });
+        }
+        if matches!(
+            self,
+            Self::OptionalI32 | Self::OptionalU32 | Self::OptionalI64 | Self::OptionalU64
+        ) {
+            match decoder.u8()? {
+                0 => return Ok(Change::Optional(None)),
+                1 => {}
+                _ => return Err(invalid("invalid optional integer tag")),
+            }
+        }
+        let encoded = decoder.varint()?;
+        let difference = ((encoded >> 1) as i128) ^ -((encoded & 1) as i128);
+        let maximum = match self {
+            Self::U8 => u128::from(u8::MAX),
+            Self::I8 => u128::from(u8::MAX),
+            Self::U16 => u128::from(u16::MAX),
+            Self::I16 => u128::from(u16::MAX),
+            Self::U32 => u128::from(u32::MAX),
+            Self::I32 => u128::from(u32::MAX),
+            Self::U64 => u128::from(u64::MAX),
+            Self::I64 => u128::from(u64::MAX),
+            Self::Bool => 1,
+            Self::OptionalI32 => u128::from(u32::MAX),
+            Self::OptionalU32 => u128::from(u32::MAX),
+            Self::OptionalI64 => u128::from(u64::MAX),
+            Self::OptionalU64 => u128::from(u64::MAX),
+            _ => unreachable!(),
+        };
+        if difference.unsigned_abs() > maximum {
+            return Err(invalid("numeric difference exceeds native field range"));
+        }
+        Ok(
+            if matches!(
+                self,
+                Self::OptionalI32 | Self::OptionalU32 | Self::OptionalI64 | Self::OptionalU64
+            ) {
+                Change::Optional(Some(difference))
+            } else {
+                Change::Number(difference)
+            },
+        )
+    }
+    fn number(self, value: i128) -> io::Result<Field<'static>> {
+        let range = |_| invalid("numeric delta exceeds native field range");
+        Ok(match self {
+            Self::U8 => Field::U8(u8::try_from(value).map_err(range)?),
+            Self::I8 => Field::I8(i8::try_from(value).map_err(range)?),
+            Self::U16 => Field::U16(u16::try_from(value).map_err(range)?),
+            Self::I16 => Field::I16(i16::try_from(value).map_err(range)?),
+            Self::U32 => Field::U32(u32::try_from(value).map_err(range)?),
+            Self::I32 => Field::I32(i32::try_from(value).map_err(range)?),
+            Self::U64 => Field::U64(u64::try_from(value).map_err(range)?),
+            Self::I64 => Field::I64(i64::try_from(value).map_err(range)?),
+            Self::Bool => Field::Bool(match value {
+                0 => false,
+                1 => true,
+                _ => return Err(invalid("numeric delta exceeds native field range")),
+            }),
+            Self::OptionalI32 => Field::OptionalI32(Some(i32::try_from(value).map_err(range)?)),
+            Self::OptionalU32 => Field::OptionalU32(Some(u32::try_from(value).map_err(range)?)),
+            Self::OptionalI64 => Field::OptionalI64(Some(i64::try_from(value).map_err(range)?)),
+            Self::OptionalU64 => Field::OptionalU64(Some(u64::try_from(value).map_err(range)?)),
+            _ => return Err(invalid("numeric change applied to list field")),
+        })
+    }
+    pub fn decode<'a>(self, decoder: &mut Decoder<'a>) -> io::Result<Field<'a>> {
+        Ok(match self {
+            Self::U8 => Field::U8(<u8 as Value>::decode(decoder)?),
+            Self::I8 => Field::I8(<i8 as Value>::decode(decoder)?),
+            Self::U16 => Field::U16(<u16 as Value>::decode(decoder)?),
+            Self::I16 => Field::I16(<i16 as Value>::decode(decoder)?),
+            Self::U32 => Field::U32(<u32 as Value>::decode(decoder)?),
+            Self::I32 => Field::I32(<i32 as Value>::decode(decoder)?),
+            Self::U64 => Field::U64(<u64 as Value>::decode(decoder)?),
+            Self::I64 => Field::I64(<i64 as Value>::decode(decoder)?),
+            Self::Bool => Field::Bool(<bool as Value>::decode(decoder)?),
+            Self::OptionalI32 => Field::OptionalI32(match decoder.u8()? {
+                0 => None,
+                1 => Some(<i32 as Value>::decode(decoder)?),
+                _ => return Err(invalid("invalid optional integer tag")),
+            }),
+            Self::OptionalU32 => Field::OptionalU32(match decoder.u8()? {
+                0 => None,
+                1 => Some(<u32 as Value>::decode(decoder)?),
+                _ => return Err(invalid("invalid optional integer tag")),
+            }),
+            Self::OptionalI64 => Field::OptionalI64(match decoder.u8()? {
+                0 => None,
+                1 => Some(<i64 as Value>::decode(decoder)?),
+                _ => return Err(invalid("invalid optional integer tag")),
+            }),
+            Self::OptionalU64 => Field::OptionalU64(match decoder.u8()? {
+                0 => None,
+                1 => Some(<u64 as Value>::decode(decoder)?),
+                _ => return Err(invalid("invalid optional integer tag")),
+            }),
+            Self::Bytes | Self::Opaque => {
+                let length = usize::try_from(decoder.u32()?)
+                    .map_err(|_| invalid("row byte length exceeds address space"))?;
+                let bytes = decoder.take(length)?;
+                if matches!(self, Self::Bytes) {
+                    Field::Bytes(bytes)
+                } else {
+                    Field::Opaque(Opaque::Encoded(bytes, decoder.format))
+                }
+            }
+            Self::U32List => {
+                let count = decoder.count(4)?;
+                Field::U32List(List::Encoded(decoder.take(count * 4)?))
+            }
+            Self::U64List => {
+                let count = decoder.count(8)?;
+                Field::U64List(List::Encoded(decoder.take(count * 8)?))
+            }
+        })
+    }
+}
+#[derive(Clone, Copy)]
+pub enum Opaque<'a> {
+    Native(&'a dyn EncodeValue),
+    Encoded(&'a [u8], u16),
+}
+impl Opaque<'_> {
+    pub fn encoded_bytes(self) -> io::Result<usize> {
+        allocation::add(
+            4,
+            match self {
+                Self::Encoded(bytes, _) => bytes.len(),
+                Self::Native(value) => value.encoded_bytes()?,
+            },
+        )
+    }
+    pub fn encode(self, output: &mut Vec<u8>) -> io::Result<()> {
+        allocation::reserve(output, self.encoded_bytes()?)?;
+        self.encode_reserved(output)
+    }
+    pub fn encode_reserved(self, output: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Encoded(bytes, _) => put_bytes(output, bytes),
+            Self::Native(value) => {
+                let prefix = output.len();
+                output.extend_from_slice(&0_u32.to_le_bytes());
+                value.encode_value_reserved(output)?;
+                let length = u32::try_from(output.len() - prefix - 4)
+                    .map_err(|_| invalid("structured field exceeds u32"))?;
+                output[prefix..prefix + 4].copy_from_slice(&length.to_le_bytes());
+                Ok(())
+            }
+        }
+    }
+}
+pub enum Change<'a> {
+    Number(i128),
+    Optional(Option<i128>),
+    Bytes(&'a [u8]),
+    U32List(List<'a, u32>),
+    U64List(List<'a, u64>),
+    Opaque(Opaque<'a>),
+}
+impl<'a> Change<'a> {
+    pub fn encode(&self, output: &mut Vec<u8>) -> io::Result<()> {
+        let bytes = match self {
+            Self::Bytes(value) => allocation::add(4, value.len())?,
+            Self::U32List(value) => value.encoded_bytes()?,
+            Self::U64List(value) => value.encoded_bytes()?,
+            Self::Opaque(value) => value.encoded_bytes()?,
+            Self::Number(value) | Self::Optional(Some(value)) => {
+                let zigzag = ((*value as u128) << 1) ^ ((*value >> 127) as u128);
+                (128 - zigzag.leading_zeros() as usize).div_ceil(7).max(1)
+                    + usize::from(matches!(self, Self::Optional(_)))
+            }
+            Self::Optional(None) => 1,
+        };
+        allocation::reserve(output, bytes)?;
+        let difference = match self {
+            Self::Number(value) => *value,
+            Self::Optional(Some(value)) => {
+                output.push(1);
+                *value
+            }
+            Self::Optional(None) => {
+                output.push(0);
+                return Ok(());
+            }
+            Self::Bytes(value) => return put_bytes(output, value),
+            Self::U32List(value) => return value.encode(output),
+            Self::U64List(value) => return value.encode(output),
+            Self::Opaque(value) => return value.encode_reserved(output),
+        };
+        let zigzag = ((difference as u128) << 1) ^ ((difference >> 127) as u128);
+        put_varint(output, zigzag);
+        Ok(())
+    }
+    pub fn apply(self, kind: Kind, previous: Field<'a>) -> io::Result<Field<'a>> {
+        match self {
+            Self::Bytes(value) => Ok(Field::Bytes(value)),
+            Self::U32List(value) => Ok(Field::U32List(value)),
+            Self::U64List(value) => Ok(Field::U64List(value)),
+            Self::Opaque(value) => Ok(Field::Opaque(value)),
+            Self::Optional(None) => match kind {
+                Kind::OptionalI32 => Ok(Field::OptionalI32(None)),
+                Kind::OptionalU32 => Ok(Field::OptionalU32(None)),
+                Kind::OptionalI64 => Ok(Field::OptionalI64(None)),
+                Kind::OptionalU64 => Ok(Field::OptionalU64(None)),
+                _ => Err(invalid("optional change applied to nonoptional field")),
+            },
+            Self::Number(difference) | Self::Optional(Some(difference)) => {
+                let value = previous
+                    .number()?
+                    .checked_add(difference)
+                    .ok_or_else(|| invalid("numeric delta addition overflow"))?;
+                kind.number(value)
+            }
+        }
+    }
+}
+#[derive(Clone, Copy)]
+#[doc(hidden)]
+pub enum Field<'a> {
+    Empty,
+    NotRecorded,
+    U8(u8),
+    I8(i8),
+    U16(u16),
+    I16(i16),
+    U32(u32),
+    I32(i32),
+    U64(u64),
+    I64(i64),
+    Bool(bool),
+    OptionalI32(Option<i32>),
+    OptionalU32(Option<u32>),
+    OptionalI64(Option<i64>),
+    OptionalU64(Option<u64>),
+    Bytes(&'a [u8]),
+    U32List(List<'a, u32>),
+    U64List(List<'a, u64>),
+    Opaque(Opaque<'a>),
+}
+impl<'a> Field<'a> {
+    pub fn recorded_bytes(self) -> io::Result<usize> {
+        match self {
+            Self::Opaque(Opaque::Native(value)) => allocation::add(4, value.recorded_bytes()?),
+            _ => self.encoded_bytes(),
+        }
+    }
+    pub fn encoded_bytes(self) -> io::Result<usize> {
+        match self {
+            Self::U8(_) | Self::I8(_) | Self::Bool(_) => Ok(1),
+            Self::U16(v) => <u16 as Value>::encoded_bytes(&v),
+            Self::I16(v) => <i16 as Value>::encoded_bytes(&v),
+            Self::U32(v) => <u32 as Value>::encoded_bytes(&v),
+            Self::I32(v) => <i32 as Value>::encoded_bytes(&v),
+            Self::U64(v) => <u64 as Value>::encoded_bytes(&v),
+            Self::I64(v) => <i64 as Value>::encoded_bytes(&v),
+            Self::OptionalI32(v) => <Option<i32> as Value>::encoded_bytes(&v),
+            Self::OptionalU32(v) => <Option<u32> as Value>::encoded_bytes(&v),
+            Self::OptionalI64(v) => <Option<i64> as Value>::encoded_bytes(&v),
+            Self::OptionalU64(v) => <Option<u64> as Value>::encoded_bytes(&v),
+            _ => self.encoded_bound(),
+        }
+    }
+    pub fn encoded_bound(self) -> io::Result<usize> {
+        match self {
+            Self::Bytes(bytes) => allocation::add(4, bytes.len()),
+            Self::U32List(values) => values.encoded_bytes(),
+            Self::U64List(values) => values.encoded_bytes(),
+            Self::Opaque(value) => value.encoded_bytes(),
+            Self::U8(_) | Self::I8(_) => Ok(2),
+            Self::U16(_) | Self::I16(_) => Ok(3),
+            Self::U32(_) | Self::I32(_) => Ok(5),
+            Self::U64(_) | Self::I64(_) => Ok(10),
+            Self::Bool(_) => Ok(1),
+            Self::OptionalI32(_) | Self::OptionalU32(_) => Ok(6),
+            Self::OptionalI64(_) | Self::OptionalU64(_) => Ok(11),
+            Self::Empty | Self::NotRecorded => Err(invalid("missing or not recorded row field")),
+        }
+    }
+    pub fn number(self) -> io::Result<i128> {
+        Ok(match self {
+            Self::Empty
+            | Self::OptionalI32(None)
+            | Self::OptionalU32(None)
+            | Self::OptionalI64(None)
+            | Self::OptionalU64(None) => 0,
+            Self::U8(value) => i128::from(value),
+            Self::I8(value) => i128::from(value),
+            Self::U16(value) => i128::from(value),
+            Self::I16(value) => i128::from(value),
+            Self::U32(value) => i128::from(value),
+            Self::I32(value) => i128::from(value),
+            Self::U64(value) => i128::from(value),
+            Self::I64(value) => i128::from(value),
+            Self::Bool(value) => i128::from(u8::from(value)),
+            Self::OptionalI32(Some(value)) => i128::from(value),
+            Self::OptionalU32(Some(value)) => i128::from(value),
+            Self::OptionalI64(Some(value)) => i128::from(value),
+            Self::OptionalU64(Some(value)) => i128::from(value),
+            _ => return Err(invalid("list field used as numeric baseline")),
+        })
+    }
+    pub fn change(self, previous: Self) -> io::Result<Change<'a>> {
+        match self {
+            Self::Bytes(value) => return Ok(Change::Bytes(value)),
+            Self::U32List(value) => return Ok(Change::U32List(value)),
+            Self::U64List(value) => return Ok(Change::U64List(value)),
+            Self::Opaque(value) => return Ok(Change::Opaque(value)),
+            Self::OptionalI32(None)
+            | Self::OptionalU32(None)
+            | Self::OptionalI64(None)
+            | Self::OptionalU64(None) => return Ok(Change::Optional(None)),
+            _ => {}
+        }
+        let difference = self
+            .number()?
+            .checked_sub(previous.number()?)
+            .ok_or_else(|| invalid("numeric delta subtraction overflow"))?;
+        Ok(
+            if matches!(
+                self,
+                Self::OptionalI32(_)
+                    | Self::OptionalU32(_)
+                    | Self::OptionalI64(_)
+                    | Self::OptionalU64(_)
+            ) {
+                Change::Optional(Some(difference))
+            } else {
+                Change::Number(difference)
+            },
+        )
+    }
+    pub fn encode_reserved(self, output: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Opaque(value) => value.encode_reserved(output),
+            value => value.encode(output),
+        }
+    }
+    pub fn encode(self, output: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Empty | Self::NotRecorded => {
+                return Err(invalid("missing or not recorded row field"));
+            }
+            Self::U8(value) => <u8 as Value>::encode_reserved(&value, output)?,
+            Self::I8(value) => <i8 as Value>::encode_reserved(&value, output)?,
+            Self::U16(value) => <u16 as Value>::encode_reserved(&value, output)?,
+            Self::I16(value) => <i16 as Value>::encode_reserved(&value, output)?,
+            Self::U32(value) => <u32 as Value>::encode_reserved(&value, output)?,
+            Self::I32(value) => <i32 as Value>::encode_reserved(&value, output)?,
+            Self::U64(value) => <u64 as Value>::encode_reserved(&value, output)?,
+            Self::I64(value) => <i64 as Value>::encode_reserved(&value, output)?,
+            Self::Bool(value) => <bool as Value>::encode_reserved(&value, output)?,
+            Self::OptionalI32(value) => <Option<i32> as Value>::encode_reserved(&value, output)?,
+            Self::OptionalU32(value) => <Option<u32> as Value>::encode_reserved(&value, output)?,
+            Self::OptionalI64(value) => <Option<i64> as Value>::encode_reserved(&value, output)?,
+            Self::OptionalU64(value) => <Option<u64> as Value>::encode_reserved(&value, output)?,
+            Self::Bytes(value) => put_bytes(output, value)?,
+            Self::U32List(value) => value.encode(output)?,
+            Self::U64List(value) => value.encode(output)?,
+            Self::Opaque(value) => value.encode(output)?,
+        }
+        Ok(())
+    }
+}
+pub trait OpaqueValue: Value + crate::kit::checkpoint::values::CheckpointValue {
+    const RESTORED: bool = false;
+}
+
+#[macro_export]
+#[doc(hidden)]
+macro_rules! opaque_value {
+    ($ty:ty) => {
+        $crate::opaque_value!(@impl [] $ty, false);
+    };
+    (@impl [$($generic:tt)*] $ty:ty, $restored:expr) => {
+        $crate::kit::rows::checkpoint::opaque!(@impl [$($generic)*] $ty);
+        impl $($generic)* $crate::kit::rows::NativeValue for $ty {
+            const HAS_STEPS: bool = <$ty as $crate::kit::value::Value>::HAS_STEPS;
+            const RESTORED: bool = $restored;
+            fn heap_bytes(&self) -> usize {
+                <$ty as $crate::kit::value::Value>::heap_bytes(self)
+            }
+            fn visit_field_gaps(&self, visit: &mut dyn FnMut(&'static str)) {
+                $crate::kit::value::Value::visit_field_gaps(self, visit);
+            }
+            fn round_display(&mut self) {
+                $crate::kit::value::Value::round_display(self);
+            }
+            fn round_to(&mut self, step: $crate::kit::display::Step) {
+                $crate::kit::value::Value::round_to(self, step);
+            }
+            fn to_units(&self, step: $crate::kit::display::Step) -> std::io::Result<Self> {
+                $crate::kit::value::Value::to_units(self, step)
+            }
+            fn from_units(self, step: $crate::kit::display::Step) -> std::io::Result<Self> {
+                $crate::kit::value::Value::from_units(self, step)
+            }
+            fn try_clone(&self) -> std::io::Result<Self> {
+                $crate::kit::value::Value::try_clone(self)
+            }
+            fn field(&self) -> $crate::kit::rows::Field<'_> {
+                $crate::kit::rows::Field::Opaque($crate::kit::rows::Opaque::Native(self))
+            }
+            fn from_field(field: $crate::kit::rows::Field<'_>) -> std::io::Result<Self> {
+                let $crate::kit::rows::Field::Opaque($crate::kit::rows::Opaque::Encoded(bytes, format)) = field else {
+                    return Err($crate::kit::codec::invalid_static("structured field requires encoded native bytes"));
+                };
+                $crate::kit::measurement::count($crate::kit::measurement::Counter::NativeOpaqueBytes, bytes.len());
+                let mut input = $crate::kit::codec::Decoder::new(bytes);
+                input.format = format;
+                let value = <$ty as $crate::kit::value::Value>::decode(&mut input)?;
+                input.finish()?;
+                Ok(value)
+            }
+        }
+    };
+}
+
+macro_rules! opaque_wrapper {
+    ($element:ident [$($generic:tt)+] $wrapper:ty) => {
+        impl <$($generic)+> OpaqueValue for $wrapper {
+            const RESTORED: bool = $element::RESTORED;
+        }
+        opaque_value!(@impl [<$($generic)+>] $wrapper, <Self as OpaqueValue>::RESTORED);
+    };
+}
+
+opaque_wrapper!(T [T: OpaqueValue] Option<T>);
+opaque_wrapper!(T [T: OpaqueValue] Vec<T>);
+opaque_wrapper!(T [T: OpaqueValue, const N: usize] [T; N]);
+opaque_wrapper!(T [T: OpaqueValue] Witnessed<T>);
+opaque_wrapper!(T [T: OpaqueValue] std::sync::Arc<T>);
+
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum List<'a, T> {
+    Native(&'a [T]),
+    Encoded(&'a [u8]),
+}
+
+macro_rules! native_list {
+    ($ty:ty, $width:expr) => {
+        impl List<'_, $ty> {
+            pub fn to_vec(self) -> io::Result<Vec<$ty>> {
+                match self {
+                    Self::Native(values) => allocation::copy_vec(values),
+                    Self::Encoded(bytes) => {
+                        let mut values = allocation::vec(bytes.len() / $width)?;
+                        for value in bytes.chunks_exact($width) {
+                            values.push(<$ty>::from_le_bytes(value.try_into().unwrap()));
+                        }
+                        Ok(values)
+                    }
+                }
+            }
+            pub fn encoded_bytes(self) -> io::Result<usize> {
+                allocation::add(
+                    4,
+                    match self {
+                        Self::Native(values) => allocation::mul(values.len(), $width)?,
+                        Self::Encoded(bytes) => bytes.len(),
+                    },
+                )
+            }
+
+            pub fn encode(self, output: &mut Vec<u8>) -> io::Result<()> {
+                let length = match self {
+                    Self::Native(values) => values.len(),
+                    Self::Encoded(bytes) => bytes.len() / $width,
+                };
+                let count = u32::try_from(length).map_err(|_| invalid("list field exceeds u32"))?;
+                output.extend_from_slice(&count.to_le_bytes());
+                match self {
+                    Self::Native(values) => {
+                        for value in values {
+                            output.extend_from_slice(&value.to_le_bytes());
+                        }
+                    }
+                    Self::Encoded(bytes) => output.extend_from_slice(bytes),
+                }
+                Ok(())
+            }
+        }
+    };
+}
+
+native_list!(u32, 4);
+native_list!(u64, 8);
+
+#[path = "rows/retired.rs"]
+mod retired;
+pub use retired::{
+    Retired, RetiredAccount, RetiredBool, RetiredI32, RetiredI64, RetiredKept, RetiredNested,
+    RetiredOptionalI64, RetiredU8, RetiredU32, RetiredU32List, RetiredU64,
+};
+#[path = "extended_rows.rs"]
+mod extended_rows;
+
+#[path = "modifier_breakdown_rows.rs"]
+mod modifier_breakdown_rows;
+
+#[path = "witnessed.rs"]
+mod witnessed;
+pub use witnessed::*;
+#[path = "equipment_destruction_cause.rs"]
+mod equipment_destruction_cause;
+pub use equipment_destruction_cause::*;
+#[path = "occupation_values.rs"]
+mod occupation_values;
+pub use occupation_values::*;
+#[path = "power_values.rs"]
+mod power_values;
+pub use power_values::*;
+#[path = "variant_values.rs"]
+mod variant_values;
+pub use variant_values::*;
+#[path = "industrial_organisations.rs"]
+mod industrial_organisations;
+#[path = "fuel_demand_values.rs"]
+mod fuel_demand_values;
+#[path = "strategic_action.rs"]
+mod strategic_action;
+pub use strategic_action::*;
+#[path = "division_panel_source.rs"]
+mod division_panel_source;
+pub use division_panel_source::*;
+#[path = "air_power_values.rs"]
+mod air_power_values;
+pub use air_power_values::*;
+#[path = "air_history_channels.rs"]
+mod air_history_channels;
+pub use air_history_channels::*;
+#[path = "shared_rows.rs"]
+mod shared_rows;
+pub use shared_rows::*;
+#[path = "attack_inputs.rs"]
+mod attack_inputs;
+pub use attack_inputs::*;
+#[path = "unit_combat_references.rs"]
+mod unit_combat_references;
+pub use unit_combat_references::*;
+#[path = "political_runtime.rs"]
+mod political_runtime;
+pub use political_runtime::*;
+#[path = "selected_routes.rs"]
+mod selected_routes;
+pub use selected_routes::*;
+#[path = "railway_inputs.rs"]
+mod railway_inputs;
+pub use railway_inputs::*;
+#[path = "naval_modifier_trees.rs"]
+mod naval_modifier_trees;
+pub use naval_modifier_trees::*;
+#[path = "sunk_ship.rs"]
+mod sunk_ship;
+pub use sunk_ship::*;
+#[path = "division_templates.rs"]
+mod division_templates;
+pub use division_templates::*;
+#[path = "unit_supply.rs"]
+mod unit_supply;
+pub use unit_supply::*;
+#[path = "zero_subject.rs"]
+mod zero_subject;
+pub use zero_subject::*;
+
+#[cfg(any(test, feature = "capture", feature = "test-support"))]
+pub mod capture;
+pub mod ops;
+pub use ops::{RowOps, TableRow};
+pub(crate) mod edit;
+#[cfg(test)]
+mod reference;
+#[cfg(test)]
+mod edit_tests;
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub mod test_rows;

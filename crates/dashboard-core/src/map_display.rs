@@ -1,11 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 pub mod option_defaults {
-    use content_reader_settings::settings::MapOptions;
-    pub const DAY_NIGHT: bool = MapOptions::DEFAULT.day_night;
-    pub const ALLIED_PLANS: bool = MapOptions::DEFAULT.allied_plans;
-    pub const COUNTRY_COUNTER_COLOURS: bool = MapOptions::DEFAULT.country_counter_colours;
-    pub const NATO_COUNTERS: bool = MapOptions::DEFAULT.nato_counters;
+    pub const DAY_NIGHT: bool = true;
+    pub const ALLIED_PLANS: bool = false;
+    pub const COUNTRY_COUNTER_COLOURS: bool = false;
+    pub const NATO_COUNTERS: bool = false;
     pub const FOG: bool = true;
     pub const PLAYER_COUNTERS: bool = false;
     pub const RADAR: bool = false;

@@ -94,7 +94,7 @@ impl LossPlan {
         let manpower = i32::from_le_bytes(header[8..12].try_into().unwrap());
         let equipment = Array::from_header(
             header[20..].try_into().unwrap(),
-            engine_native_parts::equipment_entry::STRIDE,
+            engine_native::equipment_entry::STRIDE,
         )
         .ok_or("land loss pool array invalid")?;
         Ok(Self {
@@ -175,9 +175,9 @@ impl LossPlan {
         for ordinal in 0..self.equipment.count {
             let at = self
                 .equipment
-                .element(ordinal, engine_native_parts::equipment_entry::STRIDE)
+                .element(ordinal, engine_native::equipment_entry::STRIDE)
                 .ok_or("land loss equipment address overflow")?;
-            let entry = engine_native_parts::equipment_entry::read(memory, base, at, ordinal)?;
+            let entry = engine_native::equipment_entry::read(memory, base, at, ordinal)?;
             put(entry.variant_handle);
             put(entry.amount_raw as u64);
         }
@@ -187,11 +187,11 @@ impl LossPlan {
 
 fn entry_bytes(entries: &mut [LossEntry]) -> Result<&mut [u8], &'static str> {
     const {
-        assert!(std::mem::size_of::<LossEntry>() == engine_native_parts::equipment_entry::STRIDE);
+        assert!(std::mem::size_of::<LossEntry>() == engine_native::equipment_entry::STRIDE);
     }
     let bytes = entries
         .len()
-        .checked_mul(engine_native_parts::equipment_entry::STRIDE)
+        .checked_mul(engine_native::equipment_entry::STRIDE)
         .ok_or("land loss entry bytes overflow")?;
     Ok(unsafe { std::slice::from_raw_parts_mut(entries.as_mut_ptr().cast::<u8>(), bytes) })
 }
@@ -224,10 +224,10 @@ fn authenticate(
     {
         return Err("land loss variant identities unreadable");
     }
-    let expected = engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)
+    let expected = engine_sites::at(base, engine_native::equipment_variant_identity::VTABLE_RVA)
         .ok_or("land loss variant vtable address overflow")?;
     for (entry, identity) in entries.iter_mut().zip(&identities[..count]) {
-        entry.variant = engine_native_parts::equipment_variant_identity::identity_from_header(expected, *identity)?;
+        entry.variant = engine_native::equipment_variant_identity::identity_from_header(expected, *identity)?;
     }
     Ok(())
 }
@@ -265,7 +265,7 @@ mod tests {
             put(
                 &mut bytes,
                 0x900 + n * 16,
-                engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64,
+                engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64,
             );
             put(&mut bytes, 0x908 + n * 16, (n as u64 + 1) << 32 | 70);
         }

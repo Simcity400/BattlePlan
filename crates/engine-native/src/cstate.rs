@@ -255,7 +255,7 @@ pub fn movement_modifier(
         key,
         |root, key| {
             Ok(
-                engine_native_parts::modifier_accumulator::lookup_effective_at(memory, base, root, key)?
+                crate::modifier_accumulator::lookup_effective_at(memory, base, root, key)?
                     .effective,
             )
         },
@@ -437,7 +437,8 @@ fn movement_infrastructure_shared(
     state: usize,
     shared: &mut Option<InfrastructureInputs>,
 ) -> Result<i64, &'static str> {
-    use engine_native_parts::{cbuilding, cbuilding_database, cbuilding_template};
+    use crate::cbuilding;
+    use engine_native_parts::{cbuilding_database, cbuilding_template};
     use crate::cprovince::buildings as cbuilding_status;
     enum Lookup {
         Known(u8),

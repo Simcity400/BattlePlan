@@ -1,4 +1,4 @@
-use engine_sites::Rva;
+use engine_rva::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x029e_ea08);
 pub const SECONDARY_VTABLE_RVA: Rva = Rva(0x029e_ebe0);
 pub const REFERENCE_ENTRY_COUNT: usize = 0x42c;

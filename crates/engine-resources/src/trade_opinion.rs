@@ -14,8 +14,9 @@ use engine_native::{
     },
     cstate,
 };
-use engine_native_parts::modifier_accumulator;
-use engine_native_parts::{cpolitical_party_layout as cpolitical_party, cpolitical_status_layout as cpolitical_status};
+use engine_native::modifier_accumulator;
+use engine_native::cpolitical_party_layout as cpolitical_party;
+use engine_native_parts::cpolitical_status_layout as cpolitical_status;
 use engine_sites::Rva;
 
 const ONE: i64 = 100_000;
@@ -324,7 +325,7 @@ impl<M: Memory> Context<'_, M> {
         if party == 0 {
             return Ok(0);
         }
-        let ideology = ptr(self.memory, party, engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP)?;
+        let ideology = ptr(self.memory, party, engine_native::cpolitical_party_layout::IDEOLOGY_GROUP)?;
         let parties = array(
             self.memory,
             ptr(self.memory, other, COUNTRY_POLITICS)?,
@@ -333,7 +334,7 @@ impl<M: Memory> Context<'_, M> {
         )?;
         for index in 0..parties.count {
             let party = element::<u64>(self.memory, parties, index, 8)? as usize;
-            if ptr(self.memory, party, engine_native_parts::cpolitical_party_layout::IDEOLOGY_GROUP)? == ideology {
+            if ptr(self.memory, party, engine_native::cpolitical_party_layout::IDEOLOGY_GROUP)? == ideology {
                 let popularity = field::<i64>(self.memory, party, cpolitical_party::POPULARITY)?;
                 return Ok(whole(
                     times(popularity, global(self.memory, self.base, IDEOLOGY_FACTOR)?)

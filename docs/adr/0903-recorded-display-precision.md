@@ -10,7 +10,7 @@ Capture rounds before comparing rows, so sub-display changes don't create deltas
 
 Only round the elements a consumer shows at the matching precision. Identifiers, counters, dates, seeds, route increments, full-precision values and inputs to exact decisions keep their original digits. The owner accepted that a derived display can differ from the game's last printed digit near a boundary. The encoder finds the magnitude with unsigned arithmetic. Excluding the sentinel values bounds the rounded intermediate within `u64` and keeps wide division out of the common path.
 
-[Display steps](../../crates/replay-rows/src/display.rs) · [Row encoding](../../crates/replay-rows/src/rows.rs)
+[Display steps](../../crates/replay-data/src/kit/display.rs) · [Row encoding](../../crates/replay-data/src/kit/rows.rs)
 
 ## Store stepped values at the game's display precision
 
@@ -32,4 +32,4 @@ The counter hover prints the effective supply as the larger of the received rati
 
 Where a row holds only the display-stepped supply ratio or grace, decisions proved across the whole display-step preimage interval stand, while intervals straddling an off-grid mod threshold withhold the undecided counter glyph, derived count, or ETA rather than guessing. [Issue #111](https://github.com/Simcity400/BattlePlan/issues/111)
 
-[Division and unit supply layouts](../../crates/replay-rows-land/src/movement.rs) · [Display precision](0903-recorded-display-precision.md#record-display-values-at-their-printed-precision)
+[Division and unit supply layouts](../../crates/replay-data/src/land/movement.rs) · [Display precision](0903-recorded-display-precision.md#record-display-values-at-their-printed-precision)

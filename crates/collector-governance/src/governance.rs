@@ -9,7 +9,7 @@ use engine_allocation::{copy_vec, default_vec, owned_vec, reserve, reserve_push_
 use engine_decisions::cdecision_status;
 use engine_focus::cnational_focus_progress;
 use engine_native_memory::{Memory, walk::Outcome};
-use engine_native_parts::ccombat_tactic;
+use engine_native::ccombat_tactic;
 use engine_native::ccountry;
 use engine_native_politics::{cpolitical_party, cpolitical_status};
 use engine_power_balance::{

@@ -71,9 +71,9 @@ fn fixture() -> Fixture {
     memory.array(0x9800 + csub_unit_definition::DATABASE_VECTOR, 0x9900, 2);
     memory.word(0x9908, 0x4000);
     for (at, token) in [(ARCHETYPE as usize, 71_u32), (OTHER as usize, 72)] {
-        memory.word(at, engine_native_parts::cequipment_type::VTABLE_RVA.0 as u64);
-        memory.put(at + engine_native_parts::cequipment_type::TOKEN, &token.to_le_bytes());
-        memory.0[at + engine_native_parts::cequipment_type::ACTIVE] = 1;
+        memory.word(at, engine_native::cequipment_type::VTABLE_RVA.0 as u64);
+        memory.put(at + engine_native::cequipment_type::TOKEN, &token.to_le_bytes());
+        memory.0[at + engine_native::cequipment_type::ACTIVE] = 1;
     }
     memory
 }

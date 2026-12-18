@@ -1,7 +1,8 @@
 
 use super::*;
 use engine_equipment::cequipment_upgrades_instance;
-use engine_native_parts::{cequipment_module, cequipment_type, cequipment_upgrade};
+use engine_native_parts::{cequipment_module, cequipment_upgrade};
+use engine_native::cequipment_type;
 use engine_native_politics::{equipment_module_entry, equipment_upgrade_entry};
 use replay_data::rows::TableSchema;
 
@@ -107,8 +108,8 @@ impl Writer {
 }
 
 pub(super) fn space(countries: usize, per_country: usize) -> Space {
-    let reference_extent = engine_native_parts::creference_registry::LOW_ROOTS_RVA.0
-        + engine_native_parts::creference_registry::LOW_ROOT_COUNT as usize * 8
+    let reference_extent = engine_native::creference_registry::LOW_ROOTS_RVA.0
+        + engine_native::creference_registry::LOW_ROOT_COUNT as usize * 8
         - cgame_state::SINGLETON_RVA.0;
     let variants = countries * per_country;
     let plans: Vec<(usize, usize)> = (0..variants)
@@ -196,7 +197,7 @@ pub(super) fn space(countries: usize, per_country: usize) -> Space {
         let seed = mix(index as u64 ^ 0x5eed);
         let variant = objects + (index * step % variants) * VARIANT;
         writer.u64(pointers + index * 8, variant as u64);
-        writer.u64(variant, vtable(engine_native_parts::equipment_variant_identity::VTABLE_RVA));
+        writer.u64(variant, vtable(engine_native::equipment_variant_identity::VTABLE_RVA));
         writer.u64(
             variant + cequipment_variant::TYPE,
             (index as u64 + 1) << 32 | u64::from(cequipment_variant::REFERENCE_TYPE),

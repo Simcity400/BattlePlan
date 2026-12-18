@@ -466,10 +466,10 @@ fn context_fixture() -> ContextMemory {
         memory.put(0xa000 + index * 16, &key.to_le_bytes());
         memory.u64(0xa008 + index * 16, (-111_i64 - index as i64) as u64);
     }
-    memory.u64(engine_native_parts::modifier_definition::TABLE_RVA.0, 0x10000);
-    memory.u64(engine_native_parts::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0, 0);
+    memory.u64(engine_native::modifier_definition::TABLE_RVA.0, 0x10000);
+    memory.u64(engine_native::modifier_definition::ELIGIBILITY_CALLBACK_RVA.0, 0);
     memory.put(
-        engine_native_parts::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
+        engine_native::modifier_definition::TRADE_FEATURE_FLAGS_RVA.0,
         &0_u32.to_le_bytes(),
     );
     memory.u64(0x13b8, 0xb000);
@@ -758,7 +758,7 @@ fn width_context_selects_authenticated_leader_raw_modifiers() {
 mod scale {
     use super::*;
     use engine_native::cname_group_member as name;
-    use engine_native_parts::creference_registry as registry;
+    use engine_native::creference_registry as registry;
 
     const ARMY: usize = 0x700;
     const STAT: usize = 0x2c0;

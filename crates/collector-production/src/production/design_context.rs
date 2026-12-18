@@ -165,7 +165,7 @@ fn put_value(
     }
 }
 fn subunit_cost_keys(memory: &impl Memory, base: usize) -> Result<Vec<u32>, &'static str> {
-    use engine_native_parts::csub_unit_definition as definition;
+    use engine_native::csub_unit_definition as definition;
     let vtable = engine_sites::at(base, definition::VTABLE_RVA)
         .ok_or("design sub-unit definition vtable address overflow")? as u64;
     let globals = definition::Database::read(memory, base)?.vector();
@@ -233,7 +233,8 @@ fn archetype_cost_keys(
     pointer: usize,
     keys: &mut Vec<u32>,
 ) -> Result<(), &'static str> {
-    use engine_native_parts::{cequipment_database as database, cequipment_type as equipment_type};
+    use engine_native_parts::cequipment_database as database;
+    use engine_native::cequipment_type as equipment_type;
     let archetypes = pointer
         .checked_add(database::ARCHETYPES)
         .and_then(|at| engine_native_memory::cpdx_array::Array::read(memory, at, database::ARCHETYPE_STRIDE))
@@ -381,7 +382,7 @@ struct Cache {
     owner_key_bytes: usize,
     published_bytes: usize,
     definition_memo_base: usize,
-    definition_memo: Arc<engine_native_parts::modifier_definition::DefinitionMemo>,
+    definition_memo: Arc<engine_native::modifier_definition::DefinitionMemo>,
 }
 static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
 static INVALIDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -683,16 +684,16 @@ impl Cache {
         });
         let flags = definition.identity.classifier_flags;
         engine_allocation::reserve(&mut keys, 1).map_err(|_| "design context allocation failed")?;
-        keys.push(if flags & engine_native_parts::cequipment_type::SHIP_MASK != 0 {
+        keys.push(if flags & engine_native::cequipment_type::SHIP_MASK != 0 {
             REFIT_IC_FACTOR
         } else {
             CONVERSION_SPEED_FACTOR
         });
-        let family = if flags & engine_native_parts::cequipment_type::SHIP_MASK != 0 {
+        let family = if flags & engine_native::cequipment_type::SHIP_MASK != 0 {
             Some(SHIP_COST_FACTOR)
-        } else if flags & engine_native_parts::cequipment_type::TANK_MASK != 0 {
+        } else if flags & engine_native::cequipment_type::TANK_MASK != 0 {
             Some(TANK_COST_FACTOR)
-        } else if flags & engine_native_parts::cequipment_type::PLANE_MASK != 0 {
+        } else if flags & engine_native::cequipment_type::PLANE_MASK != 0 {
             Some(AIR_COST_FACTOR)
         } else {
             None
@@ -711,14 +712,14 @@ impl Cache {
             &mut self.types,
             token,
             definition.archetype_pointer,
-            engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
+            engine_sites::after_strength(engine_native::cequipment_type::DESIGN_COST_MODIFIER),
         )?;
         let cap = immutable_key(
             memory,
             &mut self.production_caps,
             token,
             definition.archetype_pointer,
-            engine_sites::after_strength(engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER),
+            engine_sites::after_strength(engine_native::cequipment_type::PRODUCTION_COST_MAX_MODIFIER),
         )?;
         engine_allocation::reserve(&mut keys, modules.len() + 2)
             .map_err(|_| "design context allocation failed")?;
@@ -760,7 +761,7 @@ impl Cache {
         let reader = country_reader(memory, base);
         if self.definition_memo_base != base {
             self.definition_memo =
-                Arc::new(engine_native_parts::modifier_definition::DefinitionMemo::default());
+                Arc::new(engine_native::modifier_definition::DefinitionMemo::default());
             self.definition_memo_base = base;
         }
         let memo = Arc::clone(&self.definition_memo);
@@ -834,7 +835,7 @@ impl Cache {
             };
             match address {
                 Ok(address) => {
-                    engine_native_parts::modifier_accumulator::requested_effective_many_with_census_memo(
+                    engine_native::modifier_accumulator::requested_effective_many_with_census_memo(
                         memory,
                         base,
                         address,
@@ -1042,7 +1043,7 @@ fn reseed_organisation_owner(
     {
         return Err("design organisation owner has wrong reference kind");
     }
-    let pointer = engine_native_parts::creference_registry::resolve(memory, base, state.design_team)?;
+    let pointer = engine_native::creference_registry::resolve(memory, base, state.design_team)?;
     pointer.map_or(Ok(None), |pointer| {
         organisation_owner_at(memory, base, state.design_team, pointer)
     })
@@ -1133,7 +1134,7 @@ pub(super) fn seed_partitioned(
             if lanes > 1 && dirty_count >= 4 {
                 if cache.definition_memo_base != base {
                     cache.definition_memo =
-                        Arc::new(engine_native_parts::modifier_definition::DefinitionMemo::default());
+                        Arc::new(engine_native::modifier_definition::DefinitionMemo::default());
                     cache.definition_memo_base = base;
                 }
                 cache.refresh_partitioned(lanes, acquire)
@@ -1382,7 +1383,7 @@ pub(super) fn capture_partitioned(
         if lanes > 1 && dirty_count >= 4 {
             if cache.definition_memo_base != base {
                 cache.definition_memo =
-                    Arc::new(engine_native_parts::modifier_definition::DefinitionMemo::default());
+                    Arc::new(engine_native::modifier_definition::DefinitionMemo::default());
                 cache.definition_memo_base = base;
             }
             cache.refresh_partitioned(lanes, acquire)
@@ -1495,7 +1496,7 @@ mod tests {
             if address == cgame_state::SINGLETON_RVA.0 && output.len() == 8 {
                 output.copy_from_slice(&0x1000_u64.to_le_bytes());
                 true
-            } else if address == engine_native_parts::modifier_definition::TABLE_RVA.0
+            } else if address == engine_native::modifier_definition::TABLE_RVA.0
                 && output.len() == 8
             {
                 output.copy_from_slice(&0x14000_u64.to_le_bytes());
@@ -1557,7 +1558,7 @@ mod tests {
             fn copy(&self, address: usize, bytes: &mut [u8]) -> bool {
                 assert_eq!(
                     address,
-                    engine_native_parts::creference_registry::LOW_ROOTS_RVA.0
+                    engine_native::creference_registry::LOW_ROOTS_RVA.0
                         + organisation::REFERENCE_TYPE_ID as usize * 8
                 );
                 assert_eq!(bytes.len(), 8);
@@ -1631,14 +1632,14 @@ mod tests {
             Ok(())
         }
         for key in [
-            kit::EQUIPMENT_TYPE + engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER,
+            kit::EQUIPMENT_TYPE + engine_native::cequipment_type::DESIGN_COST_MODIFIER,
             MODULE + engine_native_parts::cequipment_module::DESIGN_COST_MODIFIER,
         ] {
             let mut bytes = kit::fixture();
             bytes.resize(0x16000, 0);
             for (address, value) in [
                 (
-                    kit::EQUIPMENT_TYPE + engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER,
+                    kit::EQUIPMENT_TYPE + engine_native::cequipment_type::DESIGN_COST_MODIFIER,
                     777_u32,
                 ),
                 (
@@ -1730,7 +1731,8 @@ mod tests {
 
     #[test]
     fn every_country_records_its_brigade_height_and_each_non_zero_sub_unit_module_and_archetype_design_cost_factor() {
-        use engine_native_parts::{cequipment_database, cequipment_module, cequipment_type, csub_unit_definition as definition};
+        use engine_native_parts::{cequipment_database, cequipment_module};
+        use engine_native::{cequipment_type, csub_unit_definition as definition};
         const DATABASE: usize = 0x16000;
         const GLOBALS: usize = 0x16100;
         const UNITS: [(usize, u32, u32); 3] = [(0x17000, 7, 3), (0x18000, 0, 9), (0x19000, 8, 4)];
@@ -1890,10 +1892,10 @@ mod tests {
     fn a_design_demands_its_archetypes_production_cost_cap_only_when_the_archetype_has_one() {
         let mut bytes = vec![0; 0x2000];
         for (archetype, cost) in [(0x1000, 777_u32), (0x2000, 778)] {
-            let at = archetype - 0x1000 + engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
+            let at = archetype - 0x1000 + engine_native::cequipment_type::DESIGN_COST_MODIFIER;
             bytes[at..at + 4].copy_from_slice(&cost.to_le_bytes());
         }
-        let cap = engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER;
+        let cap = engine_native::cequipment_type::PRODUCTION_COST_MAX_MODIFIER;
         bytes[cap..cap + 4].copy_from_slice(&0x2c5_u32.to_le_bytes());
         let world = World {
             bytes,
@@ -1904,7 +1906,7 @@ mod tests {
                 id,
                 creator_link: 5_000,
                 archetype_token: token,
-                classifier_flags: engine_native_parts::cequipment_type::SHIP_MASK,
+                classifier_flags: engine_native::cequipment_type::SHIP_MASK,
                 ..Default::default()
             },
             archetype_pointer: archetype,
@@ -2112,7 +2114,7 @@ fn seed_operands(cache: &mut Cache, parts: &mut [CountryPart], memory: &impl Mem
                         &mut seed.cache.types,
                         input.definition.identity.archetype_token,
                         input.definition.archetype_pointer,
-                        engine_sites::after_strength(engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER),
+                        engine_sites::after_strength(engine_native::cequipment_type::DESIGN_COST_MODIFIER),
                     )?;
                     seed_operand(
                         memory,
@@ -2120,7 +2122,7 @@ fn seed_operands(cache: &mut Cache, parts: &mut [CountryPart], memory: &impl Mem
                         &mut seed.cache.production_caps,
                         input.definition.identity.archetype_token,
                         input.definition.archetype_pointer,
-                        engine_sites::after_strength(engine_native_parts::cequipment_type::PRODUCTION_COST_MAX_MODIFIER),
+                        engine_sites::after_strength(engine_native::cequipment_type::PRODUCTION_COST_MAX_MODIFIER),
                     )?;
                     for module in &seed.modules[input.modules.clone()] {
                         seed_operand(
@@ -2322,7 +2324,7 @@ pub struct CountryPart {
     owners: Vec<(u32, u32)>,
     modifiers: Vec<rows::DesignCountryModifierRow>,
     templates: Vec<rows::DesignCountryTemplatesRow>,
-    memo: Option<(usize, Arc<engine_native_parts::modifier_definition::DefinitionMemo>)>,
+    memo: Option<(usize, Arc<engine_native::modifier_definition::DefinitionMemo>)>,
     failure: Option<&'static str>,
     complete: bool,
 }
@@ -2359,7 +2361,7 @@ impl CountryPart {
         let memo = match &self.memo {
             Some((memo_base, shared)) if *memo_base == base => &**shared,
             _ => {
-                fallback_memo = engine_native_parts::modifier_definition::DefinitionMemo::default();
+                fallback_memo = engine_native::modifier_definition::DefinitionMemo::default();
                 &fallback_memo
             }
         };
@@ -2420,7 +2422,7 @@ impl CountryPart {
             };
             match address {
                 Ok(address) => {
-                    engine_native_parts::modifier_accumulator::requested_effective_many_with_census_memo(
+                    engine_native::modifier_accumulator::requested_effective_many_with_census_memo(
                         memory,
                         base,
                         address,
@@ -2579,7 +2581,7 @@ mod partition_tests {
             if address == cgame_state::SINGLETON_RVA.0 && output.len() == 8 {
                 output.copy_from_slice(&0x1000_u64.to_le_bytes());
                 true
-            } else if address == engine_native_parts::modifier_definition::TABLE_RVA.0
+            } else if address == engine_native::modifier_definition::TABLE_RVA.0
                 && output.len() == 8
             {
                 output.copy_from_slice(&0x14000_u64.to_le_bytes());
@@ -2700,7 +2702,7 @@ mod cold_seed_tests {
         for (pointer, offset, value) in [
             (
                 0x1000,
-                engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER,
+                engine_native::cequipment_type::DESIGN_COST_MODIFIER,
                 777u32,
             ),
             (
@@ -2764,7 +2766,7 @@ mod cold_seed_tests {
         let bytes = bytes();
         engine_sites::with_postern_1_20_2(|| {
             let mut updated = bytes.clone();
-            let key = engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
+            let key = engine_native::cequipment_type::DESIGN_COST_MODIFIER;
             updated.copy_within(key..key + 4, key + 8);
             updated[key..key + 4].fill(0);
             let memory = engine_native_memory::memory::SliceMemory { base: 0x1000, bytes: &updated };
@@ -2829,7 +2831,7 @@ mod cold_seed_tests {
     #[test]
     fn conflicting_tokens_use_the_serial_first_pointer_and_missing_parts_do_not_retry() {
         let mut bytes = bytes();
-        let key = engine_native_parts::cequipment_type::DESIGN_COST_MODIFIER;
+        let key = engine_native::cequipment_type::DESIGN_COST_MODIFIER;
         bytes[0x1000 + key..0x1000 + key + 4].copy_from_slice(&888u32.to_le_bytes());
         let memory = engine_native_memory::memory::SliceMemory {
             base: 0x1000,

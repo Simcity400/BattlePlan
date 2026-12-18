@@ -18,10 +18,10 @@ engine-sites.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
 serde = { workspace = true, features = ["derive"] }
-collector-status.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Performance"] }
 
 [dev-dependencies]
+collector-status.workspace = true
 collector-test-support.workspace = true
 
 [lints]

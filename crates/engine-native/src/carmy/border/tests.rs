@@ -1,5 +1,5 @@
 use super::*;
-use engine_native_parts::csub_unit_definition;
+use crate::csub_unit_definition;
 use engine_native_memory::memory::SliceMemory;
 use std::cell::RefCell;
 
@@ -37,11 +37,11 @@ fn packet() -> StatusPacket {
         },
     ]);
     packet.maxima.extend([
-        engine_native_parts::csub_unit_definition::DivisionMaxima {
+        crate::csub_unit_definition::DivisionMaxima {
             pointer: 0x1000,
             ..Default::default()
         },
-        engine_native_parts::csub_unit_definition::DivisionMaxima {
+        crate::csub_unit_definition::DivisionMaxima {
             pointer: usize::MAX,
             ..Default::default()
         },

@@ -9,7 +9,7 @@ use viewer_gpu::camera::MapSize;
 use viewer_gpu::gradient_math::DIVISOR;
 use viewer_gpu::gradient_math::FieldDefines;
 use viewer_gpu::textures::gradient_size;
-use viewer_runtime::profiling::span;
+use viewer_gpu::profiling::span;
 
 use viewer_gpu::gpu_contract::{compute_limits, unsupported};
 

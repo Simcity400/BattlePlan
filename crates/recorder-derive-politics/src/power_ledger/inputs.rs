@@ -59,7 +59,7 @@ pub(super) fn row<R: RowCodec>(hour: &Hour<'_>, table: TableId, slot: u32) -> io
 fn row_of<R: RowCodec>(view: &TableView<'_>, slot: u32) -> io::Result<R> {
     let key = view.key(slot).ok_or_else(|| invalid(format!("Slot {slot} holds no row")))?;
     let format = FormatVersion::CURRENT.version();
-    R::from_wire_fields(key, u64::MAX, &mut |column| replay_frame::frame::field(view, slot, column, format))
+    R::from_wire_fields(key, u64::MAX, &mut |column| recording::columns::field(view, slot, column, format))
 }
 
 pub(super) fn keyed<R: RowCodec>(view: &TableView<'_>, key: u128) -> io::Result<Option<R>> {

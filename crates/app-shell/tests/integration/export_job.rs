@@ -13,7 +13,7 @@ use app_state::map::Place;
 use app_state::session::{Recording, Role};
 use app_state::settings::Settings;
 use scene_text::TextSystem;
-use video_export::schedule::frame_plan::ValidationProfile;
+use video_plan::frame_plan::ValidationProfile;
 use video_export::{FrameKey, Work, WorkerCommand};
 
 const ROLE: &str = "BATTLEPLAN_EXPORT_JOB_TEST_ROLE";
@@ -337,8 +337,8 @@ fn the_gui_job_and_the_command_line_give_equal_frames_for_every_dialog_control_a
         assert_eq!(timed.time, if follow_pinned { TimeMode::Follow } else { TimeMode::Pin(2) }, "the exported panel labels the time it actually reads");
         let plan = app_shell::export::plan(&recipe, &reader).unwrap();
         let frame = plan.still_cursor(Work { job: 30, generation: 1 }).unwrap().next().unwrap().unwrap();
-        match &frame.participant(video_export::schedule::frame_plan::PlacementKey(2)).expect("the pinned widget is in the frame").state {
-            video_export::schedule::frame_plan::ParticipantState::Ready(sample) => sample.source_hour,
+        match &frame.participant(video_plan::frame_plan::PlacementKey(2)).expect("the pinned widget is in the frame").state {
+            video_plan::frame_plan::ParticipantState::Ready(sample) => sample.source_hour,
             other => panic!("the pinned widget is read, not {other:?}"),
         }
     };
@@ -710,7 +710,7 @@ fn a_map_target_and_a_page_target_of_the_same_hours_plan_the_same_frames_under_t
 fn a_recording_gap_draws_dated_cards_on_maps_and_pages_and_the_export_resumes() {
     use app_state::export::LoopFormat;
     use video_export::FrameKeyKind;
-    use video_export::schedule::frame_plan::PreviewTarget;
+    use video_plan::frame_plan::PreviewTarget;
 
     let _serial = common::recording_readers();
     let dir = Scratch::new("gap");

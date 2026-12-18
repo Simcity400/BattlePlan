@@ -607,7 +607,7 @@ fn walk_named_observed(
 ) -> TimedCapture {
     let mut names_used = 0;
     let invalid_reference = if names.is_some() {
-        engine_sites::at(base, engine_native_parts::creference_registry::INVALID_REFERENCE_RVA)
+        engine_sites::at(base, crate::creference_registry::INVALID_REFERENCE_RVA)
             .and_then(|address| read::<u64>(memory, address))
     } else {
         None
@@ -2347,7 +2347,7 @@ fn walk_counter_buffers_with_port_observed<M: Memory, T>(
                             }
                             if let Some(supply) = supply.as_deref_mut() {
                                 row.supply_origins_start = supply.len;
-                                match engine_native_parts::cunit_supply_inputs::capture_buffer(
+                                match crate::cunit_supply_inputs::capture_buffer(
                                     memory,
                                     task.task,
                                     supply.origins.suffix(supply.len),
@@ -2358,7 +2358,7 @@ fn walk_counter_buffers_with_port_observed<M: Memory, T>(
                                                 supply.len += len;
                                                 len
                                             }
-                                            Err(engine_native_parts::cunit_supply_inputs::Failure::OriginsCapacity { required }) => required,
+                                            Err(crate::cunit_supply_inputs::Failure::OriginsCapacity { required }) => required,
                                             Err(_) => 0,
                                         };
                                         supply.required = supply.required.saturating_add(demand);
@@ -2456,7 +2456,7 @@ pub fn read_mission_regions(
             .element(index, 8)
             .and_then(|at| read::<u64>(memory, at))
             .ok_or("fleet mission region pointer unreadable")?;
-        let id = engine_native_parts::cstrategic_region::id(memory, base, pointer as usize)?
+        let id = crate::cstrategic_region::id(memory, base, pointer as usize)?
             .ok_or("fleet mission region is null")?;
         output.push(id);
     }

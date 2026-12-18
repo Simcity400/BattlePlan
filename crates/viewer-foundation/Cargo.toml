@@ -12,6 +12,8 @@ test = false
 bench = false
 
 [dependencies]
+dashboard-tables.workspace = true
+engine-reference-values.workspace = true
 content-reader-defines.workspace = true
 content-reader-gui.workspace = true
 content-reader-key-names.workspace = true
@@ -22,13 +24,12 @@ content-reader-military.workspace = true
 content-reader-parser.workspace = true
 content-reader-politics.workspace = true
 content-reader-script.workspace = true
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 content-reader-gfx.workspace = true
 content-reader-image.workspace = true
 content-reader-localisation.workspace = true
 content-reader-regions.workspace = true
 content-reader-states.workspace = true
-content-reader-unit-path.workspace = true
 dashboard-core.workspace = true
 dashboard-text.workspace = true
 engine-executable.workspace = true

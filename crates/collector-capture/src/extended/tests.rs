@@ -163,15 +163,22 @@ pub(super) fn stage_fixture_late(
         memory,
         base,
         game_state,
-        captured.unit_inputs.as_deref(),
+        captured
+            .unit_inputs
+            .as_deref()
+            .map_or(&[], collector_divisions::division_census::UnitInputs::seeds),
+        captured.unit_inputs.as_deref().map_or(
+            collector_extended_support::outcomes::MISSING,
+            collector_divisions::division_census::UnitInputs::outcome,
+        ),
         &packs.orders,
     );
     captured.late_ticks = Some(packs.ticks);
     captured.swap_late(&mut packs, orders);
     captured.late_spare = Some(packs);
     captured
-        .plans
-        .install_order_transport(&mut captured.division_presentation);
+        .division_presentation
+        .install_order_transport(captured.plans.order_execution());
 }
 
 #[test]

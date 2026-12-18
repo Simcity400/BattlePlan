@@ -1,6 +1,6 @@
 use engine_native_memory::{Memory, read};
 use engine_allocation as allocation;
-use engine_native_parts::cequipment_type as equipment;
+use engine_native::cequipment_type as equipment;
 
 #[derive(Default)]
 pub struct VolunteerAir {
@@ -44,7 +44,7 @@ impl VolunteerAir {
             match class {
                 Ok(true) => {
                     let amount = i64::from_le_bytes(
-                        row[engine_native_parts::allocation_equipment_row::AMOUNT..super::ROW]
+                        row[engine_native::allocation_equipment_row::AMOUNT..super::ROW]
                             .try_into()
                             .unwrap(),
                     );
@@ -108,7 +108,7 @@ mod tests {
     fn allocation(pointer: usize, amount: i64) -> [u8; super::super::ROW] {
         let mut row = [0; super::super::ROW];
         row[..8].copy_from_slice(&(pointer as u64).to_le_bytes());
-        row[engine_native_parts::allocation_equipment_row::AMOUNT..].copy_from_slice(&amount.to_le_bytes());
+        row[engine_native::allocation_equipment_row::AMOUNT..].copy_from_slice(&amount.to_le_bytes());
         row
     }
     #[test]

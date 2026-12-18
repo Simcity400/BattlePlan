@@ -37,31 +37,6 @@ pub struct Speeds {
 }
 
 impl CameraLaw {
-    pub fn load(
-        defines: &content_reader_defines::defines::Defines,
-        settings: &content_reader_settings::settings::SettingsKeys,
-    ) -> io::Result<Self> {
-        use content_reader_settings::settings::constructed;
-        let setting = |key: &str, constructed: f32| -> io::Result<f32> {
-            settings
-                .f32_or_constructed(&[key], constructed)
-                .ok_or_else(|| invalid(format!("settings.txt {key} is not a number")))
-        };
-        Ok(Self::new(
-            Self::content_defines(defines)?,
-            Speeds {
-                zoom_speed: setting("zoom_speed", constructed::ZOOM_SPEED)?,
-                camera_speed: setting("camera_speed", constructed::CAMERA_SPEED)?,
-                scroll_speed: setting("scroll_speed", constructed::SCROLL_SPEED)?,
-                edge_scrolling: settings
-                    .bool_or_constructed(&["corner_scrolling"], constructed::CORNER_SCROLLING)
-                    .ok_or_else(|| {
-                        invalid("settings.txt corner_scrolling is not yes or no".to_owned())
-                    })?,
-            },
-        ))
-    }
-
     pub fn content_defines(defines: &content_reader_defines::defines::Defines) -> io::Result<[f32; 4]> {
         let define = |section: &str, key: &str| -> io::Result<f32> {
             let value = defines.number(section, key)? as f32;

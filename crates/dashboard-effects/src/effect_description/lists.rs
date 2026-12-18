@@ -560,7 +560,7 @@ impl<'c> Renderer<'_, 'c, '_> {
             {
                 integer(value).to_string()
             } else {
-                content_reader_parser::fixed5::fixed5_to_string(self.scoped_value(value, scopes)?, -1)
+                game_base::fixed5::fixed5_to_string(self.scoped_value(value, scopes)?, -1)
             };
             parameters.entry(name.to_vec()).or_insert(value);
         }

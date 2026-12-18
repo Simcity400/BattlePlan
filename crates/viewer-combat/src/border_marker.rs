@@ -249,7 +249,7 @@ pub(super) fn append(
     let loc = &static_content.localisation;
     let icons = static_content.assets.as_ref();
     let flags = super::binding::flags(static_content, frame).map_err(|error| error.to_string())?;
-    let names = content_reader_country_names::country_names::CountryNames::read(frame, loc);
+    let names = replay_country_names::read(frame, loc);
     let country = |raw: i32, transfer: bool| {
         let name = names.name(canonical(raw, links)?)?;
         let flag = super::binding::country_flag(&flags, raw as u32)?;

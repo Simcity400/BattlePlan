@@ -4,7 +4,7 @@ use collector_observers::{
 };
 use engine_native_memory::{Memory, read};
 use engine_native::ccountry;
-use engine_native_parts::{modifier_accumulator, modifier_definition::NamedKey};
+use engine_native::{modifier_accumulator, modifier_definition::NamedKey};
 use engine_native_politics::modifier_breakdown;
 use engine_native_intelligence::operative_missions;
 use replay_data::rows::{OperativeEffect, OperativeEffectModifier};

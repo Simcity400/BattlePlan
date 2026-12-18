@@ -1,7 +1,7 @@
 use super::*;
 use std::cell::Cell;
 use engine_native_memory::memory::SliceMemory;
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 
 const BASE: usize = 0x1000;
 const ENTRIES: usize = 0x1100;
@@ -131,7 +131,7 @@ fn model_source() -> (Source, cship::Row) {
     source.put(bank + 8, &i64::MIN.to_le_bytes());
     source.put(
         variant,
-        &(engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes(),
+        &(engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64).to_le_bytes(),
     );
     source.put(
         variant + 8,
@@ -248,7 +248,8 @@ fn only_current_country_authentication_is_forwarded_for_matching_context() {
 struct OptionalModelSource(Source);
 impl OptionalModelSource {
     fn new() -> (Self, cship::Row) {
-        use engine_native_parts::{cequipment_database, cequipment_type};
+        use engine_native_parts::cequipment_database;
+        use engine_native::cequipment_type;
         use engine_native::cequipment_variant;
         use engine_native_memory::msvc_string;
         let (source, row) = model_source();
@@ -284,7 +285,7 @@ impl OptionalModelSource {
         source.put(list + 8, &(definition as u64).to_le_bytes());
         source.put(
             BASE + cship::SUBUNIT_DEFINITION,
-            &(engine_native_parts::csub_unit_definition::VTABLE_RVA.0 as u64).to_le_bytes(),
+            &(engine_native::csub_unit_definition::VTABLE_RVA.0 as u64).to_le_bytes(),
         );
         source.put(BASE + cship::SUBUNIT_INDEX, &i32::MIN.to_le_bytes());
         for (offset, value) in [
@@ -478,7 +479,8 @@ mod fleet {
         ctask_force,
         cunit,
     };
-    use engine_native_parts::{cequipment_database, cequipment_type, csub_unit_definition};
+    use engine_native_parts::cequipment_database;
+    use engine_native::{cequipment_type, csub_unit_definition};
 
     pub(super) const IMAGE: usize = 0x1_4000_0000;
     pub(super) const LOW: usize = 0x1_0000;
@@ -572,7 +574,7 @@ mod fleet {
         }
         put(DOCTRINE, &word(DOCTRINE));
         put(DOCTRINE + 0x19, &[1]);
-        put(VARIANT, &word(IMAGE + engine_native_parts::equipment_variant_identity::VTABLE_RVA.0));
+        put(VARIANT, &word(IMAGE + engine_native::equipment_variant_identity::VTABLE_RVA.0));
         put(
             VARIANT + 8,
             &((1_u64 << 32) | u64::from(cequipment_variant::REFERENCE_TYPE)).to_le_bytes(),
@@ -1065,7 +1067,7 @@ fn a_touched_ship_with_unchanged_bytes_carries_again() {
         capture.rows.rows[..fleet::SHIPS].to_vec()
     };
     let fresh = hour(&world);
-    world.low[fleet::DEFINITION + engine_native_parts::cequipment_type::HULL_SPRITE - fleet::LOW] = b'w';
+    world.low[fleet::DEFINITION + engine_native::cequipment_type::HULL_SPRITE - fleet::LOW] = b'w';
     drop(watches.notify(fleet::ship(3), 0));
     assert_eq!(
         hour(&world),
@@ -1547,7 +1549,7 @@ mod carry_cost_bench {
             {
                 return false;
             }
-            if address == fleet::IMAGE + engine_native_parts::modifier_definition::TABLE_RVA.0
+            if address == fleet::IMAGE + engine_native::modifier_definition::TABLE_RVA.0
                 && output.len() == 8
             {
                 output.copy_from_slice(&(self.table as u64).to_le_bytes());

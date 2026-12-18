@@ -1,6 +1,6 @@
 
 use engine_native_memory::{Memory, read as read_native};
-use engine_native_parts::modifier_accumulator;
+use engine_native::modifier_accumulator;
 use engine_sites::Rva;
 
 pub const CARRIER_STANCE: usize = 0x4ec;
@@ -65,10 +65,10 @@ pub fn read(
     {
         return Err("map air base handle mismatch");
     }
-    if pointer(memory, air_base, engine_native_air::cair_base::STATE)? != 0 {
+    if pointer(memory, air_base, engine_native_parts::cair_base_layout::STATE)? != 0 {
         return Ok(Some(Row::default()));
     }
-    let carrier = field::<i32>(memory, air_base, engine_native_air::cair_base::KIND)? != 1;
+    let carrier = field::<i32>(memory, air_base, engine_native_parts::cair_base_layout::KIND)? != 1;
 
     let ship_handle = field::<u64>(memory, air_base, engine_native_parts::cair_base_layout::HOST_REFERENCE)?;
     if ship_handle == 0 {
@@ -77,7 +77,7 @@ pub fn read(
     if ship_handle as u32 != engine_native::cship::HANDLE_TYPE {
         return Err("map air carrier host handle invalid");
     }
-    let Some(ship) = engine_native_parts::creference_registry::resolve(memory, base, ship_handle)? else {
+    let Some(ship) = engine_native::creference_registry::resolve(memory, base, ship_handle)? else {
         return Ok(None);
     };
     authenticate(memory, base, ship, engine_native::cship::VTABLE_RVA)?;
@@ -126,7 +126,7 @@ pub fn read(
     let leader_handle = field::<u64>(memory, fleet, FLEET_LEADER_REFERENCE)?;
     let leader_modifier = if leader_handle == 0 {
         engine_native_memory::modifier_cache::Value::default()
-    } else if let Some(leader) = engine_native_parts::creference_registry::resolve(memory, base, leader_handle)? {
+    } else if let Some(leader) = engine_native::creference_registry::resolve(memory, base, leader_handle)? {
         authenticate(memory, base, leader, engine_native_parts::cnavy_leader::VTABLE_RVA)?;
         if engine_native::cunit_leader::handle(memory, base, leader)? != leader_handle {
             return Err("map air carrier leader handle mismatch");
@@ -160,17 +160,15 @@ fn location_region(
     if region == 0 {
         return Ok(None);
     }
-    authenticate(memory, base, region, engine_native_parts::cstrategic_region::VTABLE_RVA)?;
-    field(memory, region, engine_native_parts::cstrategic_region::ID).map(Some)
+    authenticate(memory, base, region, engine_native::cstrategic_region::VTABLE_RVA)?;
+    field(memory, region, engine_native::cstrategic_region::ID).map(Some)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native_parts::{
-        creference_registry as registry,
-        reference_bucket as bucket,
-    };
+    use engine_native::creference_registry as registry;
+    use engine_native_parts::reference_bucket as bucket;
     use std::collections::BTreeMap;
 
     const BASE: usize = 0;
@@ -254,8 +252,8 @@ mod tests {
             let mut memory = Self::default();
             memory.q(AIR_BASE, engine_native_parts::cair_base_layout::VTABLE_RVA.0 as u64);
             memory.q(AIR_BASE + engine_native_parts::cair_base_layout::HANDLE, AIR_BASE_HANDLE);
-            memory.q(AIR_BASE + engine_native_air::cair_base::STATE, 0);
-            memory.d(AIR_BASE + engine_native_air::cair_base::KIND, 0);
+            memory.q(AIR_BASE + engine_native_parts::cair_base_layout::STATE, 0);
+            memory.d(AIR_BASE + engine_native_parts::cair_base_layout::KIND, 0);
             memory.q(AIR_BASE + engine_native_parts::cair_base_layout::HOST_REFERENCE, SHIP_HANDLE);
             memory.registry(SHIP_HANDLE, SHIP, SHIP_TABLE, SHIP_BUCKETS);
             memory.q(SHIP, engine_native::cship::VTABLE_RVA.0 as u64);
@@ -308,7 +306,7 @@ mod tests {
     #[test]
     fn rocket_host_keeps_the_leader_modifier_without_stance_or_carrier_backlink() {
         let mut memory = Fixture::full();
-        memory.d(AIR_BASE + engine_native_air::cair_base::KIND, 1);
+        memory.d(AIR_BASE + engine_native_parts::cair_base_layout::KIND, 1);
         memory.q(SHIP + engine_native::cship::CARRIER_AIR_BASE, 0);
         let row = read(&memory, BASE, AIR_BASE, AIR_BASE_HANDLE)
             .unwrap()
@@ -384,8 +382,8 @@ mod tests {
             (Some(2), None)
         );
         memory.q(PROVINCE + engine_native::cprovince::STRATEGIC_REGION, REGION as u64);
-        memory.q(REGION, engine_native_parts::cstrategic_region::VTABLE_RVA.0 as u64);
-        memory.d(REGION + engine_native_parts::cstrategic_region::ID, 90);
+        memory.q(REGION, engine_native::cstrategic_region::VTABLE_RVA.0 as u64);
+        memory.d(REGION + engine_native::cstrategic_region::ID, 90);
         let row = read(&memory, BASE, AIR_BASE, AIR_BASE_HANDLE)
             .unwrap()
             .unwrap();

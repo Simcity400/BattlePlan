@@ -31,7 +31,7 @@ fn packet(manpower: usize) -> carmy::StatusPacket {
         },
         manpower,
         thresholds: 3,
-        modifiers: engine_native_parts::modifier_accumulator::SnapshotCapacity {
+        modifiers: crate::modifier_accumulator::SnapshotCapacity {
             nodes: 2,
             entries: 1,
         },

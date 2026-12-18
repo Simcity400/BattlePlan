@@ -1,10 +1,11 @@
 
 use crate::cmodifier;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native_parts::cgame_date;
+use engine_native::cgame_date;
 use engine_native::{cadvisor, ccharacter};
-use engine_native_parts::{cfaction_member_status, creference_registry};
-use engine_native_politics::{cdoctrine_sharing_status, ctechnology_sharing_faction};
+use engine_native::{cfaction_member_status, creference_registry};
+use engine_native::cdoctrine_sharing_status;
+use engine_native::ctechnology_sharing_faction;
 use engine_sites::Rva;
 
 pub const STATUS: usize = engine_native::cfaction::UPGRADE_STATUS;

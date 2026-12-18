@@ -20,6 +20,7 @@ recorder-derive-framework.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+recording.workspace = true
 engine-reference-values.workspace = true
 game-base.workspace = true
 

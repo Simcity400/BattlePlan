@@ -217,7 +217,7 @@ fn repeated_roots_in_one_sample_cannot_certify_two_continuity_segments() {
 
 #[test]
 fn continuity_start_is_scoped_by_actual_branch_and_fresh_reattach_observation() {
-    let mut tracker = replay_frame::branches::BranchTracker::new();
+    let mut tracker = replay_recording::branches::BranchTracker::new();
     tracker.begin_session(7).unwrap();
     let mut windows = Windows::default();
     let mut tables = input(1);
@@ -271,7 +271,7 @@ fn continuity_start_is_scoped_by_actual_branch_and_fresh_reattach_observation() 
         assert!(window.reason.is_empty());
         assert_eq!(window.continuity_start_hour, Some(boundary + 1));
     }
-    let mut resumed = replay_frame::branches::BranchTracker::new();
+    let mut resumed = replay_recording::branches::BranchTracker::new();
     resumed
         .seed_recorded_branch(
             tracker.branch_start(previous).unwrap().clone(),

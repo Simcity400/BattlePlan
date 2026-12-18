@@ -1,9 +1,6 @@
 use super::*;
-use engine_native_parts::{
-    carmy_group,
-    creference_registry as registry,
-    reference_bucket as bucket,
-};
+use engine_native_parts::{carmy_group, reference_bucket as bucket};
+use crate::creference_registry as registry;
 use crate::corders_group::Root;
 use engine_native_memory::walk::Outcome;
 use std::collections::BTreeMap;
@@ -88,7 +85,7 @@ impl Image {
     }
     fn date(&mut self, address: usize, hour: i32) {
         self.bytes(address, &[0; 24]);
-        self.u64(address, (BASE + cgame_date::VTABLE_RVA.0) as u64);
+        self.u64(address, (BASE + engine_native_parts::cgame_date_layout::VTABLE_RVA.0) as u64);
         self.i32(address + cgame_date::DATE_BASE, hour);
     }
 }

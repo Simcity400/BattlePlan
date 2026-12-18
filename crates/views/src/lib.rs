@@ -18,6 +18,7 @@ pub mod pairs;
 pub mod series;
 pub mod stamp;
 pub mod table;
+pub mod totals;
 pub mod window;
 
 use std::fmt;

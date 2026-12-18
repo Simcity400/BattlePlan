@@ -38,7 +38,7 @@ pub const COMPLETION_COUNTRY_NEGATIVE: &str = "raid completion country handle ne
 pub const COMPLETION_COUNTRY_UNLINKED: &str = "raid completion country handle unlinked";
 pub const COMPLETION_COUNTRY_OUT_OF_RANGE: &str = "raid completion country handle outside country table";
 
-use engine_native_memory::{Memory, cgame_date, cpdx_array::Array};
+use engine_native_memory::{Memory, cpdx_array::Array};
 use engine_native::ccountry;
 use crate::{ccountry_raid_status, craid_source, craid_target};
 
@@ -177,8 +177,8 @@ pub(crate) fn read_row(
         .try_into()
         .unwrap();
     let (end_hour, end_hour_refusal) = match (
-        engine_sites::at(base, cgame_date::VTABLE_RVA),
-        engine_sites::at(base, cgame_date::PERSISTENT_VTABLE_RVA),
+        engine_sites::at(base, engine_native_parts::cgame_date_layout::VTABLE_RVA),
+        engine_sites::at(base, engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA),
     ) {
         _ if !end_readable => (None, Some(END_DATE_UNREADABLE)),
         (Some(primary), Some(persistent)) => match tail[END_PRESENT - DETECTED] {

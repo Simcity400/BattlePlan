@@ -16,7 +16,7 @@ pub struct World {
 impl World {
     pub fn new(count: usize) -> Self {
         let variants = (0..count)
-            .map(|n| [engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64, ((n as u64 + 1) << 32) | 70])
+            .map(|n| [engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64, ((n as u64 + 1) << 32) | 70])
             .collect::<Vec<_>>();
         let mut out = Self {
             combat: vec![0; cland_combat::DURATION + 4],

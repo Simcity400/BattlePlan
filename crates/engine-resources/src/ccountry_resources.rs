@@ -1,3 +1,4 @@
+pub use engine_native_parts::ccountry_resources_layout::*;
 
 use engine_native_memory::{
     Memory,
@@ -9,31 +10,6 @@ use engine_native_memory::{
 };
 use engine_native::ccountry::{self, Ahead};
 use crate::{cstrategic_resource, cstrategic_resource_pool};
-use engine_sites::Rva;
-
-pub const VTABLE_RVA: Rva = Rva(0x29d8f00);
-pub const OWNER: usize = 0x20;
-pub const PRODUCED_POOL: usize = 0x28;
-pub const ADJUSTMENT_POOL: usize = 0xd8;
-pub const IMPORTED_POOL: usize = 0x188;
-pub const USED_POOL: usize = 0x238;
-pub const SPECIAL_USED_VALUES: usize = 0x240;
-pub const TO_EXPORT_POOL: usize = 0x450;
-pub const BASE_EXPORT_POOL: usize = 0x500;
-pub const EXPORTED_POOL: usize = 0x5b0;
-pub const RESOURCE_ORIGINS: usize = 0x710;
-pub const BUILDING_RESOURCE_OVERRIDES: usize = 0x7a0;
-pub const OVERRIDE_STRIDE: usize = 0x20;
-pub const OVERRIDE_BUILDING: usize = 0x00;
-pub const OVERRIDE_RESOURCES: usize = 0x08;
-pub const OVERRIDE_RESOURCE_STRIDE: usize = 0x10;
-pub const EXPORT_BUCKETS: usize = 0x728;
-pub const EXPORT_BUCKET_STRIDE: usize = 0x18;
-pub const IMPORT_ROUTES: usize = 0x740;
-pub const DELIVERY_ROUTES: usize = 0x788;
-
-pub const SPECIAL_TOTAL_POOL: usize = 0x2e8;
-pub const PRODUCTION_LINE_POOL: usize = 0x398;
 
 const POOLS: [usize; 9] = [
     PRODUCED_POOL,

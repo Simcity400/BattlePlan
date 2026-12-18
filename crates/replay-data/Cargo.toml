@@ -8,50 +8,25 @@ license.workspace = true
 
 [lib]
 doctest = false
-test = false
 bench = false
 
 [features]
-capture = ["replay-rows/capture"]
-test-support = [
-    "capture",
-    "replay-rows-intelligence/test-support",
-    "replay-rows-politics/test-support",
-    "replay-rows-projects/test-support",
-    "replay-rows-economy/test-support",
-    "replay-rows-world/test-support",
-    "replay-rows-events/test-support",
-    "replay-rows-air/test-support",
-    "replay-rows-naval/test-support",
-    "replay-rows-weather/test-support",
-    "replay-rows-land/test-support",
-    "replay-rows-presentation/test-support",
-    "replay-rows-wars/test-support",
-    "replay-rows-derived/test-support",
-]
+capture = []
+test-support = ["capture"]
 
 [dependencies]
-replay-rows-economy.workspace = true
-game-base.workspace = true
-replay-rows-projects.workspace = true
-replay-rows-intelligence.workspace = true
-replay-rows-politics.workspace = true
-replay-rows.workspace = true
-replay-rows-world.workspace = true
-replay-rows-events.workspace = true
-replay-rows-air.workspace = true
-replay-rows-naval.workspace = true
-replay-rows-weather.workspace = true
-replay-rows-land.workspace = true
-replay-rows-presentation.workspace = true
-replay-rows-wars.workspace = true
-replay-rows-derived.workspace = true
-replay-spool.workspace = true
-serde = { workspace = true, features = ["derive"] }
 crc32fast = "1"
 engine-allocation.workspace = true
 engine-reference-values.workspace = true
+game-base.workspace = true
 replay-identity.workspace = true
+serde = { workspace = true, features = ["derive"] }
+weather-period.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+replay-data = { workspace = true, features = ["test-support"] }
+serde_json.workspace = true
 
 [lints]
 workspace = true

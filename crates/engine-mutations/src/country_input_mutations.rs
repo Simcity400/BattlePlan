@@ -9,7 +9,7 @@ use engine_native::{
     crelation::{self, status as crelation_status},
     cstate,
 };
-use engine_native_politics::cpolitical_party;
+use engine_native::cpolitical_party_layout as cpolitical_party;
 use crate::{
     cnational_focus_progress,
     cresearch_slot,
@@ -1146,7 +1146,7 @@ pub fn countries(
             memory,
             base,
             first,
-            engine_native_parts::ccountry_manpower::COUNTRY,
+            engine_native::ccountry_manpower::COUNTRY,
         )),
         Receiver::Interception => {
             second as u32 != INTERCEPTION_COLUMN || named(of_country(memory, first))

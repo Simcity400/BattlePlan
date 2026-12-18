@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [dependencies]
+replay-frame.workspace = true
 engine-allocation.workspace = true
 content-reader-defines.workspace = true
 content-reader-gui.workspace = true
@@ -22,7 +23,6 @@ content-reader-parser.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 content-reader-image.workspace = true
 content-reader-raids.workspace = true
-content-reader-settings.workspace = true
 dashboard-core.workspace = true
 wgpu.workspace = true
 job-priority.workspace = true

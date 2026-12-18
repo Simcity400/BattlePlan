@@ -1,5 +1,5 @@
 #[cfg(test)]
-use engine_native_parts::creference_registry;
+use engine_native::creference_registry;
 use super::*;
 #[cfg(test)]
 use engine_native::{cgame_state, cnaval_combat};

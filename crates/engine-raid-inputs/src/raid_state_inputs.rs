@@ -8,16 +8,8 @@ use engine_native_memory::{
     read_slice,
     walk::{Buffer, Outcome},
 };
-use engine_native_parts::{
-    cbuilding,
-    cbuilding_database,
-    cbuilding_template,
-    cdynamic_modifier,
-    modifier_accumulator,
-    modifier_definition::{DefinitionMemo, effective_memo},
-    modifier_entry,
-    supply_companion,
-};
+use engine_native::{cbuilding, cdynamic_modifier, modifier_accumulator, modifier_definition::{DefinitionMemo, effective_memo}};
+use engine_native_parts::{cbuilding_database, cbuilding_template, modifier_entry, supply_companion};
 use engine_native::{
     cprovince::{buildings as cbuilding_status, self},
     ccountry,
@@ -34,7 +26,7 @@ use crate::{
     cstrategic_resource_pool,
     dynamic_modifier_entry,
 };
-use engine_native_land::supply_node;
+use engine_native_parts::supply_node_layout as supply_node;
 
 pub const GLOBAL_FACTOR_KEY: u32 = crate::modifier_keys::STATE_RESOURCES_FACTOR;
 pub const INFRASTRUCTURE_KEY: u32 =

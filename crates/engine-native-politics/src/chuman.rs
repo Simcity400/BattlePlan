@@ -1,5 +1,5 @@
-use engine_native_parts::chuman_layout::{VTABLE_RVA, STRIDE, COUNTRY_TAG};
-pub use engine_native_parts::chuman_layout::{NAME, PLATFORM_USER, PLAYER_KEY, name_is_account};
+use engine_native::chuman_layout::{VTABLE_RVA, STRIDE, COUNTRY_TAG};
+pub use engine_native::chuman_layout::{NAME, PLATFORM_USER, PLAYER_KEY, name_is_account};
 
 use engine_sites::Rva;
 use engine_native_memory::{

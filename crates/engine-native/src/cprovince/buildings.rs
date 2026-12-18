@@ -6,7 +6,7 @@ use engine_native_memory::{
     read,
     walk::Outcome,
 };
-use engine_native_parts::cbuilding;
+use crate::cbuilding;
 use crate::{cgame_state, cprovince, cstate};
 use engine_sites::Rva;
 

@@ -1,7 +1,7 @@
 use crate::controls::{Frame, flight, walker};
 use dashboard_core::protocol::CameraMode;
 use eframe::egui::{self, Rect};
-use viewer_runtime::map_frame::{self, Card, Key, Row};
+use viewer_frame::map_frame::{self, Card, Key, Row};
 
 const CARD_AUTO_HIDE: f64 = 3.0;
 pub(super) const CHOOSE_START: &str = "Choose a spot";

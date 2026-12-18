@@ -1,8 +1,9 @@
 
-use engine_deployment::cdeployment_status;
-use engine_focus::cnational_focus_progress;
+use engine_native_parts::cdeployment_status_layout as cdeployment_status;
+use engine_native_parts::cnational_focus_progress_layout as cnational_focus_progress;
 use engine_allocation as allocation;
-use engine_projects::{nproject_cprogram_status, nproject_cproject};
+use engine_native::nproject_cprogram_status;
+use engine_native_parts::nproject_cproject_layout as nproject_cproject;
 use engine_native_parts::{
     cprovince_railway_info_layout as cprovince_railway_info, crailway_manager_layout as crailway_manager,
 };
@@ -11,8 +12,11 @@ use engine_native_parts::{
     ctechnology_sharing_group_layout as ctechnology_sharing_group,
     ctechnology_status_layout as ctechnology_status, ctechnology_template_layout as ctechnology_template,
 };
-use engine_resources::{ccountry_resources, cresource_origin, resource_map};
-use engine_native_politics::{cdynamic_modifier_container, cworld_threat};
+use engine_native_parts::ccountry_resources_layout as ccountry_resources;
+use engine_native_parts::cresource_origin;
+use engine_native_parts::resource_map_layout as resource_map;
+use engine_native::cdynamic_modifier_container;
+use engine_native::cworld_threat;
 
 pub mod advisor_mutations;
 pub mod advisor_pool_mutations;

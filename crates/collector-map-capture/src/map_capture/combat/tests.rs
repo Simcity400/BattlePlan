@@ -1,5 +1,6 @@
 use super::*;
 use crate::map_capture::{MapCapacities, NoSources};
+use collector_land_events::extended::combat_progress;
 use engine_land_inputs::cstats_observer as stats;
 use engine_native::{
     carmy,

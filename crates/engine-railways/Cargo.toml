@@ -15,11 +15,7 @@ doctest = false
 engine-allocation.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-naval.workspace = true
-engine-native-air.workspace = true
 engine-sites.workspace = true
-engine-equipment.workspace = true
-engine-fixed-layout.workspace = true
 engine-native.workspace = true
 game-base.workspace = true
 

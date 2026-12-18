@@ -123,7 +123,7 @@ fn naval_management_task_controls_keep_independent_refit_designs_and_target() {
     memory.put(TASK + AUTO_REINFORCEMENT, &[0]);
     memory.word(TASK + REFIT_VARIANT, 0);
     memory.word(TASK + REFIT_AFTER_REPAIR, VARIANT as u64);
-    memory.word(VARIANT, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+    memory.word(VARIANT, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
     let design = u64::from(engine_native::cequipment_variant::REFERENCE_TYPE) | (u64::from(u32::MAX) << 32);
     memory.word(VARIANT + engine_native::cequipment_variant::TYPE, design);
     memory.put(TASK + COMPOSITION_TOKEN, &0xfedc_ba98_u32.to_le_bytes());
@@ -172,7 +172,7 @@ fn naval_management_budgets_and_refit_absence_keep_native_signed_values() {
     assert_eq!(max_factories_for_repair(&memory, 0x1000).unwrap(), i32::MIN);
     assert_eq!(repair_dockyards(&memory, 0x2000).unwrap(), (-1, i32::MAX));
     let absent = u64::MAX;
-    memory.word(engine_native_parts::creference_registry::INVALID_REFERENCE_RVA.0, absent);
+    memory.word(engine_native::creference_registry::INVALID_REFERENCE_RVA.0, absent);
     memory.word(0x3000 + SHIP_REFIT_LINE, absent);
     assert_eq!(ship_refit_line(&memory, 0, 0x3000).unwrap(), 0);
     memory.word(0x3000 + SHIP_REFIT_LINE, 71 | (19 << 32));

@@ -2,7 +2,7 @@ use crate::map_views::CounterView;
 use dashboard_core::protocol::CameraMode;
 use std::path::Path;
 use std::sync::OnceLock;
-use viewer_runtime::map_frame::{Cover, Diagnostics, Ended, Frame, Lay, Notices, Over, Picture, Shown};
+use viewer_frame::map_frame::{Cover, Diagnostics, Ended, Frame, Lay, Notices, Over, Picture, Shown};
 use viewer_combat as combat;
 use viewer_engagements::combat_selection::Selection;
 use viewer_gpu::camera::Placement;
@@ -16,20 +16,20 @@ use viewer_gpu::gpu_contract::is_software;
 use viewer_foundation::perspective::Choice;
 use viewer_runtime::presentation::Continuity;
 use viewer_gpu::province_pick::{motion_ground_point, pick, terrain_height};
-use viewer_gpu::ui_scale::PRESENTATION_FILTER;
-use viewer_gpu::ui_scale::Raster;
-use viewer_gpu::ui_scale::Setting;
+use crate::ui_scale::PRESENTATION_FILTER;
+use crate::ui_scale::Raster;
+use crate::ui_scale::Setting;
 use viewer_gpu::ui_scale::extent as ui_scale_extent;
-use viewer_gpu::ui_scale::monitors as ui_scale_monitors;
-use viewer_gpu::ui_scale::monitors_generation;
+use crate::ui_scale::monitors as ui_scale_monitors;
+use crate::ui_scale::monitors_generation;
 use viewer_gpu::ui_scale::points as ui_scale_points;
-use viewer_gpu::ui_scale::refresh_monitors;
+use crate::ui_scale::refresh_monitors;
 use viewer_gpu::ui_scale::to_interface;
 use viewer_runtime::profile_writer::profile_print;
 use viewer_runtime::profile_writer::profiling;
-use viewer_runtime::profiling::hz;
-use viewer_runtime::profiling::laps_line;
-use viewer_runtime::profiling::sweep as profiling_sweep;
+use viewer_gpu::profiling::hz;
+use viewer_gpu::profiling::laps_line;
+use viewer_gpu::profiling::sweep as profiling_sweep;
 use viewer_runtime::retirement::Dropper;
 use viewer_foundation::tooltip_text::Tooltip;
 use viewer_runtime::unit_handle::Unit;
@@ -180,7 +180,7 @@ fn profile_hover_point(
 
 struct Laps {
     enabled: bool,
-    frame_cpu: Option<viewer_runtime::profiling::ThreadSpan>,
+    frame_cpu: Option<viewer_gpu::profiling::ThreadSpan>,
     start: Instant,
     last: Instant,
     outside: f64,
@@ -198,8 +198,8 @@ fn mark_frame_end() {
 impl Laps {
     fn new(waited: Duration) -> Self {
         let enabled = profiling();
-        viewer_runtime::profiling::begin_thread_frame();
-        let frame_cpu = enabled.then(|| viewer_runtime::profiling::thread_span("frame"));
+        viewer_gpu::profiling::begin_thread_frame();
+        let frame_cpu = enabled.then(|| viewer_gpu::profiling::thread_span("frame"));
         let now = Instant::now();
         let outside = FRAME_END
             .lock()
@@ -322,7 +322,7 @@ fn overlay_matches_continuity(
     overlay: (u64, replay_data::BranchId, i32, u32),
     presented: (replay_data::BranchId, i32, Option<&str>),
     current_generation: Option<u64>,
-    gaps: &[replay_frame::branches::Gap],
+    gaps: &[replay_recording::branches::Gap],
 ) -> bool {
     let (ov_gen, ov_branch, ov_hour, ov_ours) = overlay;
     let (branch, hour, viewing) = presented;
@@ -704,7 +704,7 @@ pub struct Viewer {
     full_rendered: Option<FullRenderedKey>,
     overlay_painted_at: Option<viewer_gpu::icon_tracks::Head>,
     pub(crate) chrome_hidden: bool,
-    pub(crate) exported: Option<(f64, video_export::schedule::frame_plan::MotionIntent)>,
+    pub(crate) exported: Option<(f64, video_plan::frame_plan::MotionIntent)>,
     overlay_lookups: Option<(usize, u64, u64)>,
     overlay_installed: u64,
     overlay_checked: u64,
@@ -2176,7 +2176,7 @@ impl Viewer {
         self.held_within(hour, given_up, what, ctx).map(drop)
     }
 
-    fn install_overlay(&mut self, made: viewer_playback::overlay::Made, gaps: &[replay_frame::branches::Gap]) {
+    fn install_overlay(&mut self, made: viewer_playback::overlay::Made, gaps: &[replay_recording::branches::Gap]) {
         let viewer_playback::overlay::Made {
             generation,
             hour,
@@ -2318,7 +2318,7 @@ impl Viewer {
             return Ok(PaintingPlaced::Placed);
         }
         let extent = viewer_native_gui::gui_resources::viewport(pixels, ui_scale);
-        let _span = viewer_runtime::profiling::span("overlay_painting_placed");
+        let _span = viewer_gpu::profiling::span("overlay_painting_placed");
         let batch = self.overlay.as_mut().expect("the batch this frame painted");
         let moved = match self
             .overlay_shifts
@@ -2377,7 +2377,7 @@ impl Viewer {
         };
         match outcome {
             PaintingPlaced::Placed => {
-                if viewer_runtime::profiling::counting()
+                if viewer_gpu::profiling::counting()
                     && let Some(batch) = self.overlay.as_ref()
                 {
                     self.overlay_counted.painted(batch).record();
@@ -2450,7 +2450,7 @@ impl Viewer {
             return Ok(false);
         };
         let extent = viewer_native_gui::gui_resources::viewport(pixels, ui_scale);
-        let _span = viewer_runtime::profiling::span("overlay_move");
+        let _span = viewer_gpu::profiling::span("overlay_move");
         let shift_result = if allow_zoom {
             self.overlay_shifts
                 .move_to_zoom(batch, &placed, &camera, pixels, extent, at, check_anchor())
@@ -2977,7 +2977,7 @@ impl Viewer {
         (!document.playback.recording().records(clock.branch, clock.hour)).then(|| viewer_playback::on_reader::UNRECORDED.to_owned())
     }
 
-    fn follow_continuity(&mut self, gaps: &[replay_frame::branches::Gap]) -> Option<(Continuity, viewer_runtime::presentation::UnitRestart)> {
+    fn follow_continuity(&mut self, gaps: &[replay_recording::branches::Gap]) -> Option<(Continuity, viewer_runtime::presentation::UnitRestart)> {
         let side = self.live_map()?;
         let on = side.on_screen()?;
         let hour = on.drawn.filter(|&hour| crate::playhead_host::whole_picture_drawn(!on.composing, Some(hour), ..))?;
@@ -2991,7 +2991,7 @@ impl Viewer {
         self.present_continuity((branch, hour, viewing), sought, gaps)
     }
 
-    fn present_continuity(&mut self, next: (replay_data::BranchId, i32, Option<String>), sought: bool, gaps: &[replay_frame::branches::Gap]) -> Option<(Continuity, viewer_runtime::presentation::UnitRestart)> {
+    fn present_continuity(&mut self, next: (replay_data::BranchId, i32, Option<String>), sought: bool, gaps: &[replay_recording::branches::Gap]) -> Option<(Continuity, viewer_runtime::presentation::UnitRestart)> {
         use viewer_runtime::presentation::{UnitRestart, continuity, unit_restart};
         if !sought && self.presented.last.as_ref() == Some(&next) {
             return None;
@@ -4097,7 +4097,7 @@ impl Viewer {
             {
                 scene.apply(device, queue, SceneInput::SetFactionHighlight { plan: &restore, strategic_regions: &[], color: color.unwrap_or_default() }).map_err(|why| why.to_string())?;
                 if let Some(side) = self.playhead_map.as_mut() {
-                    side.reassert(&mut viewer_layer_core::layers::Gpu { device, queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: false });
+                    side.reassert(&mut viewer_layer_core::layers::Gpu::<viewer_playback::map_open::Products> { device, queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: false });
                 }
             }
             return Ok(());
@@ -4121,7 +4121,7 @@ impl Viewer {
                 .apply(device, queue, SceneInput::SetFactionHighlight { plan: &restore, strategic_regions: &[], color: color.unwrap_or_default() })
                 .map_err(|why| why.to_string())?;
             if let Some(side) = self.playhead_map.as_mut() {
-                side.reassert(&mut viewer_layer_core::layers::Gpu { device, queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: false });
+                side.reassert(&mut viewer_layer_core::layers::Gpu::<viewer_playback::map_open::Products> { device, queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: false });
             }
         }
         let content = Arc::clone(&document.content);
@@ -4935,7 +4935,7 @@ impl Viewer {
                         let _f1 = initial_load.then(|| viewer_runtime::load_record::stage("frame1.upload"));
                         let upload_start = Instant::now();
                         let gpu_before = shader_pipeline::gpu::stats::peek();
-                        let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: whole_upload };
+                        let mut gpu = viewer_layer_core::layers::Gpu::<viewer_playback::map_open::Products> { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: whole_upload };
                         laps.lap("refresh_before_window_upload");
                         window.upload(&mut gpu);
                         laps.lap("refresh_window_upload");
@@ -5019,7 +5019,7 @@ impl Viewer {
                 let written = self.playhead.map(|head| head.hour).filter(|_| !saved);
                 let install_start = Instant::now();
                 let gpu_before = shader_pipeline::gpu::stats::peek();
-                let mut gpu = viewer_layer_core::layers::Gpu { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: whole_upload };
+                let mut gpu = viewer_layer_core::layers::Gpu::<viewer_playback::map_open::Products> { device: &state.device, queue: &state.queue, scene, content: &document.content, counter_gui: &document.icons.counters.gui, whole: whole_upload };
                 laps.lap("refresh_before_side_install");
                 side.install(&mut gpu, written);
                 laps.lap("refresh_side_install");
@@ -5161,7 +5161,7 @@ impl Viewer {
             defines.projection = viewer_gpu::camera::Projection::ReferenceHeight(1080.0 * ctx.pixels_per_point());
         }
         if pinned.is_none() && !self.saves_a_frame() && self.camera_mode == CameraMode::Walk {
-            let _figure = viewer_runtime::profiling::thread_span("walk_figure_request");
+            let _figure = viewer_gpu::profiling::thread_span("walk_figure_request");
             let head = head_rows::head(live_of(&self.playhead_map));
             let branch = head_rows::branch(live_of(&self.playhead_map), document);
             let ours = self.shown_vision().ok().map(|vision| vision.ours());
@@ -6151,7 +6151,7 @@ impl Viewer {
         self.hovered_name_region = hovered_name_region;
         laps.lap("names_pick");
         drop(_other_cost);
-        let overlay_prepare_cpu = viewer_runtime::profiling::thread_span("overlay_prepare");
+        let overlay_prepare_cpu = viewer_gpu::profiling::thread_span("overlay_prepare");
         let left = self.overlay_left;
         let held = self.overlay_frame.clone().zip(self.overlay_tables.clone());
         if held.is_none() {
@@ -6296,8 +6296,8 @@ impl Viewer {
             laps.lap("overlay_prepare");
             drop(_other_cost);
             let _other_cost = replay_frame::cpu::scope("frame.overlay.draw", Some("other"));
-            let overlay_draw_cpu = viewer_runtime::profiling::thread_span("overlay_draw");
-            let owners_span = viewer_runtime::profiling::span("overlay_owners");
+            let overlay_draw_cpu = viewer_gpu::profiling::thread_span("overlay_draw");
+            let owners_span = viewer_gpu::profiling::span("overlay_owners");
             let ours = Some(tables.ours());
             let mut layers = viewer_layer_core::scene_content::OverlayLayers::shown(&self.graphics, ours.and_then(|ours| self.shown_counter_owners(ours)));
             let raids_drawable = live_of(&self.playhead_map).is_none_or(|side| {
@@ -6313,7 +6313,7 @@ impl Viewer {
                 self.overlay_explicit_redraw = true;
             }
             drop(owners_span);
-            let scene_span = viewer_runtime::profiling::span("overlay_scene_inputs");
+            let scene_span = viewer_gpu::profiling::span("overlay_scene_inputs");
             let (_, movement_hour) = self.hour_on_screen(document);
             if !pace_overlay
                 && let Some(scene) = self.scene.as_mut()
@@ -6587,7 +6587,7 @@ impl Viewer {
             if !pace_overlay
                 && let Some(scene) = self.scene.as_mut()
             {
-                let movement_span = viewer_runtime::profiling::span("overlay_unit_movement");
+                let movement_span = viewer_gpu::profiling::span("overlay_unit_movement");
                 let presentation = &self.counter_view.presentation;
                 lock(&presentation.movement())
                     .set_overlay_layout(
@@ -6646,7 +6646,7 @@ impl Viewer {
                     viewer_runtime::redraws::note("free.placed_kept", 1);
                     self.looks.take()
                 } else {
-                    let _span = viewer_runtime::profiling::span("overlay_free_present");
+                    let _span = viewer_gpu::profiling::span("overlay_free_present");
                     viewer_runtime::redraws::note("free.placed", 1);
                     let ground = free_icons::Ground {
                         field: document.assets.height_field(),
@@ -7222,7 +7222,7 @@ impl Viewer {
             Vec::new()
         };
         laps.lap("diagnostics");
-        let render_cpu = viewer_runtime::profiling::thread_span("render");
+        let render_cpu = viewer_gpu::profiling::thread_span("render");
         self.update_faction_highlight(
             document,
             &state.device,
@@ -7510,7 +7510,7 @@ impl Viewer {
                 self.hosted.is_some() && !self.options.window_dump && self.capture.is_none(),
             );
             let rendered = {
-                let _render = viewer_runtime::profiling::thread_span("scene_render_only");
+                let _render = viewer_gpu::profiling::thread_span("scene_render_only");
                 let _f1_render = initial_load.then(|| viewer_runtime::load_record::stage("frame1.render"));
                 scene
                     .render(
@@ -7545,7 +7545,7 @@ impl Viewer {
             };
             overlay.quads.truncate(laid_out);
             if perf_frame.is_some() {
-                let _gpu_poll = viewer_runtime::profiling::thread_span("gpu_profile_poll");
+                let _gpu_poll = viewer_gpu::profiling::thread_span("gpu_profile_poll");
                 crate::perf_log::gpu_times(scene.gpu_frame_times(&state.device));
             }
             rendered.map_err(|e| e.to_string())?;
@@ -7605,7 +7605,7 @@ impl Viewer {
                 audio.release();
             }
             if timed {
-                let _count = viewer_runtime::profiling::thread_span("screen_count");
+                let _count = viewer_gpu::profiling::thread_span("screen_count");
                 crate::screen_count::readout::count(&state.device, &state.queue, scene);
             }
             let laps_render = scene.render_laps();
@@ -7677,9 +7677,9 @@ impl Viewer {
                 self.scene
                     .as_ref()
                     .map_or_else(String::new, |scene| scene.detail_laps()),
-                viewer_runtime::profiling::take_spans(),
-                viewer_runtime::profiling::take_thread_spans(),
-                viewer_runtime::profiling::cpu_clock_hz()
+                viewer_gpu::profiling::take_spans(),
+                viewer_gpu::profiling::take_thread_spans(),
+                viewer_gpu::profiling::cpu_clock_hz()
                     .map_or_else(|| "unavailable".to_owned(), |hz| hz.to_string()),
                 playback_stamp.expect("PROFILE frame sampled its playback stamp"),
                 shown_stamp.expect("PROFILE frame sampled its shown stamp"),
@@ -8518,7 +8518,7 @@ impl Viewer {
     }
 
     pub(crate) fn run_turn(&mut self, ctx: &egui::Context, raw: egui::RawInput, frame: &mut eframe::Frame) -> egui::FullOutput {
-        viewer_runtime::map_frame::run(ctx, raw, &mut Turn { viewer: self, frame, held: None })
+        viewer_frame::map_frame::run(ctx, raw, &mut Turn { viewer: self, frame, held: None })
     }
 
     pub(crate) fn tables(&self) -> Option<engine_executable::executable_tables::Tables> {
@@ -8547,7 +8547,7 @@ struct TurnHeld {
     drawn: bool,
 }
 
-impl viewer_runtime::map_frame::Surface for Turn<'_> {
+impl viewer_frame::map_frame::Surface for Turn<'_> {
     fn turn(&mut self, ctx: &egui::Context, room: egui::Rect, lay: &mut dyn Lay) -> Shown<'_> {
         self.viewer.logic(ctx, self.frame);
         crate::perf_log::frame_ui();

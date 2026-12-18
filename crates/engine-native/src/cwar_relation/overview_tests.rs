@@ -161,7 +161,8 @@ fn bad_owned_identity_and_short_goal_arrays_are_unavailable() {
 }
 
 fn cost_fixture(count: u32) -> World {
-    use engine_native_parts::{cbuilding, cbuilding_template};
+    use crate::cbuilding;
+    use engine_native_parts::cbuilding_template;
     use crate::{cprovince::buildings as cbuilding_status, cstate};
     let mut w = fixture(count);
     let template = w.alloc(cbuilding_template::SIZE);
@@ -319,7 +320,7 @@ fn template_and_subject_failures_are_scores_only_and_unreachable_factories_are_n
     .unwrap() as usize;
     let building = read::<u64>(&w.memory(), vector).unwrap() as usize;
     let template =
-        read::<u64>(&w.memory(), building + engine_native_parts::cbuilding::TEMPLATE).unwrap() as usize;
+        read::<u64>(&w.memory(), building + crate::cbuilding::TEMPLATE).unwrap() as usize;
     w.u64(template, 0);
     assert_eq!(
         run(&w).0,

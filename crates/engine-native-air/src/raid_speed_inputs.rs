@@ -8,7 +8,7 @@ use engine_native::{
     cproduction_status,
     cunit,
 };
-use engine_native_parts::{
+use engine_native::{
     creference_registry,
     modifier_accumulator,
     modifier_definition::{DefinitionMemo, effective_memo},
@@ -17,7 +17,7 @@ use engine_executable::modifier_keys;
 use engine_sites::after_strength;
 
 pub const WING_MAX_SPEED: usize = cair_wing::MAXIMUM_SPEED;
-pub const ARMY_MAX_SPEED: usize = engine_native_parts::csub_unit_definition::MAXIMUM_SPEED;
+pub const ARMY_MAX_SPEED: usize = engine_native::csub_unit_definition::MAXIMUM_SPEED;
 pub const END_HOUR: usize = 0x1a0;
 pub const END_PRESENT: usize = 0x1b0;
 pub const ARMY_REFERENCE: usize = craid_instance::UNIT;
@@ -445,11 +445,8 @@ pub fn walk_buffer(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native_parts::{
-        creference_registry as registry,
-        modifier_definition,
-        reference_bucket as bucket,
-    };
+    use engine_native::{creference_registry as registry, modifier_definition};
+    use engine_native_parts::reference_bucket as bucket;
     use std::collections::BTreeMap;
 
     #[derive(Default)]
@@ -569,17 +566,17 @@ mod tests {
         m.u64(0x6118, 7);
         m.put(TRANSPORT, &[0; 0x500]);
         m.put(TRANSPORT_DEF, &[0; 0x500]);
-        m.u64(TRANSPORT, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+        m.u64(TRANSPORT, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
         m.u64(
             TRANSPORT + cequipment_variant::TYPE,
             (41_u64 << 32) | u64::from(cequipment_variant::REFERENCE_TYPE),
         );
         m.u32(TRANSPORT + cequipment_variant::EQUIPMENT_TOKEN, 41);
         m.u64(TRANSPORT + cequipment_variant::DEFINITION, TRANSPORT_DEF as u64);
-        m.u64(TRANSPORT_DEF, engine_native_parts::cequipment_type::VTABLE_RVA.0 as u64);
-        m.u32(TRANSPORT_DEF + engine_native_parts::cequipment_type::TOKEN, 41);
+        m.u64(TRANSPORT_DEF, engine_native::cequipment_type::VTABLE_RVA.0 as u64);
+        m.u32(TRANSPORT_DEF + engine_native::cequipment_type::TOKEN, 41);
         m.u64(
-            TRANSPORT_DEF + engine_native_parts::cequipment_type::STATS_BASE + 62 * 8,
+            TRANSPORT_DEF + engine_native::cequipment_type::STATS_BASE + 62 * 8,
             300_000,
         );
         m.u64(
@@ -807,7 +804,7 @@ mod tests {
 
     #[test]
     fn a_raid_pool_is_recorded_before_launch_and_while_flying() {
-        use engine_native_parts::{
+        use engine_native::{
             allocation_equipment_row as allocation,
             cequipment_type,
         };
@@ -817,7 +814,7 @@ mod tests {
         const SATURATED: i64 = 0x53e2_d620_fb40;
         let mut memory = fixture();
         for (variant, id) in [(TRANSPORT, 41_u64), (RIFLE, 42)] {
-            memory.u64(variant, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+            memory.u64(variant, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
             memory.u64(
                 variant + 8,
                 (id << 32) | u64::from(cequipment_variant::REFERENCE_TYPE),

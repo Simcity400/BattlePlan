@@ -1,7 +1,7 @@
 
 use engine_native_memory::{Memory, memory::read_slice, read, walk::Outcome};
 use engine_native::cgame_state;
-use engine_native_air::craid_system;
+use engine_native_parts::craid_system_layout as craid_system;
 
 pub const LAND_MEMO: usize = 0x258;
 pub const NAVAL_MEMO: usize = 0x230;

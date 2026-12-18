@@ -87,7 +87,7 @@ pub struct Captured {
     command_power: CaptureRows<native::CommandPowerRow>,
     selection: SliceSelection,
     essentials: Vec<native::Essential>,
-    memo: engine_native_parts::modifier_definition::DefinitionMemo,
+    memo: engine_native::modifier_definition::DefinitionMemo,
     volunteer_air: native::VolunteerAir,
 }
 
@@ -239,7 +239,7 @@ impl Captured {
         }
         let keys = native::Keys::FIXED;
         let selection = &self.selection;
-        let certificate = collector_lifetime::world_lifetime::token().and_then(|world| {
+        let certificate = collector_primitives::world_lifetime::token().and_then(|world| {
             collector_model_inputs::local_subunit_changes::equipment_content_quiet()
                 .map(|(epoch, revision)| (world, epoch, revision))
         });
@@ -262,7 +262,7 @@ impl Captured {
             &|slot| selection.contains(slot),
             Some(&mut self.volunteer_air),
         );
-        let after = collector_lifetime::world_lifetime::token().and_then(|world| {
+        let after = collector_primitives::world_lifetime::token().and_then(|world| {
             collector_model_inputs::local_subunit_changes::equipment_content_quiet()
                 .map(|(epoch, revision)| (world, epoch, revision))
         });

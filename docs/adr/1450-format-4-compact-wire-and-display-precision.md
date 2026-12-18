@@ -36,6 +36,6 @@ Format 3 ([ADR 1449](1449-format-3-compact-recordings.md)) added key-major byte 
 - [Header version](../../crates/recording-format/src/header.rs)
 - [Hour-delta codec](../../crates/recording-format/src/epoch.rs)
 - [Bundle column modes](../../crates/recording-format/src/bundle.rs)
-- [Varint and zigzag helpers](../../crates/replay-rows/src/codec.rs)
+- [Varint and zigzag helpers](../../crates/replay-data/src/kit/codec.rs)
 - [Division status projection](../../crates/collector-divisions/src/extended/division_presentation.rs)
 - [Recorded display precision](0903-recorded-display-precision.md)

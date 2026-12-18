@@ -137,7 +137,7 @@ pub fn copy_graph(
             let strategic_region = if region == 0 {
                 None
             } else {
-                use engine_native_parts::cstrategic_region;
+                use engine_native::cstrategic_region;
                 let vtable = engine_sites::at(base, cstrategic_region::VTABLE_RVA)
                     .ok_or("event scope strategic region vtable unreadable or differs")?;
                 if engine_native_memory::read::<u64>(memory, region) != Some(vtable as u64) {

@@ -630,7 +630,24 @@ fn worker_decodes_two_payloads_in_one_job_with_copy_only_table_ns() {
         force_full: true,
     };
     let mut naval_job = acquire_naval_job();
-    naval_kit::stage_wings(&naval_memory, &mut naval_job);
+    let mut naval_wings = collector_air::extended::air::AirWingJob::fixture();
+    let naval_wing_ctx = AirWingCopyContext {
+        hour: 0,
+        force_full: true,
+        base: naval_kit::BASE,
+        game_state: naval_kit::GAME_STATE,
+        limits: [0; 3],
+        game_score: false,
+    };
+    assert!(
+        collector_air::extended::air::copy_air_refresh(
+            &naval_memory,
+            naval_wing_ctx,
+            &mut naval_wings
+        )
+        .raw_ok
+    );
+    naval_job.install_wings(crate::sampling::wing_memberships(&mut naval_wings));
     let naval_report = collector_naval_history::extended::naval_history::copy_naval_refresh(
         &naval_memory,
         naval_ctx,

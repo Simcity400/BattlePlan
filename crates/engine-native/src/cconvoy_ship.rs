@@ -25,7 +25,7 @@ pub fn read(
     }
     let variant = field::<u64>(memory, pointer, 0x18)? as usize;
     if field::<u64>(memory, variant, 0)?
-        != engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)
+        != engine_sites::at(base, crate::equipment_variant_identity::VTABLE_RVA)
             .ok_or("convoy variant module overflow")? as u64
     {
         return Err("convoy ship variant identity mismatch");
@@ -61,7 +61,7 @@ mod tests {
         put(
             &mut bytes,
             0x200,
-            engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64,
+            crate::equipment_variant_identity::VTABLE_RVA.0 as u64,
         );
         put(&mut bytes, 0x408, 321_000);
         let memory = SliceMemory {

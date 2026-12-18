@@ -50,7 +50,7 @@ Copy the reverse lexer dictionary between two matching writer-free witnesses ins
 
 Publish the native ordinal and exact copied bytes, including an empty or reserved entry, with no resident native pointer. The static long-fixed token is emitted as fixed15 numeric text in the game's serialization. Check each string header's terminating byte separately. A stable capacity shortage may retain a complete prefix. A changing mutation witness invalidates the prefix and its growth demand. A declared string length is not allocation evidence. A fixed-scratch probe certifies only an immediately readable bounded growth step, discarding those bytes and stopping at the first refusal.
 
-[Native arrays](../../crates/engine-native-memory/src/cpdx_array.rs) · [Lexer witness](../../crates/engine-native-parts/src/cpdx_lexer.rs)
+[Native arrays](../../crates/engine-native-memory/src/cpdx_array.rs) · [Lexer witness](../../crates/engine-native/src/cpdx_lexer.rs)
 
 ## Publish reusable reads only after their writer certificate closes
 
@@ -58,4 +58,4 @@ A reusable observation needs a writer certificate that includes the input identi
 
 A fresh read starts with a pending certificate. The reader first revokes the previous proof, then admits a replacement proof only when the read succeeds and the certificate remains unchanged. Abandoned reads, failed partial writes, or missing certificates require the next caller to read again. This lets the worker reuse its storage without mistaking the remaining bytes for a certified observation.
 
-[Certified reads](../../crates/engine-native-memory/src/certified_read.rs) · [Equipment category certificates](../../crates/engine-native-parts/src/cequipment_type/category_cache.rs)
+[Certified reads](../../crates/engine-native-memory/src/certified_read.rs) · [Equipment category certificates](../../crates/engine-native/src/cequipment_type/category_cache.rs)

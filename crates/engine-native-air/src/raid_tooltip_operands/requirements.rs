@@ -1,5 +1,5 @@
 use super::*;
-use engine_native_parts::cequipment_type as eq;
+use engine_native::cequipment_type as eq;
 use crate::raid_database as db;
 
 fn pointer(m: &impl Memory, at: usize, offset: usize) -> Result<usize, &'static str> {
@@ -41,7 +41,7 @@ fn map(
     )
 }
 fn subunits(m: &impl Memory, base: usize, sink: &mut Sink<'_>) -> Result<(), &'static str> {
-    use engine_native_parts::csub_unit_definition as subunit;
+    use engine_native::csub_unit_definition as subunit;
     let array = subunit::Database::read(m, base)?.vector();
     sink.raid = 0;
     sink.ordinal = 0;
@@ -117,7 +117,7 @@ mod tests {
     use engine_native_memory::memory::SliceMemory;
     #[test]
     fn global_subunit_discriminators_keep_null_fallback_and_stored_bytes() {
-        use engine_native_parts::csub_unit_definition as definition;
+        use engine_native::csub_unit_definition as definition;
         struct Fixture(std::collections::BTreeMap<usize, u8>);
         impl Memory for Fixture {
             fn copy(&self, at: usize, out: &mut [u8]) -> bool {

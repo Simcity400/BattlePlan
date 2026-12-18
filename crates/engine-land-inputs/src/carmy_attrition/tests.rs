@@ -1,6 +1,6 @@
 use super::*;
 use engine_native_memory::memory::SliceMemory;
-use engine_native_parts::modifier_definition;
+use engine_native::modifier_definition;
 use std::cell::RefCell;
 
 struct Fixture {

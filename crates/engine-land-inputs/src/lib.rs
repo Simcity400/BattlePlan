@@ -1,6 +1,6 @@
 
 use engine_native_parts::{cloop_history_layout as cloop_history, loop_history_record_fields, loop_history_window};
-use engine_deployment::manpower_value_entry;
+use engine_native::manpower_value_entry;
 use engine_executable::modifier_keys;
 use engine_allocation as allocation;
 
@@ -8,7 +8,7 @@ pub mod active_ability_record;
 pub mod cability;
 pub mod carmy_attrition;
 pub mod ccombat_history;
-pub mod cfaction_theater_manager;
+pub use engine_native::cfaction_theater_manager;
 pub mod cfront;
 pub mod cfront_section;
 pub mod clogistics_status;

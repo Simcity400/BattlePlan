@@ -10,6 +10,7 @@ pub use export_nv12 as export_nv;
 pub mod gpu_startup;
 pub mod headless;
 pub mod instance;
+pub mod map;
 pub mod measure;
 pub mod overlay_window;
 pub mod passes;
@@ -25,11 +26,12 @@ pub mod update_host;
 pub mod window;
 
 pub(crate) use app_base::{
-    access, args, art, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map, map_settings, missing, pool, popout, publish, shield_flag, style, table_choices, theme_file, watch,
+    access, args, brand, catalogue, console, detect, dev_session, dev_styles, groups, header, input, lane, map_settings, missing, pool, popout, publish, style, table_choices, theme_file, watch,
 };
+pub(crate) use app_content::{art, shield_flag};
 pub(crate) use app_details::{io, native, revision};
 pub(crate) mod details {
-    pub use app_base::aircraft_state as aircraft;
+    pub use app_content::aircraft_state as aircraft;
     pub use app_details::details::*;
 }
 pub(crate) mod chrome {

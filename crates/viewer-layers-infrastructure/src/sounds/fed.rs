@@ -67,7 +67,7 @@ fn run(jobs: mpsc::Receiver<Job>, made: landed::Sender<Made>) {
         let product = match job {
             Job::Reset { epoch: of, mut model, mirrors } => {
                 epoch = of;
-                let _ = model.compose_with(&mirrors, &Upstream::new(&[]));
+                let _ = model.compose_with(&mirrors, &Upstream::none());
                 work.insert(Work { model, mirrors }).made(epoch, None, 1)
             }
             Job::Frame { epoch: of, .. } if of != epoch => continue,
@@ -191,6 +191,8 @@ impl SoundsFed {
         }
     }
 }
+
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for SoundsFed {}
 
 impl Layer for SoundsFed {
     fn name(&self) -> &'static str {

@@ -1,6 +1,7 @@
 use super::*;
-use engine_native_memory::memory::{PosternLayout, postern_fields};
-use engine_native_parts::csub_unit_definition;
+use engine_native_memory::memory::{postern_fields};
+use crate::postern_layout::PosternLayout;
+use crate::csub_unit_definition;
 
 pub struct MovementPacket {
     pub(super) units: Vec<MovementRow>,

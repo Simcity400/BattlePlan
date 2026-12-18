@@ -1,6 +1,7 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
-use engine_native_parts::{ccombat_tactic, cnull_combat_tactic};
+use engine_native::ccombat_tactic;
+use engine_native_parts::cnull_combat_tactic;
 use engine_native::{ccountry, cland_combat};
 use engine_sites::Rva;
 

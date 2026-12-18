@@ -334,12 +334,12 @@ pub fn daily_certify(
     const LINK_CACHE: usize = 512;
     const BASE_FIELDS: [RecordField; 2] = [
         RecordField {
-            source_offset: engine_native_air::cair_base::COUNTRY_CONTAINERS,
+            source_offset: engine_native_parts::cair_base_layout::COUNTRY_CONTAINERS,
             destination_offset: 0,
             len: 16,
         },
         RecordField {
-            source_offset: engine_native_air::cair_base::STATE,
+            source_offset: engine_native_parts::cair_base_layout::STATE,
             destination_offset: 16,
             len: 8,
         },
@@ -361,7 +361,7 @@ pub fn daily_certify(
     const PTR_LAYOUT: RecordLayout<'static> =
         RecordLayout::new(&PTR_FIELDS, 8).expect("valid pointer layout");
     const CAP_FIELDS: [RecordField; 1] = [RecordField {
-        source_offset: engine_native_air::ccountry_air_container::CAPACITY_RAW,
+        source_offset: engine_native_parts::ccountry_air_container::CAPACITY_RAW,
         destination_offset: 0,
         len: 8,
     }];
@@ -369,7 +369,7 @@ pub fn daily_certify(
         RecordLayout::new(&CAP_FIELDS, 8).expect("valid capacity layout");
 
     let singleton_addr = engine_sites::at(module, engine_native::cgame_state::SINGLETON_RVA)?;
-    let country_addr = air.checked_add(engine_native_air::cstrategic_air::COUNTRY)?;
+    let country_addr = air.checked_add(engine_native::cstrategic_air::COUNTRY)?;
     let bases_addr = air.checked_add(DAILY_BASES)?;
     let mut game_bytes = [0_u8; 8];
     let mut own_bytes = [0_u8; 4];
@@ -753,7 +753,7 @@ pub fn site_country(
     third: usize,
 ) -> Result<Option<u32>, Unreadable> {
     let link = match receiver {
-        Receiver::StrategicAir => first.checked_add(engine_native_air::cstrategic_air::COUNTRY),
+        Receiver::StrategicAir => first.checked_add(engine_native::cstrategic_air::COUNTRY),
         Receiver::CountryTag => Some(second),
         Receiver::PoolCapacity => Some(third),
         _ => None,
@@ -769,7 +769,7 @@ pub fn pool_capacity(
     base: usize,
     tag: usize,
 ) -> Option<i64> {
-    let containers_addr = base.checked_add(engine_native_air::cair_base::COUNTRY_CONTAINERS)?;
+    let containers_addr = base.checked_add(engine_native_parts::cair_base_layout::COUNTRY_CONTAINERS)?;
     let singleton_addr = engine_sites::at(module, engine_native::cgame_state::SINGLETON_RVA)?;
     let mut raw_bytes = [0_u8; 4];
     let mut containers_bytes = [0_u8; 16];
@@ -822,7 +822,7 @@ pub fn pool_capacity_in(
         memory,
         usize::try_from(container)
             .ok()?
-            .checked_add(engine_native_air::ccountry_air_container::CAPACITY_RAW)?,
+            .checked_add(engine_native_parts::ccountry_air_container::CAPACITY_RAW)?,
     )
 }
 
@@ -862,7 +862,7 @@ mod tests {
         }
         fn capacity(&mut self, base: usize, slot: usize, value: i64) {
             self.put(
-                Self::container(base, slot) + engine_native_air::ccountry_air_container::CAPACITY_RAW,
+                Self::container(base, slot) + engine_native_parts::ccountry_air_container::CAPACITY_RAW,
                 &value.to_le_bytes(),
             );
         }
@@ -879,7 +879,7 @@ mod tests {
             }
             f.array(Self::AIR + 0x10, Self::BASES, 2);
             f.put(
-                Self::AIR + engine_native_air::cstrategic_air::COUNTRY,
+                Self::AIR + engine_native::cstrategic_air::COUNTRY,
                 &1_u32.to_le_bytes(),
             );
             f.word(Self::PAIRS, Self::VECTORS as u64);
@@ -887,7 +887,7 @@ mod tests {
                 let base = Self::base(index);
                 f.word(Self::BASES + index * 8, base as u64);
                 let containers = base + 0x100;
-                f.array(base + engine_native_air::cair_base::COUNTRY_CONTAINERS, containers, 4);
+                f.array(base + engine_native_parts::cair_base_layout::COUNTRY_CONTAINERS, containers, 4);
                 for slot in 1..4 {
                     f.word(containers + slot * 8, Self::container(index, slot) as u64);
                     f.capacity(index, slot, 100_000);
@@ -899,7 +899,7 @@ mod tests {
                     f.put(at + 8, &100_000_i64.to_le_bytes());
                 }
             }
-            f.word(Self::base(1) + engine_native_air::cair_base::STATE, 0x77);
+            f.word(Self::base(1) + engine_native_parts::cair_base_layout::STATE, 0x77);
             f
         }
         fn unchanged(&self) -> Option<u64> {
@@ -1025,12 +1025,12 @@ mod tests {
         put(0x100 + engine_native::cgame_state::COUNTRY_LINKS, &array(0x800, 8));
         put(0x800 + 7 * 4, &2_u32.to_le_bytes());
         put(
-            0x1000 + engine_native_air::cair_base::COUNTRY_CONTAINERS,
+            0x1000 + engine_native_parts::cair_base_layout::COUNTRY_CONTAINERS,
             &array(0x1100, 4),
         );
         put(0x1100 + 2 * 8, &((base + 0x1200) as u64).to_le_bytes());
         put(
-            0x1200 + engine_native_air::ccountry_air_container::CAPACITY_RAW,
+            0x1200 + engine_native_parts::ccountry_air_container::CAPACITY_RAW,
             &50_000_i64.to_le_bytes(),
         );
         put(0x1800, &7_u32.to_le_bytes());

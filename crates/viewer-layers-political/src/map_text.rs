@@ -1,6 +1,7 @@
 
 mod worker;
 
+use crate::SceneAssets;
 use viewer_layer_core::{layers::{Carried, Settling, Gpu, Inputs, Layer, Published, Retirement, RetirementFlag, Upstream, View}, vision::Vision};
 use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}, views::{RowsFrom, Stepped, view}};
 use content_reader_localisation::localisation::Localisation;
@@ -264,6 +265,26 @@ fn touched(changes: &Changes) -> bool {
     changes.reset() || changes.renumber().is_some() || !changes.deleted().is_empty() || !changes.inserted().is_empty() || changes.columns().iter().any(|written| !written.is_empty())
 }
 
+impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for MapText
+where
+    S::Content: SceneAssets,
+{
+    fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
+        self.take(None)?;
+        let content = gpu.content;
+        let none = Impacts::default();
+        while matches!(self.queue.front(), Some(Slot::Ready(_))) {
+            let Some(Slot::Ready(presented)) = self.queue.pop_front() else { break };
+            self.presented = Some(presented.at().1);
+            match presented {
+                Presented::Hour { at, seek, prepared } => gpu.scene.present_hours(at, seek, [(&none, &*prepared)], Continuity::Continue, |province| content.anchor(province, 0), content.heights(), gpu.counter_gui),
+                Presented::Missing { at, seek, reason } => gpu.scene.missing_map_text_events(at, seek, reason),
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Layer for MapText {
     fn retirement(&self) -> Option<Retirement> {
         Some(self.retiring.handle())
@@ -281,7 +302,7 @@ impl Layer for MapText {
         inputs.after("vision");
         let table = TableId::MapEvents;
         inputs.table(table, true)?;
-        let kinds = replay_recording::column_kind::columns(table.schema())?;
+        let kinds = replay_journal::column_kind::columns(table.schema())?;
         for column in 0..kinds.len() {
             inputs.index(table, column)?;
         }
@@ -358,21 +379,6 @@ impl Layer for MapText {
             Err(error) if settling.strict() || error.kind() == io::ErrorKind::Interrupted => Err(error),
             _ => Ok(()),
         }
-    }
-
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        self.take(None)?;
-        let content = gpu.content;
-        let none = Impacts::default();
-        while matches!(self.queue.front(), Some(Slot::Ready(_))) {
-            let Some(Slot::Ready(presented)) = self.queue.pop_front() else { break };
-            self.presented = Some(presented.at().1);
-            match presented {
-                Presented::Hour { at, seek, prepared } => gpu.scene.present_hours(at, seek, [(&none, &*prepared)], Continuity::Continue, |province| content.counters.anchor(province, 0), content.heights(), gpu.counter_gui),
-                Presented::Missing { at, seek, reason } => gpu.scene.missing_map_text_events(at, seek, reason),
-            }
-        }
-        Ok(())
     }
 
     fn carried(&self) -> Carried {

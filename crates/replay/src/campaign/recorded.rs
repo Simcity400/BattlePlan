@@ -10,8 +10,8 @@ use replay_data::{
     rows::{LOGS, TableId},
     scope::CaptureMode,
 };
+use replay_recording::branches::{BranchStart, Gap};
 use replay_frame::{
-    branches::{BranchStart, Gap},
     frame::{DecodedFrame, Metrics, SharedView, TableView, not_selected},
 };
 use replay_recording::{

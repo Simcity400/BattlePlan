@@ -1,7 +1,7 @@
 use engine_sites::Rva;
 use engine_native_memory::{Memory, cpdx_array::Array, msvc_string::Descriptor, read};
 use engine_native::{ccountry, cgame_state};
-use engine_native_parts::chuman_layout as chuman;
+use engine_native::chuman_layout as chuman;
 
 pub struct Site {
     pub rva: Rva,
@@ -175,14 +175,14 @@ pub fn player(
         state
             .checked_add(cgame_state::PLAYER_RECORDS)
             .ok_or("player roster overflow")?,
-        engine_native_parts::chuman_layout::STRIDE,
+        engine_native::chuman_layout::STRIDE,
     )
     .ok_or("player roster unreadable")?;
     let vtable =
-        engine_sites::at(base, engine_native_parts::chuman_layout::VTABLE_RVA).ok_or("player identity overflow")? as u64;
+        engine_sites::at(base, engine_native::chuman_layout::VTABLE_RVA).ok_or("player identity overflow")? as u64;
     for index in 0..players.count {
         let pointer = players
-            .element(index, engine_native_parts::chuman_layout::STRIDE)
+            .element(index, engine_native::chuman_layout::STRIDE)
             .ok_or("player row overflow")?;
         let actual =
             read::<i32>(memory, pointer + chuman::PLAYER_KEY).ok_or("player key unreadable")?;
@@ -202,13 +202,13 @@ pub fn player_at(
     base: usize,
     pointer: usize,
 ) -> Result<Player, &'static str> {
-    let vtable = engine_sites::at(base, engine_native_parts::chuman_layout::VTABLE_RVA).ok_or("player identity mismatch")?;
+    let vtable = engine_sites::at(base, engine_native::chuman_layout::VTABLE_RVA).ok_or("player identity mismatch")?;
     if read::<u64>(memory, pointer) != Some(vtable as u64) {
         return Err("player identity mismatch");
     }
     Ok(Player {
         key: read(memory, pointer + chuman::PLAYER_KEY).ok_or("player key unreadable")?,
-        country: read(memory, pointer + engine_native_parts::chuman_layout::COUNTRY_TAG).ok_or("player country unreadable")?,
+        country: read(memory, pointer + engine_native::chuman_layout::COUNTRY_TAG).ok_or("player country unreadable")?,
         name: if chuman::name_is_account(memory, pointer)? {
             None
         } else {
@@ -250,18 +250,18 @@ pub fn autonomous(
             .ok_or("command autonomous control unreadable")?;
         return Ok(flag != 0 && count == 0);
     }
-    let players = Array::read(memory, state + cgame_state::PLAYER_RECORDS, engine_native_parts::chuman_layout::STRIDE)
+    let players = Array::read(memory, state + cgame_state::PLAYER_RECORDS, engine_native::chuman_layout::STRIDE)
         .ok_or("command fallback roster unreadable")?;
-    let vtable = engine_sites::at(base, engine_native_parts::chuman_layout::VTABLE_RVA)
+    let vtable = engine_sites::at(base, engine_native::chuman_layout::VTABLE_RVA)
         .ok_or("command fallback player identity mismatch")? as u64;
     for index in 0..players.count {
         let at = players
-            .element(index, engine_native_parts::chuman_layout::STRIDE)
+            .element(index, engine_native::chuman_layout::STRIDE)
             .ok_or("command fallback player overflow")?;
         if read::<u64>(memory, at) != Some(vtable) {
             return Err("command fallback player identity mismatch");
         }
-        let country = read::<u32>(memory, at + engine_native_parts::chuman_layout::COUNTRY_TAG)
+        let country = read::<u32>(memory, at + engine_native::chuman_layout::COUNTRY_TAG)
             .ok_or("command fallback country unreadable")?;
         if country == raw {
             return Ok(false);

@@ -1,4 +1,4 @@
 
-use engine_sites::Rva;
+use engine_rva::Rva;
 pub const VTABLE_RVA: Rva = Rva(0x02a9_a990);
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x01a1_3b40);

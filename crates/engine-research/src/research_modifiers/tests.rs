@@ -74,7 +74,7 @@ impl Fixture {
             }
             return false;
         }
-        if at == engine_native_parts::modifier_definition::TABLE_RVA.0 && out.len() == 8 {
+        if at == engine_native::modifier_definition::TABLE_RVA.0 && out.len() == 8 {
             out.copy_from_slice(&(METADATA as u64).to_le_bytes());
             return true;
         }
@@ -489,8 +489,8 @@ fn country_tree_is_shared_and_preserves_negative_sources_and_clamps() {
     assert_eq!(sources[0].raw, -12_000);
     assert_eq!(sources[0].name.as_bytes(), b"slow_idea");
     f.put(
-        METADATA + 0xcd * engine_native_parts::modifier_definition::STRIDE + engine_native_parts::modifier_definition::FLAGS,
-        engine_native_parts::modifier_definition::CLAMP_MAXIMUM.to_le_bytes(),
+        METADATA + 0xcd * engine_native::modifier_definition::STRIDE + engine_native::modifier_definition::FLAGS,
+        engine_native::modifier_definition::CLAMP_MAXIMUM.to_le_bytes(),
     );
     let result = f.capture(&[f.input()], &mut rows);
     let value = rows[..result.len()]
@@ -504,7 +504,7 @@ fn country_tree_is_shared_and_preserves_negative_sources_and_clamps() {
         .unwrap();
     assert_eq!(
         metadata.raw,
-        i64::from(engine_native_parts::modifier_definition::CLAMP_MAXIMUM)
+        i64::from(engine_native::modifier_definition::CLAMP_MAXIMUM)
     );
 }
 

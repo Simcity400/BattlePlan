@@ -3,7 +3,7 @@ use crate::products::game_text::{EntityKind, GameRun, runs};
 use content_reader_key_names::equipment::{Amount, Database, Equipment, ModuleDesign, ResourcePool, StatComponents, StatGroup, StatValue};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use content_reader_military::combat_tactics::Tactic;
-use content_reader_parser::fixed5::format_fixed5;
+use game_base::fixed5::format_fixed5;
 use content_reader_script::equipment_stats::{RELIABILITY_STAT, STAT_COUNT};
 use dashboard_effects::ScriptedEffects;
 use dashboard_text::subunit_requirements::Content as SubUnitSheets;

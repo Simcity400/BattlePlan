@@ -89,9 +89,12 @@ pub unsafe fn presize_periodic(
         prompt,
         // SAFETY: Runs in attach or the session's sole serial sizing pass against its live image.
         unsafe {
-            extended
-                .industrial_organisations
-                .presize(memory, base, state)
+            extended.industrial_organisations.presize(
+                memory,
+                base,
+                state,
+                &crate::acquisition_jobs::IntelEmbedded,
+            )
         },
     );
     size!(census, extended.production.presize(memory, base, state));

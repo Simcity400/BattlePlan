@@ -1,5 +1,5 @@
 use super::{MAP_TABLES, MapCaptured, elapsed, qpc};
-use collector_land_events::extended::combat_progress;
+use collector_extended_support::map_visitors::CombatProgress;
 use collector_primitives::table_capture::CaptureRows;
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::{cland_combat, cnaval_combat, cnaval_combatant};
@@ -11,7 +11,7 @@ pub struct CombatReport {
     pub progress_ticks: u64,
 }
 
-pub struct CombatRequest {
+pub struct CombatRequest<P> {
     base: usize,
     state: usize,
     land: CaptureRows<cland_combat::Row>,
@@ -23,13 +23,13 @@ pub struct CombatRequest {
     naval_participants: CaptureRows<cnaval_combatant::Row>,
     naval_groups: Vec<usize>,
     naval_groups_required: usize,
-    progress: combat_progress::Captured,
+    progress: P,
     progress_recorded: bool,
     land_finished: bool,
     naval_finished: bool,
 }
 
-impl CombatRequest {
+impl<P: CombatProgress> CombatRequest<P> {
     /// # Safety
     /// Run only this admitted hour's unique combat job against the session image. Settle its daily-
     /// observer loan into the originating frame before admission ends.
@@ -120,13 +120,13 @@ impl MapCaptured {
     /// # Safety
     /// Take the combat buffers once, from the frame exclusively owned by the admitted hour. Return
     /// the request only to that frame, including on failure.
-    pub unsafe fn take_combat_request(
+    pub unsafe fn take_combat_request<P>(
         &mut self,
         base: usize,
         state: usize,
-        progress: combat_progress::Captured,
+        progress: P,
         progress_recorded: bool,
-    ) -> CombatRequest {
+    ) -> CombatRequest<P> {
         CombatRequest {
             base,
             state,
@@ -153,12 +153,12 @@ impl MapCaptured {
     /// Return this frame's own request exactly once. A successful report must come from executing
     /// it in this hour. A failed restoration may clear the observer baseline, so only the admitted
     /// combat owner may perform it.
-    pub unsafe fn restore_combat_request(
+    pub unsafe fn restore_combat_request<P: CombatProgress>(
         &mut self,
-        mut request: CombatRequest,
+        mut request: CombatRequest<P>,
         report: CombatReport,
         failure: Option<&'static str>,
-    ) -> combat_progress::Captured {
+    ) -> P {
         if let Some(reason) = failure {
             request.fail_pending(reason);
         }

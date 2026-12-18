@@ -2,7 +2,7 @@
 use super::{ResolvedLink, Resolver, Row, carrier, fuel};
 use engine_native_memory::{Memory, cpdx_array::Array, walk::Buffer};
 use engine_native::{ccountry, cname_group_member};
-use engine_native_parts::creference_registry::ScopedResolver;
+use engine_native::creference_registry::ScopedResolver;
 
 pub use carrier::{
     ContainerFuel, CountryOccurrence, IndexedContainer as CarrierIndexedCertificate,
@@ -148,7 +148,7 @@ pub struct CarrierCapture<'a, M: Memory> {
     image: usize,
     countries: &'a ccountry::Reader<'a, M>,
     resolved: Resolver<'a>,
-    database: Option<Available<engine_native_parts::csub_unit_definition::Database>>,
+    database: Option<Available<engine_native::csub_unit_definition::Database>>,
     references: ScopedResolver,
     fuel: fuel::Reader<'a, M>,
     bases: Buffer<'a, CarrierBase>,

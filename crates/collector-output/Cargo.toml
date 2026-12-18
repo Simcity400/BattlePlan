@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-output"
 version.workspace = true
@@ -10,10 +11,9 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-extended-support/test-support", "collector-hooks/test-support", "collector-lifetime/test-support", "collector-memory/test-support", "collector-observers/test-support", "collector-primitives/test-support", "collector-timing/test-support"]
+test-support = ["collector-extended-support/test-support", "collector-hooks/test-support", "collector-primitives/test-support", "collector-memory/test-support", "collector-observers/test-support", "collector-timing/test-support"]
 
 [dependencies]
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-allocation.workspace = true
 engine-native.workspace = true
@@ -24,7 +24,6 @@ replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
 collector-extended-support.workspace = true
 collector-hooks.workspace = true
-collector-lifetime.workspace = true
 collector-memory.workspace = true
 collector-observers.workspace = true
 collector-primitives.workspace = true
@@ -34,12 +33,12 @@ collector-timing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
+engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 collector-test-support.workspace = true
 serde_json.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-observers = { workspace = true, features = ["default", "test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }

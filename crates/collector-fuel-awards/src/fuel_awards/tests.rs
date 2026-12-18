@@ -483,7 +483,8 @@ fn partial_drain_reclaims_only_consumed_root_slots_under_out_of_order_reservatio
 
 #[test]
 fn distribution_start_resets_cached_reference_registry_headers() {
-    use engine_native_parts::{creference_registry as reg, reference_bucket as bucket};
+    use engine_native::creference_registry as reg;
+    use engine_native_parts::reference_bucket as bucket;
     const UNIT: usize = 0x1000;
     let mut state = ThreadState::default();
     let handle = (1_u64 << 32) | 5_u64;

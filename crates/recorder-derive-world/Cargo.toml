@@ -14,11 +14,12 @@ bench = false
 [dependencies]
 engine-executable.workspace = true
 content-reader-parser.workspace = true
-content-reader-country-names.workspace = true
+replay-country-names.workspace = true
 recorder-derive-framework.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
+recording.workspace = true
 replay-looks.workspace = true
 
 [lints]

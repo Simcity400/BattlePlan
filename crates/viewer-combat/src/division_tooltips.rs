@@ -58,7 +58,7 @@ fn combat_strength(strength: i64, maximum: i64, factor: i64) -> Option<i64> {
 }
 
 fn one_decimal(value: i64) -> String {
-    content_reader_parser::fixed5::fixed5_to_string(value, 1)
+    game_base::fixed5::fixed5_to_string(value, 1)
 }
 
 fn tactic_effects(
@@ -237,7 +237,7 @@ fn base_stat(
     value: i64,
 ) -> Result<String, String> {
     let name = builtin(icons, loc, key, &[])?;
-    let number = content_reader_parser::fixed5::fixed5_to_string(value, -1);
+    let number = game_base::fixed5::fixed5_to_string(value, -1);
     let mut text = builtin(
         icons,
         loc,

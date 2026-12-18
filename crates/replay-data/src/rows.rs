@@ -1,23 +1,23 @@
 pub use crate::checkpoint::endpoint::EndpointRows;
-pub use replay_rows::rows::ops;
-pub use replay_rows::rows::*;
-pub use replay_rows_world::*;
-pub use replay_rows_events::*;
-pub use replay_rows_air::*;
-pub use replay_rows_naval::*;
-pub use replay_rows_weather::*;
-pub use replay_rows_land::*;
-pub use replay_rows_presentation::*;
-pub use replay_rows_wars::*;
-pub use replay_rows_economy::*;
-pub use replay_rows_projects::*;
-pub use replay_rows_intelligence::*;
-pub use replay_rows_politics::*;
-pub use replay_rows_derived::*;
+pub use crate::kit::rows::ops;
+pub use crate::kit::rows::*;
+pub use crate::world::*;
+pub use crate::events::*;
+pub use crate::air::*;
+pub use crate::naval::*;
+pub use crate::weather::*;
+pub use crate::land::*;
+pub use crate::presentation::*;
+pub use crate::wars::*;
+pub use crate::economy::*;
+pub use crate::projects::*;
+pub use crate::intelligence::*;
+pub use crate::politics::*;
+pub use crate::derived::*;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_rows {
-    pub use replay_rows::rows::test_rows::*;
+    pub use crate::kit::rows::test_rows::*;
 }
 use crate::codec::{Decoder, invalid_static as invalid, put_varint};
 use crate::display::Step;
@@ -104,7 +104,6 @@ macro_rules! define_tables {
     };
     ($($table:ident = $id:literal => $variant:ident($row:ident)),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
         #[repr(u16)]
         pub enum TableId { $($table = $id),+ }
         pub enum TableRows { $($table(Vec<$row>)),+ }
@@ -196,22 +195,6 @@ macro_rules! define_tables {
                     .finish()),+ }
             }
         }
-        #[cfg(feature = "test-support")]
-        impl replay_spool::Spooled for TableRows {
-            fn spool(&self, out: &mut replay_spool::Writer<'_>) -> io::Result<()> {
-                match self { $(Self::$table(rows) => {
-                    replay_spool::Writer::tag(out, TableId::$table.index())?;
-                    (crate::ops::fixtures::$table.spool)(rows, out)
-                }),+ }
-            }
-            fn unspool(input: &mut replay_spool::Reader<'_>) -> io::Result<Self> {
-                let tag = replay_spool::Reader::tag(input)?;
-                match TableId::ALL.get(tag) {
-                    $(Some(TableId::$table) => Ok(Self::$table((crate::ops::fixtures::$table.unspool)(input)?)),)+
-                    None => Err(replay_spool::invalid("A spooled variant it does not know")),
-                }
-            }
-        }
         impl PartialEq for RowRef<'_> {
             fn eq(&self, other: &Self) -> bool {
                 match self { $(Self::$variant(row) => match other {
@@ -249,21 +232,21 @@ macro_rules! define_tables {
                 }),+ }
             }
             #[cfg(any(feature = "capture", feature = "test-support"))]
-            pub fn capture<T>(&self, visit: impl FnOnce(&dyn replay_rows::rows::capture::CaptureRows) -> T) -> T {
+            pub fn capture<T>(&self, visit: impl FnOnce(&dyn crate::kit::rows::capture::CaptureRows) -> T) -> T {
                 let mut visit = Some(visit);
                 let mut out = None;
                 self.capture_with(None, &mut |rows| out = visit.take().map(|visit| visit(rows)));
                 out.expect("a table's rows are visited once")
             }
             #[cfg(any(feature = "capture", feature = "test-support"))]
-            pub fn capture_pair<T>(&self, previous: &Self, visit: impl FnOnce(&dyn replay_rows::rows::capture::CaptureRows) -> T) -> Option<T> {
+            pub fn capture_pair<T>(&self, previous: &Self, visit: impl FnOnce(&dyn crate::kit::rows::capture::CaptureRows) -> T) -> Option<T> {
                 let mut visit = Some(visit);
                 let mut out = None;
                 self.capture_with(Some(previous), &mut |rows| out = visit.take().map(|visit| visit(rows)));
                 out
             }
             #[cfg(any(feature = "capture", feature = "test-support"))]
-            fn capture_with(&self, previous: Option<&Self>, visit: &mut dyn FnMut(&dyn replay_rows::rows::capture::CaptureRows)) {
+            fn capture_with(&self, previous: Option<&Self>, visit: &mut dyn FnMut(&dyn crate::kit::rows::capture::CaptureRows)) {
                 match self { $(Self::$table(rows) => {
                     let previous = match previous {
                         None => &[][..],
@@ -1404,7 +1387,6 @@ pub enum Token {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RowChanges {
     rows: TableRows,
     deleted: Vec<u128>,

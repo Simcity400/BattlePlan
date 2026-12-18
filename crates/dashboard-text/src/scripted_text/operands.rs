@@ -1,6 +1,6 @@
 
 use super::{numeric::format_variable, properties::date_property_at, *};
-use content_reader_country_names::country_names::Operands as Naming;
+use replay_country_names::country_names::{CountryNames, Operands as Naming};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},

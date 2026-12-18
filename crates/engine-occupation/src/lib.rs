@@ -1,5 +1,5 @@
 
-use engine_deployment::manpower_value_entry;
+use engine_native::manpower_value_entry;
 
 pub mod ccountry_occupation_data;
 pub mod ccountry_occupation_status;

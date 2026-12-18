@@ -1,7 +1,7 @@
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_allocation as allocation;
 use crate::ccountry;
-use engine_native_parts::cwar_goal_type;
+use crate::cwar_goal_type;
 use engine_sites::Rva;
 
 pub const SERIALIZABLE_GOALS: usize = 0x80;

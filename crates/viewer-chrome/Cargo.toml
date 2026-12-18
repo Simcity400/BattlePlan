@@ -12,10 +12,10 @@ test = false
 bench = false
 
 [dependencies]
+viewer-frame.workspace = true
 chrome-controls.workspace = true
 egui.workspace = true
 scene-style.workspace = true
-viewer-runtime.workspace = true
 
 [lints]
 workspace = true

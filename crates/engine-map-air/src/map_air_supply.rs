@@ -13,11 +13,11 @@ use engine_native_memory::{
     read,
 };
 use engine_native::{ccountry, cprovince, ccountry_supply_system::world as csupply_system};
-use engine_native_parts::{
+use engine_native::{
     creference_registry::{Header, ScopedResolver},
     cstrategic_region,
 };
-use engine_native_air::cair_base;
+use engine_native_parts::cair_base_layout as cair_base;
 use engine_sites::Rva;
 
 const CONSUMERS: usize = 0x1b8;

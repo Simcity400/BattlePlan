@@ -1,9 +1,7 @@
 use super::*;
-use collector_division_parts::army_stat_changes::Watches;
-use engine_native_parts::{
-    acclimatization_category as category,
-    acclimatization_data as acclimatization,
-};
+use crate::army_stat_changes::Watches;
+use engine_native::acclimatization_category as category;
+use engine_native_parts::acclimatization_data as acclimatization;
 use engine_native::corders_group as group;
 use replay_data::rows::Recorded;
 
@@ -140,7 +138,7 @@ fn map_model_witness_equals_full_division_status_columns() {
 
     let changes = Watches::enabled(2 * PRESENTED);
     let slot = held_store::Slot::new(Box::new(
-        collector_division_parts::attack_stats::ArmyStatStore::new(),
+        crate::attack_stats::ArmyStatStore::new(),
     )).unwrap();
     let mut full = populated.capture();
     full.enable_owned_settlement();

@@ -1,0 +1,26 @@
+[package]
+name = "aircraft-catalogue"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+content-reader-defines.workspace = true
+content-reader-equipment-graphics.workspace = true
+content-reader-key-names.workspace = true
+content-reader-layers.workspace = true
+content-reader-localisation.workspace = true
+content-reader-map.workspace = true
+content-reader-mesh.workspace = true
+content-reader-parser.workspace = true
+game-model.workspace = true
+
+[lints]
+workspace = true

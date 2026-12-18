@@ -34,17 +34,17 @@ struct JournalStore {
 
 impl JournalStore {
     fn new(writers: recorder_derive_framework::framework::Writers) -> Self {
-        let kinds = replay_recording::schema::schema().unwrap();
+        let kinds = crate::schema::schema().unwrap();
         let columns = kinds.iter().map(Vec::len).collect();
-        let mut store = replay_columnar::store::Store::new(kinds, replay_recording::schema::keeps_last().to_vec());
+        let mut store = replay_columnar::store::Store::new(kinds, crate::schema::keeps_last().to_vec());
         store.declare_logs(&replay_data::rows::logs()).unwrap();
-        let journal = replay_columnar::store::journal::Journal::leaving(&writers.tables(), replay_recording::schema::names());
+        let journal = replay_columnar::store::journal::Journal::leaving(&writers.tables(), crate::schema::names());
         Self { store, journal, writers, columns }
     }
 
     fn begin(&mut self, first: i32) {
         self.store.begin_run(first);
-        self.journal = replay_columnar::store::journal::Journal::leaving(&self.writers.tables(), replay_recording::schema::names());
+        self.journal = replay_columnar::store::journal::Journal::leaving(&self.writers.tables(), crate::schema::names());
         self.writers.start_run();
     }
 
@@ -89,7 +89,7 @@ impl Applied {
         }
         let sections: Vec<u8> = prepared.sections().flat_map(|(_, bytes)| bytes.iter().copied()).collect();
         let store = self.writer.apply(&prepared.manifest, &sections);
-        let mut frame = replay_frame::frame::stored_frame(self.tables.iter().map(|&table| (table, store.view(table.index()))), (input.branch, input.hour), self.mode, replay_data::FORMAT_VERSION).unwrap();
+        let mut frame = recording::columns::stored_frame(self.tables.iter().map(|&table| (table, store.view(table.index()))), (input.branch, input.hour), self.mode, replay_data::FORMAT_VERSION).unwrap();
         for &table in &self.tables {
             let view = store.view(table.index());
             if matches!(view.status(), replay_columnar::manifest::Status::Complete) {
@@ -97,7 +97,7 @@ impl Applied {
                 frame.tables[table.index()] = held.with_sampled_at(view.sampled_at());
             }
         }
-        let columns: Vec<usize> = replay_recording::schema::schema().unwrap().iter().map(Vec::len).collect();
+        let columns: Vec<usize> = crate::schema::schema().unwrap().iter().map(Vec::len).collect();
         let manifest = replay_columnar::manifest::Manifest::read(&prepared.manifest, &columns).unwrap();
         frame.metrics.total_ns = manifest.total_ns;
         frame.metrics.pool_bytes = manifest.pool_bytes;

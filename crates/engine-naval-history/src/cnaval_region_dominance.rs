@@ -8,7 +8,7 @@ pub const ENTRY_COUNT: usize = 0x4c;
 use engine_native_memory::{Memory, cpdx_array::Array, read, read_slice, walk::Outcome};
 use crate::{cdominance_values as values, naval_dominance_entry as entry};
 use engine_native::cgame_state;
-use engine_native_parts::cstrategic_region;
+use engine_native::cstrategic_region;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

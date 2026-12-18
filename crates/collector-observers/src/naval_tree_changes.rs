@@ -4,7 +4,7 @@ use crate::{
 };
 use engine_mutations::{naval_tree_mutations::COUNTRY_SITES, naval_tree_mutations::MUTATIONS};
 use engine_native_memory::Memory;
-use engine_naval_history::naval_modifier_trees::RawNode;
+use engine_native_naval::naval_modifier_trees::RawNode;
 use std::{
     collections::HashMap,
     ops::Range,

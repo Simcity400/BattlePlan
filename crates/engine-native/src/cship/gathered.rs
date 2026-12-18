@@ -15,7 +15,7 @@ use crate::{
     ctask_force,
     cunit,
 };
-use engine_native_parts::equipment_entry;
+use crate::equipment_entry;
 use std::cmp::Ordering;
 
 const WIDTH: usize = msvc_string::STRIDE;
@@ -984,13 +984,13 @@ impl ShipFields {
         let Some(fields) = naval_power_fields(original) else {
             return;
         };
-        let Some(expected) = engine_sites::at(self.base, engine_native_parts::equipment_variant_identity::VTABLE_RVA) else {
+        let Some(expected) = engine_sites::at(self.base, crate::equipment_variant_identity::VTABLE_RVA) else {
             return;
         };
         let header: [u8; 16] = original.bytes[0][..16]
             .try_into()
             .expect("variant identity span");
-        if engine_native_parts::equipment_variant_identity::identity_from_header(expected, header).is_err() {
+        if crate::equipment_variant_identity::identity_from_header(expected, header).is_err() {
             return;
         }
         self.naval_variants[slot] = Object::gather(memory, original.pointer, fields);

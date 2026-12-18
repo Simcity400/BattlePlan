@@ -255,7 +255,7 @@ impl TerrainDefinitions {
                 None => self.skipped.push(format!(
                     "{what}: {key} {} does not convert to a number, so the game logs it and keeps {}",
                     String::from_utf8_lossy(text),
-                    content_reader_parser::fixed5::fixed5_to_string(values[slot], -1)
+                    game_base::fixed5::fixed5_to_string(values[slot], -1)
                 )),
             }
             if slot == 0 {

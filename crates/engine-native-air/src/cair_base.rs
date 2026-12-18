@@ -1,5 +1,4 @@
-use engine_native_parts::cair_base_layout::{HOST_REFERENCE, VTABLE_RVA};
-pub use engine_native_parts::cair_base_layout::{CAPACITY, COUNTRY_CONTAINERS};
+pub use engine_native_parts::cair_base_layout::*;
 
 use engine_native_memory::{
     Memory,
@@ -31,7 +30,7 @@ pub use state_summary::{
 
 #[derive(Default)]
 pub struct PoolDatabase(
-    Option<Result<engine_native_parts::csub_unit_definition::Database, &'static str>>,
+    Option<Result<engine_native::csub_unit_definition::Database, &'static str>>,
 );
 
 #[expect(
@@ -104,20 +103,10 @@ pub fn carrier_host_name_demand(
     image: usize,
     source: &Row,
 ) -> Result<usize, &'static str> {
-    let mut resolver = engine_native_parts::creference_registry::ScopedResolver::new(image);
+    let mut resolver = engine_native::creference_registry::ScopedResolver::new(image);
     carrier::host_name_demand(memory, image, source, &mut resolver)
 }
 
-pub const SIZE: usize = 0x90;
-pub const INCOMING_WINGS: usize = 0x18;
-pub const COUNTRY_CONTAINERS_COUNT: usize = 0x3c;
-pub const REGISTERED_CONTAINERS: usize = 0x48;
-pub const STATE: usize = 0x68;
-pub const PROVINCE: usize = 0x70;
-pub const KIND: usize = 0x7c;
-pub const CREATE_COUNTRY_CONTAINER_RVA: Rva = Rva(0x00ca_8ca0);
-pub const REGISTER_POOL_RVA: Rva = Rva(0x00ca_9250);
-pub const ERASE_POOL_RVA: Rva = Rva(0x00cc_0700);
 const BATCH: usize = 64;
 const WING_RECORD_BYTES: usize = 40;
 const WING_FIELDS: [RecordField; 2] = [

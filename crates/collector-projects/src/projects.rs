@@ -279,7 +279,7 @@ pub struct Captured {
     raid_equipment_amounts: Arena<i64>,
     raid_equipment_archetype_tokens: Arena<u32>,
     raid_equipment_archetype_amounts: Arena<i64>,
-    speed_memo: engine_native_parts::modifier_definition::DefinitionMemo,
+    speed_memo: engine_native::modifier_definition::DefinitionMemo,
     raid_reads: super::RaidReadCounts,
     raid_type_tokens: Arena<u32>,
     raid_show_for: Arena<u32>,
@@ -374,7 +374,7 @@ impl Captured {
             raid_equipment_amounts: Arena::new(capacity.raid_equipment_items),
             raid_equipment_archetype_tokens: Arena::new(capacity.raid_equipment_archetypes),
             raid_equipment_archetype_amounts: Arena::new(capacity.raid_equipment_archetypes),
-            speed_memo: engine_native_parts::modifier_definition::DefinitionMemo::default(),
+            speed_memo: engine_native::modifier_definition::DefinitionMemo::default(),
             raid_reads: super::RaidReadCounts::default(),
             raid_type_tokens: Arena::new(capacity.raid_type_tokens),
             raid_show_for: Arena::new(capacity.raid_show_for),
@@ -2264,7 +2264,7 @@ pub struct RestAux {
     raid_equipment_amounts: Arena<i64>,
     raid_equipment_archetype_tokens: Arena<u32>,
     raid_equipment_archetype_amounts: Arena<i64>,
-    speed_memo: engine_native_parts::modifier_definition::DefinitionMemo,
+    speed_memo: engine_native::modifier_definition::DefinitionMemo,
 }
 
 pub struct RestPaths {

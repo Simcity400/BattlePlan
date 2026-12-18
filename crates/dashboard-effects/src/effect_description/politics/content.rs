@@ -21,7 +21,7 @@ pub(in crate::effect_description) struct PoliticsContent {
 impl PoliticsContent {
     pub(in crate::effect_description) fn read(layers: &ResolvedLayers) -> Self {
         let mut notes = Vec::new();
-        let focuses = content_reader_focus::focus::read_national(layers)
+        let focuses = content_reader_focus::focus::read_national(layers, &content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read))
             .map(|(db, diagnostics)| {
                 notes.extend(diagnostics.into_iter().map(|(_, why)| why));
                 db
@@ -63,7 +63,7 @@ impl PoliticsContent {
             continents: content_reader_map::terrain::read_default_map(layers)
                 .and_then(|map| layers.read(&map.file("continent")?))
                 .and_then(|bytes| {
-                    content_reader_equipment_graphics::equipment_graphics::context::continent_names(
+                    content_reader_map::continents::names(
                         &bytes,
                     )
                 })
@@ -123,7 +123,7 @@ impl Renderer<'_, '_, '_> {
             let name = self.localised(group.token.as_bytes(), &[], scopes, false)?;
             text.push_str(&name);
             text.push_str(": ");
-            text.push_str(&content_reader_parser::fixed5::fixed5_percent(value, 2, false));
+            text.push_str(&game_base::fixed5::fixed5_percent(value, 2, false));
             text.push('\n');
         }
         Ok(text)

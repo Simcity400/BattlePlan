@@ -361,7 +361,7 @@ impl List for Research {
 #[derive(Default)]
 struct Minimum;
 impl List for Minimum {
-    type Value = engine_native_parts::cfaction_member_status::Upgrade;
+    type Value = engine_native::cfaction_member_status::Upgrade;
     type Schema = tables::FactionMinimumUpgrades;
     const KIND: usize = 7;
     const OFFSET: usize = engine_stability::cfaction_upgrade_status::STATUS;
@@ -728,7 +728,7 @@ impl Store {
         self.programmes.finish(complete, changes, output);
         self.manpower.finish(complete, changes, output);
         self.unlocks.finish(complete, changes, output);
-        collector_intel::variable_changes::Observer.demand_embedded(self.variables.held.len());
+        changes.demand_variables(self.variables.held.len());
         self.variables.finish(complete, changes, output);
         collector_observers::country_input_changes::sharing_demand(self.research.held.len());
         self.research.finish(complete, changes, output);

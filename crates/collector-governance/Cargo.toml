@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-governance"
 version.workspace = true
@@ -19,7 +20,6 @@ party_leader_changes = ["character_changes"]
 
 [dependencies]
 engine-native-intelligence.workspace = true
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 engine-native-politics.workspace = true
 game-base.workspace = true
@@ -45,6 +45,7 @@ collector-projection.workspace = true
 collector-timing.workspace = true
 
 [dev-dependencies]
+engine-native-parts = { workspace = true, features = ["test-support"] }
 engine-native-intelligence = { workspace = true, features = ["test-support"] }
 engine-governance-tests = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
@@ -65,7 +66,7 @@ workspace = true
 # builds them identically.
 [target.'cfg(all(windows))'.dev-dependencies]
 collector-governance = { workspace = true, features = ["character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }
@@ -75,7 +76,7 @@ unify-windows-sys = { package = "windows-sys", version = "0.52.0", default-featu
 
 [target.'cfg(all(target_os = "linux"))'.dev-dependencies]
 collector-governance = { workspace = true, features = ["character_changes", "default", "party_changes", "party_leader_changes", "test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
+collector-primitives = { workspace = true, features = ["test-support"] }
 engine-executable = { workspace = true, features = ["test-support"] }
 engine-native-land = { workspace = true, features = ["test-support"] }
 replay-frame = { workspace = true, features = ["capture", "test-support"] }

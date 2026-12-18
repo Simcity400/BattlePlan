@@ -524,6 +524,8 @@ impl NavalMarkers {
     }
 }
 
+impl<S: viewer_layer_core::layers::Stage> viewer_layer_core::layers::Draw<S> for NavalMarkers {}
+
 impl Layer for NavalMarkers {
     fn held_viewer(&self) -> Option<u32> {
         self.perspective().map(|(_, vision)| vision.ours())

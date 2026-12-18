@@ -19,7 +19,6 @@ use crate::{
 
 pub mod aircraft;
 pub mod context;
-pub mod countries;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -371,7 +370,7 @@ impl Names {
                             let t_cont = spawn(scope, || {
                                 layers
                                     .read(&continent_file)
-                                    .and_then(|bytes| context::continent_names(&bytes))
+                                    .and_then(|bytes| content_reader_map::continents::names(&bytes))
                             });
                             let idx = crate::country_tags::country_tag_index(layers);
                             (idx, join(t_cont))
@@ -435,7 +434,7 @@ impl Names {
         warnings.extend(index.warning());
         Ok(Self {
             countries: index.files.into_keys().collect(),
-            continents: context::continent_names(&layers.read(&continent_file)?)?
+            continents: content_reader_map::continents::names(&layers.read(&continent_file)?)?
                 .into_iter()
                 .collect(),
         })

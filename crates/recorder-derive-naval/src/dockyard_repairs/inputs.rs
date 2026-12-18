@@ -39,7 +39,7 @@ fn mask(columns: &[usize]) -> u64 {
 fn row<R: RowCodec>(view: &TableView<'_>, key: u128, columns: &[usize]) -> io::Result<Option<R>> {
     let Some(slot) = view.slot(key) else { return Ok(None) };
     let format = FormatVersion::CURRENT.version();
-    R::from_wire_fields(key, mask(columns), &mut |column| replay_frame::frame::field(view, slot, column, format)).map(Some)
+    R::from_wire_fields(key, mask(columns), &mut |column| recording::columns::field(view, slot, column, format)).map(Some)
 }
 
 pub(super) fn used_dockyards(hour: &Hour<'_>, raw: u32) -> Option<i32> {

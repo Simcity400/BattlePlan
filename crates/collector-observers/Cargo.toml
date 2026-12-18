@@ -1,3 +1,4 @@
+
 [package]
 name = "collector-observers"
 version.workspace = true
@@ -11,9 +12,11 @@ doctest = false
 
 [features]
 test-support = ["collector-certificates/test-support", "collector-extended-support/test-support"]
-default = ["order_membership_changes", "opinion_changes", "character_changes", "advisor_pool_changes", "wing_changes", "roster_changes", "political_status_changes", "rail_changes", "territory_changes", "country_input_changes", "raid_changes", "naval_tree_changes", "world_input_changes", "retreat_ban_changes", "technology_changes", "focus_changes", "projects_changes", "appearance_changes", "counter_changes", "war_changes", "air_base_carry_changes", "unit_leader_changes", "census_changes", "unit_leader_trait_changes", "province_combat_changes", "weather_changes", "visibility_changes"]
+default = ["army_stat_changes", "order_membership_changes", "opinion_changes", "character_changes", "advisor_pool_changes", "wing_changes", "roster_changes", "political_status_changes", "rail_changes", "territory_changes", "country_input_changes", "raid_changes", "naval_tree_changes", "world_input_changes", "retreat_ban_changes", "technology_changes", "focus_changes", "projects_changes", "appearance_changes", "counter_changes", "war_changes", "air_base_carry_changes", "unit_leader_changes", "census_changes", "unit_leader_trait_changes", "province_combat_changes", "weather_changes", "visibility_changes"]
 advisor_pool_changes = ["character_changes"]
 air_base_carry_changes = ["raid_changes"]
+army_stat_changes = []
+attack_witness = []
 appearance_changes = ["country_input_changes"]
 census_changes = ["roster_changes"]
 character_changes = []
@@ -55,11 +58,10 @@ engine-decisions.workspace = true
 engine-events.workspace = true
 engine-mutations.workspace = true
 engine-native.workspace = true
-engine-naval-history.workspace = true
+engine-native-naval.workspace = true
 engine-occupation.workspace = true
 engine-production.workspace = true
 engine-projects.workspace = true
-engine-railways.workspace = true
 engine-resources.workspace = true
 engine-scripts.workspace = true
 replay-data.workspace = true
@@ -67,7 +69,6 @@ serde = { workspace = true, features = ["derive"] }
 collector-certificates.workspace = true
 collector-extended-support.workspace = true
 collector-hooks.workspace = true
-collector-lifetime.workspace = true
 collector-memory.workspace = true
 collector-primitives.workspace = true
 collector-status.workspace = true
@@ -89,7 +90,6 @@ collector-primitives = { workspace = true, features = ["test-support"] }
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-timing = { workspace = true, features = ["test-support"] }
-collector-lifetime = { workspace = true, features = ["test-support"] }
 
 [build-dependencies]
 cc = "1"

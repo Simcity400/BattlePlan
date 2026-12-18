@@ -7,7 +7,7 @@ use engine_native_memory::{
 };
 use engine_native::{ccountry, creferenced_division_template::Span};
 use engine_sites::after_strength;
-use engine_native_parts::{cequipment_type, csub_unit_definition as definition};
+use engine_native::{cequipment_type, csub_unit_definition as definition};
 
 use crate::cdeployment_status::{self, LocalRequirement, archetype_token};
 use crate::unit_bonuses::{self, Grant, Stat, category_token};

@@ -1,4 +1,4 @@
-use engine_sites::Rva;
+use engine_rva::Rva;
 
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00f0_51e0);
 pub const DESTRUCTOR_RVA: Rva = Rva(0x00f0_54c0);

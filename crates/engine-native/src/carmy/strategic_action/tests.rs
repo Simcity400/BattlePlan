@@ -65,10 +65,10 @@ impl Image {
         }
     }
     fn definition(&mut self, key: u32, flags: u32, selector: u32) {
-        self.u64(engine_native_parts::modifier_definition::TABLE_RVA.0, DEFINITIONS as u64);
-        let row = DEFINITIONS + key as usize * engine_native_parts::modifier_definition::STRIDE;
-        self.u32(row + engine_native_parts::modifier_definition::FLAGS, flags);
-        self.u32(row + engine_native_parts::modifier_definition::FEATURE_SELECTOR, selector);
+        self.u64(crate::modifier_definition::TABLE_RVA.0, DEFINITIONS as u64);
+        let row = DEFINITIONS + key as usize * crate::modifier_definition::STRIDE;
+        self.u32(row + crate::modifier_definition::FLAGS, flags);
+        self.u32(row + crate::modifier_definition::FEATURE_SELECTOR, selector);
     }
     fn touched(&self, address: usize) -> bool {
         self.reads.borrow().iter().any(|&(at, _)| at == address)
@@ -221,7 +221,7 @@ fn strategic_action_friendly_gate_skips_controller_modifier_in_active_war() {
 
 #[test]
 fn strategic_action_effective_getter_feature_before_raw_and_native_clamp() {
-    use engine_native_parts::modifier_definition as definitions;
+    use crate::modifier_definition as definitions;
     const ACC: usize = 0x1000;
     let mut image = Image::default();
     image.accumulator(ACC, VALUES, &[(2, i64::MAX)]);
@@ -229,7 +229,7 @@ fn strategic_action_effective_getter_feature_before_raw_and_native_clamp() {
     image.u64(definitions::ELIGIBILITY_CALLBACK_RVA.0, 0);
     image.fault = Some(VALUES + 8..VALUES + 16);
     assert_eq!(
-        engine_native_parts::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
+        crate::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
         Ok(0)
     );
     assert!(!image.touched(VALUES + 8));
@@ -241,22 +241,22 @@ fn strategic_action_effective_getter_feature_before_raw_and_native_clamp() {
     image.u32(definitions::TRADE_FEATURE_FLAGS_RVA.0, 4);
     image.fault = None;
     assert_eq!(
-        engine_native_parts::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
+        crate::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
         Ok(100000)
     );
     image.u64(VALUES + 8, i64::MIN as u64);
     assert_eq!(
-        engine_native_parts::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
+        crate::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
         Ok(0)
     );
     image.definition(2, 0, 4);
     assert_eq!(
-        engine_native_parts::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
+        crate::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
         Ok(i64::MIN)
     );
     image.u64(definitions::ELIGIBILITY_CALLBACK_RVA.0, 77);
     assert_eq!(
-        engine_native_parts::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
+        crate::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
         Err("modifier eligibility callback unsupported")
     );
 }
@@ -267,19 +267,19 @@ fn strategic_action_absent_empty_and_negative_count_are_distinct() {
     let mut image = Image::default();
     image.accumulator(ACC, VALUES, &[(3, 19)]);
     assert_eq!(
-        engine_native_parts::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
+        crate::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
         Ok(0)
     );
     assert!(!image.touched(VALUES + 8));
-    assert!(!image.touched(engine_native_parts::modifier_definition::TABLE_RVA.0));
+    assert!(!image.touched(crate::modifier_definition::TABLE_RVA.0));
     image.u32(ACC + 12, 0);
     assert_eq!(
-        engine_native_parts::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
+        crate::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
         Ok(0)
     );
     image.u32(ACC + 12, u32::MAX);
     assert_eq!(
-        engine_native_parts::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
+        crate::modifier_accumulator::requested_effective_at(&image, 0, ACC, 2),
         Err("strategic action modifier count negative")
     );
 }

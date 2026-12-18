@@ -12,7 +12,6 @@ doctest = false
 [dependencies]
 engine-availability.workspace = true
 engine-build.workspace = true
-engine-postern.workspace = true
 engine-reference-values.workspace = true
 engine-rva.workspace = true
 

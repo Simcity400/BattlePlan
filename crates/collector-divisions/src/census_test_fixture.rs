@@ -38,7 +38,7 @@ fn header(bytes: &mut [u8], at: usize, data: usize, count: u32) {
 }
 
 fn variant(bytes: &mut [u8], at: usize, id: u32) {
-    p64(bytes, at, engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64);
+    p64(bytes, at, engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64);
     p64(
         bytes,
         at + 8,

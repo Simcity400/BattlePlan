@@ -435,7 +435,7 @@ impl Breakdown {
         }
         if self.weather != ONE {
             let text =
-                content_reader_parser::fixed5::fixed5_percent(self.weather.wrapping_sub(ONE), 1, true);
+                game_base::fixed5::fixed5_percent(self.weather.wrapping_sub(ONE), 1, true);
             let value = format!(
                 "\u{11}{}{text}\u{11}!",
                 if self.weather < ONE { 'R' } else { 'Y' }

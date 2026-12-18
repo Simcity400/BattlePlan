@@ -649,7 +649,7 @@ pub fn record_hit(
     layer: u64,
     report: &mut CounterReport,
 ) {
-    let _observe_profile = viewer_runtime::profiling::span("dc_observe");
+    let _observe_profile = viewer_gpu::profiling::span("dc_observe");
     for button in ["bg_btn", "bg_strat_btn"]
         .into_iter()
         .filter_map(|name| root.find(native::Kind::Button, name))

@@ -15,7 +15,6 @@ use std::{
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Read<D> {
     Row { table: TableId, key: u128, fields: u64 },
     Range { table: TableId, from: u128, to: u128, fields: u64 },

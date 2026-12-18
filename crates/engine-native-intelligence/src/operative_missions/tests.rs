@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use engine_native_memory::memory::SliceMemory;
-use engine_native_parts::modifier_definition;
+use engine_native::modifier_definition;
 
 const STATE: usize = 0x100;
 const OPERATIVE: usize = 0x7000;

@@ -7,7 +7,7 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts::{NAME, PAINT, PARENT, PART};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
-use native_economy::totals::{self, SINCE, Spec, Totals};
+use views::totals::{self, SINCE, Spec, Totals};
 use replay_data::rows::{
     CONSTRUCTION_BUILDING, CONSTRUCTION_RAILWAY, CONSTRUCTION_RAILWAY_GUN_REPAIR, CivilianFactorySinks, ModifierBreakdownNode, TableId,
 };
@@ -62,7 +62,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(Totals::new(Box::new(CivilianUse::new(facts)), Spec { measured: |key| key == FACTORIES, named: &NAMED, descriptor: &CIVILIAN_USE }), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Totals::new(Box::new(CivilianUse::new(facts)), Spec { measured: |key| key == FACTORIES, named: &NAMED, descriptor: &CIVILIAN_USE, gap: recording_line::GAP }), facts, DATASET.inputs),
 };
 
 pub const CONSTRUCTION: &str = "construction";

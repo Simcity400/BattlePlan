@@ -190,7 +190,7 @@ pub(super) fn full_country_header(tag: &str, name: &str) -> String {
 }
 
 fn fuel_amount(raw: i64) -> String {
-    use content_reader_parser::fixed5::format_fixed5;
+    use game_base::fixed5::format_fixed5;
     let (add, divisor, precision, suffix) = match raw {
         value if value < 0x5f51db0 => return format_fixed5(value, false, 0),
         value if value < 0x1748291620 => (100_000, 100_000_000, 1, 'K'),
@@ -313,7 +313,7 @@ fn slot(context: &Context<'_>, raw: u32) -> Result<u32, String> {
 
 fn tag<'a>(context: &Context<'a>, raw: u32) -> Result<&'a str, String> {
     if raw == 0 {
-        return content_reader_country_names::country_names::reserved_zero_tag(context.frame);
+        return replay_country_names::reserved_zero_tag(context.frame);
     }
     let rows = whole_rows::<tables::Countries>(context.frame)?;
     let country = rows

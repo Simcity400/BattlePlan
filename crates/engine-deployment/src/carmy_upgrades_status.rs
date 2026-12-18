@@ -9,7 +9,7 @@ pub const GROUPS_COUNT: usize = 0x2c;
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::{Buffer, Outcome}};
 use crate::{army_upgrade_request_row, carmy_upgrades_requests, cupgrade_delivery};
-use engine_native_parts::equipment_entry;
+use engine_native::equipment_entry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Outcomes {
@@ -401,7 +401,7 @@ mod tests {
         put64(
             &mut bytes,
             EQUIPMENT,
-            engine_native_parts::equipment_variant_identity::VTABLE_RVA.0 as u64,
+            engine_native::equipment_variant_identity::VTABLE_RVA.0 as u64,
         );
         put64(&mut bytes, EQUIPMENT + cequipment_variant::TYPE, 70);
         for ordinal in 0..2 {

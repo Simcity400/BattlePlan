@@ -11,7 +11,7 @@ pub fn counter_identity(
     memory: &impl Memory,
     base: usize,
     pointer: usize,
-    registry: &mut engine_native_parts::creference_registry::HeaderResolver,
+    registry: &mut crate::creference_registry::HeaderResolver,
 ) -> Result<(u64, u32), &'static str> {
     counter_identity_with(memory, base, pointer, |handle| {
         registry.resolve(memory, base, handle)
@@ -350,7 +350,7 @@ pub fn read_map_motion_observed(
     unit: usize,
     owner: u32,
     combats: &mut FirstCombatMemo,
-    registry: &mut engine_native_parts::creference_registry::HeaderResolver,
+    registry: &mut crate::creference_registry::HeaderResolver,
     references: &mut CombatReferencesCapture<'_>,
 ) -> Result<MapMotion, &'static str> {
     read_map_motion_impl(
@@ -379,7 +379,7 @@ fn read_map_motion_impl(
     owner: u32,
     combats: &mut FirstCombatMemo,
     mut references: Option<(
-        &mut engine_native_parts::creference_registry::HeaderResolver,
+        &mut crate::creference_registry::HeaderResolver,
         &mut CombatReferencesCapture<'_>,
     )>,
     count: Option<&mut Option<Result<i32, &'static str>>>,
@@ -506,7 +506,7 @@ pub(crate) fn read_map_motion_combat_links(
     base: usize,
     unit: usize,
     motion: MapMotion,
-    registry: &mut engine_native_parts::creference_registry::HeaderResolver,
+    registry: &mut crate::creference_registry::HeaderResolver,
 ) -> Result<[u64; 2], &'static str> {
     let vector =
         Array::from_header(motion.combat_header, 8).ok_or("unit combat-link vector invalid")?;
@@ -544,7 +544,7 @@ fn map_combat_identity(
     memory: &impl Memory,
     base: usize,
     combat: usize,
-    registry: &mut engine_native_parts::creference_registry::HeaderResolver,
+    registry: &mut crate::creference_registry::HeaderResolver,
 ) -> Result<(u64, u8), &'static str> {
     let header = read::<[u8; 32]>(memory, combat)
         .filter(|_| combat != 0)

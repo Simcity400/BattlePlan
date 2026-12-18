@@ -8,7 +8,7 @@ use crate::{
 };
 use engine_allocation::{copy_vec, owned_vec};
 use engine_native_memory::{Memory, walk::Outcome};
-use engine_native_parts::cpdx_lexer::{self, TOKEN_NAME_STRIDE};
+use engine_native::cpdx_lexer::{self, TOKEN_NAME_STRIDE};
 use replay_data::{rows, rows::TableId, rows::TableRows, rows::tables};
 use replay_frame::{frame::TableInput, frame::TableView};
 
@@ -1149,8 +1149,8 @@ pub mod lexical_test_kit {
         copy_lexical_refresh,
     };
     use engine_native_memory::msvc_string;
-    use engine_native_parts::cpdx_lexer;
-    use engine_native_parts::cpdx_lexer::{
+    use engine_native::cpdx_lexer;
+    use engine_native::cpdx_lexer::{
         DYNAMIC_CAPACITY_RVA,
         DYNAMIC_COUNT_RVA,
         DYNAMIC_TOKENS_RVA,
@@ -1613,7 +1613,7 @@ mod tests {
         }
 
         fn copy_witness(log: &mut RawLog<1>, memory: &impl Memory, base: usize) -> Option<Witness> {
-            use engine_native_parts::cpdx_lexer::*;
+            use engine_native::cpdx_lexer::*;
             let writer = base.checked_add(WRITER_FLAG_RVA.0)?;
             let mut flag = [0u8; 4];
             let start = log.take(memory, writer, 4, 0x01)?;
@@ -1792,7 +1792,7 @@ mod tests {
     }
 
     use engine_native_memory::memory::SliceMemory;
-    use engine_native_parts::cpdx_lexer::*;
+    use engine_native::cpdx_lexer::*;
     use std::cell::Cell;
     struct MemoryFixture {
         header: [u8; 64],

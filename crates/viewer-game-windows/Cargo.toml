@@ -15,7 +15,7 @@ bench = false
 game-model.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 content-reader-defines.workspace = true
-content-reader-equipment-graphics.workspace = true
+replay-country-names.workspace = true
 content-reader-gui.workspace = true
 content-reader-image.workspace = true
 content-reader-key-names.workspace = true

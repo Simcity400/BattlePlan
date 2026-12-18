@@ -80,7 +80,7 @@ pub(super) fn presize(
         decisions[1] = decisions[1]
             .checked_add(decision.required_bytes)
             .ok_or("decision sizing byte count overflow")?;
-        let tactic = engine_native_parts::ccombat_tactic::count_preferred(memory, base, country.pointer, country.id);
+        let tactic = engine_native::ccombat_tactic::count_preferred(memory, base, country.pointer, country.id);
         if let Err(reason) = match tactic.outcome {
             engine_native_memory::walk::Outcome::Unavailable { reason } => Err(reason),
             _ => Ok(()),

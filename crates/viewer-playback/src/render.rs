@@ -9,6 +9,8 @@ use viewer_gpu::layers::Omissions;
 use viewer_runtime::presentation::Continuity;
 use viewer_runtime::profile_writer::profile_print;
 use viewer_runtime::profile_writer::profiling;
+use viewer_aircraft::aircraft::AircraftScene as _;
+use viewer_unit_history::unit_history::UnitScene as _;
 use viewer_world::scene_content::MapAssets;
 
 use viewer_gpu::gpu_contract::{
@@ -120,9 +122,9 @@ pub fn render_banner(
         .ok_or_else(|| invalid("render a map before adding a banner"))?;
     let [width, height] = targets.size();
     let context = egui::Context::default();
-    let look = viewer_runtime::export_marks::Look::default();
-    let marks = viewer_runtime::export_marks::Marks::Plates { look: &look, size: [width, height], scale: 1.0, unverified: Some(text), date: None, cut: None };
-    let mut output = viewer_runtime::export_marks::paint(
+    let look = viewer_frame::export_marks::Look::default();
+    let marks = viewer_frame::export_marks::Marks::Plates { look: &look, size: [width, height], scale: 1.0, unverified: Some(text), date: None, cut: None };
+    let mut output = viewer_frame::export_marks::paint(
         &context,
         egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

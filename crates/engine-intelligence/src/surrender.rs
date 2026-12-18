@@ -1,7 +1,7 @@
 use crate::{ccountry_collaboration_data as relation, ccountry_collaboration_status as status};
 use engine_native::ccountry;
 use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, read};
-use engine_native_parts::{modifier_accumulator, modifier_definition};
+use engine_native::{modifier_accumulator, modifier_definition};
 use engine_native_memory::pdx_robin_hood_table;
 use engine_sites::Rva;
 

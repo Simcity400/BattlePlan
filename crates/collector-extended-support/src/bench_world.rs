@@ -1,5 +1,5 @@
 use crate::read_accounting::TableCounts;
-use engine_land_inputs::cfaction_theater_manager as faction_theatres;
+use engine_native::cfaction_theater_manager as faction_theatres;
 use engine_native::{
     ccountry,
     cfaction::{self, system as cfaction_system},
@@ -8,7 +8,8 @@ use engine_native::{
     corders_group,
     ctheatre,
 };
-use engine_native_parts::{creference_registry as registry, reference_bucket as bucket};
+use engine_native::creference_registry as registry;
+use engine_native_parts::reference_bucket as bucket;
 use engine_native_memory::{
     memory::{CountedMemory, LiveMemory, ReadCounts, SliceMemory},
     msvc_string,

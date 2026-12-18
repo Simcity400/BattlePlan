@@ -215,7 +215,7 @@ fn record_registered(
         if engine_native_memory::read::<u64>(memory, pointer) != Some(vtable as u64) {
             return Err("design organisation liveness identity mismatch");
         }
-        let resolved = engine_native_parts::creference_registry::resolve(memory, base, handle)?;
+        let resolved = engine_native::creference_registry::resolve(memory, base, handle)?;
         store.interests.organisation(handle, resolved)?;
         event(store, memory, base, handle, pointer, resolved.is_some(), cached_hour)
     })();
@@ -364,7 +364,7 @@ pub(super) fn refresh_context(
         }
     }
     for handle in &handles {
-        let resolved = engine_native_parts::creference_registry::resolve(memory, base, *handle)?;
+        let resolved = engine_native::creference_registry::resolve(memory, base, *handle)?;
         let designs = sources::author_designs(*handle)?;
         super::super::design_context::author(memory, base, *handle, resolved, &designs)?;
     }

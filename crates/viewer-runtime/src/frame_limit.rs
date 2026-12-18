@@ -7,16 +7,12 @@ use std::{
 static LIMIT: AtomicU64 = AtomicU64::new(0);
 
 pub fn limit_to(hz: Option<f64>) {
-    LIMIT.store(held(hz).map_or(0, f64::to_bits), Ordering::Release);
+    LIMIT.store(hz.map_or(0, f64::to_bits), Ordering::Release);
 }
 
 pub fn limit() -> Option<f64> {
     let held = LIMIT.load(Ordering::Acquire);
     (held != 0).then(|| f64::from_bits(held))
-}
-
-fn held(hz: Option<f64>) -> Option<f64> {
-    hz.filter(|hz| dashboard_core::protocol::MAP_FRAME_LIMIT_RANGE.contains(hz))
 }
 
 fn interval() -> Option<Duration> {

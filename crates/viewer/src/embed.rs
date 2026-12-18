@@ -19,7 +19,7 @@ pub fn game_map_scale(user: &Path, game: Option<&Path>) -> (f32, Option<String>)
         .and_then(|game| engine_executable::executable_tables::or_installed(game, || content_reader_settings::settings::read_display(user)))
         .map_err(|error| error.to_string());
     let monitors = content_reader_settings::settings::desktops().map_err(|error| error.to_string());
-    viewer_gpu::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
+    crate::ui_scale::Setting::MatchGame.resolve(display.as_ref().map_err(String::as_str), monitors.as_deref().map_err(String::as_str))
 }
 
 pub fn map_target_bytes(size: [u32; 2], full_resolution: bool, samples: u32) -> u64 {
@@ -31,7 +31,7 @@ pub fn instance() -> wgpu::Instance {
 }
 
 pub fn drop_device(device: &wgpu::Device) {
-    viewer_runtime::device_shared::drop_device(device);
+    viewer_gpu::device_shared::drop_device(device);
     shader_pipeline::gpu::drop_device(device);
     viewer_borders::border_pass::drop_device(device);
 }
@@ -427,7 +427,7 @@ impl Map {
                 let _held = shader_pipeline::gpu::device_lifecycle();
                 drop(state);
             }
-            viewer_runtime::device_shared::prune();
+            viewer_gpu::device_shared::prune();
             shader_pipeline::gpu::prune_caches();
             viewer_borders::border_pass::prune_planned();
             queue.submit(std::iter::empty());
@@ -752,7 +752,7 @@ impl Map {
         let mut shapes = output.shapes;
         shapes.insert(0, egui::epaint::ClippedShape {
             clip_rect: rect,
-            shape: egui::Shape::rect_filled(rect, viewer_runtime::map_frame::top_left(held.viewer.corner), opaque(clear)),
+            shape: egui::Shape::rect_filled(rect, viewer_frame::map_frame::top_left(held.viewer.corner), opaque(clear)),
         });
         let mut primitives = held.ctx.tessellate(shapes, output.pixels_per_point);
         within(&mut primitives, rect);
@@ -898,12 +898,12 @@ pub struct MapShot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shot {
     Picture(MapShot),
-    Absent(video_export::readiness::Missing),
+    Absent(video_plan::readiness::Missing),
 }
 
-fn waits(placement: video_export::schedule::frame_plan::PlacementKey, hour: i32, waits: Vec<crate::playhead_host::fixed_turn::ExportWait>) -> Vec<video_export::readiness::Waiting> {
+fn waits(placement: video_plan::frame_plan::PlacementKey, hour: i32, waits: Vec<crate::playhead_host::fixed_turn::ExportWait>) -> Vec<video_plan::readiness::Waiting> {
     use crate::playhead_host::fixed_turn::ExportWait;
-    use video_export::readiness::{Wait, Waiting};
+    use video_plan::readiness::{Wait, Waiting};
     waits
         .into_iter()
         .map(|wait| Waiting {
@@ -919,11 +919,11 @@ fn waits(placement: video_export::schedule::frame_plan::PlacementKey, hour: i32,
 }
 
 impl Map {
-    pub fn export(&mut self, view: View, frame: &video_export::schedule::frame_plan::PlannedFrame, placement: video_export::schedule::frame_plan::PlacementKey, branch: u64) -> video_export::Readiness<Shot> {
+    pub fn export(&mut self, view: View, frame: &video_plan::frame_plan::PlannedFrame, placement: video_plan::frame_plan::PlacementKey, branch: u64) -> video_plan::Readiness<Shot> {
         use crate::playhead_host::fixed_turn::{ExportAsk, Exported};
-        use video_export::Readiness;
-        use video_export::readiness::{Failed, Missing, Wait, Waiting};
-        use video_export::schedule::frame_plan::ParticipantState;
+        use video_plan::Readiness;
+        use video_plan::readiness::{Failed, Missing, Wait, Waiting};
+        use video_plan::frame_plan::ParticipantState;
         let refused = |name: &str| Readiness::Failed(vec![Failed { placement: Some(placement), name: name.to_owned() }]);
         let Some(participant) = frame.participant(placement) else { return Readiness::Failed(vec![Failed { placement: None, name: NO_MAP_IN_FRAME.to_owned() }]) };
         let sample = match &participant.state {

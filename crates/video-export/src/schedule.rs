@@ -1,4 +1,3 @@
-pub mod frame_plan;
 
 use crate::AUDIO_SAMPLE_RATE;
 use serde::{Deserialize, Serialize};
@@ -394,7 +393,7 @@ impl FrameSchedule {
         next
     }
 
-    pub(crate) fn frame_index_for_position(&self, hour: i32, fraction: f64) -> u64 {
+    pub fn frame_index_for_position(&self, hour: i32, fraction: f64) -> u64 {
         if self.single_fraction.is_some() {
             return 0;
         }

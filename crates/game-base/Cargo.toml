@@ -11,9 +11,5 @@ doctest = false
 test = false
 bench = false
 
-[dependencies]
-replay-spool-core.workspace = true
-replay-spool-derive.workspace = true
-
 [lints]
 workspace = true

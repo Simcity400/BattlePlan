@@ -596,7 +596,7 @@ impl Presentation {
 
     pub fn clock_records(&mut self) -> &Arc<[ClockRecord]> {
         if std::mem::take(&mut self.clocks_changed) {
-            let _span = viewer_runtime::profiling::span("city_clock_records");
+            let _span = viewer_gpu::profiling::span("city_clock_records");
             viewer_runtime::view_record::add("city sprawl", "clock_records_rebuilt", 1);
             self.clock_records = self
                 .active

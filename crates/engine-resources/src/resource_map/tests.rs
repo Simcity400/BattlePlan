@@ -551,7 +551,7 @@ fn a_line_is_bad_only_below_the_threshold() {
 
 #[test]
 fn region_weights_skip_empty_roster_slots_and_refuse_a_foreign_object() {
-    use engine_native_parts::cstrategic_region as region;
+    use engine_native::cstrategic_region as region;
     let mut f = Fixture::new();
     f.array(GAME_STATE + cgame_state::STRATEGIC_REGIONS, 0x80000, 3);
     f.u64(0x80000, 0);

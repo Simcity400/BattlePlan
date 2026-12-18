@@ -1,7 +1,7 @@
 
 use collector_certificates::{dirty_set, watch_registry};
 use collector_hooks::hook;
-use collector_lifetime::world_lifetime;
+use collector_primitives::world_lifetime;
 use collector_memory::terminal as allocation;
 use collector_primitives::{clock, raw_memory};
 use collector_status::status;
@@ -14,6 +14,7 @@ use collector_timing::hook_timing;
 pub mod instances;
 pub mod advisor_pool_changes;
 pub mod air_base_carry_changes;
+pub mod army_stat_changes;
 pub mod air_losses;
 pub mod area_changes;
 pub mod building_bombing;
@@ -32,6 +33,7 @@ pub mod fleet_region_changes;
 pub mod naval_tree_changes;
 pub mod nuclear_strikes;
 pub mod opinion_changes;
+mod panel_operand_hooks;
 pub mod orders_group_changes;
 pub mod order_membership_changes;
 pub mod occupation_changes;

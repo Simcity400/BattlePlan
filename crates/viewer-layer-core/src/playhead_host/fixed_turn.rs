@@ -420,7 +420,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             && self.export.moved.is_none()
         {
             let feed = &self.feed;
-            match feed.motion((&self.layers[..], &self.reads[..], &self.ready[..]), ask.hour, next) {
+            match feed.motion((crate::layers::Layers::of(&self.layers), &self.reads[..], &self.ready[..]), ask.hour, next) {
                 Ok(moved) => self.export.moved = Some(Arc::new(moved)),
                 Err(why) => return Exported::Failed(vec![why]),
             }

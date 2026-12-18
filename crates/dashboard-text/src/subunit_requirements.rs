@@ -1,5 +1,5 @@
 
-pub use content_reader_equipment_graphics::equipment_graphics::authored_fixed5;
+pub use content_reader_parser::fixed5::authored_fixed5;
 use std::sync::Arc;
 use std::{
     borrow::Cow,
@@ -95,19 +95,6 @@ pub struct EquipmentModel<'a> {
     pub depth: i32,
     pub derived_variant_name: &'a [u8],
     pub variant_name: &'a [u8],
-}
-
-#[cfg(feature = "test-support")]
-impl replay_spool::Spooled for Content {
-    const RESIDENT: bool = true;
-
-    fn spool(&self, _: &mut replay_spool::Writer<'_>) -> std::io::Result<()> {
-        Err(replay_spool::invalid("Content is resident, never written"))
-    }
-
-    fn unspool(_: &mut replay_spool::Reader<'_>) -> std::io::Result<Self> {
-        Err(replay_spool::invalid("Content is resident, never read"))
-    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -587,7 +574,6 @@ pub struct Sources<'a> {
 }
 
 #[derive(PartialEq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct SourceIndex {
     links: BTreeMap<u32, u32>,
     local: BTreeMap<(u32, u32), Vec<(u32, i64)>>,

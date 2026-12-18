@@ -1,7 +1,7 @@
 use super::*;
 use collector_observers::rail_changes::{Changes, Counts, Target, Watches};
 use engine_mutations::railway_mutations;
-use engine_native_parts::cbuilding;
+use engine_native::cbuilding;
 use engine_native_memory::memory::SliceMemory;
 use engine_native::cprovince::definition as province_definition;
 use engine_railways::{

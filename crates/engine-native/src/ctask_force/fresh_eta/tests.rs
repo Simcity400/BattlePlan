@@ -269,13 +269,13 @@ fn located_fixture() -> Fixture {
     memory.u64(location + crate::cprovince::STRATEGIC_REGION, region as u64);
     memory.u64(
         region,
-        (TERRAIN_IMAGE + engine_native_parts::cstrategic_region::VTABLE_RVA.0) as u64,
+        (TERRAIN_IMAGE + crate::cstrategic_region::VTABLE_RVA.0) as u64,
     );
-    memory.u32(region + engine_native_parts::cstrategic_region::ID, 3);
-    memory.u64(region + engine_native_parts::cstrategic_region::TEMPLATE, template as u64);
+    memory.u32(region + crate::cstrategic_region::ID, 3);
+    memory.u64(region + crate::cstrategic_region::TEMPLATE, template as u64);
     memory.u64(
         template,
-        (TERRAIN_IMAGE + engine_native_parts::cstrategic_region::TEMPLATE_VTABLE_RVA.0) as u64,
+        (TERRAIN_IMAGE + crate::cstrategic_region::TEMPLATE_VTABLE_RVA.0) as u64,
     );
     memory.u64(template + 0x130, terrain as u64);
     memory.u64(
@@ -361,7 +361,7 @@ fn reached_underway_uses_signed_convoy_ratio_and_positive_expeditionary_alias() 
 }
 
 fn headquarters_fixture() -> Fixture {
-    use engine_native_parts::creference_registry as registry;
+    use crate::creference_registry as registry;
     let mut memory = fixture();
     let (table, entries) = (0x25000, 0x26000);
     let leader_ref = (7_u64 << 32) | u64::from(crate::cunit_leader::REFERENCE_TYPE);
@@ -506,7 +506,7 @@ const RISK_COMBINED: i64 = -116_351;
 const RISK_METADATA_ROOT: usize = TERRAIN_IMAGE + metadata::TABLE_RVA.0;
 
 fn mission_risk_fixture() -> Fixture {
-    use engine_native_parts::creference_registry as registry;
+    use crate::creference_registry as registry;
     let mut memory = headquarters_fixture();
     memory.bytes.resize(0x40000, 0);
     memory.u64(COUNTRY, (TERRAIN_IMAGE + ccountry::VTABLE_RVA.0) as u64);
@@ -556,13 +556,13 @@ fn mission_risk_fixture() -> Fixture {
     );
     memory.u64(
         region,
-        (TERRAIN_IMAGE + engine_native_parts::cstrategic_region::VTABLE_RVA.0) as u64,
+        (TERRAIN_IMAGE + crate::cstrategic_region::VTABLE_RVA.0) as u64,
     );
-    memory.u32(region + engine_native_parts::cstrategic_region::ID, 3);
-    memory.u64(region + engine_native_parts::cstrategic_region::TEMPLATE, template as u64);
+    memory.u32(region + crate::cstrategic_region::ID, 3);
+    memory.u64(region + crate::cstrategic_region::TEMPLATE, template as u64);
     memory.u64(
         template,
-        (TERRAIN_IMAGE + engine_native_parts::cstrategic_region::TEMPLATE_VTABLE_RVA.0) as u64,
+        (TERRAIN_IMAGE + crate::cstrategic_region::TEMPLATE_VTABLE_RVA.0) as u64,
     );
     memory.u64(template + 0x130, RISK_TERRAIN as u64);
     memory.u64(

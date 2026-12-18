@@ -16,7 +16,7 @@ use std::{
     sync::Arc,
 };
 use viewer_runtime::presentation::Continuity;
-use dashboard_text::table_access::TokenNames;
+use dashboard_tables::table_access::TokenNames;
 use viewer_models::{entity_animation::Random, KeyedInstance, ModelField, ModelInstance, ModelLibrary};
 use viewer_gpu::province_map::HeightField;
 use viewer_foundation::tables::{core, rows};
@@ -295,11 +295,11 @@ impl CreatorRows for CreatorLookup<'_> {
     }
 
     fn reference(&self, slot: u32) -> Result<i32, String> {
-        content_reader_country_names::country_names::original_or_own_reference(self.frame, slot)
+        replay_country_names::original_or_own_reference(self.frame, slot)
     }
 
     fn reserved_tag(&self) -> Result<String, String> {
-        content_reader_country_names::country_names::original_or_own_tag(self.frame, 0).map(str::to_owned)
+        replay_country_names::original_or_own_tag(self.frame, 0).map(str::to_owned)
     }
 }
 

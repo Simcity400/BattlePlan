@@ -38,7 +38,7 @@ pub struct FlagImage {
 pub fn flag_keys(player: &serde_json::Value) -> Option<Vec<String>> {
     let text = |key: &str| player[key].as_str();
     text("tag")?;
-    let keys = content_reader_country_names::country_names::flag_keys(
+    let keys = replay_country_names::country_names::flag_keys(
         text("original"),
         text("cosmetic")?,
         Some(text("group")?),

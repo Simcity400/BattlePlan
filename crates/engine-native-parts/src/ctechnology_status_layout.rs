@@ -1,4 +1,4 @@
-use engine_sites::Rva;
+use engine_rva::Rva;
 
 pub const COUNTRY: usize = 0x130;
 pub const FRESH_INIT_RVA: Rva = Rva(0x00f6_0650);

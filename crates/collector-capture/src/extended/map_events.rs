@@ -39,7 +39,7 @@ impl Captured {
         // SAFETY: Runs on the admitted hourly capture boundary as the sole map-events consumer
         // while map-event lanes remain live.
         self.interval = Some(unsafe {
-            map_events::interval::seal(hour, collector_lifetime::world_lifetime::token())
+            map_events::interval::seal(hour, collector_primitives::world_lifetime::token())
         });
         collector_primitives::clock::qpc()
             .saturating_sub(started)

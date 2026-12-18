@@ -27,7 +27,7 @@ use widget_data::{Fixed, Format, TextValue, Value};
 use super::host::pixels;
 use super::windows::{clip_of, points, seen, topmost};
 use super::{Census, Spec};
-use app_base::draw_pass::PixelClip;
+use app_kit::draw_pass::PixelClip;
 
 pub const DETAIL: &str = native_land::detail::leaders::DETAIL;
 pub const TITLE: &str = "General Career";

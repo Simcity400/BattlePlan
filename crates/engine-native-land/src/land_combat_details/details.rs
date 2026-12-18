@@ -509,13 +509,13 @@ pub fn read_details_sharing(
             reader.field::<u64>(tactic, 0)?
         };
         if Some(tactic_vtable)
-            == engine_sites::at(base, engine_native_parts::ccombat_tactic::VTABLE_RVA)
+            == engine_sites::at(base, engine_native::ccombat_tactic::VTABLE_RVA)
                 .map(|v| v as u64)
         {
             side.tactic_kind = 2;
-            side.tactic_id = reader.field(tactic, engine_native_parts::ccombat_tactic::ID)?;
-            side.tactic_counter_id = reader.field(tactic, engine_native_parts::ccombat_tactic::COUNTER_ID)?;
-            side.tactic_token = reader.text(tactic, engine_native_parts::ccombat_tactic::TOKEN, arenas)?;
+            side.tactic_id = reader.field(tactic, engine_native::ccombat_tactic::ID)?;
+            side.tactic_counter_id = reader.field(tactic, engine_native::ccombat_tactic::COUNTER_ID)?;
+            side.tactic_token = reader.text(tactic, engine_native::ccombat_tactic::TOKEN, arenas)?;
         } else if tactic == 0 {
             side.tactic_kind = 0;
         } else if Some(tactic_vtable)
@@ -681,7 +681,7 @@ impl<M: Memory> DetailReader<'_, M> {
             .checked_add(block + MODIFIER_ACCUMULATOR)
             .ok_or("land commander modifier address overflow")?;
         let mut values = [engine_native_memory::modifier_cache::Value::default(); 2];
-        engine_native_parts::modifier_accumulator::lookup_many_at(
+        engine_native::modifier_accumulator::lookup_many_at(
             self.memory,
             accumulator,
             &SKILL_HOVER_KEYS,
@@ -888,7 +888,7 @@ impl<M: Memory> DetailReader<'_, M> {
         } else {
             None
         };
-        let (source, len) = engine_native_parts::cdynamic_modifier::literal(self.memory, address)?;
+        let (source, len) = engine_native::cdynamic_modifier::literal(self.memory, address)?;
         let start = arenas.used.text;
         arenas.required.text = arenas
             .required

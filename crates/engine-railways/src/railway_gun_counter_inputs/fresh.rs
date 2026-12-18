@@ -2,7 +2,7 @@
 use super::{FreshEta, FreshEtaObservations, Row, at, eta, pointer_at};
 use engine_native_memory::Memory;
 use engine_native::{carmy, corders_group};
-use engine_native_parts::creference_registry::HeaderResolver;
+use engine_native::creference_registry::HeaderResolver;
 use crate::{fixed_layout, railway_gun_speed};
 use std::cell::OnceCell;
 

@@ -17,7 +17,6 @@ engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 game-base.workspace = true
 engine-sites.workspace = true
-engine-deployment.workspace = true
 engine-native.workspace = true
 engine-reference-values.workspace = true
 

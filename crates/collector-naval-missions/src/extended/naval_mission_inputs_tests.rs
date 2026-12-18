@@ -8,12 +8,8 @@ use engine_native::{
     cunit,
     cweather_manager::region_weather as sweather_per_region,
 };
-use engine_native_parts::{
-    cnaval_mission,
-    cnavy_leader,
-    cstrategic_region,
-    reference_bucket as bucket,
-};
+use engine_native_parts::{cnaval_mission, cnavy_leader, reference_bucket as bucket};
+use engine_native::cstrategic_region;
 use engine_native_memory::memory::SliceMemory;
 use engine_native_naval::{cstrategic_navy, naval_mission_inputs as native};
 

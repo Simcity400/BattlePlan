@@ -214,7 +214,7 @@ fn vp_tag(
         (format!("state {state}'s owner (slot {slot})"), slot)
     };
     Ok(
-        content_reader_country_names::country_names::original_or_own_tag(frame, slot)
+        replay_country_names::original_or_own_tag(frame, slot)
             .map(str::to_owned)
             .map_err(|reason| format!("{subject}: {reason}")),
     )

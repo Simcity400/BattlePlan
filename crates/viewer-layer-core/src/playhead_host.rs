@@ -14,7 +14,7 @@ pub mod views;
 pub use playhead::whole_picture_drawn;
 pub use viewer_engagements::engaged_form;
 
-use crate::layers::{Read, Upstream, Settling, Gpu, Inputs, Installs, Layer, View};
+use crate::layers::{Draw, Gpu, Inputs, Installs, Layer, Layers, Read, Settling, Stage, Upstream, View};
 use mirror::Mirrors;
 use playhead::Step;
 use replay_columnar::state::Kind;
@@ -147,7 +147,7 @@ pub fn register_only(names: Vec<String>) {
     let _ = REGISTERED.set(names);
 }
 
-pub fn keep_registered(layers: &mut Vec<Box<dyn Layer>>) {
+pub fn keep_registered<S: Stage>(layers: &mut Vec<Box<dyn Draw<S>>>) {
     if let Some(names) = REGISTERED.get() {
         layers.retain(|layer| names.iter().any(|name| name == layer.name()));
     }
@@ -162,7 +162,7 @@ pub struct At {
     pub speed: f64,
 }
 
-pub struct Opening<P: PlaybackProducts = NoProducts> {
+pub struct Opening<P: PlaybackProducts> {
     made: Receiver<io::Result<MapSide<P>>>,
 }
 
@@ -212,13 +212,13 @@ pub enum Head {
     Stepped(Hour),
 }
 
-enum Job {
-    Compose(Box<Away>),
+enum Job<S: Stage> {
+    Compose(Box<Away<S>>),
 }
 
-struct Away {
+struct Away<S: Stage> {
     mirrors: Arc<Mirrors>,
-    layers: Vec<Box<dyn Layer>>,
+    layers: Vec<Box<dyn Draw<S>>>,
     compose: Vec<bool>,
     upstream: Vec<Vec<usize>>,
     cost: Vec<u64>,
@@ -236,9 +236,9 @@ struct DagReady {
     aborted: bool,
 }
 
-struct ComposeBatch {
-    todo: Vec<Mutex<Option<Box<dyn Layer>>>>,
-    done: Vec<Mutex<Option<Box<dyn Layer>>>>,
+struct ComposeBatch<S: Stage> {
+    todo: Vec<Mutex<Option<Box<dyn Draw<S>>>>>,
+    done: Vec<Mutex<Option<Box<dyn Draw<S>>>>>,
     shared_vision: std::sync::OnceLock<(usize, crate::vision::Vision)>,
     results: Vec<std::sync::OnceLock<(io::Result<()>, u64, bool)>>,
     panic: Mutex<Option<Box<dyn std::any::Any + Send>>>,
@@ -253,7 +253,11 @@ struct ComposeBatch {
     cancel: Arc<AtomicBool>,
 }
 
-impl ComposeBatch {
+trait Drain: Send + Sync {
+    fn drain(&self);
+}
+
+impl<S: Stage> Drain for ComposeBatch<S> {
     fn drain(&self) {
         loop {
             let next = {
@@ -278,7 +282,7 @@ impl ComposeBatch {
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let result = if wanted {
                     if self.ancestors[at].is_empty() {
-                        layer.compose_with(&self.mirrors, &Upstream::from_refs(&[]))
+                        layer.compose_with(&self.mirrors, &Upstream::none())
                     } else {
                         let shared_vision = self.shared_vision.get();
                         let vision_match = shared_vision.and_then(|(idx, v)| self.ancestors[at].contains(idx).then_some((*idx, v)));
@@ -290,9 +294,9 @@ impl ComposeBatch {
                             .collect();
                         let refs: Vec<&dyn Layer> = guards
                             .iter()
-                            .map(|guard| guard.as_ref().expect("ancestor finished before dependent").as_ref())
+                            .map(|guard| &**guard.as_ref().expect("ancestor finished before dependent") as &dyn Layer)
                             .collect();
-                        layer.compose_with(&self.mirrors, &Upstream::from_refs_with_vision(&refs, vision_match.map(|(_, v)| v)))
+                        layer.compose_with(&self.mirrors, &Upstream::with_vision(&refs, vision_match.map(|(_, v)| v)))
                     }
                 } else {
                     Ok(())
@@ -357,7 +361,7 @@ struct ComposeDone {
 }
 
 struct ComposePool {
-    pending: Mutex<VecDeque<(Arc<ComposeBatch>, Arc<ComposeDone>)>>,
+    pending: Mutex<VecDeque<(Arc<dyn Drain>, Arc<ComposeDone>)>>,
     wake: std::sync::Condvar,
     workers: usize,
 }
@@ -410,7 +414,7 @@ impl ComposePool {
         })
     }
 
-    fn run(&'static self, threads: usize, batch: Arc<ComposeBatch>) {
+    fn run(&'static self, threads: usize, batch: Arc<dyn Drain>) {
         let helpers = if threads <= 1 { 0 } else { (threads - 1).min(self.ensure_started()) };
         if helpers == 0 {
             batch.drain();
@@ -436,7 +440,7 @@ impl ComposePool {
     }
 }
 
-fn compose_away(away: &mut Away) {
+fn compose_away<S: Stage>(away: &mut Away<S>) {
     let _stage = viewer_runtime::load_record::stage("side.compose_away");
     let count = away.layers.len();
     let active_count = away.compose.iter().filter(|&&c| c).count();
@@ -475,11 +479,11 @@ fn compose_away(away: &mut Away) {
     }
     let mut initial_ready: Vec<usize> = (0..count).filter(|&at| away.upstream[at].is_empty()).collect();
     initial_ready.sort_unstable_by_key(|&at| priority[at]);
-    let todo: Vec<Mutex<Option<Box<dyn Layer>>>> = std::mem::take(&mut away.layers)
+    let todo: Vec<Mutex<Option<Box<dyn Draw<S>>>>> = std::mem::take(&mut away.layers)
         .into_iter()
         .map(|layer| Mutex::new(Some(layer)))
         .collect();
-    let done: Vec<Mutex<Option<Box<dyn Layer>>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let done: Vec<Mutex<Option<Box<dyn Draw<S>>>>> = (0..count).map(|_| Mutex::new(None)).collect();
     let results: Vec<std::sync::OnceLock<(io::Result<()>, u64, bool)>> = (0..count).map(|_| std::sync::OnceLock::new()).collect();
     let threads = active_count.min(std::thread::available_parallelism().map_or(1, std::num::NonZero::get));
     let batch = Arc::new(ComposeBatch {
@@ -498,12 +502,12 @@ fn compose_away(away: &mut Away) {
         compose: Arc::from(away.compose.as_slice()),
         cancel: Arc::clone(&away.cancel),
     });
-    ComposePool::global().run(threads, Arc::clone(&batch));
+    ComposePool::global().run(threads, Arc::clone(&batch) as Arc<dyn Drain>);
     let batch = Arc::try_unwrap(batch).ok().expect("all compose workers finished");
     if let Some(payload) = batch.panic.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner) {
         std::panic::resume_unwind(payload);
     }
-    let mut layers: Vec<Box<dyn Layer>> = batch
+    let mut layers: Vec<Box<dyn Draw<S>>> = batch
         .done
         .into_iter()
         .map(|cell| cell.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner).expect("every layer finished"))
@@ -517,15 +521,15 @@ fn compose_away(away: &mut Away) {
     away.results = batch.results.into_iter().map(|cell| cell.into_inner().expect("every layer has a result")).collect();
 }
 
-struct Worker {
-    jobs: Sender<Job>,
-    done: viewer_runtime::landed::Receiver<Box<Away>>,
+struct Worker<S: Stage> {
+    jobs: Sender<Job<S>>,
+    done: viewer_runtime::landed::Receiver<Box<Away<S>>>,
     compose_ready: Arc<AtomicBool>,
 }
 
-impl Worker {
+impl<S: Stage> Worker<S> {
     fn new(notify_progress: Arc<dyn Fn() + Send + Sync>) -> io::Result<Self> {
-        let (jobs, receive) = mpsc::channel::<Job>();
+        let (jobs, receive) = mpsc::channel::<Job<S>>();
         let (send, done) = viewer_runtime::landed::channel();
         let compose_ready = Arc::new(AtomicBool::new(false));
         let worker_ready = Arc::clone(&compose_ready);
@@ -698,32 +702,14 @@ impl Held {
     }
 }
 
-pub trait PlaybackProducts: 'static {
-    type Sight: Send + Sync;
+pub trait PlaybackProducts: Stage {
     type Combat: combat::Asking;
     type OverlayAsk;
     type OverlayMade;
 
-    fn sight(content: &Self::Sight) -> crate::layers::SightInputs<'_>;
+    fn sight(content: &Self::Content) -> crate::layers::SightInputs<'_>;
     fn overlay_viewer(made: &Self::OverlayMade) -> u32;
     fn overlay_matches(_made: &Self::OverlayMade, _layers: LayerParts<'_>, _branch: Option<replay_data::BranchId>, _seek: u64) -> bool { true }
-}
-
-pub struct NoProducts;
-
-impl PlaybackProducts for NoProducts {
-    type Sight = crate::scene_content::SceneContent;
-    type Combat = combat::NoCombat;
-    type OverlayAsk = std::convert::Infallible;
-    type OverlayMade = std::convert::Infallible;
-
-    fn sight(content: &Self::Sight) -> crate::layers::SightInputs<'_> {
-        crate::layers::SightInputs { scene: content, state_provinces: &content.products.triggers.state_provinces }
-    }
-
-    fn overlay_viewer(made: &Self::OverlayMade) -> u32 {
-        match *made {}
-    }
 }
 
 pub const COUNTER_LAYERS: [(&str, Kinds); 6] = [
@@ -744,7 +730,7 @@ pub trait Overlaying<P: PlaybackProducts>: Send {
     fn ask(&mut self, ask: P::OverlayAsk);
     fn asked(&self) -> bool { true }
     fn ask_step(&mut self, side: OverlayStep<'_>, whole: bool, lay: bool, moved: Arc<viewer_unit_reads::counter_move::MovedHours>) -> bool;
-    fn join(&mut self, layers: &[Box<dyn Layer>], perspective: &viewer_foundation::perspective::Choice, branch: Option<replay_data::BranchId>, settling: Settling) -> bool;
+    fn join(&mut self, layers: &[Box<dyn Draw<P>>], perspective: &viewer_foundation::perspective::Choice, branch: Option<replay_data::BranchId>, settling: Settling) -> bool;
     fn stepped(&mut self);
     fn stands_at(&self, hour: Hour) -> bool;
     fn take(&mut self) -> Option<viewer_runtime::landed::Landed<P::OverlayMade>>;
@@ -771,21 +757,21 @@ pub struct LayerParts<'a> {
     reads: &'a [Result<BTreeSet<usize>, String>],
     ready: &'a [bool],
     mirrors: Option<&'a Mirrors>,
-    layers: &'a [Box<dyn Layer>],
+    layers: Layers<'a>,
     composing: bool,
     superseded: bool,
 }
 
 impl<'a> LayerParts<'a> {
     pub fn registered<T: 'static>(&self) -> Option<&'a T> {
-        self.layers.iter().find_map(|layer| layer.any().downcast_ref::<T>())
+        self.layers.get::<T>()
     }
 
     pub fn draws(&self, name: &str) -> bool {
         self.names.iter().enumerate().any(|(at, held)| *held == name && self.reads[at].is_ok() && self.ready[at])
     }
 
-    pub fn parts(&self) -> Option<(&'a Mirrors, &'a [Box<dyn Layer>])> {
+    pub fn parts(&self) -> Option<(&'a Mirrors, Layers<'a>)> {
         self.mirrors.filter(|_| !self.superseded).map(|mirrors| (mirrors, self.layers))
     }
 
@@ -793,7 +779,7 @@ impl<'a> LayerParts<'a> {
         if !self.draws(name) {
             return None;
         }
-        self.parts()?.1.iter().find_map(|layer| layer.any().downcast_ref::<T>())
+        self.parts()?.1.get::<T>()
     }
 
     pub fn viewer(&self) -> Option<u32> {
@@ -805,7 +791,7 @@ impl<'a> LayerParts<'a> {
     }
 
     fn engaged(&self) -> Option<Arc<viewer_engagements::engagement_history::History>> {
-        self.layers.iter().find_map(|layer| layer.any().downcast_ref::<crate::engagements::Engagements>()).and_then(crate::engagements::Engagements::history).map(Arc::clone)
+        self.layers.get::<crate::engagements::Engagements>().and_then(crate::engagements::Engagements::history).map(Arc::clone)
     }
 }
 
@@ -837,7 +823,7 @@ impl OverlayStep<'_> {
     }
 }
 
-pub struct MapSide<P: PlaybackProducts = NoProducts> {
+pub struct MapSide<P: PlaybackProducts> {
     feed: Box<feed::ReaderFeed>,
     clock: Arc<dyn MapClock>,
     orders_policy: OrdersPolicy,
@@ -854,8 +840,8 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     mirrors: Option<Arc<Mirrors>>,
     views: views::Store,
     declared_layers: BTreeMap<usize, Read>,
-    layers: Vec<Box<dyn Layer>>,
-    worker: Worker,
+    layers: Vec<Box<dyn Draw<P>>>,
+    worker: Worker<P>,
     progress: Option<Receiver<()>>,
     retired: Arc<AtomicBool>,
     composing: bool,
@@ -884,7 +870,7 @@ pub struct MapSide<P: PlaybackProducts = NoProducts> {
     at_playing_end: bool,
     declared_each: Vec<LayerDeclared>,
     placed: Vec<Option<u64>>,
-    sight: Option<Arc<P::Sight>>,
+    sight: Option<Arc<P::Content>>,
     overlay: Option<Box<dyn Overlaying<P>>>,
     vision: shown_vision::ShownVision,
     combat: combat::Combat<P::Combat>,
@@ -971,7 +957,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
 
-    pub fn on_reader(clock: Arc<feed::ReaderClock>, tables: at_hour::HourTables, branch: replay_data::BranchId, engaged: Option<engaged_form::EngagedForm>, mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy) -> io::Result<Self> {
+    pub fn on_reader(clock: Arc<feed::ReaderClock>, tables: at_hour::HourTables, branch: replay_data::BranchId, engaged: Option<engaged_form::EngagedForm>, mut layers: Vec<Box<dyn Draw<P>>>, view: View, orders_policy: OrdersPolicy) -> io::Result<Self> {
         let views = views::Store::reading(tables.reading());
         for layer in &mut layers {
             let before = views.reader_count();
@@ -994,7 +980,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         Ok(side)
     }
 
-    fn assembled(views: views::Store, kinds: &[Vec<Kind>], mut layers: Vec<Box<dyn Layer>>, view: View, orders_policy: OrdersPolicy, clock: Arc<dyn MapClock>, feed: impl FnOnce(&BTreeMap<usize, Read>) -> io::Result<(Box<feed::ReaderFeed>, Arc<Mirrors>)>) -> io::Result<Self> {
+    fn assembled(views: views::Store, kinds: &[Vec<Kind>], mut layers: Vec<Box<dyn Draw<P>>>, view: View, orders_policy: OrdersPolicy, clock: Arc<dyn MapClock>, feed: impl FnOnce(&BTreeMap<usize, Read>) -> io::Result<(Box<feed::ReaderFeed>, Arc<Mirrors>)>) -> io::Result<Self> {
         let names: Vec<_> = layers.iter().map(|layer| layer.name()).collect();
         let counter_at = counters_at(&names);
         let Declaring { union: declared, reads, upstream, each } = declare(kinds, &mut layers, &view);
@@ -1092,7 +1078,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         Ok(side)
     }
 
-    pub fn take_installs(&mut self) -> Vec<Box<dyn Installs>> {
+    pub fn take_installs(&mut self) -> Vec<Box<dyn Installs<P>>> {
         self.layers.iter_mut().filter_map(|layer| layer.installs()).collect()
     }
 
@@ -1114,11 +1100,11 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
 
-    pub fn set_sight(&mut self, content: Arc<P::Sight>) {
+    pub fn set_sight(&mut self, content: Arc<P::Content>) {
         self.sight = Some(content);
     }
 
-    pub fn sight(&self) -> Option<&Arc<P::Sight>> {
+    pub fn sight(&self) -> Option<&Arc<P::Content>> {
         self.sight.as_ref()
     }
 
@@ -1195,7 +1181,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             reads: &self.reads,
             ready: &self.ready,
             mirrors: self.mirrors.as_deref(),
-            layers: &self.layers,
+            layers: Layers::of(&self.layers),
             composing: self.composing,
             superseded: self.superseded,
         };
@@ -1431,7 +1417,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         let play_scope = if !swapped && !self.composing && (allow_lag || interactive_lag) && !self.at_playing_end && self.applied.is_some() {
             let mut essential_layer = vec![false; self.layers.len()];
             for at in (0..self.layers.len()).rev() {
-                if self.reads[at].is_ok() && !(self.layers[at].lags_while_playing() && (self.can_lag(self.layers[at].as_ref()) || interactive_lag)) {
+                if self.reads[at].is_ok() && !(self.layers[at].lags_while_playing() && (self.can_lag(&*self.layers[at]) || interactive_lag)) {
                     essential_layer[at] = true;
                 }
                 if essential_layer[at] {
@@ -1459,7 +1445,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         if !swapped && !self.composing {
             let (started, cycles) = (Instant::now(), replay_frame::cpu::thread_cycles());
             let mirrors = self.mirrors.as_mut().expect("the mirrors are home while not composing");
-            let moving = self.overlay.is_some().then_some((&self.layers[..], &self.reads[..], &self.ready[..]));
+            let moving = self.overlay.is_some().then_some((Layers::of(&self.layers), &self.reads[..], &self.ready[..]));
             let scope = play_scope.as_ref().map(|(essential, deferred)| feed::Scope { essential, deferred });
             fed = self.feed.read(head, (self.applied, self.epoch), mirrors, &mut self.views.noting(), moving, scope).map_err(io::Error::other)?;
             frame.take_ns += started.elapsed().as_nanos() as u64;
@@ -1626,7 +1612,8 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             let (settling, bound) = self.layer_settling(at, layer_settle_mode);
             let (before, rest) = self.layers.split_at_mut(at);
-            let (layer, upstream) = (&mut rest[0], Upstream::new(before));
+            let before: &[Box<dyn Draw<P>>] = before;
+            let (layer, upstream) = (&mut rest[0], Upstream::new(&before));
             let part = &mut frame.layers[at];
             let timed = layer.timed();
             let started = Instant::now();
@@ -1721,7 +1708,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 let (settling, bound) = self.layer_settling(at, layer_settle_mode);
                 let (before, rest) = self.layers.split_at_mut(at);
-                let (layer, upstream) = (&mut rest[0], Upstream::new(before));
+                let before: &[Box<dyn Draw<P>>] = before;
+                let (layer, upstream) = (&mut rest[0], Upstream::new(&before));
                 let part = &mut frame.layers[at];
                 settled[at] = true;
                 let started = Instant::now();
@@ -1813,7 +1801,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     fn layer_settling(&self, at: usize, settling: Settling) -> (Settling, Option<u32>) {
         let layer = &self.layers[at];
         if layer.lags_while_playing() {
-            return (if self.can_lag(layer.as_ref()) { Settling::step() } else { Settling::still() }, None);
+            return (if self.can_lag(&**layer) { Settling::step() } else { Settling::still() }, None);
         }
         let bound = layer.behind_bound();
         (settling.behind_bound(self.standing.behind(at), bound), Some(bound))
@@ -1833,7 +1821,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         self.fresh.resize(self.layers.len(), false);
         self.mode_settled.resize(self.layers.len(), false);
         let ready = |at: usize| self.ready[at] || self.reads[at].is_err();
-        let mut whole = (0..self.layers.len()).all(|at| ready(at) || (self.layers[at].lags_while_playing() && self.can_lag(self.layers[at].as_ref())));
+        let mut whole = (0..self.layers.len()).all(|at| ready(at) || (self.layers[at].lags_while_playing() && self.can_lag(&*self.layers[at])));
         let mut untimed_whole = whole;
         let mut mode_settled = true;
         let (mut oldest, mut untimed_oldest): (Option<Hour>, Option<Hour>) = (None, None);
@@ -1855,7 +1843,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                     Published::Nothing => (None, false),
                 };
             }
-            if layer.lags_while_playing() && self.can_lag(layer.as_ref()) {
+            if layer.lags_while_playing() && self.can_lag(&**layer) {
                 fresh &= self.fresh[at];
                 continue;
             }
@@ -2311,7 +2299,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                 for at in 0..self.layers.len() {
                     if self.reads[at].is_ok() && self.ready[at] {
                         let (before, rest) = self.layers.split_at_mut(at);
-                        let upstream = Upstream::new(before);
+                        let before: &[Box<dyn Draw<P>>] = before;
+                        let upstream = Upstream::new(&before);
                         joins[at] = rest[0].ask_settling(mirrors, &upstream, Settling::Whole)? || self.upstream[at].iter().any(|&upper| joins[upper]);
                         if !joins[at] {
                             rest[0].settle_with(mirrors, &upstream, Settling::Whole)?;
@@ -2322,7 +2311,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                 for at in 0..self.layers.len() {
                     if joins[at] {
                         let (before, rest) = self.layers.split_at_mut(at);
-                        rest[0].join(mirrors, &Upstream::new(before), Settling::Whole)?;
+                        let before: &[Box<dyn Draw<P>>] = before;
+                        rest[0].join(mirrors, &Upstream::new(&before), Settling::Whole)?;
                         self.standing.settled_whole(at, rest[0].published());
                     }
                 }
@@ -2346,7 +2336,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         Ok(ok)
     }
 
-    pub fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
+    pub fn upload(&mut self, gpu: &mut Gpu<'_, P>) -> io::Result<()> {
         if self.composing || self.superseded {
             return Ok(());
         }
@@ -2365,7 +2355,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     fn upload_with(
         &mut self,
         budget: Option<Duration>,
-        mut each: impl FnMut(&mut dyn Layer) -> io::Result<()>,
+        mut each: impl FnMut(&mut dyn Draw<P>) -> io::Result<()>,
     ) -> io::Result<()> {
         let count = self.layers.len();
         let start = if count == 0 || budget.is_none() { 0 } else { self.upload_cursor % count };
@@ -2598,8 +2588,9 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
                 let (before, rest) = self.layers.split_at_mut(at);
+                let before: &[Box<dyn Draw<P>>] = before;
                 let started = Instant::now();
-                let result = rest[0].compose_with(mirrors, &Upstream::new(before));
+                let result = rest[0].compose_with(mirrors, &Upstream::new(&before));
                 let ns = started.elapsed().as_nanos() as u64;
                 (self.compose_ns[at], spent[at]) = (ns, ns);
                 (self.fresh[at], self.offered[at]) = (false, None);
@@ -2643,7 +2634,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         Ok(())
     }
 
-    fn swap_in(&mut self, away: Away) -> io::Result<()> {
+    fn swap_in(&mut self, away: Away<P>) -> io::Result<()> {
         let Away { mirrors, layers, results, .. } = away;
         self.mirrors = Some(mirrors);
         self.layers = layers;
@@ -2668,7 +2659,7 @@ impl<P: PlaybackProducts> MapSide<P> {
         Ok(())
     }
 
-    fn take_home(&mut self, away: Away) {
+    fn take_home(&mut self, away: Away<P>) {
         let Away { mirrors, layers, compose, results, .. } = away;
         self.mirrors = Some(mirrors);
         self.layers = layers;
@@ -2700,13 +2691,13 @@ impl<P: PlaybackProducts> MapSide<P> {
             reads: &self.reads,
             ready: &self.ready,
             mirrors: self.mirrors.as_deref(),
-            layers: &self.layers,
+            layers: Layers::of(&self.layers),
             composing: self.composing,
             superseded: self.superseded,
         }
     }
 
-    pub fn parts(&self) -> Option<(&Mirrors, &[Box<dyn Layer>])> {
+    pub fn parts(&self) -> Option<(&Mirrors, Layers<'_>)> {
         self.layer_parts().parts()
     }
 
@@ -2760,7 +2751,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             settled: !self.composing() && (lagging().next().is_none() || lagging_layers_at == self.drawn) && drawn.clone().all(whole),
             epoch: self.epoch,
             lagging_layers_at,
-            furthest: drawn.filter(|&at| !self.layers[at].lags_while_playing() || !self.can_lag(self.layers[at].as_ref()))
+            furthest: drawn.filter(|&at| !self.layers[at].lags_while_playing() || !self.can_lag(&*self.layers[at]))
                 .min_by_key(|&at| (self.shown.get(at).copied().flatten(), whole(at))).map(|at| self.names[at]),
             resets: self.resets_shown,
             late_frames: self.feed.late_run(),
@@ -2861,7 +2852,7 @@ impl OnScreen {
     }
 }
 
-fn vision_of<'a>(names: &[&'static str], reads: &[Result<BTreeSet<usize>, String>], ready: &[bool], layers: &'a [Box<dyn Layer>], away: bool) -> Option<&'a crate::vision::Vision> {
+fn vision_of<'a>(names: &[&'static str], reads: &[Result<BTreeSet<usize>, String>], ready: &[bool], layers: Layers<'a>, away: bool) -> Option<&'a crate::vision::Vision> {
     if away {
         return None;
     }
@@ -2869,7 +2860,7 @@ fn vision_of<'a>(names: &[&'static str], reads: &[Result<BTreeSet<usize>, String
     if !(reads.get(at)?.is_ok() && *ready.get(at)?) {
         return None;
     }
-    layers.get(at)?.any().downcast_ref()
+    layers.at(at)?.any().downcast_ref()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2880,7 +2871,7 @@ pub struct CaughtUp {
     pub viewer: Option<u32>,
 }
 
-fn declare(kinds: &[Vec<Kind>], layers: &mut [Box<dyn Layer>], view: &View) -> Declaring {
+fn declare<S: Stage>(kinds: &[Vec<Kind>], layers: &mut [Box<dyn Draw<S>>], view: &View) -> Declaring {
     let mut union: BTreeMap<usize, Read> = BTreeMap::new();
     let mut reads: Vec<Result<BTreeSet<usize>, String>> = Vec::with_capacity(layers.len());
     let mut upstream = Vec::with_capacity(layers.len());
@@ -2936,7 +2927,7 @@ struct Declaring {
     each: Vec<LayerDeclared>,
 }
 
-fn hand_naval(names: &[&'static str], layers: &mut [Box<dyn Layer>], reads: &[Result<BTreeSet<usize>, String>], ready: &[bool]) {
+fn hand_naval<S: Stage>(names: &[&'static str], layers: &mut [Box<dyn Draw<S>>], reads: &[Result<BTreeSet<usize>, String>], ready: &[bool]) {
     let drawn = |at: usize| reads[at].is_ok() && ready[at];
     let draws = |name: &str| names.iter().enumerate().any(|(at, held)| *held == name && drawn(at));
     if !(draws("naval") && draws("political")) {

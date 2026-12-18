@@ -1,7 +1,7 @@
 
 #[cfg(test)]
 use collector_certificates::watch_registry;
-use collector_division_parts::supply_inputs;
+use collector_unit_inputs::supply_inputs;
 use collector_memory::read_accounting;
 use collector_memory::terminal as allocation;
 use collector_observers::naval_tree_changes;

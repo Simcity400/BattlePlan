@@ -6,11 +6,8 @@ use engine_native_memory::{
 };
 use engine_native_memory::msvc_string::Literal;
 use engine_native::{ccountry, cstate, crelation::subject::{Name, NameWalk}};
-use engine_native_parts::{
-    cideology_group,
-    modifier_accumulator,
-    modifier_definition::NamedKey,
-};
+use engine_native_parts::cideology_group;
+use engine_native::{modifier_accumulator, modifier_definition::NamedKey};
 use crate::{
     cintelligence_agency,
     coperative_leader::{

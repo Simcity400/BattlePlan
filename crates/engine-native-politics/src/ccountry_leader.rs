@@ -1,15 +1,4 @@
-use engine_native_parts::ccountry_leader_layout::{CHARACTER, VTABLE_RVA};
-
-use engine_sites::Rva;
-pub const LEADER_ID: usize = 0x148;
-pub const TRAITS: usize = 0x50;
-pub const TRAIT_VTABLE_RVA: Rva = Rva(0x0286_78c8);
-pub const TRAIT_TOKEN: usize = 0x08;
-pub const TRAIT_ORDINAL: usize = 0x1a0;
-
-pub const CURRENT_IDEOLOGY: usize = 0x140;
-pub const IDEOLOGY_VTABLE_RVA: Rva = Rva(0x029b_a2d8);
-pub const NULL_IDEOLOGY_VTABLE_RVA: Rva = Rva(0x029b_a558);
+pub use engine_native_parts::ccountry_leader_layout::*;
 
 pub fn current_ideology(
     memory: &impl engine_native_memory::Memory,

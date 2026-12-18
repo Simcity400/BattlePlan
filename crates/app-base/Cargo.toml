@@ -12,33 +12,25 @@ test = false
 bench = false
 
 [dependencies]
-app-capture.workspace = true
+app-kit.workspace = true
 app-state.workspace = true
 blake3.workspace = true
 catalogue.workspace = true
 chrome-controls.workspace = true
-content-reader-image.workspace = true
 content-reader-layers.workspace = true
 content-reader-settings.workspace = true
-dashboard-base.workspace = true
 dashboard-core.workspace = true
 dataset.workspace = true
 egui.workspace = true
-engine-heap.workspace = true
-native-air.workspace = true
+aircraft-catalogue.workspace = true
 notify.workspace = true
 platform.workspace = true
 playback-clock.workspace = true
 png.workspace = true
-recording.workspace = true
-recording-facts.workspace = true
 recording-format.workspace = true
-replay.workspace = true
-replay-data.workspace = true
 replay-files.workspace = true
 replay-settings.workspace = true
 rfd.workspace = true
-same-file.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
 scene-style.workspace = true
@@ -48,7 +40,7 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 timeline.workspace = true
 unheld.workspace = true
 video-export.workspace = true
-viewer = { path = "../viewer" }
+map-keys.workspace = true
 views.workspace = true
 wgpu = "30.0.1"
 widget-core.workspace = true

@@ -4,7 +4,6 @@ use collector_extended_support::outcomes::failed_capture;
 use collector_hooks::hook;
 use collector_memory::read_accounting;
 use collector_memory::terminal as allocation;
-use collector_observers::opinion_changes;
 use collector_primitives::clock;
 use collector_primitives::country_slots as country_scale;
 use collector_primitives::table_capture;

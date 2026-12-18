@@ -2,13 +2,8 @@ use super::*;
 use engine_native_memory::memory::{RecordField, RecordLayout, RecordSources};
 use engine_executable::modifier_keys as keys;
 use crate::{cair_base, cstrategic_air, cstrategic_air_manager};
-use engine_native_parts::{
-    cair_wing_pool,
-    cbuilding,
-    cbuilding_database,
-    cbuilding_template,
-    cstrategic_region,
-};
+use engine_native_parts::{cair_wing_pool, cbuilding_database, cbuilding_template};
+use engine_native::{cbuilding, cstrategic_region};
 use engine_native::{
     cprovince::{buildings as cbuilding_status, self},
     cgame_state,

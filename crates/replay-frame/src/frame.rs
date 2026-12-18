@@ -11,8 +11,6 @@ use std::{
 };
 
 pub(crate) mod checkpoint;
-mod columns;
-pub use columns::{Unsayable, cells_rows, cells_rows_of, cells_view, check_table_field, field, rows_of_fields, stored_frame, table_field, value_field};
 mod tables;
 pub use tables::{HourFrame, Reading, Rowset, RowsetIter, Tables};
 mod decoder;
@@ -26,8 +24,6 @@ mod log;
 pub use log::{FrameLog, LoggedFrames};
 mod provenance;
 mod source;
-#[cfg(feature = "test-support")]
-mod spooled;
 pub use source::{
     CommandAllocation, CommandAllocations, DecodedSource, Division, DivisionName, DivisionNames,
     Divisions, Leader, Leaders, OperandStatus, Province, Provinces, RecordedSource, Rows,
@@ -64,7 +60,6 @@ pub use replay_data::rows::TABLE_COUNT;
 pub const TRUNCATED_KEYFRAME_REASON: &str = "truncated at keyframe: ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Metrics {
     pub total_ns: u64,
     pub table_ns: [u64; TABLE_COUNT],
@@ -134,7 +129,6 @@ impl TableView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum Keys {
     All,
     These(Vec<u128>),
@@ -181,7 +175,6 @@ pub trait KeyedNumbers: Send + Sync {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 enum Projection {
     Status,
     Fields(u64),
@@ -351,7 +344,6 @@ impl PartialEq for SharedView {
 impl Eq for SharedView {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct RowChange {
     pub key: u128,
     pub fields: u64,
@@ -785,7 +777,6 @@ impl PartialEq<SharedView> for TableView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct DecodedFrame {
     pub branch: BranchId,
     pub hour: Hour,
@@ -913,7 +904,6 @@ impl From<DecodedFrame> for FrameInput {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub enum TableUpdate {
     Snapshot(TableRows),
     Delta {
@@ -942,7 +932,6 @@ pub enum TableUpdate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "test-support", derive(replay_spool::Spooled))]
 pub struct Frame {
     pub branch: BranchId,
     pub hour: Hour,

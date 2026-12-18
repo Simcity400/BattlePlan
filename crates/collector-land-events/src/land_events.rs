@@ -1,7 +1,7 @@
 #[cfg(all(test, feature = "tap-foreign-probe"))]
 mod foreign_unwind;
 use collector_hooks::hook::Hook;
-use collector_observers::opinion_changes::Padded;
+use collector_primitives::padded::Padded;
 use collector_primitives::spill_stack::SpillStack;
 use engine_land_inputs::{land_edges as edges, land_events as native};
 use engine_native_memory::Memory;

@@ -3,7 +3,6 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::{ResolveOptions, facts::{Pack, PackSource}, playback};
 use content_reader_defines::defines;
 use content_reader_key_names::unit_leader::needs::SubUnitNeeds;
-use content_reader_province_area::province_area::ProvinceAreas;
 use content_reader_regions::regions as strategic_regions;
 use replay_data::identity::Identity;
 use replay_data::temperature::Content as TemperatureContent;
@@ -228,11 +227,15 @@ pub type TemperatureReader = fn(&ResolvedLayers) -> Result<TemperatureContent, S
 
 const NO_TEMPERATURE_READER: &str = "this build reads no weather content";
 
+pub type AreasReader = fn(&ResolvedLayers) -> io::Result<Vec<i64>>;
+
+const NO_AREAS_READER: &str = "this build reads no province areas";
+
 pub fn read(facts: &Facts, identity: &Identity, wanted: &[Definition]) -> Definitions {
-    read_with(facts, identity, wanted, |_| Err(NO_TEMPERATURE_READER.to_owned()))
+    read_with(facts, identity, wanted, |_| Err(NO_TEMPERATURE_READER.to_owned()), |_| Err(io::Error::other(NO_AREAS_READER)))
 }
 
-pub fn read_with(facts: &Facts, identity: &Identity, wanted: &[Definition], temperature: TemperatureReader) -> Definitions {
+pub fn read_with(facts: &Facts, identity: &Identity, wanted: &[Definition], temperature: TemperatureReader, areas: AreasReader) -> Definitions {
     let opened = match Pack::open(Arc::clone(&facts.source), 0, facts.length) {
         Ok(opened) => Arc::new(opened.keeping(16)),
         Err(error) => return Definitions::absent(format!("the recording's game facts cannot be read: {error}")),
@@ -255,7 +258,7 @@ pub fn read_with(facts: &Facts, identity: &Identity, wanted: &[Definition], temp
     engine_executable::executable_tables::scope(tables.clone().ok(), || {
         let mut out = Definitions::read_none();
         if wanted.contains(&Definition::ProvinceAreas) {
-            out.areas = guarded(|| ProvinceAreas::read(layers).map(|areas| areas.land).map_err(|error| format!("the province areas cannot be read from the recording's game facts: {error}")));
+            out.areas = guarded(|| areas(layers).map_err(|error| format!("the province areas cannot be read from the recording's game facts: {error}")));
         }
         let asked: Vec<Define> = wanted
             .iter()

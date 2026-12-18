@@ -1,7 +1,7 @@
 use crate::faction_companion_changes::Changes;
 use engine_allocation as allocation;
 use engine_native_memory::{Memory, cpdx_array::Array};
-use engine_native_parts::cfaction_member_status as native;
+use engine_native::cfaction_member_status as native;
 use replay_data::rows::{FactionAccountRow, TableRows, tables};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Account {

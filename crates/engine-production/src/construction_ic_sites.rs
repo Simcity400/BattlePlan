@@ -6,7 +6,8 @@ use crate::{
     crailway_production_line,
 };
 use engine_native::{cprovince::buildings as cbuilding_status, cgame_state};
-use engine_native_parts::{cbuilding, cproduction_line};
+use engine_native::cbuilding;
+use engine_native_parts::cproduction_line;
 use engine_sites::Rva;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -573,7 +574,7 @@ pub fn operands(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native_parts::cbuilding;
+    use engine_native::cbuilding;
     use engine_native_memory::memory::SliceMemory;
 
     const BASE: usize = 0x140000000;

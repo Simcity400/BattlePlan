@@ -1,7 +1,7 @@
 use crate::faction_goal_changes::Changes;
 use engine_allocation as allocation;
 use engine_native_memory::Memory;
-use engine_native_parts::cfaction_goal_status as native;
+use engine_native::cfaction_goal_status as native;
 use replay_data::{
     rows::FactionGoalEntryRow, rows::FactionGoalStatusRow, rows::RowCodec, rows::TableRows,
     rows::tables,
@@ -634,12 +634,12 @@ mod tests {
             put(
                 &mut bytes,
                 date,
-                (engine_native_memory::cgame_date::VTABLE_RVA.0 as u64).to_le_bytes(),
+                (engine_native_parts::cgame_date_layout::VTABLE_RVA.0 as u64).to_le_bytes(),
             );
             put(
                 &mut bytes,
                 date + engine_native_memory::cgame_date::PERSISTENT_BASE,
-                (engine_native_memory::cgame_date::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
+                (engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA.0 as u64).to_le_bytes(),
             );
             put(
                 &mut bytes,

@@ -61,7 +61,7 @@ fn variant(memory: &impl Memory, base: usize, pointer: usize) -> Result<u64, &'s
         return Ok(0);
     }
     if field::<u64>(memory, pointer, 0)?
-        != engine_sites::at(base, engine_native_parts::equipment_variant_identity::VTABLE_RVA)
+        != engine_sites::at(base, engine_native::equipment_variant_identity::VTABLE_RVA)
             .ok_or("naval refit variant vtable withheld")? as u64
     {
         return Err("naval refit variant identity mismatch");
@@ -213,7 +213,7 @@ pub fn ship_refit_line(
     ship: usize,
 ) -> Result<u64, &'static str> {
     let handle = field(memory, ship, engine_sites::after_strength(SHIP_REFIT_LINE))?;
-    let invalid = engine_sites::at(base, engine_native_parts::creference_registry::INVALID_REFERENCE_RVA)
+    let invalid = engine_sites::at(base, engine_native::creference_registry::INVALID_REFERENCE_RVA)
         .and_then(|at| read::<u64>(memory, at))
         .ok_or("naval refit invalid reference unreadable")?;
     Ok(if handle == invalid { 0 } else { handle })

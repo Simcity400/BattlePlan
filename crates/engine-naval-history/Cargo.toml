@@ -12,14 +12,11 @@ doctest = false
 [features]
 
 [dependencies]
+engine-native-naval.workspace = true
 engine-allocation.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-native-air.workspace = true
-engine-native-naval.workspace = true
-game-base.workspace = true
 engine-sites.workspace = true
-engine-executable.workspace = true
 engine-native.workspace = true
 
 [dev-dependencies]

@@ -1,6 +1,7 @@
 
 use std::time::Instant;
-use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Gpu, Inputs, Layer, Num, Scope as Settled, Scoped, Sight as InView, Text, Upstream, View}, touched::{Touch, Touched}, vision::Vision as Sight};
+use crate::SceneAssets;
+use viewer_layer_core::{layers::{Carried, Change, Settling, Dirty, Gpu, Inputs, Layer, Num, Scope as Settled, Scoped, Sight as InView, Stage, Text, Upstream, View}, touched::{Touch, Touched}, vision::Vision as Sight};
 use viewer_layer_core::playhead_host::mirror::{Mirror, Mirrors};
 use playhead::Step;
 use replay_columnar::manifest::Status;
@@ -2075,26 +2076,6 @@ impl Layer for Buildings {
         }
     }
 
-    fn upload(&mut self, gpu: &mut Gpu<'_>) -> io::Result<()> {
-        if self.columns.is_none() || self.refused.is_some() {
-            return Ok(());
-        }
-        let thresholds = gpu.scene.city_damage_thresholds();
-        self.note_thresholds(thresholds);
-        if self.uploaded() {
-            return Ok(());
-        }
-        if !gpu.whole && !gpu.content.map_buildings.is_ready() {
-            gpu.content.map_buildings.warm(|| {});
-            return Ok(());
-        }
-        let Some(install) = self.make(gpu.content.products.display_binding()?, thresholds)? else { return Ok(()) };
-        let started = Instant::now();
-        self::install(gpu, install)?;
-        self.upload_ns[2] += Instant::now().duration_since(started).as_nanos() as u64;
-        Ok(())
-    }
-
     fn uploaded(&self) -> bool {
         self.columns.is_none() || (self.wired.is_some() && self.chunks_changed.is_empty() && !self.city_whole && self.index_due.is_empty())
     }
@@ -2144,9 +2125,12 @@ impl Layer for Buildings {
     }
 }
 
-fn install(gpu: &mut Gpu<'_>, (product, continues): Install) -> io::Result<()> {
+fn install<S: Stage<Scene = viewer_world::scene::Scene>>(gpu: &mut Gpu<'_, S>, (product, continues): Install) -> io::Result<()>
+where
+    S::Content: SceneAssets,
+{
     let continued: &[&wire::Buildings] = &[];
-    let map_buildings = gpu.content.map_buildings.try_load()?;
+    let map_buildings = gpu.content.map_buildings().try_load()?;
     gpu.scene.set_map_buildings(map_buildings, product, continues.then_some(continued))?;
     gpu.scene.warm_added_map_buildings(gpu.device)
 }

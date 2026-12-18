@@ -1,3 +1,4 @@
+pub use engine_native_parts::cace_layout::*;
 
 use engine_native_memory::{
     Memory,
@@ -8,30 +9,9 @@ use engine_native_memory::{
     walk::Outcome,
 };
 use engine_native::ccountry;
-use engine_sites::Rva;
 
-pub const VTABLE_RVA: Rva = Rva(0x0285_be00);
-pub const REFERENCE: usize = 0x08;
-pub const ID: usize = 0x0c;
-pub const AIRCRAFT_TYPE_MASK: usize = 0x18;
-pub const MODIFIERS: usize = 0x30;
-pub const OWNER_COUNTRY: usize = 0xe0;
-pub const ASSIGNED_WING_REFERENCE: usize = 0xe8;
-pub const NAME: usize = 0xf0;
-pub const SURNAME: usize = 0x110;
-pub const CALLSIGN: usize = 0x130;
-pub const PORTRAIT_GENDER: usize = 0x150;
-pub const GUI_MALE_PORTRAIT_POOLS: usize = 0xd78;
-pub const GUI_FEMALE_PORTRAIT_POOLS: usize = 0xd90;
 #[cfg(any(test, feature = "test-support"))]
 pub const PORTRAIT_POOL_INDEX: usize = 0x154;
-pub const ALIVE: usize = 0x158;
-pub const KILL_TYPE: usize = 0x15c;
-pub const KILLER_ACE_REFERENCE: usize = 0x160;
-pub const KILLER_COUNTRY: usize = 0x168;
-pub const HANDLED: usize = 0x16c;
-pub const TYPE_DEFINITION: usize = 0x170;
-pub const TYPE_NAME: usize = 0x08;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TextRange {

@@ -3,7 +3,7 @@ use super::*;
 use crate::country_input_changes::{Domain, Table};
 use engine_governance_tests::{IMAGE_LEN, IMAGE_START};
 use engine_native::cgame_state;
-use engine_native_parts::modifier_definition;
+use engine_native::modifier_definition;
 use engine_research::{climited_use_tech_bonus as bonus, research_inputs, research_modifiers};
 
 const BASE: usize = 0;
