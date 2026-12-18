@@ -398,8 +398,8 @@ target_ms = 50
 [[operation]]
 name = "map_reopen"
 label = "Back to the map from the dashboard"
-baseline_ms = 2504.35
-spread_ms = 384.87
+baseline_ms = 30.33
+spread_ms = 1.82
 target_ms = 50
 
 [[operation]]
@@ -462,17 +462,20 @@ spread_mib = 9.2
 [[memory]]
 name = "map_open_private_ws_mib"
 label = "Memory: map open Private WS"
-baseline_mib = 729.0
-spread_mib = 6.6
+baseline_mib = 773.5
+spread_mib = 11.9
+raised = "The dashboard stays as it stood while the map is shown, so going back to it builds nothing"
 
 [[memory]]
 name = "after_map_private_ws_mib"
 label = "Memory: after map Private WS"
-baseline_mib = 450.3
-spread_mib = 3.1
+baseline_mib = 721.5
+spread_mib = 27.1
+raised = "The map is parked when left instead of torn down, so going back to it costs a frame, not a load"
 
 [[memory]]
 name = "peak_private_ws_mib"
 label = "Memory: peak Private WS"
-baseline_mib = 2249.6
-spread_mib = 30.2
+baseline_mib = 2507.7
+spread_mib = 55.4
+raised = "The export preview makes its own map while the open one is kept, and the dashboard stays behind both"
