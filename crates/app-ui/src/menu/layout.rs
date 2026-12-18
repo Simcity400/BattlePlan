@@ -290,7 +290,22 @@ pub fn lay_out(nodes: &[Node], bounds: Bounds, text: &Text<'_>, offsets: &dyn Fn
             let offset_across = if sideways { offsets(across_id(id)).clamp(0.0, (across - l.size.width).max(0.0)) } else { 0.0 };
             shift[at] = -offset;
             shift_x[at] = -offset_across;
-            clips[at] = Some(clip.map_or(rect, |outer| intersect(rect, outer)));
+            // The outer menu has padding for focus rings. Clip only the edges
+            // with more content to scroll through, leaving nested lists bounded.
+            let mut view = rect;
+            if node.parent == Some(0) && let Some(outer) = clip {
+                if !sideways {
+                    view.x0 = outer.x0;
+                    view.x1 = outer.x1;
+                }
+                if offset == 0.0 {
+                    view.y0 = outer.y0;
+                }
+                if offset + l.size.height >= content {
+                    view.y1 = outer.y1;
+                }
+            }
+            clips[at] = Some(clip.map_or(view, |outer| intersect(view, outer)));
             laid.scrolls.push(Scrolled { id, view: rect, content, offset, across, offset_across });
         } else {
             clips[at] = clip.or_else(|| node.parent.is_none().then_some(rect));

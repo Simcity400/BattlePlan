@@ -954,6 +954,18 @@ struct Glide {
     held: Option<scene_marks::Rect>,
 }
 
+impl Glide {
+    fn advance(&mut self, progress: Option<f32>) {
+        self.drawn = match progress {
+            Some(t) => {
+                let at = |from: f32, to: f32| from + (to - from) * t;
+                scene_marks::Rect::new(at(self.from.x0, self.to.x0), at(self.from.y0, self.to.y0), at(self.from.x1, self.to.x1), at(self.from.y1, self.to.y1)).round()
+            }
+            None => self.to,
+        };
+    }
+}
+
 fn wheel_owner(held: Option<(WheelOwner, u64)>, now_ms: u64, gesture_ms: u64, over: Option<app_state::layout::PlacementId>, page_scrolling: bool) -> Option<WheelOwner> {
     let (owner, last) = held?;
     match owner {
@@ -3316,7 +3328,17 @@ impl Shell {
             app_state::frame::Frames::Open { placement, popover: app_state::frame::Popover::View, .. } => Some(*placement),
             _ => None,
         });
-        self.seen.follow(&self.dashboard, &self.app, self.pixels_per_point, self.measures.header, feed_counts.as_ref(), self.chrome.scrolling());
+        // Advance before laying out edit controls so their outlines and the
+        // dashboard below them use the same rectangle on every frame.
+        for glide in self.glides.values_mut() {
+            if glide.held.is_none() && glide.drawn != glide.to {
+                glide.advance(self.chrome.layout_glide((self.time - glide.since) as f32));
+            }
+        }
+        let scale = (self.pixels_per_point, self.measures.header);
+        self.seen.follow(&self.dashboard, &self.app, scale, feed_counts.as_ref(), self.chrome.scrolling(), |widget| {
+            self.glides.get(&widget.placement).map_or_else(|| self.dashboard.shown_rect(widget), |glide| self.dashboard.scrolled(glide.drawn))
+        });
         let tooltips = self.tooltips();
         let row_choices = self.row_choices();
         let aircraft_flags = self.aircraft_pass(header.as_ref());
@@ -3556,6 +3578,7 @@ impl Shell {
         self.sync_widget_open();
         let nav_after = (self.app.location(), self.app.page(), self.app.pages().shown().clone());
         if nav_after != nav_before {
+            self.glides.clear();
             let zoom_after = self::zoom(&self.app);
             self.drawn_zoom = zoom_after;
             let (size, window_ppp) = (self.size, self.window_ppp);
@@ -4244,7 +4267,10 @@ impl Shell {
         {
             return (*version, Arc::clone(cached));
         }
-        let previewed = self.lift.as_ref().and_then(|lift| self.app.pages().arranged_with(lift.placement, lift.cell));
+        let previewed = self.lift.as_ref().and_then(|lift| {
+            let pages = self.app.pages();
+            pages.arranged_with(&pages.fitted(self.app.page_room()), lift.placement, lift.cell)
+        });
         let built = Arc::new(previewed.map_or_else(|| self.app.arrangement(), |placements| self.app.arranged(&placements)));
         self.arrangement_version = self.arrangement_version.wrapping_add(1);
         let version = self.arrangement_version;
@@ -7555,15 +7581,9 @@ impl Shell {
             }
             if glide.held.take().is_some() || glide.to != target {
                 *glide = Glide { from: glide.drawn, to: target, drawn: glide.drawn, since: now, held: None };
+                glide.advance(self.chrome.layout_glide(0.0));
             }
-            glide.drawn = match self.chrome.layout_glide((now - glide.since) as f32) {
-                Some(t) => {
-                    let at = |from: f32, to: f32| from + (to - from) * t;
-                    moving = true;
-                    scene_marks::Rect::new(at(glide.from.x0, target.x0), at(glide.from.y0, target.y0), at(glide.from.x1, target.x1), at(glide.from.y1, target.y1)).round()
-                }
-                None => target,
-            };
+            moving |= glide.drawn != target;
             *rect = glide.drawn;
         }
         if let Some((dragged, ..)) = self.dragged {
