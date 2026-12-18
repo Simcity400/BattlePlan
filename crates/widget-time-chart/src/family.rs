@@ -669,7 +669,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     if stacked {
         said.reverse();
     } else {
-        let now = model.hour();
+        let now = l.playback.map_or(model.hour(), |(hour, _)| hour);
         let ranked = |key: &RowKey| match model.answer(key, now) {
             Some(Answer::At { value, .. }) => value.measured().map(Fixed::plotted),
             Some(Answer::Held { sum, exact, .. }) if sum.has_value() => Some(exact.map_or(sum.drawn_max(), |(_, hi)| hi.plotted())),
@@ -685,20 +685,17 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let kept = room.saturating_sub(1).max(1);
     let on = l.hover.as_ref().and_then(|x| x.on.as_ref());
     if cut && room > 0 {
-        let wanted = [on, model.spec().followed.as_ref()];
-        let mut pinned: Vec<(&RowKey, Said<'_>)> = Vec::new();
-        let mut at = kept;
-        while at < said.len() {
-            if wanted.contains(&Some(said[at].0)) {
-                pinned.push(said.remove(at));
-            } else {
-                at += 1;
-            }
+        let wanted = |key: &RowKey| [on, model.spec().followed.as_ref()].contains(&Some(key));
+        let (pinned, rest): (Vec<_>, Vec<_>) = said.split_off(kept.min(said.len())).into_iter().partition(|(key, _)| wanted(key));
+        let mut demoted = Vec::new();
+        while demoted.len() < pinned.len()
+            && let Some(at) = said.iter().rposition(|(key, _)| !wanted(key))
+        {
+            demoted.insert(0, said.remove(at));
         }
-        let start = kept.saturating_sub(pinned.len());
-        for (offset, row) in pinned.into_iter().enumerate() {
-            said.insert(start + offset, row);
-        }
+        said.extend(pinned);
+        said.extend(demoted);
+        said.extend(rest);
     }
     let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
     let lines: Vec<TipRow> = said

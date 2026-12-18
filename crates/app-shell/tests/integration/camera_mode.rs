@@ -365,6 +365,7 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
 fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupting_the_clock() {
     app_shell::install();
     let (mut app, token, _) = ready_map_app();
+    app.step(AppEvent::Playback(PlaybackEvent::Seek(0)));
     let initial = app.sample().expect("open campaign has a sample");
     assert!(!initial.playing);
 

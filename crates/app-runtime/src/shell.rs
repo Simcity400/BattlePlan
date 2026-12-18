@@ -4905,10 +4905,6 @@ impl Shell {
             rects.insert(expansion.placement, layout);
             if self.raised != Some(expansion.placement) {
                 self.dashboard.raise(expansion.placement, &mut self.renderer);
-                let parts = self.app.pages().placement(expansion.placement).map_or(0, |placement| placement.stack.len());
-                for at in 1..parts {
-                    self.dashboard.raise(crate::dashboard::stacked(expansion.placement, at), &mut self.renderer);
-                }
             }
             Some(crate::dashboard::Solo { placement: expansion.placement, others: expansion.others, viewport })
         } else {
@@ -7479,8 +7475,7 @@ impl Shell {
                 let origin = *glide.held.get_or_insert(glide.drawn);
                 let (dx, dy) = (travel[0] * ppp, travel[1] * ppp);
                 glide.drawn = if resizing {
-                    let least = target.width().min(target.height()).min(origin.width()).min(origin.height()).max(1.0);
-                    scene_marks::Rect::new(origin.x0, origin.y0, (origin.x1 + dx).max(origin.x0 + least), (origin.y1 + dy).max(origin.y0 + least)).round()
+                    scene_marks::Rect::new(origin.x0, origin.y0, (origin.x1 + dx).max(origin.x0 + 1.0), (origin.y1 + dy).max(origin.y0 + 1.0)).round()
                 } else {
                     origin.translate(dx, dy).round()
                 };

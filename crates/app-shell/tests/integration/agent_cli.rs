@@ -315,8 +315,8 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
     assert_eq!(sought["state"]["kind"], "headless");
     ok(&root, &["app", "show", "analytics", "--session", "test-1"]);
     let all = ok(&root, &["app", "ui", "--session", "test-1", "--all", "--limit", "0"]);
-    assert!(all["nodes"].as_array().unwrap().iter().any(|node| node["name"] == "Campaign Clock"));
-    let (_, offscreen) = cli(&root, &["app", "wait", "--shown", "Campaign Clock", "--timeout", "0", "--session", "test-1"]);
+    assert!(all["nodes"].as_array().unwrap().iter().any(|node| node["name"] == "Ruling Party"));
+    let (_, offscreen) = cli(&root, &["app", "wait", "--shown", "Ruling Party", "--timeout", "0", "--session", "test-1"]);
     assert_eq!(offscreen["error"]["code"], "timeout", "{offscreen}");
     ok(&root, &["app", "wait", "--shown", "Scoreboard", "--timeout", "0", "--session", "test-1"]);
     let ui = ok(&root, &["app", "ui", "--session", "test-1", "--limit", "500"]);
@@ -332,11 +332,11 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
             .iter()
             .find(|node| node["name"] == "Scoreboard")
             .and_then(|node| node["box"].as_array())
-            .map(|b| (b[0].as_f64().unwrap(), b[1].as_f64().unwrap(), b[3].as_f64().unwrap()))
+            .map(|b| (b[2].as_f64().unwrap(), b[1].as_f64().unwrap(), b[3].as_f64().unwrap()))
             .expect("Scoreboard bounds")
     };
-    let (sx0, sy0, sy1) = score_box(&ui);
-    let gap_at = format!("at:{:.1},{:.1}", (sx0 - 4.0).max(1.0), sy0 + 8.0);
+    let (sx1, sy0, sy1) = score_box(&ui);
+    let gap_at = format!("at:{:.1},{:.1}", sx1 + 4.0, sy0 + 8.0);
     ok(&root, &["app", "scroll", &gap_at, "--by", "-6", "--session", "test-1"]);
     let scrolled_ui = ok(&root, &["app", "ui", "--session", "test-1", "--all", "--limit", "0"]);
     let after_y1 = score_box(&scrolled_ui).2;
@@ -548,7 +548,7 @@ fn invalid_shot_regions_are_refused_before_resizing_the_image() {
     ok(&root, &["app", "show", "analytics", "--session", "default"]);
     let region = ok(&root, &["app", "shot", "--popout", "--region", "0,0,100,100", "--session", "default"]);
     assert_eq!(region["size"], json!([100, 100]));
-    let ui = ok(&root, &["app", "ui", "--match", "Event Feed", "--session", "default"]);
+    let ui = ok(&root, &["app", "ui", "--match", "Scoreboard", "--session", "default"]);
     let target = format!("ref:{}", ui["nodes"][0]["ref"].as_str().unwrap());
     for (flag, value) in [("--target", target.as_str()), ("--widget", "overview/1")] {
         let (_, refused) = cli(&root, &["app", "shot", "--popout", flag, value, "--session", "default"]);
@@ -958,9 +958,9 @@ fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
             out.to_str().unwrap(),
             "--confirm",
             "--widget",
-            "economy/1",
+            "overview/1",
             "--widget",
-            "economy/22",
+            "overview/20",
             "--state",
             "expanded",
             "--state",
@@ -976,17 +976,17 @@ fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|w| w["page"] == "economy" && w["placement"] == 22)
-        .expect("economy/22 in manifest");
+        .find(|w| w["page"] == "overview" && w["placement"] == 20)
+        .expect("overview/20 in manifest");
     let files = last["files"].as_array().unwrap();
     for frame in ["playing-a-dark.png", "playing-b-dark.png"] {
-        let entry = files.iter().find(|f| f["file"] == frame).unwrap_or_else(|| panic!("missing {frame} for economy/22; manifest unpictured={}", manifest["unpictured"]));
+        let entry = files.iter().find(|f| f["file"] == frame).unwrap_or_else(|| panic!("missing {frame} for overview/20; manifest unpictured={}", manifest["unpictured"]));
         assert!(
             entry["reason"].as_str().is_none_or(|why| !why.contains("outside")),
-            "{frame} for economy/22 lay outside frame: {entry}"
+            "{frame} for overview/20 lay outside frame: {entry}"
         );
         let size = entry["size"].as_array().unwrap();
         let (w, h) = (size[0].as_u64().unwrap(), size[1].as_u64().unwrap());
-        assert!(w >= 400 && h >= 200, "{frame} for economy/22 was clipped to {w}x{h}: {entry}");
+        assert!(w >= 400 && h >= 200, "{frame} for overview/20 was clipped to {w}x{h}: {entry}");
     }
 }

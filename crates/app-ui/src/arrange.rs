@@ -351,13 +351,14 @@ fn dragging(ui: &Ui, kit: &Kit, app: &App, response: &egui::Response, resizing: 
         ui.data_mut(|data| data.remove::<Held>(kept));
     }
     let at = if response.drag_stopped() { release.or(pointer) } else { pointer };
-    let travel = at? - held.from + Vec2::new(0.0, page_scroll(ui) - held.scroll);
+    let cell = held.cell;
+    let base = grid.rect(cell);
+    let moved = at? - held.from + Vec2::new(0.0, page_scroll(ui) - held.scroll);
+    let travel = if resizing { moved.max(Vec2::splat(kit.c.edit_least_size) - base.size()) } else { moved };
     if !response.drag_stopped() {
         acts.push(Act::Dragged { placement: placement.id, travel: [travel.x, travel.y], resizing });
         ui.data_mut(|data| data.insert_temp(response.id.with(LIVE), travel));
     }
-    let cell = held.cell;
-    let base = grid.rect(cell);
     let cells = grid_cells(editing(app)?.0);
     let target = if resizing {
         let rows = app.pages().catalogue().least_rows(&placement.view);

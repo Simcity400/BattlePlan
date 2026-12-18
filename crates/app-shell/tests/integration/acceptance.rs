@@ -207,9 +207,11 @@ mod memory {
         app_shell::install();
         let run = Run::new("memory");
         let recording = run.recording("campaign");
+        let catalogue = fixture::every_view();
+        pages_file(&run, &catalogue.document());
         let pictured = |name: &str| json!({ "until-pictured": { "name": name, "seconds": 60 } });
         let mut steps = vec![json!({ "draw": true }), app(json!({ "Go": "Analytics" }))];
-        for page in &app_shell::catalogue::build().pages {
+        for page in &catalogue.pages {
             steps.push(app(json!({ "Pages": { "Show": page.id.0 } })));
             steps.push(pictured(&page.id.0));
         }
@@ -247,7 +249,9 @@ fn a_storm_times_every_seeded_change_to_its_finished_picture() {
     app_shell::install();
     let run = Run::new("storm");
     let recording = run.recording("campaign");
-    let pages: Vec<String> = app_shell::catalogue::build().pages.iter().take(2).map(|page| page.id.0.clone()).collect();
+    let catalogue = fixture::every_view();
+    pages_file(&run, &catalogue.document());
+    let pages: Vec<String> = catalogue.pages.iter().take(2).map(|page| page.id.0.clone()).collect();
     let steps = vec![
         json!({ "draw": true }),
         json!({ "measure": { "name": "opened" } }),
@@ -1956,7 +1960,7 @@ fn a_widget_reads_a_second_campaign_at_the_same_date_on_one_clock_and_each_recor
     pages_file(&run, &compared_document(app_state::compare::Alignment::Calendar));
     let steps = script([
         opened(&first),
-        vec![app(json!({ "Load": second }))],
+        vec![app(json!({ "Load": second })), seek(0)],
         settled(run.path("start.json")),
         vec![seek(30)],
         pictured(run.path("thirty.json")),
@@ -2044,9 +2048,9 @@ fn compared_widgets_follow_their_campaign_and_player_slot() {
     pages_file(&run, &document);
     run.play(script([
         opened(&first.to_string_lossy()),
-        vec![app(json!({ "Load": late }))],
+        vec![app(json!({ "Load": late })), seek(origin)],
         settled(run.path("players.json")),
-        vec![app(json!({ "Show": 1 })), frames(1), app(json!({ "Header": [1, { "Pick": { "tag": "ZZA", "slot": 7 } }] }))],
+        vec![app(json!({ "Show": 1 })), seek(i64::from(start)), frames(1), app(json!({ "Header": [1, { "Pick": { "tag": "ZZA", "slot": 7 } }] }))],
         settled(run.path("reversed.json")),
         vec![app(json!({ "Show": 0 })), seek(origin + 1)],
         settled(run.path("picked.json")),
@@ -2097,7 +2101,7 @@ fn a_stored_layout_with_anchors_aligns_the_second_campaign_at_its_anchor() {
     let second = native_sessions(&run, "second", SECOND, &[(24..96, 0)]);
     let reference = alone(&run, &second, &[24, 30]);
     pages_file(&run, &compared_document(app_state::compare::Alignment::Anchors(BTreeMap::from([(Role(0), 0), (Role(1), 0)]))));
-    let steps = script([opened(&first), vec![app(json!({ "Load": second }))], pictured(run.path("anchored.json")), vec![seek(6)], pictured(run.path("six.json"))]);
+    let steps = script([opened(&first), vec![app(json!({ "Load": second })), seek(0)], pictured(run.path("anchored.json")), vec![seek(6)], pictured(run.path("six.json"))]);
     run.play(steps, &[]);
     let anchored = run.snapshot("anchored.json");
     assert_eq!(extent(&anchored), (0, 71), "the second campaign sits on the clock from its anchor");
