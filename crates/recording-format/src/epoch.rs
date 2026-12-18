@@ -2788,7 +2788,7 @@ struct SparseScratch {
     ops: Vec<(bool, usize, usize)>,
     table: Vec<u64>,
     epoch: u32,
-    same_buf: Out,
+    best_buf: Out,
     shift_buf: Out,
 }
 
@@ -2799,14 +2799,35 @@ impl SparseScratch {
             ops: Vec::new(),
             table: Vec::new(),
             epoch: 0,
-            same_buf: Out::new(),
+            best_buf: Out::new(),
             shift_buf: Out::new(),
+        }
+    }
+
+    fn consider_shift(&mut self, next: &[u8], limit: usize) {
+        let candidate = &mut self.shift_buf;
+        candidate.bytes.clear();
+        candidate.u8(2);
+        candidate.varint(self.ops.len() as u64);
+        let mut prev_pos = 0i64;
+        for &(is_copy, pos, len) in &self.ops {
+            if is_copy {
+                candidate.varint(((len as u64) << 1) | 1);
+                candidate.zigzag(pos as i64 - prev_pos);
+                prev_pos = (pos + len) as i64;
+            } else {
+                candidate.varint((len as u64) << 1);
+                candidate.raw(&next[pos..pos + len]);
+            }
+        }
+        if candidate.bytes.len() < limit {
+            std::mem::swap(candidate, &mut self.best_buf);
         }
     }
 }
 
 fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut SparseScratch, out: &mut Out) {
-    let mut has_same = false;
+    scratch.best_buf.bytes.clear();
     if prev.len() == next.len() && !next.is_empty() {
         scratch.runs.clear();
         let mut i = 0usize;
@@ -2835,22 +2856,21 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut
             pos = e;
         }
         if est < 1 + fbm_slice.len() {
-            scratch.same_buf.bytes.clear();
-            scratch.same_buf.u8(0);
-            scratch.same_buf.varint(scratch.runs.len() as u64);
+            scratch.best_buf.u8(0);
+            scratch.best_buf.varint(scratch.runs.len() as u64);
             let mut pos = 0usize;
             for &(s, e) in &scratch.runs {
-                scratch.same_buf.varint((s - pos) as u64);
-                scratch.same_buf.blob(&next[s..e]);
+                scratch.best_buf.varint((s - pos) as u64);
+                scratch.best_buf.blob(&next[s..e]);
                 pos = e;
             }
-            has_same = true;
         }
     }
-    let mut has_shifted = false;
-    let limit = if has_same { scratch.same_buf.bytes.len() } else { 1 + fbm_slice.len() };
-    if prev.len() >= 16 && next.len() >= 16 && limit >= 24 && !(has_same && limit.saturating_mul(8) <= next.len()) {
-        // O(N) zero-hash shifted-head/tail matcher for append-only Vec<T> blobs (arbitrary size, e.g. > 64 KiB)
+    let limit = if scratch.best_buf.bytes.is_empty() { 1 + fbm_slice.len() } else { scratch.best_buf.bytes.len() };
+    if prev.len() >= 16 && (16..=MAX_VDICT_BYTES).contains(&next.len()) && limit >= 24
+        && (scratch.best_buf.bytes.is_empty() || limit.saturating_mul(8) > next.len())
+    {
+        // A shifted patch must fit the same output limit enforced by apply_sparse_patch.
         let mut best: Option<(usize, usize, usize, usize)> = None;
         for p_off in 0..=5usize {
             if p_off + 8 > prev.len() {
@@ -2896,33 +2916,16 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut
             if tail_match > 0 {
                 scratch.ops.push((true, prev.len() - tail_match, tail_match));
             }
-            scratch.shift_buf.bytes.clear();
-            scratch.shift_buf.u8(2);
-            scratch.shift_buf.varint(scratch.ops.len() as u64);
-            let mut prev_pos = 0i64;
-            for &(is_copy, pos, len) in &scratch.ops {
-                if is_copy {
-                    scratch.shift_buf.varint(((len as u64) << 1) | 1);
-                    scratch.shift_buf.zigzag(pos as i64 - prev_pos);
-                    prev_pos = (pos + len) as i64;
-                } else {
-                    scratch.shift_buf.varint((len as u64) << 1);
-                    scratch.shift_buf.raw(&next[pos..pos + len]);
-                }
-            }
-            if scratch.shift_buf.bytes.len() < limit {
-                has_shifted = true;
-            }
+            scratch.consider_shift(next, limit);
         }
     }
-    let eff_limit = if has_shifted { scratch.shift_buf.bytes.len() } else { limit };
+    let eff_limit = if scratch.best_buf.bytes.is_empty() { limit } else { scratch.best_buf.bytes.len() };
     let try_shifted = prev.len() >= 16
         && prev.len() <= (64 << 10)
         && next.len() >= 16
         && next.len() <= (64 << 10)
         && eff_limit >= 24
-        && !(has_shifted && eff_limit.saturating_mul(8) <= next.len())
-        && !(has_same && limit.saturating_mul(8) <= next.len());
+        && (scratch.best_buf.bytes.is_empty() || eff_limit.saturating_mul(8) > next.len());
     if try_shifted {
         const MIN_MATCH: usize = 6;
         let front = prev.iter().zip(next).take_while(|(a, b)| a == b).count();
@@ -2996,32 +2999,12 @@ fn encode_sparse_patch(prev: &[u8], next: &[u8], fbm_slice: &[u8], scratch: &mut
                 scratch.ops.push((false, lit_start, next.len() - lit_start));
             }
             if matched_bytes > front + MIN_MATCH {
-                scratch.shift_buf.bytes.clear();
-                scratch.shift_buf.u8(2);
-                scratch.shift_buf.varint(scratch.ops.len() as u64);
-                let mut prev_pos = 0i64;
-                for &(is_copy, pos, len) in &scratch.ops {
-                    if is_copy {
-                        scratch.shift_buf.varint(((len as u64) << 1) | 1);
-                        scratch.shift_buf.zigzag(pos as i64 - prev_pos);
-                        prev_pos = (pos + len) as i64;
-                    } else {
-                        scratch.shift_buf.varint((len as u64) << 1);
-                        scratch.shift_buf.raw(&next[pos..pos + len]);
-                    }
-                }
-                if scratch.shift_buf.bytes.len() < eff_limit {
-                    has_shifted = true;
-                }
+                scratch.consider_shift(next, eff_limit);
             }
         }
     }
-    if has_shifted {
-        out.raw(&scratch.shift_buf.bytes);
-        return;
-    }
-    if has_same {
-        out.raw(&scratch.same_buf.bytes);
+    if !scratch.best_buf.bytes.is_empty() {
+        out.raw(&scratch.best_buf.bytes);
         return;
     }
     out.u8(1);

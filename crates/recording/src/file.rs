@@ -566,7 +566,8 @@ impl File {
     }
 
     fn load_log_block(&self, run: RunId, table: TableId, block: &LogBlockEntry) -> io::Result<Arc<recording_format::LogRows>> {
-        let key = (run, table, block.extent.offset);
+        // Several blocks in this table can share one packed extent.
+        let key = (run, table, block.first_row);
         let gen_before = self.release_gen.load(Ordering::Acquire);
         if let Some(rows) = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner).get(key) {
             return Ok(rows);
@@ -594,7 +595,7 @@ impl File {
         {
             let mut cache = self.log_blocks.lock().unwrap_or_else(PoisonError::into_inner);
             for (i, &block) in wanted.iter().enumerate() {
-                if let Some(rows) = cache.get((run, table, block.extent.offset)) {
+                if let Some(rows) = cache.get((run, table, block.first_row)) {
                     slots.push(Some(rows));
                 } else {
                     slots.push(None);

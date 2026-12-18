@@ -90,9 +90,10 @@ macro_rules! callback {
                 usize,
             ) -> usize = unsafe { std::mem::transmute(ORIGINAL[$index].load(Ordering::Acquire)) };
             if !collector_timing::capture_gate::is_running() {
-                let Some(_mark) = changes::try_notify(first) else {
+                let notification = changes::notify(first);
+                if !notification.has_mark() {
                     return unsafe { original(first, second, third, fourth, fifth, sixth) };
-                };
+                }
                 let timing = crate::hook_timing::enter(crate::hook_timing::Family::ArmyStatChanges);
                 return timing.original(|| unsafe { original(first, second, third, fourth, fifth, sixth) });
             }

@@ -607,15 +607,6 @@ function Get-ProcCpuSeconds([int]$ProcessId) {
     }
 }
 
-function Find-StatusJson([string]$OutDir) {
-    $sessions = Join-Path $OutDir 'sessions'
-    if (-not (Test-Path -LiteralPath $sessions)) { return $null }
-    $found = Get-ChildItem -LiteralPath $sessions -Filter 'status.json' -Recurse -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-    if ($found) { return $found.FullName }
-    return $null
-}
-
 function Read-JsonSafe([string]$Path) {
     for ($i = 0; $i -lt 20; $i++) {
         try {
@@ -737,6 +728,7 @@ function Read-JsonSafe([string]$Path) {
         Write-Host "[$Tag] Started battleplan-cli.exe dev record PID=$($recProc.Id), waiting for attach..."
 
         $attachDeadline = [DateTime]::UtcNow.AddSeconds(120)
+        $activePath = Join-Path $recOutDir 'active.json'
         $attached = $false
         while ([DateTime]::UtcNow -lt $attachDeadline) {
             if ($recProc.HasExited) {
@@ -744,10 +736,16 @@ function Read-JsonSafe([string]$Path) {
                 $se = $recErrTask.GetAwaiter().GetResult()
                 throw "battleplan-cli.exe dev record exited early (code $($recProc.ExitCode)): stdout=$so stderr=$se"
             }
-            $statusPath = Find-StatusJson $recOutDir
-            if ($statusPath) {
+            # The recording session identifies its writer across CLI and app versions.
+            if (Test-Path -LiteralPath $activePath -PathType Leaf) {
+                $active = Read-JsonSafe $activePath
+                if (!$active.session_dir -or !$active.recorder_pid) { continue }
+                # Keep the local output path for PowerShell cmdlets, which reject extended drive paths.
+                $sessionName = [IO.Path]::GetFileName($active.session_dir)
+                $statusPath = Join-Path $recOutDir "sessions\$sessionName\status.json"
                 $st = Read-JsonSafe $statusPath
                 if ($st -and $st.state -eq 'recording') {
+                    $writerPid = [int]$active.recorder_pid
                     $attached = $true
                     break
                 }
@@ -757,10 +755,6 @@ function Read-JsonSafe([string]$Path) {
         if (-not $attached) {
             throw 'Collector did not reach state=recording within 120s.'
         }
-        # The Windows CLI waits for its sibling app, which owns the live writer.
-        # Older standalone builds run the writer in the CLI process itself.
-        $writer = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($recProc.Id) AND Name = 'battleplan.exe'"
-        $writerPid = if ($writer) { [int]$writer.ProcessId } else { $recProc.Id }
         Write-Host "[$Tag] Measuring recorder PID=$writerPid"
         Write-Host "[$Tag] Collector attached and recording! status=$statusPath"
     }
