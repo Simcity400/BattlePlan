@@ -666,7 +666,6 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         (false, None) => Some(stack_sum(model, &said, h)),
     });
     let ranged = said.iter().any(|(_, s)| s.range);
-    said.retain(|(key, s)| !unheld(key) && !matches!(s.row().value, TipValue::NotRecorded | TipValue::NotApplicable));
     if stacked {
         said.reverse();
     } else {
@@ -682,15 +681,24 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let wide: Vec<TipRow> = if stacked { fact_rows(exact_read.map_or(model, |read| &**read), "", h, false).collect() } else { Vec::new() };
     let head = usize::from(stacked) + wide.len();
     let room = l.tip_rows.saturating_sub(head);
-    let cut = said.len() + head > l.tip_rows;
+    let mut labelled = widget_core::tooltip::Seen::new();
+    for e in l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated) {
+        figure_seen(e, &mut labelled);
+    }
+    let prints = |key: &RowKey, s: &Said<'_>| {
+        let row = s.row().about(series_fact(key));
+        !unheld(key) && !matches!(row.value, TipValue::NotRecorded | TipValue::NotApplicable) && !labelled.shows_row(&row)
+    };
+    let cut = said.iter().filter(|(key, s)| prints(key, s)).count() + head > l.tip_rows;
     let kept = room.saturating_sub(1).max(1);
     let on = l.hover.as_ref().and_then(|x| x.on.as_ref());
     if cut && room > 0 {
         let wanted = |key: &RowKey| [on, model.spec().followed.as_ref()].contains(&Some(key));
-        let (pinned, rest): (Vec<_>, Vec<_>) = said.split_off(kept.min(said.len())).into_iter().partition(|(key, _)| wanted(key));
+        let boundary = said.iter().enumerate().filter(|(_, (key, s))| prints(key, s)).nth(kept).map_or(said.len(), |(at, _)| at);
+        let (pinned, rest): (Vec<_>, Vec<_>) = said.split_off(boundary).into_iter().partition(|(key, s)| wanted(key) && prints(key, s));
         let mut demoted = Vec::new();
         while demoted.len() < pinned.len()
-            && let Some(at) = said.iter().rposition(|(key, _)| !wanted(key))
+            && let Some(at) = said.iter().rposition(|(key, s)| !wanted(key) && prints(key, s))
         {
             demoted.insert(0, said.remove(at));
         }
@@ -738,10 +746,6 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     let at = read.unwrap_or(h);
     let tip = Tooltip::new(model.spec().measure.to_string(), Some(at), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
     let _ = ranged;
-    let mut labelled = widget_core::tooltip::Seen::new();
-    for e in l.labels.iter().filter(|_| h == model.hour()).filter(|e| !e.value.truncated) {
-        figure_seen(e, &mut labelled);
-    }
     Some(Tooltip { title_seen: true, ..tip }.beyond(&labelled))
 }
 
