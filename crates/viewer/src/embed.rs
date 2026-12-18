@@ -682,6 +682,10 @@ impl Map {
         held.viewer.release_input(&held.ctx);
     }
 
+    pub fn park(&mut self) {
+        self.held().viewer.park();
+    }
+
     pub fn frame(&mut self, view: View) -> Output {
         let time = self.held().started.elapsed().as_secs_f64();
         self.frame_at(view, time)

@@ -56,6 +56,10 @@ impl FlyAircraft {
         }
     }
 
+    pub fn forget_reported(&mut self) {
+        self.reported = None;
+    }
+
     pub fn poll(
         &mut self,
         assets: Option<&Arc<AircraftAssets>>,

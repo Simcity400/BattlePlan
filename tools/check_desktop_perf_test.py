@@ -168,6 +168,40 @@ class DesktopPerfGateTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "2 widget"):
             MOD.check_pages(unbuilt, (start, a, b))
 
+    def test_a_baseline_rises_only_with_a_reason_stated_on_its_entry(self):
+        base = sample_baseline()
+        over = {"library_private_ws_mib": (90.0, 0.4), "peak_private_ws_mib": (320.0, 0.0)}
+        regs, _, _, _ = MOD.evaluate_measurements(base, steady(OPS), over)
+        self.assertEqual(len(regs), 1, "without a reason it is a regression")
+        regs, tight, rows, updated = MOD.evaluate_measurements(base, steady(OPS), over, raising={"library_private_ws_mib": "the map stays parked"})
+        self.assertEqual((regs, tight), ([], []))
+        self.assertIn("RAISE", MOD.format_table(rows))
+        raised = updated["memory"][0]
+        self.assertEqual((raised["baseline_mib"], raised["spread_mib"], raised["raised"]), (90.0, 0.4, "the map stays parked"))
+        written = MOD.parse_baseline(MOD.format_toml(updated), "raised.toml")
+        self.assertEqual(written, updated, "the reason is written with the baseline")
+        self.assertEqual(MOD.check_ratchet_against_base(written, base), [], "and the ratchet accepts a rise whose reason is newly stated")
+        self.assertEqual(MOD.raises_against_base(written, base), [("library_private_ws_mib", 60.0, 90.0, "MiB", "the map stays parked")])
+
+        again = copy.deepcopy(written)
+        again["memory"][0]["baseline_mib"] = 120.0
+        self.assertTrue(MOD.check_ratchet_against_base(again, written), "the same reason does not cover a second rise")
+        silent = copy.deepcopy(base)
+        silent["memory"][0]["baseline_mib"] = 90.0
+        self.assertTrue(MOD.check_ratchet_against_base(silent, base))
+
+        _, tight, _, lowered = MOD.evaluate_measurements(written, steady(OPS), {"library_private_ws_mib": (50.0, 0.1), "peak_private_ws_mib": (320.0, 0.0)})
+        self.assertEqual(len(tight), 1)
+        self.assertNotIn("raised", lowered["memory"][0], "a baseline that tightens again no longer carries the reason")
+
+    def test_a_slower_timing_on_a_busier_host_than_the_baseline_s_is_not_judged(self):
+        base = {**sample_baseline(), "host_busy": 0.30, "host_margin": 0.10}
+        self.assertEqual(MOD.parse_baseline(MOD.format_toml(base), "host.toml"), base)
+        self.assertIsNone(MOD.busier_host(base, [0.25, 0.38]), "within the margin the host is the same host")
+        self.assertAlmostEqual(MOD.busier_host(base, [0.25, 0.65, None]), 0.35)
+        self.assertIsNone(MOD.busier_host(sample_baseline(), [0.9]), "a baseline that names no host load judges every run")
+        self.assertIsNone(MOD.busier_host(base, [None]))
+
     def test_noise_is_the_larger_of_the_share_and_the_measured_spread(self):
         self.assertEqual(MOD.noise(100.0, 1.0, 0.10, 3.0), 10.0)
         self.assertEqual(MOD.noise(1.0, 0.5, 0.10, 3.0), 1.5)

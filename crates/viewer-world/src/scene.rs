@@ -3071,6 +3071,13 @@ impl Scene {
         self.deferred_submit = deferred;
     }
 
+    pub fn release_targets(&mut self) {
+        self.flush_pending_submit();
+        self.targets = None;
+        self.shadow.release();
+        self.post.release_chain();
+    }
+
     pub fn flush_pending_submit(&mut self) {
         if std::mem::take(&mut self.pending_submit) {
             let _ = self.submit_lane.take();

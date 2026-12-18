@@ -1556,6 +1556,14 @@ impl Viewer {
         self.visual_report.take()
     }
 
+    pub(crate) fn park(&mut self) {
+        self.release_audio();
+        self.forget_reported();
+        if let Some(scene) = self.scene.as_mut() {
+            scene.release_targets();
+        }
+    }
+
     pub(crate) fn release_audio(&mut self) {
         if let Some(audio) = &mut self.audio {
             audio.release();

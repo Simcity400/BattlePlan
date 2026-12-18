@@ -699,6 +699,11 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn forget_reported(&mut self) {
+        self.picker.modes_for = None;
+        self.fly_aircraft.forget_reported();
+    }
+
     pub(crate) fn take_view_events(&mut self) -> Vec<ViewEvent> {
         if let Some(document) = &self.document
             && !self
