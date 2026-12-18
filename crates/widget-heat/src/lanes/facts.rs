@@ -23,7 +23,6 @@ pub fn idle_tip() -> widget_core::tooltip::TipValue {
     widget_core::tooltip::TipValue::NotApplicable
 }
 pub const NOW: &str = "Now";
-pub const OTHERS: &str = "Others";
 const WHEN: &str = "When";
 
 pub fn unread() -> Value {

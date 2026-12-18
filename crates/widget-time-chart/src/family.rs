@@ -12,7 +12,6 @@ use crate::facts::{Said, formatted, said_at, said_hovered, said_last};
 use crate::layout::{self, ChartLayout, ChartState, ChartTarget, Drag, Exactly, Zoom};
 use crate::marks;
 use crate::model::{Answer, Composition, Form, Role, TimeChartModel, col};
-use widget_core::model::Paint;
 
 const HOUR_STEP: &str = "h:";
 use crate::months::{self, MonthsPlace};
@@ -111,9 +110,6 @@ impl Family for TimeChart {
         })
     }
 
-    fn resting(model: &TimeChartModel, _: &ChartLayout, _: &ChartState) -> Option<ChartTarget> {
-        Some(ChartTarget::Hour(model.hour()))
-    }
 
     fn foot(model: &TimeChartModel, state: &ChartState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         let tidy = tidied(model, state);
@@ -583,37 +579,6 @@ fn fact_rows(model: &TimeChartModel, line: &str, hour: i32, indent: bool) -> imp
 }
 
 pub const MONTH_TOTAL_UNREAD: &str = "A bar's reading in this month is not recorded.";
-pub const PART_UNREAD: &str = "A part of this layer is not recorded at this hour.";
-
-fn part_rows(model: &TimeChartModel, paints: &crate::paints::Paints, key: &RowKey, hour: i32, (count, other): (usize, scene_style::ColourRole)) -> Vec<TipRow> {
-    let parts: Vec<&RowKey> = model.parts_of(key).filter(|part| !matches!(model.answer(part, hour), None | Some(Answer::Absent { .. }))).collect();
-    let mut named: Vec<(String, Paint, Vec<&RowKey>)> = Vec::new();
-    for part in &parts {
-        let name = crate::facts::name_of(model.name(part)).drawn;
-        match named.iter_mut().find(|(n, ..)| *n == name) {
-            Some((.., keys)) => keys.push(part),
-            None => named.push((name, model.paint(part), vec![part])),
-        }
-    }
-    let layers: Vec<(String, Paint, Vec<&RowKey>)> = paints.layers(named, count, Paint::Role(other)).into_iter().map(|(name, paint, keys)| (name, paint, keys.into_iter().flatten().collect())).collect();
-    layers
-        .into_iter()
-        .filter_map(|(name, paint, keys)| {
-            let said: Vec<Said<'_>> = keys.iter().map(|k| said_at(model, k, hour)).collect::<Option<_>>()?;
-            let at = said.first().map(|s| s.at);
-            let sum = said.iter().try_fold(Fixed::ZERO, |a, s| s.measured.and_then(|b| a.checked_add(b).ok()));
-            let row = match (sum, said.as_slice()) {
-                (Some(v), _) if v == Fixed::ZERO => return None,
-                (Some(v), _) => TipRow::of(name, &formatted(&Value::known(v), model)),
-                (None, [one]) if one.range => TipRow::of(name, &one.text),
-                (None, _) if said.iter().any(|s| s.range) => TipRow::new(name, TipValue::Pending),
-                (None, _) => TipRow::of(name, &formatted(&Value::NotRecorded(widget_core::value::Reason::new(PART_UNREAD).expect("fixed reason")), model)),
-            };
-            Some(TipRow { indent: true, hour: at, ..row.swatch(paint) })
-        })
-        .collect()
-}
-
 pub const YEAR_PART_UNREAD: &str = "Not recorded in some months of this year.";
 pub const MARKERS: &str = "Events";
 
@@ -691,7 +656,6 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
 
 fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Option<&Exactly>) -> Option<Tooltip> {
     let nearest = l.hover.as_ref().and_then(|x| x.nearest.as_ref());
-    let parted = model.spec().form == Form::Lines && model.has_parts();
     let mut said: Vec<(&RowKey, Said<'_>)> = model.keys().filter(|key| model.role(key) != Role::Part).filter(|key| l.panels.is_none() || Some(*key) == nearest).filter_map(|key| Some((key, said_hovered(model, exact, key, h)?))).collect();
     let exact_read = exact.and_then(|e| e.read.as_ref().ok());
     let unheld = |key: &RowKey| exact_read.is_some_and(|r| !r.has_line(key));
@@ -701,24 +665,40 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         (false, Some(exact_read)) => Some(read_sum(model, exact_read, &said, h)),
         (false, None) => Some(stack_sum(model, &said, h)),
     });
-    let crowded = stacked && said.len() > l.tip_rows;
-    if crowded {
-        said.retain(|(key, s)| !unheld(key) && s.measured != Some(Fixed::ZERO));
-    }
     let ranged = said.iter().any(|(_, s)| s.range);
-    if crowded || !stacked {
-        said.sort_by(|a, b| b.1.measured.cmp(&a.1.measured));
-    } else {
+    if stacked {
         said.reverse();
+    } else {
+        let now = model.hour();
+        let ranked = |key: &RowKey| match model.answer(key, now) {
+            Some(Answer::At { value, .. }) => value.measured().map(Fixed::plotted),
+            Some(Answer::Held { sum, exact, .. }) if sum.has_value() => Some(exact.map_or(sum.drawn_max(), |(_, hi)| hi.plotted())),
+            _ => None,
+        }
+        .unwrap_or(f32::NEG_INFINITY);
+        said.sort_by(|(a, _), (b, _)| ranked(b).total_cmp(&ranked(a)));
     }
     let wide: Vec<TipRow> = if stacked { fact_rows(exact_read.map_or(model, |read| &**read), "", h, false).collect() } else { Vec::new() };
     let head = usize::from(stacked) + wide.len();
     let room = l.tip_rows.saturating_sub(head);
     let cut = said.len() + head > l.tip_rows;
     let kept = room.saturating_sub(1).max(1);
-    if let Some(at) = model.spec().followed.as_ref().and_then(|f| said.iter().position(|(k, _)| *k == f)).filter(|&at| cut && room > 0 && at >= kept) {
-        let followed = said.remove(at);
-        said.insert(kept - 1, followed);
+    let on = l.hover.as_ref().and_then(|x| x.on.as_ref());
+    if cut && room > 0 {
+        let wanted = [on, model.spec().followed.as_ref()];
+        let mut pinned: Vec<(&RowKey, Said<'_>)> = Vec::new();
+        let mut at = kept;
+        while at < said.len() {
+            if wanted.contains(&Some(said[at].0)) {
+                pinned.push(said.remove(at));
+            } else {
+                at += 1;
+            }
+        }
+        let start = kept.saturating_sub(pinned.len());
+        for (offset, row) in pinned.into_iter().enumerate() {
+            said.insert(start + offset, row);
+        }
     }
     let shares = (model.spec().form == Form::Share).then(|| shares(model, &said, h)).flatten();
     let lines: Vec<TipRow> = said
@@ -751,15 +731,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
     }
     for ((key, _), row) in said.iter().zip(lines) {
         let row = row.about(series_fact(key));
-        let focused = parted && Some(*key) == nearest;
-        rows.push(if focused { row.strong() } else { row });
-        if focused {
-            let parts = match exact.map(|e| &e.read) {
-                Some(Ok(read)) if read.has_line(key) => part_rows(read, &l.paints, key, h, l.parts),
-                _ => part_rows(model, &l.paints, key, h, l.parts),
-            };
-            rows.extend(parts);
-        }
+        rows.push(if !stacked && Some(*key) == on { row.strong() } else { row });
         rows.extend(fact_rows(exact_read.filter(|read| read.has_line(key)).map_or(model, |read| &**read), key.as_str(), h, true));
     }
     if !stacked {

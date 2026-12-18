@@ -303,6 +303,7 @@ pub struct HoverPlace {
     pub at: f32,
     pub px: f32,
     pub nearest: Option<RowKey>,
+    pub on: Option<RowKey>,
     pub dots: Vec<Dot>,
     pub chip: Option<DateChip>,
     pub exact: Option<Exactly>,
@@ -368,7 +369,6 @@ pub struct ChartLayout {
     pub pointer: Option<f32>,
     pub months: Option<MonthsPlace>,
     pub playback: Option<(i32, f32)>,
-    pub parts: (usize, scene_style::ColourRole),
     pub tip_rows: usize,
     pub paints: Paints,
     pub panels: Option<crate::panels::PanelsPlace>,
@@ -1830,7 +1830,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         pointer: state.pointer_x.filter(|_| state.hover.is_some()),
         months,
         playback,
-        parts: (usize::try_from(st.part_count).unwrap_or(usize::MAX), st.other_part_mark),
         tip_rows: usize::try_from(cx.styles.chrome.tooltip_rows_count).unwrap_or(usize::MAX),
         paints,
         panels: None,
@@ -1892,7 +1891,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     if let Some(m) = &l.months {
         let s = m.slot_of(hour)?;
         let hour = m.hour_of(s);
-        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), dots: Vec::new(), chip: None, exact: None, held: None });
+        return Some(HoverPlace { hour, at: model.offset(hour)? as f32, px: f32::midpoint(s.x0, s.x1), nearest: state.line.clone(), on: state.line.clone(), dots: Vec::new(), chip: None, exact: None, held: None });
     }
     let exact = Exactly::at(state.exact.as_ref(), hour).cloned();
     let at = model.offset(hour)? as f32;
@@ -1908,10 +1907,12 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
         let Some(m) = said.measured else { continue };
         dots.push(Dot { key: line.key.clone(), value: l.scale.y(m.plotted()), colour: line.colour, shown: said.shown() });
     }
-    let nearest = state.line.clone().or_else(|| {
+    let closest = |reach: f32| {
         let y = state.pointer_y?;
-        dots.iter().min_by(|a, b| (l.y_px(a.value) - y).abs().total_cmp(&(l.y_px(b.value) - y).abs())).map(|d| d.key.clone())
-    });
+        dots.iter().map(|d| (d, (l.y_px(d.value) - y).abs())).filter(|(_, off)| *off <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(d, _)| d.key.clone())
+    };
+    let nearest = state.line.clone().or_else(|| closest(f32::INFINITY));
+    let on = state.line.clone().or_else(|| closest(f32::midpoint(cx.styles.frame.hit_target, 0.0)));
     let parted = l.form == Form::Lines && model.has_parts();
     dots.retain(|d| l.form != Form::Lines || (parted && Some(&d.key) == nearest.as_ref()));
     let px = l.to_px(at);
@@ -1923,7 +1924,7 @@ fn hover(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, prior: Opt
     let room = Rect::new(l.plot.x0, l.axis_band.y0, l.body.x1, l.axis_band.y1);
     let chip = widget_core::date_chip::place_clear(hour, true, px, room, prior, &with_end, cx).or_else(|| widget_core::date_chip::place_clear(hour, true, px, room, prior, &years, cx));
     let held = HoverPlace::held(model, state, hour);
-    Some(HoverPlace { hour, at, px, nearest, dots, chip, exact, held })
+    Some(HoverPlace { hour, at, px, nearest, on, dots, chip, exact, held })
 }
 
 fn apart(ticks: &[Decimal], at: impl Fn(f32) -> f32, (lo, hi): (f64, f64), height: f32, line: f32) -> Vec<Decimal> {

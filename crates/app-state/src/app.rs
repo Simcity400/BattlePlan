@@ -981,6 +981,16 @@ impl App {
     }
 
     fn route(&mut self, event: AppEvent) -> Outcome<AppEffect> {
+        let leaves_shown = matches!(event, AppEvent::Load(_) | AppEvent::Open(_) | AppEvent::Launch(_) | AppEvent::Show(_) | AppEvent::Campaign(_, CampaignEvent::Close));
+        let remembered = if leaves_shown && self.leaving == Leaving::Staying { self.remember() } else { Vec::new() };
+        match self.routed(event) {
+            Outcome::Applied(effects) => Outcome::Applied(remembered.into_iter().chain(effects).collect()),
+            outcome if remembered.is_empty() => outcome,
+            _ => Outcome::Applied(remembered),
+        }
+    }
+
+    fn routed(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         match event {
             AppEvent::Go(location) => {
                 if self.location == location {
@@ -1907,7 +1917,7 @@ impl App {
                 let within = |hour: &i32| (axis.first..=axis.last).contains(hour);
                 let resumed = resumed.filter(within);
                 let held = self.playback.sample().map(|sample| sample.hour()).filter(within);
-                PlaybackEvent::Open { branch: branch.id, extent: axis, at: resumed.or(held).unwrap_or(branch.extent.first) }
+                PlaybackEvent::Open { branch: branch.id, extent: axis, at: resumed.or(held).unwrap_or(branch.extent.last) }
             }
             _ => PlaybackEvent::Close,
         };

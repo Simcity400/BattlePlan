@@ -50,12 +50,11 @@ struct Kind {
     time: Time,
     rows: Option<u16>,
     one_reading: bool,
-    wide: bool,
     views: &'static [Shown],
 }
 
 const fn kind(kind: &'static str, icon: Icon, time: Time) -> Kind {
-    Kind { kind, icon, time, rows: None, one_reading: false, wide: false, views: &[] }
+    Kind { kind, icon, time, rows: None, one_reading: false, views: &[] }
 }
 
 impl Kind {
@@ -65,10 +64,6 @@ impl Kind {
 
     const fn one_reading(self) -> Kind {
         Kind { one_reading: true, ..self }
-    }
-
-    const fn wide(self) -> Kind {
-        Kind { wide: true, ..self }
     }
 
     fn view(&self, view: &str) -> Option<&'static Shown> {
@@ -214,21 +209,60 @@ pub fn view_ref(view: &views::View) -> ViewRef {
     ViewRef { kind: view.kind.to_owned(), view: view.view.to_owned() }
 }
 
+struct Tile {
+    kind: &'static str,
+    view: &'static str,
+    x: u32,
+    y: u16,
+    w: u32,
+    h: u16,
+}
+
+const fn tile(kind: &'static str, view: &'static str, x: u32, y: u16, w: u32, h: u16) -> Tile {
+    Tile { kind, view, x, y, w, h }
+}
+
+const TWELFTHS: u32 = 12;
+
 struct Category {
     id: &'static str,
     label: &'static str,
     icon: Icon,
     kinds: &'static [Kind],
+    page: &'static [Tile],
 }
+
+const CAMPAIGN_OVERVIEW: &[Tile] = &[
+    tile("scoreboard", "default", 0, 0, 4, 10),
+    tile("game-score", "lines", 4, 0, 4, 10),
+    tile("world-tension", "tension", 8, 0, 4, 10),
+    tile("wars", "gantt", 0, 10, 8, 10),
+    tile("campaign-clock", "default", 8, 10, 4, 10),
+    tile("event-feed", "default", 0, 20, 8, 12),
+    tile("factions", "default", 8, 20, 4, 12),
+    tile("faction-strength", "lines", 0, 32, 4, 10),
+    tile("territory", "lines", 4, 32, 4, 10),
+    tile("factories", "lines", 8, 32, 4, 10),
+    tile("army-size", "lines", 0, 42, 4, 10),
+    tile("air-force-size", "lines", 4, 42, 4, 10),
+    tile("navy-size", "lines", 8, 42, 4, 10),
+    tile("casualties-between", "matrix", 0, 52, 8, 13),
+    tile("casualties", "butterfly", 8, 52, 4, 13),
+    tile("land-battles", "default", 0, 65, 4, 10),
+    tile("naval-battles", "default", 4, 65, 4, 10),
+    tile("peace-deals", "default", 8, 65, 4, 10),
+    tile("national-focus", "default", 0, 75, 6, 10),
+    tile("ruling-party", "default", 6, 75, 6, 10),
+];
 
 const CATEGORIES: &[Category] = &[
     Category {
         id: "overview",
-        label: "Overview",
+        label: "Campaign Overview",
         icon: Icon::Grid,
         kinds: &[
             kind("map", Icon::Globe, Time::Campaign),
-            Kind { views: &[shown("default").switcher(Icon::List), shown("cards").switcher(Icon::Cards)], ..kind("event-feed", Icon::Clock, Time::Range).wide() },
+            Kind { views: &[shown("default").switcher(Icon::List), shown("cards").switcher(Icon::Cards)], ..kind("event-feed", Icon::Clock, Time::Range) },
             kind("scoreboard", Icon::Table, Time::Hour),
             Kind { views: &[shown("tension"), shown("race"), shown("lines"), shown("events")], ..kind("world-tension", Icon::ChartLine, Time::Range) },
             Kind { views: &[shown("race"), shown("lines")], ..kind("faction-strength", Icon::Shield, Time::Range).rows(7) },
@@ -237,6 +271,7 @@ const CATEGORIES: &[Category] = &[
             kind("campaign-clock", Icon::Clock, Time::Range).rows(7),
             kind("clock-changes", Icon::Clock, Time::Campaign).rows(7),
         ],
+        page: CAMPAIGN_OVERVIEW,
     },
     Category {
         id: "politics",
@@ -261,6 +296,7 @@ const CATEGORIES: &[Category] = &[
             kind("governments-in-exile", Icon::Flag, Time::Hour).rows(8),
             kind("civil-wars", Icon::FlagTorn, Time::Range).rows(7),
         ],
+        page: &[],
     },
     Category {
         id: "diplomacy",
@@ -282,6 +318,7 @@ const CATEGORIES: &[Category] = &[
             kind("volunteers", Icon::Flows, Time::Campaign).rows(7),
             kind("diplomatic-pacts", Icon::Link, Time::Range),
         ],
+        page: &[],
     },
     Category {
         id: "economy",
@@ -294,7 +331,7 @@ const CATEGORIES: &[Category] = &[
             Kind { views: &[shown("mix"), shown("race"), shown("lines"), shown("table")], ..kind("equipment-produced", Icon::Factory, Time::Range) },
             Kind { views: &[shown("race"), shown("lines"), shown("mix"), shown("table")], ..kind("ships-produced", Icon::Ship, Time::Range) },
             Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("construction-spending", Icon::Sunburst, Time::Campaign).rows(8) },
-            kind("equipment-designs", Icon::Layers, Time::Hour).wide(),
+            kind("equipment-designs", Icon::Layers, Time::Hour),
             kind("design-comparison", Icon::Table, Time::Hour),
             Kind { views: &[shown("bars"), shown("time")], ..kind("resource-balance", Icon::Layers, Time::Range).rows(8) },
             Kind { views: &[shown("flow"), shown("table"), shown("matrix")], ..kind("trade-flows", Icon::Flows, Time::Campaign) },
@@ -311,6 +348,7 @@ const CATEGORIES: &[Category] = &[
             Kind { views: &[shown("parts"), shown("ring"), shown("mosaic"), shown("months")], ..kind("dockyard-spending", Icon::Sunburst, Time::Range).rows(8) },
             Kind { views: &[shown("parts"), shown("ring"), shown("mosaic"), shown("months")], ..kind("military-factory-spending", Icon::Sunburst, Time::Range) },
         ],
+        page: &[],
     },
     Category {
         id: "research",
@@ -323,6 +361,7 @@ const CATEGORIES: &[Category] = &[
             Kind { views: &[shown("live"), shown("history")], ..kind("special-projects", Icon::Flask, Time::Range) },
             Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("nuclear-arsenal", Icon::Target, Time::Range).rows(7) },
         ],
+        page: &[],
     },
     Category {
         id: "army",
@@ -332,7 +371,7 @@ const CATEGORIES: &[Category] = &[
             Kind { views: &[shown("race"), shown("lines"), shown("mix"), shown("breakdown")], ..kind("army-size", Icon::Shield, Time::Range) },
             Kind { views: &[shown("butterfly"), shown("race")], ..kind("casualties", Icon::Target, Time::Range) },
             kind("land-battles", Icon::Swords, Time::Range),
-            Kind { views: &[shown("matrix"), shown("opponents")], ..kind("casualties-between", Icon::Target, Time::Campaign).wide() },
+            Kind { views: &[shown("matrix"), shown("opponents")], ..kind("casualties-between", Icon::Target, Time::Campaign) },
             kind("supply-health", Icon::Shield, Time::Range),
             kind("generals", Icon::Star, Time::Campaign),
             Kind { views: &[shown("timeline"), shown("dossier")], ..kind("general-career", Icon::History, Time::Campaign).rows(8).one_reading() },
@@ -343,11 +382,12 @@ const CATEGORIES: &[Category] = &[
             kind("army-losses-by-month", Icon::ChartLine, Time::Range),
             kind("training-queue", Icon::Person, Time::Campaign),
             Kind { views: &[shown("equipment"), shown("template")], ..kind("division-equipment", Icon::Cube, Time::Campaign).rows(8) },
-            kind("division-template", Icon::Grid, Time::Campaign).wide(),
+            kind("division-template", Icon::Grid, Time::Campaign),
             kind("template-comparison", Icon::Table, Time::Hour),
             kind("most-decorated-divisions", Icon::Star, Time::Campaign),
             kind("division-service-record", Icon::Medal, Time::Campaign).rows(8),
         ],
+        page: &[],
     },
     Category {
         id: "air",
@@ -364,6 +404,7 @@ const CATEGORIES: &[Category] = &[
             Kind { views: &[shown("default").switcher(Icon::ChartButterfly)], ..kind("air-statistics", Icon::Plane, Time::Campaign).rows(7) },
             Kind { views: &[shown("default"), shown("temperature"), shown("modifiers")], ..kind("weather-by-region", Icon::Cloud, Time::Range) },
         ],
+        page: &[],
     },
     Category {
         id: "navy",
@@ -379,6 +420,7 @@ const CATEGORIES: &[Category] = &[
             kind("dockyards-and-repairs", Icon::Cube, Time::Campaign),
             kind("refits", Icon::Cube, Time::Campaign).rows(7),
         ],
+        page: &[],
     },
     Category {
         id: "occupation",
@@ -390,6 +432,7 @@ const CATEGORIES: &[Category] = &[
             Kind { views: &[shown("lines"), shown("race"), shown("mix")], ..kind("occupation-trend", Icon::Globe, Time::Range) },
             Kind { views: &[shown("main"), shown("breakdown")], ..kind("occupation-reserve-manpower", Icon::Flag, Time::Range).rows(7) },
         ],
+        page: &[],
     },
     Category {
         id: "intelligence",
@@ -406,6 +449,7 @@ const CATEGORIES: &[Category] = &[
             kind("raid-log", Icon::Target, Time::Range).rows(8),
             kind("intel-network-coverage", Icon::Eye, Time::Campaign),
         ],
+        page: &[],
     },
 ];
 
@@ -452,6 +496,9 @@ pub fn unplaced() -> Vec<String> {
             found.push(format!("the row {} names no widget kind", entry.kind));
         }
         found.extend(entry.views.iter().filter(|shown| !kin.contains(&shown.view)).map(|shown| format!("the row {} lists the view {}, which the kind does not have", entry.kind, shown.view)));
+    }
+    for category in CATEGORIES {
+        found.extend(category.page.iter().filter(|tile| catalogue::view(tile.kind, tile.view).is_none()).map(|tile| format!("the page {} places {}/{}, which is no widget view", category.id, tile.kind, tile.view)));
     }
     found.sort();
     found.dedup();
@@ -594,30 +641,14 @@ pub fn build() -> Catalogue {
             map: false,
         }))
         .collect();
-    let pages = views.chunk_by(|a, b| a.category == b.category).filter_map(default_page).collect();
+    let pages = CATEGORIES.iter().map(default_page).collect();
     Catalogue { views, presets: crate::presets::static_presets(), pages, widgets: Default::default() }
 }
 
-fn default_page(entries: &[ViewEntry]) -> Option<DefaultPage> {
-    let mut kinds = std::collections::BTreeSet::new();
-    let starters: Vec<_> = entries.iter().filter(|entry| !entry.map && kinds.insert(&entry.view.kind)).collect();
-    let label = starters.first()?.category.clone();
-    let mut page = DefaultPage { id: page_id(&label), label, views: Vec::with_capacity(starters.len()) };
-    let mut remaining = starters.as_slice();
-    while !remaining.is_empty() {
-        let wide = row(&remaining[0].view.kind).is_some_and(|(_, _, row)| row.wide);
-        let pair = remaining.len() == 4 || (wide && remaining.len() > 3);
-        let count = remaining.len().min(if pair { 2 } else { ACROSS as usize });
-        let (row, rest) = remaining.split_at(count);
-        let columns = count as u32;
-        for (x, entry) in (0..columns).zip(row) {
-            let (x, w) = (Share::new(x, columns), Share::new(1, columns));
-            let y = page.views.iter().filter(|(_, above)| above.x < x.plus(w) && x < above.right()).map(|(_, above)| above.y + above.h).max().unwrap_or(0);
-            page.views.push((entry.view.clone(), Cell { x, y, w, h: entry.size.h }));
-        }
-        remaining = rest;
-    }
-    Some(page)
+fn default_page(category: &Category) -> DefaultPage {
+    let share = |n: u32| Share::new(n, TWELFTHS);
+    let views = category.page.iter().map(|tile| (ViewRef { kind: tile.kind.to_owned(), view: tile.view.to_owned() }, Cell { x: share(tile.x), y: tile.y, w: share(tile.w), h: tile.h })).collect();
+    DefaultPage { id: PageId(category.id.to_owned()), label: category.label.to_owned(), views }
 }
 
 fn pane_title(widget: &app_state::layout::Placement, pane: &'static views::View, options: &std::collections::BTreeMap<String, OptionValue>) -> String {
@@ -723,13 +754,6 @@ pub fn time_kinds(view: &views::View) -> Vec<TimeKind> {
         kinds.push(TimeKind::Range);
     }
     kinds
-}
-
-fn page_id(category: &str) -> PageId {
-    match CATEGORIES.iter().find(|named| named.label == category) {
-        Some(named) => PageId(named.id.to_owned()),
-        None => PageId(category.to_lowercase().split_whitespace().collect::<Vec<_>>().join("-")),
-    }
 }
 
 pub fn unavailable() -> std::collections::BTreeMap<ViewRef, String> {

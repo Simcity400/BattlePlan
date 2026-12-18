@@ -79,74 +79,18 @@ pub fn page(frame: &FrameStyle, (width, height): (f32, f32)) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Reserve {
-    Below(f32),
-    Beside(f32),
-}
-
-impl Reserve {
-    pub fn split(self, whole: scene_marks::Rect) -> (scene_marks::Rect, scene_marks::Rect) {
-        match self {
-            Reserve::Below(h) => {
-                let y = (whole.y1 - h).max(whole.y0);
-                (scene_marks::Rect::new(whole.x0, whole.y0, whole.x1, y), scene_marks::Rect::new(whole.x0, y, whole.x1, whole.y1))
-            }
-            Reserve::Beside(w) => {
-                let x = (whole.x1 - w).max(whole.x0);
-                (scene_marks::Rect::new(whole.x0, whole.y0, x, whole.y1), scene_marks::Rect::new(x, whole.y0, whole.x1, whole.y1))
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Details {
-    pub width: f32,
-    pub least: (f32, f32),
-    pub lines: usize,
-    pub wants: f32,
-}
-
-impl Details {
-    pub fn of(details: &scene_style::DetailsStyle) -> Self {
-        let lines = usize::try_from(details.pane_least_lines_count).unwrap_or(usize::MAX);
-        Self { width: details.pane_width, least: (details.pane_least_width, details.pane_least_height), lines, wants: details.pane_least_height }
-    }
-
-    pub fn reading(self, lines: usize) -> Self {
-        let line = self.least.1 / self.lines.max(1) as f32;
-        Self { wants: (line * lines as f32).ceil().max(self.least.1), ..self }
-    }
-
-    pub fn holds(self, lines: usize) -> bool {
-        lines >= self.lines
-    }
-
-    fn room(self, whole: scene_marks::Rect, natural: Natural, gap: f32) -> Option<Reserve> {
-        let (least_w, least_h) = self.least;
-        if natural.fills() {
-            return (whole.width() - self.width - gap >= self.width).then_some(Reserve::Beside(self.width));
-        }
-        let beside = natural.width.map(|need| (whole.width() - need - gap).floor()).filter(|&spare| spare >= least_w);
-        let below = natural.height.filter(|_| !natural.grows).map(|need| (whole.height() - need - gap).floor()).filter(|&spare| spare >= least_h.max(self.wants));
-        beside.map(Reserve::Beside).or_else(|| below.map(Reserve::Below))
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Grow {
     pub most: f32,
     pub list: f32,
     pub chart: f32,
     pub step: f32,
-    pub shared: f32,
 }
 
 impl Grow {
-    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 1.0, shared: 1.0 };
+    pub const NONE: Grow = Grow { most: 1.0, list: 1.0, chart: 1.0, step: 1.0 };
 
     pub fn of(frame: &FrameStyle) -> Self {
-        Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio, shared: frame.grow_type_ratio }
+        Self { most: frame.grow_most_ratio, list: frame.grow_list_ratio, chart: frame.grow_chart_ratio, step: frame.grow_step_ratio }
     }
 
     pub fn by(self, natural: Natural, (width, height): (f32, f32)) -> f32 {
@@ -170,43 +114,26 @@ impl Grow {
 pub struct Room {
     pub area: (f32, f32),
     pub column_least: f32,
-    pub details: Option<Details>,
-    pub gap: f32,
     pub grow: Grow,
 }
 
 impl Room {
-    pub fn of(area: (f32, f32), gap: f32, styles: &scene_style::FamilyStyles) -> Self {
-        Self { area, column_least: styles.frame.tile_width, details: Some(Details::of(&styles.details)), gap, grow: Grow::of(&styles.frame) }
+    pub fn of(area: (f32, f32), styles: &scene_style::FamilyStyles) -> Self {
+        Self { area, column_least: styles.frame.tile_width, grow: Grow::of(&styles.frame) }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pane {
-    Details,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Plate {
     Whole,
-    Pane(Reserve, Pane),
     Column(f32),
-    Read(f32, f32),
 }
 
 impl Plate {
-    pub fn reserve(self) -> Option<(Reserve, Pane)> {
-        match self {
-            Plate::Pane(reserve, pane) => Some((reserve, pane)),
-            Plate::Read(_, reading) => Some((Reserve::Beside(reading), Pane::Details)),
-            Plate::Whole | Plate::Column(_) => None,
-        }
-    }
-
     pub fn column(self) -> Option<f32> {
         match self {
-            Plate::Column(width) | Plate::Read(width, _) => Some(width),
-            Plate::Whole | Plate::Pane(..) => None,
+            Plate::Column(width) => Some(width),
+            Plate::Whole => None,
         }
     }
 }
@@ -216,28 +143,9 @@ pub fn plate(natural: Option<Natural>, chrome: (f32, f32), room: Room) -> Plate 
     let Some(natural) = natural else { return Plate::Whole };
     let whole = scene_marks::Rect::new(0.0, 0.0, (width - chrome.0).max(0.0), (height - chrome.1).max(0.0));
     let grow = room.grow.by(natural, (whole.width(), whole.height()));
-    let base = natural;
     let natural = natural.at(grow);
     let centred = |need: f32| (need.max(room.column_least) + chrome.0).ceil();
-    let docked = || {
-        let details = room.details?;
-        let step = room.grow.step.max(f32::EPSILON);
-        let mut g = grow.min(room.grow.shared.max(1.0));
-        let (reserve, shared) = loop {
-            let at = base.at(g);
-            if let Some(reserve) = details.room(whole, at, room.gap) {
-                break (reserve, at);
-            }
-            if g <= 1.0 {
-                return None;
-            }
-            g = (g - step).max(1.0);
-        };
-        let read = shared.width.filter(|_| !natural.stretches && matches!(reserve, Reserve::Beside(_))).map(|need| centred(need + room.gap + details.width)).filter(|&column| column < width);
-        Some(read.map_or(Plate::Pane(reserve, Pane::Details), |column| Plate::Read(column, details.width)))
-    };
-    let column = || natural.width.filter(|_| !natural.stretches).map(centred).filter(|&column| column < width).map(Plate::Column);
-    docked().or_else(column).unwrap_or(Plate::Whole)
+    natural.width.filter(|_| !natural.stretches).map(centred).filter(|&column| column < width).map_or(Plate::Whole, Plate::Column)
 }
 
 pub fn stack_least(styles: &scene_style::FamilyStyles) -> f32 {

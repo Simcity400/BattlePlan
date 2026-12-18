@@ -1263,7 +1263,7 @@ pub fn card_origin(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::R
         let prefer_left = within.center().x > viewport.center().x;
         let x = if left >= viewport.left() + edge && (prefer_left || right + size.x > viewport.right() - edge) { left } else { right };
         let room = viewport.shrink(edge);
-        let top = anchor.top().clamp(room.top(), (room.bottom() - size.y).max(room.top()));
+        let top = (p.y - f32::midpoint(size.y, 0.0)).clamp(room.top(), (room.bottom() - size.y).max(room.top()));
         return egui::pos2(tip_left(c, x, size.x, viewport), top);
     }
     let x = match c.tooltip_align {

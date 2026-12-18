@@ -199,7 +199,6 @@ fn zoomed_pair(cx: &Ctx<'_>, zoom: Scaled) -> Option<(scene_style::Tokens, scene
     styles.frame.tile_height = cx.styles.frame.tile_height;
     let texts = scene_style::FamilyStyles::at(scene_style::Scale::new(base * zoom.ty).ok()?);
     (styles.table.subject_art_w, styles.table.subject_art_h) = (texts.table.subject_art_w, texts.table.subject_art_h);
-    styles.details = texts.details;
     (styles.frame.plot_least, styles.frame.named_plot_least, styles.frame.time_plot_least, styles.frame.named_time_plot_least) = (texts.frame.plot_least, texts.frame.named_plot_least, texts.frame.time_plot_least, texts.frame.named_time_plot_least);
     Some((tokens, styles))
 }
@@ -367,11 +366,8 @@ pub struct Panel<F: Family> {
     below: f32,
     shown_hour: Option<i32>,
     whole: Option<Rect>,
-    band: Option<Rect>,
     click: Option<crate::tooltip::Click>,
-    detailed: Option<F::Target>,
     hushed: Option<(Point, Option<Target<F::Target>>)>,
-    dock_least: usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -450,11 +446,8 @@ impl<F: Family> Panel<F> {
             below: 0.0,
             shown_hour: None,
             whole: None,
-            band: None,
             click: None,
-            detailed: None,
             hushed: None,
-            dock_least: usize::MAX,
         }
     }
 
@@ -555,10 +548,6 @@ impl<F: Family> Panel<F> {
         self.natural.filter(|_| self.expanded()).map_or(body, |natural| natural.held(body))
     }
 
-    fn reserve(&self) -> Option<(crate::natural::Reserve, crate::natural::Pane)> {
-        self.plate.and_then(crate::natural::Plate::reserve)
-    }
-
     fn column(&self, cx: &Ctx<'_>) -> Option<f32> {
         self.plate.and_then(crate::natural::Plate::column).filter(|&column| column < self.size.0).or_else(|| crate::natural::column(&cx.styles.frame, self.size.0, self.natural))
     }
@@ -571,29 +560,13 @@ impl<F: Family> Panel<F> {
         if !self.expanded() {
             return full;
         }
-        let below = matches!(self.reserve(), Some((crate::natural::Reserve::Below(_), _)));
-        let height = match self.natural.filter(|natural| !natural.grows && !below) {
+        let height = match self.natural.filter(|natural| !natural.grows) {
             Some(natural) if natural.aspect.is_some() && self.expanded() => Some(body.height()),
             natural => natural.and_then(|natural| natural.height),
         };
         match height {
-            Some(height) if body.y0 + height + foot < full.y1 => Rect::new(full.x0, full.y0, if self.reserve().is_some() { body.x1 } else { full.x1 }, (body.y0 + height + foot).ceil()),
+            Some(height) if body.y0 + height + foot < full.y1 => Rect::new(full.x0, full.y0, full.x1, (body.y0 + height + foot).ceil()),
             _ => full,
-        }
-    }
-
-    fn docks_details(&self) -> bool {
-        self.reserve().is_some_and(|(_, pane)| pane == crate::natural::Pane::Details)
-    }
-
-    fn hold_details(&mut self) {
-        if !self.docks_details() {
-            return;
-        }
-        let pointed = self.shown().and_then(|(model, layout)| F::pointed(model, &self.state, layout).filter(|target| F::tooltip(model, layout, target, None).is_some_and(|tip| crate::details::docks(&tip, self.dock_least))));
-        if pointed.is_some() && pointed != self.detailed {
-            self.detailed = pointed;
-            self.dirty = true;
         }
     }
 
@@ -630,7 +603,6 @@ impl<F: Family> Panel<F> {
                 let base = if over { measured } else { self.base.unwrap_or(measured) };
                 let grow = crate::natural::Grow::of(&cx.styles.frame);
                 let wanted = grow.by(base, (content.width(), content.height()));
-                let wanted = if self.plate.and_then(crate::natural::Plate::reserve).is_some() { wanted.min(grow.shared.max(1.0)) } else { wanted };
                 let step = cx.styles.frame.grow_step_ratio;
                 let held = self.grow_held.filter(|(at, _)| *at == content).map(|(_, most)| most);
                 let rebased = std::mem::take(&mut self.rebased) && wanted + step + f32::midpoint(step, 0.0) < self.grow;
@@ -816,7 +788,6 @@ impl<F: Family> Panel<F> {
         }
         self.dirty = false;
         self.rested = None;
-        self.dock_least = cx.styles.details.pane_least_lines_count as usize;
         if self.pointer.is_some() && self.laid.as_ref().is_none_or(|laid| laid.inputs.is_some()) {
             self.picked = None;
             self.click = None;
@@ -868,19 +839,11 @@ impl<F: Family> Panel<F> {
         let foot_h = if self.footers { measured.min(full.height()) } else { 0.0 };
         self.foot_height = foot_h;
         let whole = Rect::new(full.x0, full.y0, full.x1, full.y1 - foot_h);
-        let (split, band) = match self.reserve().map(|(reserve, _)| reserve) {
-            Some(reserve) => {
-                let (body, band) = reserve.split(whole);
-                (body, Some(band))
-            }
-            None => (whole, None),
-        };
-        if self.regrow(split, cx) {
+        if self.regrow(whole, cx) {
             self.ensure_zoom(cx);
         }
-        let body = self.held_body(split);
+        let body = self.held_body(whole);
         self.whole = Some(whole);
-        self.band = band;
         let laid = self.fitted(shows, body, cx);
         let drawn_view = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::drawn_view(model, layout).map(|mut drawn| {
@@ -950,23 +913,7 @@ impl<F: Family> Panel<F> {
         match (laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => {
                 self.out.hold(self.pose.held());
-                let docked = band.filter(|_| self.docks_details()).and_then(|band| {
-                    let keyed_target = match keyed {
-                        Some(KeyStop::Body(at)) => F::stops(model, &layout).into_iter().nth(usize::from(at)).map(|(target, _)| target),
-                        _ => None,
-                    };
-                    let shown = keyed_target.as_ref().or(self.detailed.as_ref());
-                    let pointed = self.pointer.is_some() && keyed_target.is_none() && self.detailed.is_some();
-                    let tip = F::details(model, &layout, &self.state, shown, self.dock_least)?;
-                    Some((band, Tooltip { click: if pointed { self.click } else { None }, ..tip }))
-                });
-                if let Some((_, tip)) = &docked {
-                    crate::details::selected(tip.anchor, &body_cx, &mut self.out);
-                }
                 F::marks(model, &layout, &self.state, &body_cx, &mut self.out);
-                if let Some((band, tip)) = docked {
-                    crate::details::marks(&tip, band, &body_cx, &mut self.out);
-                }
                 if let (Some(stop @ KeyStop::Body(at)), Some(fl)) = (keyed, self.frame_layout.as_ref())
                     && let Some(&(_, rect)) = F::stops(model, &layout).get(usize::from(at))
                 {
@@ -1021,7 +968,7 @@ impl<F: Family> Panel<F> {
             self.out.retain_targets(|k| live.contains(k));
         }
         let column = self.column(cx);
-        if self.fault.is_none() && self.relaying < cx.styles.frame.relayout_count && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.held_body(split) != body || self.regrow(split, cx)) {
+        if self.fault.is_none() && self.relaying < cx.styles.frame.relayout_count && (self.frame_inputs.as_ref().is_some_and(|f| f.column != column) || self.held_body(whole) != body || self.regrow(whole, cx)) {
             self.dirty = true;
             self.relaying += 1;
             let rebuilt = self.rebuild(cx, fades);
@@ -1267,9 +1214,6 @@ impl<F: Family> Panel<F> {
             let anchor = self.frame_layout.as_ref().and_then(|l| l.title.as_ref().filter(|(_, t)| t.truncated).map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0)))?;
             return Some(Tooltip::new(self.frame.title.clone(), None, Vec::new(), anchor));
         }
-        if self.docks_details() {
-            return None;
-        }
         let (model, layout) = self.shown()?;
         if F::empty(model, layout) {
             return None;
@@ -1458,13 +1402,10 @@ impl<F: Family> Panel<F> {
         let refresh = self.point_at(over.as_ref());
         let over = over.and_then(body);
         if !refresh {
-            let intents = self.body_input(cx, Input::Move { at, over });
-            self.hold_details();
-            return intents;
+            return self.body_input(cx, Input::Move { at, over });
         }
         let intents = self.body_input(cx, Input::Move { at, over: over.clone() });
         self.click = self.click_does(cx, at, over);
-        self.hold_details();
         intents
     }
 
@@ -1486,9 +1427,6 @@ impl<F: Family> Panel<F> {
         self.under = None;
         self.click = None;
         self.hushed = None;
-        if self.detailed.take().is_some() {
-            self.dirty = true;
-        }
         self.relight();
         self.body_input(cx, Input::Leave)
     }
@@ -1712,16 +1650,13 @@ impl<F: Family> PanelView for Panel<F> {
         let whole = self.whole.filter(|_| !self.loading())?;
         let natural = self.natural.filter(|_| self.model.is_some() && self.laid.is_some()).map(|natural| self.base.unwrap_or_else(|| natural.at(1.0 / self.grow)));
         let width = self.frame_inputs.as_ref().and_then(|inputs| inputs.column).unwrap_or(self.size.0);
-        let lines = self.shown().and_then(|(model, layout)| F::details(model, layout, &self.state, None, self.dock_least)).map_or(0, |reading| reading.lines().len());
-        let details = room.details.filter(|details| details.holds(lines)).map(|details| details.reading(lines));
-        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), crate::natural::Room { details, ..room }))
+        Some(crate::natural::plate(natural, (width - whole.width(), self.size.1 - whole.height()), room))
     }
 
     fn set_plate(&mut self, plate: Option<crate::natural::Plate>) {
         if self.plate != plate {
             F::expanded(&mut self.state, self.frame.expand == Some(crate::Expand::Restore) || plate.is_some());
             self.plate = plate;
-            self.detailed = None;
             self.dirty = true;
         }
     }

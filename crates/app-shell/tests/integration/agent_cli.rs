@@ -402,7 +402,7 @@ fn compact_state_tracks_detail_windows_as_they_open_stack_and_close() {
     dashboard_base::test_fixtures::fixture_faction_recording(&recording, b"detail-stack", 48, 30);
     ok(&root, &["session", "start", "details", "--size", "1920x1080"]);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "20", "--session", "details"]);
-    ok(&root, &["app", "show", "page:diplomacy", "--session", "details"]);
+    ok(&root, &["app", "show", "page:overview", "--session", "details"]);
     let state = || ok(&root, &["app", "state", "--fields", "details", "--session", "details"]);
     let open = |faction: &str| {
         ok(&root, &["app", "click", faction, "--within", "Factions", "--role", "list-item", "--session", "details"]);
@@ -485,13 +485,19 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
     let profile = root.path.join("profile");
     let config = platform::Folders::under(&profile, &profile).config().unwrap();
     std::fs::create_dir_all(&config).unwrap();
+    let catalogue = app_shell::catalogue::build();
+    let mut pages = catalogue.document();
+    let factions = app_state::layout::ViewRef { kind: "factions".into(), view: "default".into() };
+    let cell = app_state::layout::Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 10 };
+    pages.pages[0].layouts[0].placements = vec![catalogue.placement(&factions, app_state::layout::PlacementId(1), Some(cell)).unwrap()];
+    std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()).unwrap();
     for (scale, zoom, size, pixels_per_point) in [("1.5", 100, "1920x1080", 1.5), ("2", 125, "3200x1800", 2.5)] {
         let mut settings = app_state::settings::Settings::default();
         settings.map.interface_scale = zoom;
         std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
         ok(&root, &["session", "start", "scaled", "--size", size, "--scale", scale, "--from-profile", "--data", profile.to_str().unwrap()]);
         ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "20", "--session", "scaled"]);
-        ok(&root, &["app", "show", "page:diplomacy", "--session", "scaled"]);
+        ok(&root, &["app", "show", "page:overview", "--session", "scaled"]);
         let shot = ok(&root, &["app", "shot", "--widget", "Factions", "--session", "scaled"]);
         let ui = ok(&root, &["app", "ui", "--role", "group", "--limit", "0", "--session", "scaled"]);
         assert_eq!(ui["size"], json!([1280.0, 720.0]));

@@ -95,6 +95,7 @@ pub use app_base::ui_types::Lift;
 #[derive(Clone, Copy, Debug)]
 struct Held {
     from: egui::Pos2,
+    scroll: f32,
     cell: Cell,
 }
 
@@ -211,7 +212,9 @@ fn interactive(parent: &mut Ui, id: Id, rect: egui::Rect, sense: egui::Sense, no
 struct Drawn {
     hot: bool,
     focused: bool,
-    resizing: bool,
+    shown: egui::Rect,
+    live: Option<egui::Rect>,
+    cell: Cell,
 }
 
 #[expect(clippy::too_many_arguments, reason = "one card's edit frame reads its spot, placement, grid and the app, and writes acts")]
@@ -292,21 +295,28 @@ fn card(ui: &mut Ui, kit: &Kit, app: &App, spot: &Spot, placement: &Placement, g
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
     }
     let mut lift = None;
-    let mut resizing = false;
     if let Some(grid) = grid {
         if let Some(grip) = &grip {
-            lift = dragging(ui, app, grip, false, placement, grid, acts).or(lift);
+            lift = dragging(ui, kit, app, grip, false, placement, grid, acts).or(lift);
         }
-        if let Some(sized) = dragging(ui, app, &corner, true, placement, grid, acts) {
-            resizing = true;
+        if let Some(sized) = dragging(ui, kit, app, &corner, true, placement, grid, acts) {
             lift = Some(sized);
         }
     }
     let hot = response.contains_pointer();
-    (Drawn { hot, focused, resizing }, lift)
+    let live = grid.and_then(|grid| {
+        let base = grid.rect(placement.cell);
+        let travel = |response: &egui::Response| response.dragged().then(|| ui.data(|data| data.get_temp::<Vec2>(response.id.with(LIVE)))).flatten();
+        match (grip.as_ref().and_then(travel), travel(&corner)) {
+            (Some(by), _) => Some(base.translate(by)),
+            (None, Some(by)) => Some(egui::Rect::from_min_max(base.min, (base.max + by).max(base.min + Vec2::splat(c.edit_least_size)))),
+            _ => None,
+        }
+    });
+    (Drawn { hot, focused, shown: spot.rect, live, cell: placement.cell }, lift)
 }
 
-fn dragging(ui: &Ui, app: &App, response: &egui::Response, resizing: bool, placement: &Placement, grid: &Grid, acts: &mut Vec<Act>) -> Option<Lift> {
+fn dragging(ui: &Ui, kit: &Kit, app: &App, response: &egui::Response, resizing: bool, placement: &Placement, grid: &Grid, acts: &mut Vec<Act>) -> Option<Lift> {
     let escape = ui.input(|input| input.key_pressed(egui::Key::Escape));
     let released = ui.input(|input| input.pointer.any_released() || !input.pointer.any_down());
     let cancelled = response.id.with(CANCELLED);
@@ -326,7 +336,11 @@ fn dragging(ui: &Ui, app: &App, response: &egui::Response, resizing: bool, place
     if response.dragged()
         && let Some(from) = origin
     {
-        ui.data_mut(|data| data.insert_temp(kept, Held { from, cell: placement.cell }));
+        let scroll = ui.data(|data| data.get_temp::<Held>(kept)).filter(|held| held.from == from).map_or_else(|| page_scroll(ui), |held| held.scroll);
+        ui.data_mut(|data| data.insert_temp(kept, Held { from, scroll, cell: placement.cell }));
+        if let Some(at) = pointer.filter(|at| at.distance(from) > kit.c.edit_scroll_edge) {
+            autoscroll(ui, kit, at);
+        }
     }
     let held = ui.data(|data| data.get_temp::<Held>(kept)).filter(|_| response.dragged() || response.drag_stopped())?;
     let release = ui.input(|input| input.events.iter().rev().find_map(|event| match event {
@@ -337,7 +351,11 @@ fn dragging(ui: &Ui, app: &App, response: &egui::Response, resizing: bool, place
         ui.data_mut(|data| data.remove::<Held>(kept));
     }
     let at = if response.drag_stopped() { release.or(pointer) } else { pointer };
-    let travel = at? - held.from;
+    let travel = at? - held.from + Vec2::new(0.0, page_scroll(ui) - held.scroll);
+    if !response.drag_stopped() {
+        acts.push(Act::Dragged { placement: placement.id, travel: [travel.x, travel.y], resizing });
+        ui.data_mut(|data| data.insert_temp(response.id.with(LIVE), travel));
+    }
     let cell = held.cell;
     let base = grid.rect(cell);
     let cells = grid_cells(editing(app)?.0);
@@ -415,33 +433,105 @@ fn edit_spot(ui: &mut Ui, kit: &Kit, app: &App, draft: &[Placement], spots: &[Sp
     let preview = lift.and_then(|lift| app.pages().arranged_with(lift.placement, lift.cell));
     let layout = preview.as_deref().unwrap_or(draft);
     let rects: Vec<_> = layout.iter().map(|placement| (placement.id, grid.rect(placement.cell))).collect();
-    dots(&painter, kit, grid, &grid_cells(draft), &rects);
+    let held = drawn.iter().find_map(|(id, state)| state.live.map(|live| (*id, live, state.cell)));
+    let covered: Vec<_> = rects.iter().copied().chain(held.map(|(id, live, _)| (id, live))).collect();
+    dots(&painter, kit, grid, &grid_cells(draft), &covered);
     let revealed = revealing(ui, kit, grid, &rects);
     let radius = kit.radius(scene_style::RadiusRole::Panel);
-    for (id, state) in drawn {
-        let Some(&(_, rect)) = rects.iter().find(|(placement, _)| *placement == id) else { continue };
-        if lift.is_some_and(|lift| lift.placement == id) {
-            painter.rect_stroke(rect, radius, egui::Stroke::new(c.guide_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Inside);
-            if state.resizing {
-                painter.add(corner_mark(kit, rect));
-            }
+    let mut shapes: Vec<egui::Shape> = Vec::new();
+    for (id, state) in &drawn {
+        if held.is_some_and(|(lifted, ..)| lifted == *id) {
             continue;
         }
-        if revealed == Some(id) {
-            painter.rect_stroke(rect, radius, egui::Stroke::new(c.catalogue_reveal_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Outside);
+        let rect = state.shown;
+        let hot = state.hot && held.is_none();
+        if revealed == Some(*id) {
+            shapes.push(egui::Shape::rect_stroke(rect, radius, egui::Stroke::new(c.catalogue_reveal_stroke, kit.ink(c.guide_line)), egui::StrokeKind::Outside));
         }
-        let line = if state.hot { kit.ink(c.edit_hover_line) } else { kit.faded(c.guide_line, c.edit_line_opacity) };
-        painter.rect_stroke(rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside);
+        let line = if hot { kit.ink(c.guide_line) } else { kit.faded(c.guide_line, c.edit_line_opacity) };
+        shapes.push(egui::Shape::rect_stroke(rect, radius, egui::Stroke::new(c.control_stroke, line), egui::StrokeKind::Inside));
         if state.focused {
-            painter.extend(chrome_controls::focus::ring_shapes(&kit.tokens, rect, radius, false));
+            shapes.extend(chrome_controls::focus::ring_shapes(&kit.tokens, rect, radius, false));
         }
-        if state.hot || state.focused {
-            painter.add(corner_mark(kit, rect));
+        if hot || state.focused {
+            shapes.push(corner_mark(kit, rect));
         }
+    }
+    let Some((id, live, from)) = held else {
+        painter.extend(shapes);
+        return;
+    };
+    for piece in outside(live, painter.clip_rect()).into_iter().filter(|piece| piece.is_positive()) {
+        painter.with_clip_rect(piece.intersect(painter.clip_rect())).extend(shapes.iter().cloned());
+    }
+    let Some(&(_, cell)) = rects.iter().find(|(placement, _)| *placement == id) else { return };
+    let time = if kit.reduced { 0.0 } else { std::time::Duration::from_millis(u64::from(c.placeholder_glide_ms)).as_secs_f32() };
+    let key = (PLACEHOLDER, id.0, from.x.to_string(), from.y);
+    let glide = |side: &str, to: f32| ui.ctx().animate_value_with_time(Id::new((key.clone(), side)), to, time);
+    let target = egui::Rect::from_min_max(egui::pos2(glide("left", cell.min.x), glide("top", cell.min.y)), egui::pos2(glide("right", cell.max.x), glide("bottom", cell.max.y)));
+    lifted(&painter, kit, live, target, radius);
+}
+
+const LIVE: &str = "live travel";
+const PLACEHOLDER: &str = "drop placeholder";
+pub const EDIT_AUTOSCROLL: &str = "edit autoscroll";
+pub const PAGE_SCROLL: &str = "page scroll";
+
+fn page_scroll(ui: &Ui) -> f32 {
+    ui.data(|data| data.get_temp::<f32>(Id::new(PAGE_SCROLL))).unwrap_or(0.0)
+}
+
+fn autoscroll(ui: &Ui, kit: &Kit, at: egui::Pos2) {
+    let (edge, rate) = (kit.c.edit_scroll_edge, kit.c.edit_scroll_speed);
+    let view = ui.clip_rect();
+    let into = |depth: f32| (edge - depth).clamp(0.0, edge) / edge;
+    let speed = into(at.y - view.top()) - into(view.bottom() - at.y);
+    if speed != 0.0 {
+        let dt = ui.input(|input| input.stable_dt);
+        ui.data_mut(|data| data.insert_temp(Id::new(EDIT_AUTOSCROLL), speed * speed.abs() * rate * dt));
+        ui.ctx().request_repaint();
     }
 }
 
+fn outside(rect: egui::Rect, view: egui::Rect) -> [egui::Rect; 4] {
+    let (l, r) = (rect.left().clamp(view.left(), view.right()), rect.right().clamp(view.left(), view.right()));
+    [
+        egui::Rect::from_min_max(view.min, egui::pos2(view.right(), rect.top().max(view.top()))),
+        egui::Rect::from_min_max(egui::pos2(view.left(), rect.bottom().min(view.bottom())), view.max),
+        egui::Rect::from_min_max(egui::pos2(view.left(), rect.top()), egui::pos2(l, rect.bottom())),
+        egui::Rect::from_min_max(egui::pos2(r, rect.top()), egui::pos2(view.right(), rect.bottom())),
+    ]
+}
+
+fn rounded(rect: egui::Rect, radius: egui::CornerRadius) -> Vec<egui::Pos2> {
+    let mut path = Vec::new();
+    egui::epaint::tessellator::path::rounded_rectangle(&mut path, rect, radius.into());
+    if let Some(&first) = path.first() {
+        path.push(first);
+    }
+    path
+}
+
+fn lifted(painter: &egui::Painter, kit: &Kit, live: egui::Rect, target: egui::Rect, radius: egui::CornerRadius) {
+    let c = &kit.c;
+    let accent = kit.ink(c.guide_line);
+    let shadows: Vec<egui::Shape> = kit.tokens.elevation.get(scene_style::ElevationRole::Lifted).iter().map(|layer| chrome_controls::style::shadow_of(layer).as_shape(live, radius).into()).collect();
+    for piece in outside(live, painter.clip_rect()).into_iter().filter(|piece| piece.is_positive()) {
+        let under = painter.with_clip_rect(piece.intersect(painter.clip_rect()));
+        under.extend(shadows.iter().cloned());
+        under.rect_filled(target, radius, kit.ink(c.placeholder_band));
+        under.extend(egui::Shape::dashed_line(&rounded(target, radius), egui::Stroke::new(c.guide_stroke, accent), c.dash_length, c.dash_gap));
+    }
+    painter.rect_stroke(live, radius, egui::Stroke::new(c.guide_stroke, accent), egui::StrokeKind::Outside);
+    painter.add(corner_mark(kit, live));
+}
+
 pub const GRID_REVEAL: &str = "grid reveal";
+pub const EDIT_OVERLAY: &str = "edit overlay";
+
+pub fn over_edit_overlay(ctx: &egui::Context, at: egui::Pos2) -> bool {
+    ctx.layer_id_at(at) == Some(egui::LayerId::new(Order::Middle, Id::new(EDIT_OVERLAY)))
+}
 const REVEAL: &str = "catalogue reveal";
 
 #[derive(Clone, Copy, Debug)]
@@ -501,7 +591,7 @@ pub fn own_views(kind: &str) -> Vec<(ViewRef, String, crate::icons::Icon)> {
 pub fn overlays(ctx: &egui::Context, kit: &Kit, app: &App, spots: &[Spot], grid: egui::Rect, cells: Option<&Grid>, offer: &crate::add_widgets::Offer<'_>, chooser: &CountryChooser<'_>, icon_menu: Option<&crate::popovers::IconMenu>, acts: &mut Vec<Act>) {
     if let Some((draft, panel)) = editing(app) {
         let picking = matches!(panel, Panel::Picker { .. });
-        egui::Area::new(Id::new("edit overlay")).enabled(!picking).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
+        egui::Area::new(Id::new(EDIT_OVERLAY)).enabled(!picking).order(Order::Middle).fixed_pos(grid.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(grid);
             ui.set_min_size(grid.size());
             if !picking {

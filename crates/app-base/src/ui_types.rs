@@ -393,6 +393,7 @@ pub enum Act {
     FocusDetail { id: app_state::details::DetailId },
     Aircraft(AircraftAction),
     Lifted(Lift),
+    Dragged { placement: PlacementId, travel: [f32; 2], resizing: bool },
     Announce(String),
     Window(WindowAsk),
 }

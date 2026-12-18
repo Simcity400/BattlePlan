@@ -1111,7 +1111,7 @@ fn zoom_row(m: &mut Menu<'_>, placement: &Placement) -> Option<u16> {
     let range = app_state::layout::ZOOMS;
     let mut value = f64::from(zoom);
     let steps = Steps { low: f64::from(*range.start()), high: f64::from(*range.end()), step: 1.0, text: &zoom_text };
-    let slider = m.setting_row(ZOOM, Height::Row, |m| m.range(Id::new(("zoom", placement.id.0)), &mut value, &steps, ZOOM, Availability::Open));
+    let slider = m.setting_row(ZOOM, Height::Row, |m| m.range_typed(Id::new(("zoom", placement.id.0)), &mut value, &steps, ZOOM, PERCENT, Availability::Open));
     let next = value.round() as u16;
     (slider.changed() && next != zoom).then_some(next)
 }

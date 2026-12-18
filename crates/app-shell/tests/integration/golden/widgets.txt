@@ -6574,7 +6574,6 @@ body: picture
   button: Arms Works = Shown
   button: Slipway = Shown
   button: Mill = Shown
-  region: Zedland = Factories 15, Mill 7, Arms Works 6, Slipway 2
 ## factories/mix | expanded | last
 title: Factories
 body: picture
@@ -6594,7 +6593,6 @@ body: picture
   button: Arms Works = Shown
   button: Slipway = Shown
   button: Mill = Shown
-  region: Zedland = Factories 16, Arms Works 7, Mill 7, Slipway 2
 ## factories/race | least | middle
 title: Factories
 body: picture
@@ -8885,7 +8883,6 @@ body: picture
   cell: Seller And Buyer = None @0
   cell: Delivered =  @0
   cell: Status =  @0
-  region:  = Totals At Hour 24, Events In Range 0, First Seen Hour 0
 ## market-ledger/default | expanded | last
 title: Market Ledger
 body: picture
@@ -8920,7 +8917,6 @@ body: picture
   cell: Seller And Buyer = None @0
   cell: Delivered =  @0
   cell: Status =  @0
-  region:  = Totals At Hour 48, Events In Range 0, First Seen Hour 0
 ## military-factory-spending/months | least | middle
 title: Military Factory Spending
 body: picture
