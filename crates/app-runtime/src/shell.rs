@@ -8490,15 +8490,12 @@ impl Shell {
                 return;
             }
             let by_rows: Vec<String> = groups.iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).cloned().collect();
-            if !by_rows.is_empty() {
-                let shown = Arc::clone(&shard_reader.lock().unwrap_or_else(PoisonError::into_inner));
-                if let Some(stored) = io::attach_overlay_path(&shown, &shard_path, &groups) {
-                    stored.native().keep_rows(&by_rows, &going_shard);
-                }
-            }
             let sent = {
                 let mut guard = shard_reader.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(next) = io::attach_overlay_path(&guard, &shard_path, &groups) {
+                    if !by_rows.is_empty() {
+                        next.native().keep_rows(&by_rows, &going_shard);
+                    }
                     let next = Arc::new(next);
                     *guard = Arc::clone(&next);
                     let _ = tx_shard.send(RefreshSignal::ShardReady { reader: next, groups });
