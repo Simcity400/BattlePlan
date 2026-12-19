@@ -1,5 +1,5 @@
 
-use crate::movement_timing::MovementContent;
+use viewer_foundation::movement_timing::MovementContent;
 use dashboard_text::triggers::{ContentFacts, LeaderRoles, SurrenderLimits};
 use content_reader_key_names::buildings::Buildings;
 use std::collections::{BTreeMap, BTreeSet};

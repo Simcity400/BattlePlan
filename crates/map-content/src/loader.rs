@@ -13,8 +13,8 @@ pub use viewer_gpu::stack_anchors::{StackAnchors, default_anchor, seed_default_a
 use viewer_foundation::{
     visibility::FogContent,
     movement_timing::MovementContent,
-    trigger_content::TriggerContent,
 };
+use viewer_unit_reads::trigger_content::TriggerContent;
 
 #[derive(Clone)]
 pub struct Loader {

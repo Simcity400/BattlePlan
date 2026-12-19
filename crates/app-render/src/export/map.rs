@@ -12,7 +12,7 @@ use viewer::embed::{self, Shot};
 use widget_core::body::{Body, Span, Subject};
 
 use super::{Control, Run, Stage, Stopped, Watch, OTHER_FRAME, POLL, UNSETTLED};
-use crate::headless::draw::{DrawPasses, Layer};
+use app_base::draw_pass::{DrawPasses, Layer};
 use app_base::draw_pass::PixelClip;
 use crate::map::{Folders, Host, MapView};
 
@@ -314,7 +314,7 @@ impl Map {
             surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
         }
         let device = run.device;
-        let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::shell::unstarted(&error))?;
+        let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::gpu::unstarted(&error))?;
         card.set_backdrop(inputs.backdrop.spec(&tokens, 1.0));
         card.set_tier(GlassTier::Full);
         let widget = card.add_widget(Placement { rect, layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;

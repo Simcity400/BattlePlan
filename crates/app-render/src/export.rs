@@ -25,7 +25,7 @@ use video_export::{mp4_boxes, BackendChoice, ColorSignal, EncodeRequest, Encoder
 use crate::art::{Art, Done as ArtDone, Loader, Set};
 use crate::dashboard::{Content, Export as ExactPage};
 use crate::export_nv12::{nv12_frame, Nv12Converter};
-use crate::headless::draw::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
+use app_base::draw_pass::{draw_and_submit_readback, draw_frame, DrawLayout, DrawPasses, DrawTarget, Layer};
 use crate::publish::{MediaPublished, MediaStage, Overwrite, Published};
 
 pub mod dialog {
@@ -271,6 +271,45 @@ pub struct Recipe {
 
 pub type Presented = (BTreeMap<PlacementId, BTreeMap<String, app_state::layout::OptionValue>>, BTreeMap<PlacementId, dashboard_engine::Presentation>, BTreeMap<PlacementId, String>, std::collections::BTreeSet<PlacementId>);
 
+const EVERY_COUNTRY: &str = "Every Country";
+
+fn multi_country_chip(
+    catalogue: &app_state::layout::Catalogue,
+    placement: &app_state::layout::Placement,
+    lookup: &dyn Fn(&str) -> (String, Option<widget_core::Art>, bool),
+) -> Option<widget_core::CountryChip> {
+    use app_state::layout::{OptionKind, OptionValue};
+    let entry = catalogue.view(&placement.view)?;
+    let option = entry.options.iter().find(|opt| opt.kind == OptionKind::Countries).filter(|opt| opt.when.is_none() || app_state::layout::Catalogue::shown(entry, &placement.options).contains(opt))?;
+    if let Some(OptionValue::Countries(tags)) = placement.options.get(&option.name)
+        && !tags.is_empty()
+    {
+        if tags.len() > 1 {
+            let count = u32::try_from(tags.len()).unwrap_or(u32::MAX);
+            return Some(widget_core::CountryChip { label: format!("{count} Countries"), art: Some(widget_core::Icon::Globe.art()), count: Some(count), shown: None, pinned: false });
+        }
+        let (name, art, present) = lookup(&tags[0]);
+        let label = if present { name } else { format!("{name} · Not at this date") };
+        return Some(widget_core::CountryChip { label, art: if present { art } else { None }, count: None, shown: None, pinned: false });
+    }
+    let top_limit = entry
+        .options
+        .iter()
+        .find(|opt| opt.name == views::common::TOP.name)
+        .and_then(|opt| match placement.options.get(&opt.name) {
+            Some(OptionValue::Count(count)) => *count,
+            _ => match opt.kind {
+                OptionKind::Count { default, .. } => default,
+                _ => None,
+            },
+        });
+    let label = match top_limit {
+        Some(n) => format!("Top {n}"),
+        None => EVERY_COUNTRY.to_owned(),
+    };
+    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit, shown: None, pinned: false })
+}
+
 fn country_chip(
     catalogue: &Catalogue,
     placement: &Placement,
@@ -295,19 +334,19 @@ fn country_chip(
         }
         Some(app_state::layout::BoundCountry::Gone(tag)) => chip(format!("{tag} · Not at this date"), None),
         Some(app_state::layout::BoundCountry::Unset) => chip(widget_core::body::Action::ChooseCountry.label().to_owned(), None),
-        Some(app_state::layout::BoundCountry::Every) => chip(crate::shell::EVERY_COUNTRY.to_owned(), Some(widget_core::Icon::Globe.art())),
+        Some(app_state::layout::BoundCountry::Every) => chip(EVERY_COUNTRY.to_owned(), Some(widget_core::Icon::Globe.art())),
         None => match placement.countries.group().filter(|_| catalogue.view(&placement.view).and_then(Catalogue::countries_option).is_some()) {
             Some(group) => {
                 let flag = crate::groups::leader(group, held, hour).and_then(|tag| lookup(&tag).1);
                 chip(crate::groups::label(group, held, hour, &|tag| lookup(tag).0), flag)
             }
-            None => crate::shell::multi_country_chip(catalogue, placement, lookup),
+            None => multi_country_chip(catalogue, placement, lookup),
         },
     }
 }
 
 #[derive(Clone)]
-pub(crate) struct Source {
+pub struct Source {
     pub follow: Follow,
     pub player: Option<u32>,
     pub countries: Option<Arc<crate::header::Countries>>,
@@ -318,7 +357,7 @@ pub(crate) struct Source {
     pub pending: bool,
 }
 
-pub(crate) fn with_icons(presentations: &mut BTreeMap<PlacementId, dashboard_engine::Presentation>, placements: &[Placement], icons: &BTreeMap<String, app_state::settings::IconStyle>) {
+pub fn with_icons(presentations: &mut BTreeMap<PlacementId, dashboard_engine::Presentation>, placements: &[Placement], icons: &BTreeMap<String, app_state::settings::IconStyle>) {
     for placement in placements {
         let (Some(style), Some(presentation)) = (icons.get(&placement.view.kind), presentations.get_mut(&placement.id)) else { continue };
         match &style.icon {
@@ -334,7 +373,7 @@ pub(crate) fn with_icons(presentations: &mut BTreeMap<PlacementId, dashboard_eng
     }
 }
 
-pub(crate) fn presented<'a>(
+pub fn presented<'a>(
     catalogue: &Catalogue,
     placements: &[Placement],
     source: impl Fn(&Placement) -> Option<&'a Source>,
@@ -734,7 +773,7 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn of(gpu: &crate::shell::Gpu) -> Self {
+    pub fn of(gpu: &crate::gpu::Gpu) -> Self {
         Device { device: gpu.device().clone(), queue: gpu.queue().clone(), format: gpu.format, map: gpu.map.clone() }
     }
 }
@@ -1071,11 +1110,11 @@ pub fn withheld(header: &app_state::export::Header) -> Vec<&'static str> {
 }
 
 pub fn page_renderer(device: &Device, text: &Arc<TextSystem>, tokens: &Tokens, (backdrop, scale): (&crate::style::PageGround, f32)) -> Result<Renderer, String> {
-    let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(text)).map_err(|error| crate::shell::unstarted(&error))?;
+    let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(text)).map_err(|error| crate::gpu::unstarted(&error))?;
     renderer.set_backdrop(backdrop.spec(tokens, scale));
     renderer.set_faces(&tokens.lens);
     renderer.set_tier(GlassTier::Full);
-    crate::shell::load_ramps(&mut renderer, tokens);
+    crate::gpu::load_ramps(&mut renderer, tokens);
     Ok(renderer)
 }
 
@@ -1804,7 +1843,7 @@ pub trait Setup {
 }
 
 pub struct Machine {
-    gpu: Option<crate::shell::Gpu>,
+    gpu: Option<crate::gpu::Gpu>,
 }
 
 impl Machine {
@@ -1821,7 +1860,7 @@ impl Default for Machine {
 
 impl Setup for Machine {
     fn device(&mut self) -> Result<Device, String> {
-        let gpu = crate::shell::Gpu::new(&viewer::embed::instance(), None, None)?;
+        let gpu = crate::gpu::Gpu::new(&viewer::embed::instance(), None, None)?;
         let device = Device::of(&gpu);
         self.gpu = Some(gpu);
         Ok(device)
@@ -1951,7 +1990,7 @@ impl SessionProfile {
         let config = folders.config().map_err(|error| error.to_string())?;
         let cache = folders.cache().map_err(|error| error.to_string())?;
         let documents = crate::io::Documents::under(&config);
-        let mut settings = crate::agent::settings_of(&folders)?;
+        let mut settings = crate::io::settings_of(&folders)?;
         settings.folders.game = settings.folders.game.take().or_else(|| args.game.clone());
         settings.folders.user = settings.folders.user.take().or_else(|| args.user.clone());
         let saved = crate::io::read::<app_state::layout::PagesDocument>(&documents.layouts)?;
@@ -1973,7 +2012,7 @@ pub fn command_with_cancel(args: &crate::args::Export, setup: &mut dyn Setup, wa
     command_for_profile(args, setup, watch, cancel, None, Vec::new(), None).map_err(|unfinished| unfinished.why)
 }
 
-pub(crate) fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>, replaced_in_place: Option<Arc<AtomicBool>>) -> Result<Finished, Unfinished> {
+pub fn command_for_profile(args: &crate::args::Export, setup: &mut dyn Setup, watch: &mut dyn Watch, cancel: Arc<AtomicBool>, profile: Option<SessionProfile>, caller_folders: Vec<PathBuf>, replaced_in_place: Option<Arc<AtomicBool>>) -> Result<Finished, Unfinished> {
     let control = Control { stop: cancel, ..Control::default() };
     std::thread::scope(|scope| {
         let (_done, finished) = std::sync::mpsc::channel::<()>();

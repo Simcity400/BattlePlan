@@ -73,7 +73,7 @@ pub fn perspective(frame: &DecodedFrame, links: &BTreeMap<u32, u32>) -> io::Resu
         .and_then(|raw| links.get(&raw).copied()))
 }
 
-pub use dashboard_text::triggers::ongoing;
+pub use dashboard_tables::ongoing;
 
 pub fn war_table(
     frame: &DecodedFrame,

@@ -2,7 +2,6 @@
 use std::collections::BTreeSet;
 
 use content_reader_parser::parser::Item;
-use replay_data::Hour;
 
 mod aliases;
 mod carriers;
@@ -144,11 +143,7 @@ pub fn refused(reason: String) -> String {
     format!("{REFUSED}{reason}")
 }
 
-pub fn ongoing(start_hour: i32, end_hour: i32, hour: Hour) -> bool {
-    end_hour <= start_hour || hour < end_hour
-}
-
-pub use dashboard_tables::fold_token;
+pub use dashboard_tables::{fold_token, ongoing};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Eval {

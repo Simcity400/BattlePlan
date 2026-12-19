@@ -32,6 +32,19 @@ fn campaign_start(live: &Live) -> Option<i32> {
     recording_facts::campaign::start(on.reader(), on.line(), &on.facts().definitions)
 }
 
+pub fn shared_folders(folders: &platform::Folders) -> std::io::Result<replay_settings::shared_folders::SharedFolders> {
+    replay_settings::shared_folders::Store::in_folders(folders)?.peek()
+}
+
+pub fn settings_of(folders: &platform::Folders) -> Result<app_state::settings::Settings, String> {
+    let config = folders.config().map_err(|error| error.to_string())?;
+    let mut settings = read::<app_state::settings::Settings>(&Documents::under(&config).settings)?.unwrap_or_default();
+    let shared = shared_folders(folders).map_err(|error| error.to_string())?;
+    settings.folders.user = shared.user;
+    settings.folders.recordings = shared.recordings;
+    Ok(settings)
+}
+
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
     off_frame();
     crate::native::campaign(path)

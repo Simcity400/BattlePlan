@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use viewer_gpu::province_map::province_at;
-use viewer_foundation::trigger_content::TriggerContent;
+use viewer_unit_reads::trigger_content::TriggerContent;
 pub mod cycle;
 mod details;
 pub mod eligibility;

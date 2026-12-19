@@ -10,7 +10,7 @@ use widget_core::date::{format_date_time, format_hour_span};
 use widget_core::missing::RECORDING_GAP;
 
 use super::Device;
-use crate::headless::draw::{DrawPasses, Layer};
+use app_base::draw_pass::{DrawPasses, Layer};
 
 const SKIPPED: &str = "Recording Gap Skipped";
 
@@ -26,7 +26,7 @@ pub(super) struct Stamp {
 
 impl Stamp {
     pub(super) fn new(device: &Device, text: Arc<TextSystem>, theme: &Theme, size: [u32; 2], (scale, left): (f32, bool)) -> Result<Self, String> {
-        let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), text).map_err(|error| crate::shell::unstarted(&error))?;
+        let mut renderer = Renderer::new(&device.device, device.format, RendererOptions::default(), text).map_err(|error| crate::gpu::unstarted(&error))?;
         let frame = Rect::new(0.0, 0.0, size[0] as f32, size[1] as f32);
         let widget = renderer.add_widget(Placement { rect: frame, layer: scene_render::Layer::Page }).map_err(|error| error.to_string())?;
         let tokens = Tokens::resolve(theme, Scale::new(scale).unwrap_or(Scale::ONE));

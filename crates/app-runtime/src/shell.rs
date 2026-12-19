@@ -82,16 +82,9 @@ fn pipeline_cache_dir(fallback: &Path) -> PathBuf {
         .unwrap_or_else(|| fallback.to_path_buf())
 }
 
-pub fn load_ramps(renderer: &mut Renderer, tokens: &scene_style::Tokens) {
-    for kind in [scene_style::RampKind::Sequential, scene_style::RampKind::Diverging] {
-        renderer.set_ramp(widget_core::paint::ramp_id(kind), tokens.ramp(kind));
-    }
-}
+pub use app_render::gpu::{Gpu, load_ramps};
+use app_render::gpu::unstarted;
 
-pub(crate) fn unstarted(error: &scene_render::OptionsError) -> String {
-    eprintln!("battleplan: drawing couldn’t be set up: {error:?}");
-    format!("Drawing couldn’t be set up: {error}.")
-}
 const FOLLOW_ZOOM: [f32; 2] = [0.05, 20.0];
 const CHROME_ART_FRAMES: u64 = 60;
 
@@ -155,75 +148,6 @@ pub struct Window {
 impl Window {
     pub fn visible(&self) -> bool {
         !self.minimised && !self.occluded && self.size[0] > 0 && self.size[1] > 0
-    }
-}
-
-#[derive(Clone)]
-pub struct Gpu {
-    pub map: embed::Gpu,
-    pub format: wgpu::TextureFormat,
-    lost: Arc<Mutex<Option<String>>>,
-}
-
-impl Gpu {
-    fn from_embed(map: embed::Gpu, surface: Option<&wgpu::Surface<'_>>, format: Option<wgpu::TextureFormat>) -> Result<Self, String> {
-        let format = match (format, surface) {
-            (Some(format), _) => format,
-            (None, Some(surface)) => map.surface_format(surface)?,
-            (None, None) => wgpu::TextureFormat::Bgra8Unorm,
-        };
-        let lost = Arc::new(Mutex::new(None));
-        let held = Arc::clone(&lost);
-        map.device.set_device_lost_callback(move |reason, message| {
-            *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(format!("{reason:?}: {message}"));
-        });
-        Ok(Self { map, format, lost })
-    }
-
-    pub fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>, format: Option<wgpu::TextureFormat>) -> Result<Self, String> {
-        let map = embed::Gpu::new(instance, surface)?;
-        Self::from_embed(map, surface, format)
-    }
-
-    pub fn open_headless() -> Result<Self, String> {
-        let (map, _) = embed::Gpu::open_with(|_| Ok(None))?;
-        Self::from_embed(map, None, None)
-    }
-
-    pub fn open_recycled(format: wgpu::TextureFormat) -> Result<Self, String> {
-        let map = embed::Gpu::open_recycled()?;
-        Self::from_embed(map, None, Some(format))
-    }
-
-    pub fn open_for_window(window: impl Into<wgpu::SurfaceTarget<'static>> + Clone) -> Result<(Self, wgpu::Surface<'static>), String> {
-        let (map, surface) = embed::Gpu::open_with(|instance| {
-            dashboard_base::stamps::span("window: surface", || {
-                instance.create_surface(window.clone()).map(Some).map_err(|error| error.to_string())
-            })
-        })?;
-        let surface = surface.ok_or_else(|| "No window surface was created.".to_owned())?;
-        let gpu = Self::from_embed(map, Some(&surface), None)?;
-        Ok((gpu, surface))
-    }
-
-    pub fn instance(&self) -> &wgpu::Instance {
-        &self.map.instance
-    }
-
-    pub fn device(&self) -> &wgpu::Device {
-        &self.map.device
-    }
-
-    pub fn queue(&self) -> &wgpu::Queue {
-        &self.map.queue
-    }
-
-    pub fn lost(&self) -> Option<String> {
-        self.lost.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
-    pub fn mark_lost(&self, why: &str) {
-        *self.lost.lock().unwrap_or_else(PoisonError::into_inner) = Some(why.to_owned());
     }
 }
 
@@ -6340,7 +6264,7 @@ impl Shell {
         let probed = app_state::export::Job { destination: Some(named), ..job.clone() };
         let (Ok(inputs), Some(reader)) = (self.export_inputs(&probed), self.export_reader(&probed)) else { return };
         let queued = self.previews.queue_size_probe();
-        let id = queued.id;
+        let id = queued.id();
         self.export_need = Some(SizeProbe { key, id, need: None });
         let (device, text, art, published) = (crate::export::Device::of(&self.gpu), Arc::clone(&self.text), self.export_art(&reader), Arc::clone(&self.published));
         self.export_jobs += 1;
@@ -7561,45 +7485,6 @@ impl crate::headless::draw::PreparedPass for Lent<'_> {
     fn render(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, target_size: [u32; 2], clip: Option<crate::headless::draw::PixelClip>) {
         crate::headless::draw::PreparedPass::render(self.0, device, queue, encoder, target, target_size, clip);
     }
-}
-
-pub(crate) const EVERY_COUNTRY: &str = "Every Country";
-
-pub(crate) fn multi_country_chip(
-    catalogue: &app_state::layout::Catalogue,
-    placement: &app_state::layout::Placement,
-    lookup: &dyn Fn(&str) -> (String, Option<widget_core::Art>, bool),
-) -> Option<widget_core::CountryChip> {
-    use app_state::layout::{OptionKind, OptionValue};
-    let entry = catalogue.view(&placement.view)?;
-    let option = entry.options.iter().find(|opt| opt.kind == OptionKind::Countries).filter(|opt| opt.when.is_none() || app_state::layout::Catalogue::shown(entry, &placement.options).contains(opt))?;
-    if let Some(OptionValue::Countries(tags)) = placement.options.get(&option.name)
-        && !tags.is_empty()
-    {
-        if tags.len() > 1 {
-            let count = u32::try_from(tags.len()).unwrap_or(u32::MAX);
-            return Some(widget_core::CountryChip { label: format!("{count} Countries"), art: Some(widget_core::Icon::Globe.art()), count: Some(count), shown: None, pinned: false });
-        }
-        let (name, art, present) = lookup(&tags[0]);
-        let label = if present { name } else { format!("{name} · Not at this date") };
-        return Some(widget_core::CountryChip { label, art: if present { art } else { None }, count: None, shown: None, pinned: false });
-    }
-    let top_limit = entry
-        .options
-        .iter()
-        .find(|opt| opt.name == views::common::TOP.name)
-        .and_then(|opt| match placement.options.get(&opt.name) {
-            Some(OptionValue::Count(count)) => *count,
-            _ => match opt.kind {
-                OptionKind::Count { default, .. } => default,
-                _ => None,
-            },
-        });
-    let label = match top_limit {
-        Some(n) => format!("Top {n}"),
-        None => EVERY_COUNTRY.to_owned(),
-    };
-    Some(widget_core::CountryChip { label, art: Some(widget_core::Icon::Globe.art()), count: top_limit, shown: None, pinned: false })
 }
 
 fn escape(event: &egui::Event) -> bool {

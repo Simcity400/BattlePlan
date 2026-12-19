@@ -4,7 +4,7 @@ use app_state::app::App;
 use app_state::layout::PlacementId;
 
 use crate::access::Frame;
-use crate::arrange::{Spot, SpotControls};
+use app_base::ui_types::{Spot, SpotControls};
 use crate::dashboard::Dashboard;
 
 struct Widget {

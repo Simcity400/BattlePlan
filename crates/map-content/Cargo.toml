@@ -22,6 +22,7 @@ content-reader-politics.workspace = true
 content-reader-script.workspace = true
 viewer-foundation.workspace = true
 viewer-gpu.workspace = true
+viewer-unit-reads.workspace = true
 content-witness.workspace = true
 dashboard-text.workspace = true
 content-reader-image.workspace = true

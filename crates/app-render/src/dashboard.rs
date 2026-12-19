@@ -164,7 +164,7 @@ struct Inputs {
     lanes: Vec<Option<usize>>,
 }
 
-pub(crate) struct Shown<'a> {
+pub struct Shown<'a> {
     pub placements: &'a [Placement],
     pub widgets: &'a app_state::widget_defaults::WidgetDefaults,
     pub icons: &'a BTreeMap<String, app_state::settings::IconStyle>,
@@ -199,7 +199,7 @@ pub struct HoveredDetail {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct Solo {
+pub struct Solo {
     pub placement: PlacementId,
     pub others: f32,
     pub viewport: Rect,
@@ -371,7 +371,7 @@ fn part_of(content: &Content, placement: &Placement) -> Option<Option<usize>> {
     Some(content.compared.iter().position(|track| track.role == role))
 }
 
-pub(crate) fn map_tile(content: &Content, placement: &Placement) -> bool {
+pub fn map_tile(content: &Content, placement: &Placement) -> bool {
     crate::catalogue::is_map(&placement.view) && placement.reads.other_role(content.role).is_none()
 }
 
@@ -613,7 +613,7 @@ impl Dashboard {
         self.content.as_ref()
     }
 
-    pub(crate) fn country_name(&self, role: Role, placement: &Placement, tag: &str) -> Option<String> {
+    pub fn country_name(&self, role: Role, placement: &Placement, tag: &str) -> Option<String> {
         let source = &self.inputs.as_ref()?.sources.get(&role)?.source;
         let hour = crate::groups::shown_hour(placement.time, source.hour, source.extent);
         source.countries.as_ref()?.by_tag(tag, hour).map(|country| country.title())
@@ -790,7 +790,7 @@ impl Dashboard {
         Ok(((engine, presentations, times), parts))
     }
 
-    pub(crate) fn holds(&self, shown: &Shown<'_>) -> bool {
+    pub fn holds(&self, shown: &Shown<'_>) -> bool {
         let (Some(content), Some(inputs)) = (self.content.as_ref(), self.inputs.as_ref()) else { return false };
         content.placements == shown.placements
             && inputs.widgets == *shown.widgets
@@ -830,7 +830,7 @@ impl Dashboard {
         placements.iter().map(|placement| self.lanes_shown(placement.id)).collect()
     }
 
-    pub(crate) fn remember(&mut self, shown: &Shown<'_>) {
+    pub fn remember(&mut self, shown: &Shown<'_>) {
         self.inputs = Some(Inputs {
             sources: shown.sources.iter().map(|(&role, source)| (role, HeldSource::new(source))).collect(),
             widgets: shown.widgets.clone(),
@@ -855,7 +855,7 @@ impl Dashboard {
         }
     }
 
-    pub(crate) fn set_solo(&mut self, solo: Option<Solo>, renderer: &mut Renderer) {
+    pub fn set_solo(&mut self, solo: Option<Solo>, renderer: &mut Renderer) {
         if self.solo != solo {
             self.solo = solo;
             self.apply_solo(renderer);

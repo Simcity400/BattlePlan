@@ -158,8 +158,11 @@ def release_built(flags, environ):
 
     target = ci.cargo_target_dir(ci.ROOT, environ)
     triples = option_values(flags, "--target") or {environ.get("CARGO_BUILD_TARGET", "")}
-    bins = option_values(flags, "--bin")
+    bins = set() if "--bins" in flags or "--all-targets" in flags else option_values(flags, "--bin")
     packages = option_values(flags, "-p", "--package")
+    # A single completed target says nothing about the rest of the workspace.
+    if not bins and not packages:
+        return False
     for triple in triples:
         release = target / (Path(triple).stem if triple.endswith(".json") else triple) / "release"
         if bins:
@@ -205,6 +208,25 @@ def release_defaults(args, environ, *, windows=os.name == "nt"):
             defaults["BATTLEPLAN_LOCAL_RELEASE"] = "1"
 
     return defaults
+
+
+def release_link(args, environ):
+    """Give just the final desktop rustc the local incremental linker, keeping dependency fingerprints shared."""
+    if args[:2] not in (["--local", "build"], ["--local", "b"]):
+        return args
+    if option_values(args, "--bin") != {"battleplan"} or option_values(args, "-p", "--package") != {"app-shell"}:
+        return args
+    # cargo rustc accepts one target. Leave other selectors and custom profiles to cargo build.
+    supported = {"--release", "-r", "--profile", "--bin", "-p", "--package", "--timings",
+                 "-v", "-vv", "--verbose", "-q", "--quiet", "--locked", "--frozen", "--offline", "--color", "--message-format"}
+    if any(arg.startswith("-") and arg.split("=", 1)[0] not in supported for arg in args[2:]):
+        return args
+    if any(key in environ for key in ("CARGO_BUILD_TARGET", "CARGO_PROFILE_RELEASE_DEBUG", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")):
+        return args
+    linker = Path(__file__).resolve().parent / "local" / "link-release.cmd"
+    if not linker.is_file():
+        return args
+    return ["--local", "rustc", *args[2:], "--", "-Clinker-flavor=msvc", f"-Clinker={linker}"]
 
 
 def is_heavy_build(args):
@@ -495,6 +517,8 @@ def main(args):
             return code
         os.environ[ci.RECORDER_DIR_ENV] = str(folder)
     defaults = release_defaults(args[len(mode):], os.environ)
+    if defaults.get("BATTLEPLAN_LOCAL_RELEASE") == "1":
+        args = release_link(args, os.environ)
     os.environ.update(defaults)
     try:
         return schedule(root, args)

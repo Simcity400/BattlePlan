@@ -23,7 +23,7 @@ struct Live {
 pub struct Previews(Arc<(Mutex<Live>, Condvar)>);
 
 pub struct Preview {
-    pub(crate) id: u64,
+    id: u64,
     pub control: Control,
     previews: Previews,
 }
@@ -37,11 +37,11 @@ impl Previews {
         self.register(Request::Independent).start()
     }
 
-    pub(crate) fn queue(&self, token: Token) -> Preview {
+    pub fn queue(&self, token: Token) -> Preview {
         self.register(Request::Dialog(token))
     }
 
-    pub(crate) fn queue_size_probe(&self) -> Preview {
+    pub fn queue_size_probe(&self) -> Preview {
         self.register(Request::SizeProbe)
     }
 
@@ -54,7 +54,7 @@ impl Previews {
         Preview { id, control, previews: self.clone() }
     }
 
-    pub(crate) fn cancel_superseded(&self, state: &Exporting, size_probe: Option<u64>) {
+    pub fn cancel_superseded(&self, state: &Exporting, size_probe: Option<u64>) {
         let current = match state {
             Exporting::Configuring { preview, .. } => preview.rendering(),
             _ => None,
@@ -94,7 +94,11 @@ impl Previews {
 }
 
 impl Preview {
-    pub(crate) fn start(self) -> Result<Self, String> {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn start(self) -> Result<Self, String> {
         let mut live = self.previews.live();
         while live.held && !live.closing && !self.control.cancelled() {
             live = self.previews.0 .1.wait(live).unwrap_or_else(PoisonError::into_inner);

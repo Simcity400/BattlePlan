@@ -53,6 +53,7 @@ app-agent = { path = "crates/app-agent" }
 app-base = { path = "crates/app-base" }
 app-details = { path = "crates/app-details" }
 app-details-ui = { path = "crates/app-details-ui" }
+app-render = { path = "crates/app-render" }
 app-runtime = { path = "crates/app-runtime" }
 app-ui = { path = "crates/app-ui" }
 app-capture = { path = "crates/app-capture" }
@@ -504,6 +505,9 @@ lto = "off"
 opt-level = 0
 
 [profile.dev-app.package.app-shell]
+opt-level = 0
+
+[profile.dev-app.package.app-render]
 opt-level = 0
 
 [profile.dev-app.package.app-runtime]
