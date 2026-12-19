@@ -39,7 +39,7 @@ import release_pack_windows as rpw
 INDEX = TOOLS / "shipped.json"
 PUBLIC_KEY = ROOT / "crates" / "app-update" / "updater.pub"
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.]+))?")
-CHANNELS = ("stable", "nightly", "preview")
+CHANNELS = ("stable", "nightly")
 PROFILES = ("release", "release-lto")
 CANDIDATE_SCHEMA = 2
 PACKAGE_SCHEMA = 1
@@ -65,17 +65,16 @@ def load_index(path=INDEX):
 
 
 def channel_of(version):
-    """The channel a version belongs to: stable has no prerelease; the others name theirs first."""
+    """The channel a version belongs to: stable has no prerelease; a nightly names its channel first."""
     match = SEMVER.fullmatch(version or "")
     if not match:
         raise Refused(f"{version!r} is not a release version (MAJOR.MINOR.PATCH[-PRERELEASE]).")
     pre = match.group(4)
     if pre is None:
         return "stable"
-    channel = pre.split(".", 1)[0]
-    if channel not in ("nightly", "preview"):
-        raise Refused(f"{version} names no channel: a prerelease starts with nightly. or preview.")
-    return channel
+    if pre.split(".", 1)[0] != "nightly":
+        raise Refused(f"{version} names no channel: a prerelease starts with nightly.")
+    return "nightly"
 
 
 def asset_name(index, platform, version):
@@ -111,8 +110,6 @@ def pack(args, root=ROOT, index=None):
     feed = None if args.feed == "none" else args.feed
     if feed is not None and not feed.startswith("https://"):
         raise Refused(f"The feed {args.feed} is not HTTPS; give an HTTPS releases URL or none.")
-    if channel == "preview" and feed is not None:
-        raise Refused("A preview has no feed; pass --feed none.")
     if args.dxc_archive is None or not Path(args.dxc_archive).is_file():
         raise Refused(f"--dxc-archive {args.dxc_archive} does not exist; pass the local pinned shader compiler archive.")
     if (args.commit is None) != (args.source_date is None):

@@ -2,8 +2,6 @@ name: Release
 run-name: Release ${{ inputs.channel || 'nightly' }}${{ inputs.draft && ' (dry run)' || '' }}
 
 on:
-  schedule:
-    - cron: "41 * * * *"
   workflow_dispatch:
     inputs:
       channel:
@@ -13,7 +11,10 @@ on:
         options:
           - nightly
           - stable
-          - preview
+      scheduled:
+        description: Set by CI's daily whole-workspace run once it passed, for the nightly of the commit it tested
+        type: boolean
+        default: false
       sha:
         description: The commit to release; nightly defaults to main's newest green commit, stable to the nightly feed's commit
         type: string
@@ -36,7 +37,7 @@ on:
         default: ""
 
 concurrency:
-  group: ${{ (inputs.channel == 'stable' || inputs.channel == 'preview') && !inputs.draft && format('release-{0}', inputs.channel) || format('release-run-{0}', github.run_id) }}
+  group: ${{ inputs.channel == 'stable' && !inputs.draft && 'release-stable' || format('release-run-{0}', github.run_id) }}
   cancel-in-progress: false
   queue: max
 
@@ -83,7 +84,7 @@ jobs:
           SHA: ${{ inputs.sha }}
           VERSION: ${{ inputs.version }}
           FLAGS: >-
-            ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
+            ${{ inputs.scheduled && '--scheduled' || '' }}
             ${{ inputs.draft && '--draft' || '' }}
             ${{ inputs.prepare && '--prepare' || '' }}
         run: python tools/release.py resolve --channel "$CHANNEL" --sha "$SHA" --version "$VERSION" $FLAGS --github-output
@@ -173,7 +174,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel || 'nightly' }}
           COMMIT: ${{ needs.resolve.outputs.commit }}
-          VERSION: ${{ inputs.channel != 'preview' && needs.resolve.outputs.version || '' }}
+          VERSION: ${{ needs.resolve.outputs.version }}
           DRAFT: ${{ inputs.draft && '--draft' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
