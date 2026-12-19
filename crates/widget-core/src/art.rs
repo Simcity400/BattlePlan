@@ -43,7 +43,7 @@ pub fn art_toned<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &
 pub fn trimmed_icon<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, opacity: f32, cx: &Ctx<'_>) -> bool {
     // The loader scales the entire sprite, including transparent margins. Sample
     // at twice the slot resolution so trimming doesn't magnify a tiny thumbnail.
-    let size = pixels(rect).map(|edge| edge.saturating_mul(2));
+    let size = pixels(rect).map(|edge| edge.saturating_add(edge));
     let sprite = cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
     match sprite.filter(|&sprite| !cx.art.placeholder(sprite)) {
         Some(sprite) => {

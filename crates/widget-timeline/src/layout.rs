@@ -1610,7 +1610,7 @@ fn spread_points(c: &Context<'_, '_>, points: &mut [RunPoint]) {
             if let Mark::Diamond { centre, half, .. } = mark {
                 centre.x = to;
                 if k >= start && k < end {
-                    *half = half.min((step - st.mark_stroke).max(st.mark_stroke) * 0.5);
+                    *half = half.min(f32::midpoint((step - st.mark_stroke).max(st.mark_stroke), 0.0));
                 }
             }
         }

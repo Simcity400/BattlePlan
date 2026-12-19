@@ -2565,7 +2565,7 @@ fn place(
                     let (first, last) = (k == 0, k + 1 == count && !rest);
                     let pc = s.paint.map_or(colour, |p| p.resolve(cx.tokens));
                     let pc = if !spec.counts && spec.readout_header.is_some() && count == 1 && !rest {
-                        widget_core::ctx::mix(pc, cx.ink(st.track_ground), 0.5)
+                        widget_core::ctx::mix(pc, cx.ink(st.track_ground), st.single_share_track_opacity)
                     } else {
                         pc
                     };

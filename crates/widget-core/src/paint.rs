@@ -350,9 +350,10 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         e.push(more_entry(n - shown));
         e
     };
-    let whole = rows(&entries).len();
+    let all_rows = rows(&entries);
+    let whole = all_rows.len();
     let shown = if !capped && whole <= if open { lines } else { legend_room(lines, at, cx) } {
-        let lone = n > 3 && at != LegendAt::Side && whole > 1 && rows(&entries).last().is_some_and(|last| last.len() == 1);
+        let lone = n >= cx.styles.legend.fold_single_min_count as usize && at != LegendAt::Side && whole > 1 && all_rows.last().is_some_and(|last| last.len() == 1);
         if !lone || !fits(&with_more(n - 1), whole - 1) {
             return entries;
         }

@@ -181,7 +181,7 @@ impl Pen<'_, '_> {
             return;
         }
         let f = &self.cx.styles.frame;
-        let ink = widget_core::ctx::mix(self.cx.ink(f.art_plate), self.cx.ink(ColourRole::SurfaceCanvas), 0.65);
+        let ink = widget_core::ctx::mix(self.cx.ink(f.art_plate), self.cx.ink(ColourRole::SurfaceCanvas), st.art_plate_canvas_opacity);
         self.marks.push(Mark::Fill { rect, radius: f.art_plate_radius, ink });
         self.art(rect, a, f.art_plate_radius, "Picture", Field::Art, names);
     }

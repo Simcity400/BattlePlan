@@ -97,7 +97,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         if context != "All" && !context.is_empty() {
             let h = cx.ty(st.name_font).line_height;
             let room = (content.height() - st.bar_height - st.bar_gap).max(0.0);
-            let lines = (room / h).floor().min(2.0) as usize;
+            let lines = ((room / h).floor() as usize).min(st.context_line_count as usize);
             for (index, line) in cx.wrap_clamped(&context, st.name_font, content.width(), lines).into_iter().enumerate() {
                 marks.push(text_mark(Key::of(("breakdown context", index)), content.x0, top, h, line, Ink::of(cx).secondary));
                 top += h;

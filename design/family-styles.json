@@ -286,6 +286,7 @@
   "swatchRadiusMax": 2,
   "wrapMinHeight": 240,
   "foldRowCount": 2,
+  "foldSingleMinCount": 4,
   "foldTipCount": 12,
   "unitMaxRatio": 0.3,
   "font": "type-key",
@@ -309,6 +310,7 @@
  },
  "table": {
   "nameLinesCount": 2,
+  "compactMinColumnsCount": 3,
   "statusReachRatio": 0.9,
   "rowHeight": {
    "compact": 22,
@@ -788,6 +790,7 @@
   "readoutMin": 88,
   "readoutMax": 230,
   "readoutMaxRatio": 0.44,
+  "singleShareTrackOpacity": 0.5,
   "readoutPartGap": 4,
   "readoutShortfallGap": 8,
   "readoutPad": 6,
@@ -1048,6 +1051,7 @@
   "holeFillRatio": 0.82,
   "holeNameDropRatio": 0.9,
   "holeNameLineCount": 2,
+  "contextLineCount": 2,
   "hoverBand": "row-hover",
   "primaryInk": {
    "role": "text-primary",
@@ -1592,6 +1596,7 @@
   "artPortraitW": 30,
   "artPortraitH": 38,
   "artRadius": 3,
+  "artPlateCanvasOpacity": 0.65,
   "gap": 10,
   "titleMin": 120,
   "titleUp": 7,

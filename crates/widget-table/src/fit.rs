@@ -1035,7 +1035,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     // Fit the data before moving columns into the menu. A flag can stand
     // alone, but an equipment or division icon still needs a readable name.
     let tight = model.spec().narrow == NarrowMode::Hide && model.spec().log.is_none()
-        && !choices.opened && !choices.widths_set() && shown.len() + hide.len() > 2 && total(&shown) > width
+        && !choices.opened && !choices.widths_set() && shown.len() + hide.len() >= st.compact_min_columns_count as usize && total(&shown) > width
         && !shown.iter().any(|&(c, _)| model.look(c).subject.is_some());
     if tight {
         for (c, w) in &mut shown {
@@ -1231,9 +1231,11 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         sized[0].1 = name_w;
         sized[1].1 = number_w;
     }
-    if let [(name, _), (owner, _), (value, _)] = sized.as_slice()
+    let automatic = sized.iter().all(|&(c, _)| set(c).is_none());
+    if let [(name, name_width), (owner, owner_width), (value, value_width)] = sized.as_mut_slice()
+        && automatic
         && !flags_only.contains(owner) && model.look(*name).kind.text_like() && model.look(*owner).kind == Kind::Who && !model.look(*owner).hideable
-        && model.look(*value).kind == Kind::Figure && sized.iter().all(|&(c, _)| set(c).is_none())
+        && model.look(*value).kind == Kind::Figure
         && placed.iter().any(|&row| matches!(model.rows.cell(row, *owner), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| a.is_flag())))
     {
         let minimum = least_head(model, *owner, sorted, cx).max(st.flag_w + pad2);
@@ -1245,24 +1247,24 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let owner_w = if balanced >= minimum + st.slim_width { named_w.min(balanced).max(minimum) } else { minimum };
         let left = labels - owner_w;
         if left >= least_head(model, *name, sorted, cx) {
-            sized[0].1 = left;
-            sized[1].1 = owner_w;
-            sized[2].1 = reading;
+            *name_width = left;
+            *owner_width = owner_w;
+            *value_width = reading;
         }
     }
-    if let [(country, _), (amount, _), (date, _)] = sized.as_slice()
+    if let [(country, country_width), (amount, amount_width), (date, date_width)] = sized.as_mut_slice()
+        && automatic
         && !flags_only.contains(country) && model.look(*country).kind == Kind::Who && model.look(*amount).kind == Kind::Figure
-        && model.look(*date).kind == Kind::Date && sized.iter().all(|&(c, _)| set(c).is_none())
+        && model.look(*date).kind == Kind::Date
     {
         let reading = widest_placed(model, *amount, placed, cx).max(least_head(model, *amount, sorted, cx));
         let date_w = (dates_width(model, *date, true, cx) + pad2).ceil().max(least_head(model, *date, sorted, cx));
         let left = width - rank.get() - edges - reading - date_w;
-        if left > sized[0].1 || flags_only.contains(country) && left > st.slim_width {
+        if left > *country_width {
             dated.push(*date);
-            flags_only.retain(|c| c != country);
-            sized[0].1 = left;
-            sized[1].1 = reading;
-            sized[2].1 = date_w;
+            *country_width = left;
+            *amount_width = reading;
+            *date_width = date_w;
         }
     }
     if let [(label, _)] = sized.as_slice()
