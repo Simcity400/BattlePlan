@@ -965,7 +965,11 @@ impl Page {
         self.update_with(cx, motion, dt, admit, out, |tasks, due, began| budgeted(tasks, budget, began, |task| task.run(cx, fades, due), |task| task.defer(cx)))
     }
 
-    pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, out: impl FnMut(usize, Patch)) -> FrameStats {
+    pub fn update_on(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: impl Fn(usize) -> bool, mut out: impl FnMut(usize, Patch)) -> FrameStats {
+        self.update_in_pool(cx, pool, clock, dt, fades, &admit, &mut out)
+    }
+
+    fn update_in_pool(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: &dyn Fn(usize) -> bool, out: &mut dyn FnMut(usize, Patch)) -> FrameStats {
         let Ctx { tokens, styles, revision, withheld, header_measure, country_history, collected, family, names, .. } = *cx;
         let look = cx.text.look;
         let Pool { text, art } = pool;

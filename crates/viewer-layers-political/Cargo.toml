@@ -37,6 +37,7 @@ viewer-map-text = { workspace = true }
 viewer-models = { workspace = true }
 viewer-raids = { path = "../viewer-raids" }
 viewer-runtime = { workspace = true }
+viewer-unit-reads = { workspace = true }
 viewer-world = { workspace = true }
 
 [lints]

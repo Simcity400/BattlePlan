@@ -18,7 +18,7 @@ dashboard-text.workspace = true
 dataset.workspace = true
 recording-line.workspace = true
 engine-executable.workspace = true
-recording.workspace = true
+recording = { package = "recording-query", path = "../recording-query" }
 recording-facts.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true

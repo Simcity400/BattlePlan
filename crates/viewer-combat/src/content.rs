@@ -10,8 +10,8 @@ use viewer_foundation::{
     perspective::{Vision, VisionKey},
     visibility::FogContent,
     movement_timing::{EtaCache, MovementContent},
-    trigger_content::TriggerContent,
 };
+use viewer_unit_reads::trigger_content::TriggerContent;
 use viewer_gpu::{province_geometry::ProvinceGeometry, terrain_content::TerrainContent};
 
 pub struct Content {

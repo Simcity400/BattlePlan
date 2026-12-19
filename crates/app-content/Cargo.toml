@@ -13,7 +13,6 @@ bench = false
 
 [dependencies]
 app-base.workspace = true
-app-kit.workspace = true
 content-reader-image.workspace = true
 content-reader-layers.workspace = true
 dashboard-base.workspace = true
@@ -21,9 +20,9 @@ dataset.workspace = true
 egui.workspace = true
 aircraft-catalogue.workspace = true
 png.workspace = true
-recording.workspace = true
+recording = { package = "recording-query", path = "../recording-query" }
 recording-facts.workspace = true
-replay.workspace = true
+playback-reader.workspace = true
 replay-data.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true

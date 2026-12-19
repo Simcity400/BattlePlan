@@ -22,3 +22,4 @@ pub mod naval_dominance_sources;
 pub mod port_mission_defines;
 pub mod railway_gun_counter;
 pub mod task_force_visual;
+pub mod trigger_content;

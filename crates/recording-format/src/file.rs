@@ -6,7 +6,7 @@ use crate::cell::{Cell, ColumnKind};
 use crate::directory::{
     AmendEntry, DirectoryPage, EpochEntry, FactRef, LogBlockEntry, Revision, Root, RunDir, RunRef, TableDir, YearPage, decode_run_list,
 };
-use crate::envelope::{Extent, FOOTER_BYTES, SectionKind, open_section, read_footer, recover_root, verified_root};
+use crate::envelope::{Extent, FOOTER_BYTES, ReadExtent, SectionKind, open_section, read_footer, recover_root, verified_root};
 use crate::epoch::{ChunkRange, Epoch, EpochBuild, EpochCursor, EpochSink, decode_parts_streaming};
 use crate::header::{HEADER_BYTES, check};
 use crate::ids::{Hour, Ordinal, RunId, year_of};

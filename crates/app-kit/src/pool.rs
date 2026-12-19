@@ -127,7 +127,7 @@ impl<D: Send + 'static> Pool<D> {
                         } else {
                             drop(guard);
                             if dirty {
-                                recording::release_scratch();
+                                recording_query::release_scratch();
                                 engine_heap::return_freed();
                                 trimmed = std::time::Instant::now();
                             }

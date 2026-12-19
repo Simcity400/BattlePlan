@@ -18,7 +18,7 @@ replay-columnar.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
-recording.workspace = true
+recording = { package = "recording-query", path = "../recording-query" }
 
 [lints]
 workspace = true

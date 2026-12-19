@@ -136,8 +136,8 @@ pub(crate) fn run<T: Send + 'static>(
     ended.recv().map_err(|_| io::Error::other("The map’s thread ended without saying how"))
 }
 
-pub fn window_dump(args: impl Iterator<Item = OsString>) -> io::Result<()> {
-    let options = Options::parse(args)?;
+pub fn window_dump(args: impl Iterator<Item = OsString>, open: crate::OpenCampaign) -> io::Result<()> {
+    let options = Options::parse(args, open)?;
     if !options.window_dump || options.out.is_none() || options.replay.is_none() {
         return Err(io::Error::other("--window-dump needs a recording and --out"));
     }

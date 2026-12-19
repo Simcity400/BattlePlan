@@ -30,13 +30,10 @@ pub mod export {
     pub use app_ui::export_dialog as dialog;
 }
 
-#[path = "../../dashboard-host/src/widgets.rs"]
-mod widgets;
-
 pub fn install() {
     app_runtime::entry::read_weather();
     widget_frame::install();
-    widgets::install();
+    dashboard_widgets::install();
     app_details_ui::install();
     viewer_chrome::install();
     viewer_tooltip::install();

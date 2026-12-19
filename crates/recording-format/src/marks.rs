@@ -3,6 +3,8 @@ use crate::directory::{Refresh, TableSpec};
 use crate::forms::{Carry, FormDecl, FormKind, Seed};
 use crate::ids::{FormId, Hour, Key, TableId};
 
+pub use recording_index::scheduled;
+
 pub const READS: &str = "recorder.reads";
 
 pub const TIMINGS: &str = "recorder.timings";
@@ -35,17 +37,6 @@ pub fn reads_key(table: TableId) -> Option<Key> {
     match table {
         TableId::Recorded(id) => Some(Key::from(id)),
         TableId::Form(_) | TableId::Carry(_) => None,
-    }
-}
-
-pub fn scheduled(refresh: Refresh, hour: Hour) -> bool {
-    match refresh {
-        Refresh::Hourly | Refresh::Sliced => true,
-        Refresh::Static => false,
-        Refresh::Daily { slot } => {
-            let period = replay_data::cadence::STAGGER_PERIOD;
-            hour.rem_euclid(period) == (slot % period as u32) as Hour
-        }
     }
 }
 

@@ -17,6 +17,7 @@ app-base.workspace = true
 app-content.workspace = true
 app-capture.workspace = true
 app-details.workspace = true
+app-render.workspace = true
 app-state.workspace = true
 app-update.workspace = true
 blake3.workspace = true
@@ -33,21 +34,17 @@ egui-winit = { version = "0.36.2", default-features = false, features = ["access
 engine-heap.workspace = true
 game-model.workspace = true
 job-priority.workspace = true
-map-keys.workspace = true
 native-land.workspace = true
 native-naval.workspace = true
 platform.workspace = true
 playback-clock.workspace = true
 playback-frames.workspace = true
-png.workspace = true
 recorder-forms.workspace = true
 recording.workspace = true
 recording-facts.workspace = true
 recording-format.workspace = true
 replay.workspace = true
-replay-data.workspace = true
 replay-files.workspace = true
-replay-frame.workspace = true
 replay-settings.workspace = true
 same-file.workspace = true
 scene-controls.workspace = true
@@ -59,7 +56,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["arbitrary_precision", "float_roundtrip"] }
 shader-pipeline = { path = "../shader-pipeline" }
 timeline.workspace = true
-unheld.workspace = true
 video-export.workspace = true
 video-plan.workspace = true
 viewer = { path = "../viewer" }

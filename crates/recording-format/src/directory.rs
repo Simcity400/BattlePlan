@@ -1,12 +1,14 @@
 use crate::bits::{Bytes, Out};
 use crate::cell::ColumnKind;
 use crate::close::Class;
+use crate::codec::{Codec, Compression};
 use crate::envelope::{Extent, SectionKind, open_section, section};
-use crate::epoch::{ChunkRange, chunks_of};
 use crate::forms::FormDecl;
-use crate::ids::{Field, Hour, Ordinal, RunId, TableId, year_of};
+use crate::ids::{Field, FormId, Hour, Ordinal, RunId, TableId, year_of};
 use crate::refused::Refused;
 use crate::standing::{Standing, Standings};
+
+pub use recording_index::{EpochEntry, EpochPart, EpochParts, Refresh};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Revision {
@@ -25,36 +27,6 @@ pub enum Shape {
 pub enum Order {
     Birth,
     Spatial,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Refresh {
-    Hourly,
-    Daily { slot: u32 },
-    Sliced,
-    Static,
-}
-
-impl Refresh {
-    pub fn of(cadence: replay_data::cadence::Cadence) -> Refresh {
-        match cadence {
-            replay_data::cadence::Cadence::Hourly => Refresh::Hourly,
-            replay_data::cadence::Cadence::Daily(slot) => Refresh::Daily { slot },
-            replay_data::cadence::Cadence::Sliced => Refresh::Sliced,
-            replay_data::cadence::Cadence::Static => Refresh::Static,
-        }
-    }
-
-    pub fn sampled(self, slot_of_key: u32, hour: Hour) -> Hour {
-        let slot = match self {
-            Refresh::Hourly | Refresh::Static => return hour,
-            Refresh::Daily { slot } => slot,
-            Refresh::Sliced => slot_of_key,
-        };
-        let period = replay_data::cadence::STAGGER_PERIOD;
-        let slot = (slot % period as u32) as Hour;
-        hour - (hour - slot).rem_euclid(period)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -136,7 +108,11 @@ impl TableSpec {
     }
 
     fn write(&self, out: &mut Out) {
-        let (tag, id) = self.table.tag();
+        let (tag, id) = match self.table {
+            TableId::Recorded(id) => (0, id),
+            TableId::Form(form) => (1, form.0),
+            TableId::Carry(form) => (2, form.0),
+        };
         out.u8(tag);
         out.varint(u64::from(id));
         out.u8(match self.shape {
@@ -189,7 +165,12 @@ impl TableSpec {
         let bad = |detail: &'static str| Refused::damaged("a table's declaration", detail);
         let tag = bytes.u8()?;
         let id = u16::try_from(bytes.varint()?).map_err(|_| bad("names a table out of range"))?;
-        let table = TableId::from_tag(tag, id).ok_or_else(|| bad("names an unknown kind of table"))?;
+        let table = match tag {
+            0 => TableId::Recorded(id),
+            1 => TableId::Form(FormId(id)),
+            2 => TableId::Carry(FormId(id)),
+            _ => return Err(bad("names an unknown kind of table")),
+        };
         let shape = match bytes.u8()? {
             0 => Shape::State,
             1 => Shape::Log,
@@ -236,155 +217,32 @@ impl TableSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct EpochPart {
-    pub after: Hour,
-    pub through: Hour,
-    pub changes: u32,
-    pub extent: Extent,
-    pub slot: Option<u16>,
+trait DirectoryEntry: Sized {
+    fn write(&self, out: &mut Out);
+    fn read(bytes: &mut Bytes<'_>) -> Result<Self, Refused>;
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
-pub enum EpochParts {
-    #[default]
-    Empty,
-    One(EpochPart),
-    Many(Vec<EpochPart>),
-}
-
-impl EpochParts {
-    pub fn empty() -> Self {
-        Self::Empty
+impl DirectoryEntry for Extent {
+    fn write(&self, out: &mut Out) {
+        out.varint(self.offset);
+        out.varint(u64::from(self.stored));
+        out.varint(u64::from(self.raw));
+        out.u8(self.codec.tag());
+        out.u64(self.check);
     }
 
-    pub fn from_one(part: EpochPart) -> Self {
-        Self::One(part)
-    }
-
-    pub fn from_vec(mut parts: Vec<EpochPart>) -> Self {
-        match parts.len() {
-            0 => Self::Empty,
-            1 => Self::One(parts.pop().unwrap()),
-            _ => Self::Many(parts),
-        }
-    }
-
-    pub fn push(&mut self, part: EpochPart) {
-        match std::mem::take(self) {
-            Self::Empty => *self = Self::One(part),
-            Self::One(first) => *self = Self::Many(vec![first, part]),
-            Self::Many(mut list) => {
-                list.push(part);
-                *self = Self::Many(list);
-            }
-        }
-    }
-
-    pub fn shrink_to_fit(&mut self) {
-        if let Self::Many(list) = self {
-            list.shrink_to_fit();
-        }
-    }
-
-    pub fn split_off(&mut self, at: usize) -> Vec<EpochPart> {
-        match std::mem::take(self) {
-            Self::Empty => {
-                assert_eq!(at, 0);
-                Vec::new()
-            }
-            Self::One(first) => match at {
-                0 => vec![first],
-                1 => {
-                    *self = Self::One(first);
-                    Vec::new()
-                }
-                _ => panic!("split_off index {at} out of bounds for len 1"),
-            },
-            Self::Many(mut list) => {
-                let tail = list.split_off(at);
-                *self = Self::from_vec(list);
-                tail
-            }
-        }
-    }
-
-    pub fn capacity(&self) -> usize {
-        match self {
-            Self::Empty | Self::One(_) => 0,
-            Self::Many(list) => list.capacity(),
-        }
+    fn read(bytes: &mut Bytes<'_>) -> Result<Extent, Refused> {
+        Ok(Extent {
+            offset: bytes.varint()?,
+            stored: bytes.varint_u32()?,
+            raw: bytes.varint_u32()?,
+            codec: Codec::from_tag(bytes.u8()?)?,
+            check: bytes.u64()?,
+        })
     }
 }
 
-impl std::ops::Deref for EpochParts {
-    type Target = [EpochPart];
-
-    fn deref(&self) -> &[EpochPart] {
-        match self {
-            Self::Empty => &[],
-            Self::One(part) => std::slice::from_ref(part),
-            Self::Many(list) => list,
-        }
-    }
-}
-
-impl std::ops::DerefMut for EpochParts {
-    fn deref_mut(&mut self) -> &mut [EpochPart] {
-        match self {
-            Self::Empty => &mut [],
-            Self::One(part) => std::slice::from_mut(part),
-            Self::Many(list) => list,
-        }
-    }
-}
-
-impl<'a> IntoIterator for &'a EpochParts {
-    type Item = &'a EpochPart;
-    type IntoIter = std::slice::Iter<'a, EpochPart>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a mut EpochParts {
-    type Item = &'a mut EpochPart;
-    type IntoIter = std::slice::IterMut<'a, EpochPart>;
-
-    fn into_iter(self) -> Self::IntoIter {
-        self.iter_mut()
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct EpochEntry {
-    pub first: Hour,
-    pub last: Hour,
-    pub closed: bool,
-    pub keys: u32,
-    pub changes: u32,
-    pub parts: EpochParts,
-}
-
-impl EpochEntry {
-    pub fn chunks(&self) -> ChunkRange {
-        chunks_of(self.keys as usize)
-    }
-
-    pub fn holds(&self, hour: Hour) -> bool {
-        self.first <= hour && hour <= self.last
-    }
-
-    pub(crate) fn continue_with(&mut self, part: Option<EpochPart>, through: Hour, closed: bool) {
-        if let Some(part) = part {
-            self.changes += part.changes;
-            self.parts.push(part);
-        }
-        self.last = self.last.max(through);
-        self.closed = closed;
-    }
-
+impl DirectoryEntry for EpochEntry {
     fn write(&self, out: &mut Out) {
         out.zigzag(i64::from(self.first));
         out.varint(u64::from((self.last - self.first) as u32));

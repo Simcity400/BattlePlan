@@ -431,6 +431,7 @@ impl Inputs {
     pub fn keepable(shown: &Shown<'_>) -> bool {
         let Shown {
             app,
+            open_failure: _,
             map: _,
             map_refused: _,
             map_loading: _,

@@ -27,7 +27,6 @@ notify.workspace = true
 platform.workspace = true
 playback-clock.workspace = true
 png.workspace = true
-recording-format.workspace = true
 replay-files.workspace = true
 replay-settings.workspace = true
 rfd.workspace = true

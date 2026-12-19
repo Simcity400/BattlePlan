@@ -243,7 +243,6 @@ dependencies = [
  "platform",
  "playback-clock",
  "png",
- "recording-format",
  "replay-files",
  "replay-settings",
  "rfd",
@@ -285,16 +284,15 @@ version = "0.1.0"
 dependencies = [
  "aircraft-catalogue",
  "app-base",
- "app-kit",
  "content-reader-image",
  "content-reader-layers",
  "dashboard-base",
  "dataset",
  "egui",
+ "playback-reader",
  "png",
- "recording",
  "recording-facts",
- "replay",
+ "recording-query",
  "replay-data",
  "scene-marks",
  "scene-render",
@@ -320,7 +318,6 @@ dependencies = [
  "dashboard-base",
  "dashboard-core",
  "dashboard-effects",
- "dashboard-engine",
  "dashboard-live",
  "dashboard-text",
  "dataset",
@@ -334,6 +331,7 @@ dependencies = [
  "native-research",
  "native-wars",
  "native-world",
+ "platform",
  "playback-clock",
  "playback-frames",
  "recorder-forms",
@@ -346,6 +344,7 @@ dependencies = [
  "replay-files",
  "replay-frame",
  "replay-recording",
+ "replay-settings",
  "rfd",
  "same-file",
  "scene-marks",
@@ -392,7 +391,7 @@ dependencies = [
  "app-details-ui",
  "app-runtime",
  "app-ui",
- "dashboard-engine",
+ "dashboard-contract",
  "dashboard-host",
  "dataset",
  "dev-dylib-app",
@@ -419,15 +418,13 @@ dependencies = [
  "app-capture",
  "app-state",
  "chrome-controls",
- "content-reader-layers",
  "dataset",
  "egui",
  "engine-heap",
  "platform",
  "playback-clock",
- "recording",
  "recording-facts",
- "replay",
+ "recording-query",
  "replay-settings",
  "same-file",
  "scene-marks",
@@ -442,6 +439,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "app-render"
+version = "0.1.0"
+dependencies = [
+ "app-base",
+ "app-capture",
+ "app-content",
+ "app-details",
+ "app-state",
+ "catalogue",
+ "content-reader-layers",
+ "content-reader-settings",
+ "dashboard-base",
+ "dashboard-core",
+ "dashboard-engine",
+ "dataset",
+ "egui",
+ "game-model",
+ "map-keys",
+ "platform",
+ "playback-clock",
+ "playback-frames",
+ "recorder-forms",
+ "replay",
+ "replay-data",
+ "replay-frame",
+ "scene-controls",
+ "scene-marks",
+ "scene-render",
+ "scene-style",
+ "scene-text",
+ "timeline",
+ "video-export",
+ "video-plan",
+ "viewer",
+ "viewer-runtime",
+ "views",
+ "wgpu",
+ "widget-core",
+ "widget-models",
+]
+
+[[package]]
 name = "app-runtime"
 version = "0.1.0"
 dependencies = [
@@ -450,6 +489,7 @@ dependencies = [
  "app-capture",
  "app-content",
  "app-details",
+ "app-render",
  "app-state",
  "app-update",
  "blake3",
@@ -467,21 +507,17 @@ dependencies = [
  "game-model",
  "job-priority",
  "libc",
- "map-keys",
  "native-land",
  "native-naval",
  "platform",
  "playback-clock",
  "playback-frames",
- "png",
  "recorder-forms",
  "recording",
  "recording-facts",
  "recording-format",
  "replay",
- "replay-data",
  "replay-files",
- "replay-frame",
  "replay-settings",
  "same-file",
  "scene-controls",
@@ -493,7 +529,6 @@ dependencies = [
  "serde_json",
  "shader-pipeline",
  "timeline",
- "unheld",
  "video-export",
  "video-plan",
  "viewer",
@@ -531,11 +566,10 @@ dependencies = [
  "dashboard-base",
  "dashboard-core",
  "dashboard-engine",
- "dashboard-host",
+ "dashboard-widgets",
  "dataset",
  "dev-dylib-app",
  "egui",
- "egui-winit",
  "engine-executable",
  "engine-heap",
  "game-model",
@@ -543,7 +577,6 @@ dependencies = [
  "native-research",
  "platform",
  "playback-clock",
- "png",
  "recorder-derive",
  "recorder-forms",
  "recorder-replay",
@@ -560,7 +593,6 @@ dependencies = [
  "scene-render",
  "scene-style",
  "scene-text",
- "serde",
  "serde_json",
  "synthetic-game",
  "timeline",
@@ -574,16 +606,12 @@ dependencies = [
  "widget-bars",
  "widget-card",
  "widget-core",
- "widget-flow",
  "widget-frame",
- "widget-heat",
  "widget-models",
  "widget-table",
  "widget-time-chart",
- "widget-timeline",
  "windows-sys 0.61.2",
  "winit",
- "x11rb 0.14.0",
 ]
 
 [[package]]
@@ -3905,7 +3933,7 @@ dependencies = [
  "dashboard-text",
  "dataset",
  "engine-executable",
- "recording-facts",
+ "recorded-content",
  "replay-country-names",
  "replay-data",
  "replay-frame",
@@ -4483,8 +4511,8 @@ dependencies = [
  "engine-executable",
  "game-base",
  "platform",
+ "recorded-content",
  "recorder-derive",
- "recording-facts",
  "replay-capture-spool",
  "replay-data",
  "replay-frame",
@@ -4493,6 +4521,24 @@ dependencies = [
  "serde",
  "synthetic-game",
  "uuid",
+]
+
+[[package]]
+name = "dashboard-contract"
+version = "0.1.0"
+dependencies = [
+ "dataset",
+ "engine-allocation",
+ "job-priority",
+ "platform",
+ "rayon",
+ "recording-line",
+ "scene-marks",
+ "timeline",
+ "views",
+ "widget-core",
+ "widget-data",
+ "widget-models",
 ]
 
 [[package]]
@@ -4548,10 +4594,6 @@ dependencies = [
  "engine-allocation",
  "job-priority",
  "rayon",
- "recording",
- "recording-facts",
- "recording-identities",
- "replay-data",
  "scene-marks",
  "timeline",
  "views",
@@ -4562,7 +4604,7 @@ dependencies = [
 name = "dashboard-host"
 version = "0.1.0"
 dependencies = [
- "dashboard-live",
+ "dashboard-contract",
  "dataset",
  "scene-marks",
  "views",
@@ -4574,23 +4616,18 @@ dependencies = [
 name = "dashboard-live"
 version = "0.1.0"
 dependencies = [
+ "dashboard-contract",
  "dataset",
- "engine-allocation",
- "job-priority",
- "platform",
- "rayon",
  "recorder-forms",
  "recording",
  "recording-facts",
+ "recording-identities",
  "recording-line",
  "replay-columnar",
  "replay-data",
- "scene-marks",
  "timeline",
  "views",
- "widget-core",
  "widget-data",
- "widget-models",
 ]
 
 [[package]]
@@ -4643,6 +4680,26 @@ dependencies = [
  "serde",
  "shader-pipeline",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dashboard-widgets"
+version = "0.1.0"
+dependencies = [
+ "dashboard-contract",
+ "dashboard-host",
+ "dataset",
+ "scene-marks",
+ "views",
+ "widget-bars",
+ "widget-card",
+ "widget-core",
+ "widget-flow",
+ "widget-heat",
+ "widget-models",
+ "widget-table",
+ "widget-time-chart",
+ "widget-timeline",
 ]
 
 [[package]]
@@ -6704,6 +6761,7 @@ dependencies = [
  "viewer-audio",
  "viewer-foundation",
  "viewer-gpu",
+ "viewer-unit-reads",
 ]
 
 [[package]]
@@ -7829,7 +7887,7 @@ version = "0.1.0"
 name = "playback-frames"
 version = "0.1.0"
 dependencies = [
- "recording",
+ "recording-query",
  "replay-data",
  "replay-frame",
 ]
@@ -7838,11 +7896,8 @@ dependencies = [
 name = "playback-reader"
 version = "0.1.0"
 dependencies = [
- "content-reader-layers",
- "recording",
- "replay",
+ "recording-query",
  "replay-data",
- "replay-frame",
  "replay-recording",
 ]
 
@@ -8130,6 +8185,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "recorded-content"
+version = "0.1.0"
+dependencies = [
+ "content-reader-layers",
+ "content-reader-localisation",
+ "dataset",
+ "engine-executable",
+ "replay-data",
+]
+
+[[package]]
 name = "recorder"
 version = "0.1.0"
 dependencies = [
@@ -8261,7 +8327,7 @@ dependencies = [
  "engine-reference-values",
  "game-base",
  "recorder-derive-framework",
- "recording",
+ "recording-query",
  "replay-columnar",
  "replay-data",
  "replay-frame",
@@ -8277,7 +8343,7 @@ dependencies = [
  "content-reader-regions",
  "engine-allocation",
  "engine-executable",
- "recording",
+ "recording-query",
  "replay-columnar",
  "replay-data",
  "replay-frame",
@@ -8288,7 +8354,7 @@ name = "recorder-derive-land"
 version = "0.1.0"
 dependencies = [
  "recorder-derive-framework",
- "recording",
+ "recording-query",
  "replay-columnar",
  "replay-data",
  "replay-frame",
@@ -8300,7 +8366,7 @@ version = "0.1.0"
 dependencies = [
  "engine-executable",
  "recorder-derive-framework",
- "recording",
+ "recording-query",
  "replay-columnar",
  "replay-data",
  "replay-derive",
@@ -8314,7 +8380,7 @@ dependencies = [
  "content-reader-localisation",
  "engine-reference-values",
  "recorder-derive-framework",
- "recording",
+ "recording-query",
  "replay-columnar",
  "replay-data",
  "replay-derive",
@@ -8328,7 +8394,7 @@ dependencies = [
  "content-reader-parser",
  "engine-executable",
  "recorder-derive-framework",
- "recording",
+ "recording-query",
  "replay-columnar",
  "replay-country-names",
  "replay-data",
@@ -9099,14 +9165,10 @@ dependencies = [
 name = "recording"
 version = "0.1.0"
 dependencies = [
- "engine-allocation",
- "job-priority",
- "rayon",
  "recording-format",
- "recording-line",
+ "recording-query",
  "replay-columnar",
  "replay-data",
- "replay-frame",
  "replay-recording",
 ]
 
@@ -9135,12 +9197,12 @@ dependencies = [
  "content-reader-wargoals",
  "dataset",
  "engine-executable",
- "recording",
+ "recorded-content",
  "recording-line",
+ "recording-query",
  "replay-capture-spool",
  "replay-country-names",
  "replay-data",
- "replay-frame",
  "replay-recording",
 ]
 
@@ -9153,6 +9215,7 @@ dependencies = [
  "fold-shapes",
  "lz4_flex",
  "proptest",
+ "recording-index",
  "replay-data",
  "serde_json",
 ]
@@ -9165,9 +9228,9 @@ dependencies = [
  "dashboard-text",
  "dataset",
  "engine-executable",
- "recording",
  "recording-facts",
  "recording-line",
+ "recording-query",
  "replay-country-names",
  "replay-data",
  "replay-frame",
@@ -9178,10 +9241,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "recording-index"
+version = "0.1.0"
+dependencies = [
+ "replay-data",
+]
+
+[[package]]
 name = "recording-line"
 version = "0.1.0"
 dependencies = [
  "blake3",
+]
+
+[[package]]
+name = "recording-query"
+version = "0.1.0"
+dependencies = [
+ "engine-allocation",
+ "job-priority",
+ "rayon",
+ "recording-index",
+ "recording-line",
+ "replay-columnar",
+ "replay-data",
+ "replay-frame",
 ]
 
 [[package]]
@@ -9256,6 +9340,7 @@ name = "replay"
 version = "0.1.0"
 dependencies = [
  "engine-allocation",
+ "playback-reader",
  "recording",
  "recording-format",
  "recording-writer",
@@ -10693,7 +10778,7 @@ name = "video-plan"
 version = "0.1.0"
 dependencies = [
  "playback-clock",
- "recording",
+ "recording-query",
  "serde",
  "video-export",
 ]
@@ -10702,7 +10787,6 @@ dependencies = [
 name = "viewer"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "chrome-controls",
  "content-reader-layers",
  "content-reader-localisation",
@@ -10720,10 +10804,11 @@ dependencies = [
  "map-keys",
  "platform",
  "playback-clock",
+ "playback-reader",
  "playhead",
  "png",
  "pollster",
- "recording",
+ "recording-line",
  "replay-data",
  "replay-files",
  "replay-frame",
@@ -10809,6 +10894,7 @@ name = "viewer-app"
 version = "0.1.0"
 dependencies = [
  "engine-heap",
+ "replay",
  "viewer",
  "viewer-chrome",
  "viewer-tooltip",
@@ -11125,8 +11211,6 @@ dependencies = [
  "content-reader-defines",
  "engagement-fold",
  "game-base",
- "playback-frames",
- "recording",
  "replay-data",
  "replay-frame",
  "viewer-foundation",
@@ -11146,15 +11230,12 @@ dependencies = [
  "content-reader-localisation",
  "content-reader-map",
  "content-reader-mesh",
- "content-reader-military",
  "content-reader-parser",
- "content-reader-politics",
  "content-reader-regions",
  "content-reader-script",
  "content-reader-states",
  "dashboard-core",
  "dashboard-tables",
- "dashboard-text",
  "engine-executable",
  "engine-reference-values",
  "replay-country-names",
@@ -11253,7 +11334,7 @@ dependencies = [
  "map-display-data",
  "playback-frames",
  "playhead",
- "recording",
+ "recording-query",
  "replay-columnar",
  "replay-data",
  "replay-frame",
@@ -11381,6 +11462,7 @@ dependencies = [
  "viewer-models",
  "viewer-raids",
  "viewer-runtime",
+ "viewer-unit-reads",
  "viewer-world",
 ]
 
@@ -11532,6 +11614,7 @@ dependencies = [
  "dashboard-text",
  "egui",
  "egui-wgpu",
+ "engagement-fold",
  "engine-executable",
  "job-priority",
  "map-content",
@@ -11541,9 +11624,8 @@ dependencies = [
  "playback-reader",
  "png",
  "pollster",
- "recording",
- "recording-facts",
- "replay",
+ "recorded-content",
+ "recording-query",
  "replay-columnar",
  "replay-country-names",
  "replay-data",
@@ -11588,7 +11670,6 @@ dependencies = [
  "viewer-weather-effects",
  "viewer-world",
  "wgpu",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11602,13 +11683,12 @@ dependencies = [
  "content-reader-regions",
  "dashboard-text",
  "egui",
- "engagement-fold",
  "engine-executable",
  "job-priority",
  "map-snow",
  "playback-frames",
  "playhead",
- "recording",
+ "recording-query",
  "replay-data",
  "replay-frame",
  "rmp-serde",
@@ -11617,8 +11697,6 @@ dependencies = [
  "shader-pipeline",
  "viewer-borders",
  "viewer-counter-products",
- "viewer-engagements",
- "viewer-foundation",
  "viewer-gpu",
  "viewer-map-text",
  "viewer-native-gui",
@@ -11806,7 +11884,9 @@ dependencies = [
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-military",
  "content-reader-parser",
+ "content-reader-politics",
  "content-reader-script",
  "content-reader-states",
  "content-reader-unit-path",

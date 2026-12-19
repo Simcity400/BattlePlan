@@ -196,7 +196,7 @@ pub(crate) fn measure(config: dashboard_core::config::Config, mut options: Optio
     let info = state.adapter.get_info();
     options.window_dump = false;
     options.headless_dump = false;
-    let map = HarnessMap::new();
+    let map = HarnessMap::new(&options)?;
     let revision = dashboard_core::protocol::replay_revision(&path)?;
     let source = map.open_map(&path, &revision)?;
     let mut viewer = toggle::viewer(&config, &options, &state, &map)?;

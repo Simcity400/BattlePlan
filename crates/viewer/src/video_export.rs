@@ -975,6 +975,7 @@ impl VideoSession {
 }
 
 pub fn run_map_video_export(
+    open: crate::OpenCampaign,
     config: Config,
     request: MapVideoRequest,
     staged_path: PathBuf,
@@ -983,6 +984,7 @@ pub fn run_map_video_export(
 ) -> MapVideoOutcome {
     let outcome = Arc::new(Mutex::new(None));
     let result = run_map_video_inner(
+        open,
         config,
         request,
         VideoTarget::File {
@@ -1017,6 +1019,7 @@ enum VideoTarget {
 }
 
 fn run_map_video_inner(
+    open: crate::OpenCampaign,
     config: Config,
     request: MapVideoRequest,
     target: VideoTarget,
@@ -1026,7 +1029,7 @@ fn run_map_video_inner(
     let handle = std::thread::Builder::new()
         .name("viewer-video-export".to_owned())
         .stack_size(64 << 20)
-        .spawn(move || run_map_video_on_thread(config, request, target, cancel, progress))
+        .spawn(move || run_map_video_on_thread(open, config, request, target, cancel, progress))
         .map_err(|e| format!("Couldn’t start headless map renderer: {e}"))?;
     handle
         .join()
@@ -1034,6 +1037,7 @@ fn run_map_video_inner(
 }
 
 fn run_map_video_on_thread(
+    open: crate::OpenCampaign,
     config: Config,
     request: MapVideoRequest,
     target: VideoTarget,
@@ -1071,7 +1075,7 @@ fn run_map_video_on_thread(
         );
     }
 
-    let reader = OnReader::open(source_path, Some(request.branch)).map_err(|error| error.to_string())?;
+    let reader = open(source_path).and_then(|campaign| OnReader::from_campaign(campaign, Some(request.branch))).map_err(|error| error.to_string())?;
     let (map_stretches, map_unheld) = cover(&[schedule_inputs(&reader)], request.from_hour, request.to_hour);
     let (schedule, mode) = match target {
         VideoTarget::File {
@@ -1163,6 +1167,7 @@ fn run_map_video_on_thread(
         .unwrap_or_else(|| request.visual_mods.clone());
 
     let mut options = Options {
+        open_campaign: Some(open),
         replay: Some(PathBuf::from(&request.path)),
         branch: Some(request.branch),
         hour: Some(first_recorded.0),
@@ -1252,14 +1257,14 @@ pub(crate) fn apply_crop_to_placement(
     cropped_placement(&camera, viewport, crop)
 }
 
-pub(crate) fn dispatch(args: &[std::ffi::OsString]) -> Option<io::Result<()>> {
+pub(crate) fn dispatch(args: &[std::ffi::OsString], open: crate::OpenCampaign) -> Option<io::Result<()>> {
     if !args.iter().any(|arg| arg == "--export-video") {
         return None;
     }
-    Some(run_cli(args))
+    Some(run_cli(args, open))
 }
 
-fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
+fn run_cli(args: &[std::ffi::OsString], open: crate::OpenCampaign) -> io::Result<()> {
     let mut iter = args.iter().cloned();
     let mut replay: Option<PathBuf> = None;
     let mut out: Option<PathBuf> = None;
@@ -1390,7 +1395,7 @@ fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
         config.user_dir = dir;
     }
 
-    let opened = OnReader::open(&canonical_in, branch)?;
+    let opened = OnReader::from_campaign(open(&canonical_in)?, branch)?;
     let branch_id = opened.main();
     let (first_default, last_default) = opened.range(branch_id).expect("the selected history holds recorded hours");
     drop(opened);
@@ -1431,7 +1436,7 @@ fn run_cli(args: &[std::ffi::OsString]) -> io::Result<()> {
 
     let staged = replay_settings::exit::stage_path(&out_path)?;
     let cancel = Arc::new(AtomicBool::new(false));
-    let outcome = run_map_video_export(config, req, staged.clone(), cancel, None);
+    let outcome = run_map_video_export(open, config, req, staged.clone(), cancel, None);
     match outcome {
         MapVideoOutcome::Completed {
             staged_path,

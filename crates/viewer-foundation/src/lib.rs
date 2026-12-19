@@ -13,7 +13,6 @@ pub mod perspective;
 pub mod tables;
 pub mod templates;
 pub mod tooltip_text;
-pub mod trigger_content;
 pub use viewer_runtime::unit_rules;
 pub mod visibility;
 pub mod label_reads;

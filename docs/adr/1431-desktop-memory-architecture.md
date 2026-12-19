@@ -63,7 +63,7 @@ Before any code changes, heap profiling and Windows counters on the untouched re
 - `pages::LARGE` is `8 KiB` (below mimalloc v3's `10 KiB` small-object threshold), so no allocation enters 512 KiB medium pages. The heap retains at most `2 MiB` of freed large blocks across all size classes.
 - All zstd compression and decompression in `dataset::closed`, `content-reader-layers::kept`, and `content-reader-layers::content::facts` routes through `engine_allocation::zstd` so zstd contexts allocate from `pages` and decommit on drop rather than leaking into Windows `GetProcessHeap()`.
 - `viewer_runtime::parallel::name_shared_pool()` bounds the global rayon pool to `2..=4` threads; `dashboard-engine` keeps `page-update` isolated to `2..=4` threads (`usable_processors().saturating_sub(1).clamp(2, 4)`, preventing Frame 1 and playback work-stealing from the global rayon pool) and registers both `page-update` and `projector` pools in `dashboard_engine::broadcast_workers`.
-- `engine_allocation::collect()` uses non-forced `engine_heap::collect_gentle()` (`mi_collect(false)`) throttled to `250 ms` on worker threads, while `app-kit::Pool` trims idle workers via `recv_timeout` and `Shell::frame()` broadcasts `engine_heap::return_freed` at most once per second.
+- `engine_allocation::collect()` uses non-forced `engine_heap::collect_gentle()` (`mi_collect(false)`) throttled to `250 ms` on worker threads, while `app-kit::Pool` trims idle workers via `recv_timeout` and `shell::frame::draw()` broadcasts `engine_heap::return_freed` at most once per second.
 
 ### 5. GPU backend, residency, and clean Map teardown
 
@@ -100,4 +100,4 @@ analytics_play_commit_mib = 350
 after_map_private_ws_mib = 360
 ```
 
-[Closed series](../../crates/dataset/src/closed.rs) · [Compressed table](../../crates/content-reader-layers/src/kept.rs) · [Heap](../../crates/engine-heap/src/lib.rs) · [Pages](../../crates/engine-heap/src/pages.rs) · [Dashboard live](../../crates/dashboard-live/src/live.rs) · [GPU contract](../../crates/viewer-gpu/src/gpu_contract.rs) · [Shell](../../crates/app-runtime/src/shell.rs) · [Memory bench](../../tools/local/memory_bench.py)
+[Closed series](../../crates/dataset/src/closed.rs) · [Compressed table](../../crates/content-reader-layers/src/kept.rs) · [Heap](../../crates/engine-heap/src/lib.rs) · [Pages](../../crates/engine-heap/src/pages.rs) · [Dashboard live](../../crates/dashboard-live/src/live.rs) · [GPU contract](../../crates/viewer-gpu/src/gpu_contract.rs) · [Shell frame](../../crates/app-runtime/src/shell/frame.rs) · [Memory bench](../../tools/local/memory_bench.py)

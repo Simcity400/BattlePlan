@@ -25,6 +25,10 @@ pub fn fold_token(key: &str) -> String {
     key.to_ascii_lowercase()
 }
 
+pub fn ongoing(start_hour: i32, end_hour: i32, hour: replay_data::Hour) -> bool {
+    end_hour <= start_hour || hour < end_hour
+}
+
 pub fn fixed_round(value: i64) -> i64 {
     if value < 0 {
         value.wrapping_sub(50_000) / state_resources::ONE
