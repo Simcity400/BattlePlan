@@ -31,8 +31,6 @@ impl ExecutableMappings {
             else {
                 continue;
             };
-            // A subvolume's stat device can differ from the device in maps.
-            // AT_PHDR identifies the main image even if another mount reuses its inode.
             if fields.nth(1).and_then(|value| value.parse().ok()) != Some(inode) {
                 continue;
             }
