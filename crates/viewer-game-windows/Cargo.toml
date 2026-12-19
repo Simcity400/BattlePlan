@@ -12,44 +12,35 @@ test = false
 bench = false
 
 [dependencies]
-bytemuck = { workspace = true, features = ["derive"] }
+content-art.workspace = true
 content-reader-defines.workspace = true
-replay-country-names.workspace = true
 content-reader-gui.workspace = true
 content-reader-image.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-localisation.workspace = true
+content-reader-map.workspace = true
 content-reader-military.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
-content-reader-settings.workspace = true
-content-art.workspace = true
 dashboard-effects.workspace = true
 dashboard-text.workspace = true
 dataset.workspace = true
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
 engine-executable.workspace = true
 game-base.workspace = true
 native-land.workspace = true
-png.workspace = true
-pollster.workspace = true
+native-politics.workspace = true
+playback-frames.workspace = true
+replay-country-names.workspace = true
 replay-data.workspace = true
 replay-derive.workspace = true
 replay-frame.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-shader-pipeline = { path = "../shader-pipeline" }
 viewer-foundation.workspace = true
-viewer-gpu.workspace = true
 viewer-native-gui.workspace = true
-wgpu.workspace = true
-content-reader-map.workspace = true
-playback-frames.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }
+viewer-window-host.workspace = true
 
 [lints]
 workspace = true

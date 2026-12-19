@@ -7620,9 +7620,9 @@ impl Shell {
         }
     }
 
-    fn compose_game(&mut self, job: crate::details::game::Job, service: Arc<viewer_game_windows::Service>) {
+    fn compose_game(&mut self, job: crate::details::game::Job, service: Arc<viewer_window_host::Service>) {
         use crate::details::game::{self, Inputs, Reply};
-        use viewer_game_windows::GameWindowError;
+        use viewer_window_host::GameWindowError;
         let (id, epoch, hour, scale) = (job.id, job.epoch, job.asked.hour, job.view.scale);
         let refuse = |games: &mut game::Games, why: GameWindowError| {
             games.composed(Reply { id, epoch, hour, scale, result: Err(why) });
@@ -7662,7 +7662,7 @@ impl Shell {
             if hit != Hit::Body {
                 held.focus = Some(hit);
             }
-            held.press(hit, at, viewer_game_windows::Modifiers { shift: modifiers.shift, ctrl: modifiers.ctrl })
+            held.press(hit, at, viewer_window_host::Modifiers { shift: modifiers.shift, ctrl: modifiers.ctrl })
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -7752,7 +7752,7 @@ impl Shell {
         let focus = self.games.get(id).and_then(|held| held.focus);
         let pressable = self.games.get(id).zip(focus).is_some_and(|(held, focus)| match focus {
             Hit::Close => true,
-            Hit::Region(at) => held.regions().get(at).is_some_and(|region| actionable(region) && region.scroll.as_ref().is_none_or(|scroll| scroll.control != viewer_game_windows::GameWindowScrollControl::List)),
+            Hit::Region(at) => held.regions().get(at).is_some_and(|region| actionable(region) && region.scroll.as_ref().is_none_or(|scroll| scroll.control != viewer_window_host::GameWindowScrollControl::List)),
             Hit::Body => false,
         });
         if !self.window_key(id, key, modifiers, |shell, back| shell.games.get_mut(id).is_some_and(|held| held.focus_next(back))) {

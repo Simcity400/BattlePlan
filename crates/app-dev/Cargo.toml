@@ -25,6 +25,7 @@ dataset.workspace = true
 dev-dylib-app = { path = "../dev-dylib-app", optional = true }
 scene-marks.workspace = true
 viewer-chrome.workspace = true
+viewer-game-windows.workspace = true
 viewer-tooltip.workspace = true
 views.workspace = true
 widget-bars.workspace = true

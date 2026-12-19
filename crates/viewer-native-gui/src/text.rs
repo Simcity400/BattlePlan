@@ -559,6 +559,17 @@ pub fn color_runs(text: &str, lookup: impl Fn(char) -> Option<[f32; 4]>) -> Vec<
 }
 
 
+pub fn strip_markup(text: &str) -> String {
+    use content_reader_localisation::localisation::{Piece, pieces};
+    let mut out = String::with_capacity(text.len());
+    for piece in pieces(text) {
+        if let Piece::Text(segment) = piece {
+            out.push_str(segment);
+        }
+    }
+    out.trim().to_owned()
+}
+
 pub fn unsupported_control(text: &str) -> Option<String> {
     use content_reader_localisation::{localisation::Piece, localisation::pieces};
     pieces(text)

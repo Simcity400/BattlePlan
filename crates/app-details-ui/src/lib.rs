@@ -8,10 +8,10 @@ pub mod parts;
 pub mod plate;
 pub mod sinking_paint;
 
-pub fn install() {
+pub fn install(open: app_details::details::game::Open) {
     app_kit::details_layout::register(facts_paint::lay);
     app_details::details::battle::register_lay(battle_paint::lay);
     app_details::details::battle::register_style(battle_paint::style);
-    app_details::details::game::register_lay(game_paint::lay);
+    app_details::details::game::register(game_paint::lay, open);
     app_details::details::leaders::register_lay(dossier_paint::lay);
 }

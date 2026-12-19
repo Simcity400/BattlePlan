@@ -43,7 +43,7 @@ pub const COUNT_IC: &str = "Count IC";
 pub const NEW_ONLY: &str = "New Production Only";
 pub const NEW_SHIPS_ONLY: &str = "New Ships Only";
 pub const ALWAYS_BY_DESIGN: &str = "Always By Design";
-pub const DRILL_PATH: &str = "@path";
+pub use views::common::DRILL_PATH;
 pub const NOTHING_CONVERTS: &str = "Nothing Here Can Be Converted";
 pub const NOTHING_REFITS: &str = "Nothing Here Can Be Refit";
 pub const IC_WITH_CONVERSIONS: &str = "IC With Conversions Only";
