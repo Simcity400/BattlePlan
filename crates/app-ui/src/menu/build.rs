@@ -291,7 +291,7 @@ impl<'u> Menu<'u> {
         (self.width(text, *role) > placed.rect.width().ceil()).then_some(text.as_str())
     }
 
-    pub(super) fn reveal_label(&self, response: Response) -> Response {
+    pub(crate) fn reveal_label(&self, response: Response) -> Response {
         if response.layer_id.order != egui::Order::Tooltip
             && (response.hovered() || response.has_focus())
             && let Some(text) = self.nodes.iter().rev().take_while(|node| node.key != response.id).find_map(|node| self.clipped_label(node))
@@ -372,6 +372,10 @@ impl<'u> Menu<'u> {
 
     pub fn art(&mut self, art: Art, w: f32, h: f32, radius: f32) {
         self.add(fixed(w, h), Kind::Art { art, radius });
+    }
+
+    pub fn inline_art(&mut self, art: Art, w: f32, h: f32) {
+        self.add(fixed(w, h), Kind::InlineArt(art));
     }
 
     pub fn flag(&mut self, art: Art, w: f32, h: f32) {
@@ -460,7 +464,8 @@ impl<'u> Menu<'u> {
         let style = Style { size: Size { width: auto(), height: length(view) }, overflow: taffy::Point { x: taffy::Overflow::Visible, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, flex_shrink: 0.0, display: Display::Flex, flex_direction: FlexDirection::Column, ..Default::default() };
         let at = self.put(id, style, Kind::Scroll { id });
         self.scrolls.push(id);
-        let content = Style { padding: taffy::Rect { left: length(0.0), right: length(0.0), top: length(first as f32 * row_height), bottom: length((count - last) as f32 * row_height) }, ..column(0.0) };
+        let rail = if count as f32 * row_height > view { self.kit.frame.rail_width + self.kit.frame.rail_gap } else { 0.0 };
+        let content = Style { padding: taffy::Rect { left: length(0.0), right: length(rail), top: length(first as f32 * row_height), bottom: length((count - last) as f32 * row_height) }, ..column(0.0) };
         self.inside(at, |m| {
             m.boxed(content, |m| {
                 for index in first..last {

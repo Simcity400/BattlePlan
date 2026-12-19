@@ -45,8 +45,7 @@ pub const CLEAR_COUNTRY: &str = "Clear";
 pub const EVERY_COUNTRY: &str = "Every Country";
 pub const CLEAR_COUNTRIES: &str = "Clear Selection";
 pub const CHOICES: &str = "Choices";
-pub const NOT_READ_YET: &str = "The choices come with this widget’s reading of the hour; it has not been read yet.";
-pub const NOTHING_TO_CHOOSE: &str = "Nothing To Choose At This Hour";
+pub const NOTHING_TO_CHOOSE: &str = "No Choices At This Hour";
 const CANCELLED: &str = "drag cancelled";
 const TRAVEL: &str = "drag travel";
 const CARD: &str = "edit card";
@@ -67,6 +66,13 @@ pub use app_base::ui_types::Listed;
 pub use app_base::ui_types::RowChoices;
 
 impl CountryChooser<'_> {
+    pub(crate) fn unavailable(&self, chosen: &[&str]) -> Vec<String> {
+        if self.list.is_empty() {
+            return Vec::new();
+        }
+        chosen.iter().filter(|&&tag| !self.list.iter().any(|country| country.tag == tag)).map(|tag| (*tag).to_owned()).collect()
+    }
+
     pub(crate) fn listed(&self, placement: PlacementId, option: &str) -> Option<&Listed> {
         self.rows.filter(|rows| rows.placement == placement).and_then(|rows| rows.options.get(option))
     }

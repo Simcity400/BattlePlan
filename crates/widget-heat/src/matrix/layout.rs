@@ -857,6 +857,10 @@ fn full_fits(m: &MatrixModel, rows: (usize, usize), column: &str, cw: f32, cx: &
     })
 }
 
+pub(super) fn cell_opacity(ramp: crate::Ramp, cx: &Ctx<'_>) -> f32 {
+    if ramp == crate::Ramp::Diverging { cx.styles.heat_matrix.diverging_opacity } else { 1.0 }
+}
+
 fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>, compact: bool, cx: &Ctx<'_>) -> Option<((f32, ShapedText, Color), String)> {
     let st = &cx.styles.heat_matrix;
     if rect.width() < st.cell_text_min_width || rect.height() < st.cell_text_min_height {
@@ -875,7 +879,9 @@ fn cell_label(cf: &CellFacts<'_>, look: &CellLook, rect: Rect, frame: &Frame<'_>
         return None;
     };
     let fill: Color = cx.tokens.ramp(legend::kind_of(frame.census.span.ramp)).at(t.from).into();
-    let ink = readable_on(fill, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
+    let ground = cx.ink(scene_style::ColourRole::SurfaceCanvas);
+    let shade = widget_core::ctx::mix(ground, fill, cell_opacity(frame.census.span.ramp, cx));
+    let ink = readable_on(shade, cx.ink(st.fill_ink_light), cx.ink(st.fill_ink_dark));
     let shaped = cx.shape(&text, font, None);
     let tx = (rect.x0 + f32::midpoint(rect.width(), -shaped.width)).round();
     Some(((tx, shaped, ink), text))
@@ -932,11 +938,11 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let shown = rf.margin_shown().unwrap_or(Shown::Exact);
         let text = margin_text(m, i, g.margin_compact, cx).map(|s| {
             let t = cx.fit_whole(&s, st.margin_font, fits(r.width() - g.rest));
-            (r.x1 - t.width, t)
+            (r.x0 + g.rest, t)
         });
         let rest = rest_text(m, i, g.margin_compact, cx).filter(|_| g.rest > 0.0).map(|(s, _)| {
             let t = cx.fit_whole(&s, st.margin_font, fits(g.rest - st.margin_gap));
-            (r.x0 + g.rest - t.width, t)
+            (r.x0, t)
         });
         PlacedMargin { text, rest, shown }
     });
@@ -1104,6 +1110,29 @@ fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, p
     Some(Box::new(Drilled { model: m, layout }))
 }
 
+fn active_targets(model: &MatrixModel) -> Option<MatrixModel> {
+    let absent = model.rows.column(col::ABSENT)?;
+    let mut targets = std::collections::HashSet::new();
+    for row in model.rows.rows() {
+        if !matches!(row.cells[absent].entry(), Some(crate::matrix::model::Entry::Value(Value::Zero | Value::NotApplicable(_)))) {
+            return None;
+        }
+        for cell in &row.cells {
+            targets.extend(cell.entries().iter().map(|(key, _)| key.as_ref()));
+            targets.extend(cell.facts().iter().map(|(key, _)| key.as_ref()));
+            targets.extend(cell.parts().iter().map(|(key, _)| key.as_ref()));
+        }
+    }
+    if targets.is_empty() || targets.len() >= model.columns.len() {
+        return None;
+    }
+    let mut columns = Table::new(model.columns.columns().to_vec());
+    for row in model.columns.rows().iter().filter(|r| targets.contains(r.key.as_str())) {
+        columns.push(row.key.clone(), row.cells.clone()).ok()?;
+    }
+    Some(MatrixModel { columns, ..model.clone() })
+}
+
 pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
     let st = &cx.styles.heat_matrix;
     let mut previous = match previous {
@@ -1120,7 +1149,9 @@ pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSta
     let seen_rows: Option<std::collections::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.order.iter().cloned().collect());
     let seen_columns: Option<std::collections::HashSet<Arc<str>>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.model(p.model).columns.rows().iter().map(|r| r.key.0.clone()).collect());
     let held_order = state.order.as_ref().and_then(|o| reordered(model, o)).or_else(|| previous.as_ref().filter(|_| !state.dragging()).and_then(|p| held_ties(model, &p.layout.order, p.layout.geo.margin_compact, cx)));
-    let shown = held_order.map(Arc::new);
+    let sparse = (body.width() < cx.styles.frame.compact_width && model.spec.0.axes.is_some() && model.spec.0.margin.is_none())
+        .then(|| active_targets(held_order.as_ref().unwrap_or(model))).flatten();
+    let shown = sparse.or(held_order).map(Arc::new);
     let base = shown.as_deref().unwrap_or(model);
     let fresh = |m: &MatrixModel| (Sums::of(m, cx), false);
     let reuse = shown.is_none() && !state.dragging() && previous.as_ref().is_some_and(|p| p.layout.shown.is_none() && same_keys(&p.model.columns, &model.columns));
@@ -1186,11 +1217,11 @@ pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSta
     let columns = place_columns(m, &geo, &slots, cx);
     let margin_head = geo.margin.zip(m.spec.0.margin.as_ref()).map(|(r, mg)| {
         let t = cx.fit_whole(&mg.header, st.head_font, fits(r.width() - geo.rest));
-        (r.x1 - t.width, t)
+        (r.x0 + geo.rest, t)
     });
     let rest_head = geo.margin.zip(m.spec.0.margin.as_ref().and_then(|mg| mg.rest.as_deref())).filter(|_| geo.rest > 0.0).map(|(r, rest)| {
         let t = cx.fit_whole(rest, st.head_font, fits(geo.rest - st.margin_gap));
-        (r.x0 + geo.rest - t.width, t)
+        (r.x0, t)
     });
     let axes = axis_words(m, &geo, cx);
     let shortened = !slots.iter().all(|&(c, _)| full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx));

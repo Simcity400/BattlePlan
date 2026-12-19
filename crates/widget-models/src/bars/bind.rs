@@ -53,6 +53,7 @@ pub struct Bind {
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
+    pub sample: Option<&'static widget_data::tooltip::SampleCount>,
     pub readout: Option<Arc<str>>,
     pub readout_note: Option<Arc<str>>,
     pub readout_header: Option<Arc<str>>,
@@ -95,6 +96,7 @@ impl Bind {
             only: None,
             detail: None,
             facts: Vec::new(),
+            sample: None,
             readout: None,
             readout_note: None,
             readout_header: None,
@@ -428,7 +430,7 @@ fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Filtered>, BindEr
         let mut cells: Vec<Cell> = row.cells.iter().cloned().collect();
         let mut left = value_of(&cells[w]);
         for &c in &hidden {
-            left = left.difference(&value_of(&cells[c])).unwrap_or_else(|_| Value::NotRecorded(Reason::new(HIDDEN_OVERFLOW).expect("fixed reason")));
+            left = parts::subtract(&left, &value_of(&cells[c]));
             cells[c] = Cell::Value(Value::Zero);
         }
         cells[w] = Cell::Value(left);
@@ -436,8 +438,6 @@ fn without_hidden(bind: &Bind, table: &Table) -> Result<Option<Filtered>, BindEr
     }
     Ok(Some(Filtered { table: shown, named }))
 }
-
-const HIDDEN_OVERFLOW: &str = "The figures left after hiding parts could not be summed.";
 
 pub fn project_population(bind: &Bind, table: &Table, population: &Population, hour: i32) -> Result<Valid<BarsModel>, BindError> {
     let shown = without_hidden(bind, table)?;
@@ -670,7 +670,6 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     }
     builder.axis(bind.axis);
     builder.legend(bind.legend);
-    builder.hidden(&bind.hidden);
     if let Some(kept) = &bind.kept {
         builder.kept(kept.clone());
     }
@@ -715,6 +714,8 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         }
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
+    model.spec.0.sample = bind.sample;
+    model.spec.0.hidden = Arc::from(bind.hidden.as_slice());
     model.spec.0.top = bind.top.filter(|&t| t > 0 && bind.only.is_none());
     if let Some(filtered) = &shown {
         model.spec.0.named_parts = Arc::clone(&filtered.named);

@@ -2933,7 +2933,7 @@ impl Shell {
     }
 
     pub(crate) fn hover_lines(&self) -> Option<(widget_core::Tooltip, Vec<(String, String)>)> {
-        let (tip, ..) = self.tooltips().into_iter().next()?;
+        let (tip, ..) = self.tooltips().into_iter().find(|(tip, ..)| tip.adds())?;
         let lines = self.chrome.card_printed(&tip);
         Some((tip, lines))
     }

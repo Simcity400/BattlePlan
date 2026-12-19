@@ -71,6 +71,7 @@ pub enum Mark {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Geometry {
     pub compact: bool,
+    pub stacked: bool,
     pub label: (f32, f32),
     pub plot: (f32, f32),
     pub outcome: Option<(f32, f32)>,
@@ -116,6 +117,7 @@ pub struct Placed {
     pub depth: u32,
     pub place: (u32, u32),
     pub spans_plot: bool,
+    pub run_offset: f32,
     pub flags: (bool, bool, Option<bool>),
     pub head: Vec<Mark>,
     pub head_stamp: Stamp,
@@ -432,11 +434,12 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
         () if roomy(labels.titled) => (labels.titled, true),
         () => (labels.stacked, false),
     };
-    let label_w = widget_core::fit::label_beside(w - st.plot_gap, wanted(desired_label, if compact { st.label_min } else { st.label_width }), keep);
+    let stacked = w < cx.styles.frame.compact_width && labels.stacked.is_some();
+    let label_w = if stacked { w } else { widget_core::fit::label_beside(w - st.plot_gap, wanted(desired_label, if compact { st.label_min } else { st.label_width }), share) };
     let has_outcome = !compact && w >= st.outcome_min_width && any_outcome;
     let outcome_w = if has_outcome { widget_core::fit::label_beside(w - label_w - st.plot_gap - st.outcome_gap, wanted(desired_outcome, st.outcome_width), cx.styles.frame.named_time_plot_least) } else { 0.0 };
     let has_outcome = has_outcome && outcome_w >= st.label_min;
-    let plot0 = body.x0 + label_w + st.plot_gap;
+    let plot0 = if stacked { body.x0 } else { body.x0 + label_w + st.plot_gap };
     let plot1 = (body.x1 - if has_outcome { outcome_w + st.outcome_gap } else { 0.0 }).max(plot0 + st.plot_min);
     let outcome = has_outcome.then(|| (plot1 + st.outcome_gap, body.x1));
     let mut y = body.y0;
@@ -455,12 +458,15 @@ fn geometry_for(full: Rect, compact: bool, any_outcome: bool, (legend_entries, p
     let axis = Rect::new(body.x0, (body.y1 - st.axis_height).max(y), body.x1, body.y1);
     let rows_top = y + st.top_pad;
     let viewport = (axis.y0 - rows_top).max(0.0);
-    Geometry { compact, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport, names: (FlagSet::Named, FlagSet::Named), alone: Arc::from([]), inline }
+    Geometry { compact, stacked, label: (body.x0, body.x0 + label_w), plot: (plot0, plot1), outcome, legend, placed, top: y, axis, rows_top, viewport, names: (FlagSet::Named, FlagSet::Named), alone: Arc::from([]), inline }
 }
 
 impl Geometry {
     fn opening(self, lines: &[Line], body: Rect, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.timeline;
+        if self.stacked {
+            return self;
+        }
         let Some(first) = lines.first().filter(|_| self.top <= body.y0) else { return self };
         let two = !first.heading && !first.inline && !self.compact && first.height > st.lane_height_compact;
         let mid = f32::midpoint(first.height, 0.0);
@@ -745,6 +751,7 @@ fn lines(model: &TimelineModel, state: &TimelineState, (compact, every): (bool, 
         let kind = kind_of(row).unwrap_or(Kind::Lane);
         let height = match kind {
             Kind::Heading => st.heading_height,
+            Kind::Group if cell(L::Sub).text().is_some() => st.lane_height,
             _ if compact || cell(L::Sub).text().is_none() => st.lane_height_compact,
             _ => st.lane_height,
         };
@@ -797,9 +804,20 @@ pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &Timel
         None => Index::build(model),
     };
     let laid = |every: bool| {
-        let (lines, vis, extent, any_outcome, places) = self::lines(model, state, (compact, every), cx);
+        let (mut lines, vis, mut extent, any_outcome, places) = self::lines(model, state, (compact, every), cx);
         let desired = (desired_label_width(model, &lines, &index, compact, cx), desired_outcome_width(model, &lines, compact, cx));
         let geo = geometry_for(body, compact, any_outcome, (&entries, model.spec.0.placed), desired, cx);
+        if geo.stacked {
+            extent = 0.0;
+            for line in &mut lines {
+                line.top = extent;
+                let row = &model.lanes.rows()[line.index];
+                if !line.heading && (kind_of(row) != Some(Kind::Group) || !index.runs(&row.key).is_empty()) {
+                    line.height += cx.styles.timeline.heading_height;
+                }
+                extent += line.height;
+            }
+        }
         (lines, vis, extent, places, geo)
     };
     let opened = state.expanded.then(|| laid(true)).filter(|(lines, _, _, _, geo)| inlined(model, lines, geo, cx) <= geo.viewport);
@@ -811,8 +829,8 @@ pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &Timel
     let tall = geo.rows_top - body.y0 + extent + cx.styles.timeline.axis_height + (body.y1 - geo.axis.y1);
     let label = geo.label.1 - geo.label.0;
     let outcome = geo.outcome.map_or(0.0, |(x0, x1)| x1 - x0 + cx.styles.timeline.outcome_gap);
-    let lane = label.max(frame.named_time_plot_least);
-    let natural = widget_core::natural::Natural::size((label + cx.styles.timeline.plot_gap + lane + outcome).ceil(), tall).stretching(true);
+    let width = if geo.stacked { label.max(frame.named_time_plot_least) } else { label + cx.styles.timeline.plot_gap + label.max(frame.named_time_plot_least) + outcome };
+    let natural = widget_core::natural::Natural::size(width.ceil(), tall).stretching(true);
     let extent = {
         let mut tops: Vec<(f32, f32)> = lines.iter().map(|l| (l.top, l.height)).collect();
         let (extent, _) = widget_core::list::stack(&mut tops, extent, geo.viewport, frame.row_tighten);
@@ -823,7 +841,7 @@ pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &Timel
     };
     let (named, alone, paired) = names_beside_flags(model, &lines, &geo, cx);
     let geo = Geometry { names: (named, paired), alone, ..geo.fitted(extent, cx) };
-    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series && p.layout.alike == alike).map(|p| Prior { model: p.model, layout: p.layout });
+    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series && p.layout.alike == alike && p.model.spec.0.hidden == model.spec.0.hidden).map(|p| Prior { model: p.model, layout: p.layout });
     let room = Room { width: geo.plot.1 - geo.plot.0, pad: cx.styles.timeline.event_size };
     let window = shown(model, state.zoom.as_ref(), room);
     let next_window = next.map(|n| shown(n, state.zoom.as_ref(), room));
@@ -920,7 +938,8 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
     let mut lane = facts::lane(t, line.index);
     let spans_plot = lane.kind == Kind::Heading || (lane.kind == Kind::Group && c.index.runs(&key).is_empty());
     let lane_row = prior.and_then(|p| p.model.lanes.position(&key).map(|j| (p, j)));
-    let head_kept = match (&before, lane_row) {
+    let run_offset = if c.geo.stacked && !spans_plot { (line.height - c.cx.styles.timeline.heading_height).max(0.0) } else { 0.0 };
+    let head_kept = !c.geo.stacked && match (&before, lane_row) {
         (Some(b), Some((p, j))) => {
             let context = b.flags == fl && b.height == line.height && b.index == line.index && b.depth == line.depth && b.place == (line.place, c.places) && b.spans_plot == spans_plot && (b.top > 0.0) == (line.top > 0.0);
             row_stamp((t, line.index), Some(((&p.model.lanes, j), b.head_stamp)), None, context) == b.head_stamp
@@ -936,7 +955,8 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
         kind: lane.kind,
         depth: line.depth,
         place: (line.place, c.places),
-        spans_plot,
+        spans_plot: spans_plot || c.geo.stacked,
+        run_offset,
         flags: fl,
         head: Vec::new(),
         head_stamp: Stamp::fresh(),
@@ -964,7 +984,8 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
             p.spoken = std::mem::take(&mut b.spoken);
         }
         None => {
-            let (marks, unshown, spoken) = head_marks(c, line, lane.clone(), fl);
+            let head = if run_offset > 0.0 { Line { height: run_offset, ..*line } } else { *line };
+            let (marks, unshown, spoken) = head_marks(c, &head, lane.clone(), fl);
             p.head = marks;
             p.unshown = unshown;
             p.spoken = spoken;
@@ -972,7 +993,8 @@ fn place(c: &Context<'_, '_>, line: &Line, prior: Option<&Prior<'_>>, before: Op
     }
     lane.unshown = p.unshown.clone();
     if lane.kind != Kind::Heading {
-        place_runs(c, line, &lane, prior.filter(|_| lane_same), before, &mut p);
+        let plot = Line { height: line.height - run_offset, ..*line };
+        place_runs(c, &plot, &lane, prior.filter(|_| lane_same), before, &mut p);
     }
     p
 }
@@ -1013,6 +1035,35 @@ fn alone(marks: &mut [Mark], at: Option<usize>) {
     }
 }
 
+fn run_caption(c: &Context<'_, '_>, lane: &LaneFacts<'_>, marks: &mut Vec<Mark>, x: f32, right: f32, mid: f32) {
+    let list = &c.state.list;
+    let selected = list.hover.iter().chain(list.focus.iter().filter(|_| list.keyboard)).find_map(|t| match t {
+        TimelineTarget::Run(k, run) if k == lane.key => Some(run),
+        _ => None,
+    });
+    let runs = c.index.runs(lane.key);
+    let current = runs.iter().filter_map(|k| c.model.runs.row(k).and_then(|r| facts::run(c.model, r)))
+        .filter(|r| r.start < c.window.end && r.end.is_none_or(|end| end >= c.window.start) && !hidden_paint(c.model, r.paint))
+        .filter(|r| r.label.is_some() && (Some(r.key) == selected || r.tone != Some(Tone::Outline)))
+        .max_by_key(|r| (Some(r.key) == selected, r.start));
+    let Some(run) = current else { return };
+    let Some(label) = run.label.filter(|s| *s != lane.name) else { return };
+    let cx = c.cx;
+    let st = &cx.styles.timeline;
+    let name = said(label, facts::NAME);
+    let date = cx.shape(&widget_core::date::format_day(run.start), st.sub_font, None);
+    let mut end = right;
+    if run.since == Since::Seen && date.width + st.media_gap + cx.text.width(&name.drawn, &cx.ty(st.sub_font)) <= right - x {
+        let y = baseline(mid - st.bar_height, st.bar_height + st.bar_height, &date);
+        end -= date.width;
+        marks.push(Mark::Text { origin: Tween::from(Point::new(end.round(), y)), text: date, ink: cx.ink(st.sub_ink) });
+        end -= st.media_gap;
+    }
+    if end > x {
+        words(marks, (x, end - x, mid), label, facts::NAME, st.sub_font, cx.ink(st.sub_ink), (false, FlagSet::Named), c);
+    }
+}
+
 fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bool, bool, Option<bool>)) -> (Vec<Mark>, Vec<Arc<str>>, (String, String, String)) {
     let cx = c.cx;
     let st = &cx.styles.timeline;
@@ -1026,11 +1077,14 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let (x0, x1) = (c.geo.label.0, c.geo.plot.1.max(geo.outcome.map_or(geo.plot.1, |o| o.1)));
     let spans_plot = lane.kind == Kind::Heading || (lane.kind == Kind::Group && c.index.runs(lane.key).is_empty());
     let right = if spans_plot { geo.outcome.map_or(x1, |o| o.0 - st.outcome_gap) } else { geo.label.1 };
-    let band = Rect::new(x0, 0.0, x1, h);
+    let stacked = geo.stacked && !spans_plot;
+    let band = Rect::new(x0, 0.0, x1, h + if stacked { st.heading_height } else { 0.0 });
     if hovered {
         m.push(Mark::Band(band));
+    } else if lane.kind == Kind::Group {
+        m.push(Mark::Rect { rect: Tween::from(band), radius: st.icon_radius, ink: faded(cx.ink(st.group_divider), st.lighter_opacity) });
     }
-    let right = if cue_width(&c.model.lanes.rows()[line.index], cx) > 0.0 {
+    let right = if (hovered || focused) && cue_width(&c.model.lanes.rows()[line.index], cx) > 0.0 {
         let (cue, ink) = widget_core::paint::drill_cue(cx);
         m.push(Mark::Text { origin: Tween::from(Point::new((right - cue.width).round(), widget_core::ctx::baseline(0.0, h, &cue))), text: cue, ink });
         right - cue_width(&c.model.lanes.rows()[line.index], cx)
@@ -1045,6 +1099,9 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         m.push(Mark::Ring { rect: band });
     }
     let mut x = geo.label.0 + st.indent * line.depth as f32;
+    if line.depth > 0 && lane.flag.is_some() {
+        x += st.media_gap;
+    }
     let mut toggle = None;
     if let Some(is_open) = open {
         let cxm = x + f32::midpoint(0.0, st.chevron_width);
@@ -1073,6 +1130,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         *x += size.0 + st.media_gap;
     };
     let mut names = Vec::new();
+    let media_x = x;
     let flag_at = lane.flag.is_some().then_some(m.len());
     if let Some(a) = lane.flag {
         picture(&mut m, &mut x, a, (st.flag_w, st.flag_h), widget_core::art::flag_radius(c.cx), "art", &mut names);
@@ -1092,14 +1150,21 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
     let heading = lane.kind == Kind::Heading;
     let outcome_said = lane.outcome.filter(|_| geo.outcome.is_some());
     let sub = lane.sub.filter(|s| outcome_said.is_none_or(|o| o != *s));
-    let two = !heading && !line.inline && sub.is_some() && !geo.compact && h > st.lane_height_compact;
-    let (font, ink) = if heading { (st.heading_font, cx.ink(st.heading_ink)) } else { (st.name_font, cx.ink(st.name_ink)) };
+    let two = !heading && !line.inline && sub.is_some() && h > st.lane_height_compact;
+    let (font, ink) = match lane.kind {
+        Kind::Heading => (st.heading_font, cx.ink(st.heading_ink)),
+        Kind::Group => (scene_style::TypeRole::BodyStrong, cx.ink(st.name_ink)),
+        _ => (st.name_font, cx.ink(st.name_ink)),
+    };
     let sub_said = sub.filter(|_| two).map(|s| said(s, facts::DETAIL)).filter(|f| !f.look.is_missing());
-    let sub_x = x + if lane.sub_icon.is_some() && x + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
+    let compact_group = lane.kind == Kind::Group && lane.flag.is_some() && sub_said.as_ref().is_some_and(|s| cx.text.width(&s.drawn, &cx.ty(st.sub_font)) > right - x);
+    let sub_start = if compact_group { media_x } else { x };
+    let sub_x = sub_start + if lane.sub_icon.is_some() && sub_start + st.sub_icon_size <= right { st.sub_icon_size + st.pair_gap } else { 0.0 };
     let (name_line, sub_line) = (cx.ty(font).line_height, cx.ty(st.sub_font).line_height);
     let sub_lines = sub_said.as_ref().map(|f| cx.wrap_within(&f.drawn, st.sub_font, (right - sub_x).max(0.0), ((h - name_line) / sub_line).floor() as usize)).unwrap_or_default();
     let titled = lane.kind == Kind::Group;
-    let set = if c.geo.alone.binary_search(&line.index).is_ok() { FlagSet::Bare } else { c.geo.names.0 };
+    let member = line.depth > 0 && lane.pair.is_none() && cx.names && lane.flag.is_some_and(widget_core::Art::is_flag);
+    let set = if member { FlagSet::Named } else if c.geo.alone.binary_search(&line.index).is_ok() { FlagSet::Bare } else { c.geo.names.0 };
     let unnamed = !titled && lane.flag.is_some_and(widget_core::Art::is_flag) && !set.named();
     let name_line = if unnamed { 0.0 } else { name_line };
     let (name_mid, sub_mid) = match sub_lines.len() {
@@ -1111,6 +1176,9 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
     };
     let room = (right - x).max(0.0);
+    if compact_group && let Some(Mark::Art { rect, .. }) = flag_at.and_then(|i| m.get_mut(i)) {
+        *rect = Rect::from_size(rect.x0, (name_mid - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
+    }
     let sep_font = cx.ty(st.sub_font);
     let sep_w = cx.text.width("\u{2013}", &sep_font);
     let flag2 = if lane.pair_flag.is_some() { st.flag_w + st.media_gap } else { 0.0 };
@@ -1128,7 +1196,15 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         }
         None => (room, false),
     };
-    let (end, shown) = words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, (!titled && lane.flag.is_some_and(widget_core::Art::is_flag), set), c);
+    let (end, shown) = if member && let Some(name) = lane.name.text() {
+        let text = cx.fit_label(name.as_str(), font, name_room);
+        let y = baseline(name_mid - st.bar_height, st.bar_height + st.bar_height, &text);
+        let end = x + text.width;
+        m.push(Mark::Text { origin: Tween::from(Point::new(x.round(), y)), text, ink });
+        (end, Shown::of(said(lane.name, facts::NAME).look))
+    } else {
+        words(&mut m, (x, name_room, name_mid), lane.name, facts::NAME, font, ink, (!titled && lane.flag.is_some_and(widget_core::Art::is_flag), set), c)
+    };
     shows(&mut m, "name", shown);
     if end <= x {
         alone(&mut m, flag_at);
@@ -1163,6 +1239,9 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
             line_end = pair_end;
         }
     }
+    if stacked && !two && lane.kind == Kind::Lane && lane.flag.is_none() && lane.icon.is_none() {
+        run_caption(c, &lane, &mut m, line_end + st.media_gap, right, mid);
+    }
     if line.inline && let Some(s) = sub {
         let mut sx = line_end + st.media_gap;
         if let Some(a) = lane.sub_icon {
@@ -1180,7 +1259,7 @@ fn head_marks(c: &Context<'_, '_>, line: &Line, mut lane: LaneFacts<'_>, fl: (bo
         shows(&mut m, "sub", shown);
     }
     if two && let Some(s) = sub {
-        let mut sx = x;
+        let mut sx = sub_start;
         if let Some(a) = lane.sub_icon {
             let size = st.sub_icon_size;
             if sx + size <= right {
@@ -1287,7 +1366,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         p.cache = caches;
         return;
     };
-    let items = items(&facts_list, scale, m_end(c));
+    let items = items(m, &facts_list, scale, m_end(c));
     let (done, live): (Vec<&Item<'_>>, Vec<&Item<'_>>) = items.iter().partition(|it| !it.open);
     let mut reach = i32::MIN;
     let mut before_end = Vec::with_capacity(items.len());
@@ -1453,7 +1532,7 @@ fn run_art(c: &Context<'_, '_>, line: &Line, it: &Item<'_>) -> Option<RunArt> {
 fn run_point(c: &Context<'_, '_>, line: &Line, lane: &RowKey, it: &Item<'_>) -> Option<RunPoint> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
-    let first = it.facts.first().filter(|f| !hidden_paint(c.model, f.paint))?;
+    let first = it.facts.first()?;
     let mid = f32::midpoint(0.0, line.height);
     let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
     let (fill, edge) = match drawn(c.series, first.paint) {
@@ -1525,10 +1604,11 @@ fn spread_points(c: &Context<'_, '_>, points: &mut [RunPoint]) {
     }
     for (k, p) in points.iter_mut().enumerate() {
         let to = at[k] - xs[k];
-        if to != 0.0 {
-            for mark in &mut p.marks {
-                if let Mark::Diamond { centre, .. } = mark {
-                    centre.x = to;
+        for mark in &mut p.marks {
+            if let Mark::Diamond { centre, half, .. } = mark {
+                centre.x = to;
+                if k >= start && k < end {
+                    *half = half.min(f32::midpoint((step - st.mark_stroke).max(st.mark_stroke), 0.0));
                 }
             }
         }
@@ -1539,9 +1619,12 @@ fn continues(c: &Context<'_, '_>, it: &Item<'_>) -> bool {
     c.next.is_none_or(|n| it.facts.first().is_some_and(|f| n.runs.row(f.key).and_then(|r| facts::run(n, r)).is_some_and(|g| facts::same_run(f, &g) && (g.end.is_none() || g.end == Some(n.hour)))))
 }
 
-fn items<'a>(runs: &[RunFacts<'a>], scale: Scale, now: i32) -> Vec<Item<'a>> {
+fn items<'a>(model: &TimelineModel, runs: &[RunFacts<'a>], scale: Scale, now: i32) -> Vec<Item<'a>> {
     let mut out: Vec<Item<'a>> = Vec::new();
     for (k, f) in runs.iter().enumerate() {
+        if hidden_paint(model, f.paint) {
+            continue;
+        }
         let end = f.end.map_or(now, |e| e.saturating_add(1));
         if let Some(prev) = out.last_mut()
             && !prev.open
@@ -1690,13 +1773,16 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     }
     let h = line.height;
     let mid = f32::midpoint(0.0, h);
-    let bar_h = if lane.kind == Kind::Group { st.group_rule_height } else { st.bar_height };
+    let bar_h = if lane.kind == Kind::Group {
+        st.group_rule_height
+    } else if line.depth > 0 && lane.flag.is_some() {
+        f32::midpoint(st.bar_height, st.group_rule_height).round()
+    } else {
+        st.bar_height
+    };
     let y0 = (mid - f32::midpoint(bar_h, 0.0)).round();
     let y1 = y0 + bar_h;
     let first = it.facts.first().expect("an item holds a run");
-    if hidden_paint(c.model, first.paint) {
-        return;
-    }
     let last = it.facts.last().expect("an item holds a run");
     let subject: Arc<str> = Arc::from(lane.key.as_str());
     let ink = tone_ink(c, lane.kind, it, first);
@@ -1878,7 +1964,7 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
         if it.shape != Shape::Bar {
             continue;
         }
-        if !continues(c, it) || hidden_paint(c.model, it.facts.first().and_then(|f| f.paint)) {
+        if !continues(c, it) {
             continue;
         }
         let base = ink_of(drawn(c.series, it.facts.first().and_then(|f| f.paint)), cx);
@@ -1991,7 +2077,7 @@ fn playhead_marks(c: &Context<'_, '_>, chip: Option<&DateChip>, placed: &[Placed
             if top < y {
                 out.push(line(top, y));
             }
-            top = top.max(y + row.height);
+            top = top.max(y + if row.run_offset > 0.0 { row.run_offset } else { row.height });
         }
     }
     if top < bottom {

@@ -239,7 +239,10 @@ fn columns(l: &MatrixLayout, c: &Clips, cx: &Ctx<'_>, out: &mut Out<MatrixTarget
 fn cell_style(look: &CellLook, l: &MatrixLayout, radius: f32, cx: &Ctx<'_>) -> Option<RectStyle> {
     let st = &cx.styles.heat_matrix;
     match look {
-        CellLook::Ramp { t, .. } => Some(RectStyle::paint(Paint::Ramp { ramp: ramp_id(ramp_kind(l)), t: *t, alpha: 1.0 }).radius(radius)),
+        CellLook::Ramp { t, .. } => {
+            let alpha = super::layout::cell_opacity(l.census.span.ramp, cx);
+            Some(RectStyle::paint(Paint::Ramp { ramp: ramp_id(ramp_kind(l)), t: *t, alpha }).radius(radius))
+        }
         CellLook::Fill(colour) => Some(RectStyle::fill(*colour).radius(radius)),
         CellLook::Track => Some(RectStyle::fill(cx.ink(st.track_ground)).radius(radius)),
         CellLook::Missing => Some(RectStyle::fill(cx.ink(cx.styles.missing.hatch_ground)).radius(radius)),
@@ -397,6 +400,14 @@ fn over(model: &MatrixModel, l: &MatrixLayout, state: &MatrixState, c: &Clips, c
         if let Some(y) = y {
             enter(out, "heads", c.cells);
             out.b.rect(Key::of(("heat-matrix", "lit-row")), Rect::new(c.cells.x0, y, c.cells.x1, y + g.ch), &band);
+        }
+        if let MatrixTarget::Cell(row, column) = t
+            && let Some(rect) = cell_rect(row, column)
+            && !state.list.keyboard
+        {
+            enter(out, "cells", c.cells);
+            let ring = RectStyle::fill(Color::TRANSPARENT).radius(cell_radius(cx)).stroke(st.hover_stroke, cx.ink(st.name_ink));
+            out.b.rect(Key::of(("heat-matrix", "lit-cell")), rect, &ring);
         }
     }
     if state.list.keyboard

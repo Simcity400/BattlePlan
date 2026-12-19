@@ -146,9 +146,6 @@ fn hour_value(cell: &Cell) -> Option<Value> {
 
 fn tips(cells: &[Cell]) -> Vec<TipLine> {
     let mut tips = Vec::new();
-    if let Cell::Int(_) = cells[log::FACTORIES] {
-        tips.push(TipLine::text(FACTORIES, factories(cells)));
-    }
     if let Some(started) = hour_value(&cells[log::DATE]) {
         tips.push(TipLine::value(STARTED, started, Format::Date));
     }
@@ -214,6 +211,10 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
         let item = match &cells[log::ART] {
             Cell::Art(art) if artwork => Who::new(text(&cells[log::BUILDING])).art(art.clone()),
             _ => Who::new(text(&cells[log::BUILDING])),
+        };
+        let item = match text(&cells[log::PLACE]).text() {
+            Some(place) => item.note(place.as_str()),
+            None => item,
         };
         let (word, muted) = status(&cells[log::STATUS]);
         let r = t

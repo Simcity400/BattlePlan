@@ -234,7 +234,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
         Err(_) => (Some(Rect::new(x.0, top, x.1, top + d.row)), top + d.row),
         Ok(branches) => {
             let widest = branches.iter().map(|b| b.upgrades.len()).max().unwrap_or(0).max(1);
-            let tally = (size == Size::Standard).then_some(st.tally_width);
+            let tally = (size != Size::Wide).then_some(st.tally_width);
             let x1 = tally.map_or(x.1, |w| x.1 - w - st.tally_gap);
             let x0 = (x.0 + d.label + st.label_gap).min(x1 - d.medallion).max(x.0);
             let room = (x1 - x0).max(0.0);
@@ -250,7 +250,7 @@ pub fn layout(model: &UpgradesModel, next: Option<&UpgradesModel>, state: &Upgra
             let mut row_top = top;
             for (b, branch) in branches.iter().enumerate() {
                 let height = branch.upgrades.len().div_ceil(columns).max(1) as f32 * d.row;
-                let below = st.level_height;
+                let below = if size == Size::Wide { st.level_height } else { 0.0 };
                 let slots = (0..branch.upgrades.len())
                     .map(|u| {
                         let line = row_top + (u / columns) as f32 * d.row;

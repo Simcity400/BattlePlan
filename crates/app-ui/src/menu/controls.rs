@@ -92,6 +92,16 @@ pub struct RowState<'a> {
     pub availability: Availability<'a>,
 }
 
+impl RowState<'_> {
+    pub fn choice(selected: bool) -> Self {
+        Self { selected, check: true, ..Self::default() }
+    }
+
+    pub fn label_role(self) -> TypeRole {
+        scene::row_font(self.selected)
+    }
+}
+
 fn sense(availability: Availability<'_>, open: Sense) -> Sense {
     if availability.open() { open } else { Sense::hover() }
 }
@@ -375,18 +385,22 @@ impl Menu<'_> {
         let out = super::popover(&ctx, &self.kit, config, |m| {
             let query_id = id.with("find");
             let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
+            let mut typing = false;
             if let Some(name) = marks.find {
-                let field = m.field(query_id.with("field"), &mut query, name, name, Some(Icon::Search));
+                let field = m.search_field(query_id.with("field"), &mut query, name).field;
                 m.scope.autofocus(&field);
+                typing = field.has_focus();
                 ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
                 m.space(c.picker_search_margin_bottom);
             }
             let wanted = query.trim().to_lowercase();
             let mut ids = Vec::new();
+            let mut matched = false;
             for (at, (value, name)) in options.iter().enumerate() {
                 if !wanted.is_empty() && !name.to_lowercase().contains(&wanted) {
                     continue;
                 }
+                matched = true;
                 let warn = marks.warn.iter().find(|(held, _)| *held == at).map(|(_, why)| *why);
                 let availability = marks.held.iter().find(|(held, _)| *held == at).map_or(Availability::Open, |(_, why)| Availability::Held(why));
                 let response = m.choice_row(id.with(("option", at)), name, value == current, warn, availability);
@@ -406,7 +420,12 @@ impl Menu<'_> {
                     m.rule();
                 }
             }
-            kit_ui::menu_keys(&m.ctx(), &ids);
+            if !matched && !wanted.is_empty() {
+                m.note(kit_ui::picker::NO_MATCHING_CHOICES);
+            }
+            if !typing || ctx.input(|input| input.key_pressed(egui::Key::ArrowDown) || input.key_pressed(egui::Key::ArrowUp)) {
+                kit_ui::menu_keys(&ctx, &ids);
+            }
         });
         self.scope.child(&ctx, &out);
         if out.closed {
@@ -456,7 +475,7 @@ impl Menu<'_> {
 
     pub fn menu_row<R>(&mut self, id: Id, state: &RowState<'_>, style: Style, f: impl FnOnce(&mut Self, &Response) -> R) -> (Response, R) {
         let RowState { selected, danger, check, availability } = *state;
-        let (response, inner) = self.hit(id, Look::Row { checked: selected && !check, danger }, sense(availability, Sense::click()), style, |m, response| {
+        let (response, inner) = self.hit(id, Look::Row { checked: selected, danger }, sense(availability, Sense::click()), style, |m, response| {
             let inner = f(m, response);
             if check {
                 m.check(selected);
@@ -479,9 +498,9 @@ impl Menu<'_> {
     pub fn choice_row(&mut self, id: Id, label: &str, chosen: bool, warn: Option<&str>, availability: Availability<'_>) -> Response {
         let c = self.kit.c;
         let style = Style { min_size: Size { width: auto(), height: length(self.kit.menu.row_height) }, padding: pad(self.kit.menu.pad_x, self.kit.menu.pad_y), ..row(self.kit.menu.gap) };
-        let state = RowState { selected: chosen, danger: false, check: true, availability };
+        let state = RowState { availability, ..RowState::choice(chosen) };
         let (response, ()) = self.menu_row(id, &state, style, |m, _| {
-            m.label(label, TypeRole::Body, c.row_ink, !availability.open());
+            m.label(label, state.label_role(), c.row_ink, !availability.open());
             if warn.is_some() {
                 let dot = c.calendar_dot_size;
                 m.add(centred(fixed(dot, dot)), Kind::Shape { fill: Some(c.warning_ink), line: None, radius: f32::midpoint(dot, 0.0), corners: scene_marks::Corners::ROUND });
@@ -527,7 +546,7 @@ impl Menu<'_> {
                 (_, None) => {}
             }
             let title = if item.danger { c.negative_ink } else { c.row_ink };
-            m.label(item.label, TypeRole::Body, title, item.disabled);
+            m.label(item.label, state.label_role(), title, item.disabled);
             if let Some(hint) = shown {
                 m.text(hint, TypeRole::Label, c.overlay_quiet_ink);
             }
@@ -950,11 +969,20 @@ impl Menu<'_> {
     }
 
     pub fn search(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, hint: Option<app_state::keys::Chord>) -> Search {
+        let look = Look::Search { holding: !text.is_empty() };
+        self.search_control(id, text, name, placeholder, hint, look)
+    }
+
+    pub fn search_field(&mut self, id: Id, text: &mut String, name: &str) -> Search {
+        self.search_control(id, text, name, name, None, Look::Field)
+    }
+
+    fn search_control(&mut self, id: Id, text: &mut String, name: &str, placeholder: &str, hint: Option<app_state::keys::Chord>, look: Look) -> Search {
         let c = self.kit.c;
         let hit = id.with("search");
         let holding = !text.is_empty();
         let style = Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, min_size: Size { width: length(0.0), height: auto() }, padding: pad(c.catalogue_search_pad_x, 0.0), flex_shrink: 0.0, ..row(c.catalogue_search_gap) };
-        let at = self.keyed(hit, style, Kind::Hit { id: hit, look: Look::Search { holding }, live: Live::default() });
+        let at = self.keyed(hit, style, Kind::Hit { id: hit, look, live: Live::default() });
         let band = self.interact(hit, Sense::CLICK);
         let slot = id.with("slot");
         let width = self.prev_rect(slot).map_or(0.0, |rect| rect.width());
@@ -967,12 +995,13 @@ impl Menu<'_> {
         if band.clicked() {
             field.request_focus();
         }
-        self.set_live(at, Live { hovered: band.hovered() || field.hovered(), pressed: band.is_pointer_button_down_on(), focused: focus::ring(&field), ..Live::default() });
+        let focused = focus::ring(&field) || look == Look::Field && field.has_focus() && !text.is_empty();
+        self.set_live(at, Live { hovered: band.hovered() || field.hovered(), pressed: band.is_pointer_button_down_on(), focused, ..Live::default() });
         let empty = text.is_empty();
         let mut cleared = false;
         self.hold_speech(|m| {
             m.inside(at, |m| {
-                m.icon(Icon::Search, c.catalogue_search_icon_size, c.overlay_quiet_ink, false);
+                m.icon(Icon::Search, c.catalogue_search_icon_size, if field.has_focus() { c.shell_tint_ink } else { c.overlay_quiet_ink }, false);
                 let leaf = m.keyed(slot, grow(Style { size: Size { width: auto(), height: length(c.catalogue_search_height) }, ..Default::default() }), Kind::Field { placeholder: placeholder.to_owned(), empty, heading: false });
                 m.inside(leaf, |_| {});
                 if holding {

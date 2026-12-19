@@ -155,7 +155,7 @@ class Pack(Fixture):
                          ("linux-deb-amd64", "nightly", COMMIT, FEED))
         self.assertEqual(json.loads((self.root / "deb" / "package.json").read_text()), record)
         for changes, reason in ((dict(version="0.2.0-beta.1"), "names no channel"), (dict(feed="http://example.invalid"), "not HTTPS"),
-                                (dict(version="0.2.0-preview.20261202.5"), "A preview has no feed"),
+                                (dict(version="0.2.0-preview.20261202.5"), "names no channel"),
                                 (dict(dxc_archive=self.root / "absent.tar.gz"), "dxc-archive .* does not exist"),
                                 (dict(profile="debug"), "--profile must be"), (dict(platform="linux-arm64"), "is not one of"),
                                 (dict(commit=COMMIT, source_date=None), "go together"),
@@ -243,7 +243,7 @@ class Candidates(unittest.TestCase):
         self.assertEqual([pr.asset_name(index, platform, "1.4.3") for platform in index["platforms"]],
                          ["battleplan-1.4.3-x64-setup.exe", "battleplan_1.4.3_amd64.deb", "battleplan-1.4.3-x86_64.AppImage"])
         self.assertEqual(pr.channel_of("1.4.3"), "stable")
-        self.assertEqual(pr.channel_of("1.4.4-preview.20261202.7"), "preview")
+        self.assertEqual(pr.channel_of("1.4.4-nightly.20261202.7"), "nightly")
 
 
 if __name__ == "__main__":

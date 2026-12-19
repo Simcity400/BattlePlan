@@ -5,7 +5,7 @@ use views::{Beside, Choose, Family, Options, Population, Program, Read, View};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Fixed, Format, TextValue, Value};
-use widget_models::table::{Figure, TableBuilder, TableModel, TipLine, Who};
+use widget_models::table::{Figure, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::chosen;
 use crate::equipment::DIVISION_EQUIPMENT;
@@ -44,7 +44,8 @@ fn type_tips(t: &Table, row: usize, c: &[usize], rows: &[usize]) -> Vec<TipLine>
     let rest = designs.split_off(designs.len().min(DESIGNS_LISTED + usize::from(designs.len() == DESIGNS_LISTED + 1)));
     for (at, &design) in designs.iter().enumerate() {
         let label = chosen::text(t, design, c[2]).text().map_or_else(|| widget_data::missing::BLANK_VALUE.to_owned(), |name| name.as_str().to_owned());
-        let line = TipLine::value(label, chosen::value(t, design, c[5]), Format::Integer).indent();
+        let art = t.cell(design, c[3]).art().cloned();
+        let line = TipLine { art, ..TipLine::value(label, chosen::value(t, design, c[5]), Format::Integer).indent() };
         tips.push(if at == 0 { line.divider() } else { line });
     }
     if !rest.is_empty() {
@@ -66,13 +67,13 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
     let c = columns(state, &["country", "parent", "name", "art", "designs", "held", "needed", "missing", "fill", "short", "unknown", "stock", "stock-hour"]).map_err(views::not_recorded)?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
-    b.noun("Equipment Type", "Equipment Types");
+    b.noun("Equipment Type", "Equipment Types").media_rows();
     let who = b.who("type", "Equipment").pinned().id();
-    let held = b.figure("held", "In Divisions", Format::Integer).absent(chosen::absent()).id();
+    let held = b.figure("held", "In Divisions", Format::Integer).short("Held").absent(chosen::absent()).id();
     let needed = b.figure("needed", "Needed", Format::Integer).absent(chosen::absent()).id();
     let missing = b.figure("missing", "Short", Format::Integer).absent(chosen::absent()).id();
     let fill = b.figure("fill", "Fill", Format::Progress).absent(chosen::absent()).bars().id();
-    let short = b.figure("short", "Divisions Short", Format::Integer).absent(chosen::absent()).id();
+    let short = b.figure("short", "Divisions Short", Format::Integer).short("Div. Short").tone(Tone::Negative).absent(chosen::absent()).id();
     b.sort(missing, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "country") {
         b.warn(&why);
@@ -114,11 +115,12 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
     let c = columns(state, &["country", "name", "counter", "divisions", "manpower", "strength", "fill", "short", "unknown"]).map_err(views::not_recorded)?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
-    b.noun("Template", "Templates");
+    b.noun("Template", "Templates").media_rows();
     let who = b.who("template", "Template").pinned().id();
-    let divisions = b.figure("divisions", "Divisions", Format::Integer).absent(chosen::absent()).id();
-    let shares = [("manpower", "Manpower"), ("strength", "Strength"), ("fill", "Equipment Fill")].map(|(key, label)| b.figure(key, label, Format::Progress).absent(chosen::absent()).bars().id());
-    let short = b.figure("short", "Types Short", Format::Integer).absent(chosen::absent()).id();
+    let divisions = b.figure("divisions", "Divisions", Format::Integer).short("Divs").absent(chosen::absent()).id();
+    let shares = [("manpower", "Manpower", "MP"), ("strength", "Strength", "Str."), ("fill", "Equipment Fill", "Fill")]
+        .map(|(key, label, short)| b.figure(key, label, Format::Progress).short(short).absent(chosen::absent()).bars().id());
+    let short = b.figure("short", "Types Short", Format::Integer).tone(Tone::Negative).absent(chosen::absent()).id();
     b.sort(shares[2], Direction::Ascending);
     if let Some(why) = chosen::withheld(population, "template") {
         b.warn(&why);

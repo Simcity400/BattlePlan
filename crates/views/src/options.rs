@@ -45,7 +45,6 @@ pub enum Is {
     OneOf(&'static [&'static str]),
     On,
     Off,
-    OffOrHidden,
 }
 
 impl When {
@@ -65,16 +64,12 @@ impl When {
         When { option, is: Is::Off }
     }
 
-    pub const fn off_or_hidden(option: &'static str) -> When {
-        When { option, is: Is::OffOrHidden }
-    }
-
     pub fn holds(&self, value: &OptionValue) -> bool {
         match (self.is, value) {
             (Is::Equal(wanted), OptionValue::Choice(chosen)) => **chosen == *wanted,
             (Is::OneOf(wanted), OptionValue::Choice(chosen)) => wanted.iter().any(|w| **chosen == **w),
             (Is::On, OptionValue::Toggle(on)) => *on,
-            (Is::Off | Is::OffOrHidden, OptionValue::Toggle(on)) => !*on,
+            (Is::Off, OptionValue::Toggle(on)) => !*on,
             _ => false,
         }
     }
@@ -84,8 +79,8 @@ impl When {
         match (by.kind.plain(), self.is) {
             (OptionKind::Choice { choices, .. }, Is::Equal(value)) => (!choices.iter().any(|(c, _)| *c == value)).then_some("it is shown by a value its option does not offer"),
             (OptionKind::Choice { choices, .. }, Is::OneOf(values)) => (values.is_empty() || values.iter().any(|v| !choices.iter().any(|(c, _)| c == v))).then_some("it is shown by a value its option does not offer"),
-            (OptionKind::Toggle { .. }, Is::On | Is::Off | Is::OffOrHidden) => None,
-            (OptionKind::Choice { .. }, Is::On | Is::Off | Is::OffOrHidden) | (OptionKind::Toggle { .. }, Is::Equal(_) | Is::OneOf(_)) => Some("it is shown by a value of another kind than its option holds"),
+            (OptionKind::Toggle { .. }, Is::On | Is::Off) => None,
+            (OptionKind::Choice { .. }, Is::On | Is::Off) | (OptionKind::Toggle { .. }, Is::Equal(_) | Is::OneOf(_)) => Some("it is shown by a value of another kind than its option holds"),
             _ => Some("it is shown by an option that is neither a choice nor a switch"),
         }
     }
@@ -312,7 +307,7 @@ pub fn shown(schema: &[OptionSpec], values: &[(&'static str, OptionValue)]) -> V
         let Some(when) = spec.kind.when() else { continue };
         shown[at] = schema[..at].iter().position(|by| by.name == when.option).is_some_and(|by| match shown[by] {
             true => values.get(by).is_some_and(|(_, value)| when.holds(value)),
-            false => when.is == Is::OffOrHidden || when.holds(&schema[by].default_value()),
+            false => when.holds(&schema[by].default_value()),
         });
     }
     shown

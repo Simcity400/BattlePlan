@@ -5,7 +5,6 @@ use dataset::tenures::{Tenure, Tenures};
 use widget_data::TextValue;
 
 pub const FIND_COUNTRY: &str = "Find A Country";
-pub const FIND_A_COUNTRY: &str = "Find A Country…";
 pub const LOADING_COUNTRIES: &str = "Loading Countries";
 pub const CHOOSE_COUNTRY: &str = "Choose Country";
 pub const HEADER: &str = "Header Country";

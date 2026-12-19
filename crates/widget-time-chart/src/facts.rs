@@ -5,7 +5,7 @@ use widget_core::fact::printed;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::tooltip::{TipRow, TipValue};
+use widget_core::tooltip::{TipRow, TipValue, Tone};
 use widget_core::fixed::Ratio;
 use widget_core::format::format_share_ratio;
 use widget_core::{Fact, Fixed, Formatted, Shown, TextValue, Value};
@@ -39,6 +39,7 @@ pub struct Said<'a> {
     pub label: &'a str,
     pub text: Formatted,
     pub measured: Option<widget_core::Fixed>,
+    tone: Tone,
     pub gap: bool,
     pub range: bool,
 }
@@ -81,8 +82,14 @@ fn held_text(model: &TimeChartModel, sum: &Summary, exact: Option<(widget_core::
 pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option<Said<'a>> {
     let spec = model.spec();
     let value = |value: &Value| printed(value, &spec.format);
+    let mut tone = Tone::Default;
     let (at, span, text, measured, range) = match model.answer(key, hour)? {
-        Answer::At { hour, value: v } => (hour, None, value(&v), v.measured(), false),
+        Answer::At { hour, value: v } => {
+            if spec.balance {
+                tone = Tone::balance(&v);
+            }
+            (hour, None, value(&v), v.measured(), false)
+        }
         Answer::Listed { hour, value: v } => (hour, None, value(&v), None, false),
         Answer::Absent { onset: (a, z), reason } if a == z => (a, None, value(&Value::NotApplicable(reason)), None, false),
         Answer::Absent { onset: (a, z), reason } => {
@@ -93,7 +100,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             widget_core::missing::met_reason(&reason, Some(first));
             let words = format!("{} \u{b7} {}", kind.label(), widget_core::date::format_hour_span(first, last));
             let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::BLANK_VALUE.to_owned(), unabbreviated: widget_core::missing::BLANK_VALUE.to_owned(), exact: words.clone(), spoken: words };
-            return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true, range: false });
+            return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, tone, gap: true, range: false });
         }
         Answer::Dark { first, reason, .. } => (first, None, value(&Value::NotRecorded(reason)), None, false),
         Answer::Held { first, last, sum, exact, partly } => {
@@ -101,7 +108,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             (first, Some((first, last)), text, None, range)
         }
     };
-    Some(Said { name: name_of(model.name(key)), at, span, label: &spec.measure, text, measured, gap: false, range })
+    Some(Said { name: name_of(model.name(key)), at, span, label: &spec.measure, text, measured, tone, gap: false, range })
 }
 
 pub fn said_hovered<'a>(model: &'a TimeChartModel, exact: Option<&'a Exactly>, key: &RowKey, hour: i32) -> Option<Said<'a>> {
@@ -109,7 +116,7 @@ pub fn said_hovered<'a>(model: &'a TimeChartModel, exact: Option<&'a Exactly>, k
         Some(Ok(read)) if read.has_line(key) => said_at(read, key, hour),
         Some(Err(why)) if model.has_line(key) => {
             let text = formatted(&Value::NotRecorded(why.clone()), model);
-            Some(Said { name: name_of(model.name(key)), at: hour, span: None, label: &model.spec().measure, text, measured: None, gap: false, range: false })
+            Some(Said { name: name_of(model.name(key)), at: hour, span: None, label: &model.spec().measure, text, measured: None, tone: Tone::Default, gap: false, range: false })
         }
         _ => said_at(model, key, hour),
     }
@@ -126,7 +133,7 @@ impl Said<'_> {
 
     pub fn row(&self) -> TipRow {
         let row = if self.gap { TipRow::new(self.name.drawn.clone(), TipValue::Text(self.text.spoken.clone())) } else { TipRow::of(self.name.drawn.clone(), &self.text) };
-        row.at(self.at)
+        row.at(self.at).tone(self.tone)
     }
 
     pub fn spoken(&self) -> String {
@@ -205,7 +212,7 @@ pub fn data_extent(model: &TimeChartModel, form: Form, window: (f32, f32), shift
     let ((w0, w1), (b0, b1), head) = measured(model, window, shift)?;
     let headf = head as f32;
     let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(covered));
-    let lines: Vec<(&RowKey, Trace<'_>)> = model.keys().filter(|k| model.role(k) != Role::Part).filter_map(|k| Some((k, model.trace(k)?))).collect();
+    let lines: Vec<(&RowKey, Trace<'_>)> = model.visible_keys().filter(|k| model.role(k) != Role::Part).filter_map(|k| Some((k, model.trace(k)?))).collect();
     let ranges: Vec<Summary> = lines.iter().map(|(_, t)| t.range(lo, hi, shift)).collect();
     let valued = || ranges.iter().filter(|r| r.has_value());
     match form {
@@ -284,7 +291,7 @@ pub fn positive_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -
     let count = usize::try_from(last - first + 1).unwrap_or(0);
     let mut sums = Vec::with_capacity(count);
     let mut ext: Option<(f64, f64)> = None;
-    for key in model.keys().filter(|k| model.role(k) != Role::Part) {
+    for key in model.visible_keys().filter(|k| model.role(k) != Role::Part) {
         let Some(trace) = model.trace(key) else { continue };
         sums.clear();
         trace.buckets(shift, first, count, &mut sums);
@@ -390,9 +397,9 @@ pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bo
 }
 
 pub fn bands_at(model: &TimeChartModel, share: bool, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
-    let none = vec![None; model.keys().filter(|k| model.role(k) != Role::Part).count()];
+    let none = vec![None; model.visible_keys().filter(|k| model.role(k) != Role::Part).count()];
     let mut values: Vec<Option<f64>> = Vec::with_capacity(none.len());
-    for key in model.keys().filter(|k| model.role(k) != Role::Part) {
+    for key in model.visible_keys().filter(|k| model.role(k) != Role::Part) {
         if model.role(key) == Role::Ceiling {
             values.push(None);
             continue;
@@ -428,9 +435,9 @@ pub fn bands_at(model: &TimeChartModel, share: bool, hour: i32, drawn: bool) -> 
         .collect()
 }
 
-pub fn stacked_now(model: &TimeChartModel) -> Option<Vec<(RowKey, Fixed)>> {
+fn stacked_now<'a>(model: &TimeChartModel, keys: impl Iterator<Item = &'a RowKey>) -> Option<Vec<(RowKey, Fixed)>> {
     let mut out = Vec::new();
-    for key in model.keys().filter(|k| !matches!(model.role(k), Role::Part | Role::Ceiling)) {
+    for key in keys.filter(|k| !matches!(model.role(k), Role::Part | Role::Ceiling)) {
         match model.answer(key, model.hour()) {
             Some(Answer::At { value, .. }) => out.push((key.clone(), value.exact()?)),
             Some(Answer::Absent { .. }) | None => {}
@@ -442,12 +449,12 @@ pub fn stacked_now(model: &TimeChartModel) -> Option<Vec<(RowKey, Fixed)>> {
 
 pub fn stack_total(model: &TimeChartModel) -> Value {
     let unread = || Value::NotRecorded(Reason::new(STACK_UNREAD).expect("fixed reason"));
-    let Some(values) = stacked_now(model) else { return unread() };
+    let Some(values) = stacked_now(model, model.visible_keys()) else { return unread() };
     values.iter().try_fold(Fixed::ZERO, |sum, (_, v)| sum.checked_add(*v).ok()).map_or_else(unread, Value::known)
 }
 
-pub fn share_texts(model: &TimeChartModel) -> Vec<(RowKey, String)> {
-    let Some(values) = stacked_now(model) else { return Vec::new() };
+pub fn share_texts<'a>(model: &TimeChartModel, keys: impl Iterator<Item = &'a RowKey>) -> Vec<(RowKey, String)> {
+    let Some(values) = stacked_now(model, keys) else { return Vec::new() };
     if values.iter().any(|(_, v)| v.is_negative()) {
         return Vec::new();
     }

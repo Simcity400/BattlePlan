@@ -291,7 +291,7 @@ pub const SHARE_LOOK: Look = Look { measure: "Share Of World Tension", format: P
 pub const UNIT: &str = "World Tension";
 const FULL_TENSION: i128 = 100;
 
-const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 const STACK_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
 
 pub const MARKERS: OptionSpec = OptionSpec { name: "markers", label: "Threat Markers", kind: OptionKind::Toggle { default: true } };
@@ -301,7 +301,7 @@ const HISTORY_READS: &[Read] = &[
     HOLDERS,
     Read { dataset: &crate::threat_events::THREAT_EVENTS, params: &[] },
 ];
-const HISTORY_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MARKERS];
+const HISTORY_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MARKERS, views::chart::LEGEND, views::chart::HIDDEN];
 const RACE_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, LABELS];
 
 fn allowed_slots(options: &Options, labels: &Labels) -> Option<BTreeSet<u64>> {
@@ -435,15 +435,19 @@ fn lines_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut
     ).map_err(views::not_recorded)
 }
 
-const UNCAPPED: &[series::Fact] = &[series::Fact { part: PART_SUM, label: "Uncapped Sum", format: PERCENT, decimals: FIXED5 }];
+const WORLD_FACTS: &[series::Fact] = &[
+    series::Fact { part: PART_TOTAL, label: TOTAL.label, format: PERCENT, decimals: FIXED5 },
+    series::Fact { part: PART_SUM, label: "Uncapped Sum", format: PERCENT, decimals: FIXED5 },
+];
 
 fn stack_lines(options: &Options, beside: &Beside<'_>) -> Lines {
-    Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT).with_world_facts(WORLD_SLOT, UNCAPPED)
+    Lines::part(options, beside, PART_SHARE).with_other(series::OTHER).unit(UNIT).with_world_facts(WORLD_SLOT, WORLD_FACTS)
 }
 
 fn stack_project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     let mut model = series::chart(&SHARE_LOOK, &stack_lines(options, beside), slice, hour)?.into_model();
     model.spec.0.form = Form::Stacked;
+    model.spec.0.headline_fact = Some(TOTAL.label.into());
     model.spec.0.area = true;
     model.spec.0.axis.full = Some(Fixed::integer(FULL_TENSION));
     Valid::new(model).map_err(views::not_built)

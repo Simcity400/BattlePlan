@@ -91,6 +91,9 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
         widget_core::states::nothing("breakdown", model.hour, &said, l.body, cx, out);
         return;
     }
+    if let Some((rect, name)) = &l.context {
+        out.node(Node::new(Key::of(("breakdown", "context")), Role::Label, *rect).name(name.clone()));
+    }
     out.clock(model.hour);
     out.node(Node::new(list_key(), Role::List, l.body).name(l.drilled.as_ref().map_or_else(|| model.spec.0.title.to_string(), |d| d.title.clone())).clocked());
     let picture = Key::of(("breakdown", "picture slot"));

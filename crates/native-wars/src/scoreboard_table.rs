@@ -253,12 +253,21 @@ pub fn board(options: &Options, state: &State, population: &Population, beside: 
     };
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
-    let first = b.who("country", "Country").pinned().id();
+    let first = b.who("country", "Country").short("Flag").pinned().id();
     let mut built: Vec<(usize, &'static str, Col<kind::Figure>)> = Vec::with_capacity(shown.len() + 1);
     for def in &shown {
         let at = t.column(def.key).ok_or_else(|| MISSING.to_owned()).map_err(views::not_recorded)?;
         let spec = &t.columns()[at];
-        let column = b.figure(def.key, def.toggle.label, spec.format.clone()).bars().absent(absent.clone());
+        let short = match def.key {
+            key if key == MANPOWER.key => "Fielded",
+            key if key == casualty_totals::DEALT.key => "Dealt",
+            key if key == casualty_totals::TAKEN.key => "Taken",
+            key if key == POLITICAL_POWER.key => "PP",
+            key if key == COMMAND_POWER.key => "CP",
+            FACTORIES_BUILT => "Built",
+            _ => def.toggle.label,
+        };
+        let column = b.figure(def.key, def.toggle.label, spec.format.clone()).short(short).bars().absent(absent.clone());
         let id = if KEPT_NARROW.contains(&def.key) { column.id() } else { column.priority(1).id() };
         built.push((at, def.key, id));
     }

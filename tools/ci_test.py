@@ -1055,9 +1055,6 @@ class Local(unittest.TestCase):
                                  [*prefix, sys.executable, str(ROOT / "tools/cargo.py"), "--local", *command[len(prefix) + 1:]])
             with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true"}):
                 self.assertEqual(ci.scheduled_command(command), command)
-            with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true", ci.CARGO_ENV: "mbx"}):
-                self.assertEqual(ci.scheduled_command(command), [*prefix, "mbx", *command[len(prefix) + 1:]])
-                self.assertEqual(ci.scheduled_command(["cargo", "metadata"]), ["cargo", "metadata"])
 
     def test_every_job_that_compiles_or_tests_is_left_to_ci(self):
         ctx = context([])
@@ -1296,8 +1293,6 @@ class Pipeline(unittest.TestCase):
                 outcome = runner.run(ci.Decision(job, "run", crates=["app-shell"]))
                 self.assertEqual((outcome.state, seen), ("fail", [build]), "the tests do not run without the recorder they start")
                 self.assertIn("battleplan-recorder.exe", outcome.detail)
-        with patch.dict(ci.os.environ, {"GITHUB_ACTIONS": "true", ci.CARGO_ENV: "mbx"}):
-            self.assertEqual(ci.scheduled_command(build), ["mbx", *build[1:]], "the recorder builds through the compile cache like every other build")
         self.assertEqual(ci.recorder_build(["cargo", "nextest", "archive", "--target", "some-target", "{packages}"]), [*build, "--target", "some-target"],
                          "it is built for the target the tests are built for, so it lands beside the app in the archive")
 

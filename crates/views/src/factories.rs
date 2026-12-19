@@ -101,7 +101,7 @@ const WHOLE: &str = "The breakdown shows every type";
 const OWN: &str = dataset::factories::OWN_BUILT;
 const SOURCES_VIEW: &str = "sources";
 
-fn breakdown(state: &State, row: usize, under: Option<(Into, String)>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
+fn breakdown(o: &Options, state: &State, row: usize, under: Option<(Into, String)>, hour: i32) -> Result<Valid<BarsModel>, crate::Blocked> {
     let table = &state.table;
     let missing = || Value::NotRecorded(Reason::new(ABSENT).expect("fixed reason"));
     let value = |group: &str, part: &str| table.column(&format!("{group}.{part}")).and_then(|at| table.cell(row, at).value().cloned()).unwrap_or_else(missing);
@@ -132,7 +132,7 @@ fn breakdown(state: &State, row: usize, under: Option<(Into, String)>, hour: i32
         })
         .collect();
     let mut b = BarsBuilder::race_with_parts(hour, UNIT, Format::Integer, &parts);
-    b.axis(AxisChoice::Off);
+    b.axis(AxisChoice::Off).legend(crate::chart::legend_at(o)).hidden(o.rows(crate::chart::HIDDEN.name));
     let named = |group: &str| TextValue::from_option(Some(&*group_name(group)).filter(|name| *name != BLANK_VALUE), Reason::new(ABSENT).expect("fixed reason"));
     let mut into = Vec::new();
     let mut section = "";
@@ -179,7 +179,7 @@ fn ranked(bind: Bind, o: &Options, state: &State, population: &crate::Population
         let key = step.strip_prefix(widget_data::drill::COUNTRY).unwrap_or(step);
         let row = state.table.position(&RowKey::from(key)).ok_or(ABSENT).map_err(crate::not_recorded)?;
         let name = country_name(state, row);
-        return breakdown(state, row, Some((Into { ids: vec![Arc::clone(step)], name: Arc::clone(&name), title: name, view: None }, measured(o, state, row))), hour);
+        return breakdown(o, state, row, Some((Into { ids: vec![Arc::clone(step)], name: Arc::clone(&name), title: name, view: None }, measured(o, state, row))), hour);
     }
     let crate::Population { refused, unplaced, breakdown } = population.clone();
     let bind = crate::common::followed(bind, o, beside);
@@ -215,7 +215,7 @@ pub static RACE: View = View {
     label: "Race",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES, crate::chart::legend_with(SPLIT.name), crate::chart::HIDDEN],
+    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES, crate::chart::LEGEND, crate::chart::HIDDEN],
     choose: None,
     program: Program::BarsAt(race_at),
 };
@@ -237,7 +237,7 @@ const NO_COUNTRY: &str = "Choose a country to see its factories";
 fn one_country(o: &Options, state: &State, _: &crate::Population, _: &crate::Beside<'_>, hour: i32) -> Result<widget_data::model::Valid<BarsModel>, crate::Blocked> {
     let tag = o.country(COUNTRY.name).ok_or_else(crate::common::choose_country)?;
     let row = dataset::rows::holder(&state.table, tag).map_err(|_| crate::common::shared_tag())?.ok_or(ABSENT).map_err(crate::not_recorded)?;
-    breakdown(state, row, None, hour)
+    breakdown(o, state, row, None, hour)
 }
 
 pub static COUNTRY_VIEW: View = View {
@@ -247,7 +247,7 @@ pub static COUNTRY_VIEW: View = View {
     label: "One Country",
     family: Family::Bars,
     reads: READS,
-    options: &[COUNTRY],
+    options: &[COUNTRY, crate::chart::LEGEND, crate::chart::HIDDEN],
     program: Program::Stamped(crate::Stamped::Bars(one_country)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
@@ -326,7 +326,7 @@ pub static SOURCES_OVER_TIME: View = View {
     label: "One Country Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }, series::HOLDERS],
-    options: &[COUNTRY, GROUP, SIDE, AREA[0], AREA[1], AREA[2], AREA[3], AREA[4], AREA[5], crate::chart::LINES_LEGEND, crate::chart::HIDDEN],
+    options: &[COUNTRY, GROUP, SIDE, AREA[0], AREA[1], AREA[2], AREA[3], AREA[4], AREA[5], crate::chart::LEGEND, crate::chart::HIDDEN],
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
     program: Program::TimeChart(crate::Stepping { project: sources_chart, step: sources_step, trailing: crate::chart::trailing }),
 };

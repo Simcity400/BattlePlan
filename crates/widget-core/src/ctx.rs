@@ -11,6 +11,7 @@ pub struct Ctx<'a> {
     pub art: &'a dyn ArtAtlas,
     pub revision: u64,
     pub withheld: &'a [&'a str],
+    pub header_measure: Option<&'a str>,
     pub country_history: Option<(&'a str, &'a str)>,
     pub collected: &'a [std::sync::Arc<str>],
     pub family: Option<TypeFamily>,
@@ -100,7 +101,7 @@ fn ends(text: &str) -> Vec<usize> {
 
 impl<'a> Ctx<'a> {
     pub fn new(tokens: &'a Tokens, styles: &'a FamilyStyles, text: &'a dyn TextMeasure, revision: u64) -> Self {
-        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], country_history: None, collected: &[], family: None, names: true }
+        Self { tokens, styles, text: Measure::new(text, tokens), art: &NoArt, revision, withheld: &[], header_measure: None, country_history: None, collected: &[], family: None, names: true }
     }
 
     pub fn naming(self, names: bool) -> Self {

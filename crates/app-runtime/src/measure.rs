@@ -1575,10 +1575,10 @@ impl Session {
                     if drill_candidate.is_none() && matches!(tip.click, Some(Click::Drill | Click::OverTime)) {
                         drill_candidate = Some((at, placement, pt, rect));
                     }
-                    if found_pt.is_none() {
+                    if found_pt.is_none() && tip.adds() {
                         found_pt = Some(pt);
                     }
-                    if drill_candidate.is_some() {
+                    if drill_candidate.is_some() && found_pt.is_some() {
                         break;
                     }
                 }
@@ -1601,11 +1601,11 @@ impl Session {
             }
             let begun = Instant::now();
             turn(shell, 1.0 / 60.0, Vec::new(), vec![egui::Event::PointerMoved(pt)])?;
-            let mut shown = shell.dashboard.tooltips().iter().any(|(idx, _)| *idx == at);
+            let mut shown = shell.dashboard.tooltips().iter().any(|(idx, tip)| *idx == at && tip.adds());
             while !shown && (shell.in_flight() > 0 || shell.dashboard.waiting()) && begun.elapsed().as_secs_f64() < seconds {
                 std::thread::sleep(Duration::from_millis(1));
                 turn(shell, 1.0 / 60.0, Vec::new(), Vec::new())?;
-                shown = shell.dashboard.tooltips().iter().any(|(idx, _)| *idx == at);
+                shown = shell.dashboard.tooltips().iter().any(|(idx, tip)| *idx == at && tip.adds());
             }
             presented(shell)?;
             Ok(shown.then(|| round(begun.elapsed().as_secs_f64() * 1000.0)))

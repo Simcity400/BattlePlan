@@ -261,7 +261,6 @@ pub struct When {
 pub enum Is {
     Choices(Vec<String>),
     Toggle(bool),
-    OffOrHidden,
 }
 
 impl When {
@@ -269,7 +268,6 @@ impl When {
         match (&self.is, value) {
             (Is::Choices(wanted), OptionValue::Choice(chosen)) => wanted.contains(chosen),
             (Is::Toggle(wanted), OptionValue::Toggle(on)) => wanted == on,
-            (Is::OffOrHidden, OptionValue::Toggle(on)) => !on,
             _ => false,
         }
     }
@@ -555,7 +553,7 @@ impl Catalogue {
         for option in &entry.options {
             let stored = || options.get(&option.name).filter(|value| option.kind.holds(value)).cloned().unwrap_or_else(|| option.kind.default_value());
             let shown = option.when.as_ref().is_none_or(|when| {
-                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (by_shown, value))| (!by_shown && when.is == Is::OffOrHidden) || when.holds(value))
+                entry.options.iter().zip(&values).find(|(by, _)| by.name == when.option).is_some_and(|(_, (_, value))| when.holds(value))
             });
             values.push((shown, if shown { stored() } else { option.kind.default_value() }));
         }

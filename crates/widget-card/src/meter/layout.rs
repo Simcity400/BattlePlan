@@ -188,10 +188,11 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
     let mut chips: Vec<Option<ChipSpot>> = if cols.chip.is_some() { vec![None; t.len()] } else { Vec::new() };
     let mut line: Option<(usize, f32, f32)> = None;
     let mut y = 0.0;
+    let collapsed = |key: &RowKey| !state.every && (state.is_folded(key) != spec.collapsed.contains(key));
     let mut folded = false;
     for i in 0..t.len() {
         if is_heading(t, &cols, i) {
-            folded = !state.every && foldable(t, &cols, i) && state.is_folded(&t.rows()[i].key);
+            folded = foldable(t, &cols, i) && collapsed(&t.rows()[i].key);
         } else if folded {
             if let Some((last, ..)) = line.take() {
                 chips[last].as_mut().expect("a placed chip").last = true;
@@ -245,6 +246,16 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
 
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut all: Vec<Option<Facts<'_>>> = (0..t.len()).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
+    if !state.every {
+        for item in all.iter_mut().flatten() {
+            if item.pair.is_some() {
+                item.short_note = None;
+            }
+            if !item.ticks.is_empty() {
+                item.figure = crate::meter::Figure::Value;
+            }
+        }
+    }
     let facts = &all[first..last];
     let plain = || facts.iter().flatten().filter(|f| f.chip.is_none());
     let mut columns = Columns { open: state.every, ..Columns::fit(presence, Widths::of(plain(), cx), width, spec, cx) };
@@ -281,7 +292,7 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
             continue;
         }
         let head = facts[k].is_none();
-        let shut = (head && foldable(t, &cols, i)).then(|| !state.every && state.is_folded(key));
+        let shut = (head && foldable(t, &cols, i)).then(|| collapsed(key));
         let focused = state.list.keyboard && state.list.focus.as_ref().is_some_and(|f| f.row() == key);
         let hovered = state.list.hover.as_ref().is_some_and(|h| h.row() == key);
         let chip = chips.get(i).copied().flatten();

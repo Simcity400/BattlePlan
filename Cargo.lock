@@ -603,9 +603,13 @@ dependencies = [
  "viewer-tooltip",
  "views",
  "wgpu",
+ "widget-bars",
  "widget-card",
  "widget-core",
  "widget-frame",
+ "widget-models",
+ "widget-table",
+ "widget-time-chart",
  "windows-sys 0.61.2",
  "winit",
 ]

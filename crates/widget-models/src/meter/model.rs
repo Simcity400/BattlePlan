@@ -63,6 +63,7 @@ pub struct MeterSpec {
     pub media: Media,
     pub height: Height,
     pub ends: bool,
+    pub collapsed: Vec<RowKey>,
     pub empty: Option<widget_data::body::Empty>,
 }
 
@@ -411,7 +412,7 @@ impl MeterBuilder {
     pub fn new(hour: i32, label: &str, format: Format) -> Self {
         Self {
             hour,
-            spec: MeterSpec { figure: Figure::Value, media: Media::Flag, height: Height::Regular, ends: false, empty: None },
+            spec: MeterSpec { figure: Figure::Value, media: Media::Flag, height: Height::Regular, ends: false, collapsed: Vec::new(), empty: None },
             value: (label.into(), format),
             max_label: Arc::from("Full track"),
             note_label: Arc::from("Note"),
@@ -458,6 +459,11 @@ impl MeterBuilder {
     pub fn chip_label(&mut self, label: &str) -> &mut Self {
         self.chip_label = label.into();
         self
+    }
+
+    pub fn collapsed_section(&mut self, key: &str, title: TextValue) -> HeadingMut<'_> {
+        self.spec.collapsed.push(RowKey::from(key));
+        self.section(key, title)
     }
 
     pub fn section(&mut self, key: &str, title: TextValue) -> HeadingMut<'_> {
