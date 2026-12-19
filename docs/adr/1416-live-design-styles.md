@@ -50,7 +50,9 @@ For repeated local desktop edits on Windows with MSVC, run
 python tools/cargo.py --local build --release -p app-shell --bin battleplan
 ```
 
-This command uses Cargo's `rustc` subcommand to select Microsoft's incremental linker for the final executable. The dependencies keep their regular release flags and cache keys. The first link creates an image and an incremental link database beside Cargo's build intermediates. Cargo removes the previous executable before linking, so the linker updates its own image and copies the completed result to Cargo's output path. When a workspace library first changes, the linker adapter expands its Rust objects, which can require one full link. After that it rewrites only objects whose bytes changed. Keeping untouched libraries packed avoids scanning thousands of loose files on every edit. A link the adapter cannot handle retries through LLD with rustc's original arguments.
+This command uses Cargo's `rustc` subcommand to select Microsoft's incremental linker for the final executable. The dependencies keep their regular release flags and cache keys. The first link creates an image and an incremental link database beside Cargo's build intermediates. Cargo removes the previous executable before linking, so the linker updates its own image and copies the completed result to Cargo's output path. A link the adapter cannot handle retries through LLD with rustc's original arguments.
+
+After one merge, expanding every changed workspace library left LINK scanning 13,305 objects on each edit. The adapter now expands a library when it changes on two consecutive links. The first edit and the switch to individual objects can each require a full link. Later edits reuse those objects and rewrite only the ones whose bytes changed.
 
 The adapter gives rustc's temporary `symbols.o` a stable name. It moves the object index aside before writing any objects. An interrupted update leaves the next build using the complete archives, even if the source has already changed back. LINK runs in the private image directory, so relative input paths other than library search names trigger the fallback.
 
