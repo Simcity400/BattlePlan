@@ -20,7 +20,6 @@ content-reader-localisation.workspace = true
 content-reader-map.workspace = true
 content-reader-mesh.workspace = true
 content-reader-parser.workspace = true
-game-model.workspace = true
 
 [lints]
 workspace = true

@@ -2,7 +2,6 @@ pub mod acclimatization;
 pub mod air_participants;
 pub mod air_power;
 pub mod air_statistics;
-pub mod air_superiority;
 pub mod building_damage;
 pub mod calendar;
 pub mod country_keys;

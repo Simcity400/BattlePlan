@@ -22,9 +22,9 @@ use content_art::{
     resolver::{ArtProvenance, NativeIconResolution, resolve_native_equipment_icon},
 };
 use dashboard_text::metadata::link_slot;
-use game_model::equipment_designer::{self as designer_rules, Candidate, Design};
+use designer_rules::{Candidate, Design};
 use replay_data::rows::{
-    IndustrialOrganisationRow, LexicalTokenRow, Recorded, SubunitDesignRow, TableId, TableSchema,
+    CountryEquipmentModuleRow, IndustrialOrganisationRow, LexicalTokenRow, Recorded, SubunitDesignRow, TableId, TableSchema,
     VariantDefinitionRow, VariantDesignState, VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
     tables,
 };
@@ -40,6 +40,7 @@ use viewer_native_gui::native_gui::{
 use viewer_native_gui::native_text::{COLOR, ICON};
 
 mod company;
+mod designer_rules;
 pub mod edit;
 mod picker;
 mod roles;
@@ -627,11 +628,11 @@ pub fn locked_slot_sprite() -> &'static str {
 }
 
 pub fn format_fixed5(raw: i64, decimals: usize) -> String {
-    game_model::fixed5::fixed5_to_string(raw, i32::try_from(decimals).unwrap_or(i32::MAX))
+    game_base::fixed5::fixed5_to_string(raw, i32::try_from(decimals).unwrap_or(i32::MAX))
 }
 
 pub fn format_percent_fixed5(raw: i64, decimals: usize) -> String {
-    game_model::fixed5::fixed5_percent(raw, i32::try_from(decimals).unwrap_or(i32::MAX), true)
+    game_base::fixed5::fixed5_percent(raw, i32::try_from(decimals).unwrap_or(i32::MAX), true)
 }
 
 fn lane_line(label_key: &'static str, stats: &RecordedStats, composed: Option<&BTreeMap<usize, i64>>, lane: usize, format_value: impl FnOnce(i64) -> String) -> StatLine {
@@ -4870,23 +4871,33 @@ fn researched_technologies(frame: &DecodedFrame, definition: &VariantDefinitionR
         .collect())
 }
 
+fn recorded_modules<'a>(frame: &'a DecodedFrame, links: &[u32]) -> Result<Option<&'a CountryEquipmentModuleRow>, &'a str> {
+    if links.is_empty() {
+        return Ok(None);
+    }
+    let rows = match &*frame.tables[TableId::CountryEquipmentModules.index()] {
+        TableView::Complete(rows) => rows.rows::<tables::CountryEquipmentModules>()
+            .ok_or("the unlocked equipment module view holds another table's rows")?,
+        TableView::Truncated { .. } => return Err("the unlocked equipment modules were read only in part"),
+        TableView::Unavailable { reason } if reason.ends_with(replay_data::scope::NOT_IN_SESSION) => return Ok(None),
+        TableView::Unavailable { reason } => return Err(reason),
+        TableView::NotRecorded { .. } => return Ok(None),
+    };
+    Ok(links.iter().find_map(|link| {
+        let index = rows.binary_search_by_key(link, |row| row.country).ok()?;
+        Some(&rows[index])
+    }))
+}
+
 fn unlocked_modules(inputs: &EditInputs<'_>) -> Result<Vec<String>, String> {
     let EditInputs { frame, definition, lexical, layers, .. } = *inputs;
     let links = country_links(frame, definition.creator_link)?;
-    for &link in &links {
-        match frame.unlocked_modules(link) {
-            replay_frame::equipment_modules::UnlockedModules::Recorded(row) => {
-                return row
-                    .unlocked
-                    .iter()
-                    .map(|&token| spell(lexical, token).map(|name| name.to_ascii_lowercase()).ok_or_else(|| format!("An unlocked module (token {token}) has no recorded spelling")))
-                    .collect();
-            }
-            replay_frame::equipment_modules::UnlockedModules::NotRecorded(replay_frame::equipment_modules::Missing::Unread(why)) => {
-                return Err(format!("The country's unlocked modules are missing at this hour: {why}"));
-            }
-            replay_frame::equipment_modules::UnlockedModules::NotRecorded(_) => {}
-        }
+    if let Some(row) = recorded_modules(frame, &links)
+        .map_err(|why| format!("The country's unlocked modules are missing at this hour: {why}"))?
+    {
+        return row.unlocked.iter()
+            .map(|&token| spell(lexical, token).map(|name| name.to_ascii_lowercase()).ok_or_else(|| format!("An unlocked module (token {token}) has no recorded spelling")))
+            .collect();
     }
     let researched = researched_technologies(frame, definition)?;
     let ids = researched.iter().map(String::as_bytes);

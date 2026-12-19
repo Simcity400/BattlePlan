@@ -1,6 +1,5 @@
 use dataset::State;
 use dataset::rows::reason;
-use game_model::air_statistics::PAIRS;
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
@@ -10,7 +9,7 @@ use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::choices::{PICKED_REGIONS, STRATEGIC_REGIONS, picked};
 use crate::superiority_region::region_label;
-use crate::statistics::{CHANNEL_COLS, COL_NAME, COL_REGION, COL_VIEWER, STAT_MISSING, STATISTICS};
+use crate::statistics::{CHANNEL_COLS, PAIRS, COL_NAME, COL_REGION, COL_VIEWER, STAT_MISSING, STATISTICS};
 use crate::statistic_channels::{CHANNEL, CHANNELS};
 use crate::theatres::{THEATRE_REGIONS, THEATRES, THEATRES_OPTION, regions_of_chosen};
 

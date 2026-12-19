@@ -10,24 +10,6 @@ pub struct ProgressFigures {
     pub missing: Option<&'static str>,
 }
 
-pub fn duration_days(cost: f64, point_days: f64) -> Option<f64> {
-    if !cost.is_finite() || cost <= 0.0 || !point_days.is_finite() || point_days <= 0.0 {
-        return None;
-    }
-    let days = cost * point_days;
-    (days.is_finite() && days > 0.0).then_some(days)
-}
-
-pub fn duration_fixed5(cost: f64, point_days: f64) -> Option<i64> {
-    let days = duration_days(cost, point_days)?;
-    let scaled = (days * FIXED as f64).round();
-    if !scaled.is_finite() || scaled <= 0.0 || scaled > i64::MAX as f64 {
-        return None;
-    }
-    let raw = scaled as i64;
-    (raw > 0).then_some(raw)
-}
-
 pub fn progress_figures_fixed5(progress: Option<(i64, Option<i64>)>, total_fixed5: Option<i64>, paused: bool) -> ProgressFigures {
     let Some((raw, gain)) = progress else {
         return ProgressFigures { elapsed_days: None, permyriad: None, days_left: None, missing: Some(NO_GAIN) };

@@ -470,6 +470,9 @@ class Routing(unittest.TestCase):
         self.assertEqual(update(b"retrying")[0], str(archive))
         self.assertEqual(update(b"fixed")[:2], [first.name, second.name])
         self.assertEqual(second.read_bytes(), b"fixed")
+        self.assertEqual(link_release.prepare([str(archive)], folder)[:2], [first.name, second.name])
+        self.assertEqual(link_release.prepare([str(archive)], folder)[0], str(archive))
+        self.assertEqual(update(b"another edit")[0], str(archive))
         self.assertEqual(update(b"native", b"external.o")[0], str(archive))
 
     def test_incremental_link_keeps_native_objects_distinct_and_retries_unsupported_inputs(self):

@@ -458,7 +458,19 @@ pub struct AdvisorRole {
 }
 
 pub fn focus_duration_fixed5(cost: f64, point_days: f64) -> Option<i64> {
-    game_model::focus::duration_fixed5(cost, point_days)
+    if !cost.is_finite() || cost <= 0.0 || !point_days.is_finite() || point_days <= 0.0 {
+        return None;
+    }
+    let days = cost * point_days;
+    if !days.is_finite() || days <= 0.0 {
+        return None;
+    }
+    let scaled = (days * game_base::fixed5::SCALE as f64).round();
+    if !scaled.is_finite() || scaled <= 0.0 || scaled > i64::MAX as f64 {
+        return None;
+    }
+    let raw = scaled as i64;
+    (raw > 0).then_some(raw)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -528,8 +540,8 @@ pub fn game_start_hour(text: &str) -> Option<i32> {
         4 => number(3),
         _ => None,
     }?;
-    let date = game_model::calendar::GameDate { year: i32::try_from(number(0)?).ok()?, month: u8::try_from(number(1)?).ok()?, day: u8::try_from(number(2)?).ok()?, hour: u8::try_from(hour).ok()? };
-    game_model::calendar::engine_hour(date)
+    let date = game_base::calendar::GameDate { year: i32::try_from(number(0)?).ok()?, month: u8::try_from(number(1)?).ok()?, day: u8::try_from(number(2)?).ok()?, hour: u8::try_from(hour).ok()? };
+    game_base::calendar::engine_hour(date)
 }
 
 pub trait DefinitionSource: Send + Sync {
@@ -1354,7 +1366,7 @@ pub const LEXICON: Input = Input { table: TableId::LexicalTokens, columns: &["li
 
 #[derive(Default)]
 pub struct Lexicon {
-    spellings: Option<Result<game_model::lexicon::Spellings, String>>,
+    spellings: Option<Result<game_base::lexicon::Spellings, String>>,
     seen_tokens: std::collections::HashSet<u32>,
 }
 
@@ -1442,14 +1454,14 @@ impl Lexicon {
             let rows = tokens.rows();
             seen.clear();
             seen.reserve(rows.len());
-            Ok(game_model::lexicon::spellings(rows.iter().filter_map(|&(slot, key)| {
+            Ok(game_base::lexicon::spellings(rows.iter().filter_map(|&(slot, key)| {
                 let token = u32::try_from(key).ok()?;
                 seen.insert(token);
                 Some((token, tokens.text(literal, slot)?))
             })))
         });
         match spellings {
-            Ok(spellings) => game_model::lexicon::token_of(spellings, name),
+            Ok(spellings) => game_base::lexicon::token_of(spellings, name),
             Err(why) => Err(why.clone()),
         }
     }
@@ -1660,7 +1672,7 @@ pub fn province_name(query: ProvinceNameQuery<'_>, names: &crate::Names, definit
     }
 
     let mut vp_err: Option<String> = None;
-    let keys = game_model::place_names::victory_point_keys(province, query.vp_tag.filter(|t| !t.is_empty()));
+    let keys = game_base::place_names::victory_point_keys(province, query.vp_tag.filter(|t| !t.is_empty()));
     let generic = keys.len() - 1;
     for (at, key) in keys.iter().enumerate() {
         if at < generic && !names.holds(key) {

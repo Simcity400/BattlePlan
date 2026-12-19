@@ -46,7 +46,7 @@ use std::{
     time::{Duration, Instant},
 };
 use dashboard_core::map_display::option_defaults;
-use viewer_runtime::diagnostics_panel::tooltip_warning_lines;
+use crate::diagnostics_panel::tooltip_warning_lines;
 use viewer_world::scene::SceneInput;
 use viewer_counter_kit::CounterReport;
 use map_display_data::landscape::Placements;
@@ -8550,7 +8550,7 @@ struct Turn<'a> {
 
 struct TurnHeld {
     pass: replay_frame::cpu::Scope,
-    recording: Option<viewer_runtime::frame_writer::Pass<'static>>,
+    recording: Option<crate::frame_writer::Pass<'static>>,
     drawn: bool,
 }
 
@@ -8561,7 +8561,7 @@ impl viewer_frame::map_frame::Surface for Turn<'_> {
         self.viewer.placed = None;
         let tables = self.viewer.tables();
         let pass = replay_frame::cpu::scope("frame.ui", Some("other"));
-        let recording = viewer_runtime::frame_writer::recorder().map(viewer_runtime::frame_writer::Recorder::pass);
+        let recording = crate::frame_writer::recorder().map(crate::frame_writer::Recorder::pass);
         let (viewer, frame) = (&mut *self.viewer, &mut *self.frame);
         let (drawn, shown) = engine_executable::executable_tables::scope(tables, || viewer.update(ctx, room, lay, frame));
         self.held = Some(TurnHeld { pass, recording, drawn });

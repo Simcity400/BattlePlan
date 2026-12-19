@@ -146,7 +146,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
- "game-model",
 ]
 
 [[package]]
@@ -4716,7 +4715,6 @@ dependencies = [
  "engine-allocation",
  "engine-reference-values",
  "game-base",
- "game-model",
  "rayon",
  "replay-columnar",
  "replay-data",
@@ -5938,6 +5936,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-air"
+version = "0.1.0"
+
+[[package]]
 name = "game-base"
 version = "0.1.0"
 
@@ -7035,7 +7037,7 @@ name = "native-air"
 version = "0.1.0"
 dependencies = [
  "dataset",
- "game-model",
+ "game-air",
  "replay-data",
  "views",
  "widget-data",
@@ -8301,11 +8303,11 @@ dependencies = [
 name = "recorder-derive-air"
 version = "0.1.0"
 dependencies = [
+ "game-air",
  "game-base",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
- "replay-derive",
 ]
 
 [[package]]
@@ -11277,7 +11279,6 @@ dependencies = [
  "eframe",
  "engine-executable",
  "game-base",
- "game-model",
  "native-land",
  "playback-frames",
  "png",

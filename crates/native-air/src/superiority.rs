@@ -9,7 +9,7 @@ use dataset::sided::{self, Measure};
 use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
-use game_model::air_superiority::view_share;
+use game_air::view_share;
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};

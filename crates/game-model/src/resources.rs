@@ -66,9 +66,3 @@ pub fn balance_order(net: Option<i128>, position: usize) -> (u8, i128, usize) {
         None => (3, 0, position),
     }
 }
-
-pub fn name_key(token: &str) -> String {
-    let end = token.find('\0').unwrap_or(token.len());
-    let (cased, kept) = token.split_at(end);
-    format!("PRODUCTION_MATERIALS_{}{kept}", cased.to_ascii_uppercase())
-}

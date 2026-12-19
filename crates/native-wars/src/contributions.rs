@@ -7,12 +7,14 @@ use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape
 use game_model::war_overview::{self, LEND_LEASE_FACTORS, LEND_LEASE_SECTION, Ledger, LedgerGap};
 use game_model::war_participation::{DeliveryHistory, Scores};
 use replay_data::rows::TableId;
-use replay_data::war_participation::{self as derive, Factors};
 use widget_data::model::{Cell, CodecError, Column, Reader as WireReader, RowKey, Writer};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
 use crate::casualty_totals::{number_of, one_record, put_why, why_of};
 use crate::war_view::{self, Follow, Reader, Seen, War, WarId};
+
+mod participation;
+use participation::Factors;
 
 pub const WAR: ColumnSpec = ColumnSpec::new(
     "war",
@@ -301,12 +303,12 @@ impl WarContributions {
             None => Ledger::Missing,
         };
         let history = |country: u32, ally: u32| histories.get(&(country, ally)).copied().unwrap_or_default();
-        let scores = war_overview::score_side(own, opponents, |a, b| world.active(a, b), ledger, history, |ledgers, deliveries| derive::breakdown(ledgers, deliveries, *factors)).map_err(|gap| match gap {
+        let scores = war_overview::score_side(own, opponents, |a, b| world.active(a, b), ledger, history, |ledgers, deliveries| participation::breakdown(ledgers, deliveries, *factors)).map_err(|gap| match gap {
             LedgerGap::Ambiguous => AMBIGUOUS_LEDGER.to_owned(),
             LedgerGap::Missing => MISSING_LEDGER.to_owned(),
         })?;
-        let denominator = derive::share_denominator(scores.iter().map(|score| score.total(false)));
-        Ok(scores.into_iter().map(|score| (score, derive::share_of(score.total(false), denominator))).collect())
+        let denominator = participation::share_denominator(scores.iter().map(|score| score.total(false)));
+        Ok(scores.into_iter().map(|score| (score, participation::share_of(score.total(false), denominator))).collect())
     }
 
     fn rows(&mut self, seen: &Seen, inputs: &Result<Inputs, widget_data::missing::Missing>, held: &Holders, hour: i32) -> HashMap<WarId, Vec<(u64, u32)>> {

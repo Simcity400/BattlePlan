@@ -9,7 +9,7 @@ use dataset::stream::{Dark, Reading};
 use dataset::stream_out::SeriesOut;
 use dataset::uncounted::Uncounted;
 use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Instance, NAME, PAINT, ParamSpec, Shape, Shown, TAG};
-use game_model::air_losses::cause_name;
+use crate::air_losses::cause_name;
 use replay_data::rows::{AirLossTotalRow, TableId};
 use views::series::part_key;
 

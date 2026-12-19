@@ -1,7 +1,6 @@
 
 pub mod cpu;
 pub mod envelope;
-pub mod equipment_modules;
 pub mod frame;
 mod fuel_awards;
 mod fuel_demand;
