@@ -20,6 +20,26 @@ const COUNTRIES: [NamedCountry; 2] = [
 
 const BASE_NAMES: (&str, &str) = ("localisation/english/zz_l_english.yml", "\u{feff}l_english:\n ZZA:0 \"Zedland\"\n zz_foot:0 \"Striders\"\n zz_arms_works:0 \"Arms Works\"\n");
 const MORE_NAMES: &str = "\u{feff}l_english:\n ZZB:0 \"Bexmark\"\n";
+const MOD_EQUIPMENT: &str = r#"equipments = {
+    zz_walker_chassis = { is_archetype = yes }
+    zz_tender_kit = { is_archetype = yes }
+    zz_tender_kit_1 = { archetype = zz_tender_kit }
+    zz_wing = { is_archetype = yes }
+    zz_wing_1 = { archetype = zz_wing }
+}"#;
+const MOD_BATTALIONS: &str = r#"sub_units = {
+    zz_assault = { group = zz_foot sprite = zz_walkers need = { zz_walker_chassis = 15 } }
+    zz_tender = { group = zz_foot sprite = zz_supplies need = { zz_tender_kit_1 = 5 } }
+}"#;
+const EQUIPMENT_ICONS: &str = r#"spriteTypes = {
+    spriteType = { name = "GFX_unit_zz_assault_icon_medium" texturefile = "gfx/interface/zz_assault.dds" }
+    spriteType = { name = "GFX_unit_zz_walkers_icon_medium" texturefile = "gfx/interface/zz_walkers.dds" }
+    spriteType = { name = "GFX_unit_zz_supplies_icon_medium" texturefile = "gfx/interface/zz_supplies.dds" }
+    spriteType = { name = "GFX_military_industrial_organization_zz_walker_chassis" texturefile = "gfx/interface/zz_walker.dds" }
+    spriteType = { name = "GFX_zz_wing_1_medium" texturefile = "gfx/interface/zz_wing_1.dds" }
+    spriteType = { name = "GFX_archetype_zz_kit_medium" texturefile = "gfx/interface/zz_kit.dds" }
+    spriteType = { name = "GFX_ZZA_zz_kit_medium" texturefile = "gfx/interface/zz_local_kit.dds" }
+}"#;
 const UNITS: (&str, &str) = ("common/units/zz_walkers.txt", "sub_units = {\n\tzz_walkers = {\n\t\tgroup = zz_foot\n\t}\n}\n");
 const BUILDINGS: (&str, &str) = ("common/buildings/zz_factories.txt", "buildings = {\n\tzz_arms_works = { military_production = 1 }\n}\n");
 const ENABLED: &str = r#"{"enabled_mods":["mod/zz.mod"],"disabled_dlcs":[]}"#;
@@ -45,7 +65,14 @@ impl Campaign {
         let descriptor = format!("name=\"{MOD}\"\npath=\"{}\"\n", game.join("mods").join(MOD).display().to_string().replace('\\', "/"));
         let mut files: Vec<(&str, &str)> = vec![BASE_NAMES, UNITS, BUILDINGS];
         if modded {
-            files.extend([("user/mod/zz.mod", descriptor.as_str()), ("user/dlc_load.json", ENABLED), ("mods/zz/localisation/english/zz_mod_l_english.yml", MORE_NAMES)]);
+            files.extend([
+                ("user/mod/zz.mod", descriptor.as_str()),
+                ("user/dlc_load.json", ENABLED),
+                ("mods/zz/localisation/english/zz_mod_l_english.yml", MORE_NAMES),
+                ("mods/zz/interface/zz_equipment.gfx", EQUIPMENT_ICONS),
+                ("mods/zz/common/units/equipment/zz_equipment.txt", MOD_EQUIPMENT),
+                ("mods/zz/common/units/zz_battalions.txt", MOD_BATTALIONS),
+            ]);
         } else {
             files.push(("localisation/english/zz_more_l_english.yml", MORE_NAMES));
         }

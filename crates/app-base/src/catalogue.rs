@@ -115,7 +115,6 @@ fn option(spec: &views::OptionSpec) -> OptionEntry {
             views::Is::OneOf(values) => Is::Choices(values.iter().map(|value| (*value).to_owned()).collect()),
             views::Is::On => Is::Toggle(true),
             views::Is::Off => Is::Toggle(false),
-            views::Is::OffOrHidden => Is::OffOrHidden,
         },
     });
     OptionEntry { name: spec.name.to_owned(), label: spec.label.to_owned(), single_country: kind == OptionKind::Country, kind, when }

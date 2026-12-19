@@ -218,17 +218,17 @@ pub enum Mark {
     Hatch { rect: Rect },
     Patch { rect: Rect },
     Art { rect: Rect, art: Art, radius: f32, alone: bool },
+    TrimmedArt { rect: Rect, art: Art },
     Line { from: Point, to: Point, width: f32, colour: Color },
     Sector { centre: Point, radius: f32, angles: (f32, f32), colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
-    Sliding { origin: Tween<Point>, text: ShapedText, ink: Color },
     Icon { rect: Rect, icon: widget_core::icons::Icon, ink: Color },
     Shown { field: Field, shown: Shown },
 }
 
 impl Mark {
     pub fn is_text(&self) -> bool {
-        matches!(self, Mark::Text { .. } | Mark::Sliding { .. })
+        matches!(self, Mark::Text { .. })
     }
 
     pub fn is_shown(&self) -> bool {
@@ -301,7 +301,6 @@ pub struct RowCx {
     pub rank: u32,
     pub tied: bool,
     pub unranked: bool,
-    pub digits: usize,
     pub next_rank: Option<u32>,
     pub level: u32,
     pub open: Option<bool>,
@@ -329,6 +328,8 @@ pub struct Head {
     pub sortable: bool,
     pub cue: Option<Direction>,
     pub parts: Vec<(f32, ShapedText)>,
+    pub subject_prefix: Vec<ShapedText>,
+    pub tools: Vec<(HeadTool, Rect)>,
     pub scrolled: bool,
     pub whole: bool,
 }
@@ -449,6 +450,11 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
 fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
     state.choices.visible(model).into_iter().filter(|_| !state.choices.opened).filter_map(|column| {
         let row = model.constant(column)?;
+        if model.look(column).kind == Kind::Figure && let [pane] = model.spec().panes.as_ref()
+            && pane.title.text().is_some_and(|title| Some(title.as_str()) == model.spec().title.as_deref())
+        {
+            return None;
+        }
         let facts = crate::facts::compose(model, row, column, None);
         let item = *facts.items().first()?;
         let said = crate::facts::said(item.text());
@@ -469,11 +475,12 @@ fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> boo
             TableCell::Text(t, note) => t.text().map(|t| (t.as_str(), note.as_ref().map(|n| format!(" {}", n.as_str())), false)),
             _ => None,
         };
-        let (a, b) = c.inner(st.cell_pad_x);
+        let (a, b) = c.inner();
         rows.iter().any(|&row| {
             let Some((name, note, pictured)) = named(row) else { return false };
-            let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
-            let art = if pictured && c.pictures { st.flag_w + st.flag_gap } else { 0.0 };
+            let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, cx) + st.tree_indent } else { 0.0 };
+            let (art_width, _, gap) = c.artwork(model, st);
+            let art = if pictured { art_width + gap } else { 0.0 };
             let acts = if acting == Some(c.column) { resting_actions(model, row, fit.buttons_over, cx) } else { 0.0 };
             let role = if model.rows.info(row).total { TypeRole::BodyStrong } else { st.name_font };
             width(name, role) + note.map_or(0.0, |n| width(&n, st.note_font)) > b - a - indent - art - acts
@@ -745,7 +752,7 @@ fn heads_whole(model: &TableModel, fit: &Fit, sorted: Option<usize>, cx: &Ctx<'_
     let headed = |c: &Col| !matches!(model.look(c.column).kind, Kind::Icons | Kind::Mark | Kind::Action) && (c.names || model.look(c.column).kind != Kind::Who);
     fit.content <= fit.room
         && fit.cols.iter().filter(|c| headed(c)).all(|c| {
-            let (x0, x1) = c.inner(st.cell_pad_x);
+            let (x0, x1) = c.inner();
             let arrow = if sorted == Some(c.column) { st.sort_arrow_width } else { 0.0 };
             let room = (x1 - x0 - arrow).max(0.0);
             let label = fit::head_label(model, c.column, room, cx);
@@ -985,7 +992,9 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
         .collect();
     let mut fitted = with_descendants(model, &measured);
-    let reusable = |fitted: &[usize], measured: &[usize]| same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.fitted == fitted && (spec.log.is_none() || depth(model, &o.measured) == depth(model, measured)));
+    let has_title = !spec.panes.is_empty() && !matches!(spec.panes.as_ref(), [pane] if pane.title.text().is_some_and(|name| Some(name.as_str()) == cx.header_measure));
+    let same_title = old.as_ref().is_some_and(|o| o.panes.first().is_some_and(|p| p.title.is_some()) == has_title);
+    let reusable = |fitted: &[usize], measured: &[usize]| same_model && same_title && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.fitted == fitted && (spec.log.is_none() || depth(model, &o.measured) == depth(model, measured)));
     let mut fit_reused = reusable(&fitted, &measured);
     let mut side_fit = None;
     let stacked = match old.as_ref() {
@@ -1010,14 +1019,18 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         let room = (body.width() - st.row_margin_x - st.row_margin_x - st.cell_pad_x - st.cell_pad_x).max(0.0);
         (r, cx.fit_whole(&words, st.missing_font, room), words)
     });
-    let title_row = (!spec.panes.is_empty() && !stacked).then(|| {
+    let title_row = (has_title && !stacked).then(|| {
         let r = Rect::new(body.x0, y, body.x1, y + st.pane_title_height);
         y += st.pane_title_height;
         r
     });
     let two_lines = model.spec().looks.iter().any(|look| look.head.is_some());
     let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
-        st.subject_head_height
+        if state.choices.opened {
+            st.subject_head_height
+        } else {
+            (cx.ty(st.subject_name_font).line_height * st.name_lines_count as f32 + cx.ty(st.subject_sub_font).line_height + st.subject_gap + st.cell_pad_x).ceil()
+        }
     } else if two_lines {
         st.column_head_height.max((cx.ty(st.head_font).line_height + cx.ty(TypeRole::Label).line_height).ceil())
     } else {
@@ -1076,8 +1089,9 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
-    let base = if feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx) {
-        let two = widget_core::list::whole(st.media_row_height.get(state.choices.density(model)));
+    let base = if fit.stacked_log || (feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx)) {
+        let two = if fit.stacked_log { st.row_height.get(state.choices.density(model)) + cx.ty(TypeRole::Label).line_height + st.subject_gap } else { st.media_row_height.get(state.choices.density(model)) };
+        let two = widget_core::list::whole(two);
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
         }
@@ -1162,7 +1176,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let max_scroll_x = Some(fit.content - fit.room).filter(|over| *over >= 1.0).unwrap_or(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
-    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == notice.as_ref().map(|n| &n.2));
+    let chrome_kept = fit_kept && same_title && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == notice.as_ref().map(|n| &n.2));
     let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
     let hidden = fit.hidden.len();
@@ -1190,7 +1204,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
                 .filter_map(|p| model.spec().panes.get(p.index).filter(|pane| pane.art.as_ref().is_some_and(Art::is_flag)).map(|pane| (cells::name_of(&pane.title).drawn, room(p.index, true) - cx.styles.table.flag_w - cx.styles.table.flag_gap)))
                 .collect();
             let names = cx.flag_set(titles.iter().map(|(t, r)| (t.as_str(), *r)), TypeRole::BodyStrong);
-            for p in &mut panes {
+            for p in panes.iter_mut().filter(|_| has_title) {
                 let beside = |terse: bool| pane_title(model, p.index, room(p.index, terse), names, cx);
                 p.title = beside(false);
                 if chip_row.is_some() && title_row.is_some() && p.index == last {
@@ -1206,10 +1220,11 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
             if let Some(h) = head {
                 for p in panes.iter().take(if stacked { 1 } else { panes.len() }) {
                     for c in &fit.cols {
-                        let mut cell = head_cell(model, c, p.x, h, sort, scroll_x, cx);
+                        let origin = if c.pinned { p.x } else { p.x - scroll_x };
+                        let mut cell = head_cell(model, c, origin, h, sort, state.choices.opened, cx);
                         let left = if c.pinned { p.x } else { p.x + fit.pinned_w };
                         let visible = |x: f32, width: f32| x >= left && x + width <= p.x + fit.room;
-                        cell.whole &= visible(cell.x, cell.text.width);
+                        cell.whole &= visible(cell.x, cell.text.width) && cell.subject_prefix.iter().all(|line| visible(cell.x, line.width));
                         heads.push(cell);
                     }
                 }
@@ -1295,7 +1310,6 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         scales: &scales,
         next_scales: &next_scales,
         next_shown: next_shown.as_deref(),
-        digits: order.lines.len().max(1).to_string().len(),
         tree: fit::tree_column(model, fit.cols.iter().map(|c| c.column)),
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
@@ -1414,13 +1428,56 @@ pub(crate) fn head_unit<'a>(label: &str, unit: Option<&'a str>) -> Option<&'a st
     if u.is_empty() || unit_in_label(label, u) { None } else { Some(u) }
 }
 
-fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u16, Direction)>, scroll_x: f32, cx: &Ctx<'_>) -> Head {
+fn head_tools(model: &TableModel, column: usize, rect: Rect, expanded: bool, cx: &Ctx<'_>) -> Vec<(HeadTool, Rect)> {
+    if model.spec().picks.is_none() || model.look(column).subject.is_none() {
+        return Vec::new();
+    }
+    let st = &cx.styles.table;
+    let tools: &[HeadTool] = if (0..column).any(|c| model.look(c).subject.is_some()) {
+        &[HeadTool::Baseline, HeadTool::Remove]
+    } else {
+        &[HeadTool::Remove]
+    };
+    let inset = f32::midpoint(st.cell_pad_x, 0.0);
+    let count = tools.len() as f32;
+    let height = if expanded { st.head_tool_size } else { cx.ty(st.subject_name_font).line_height.min(st.head_tool_size) };
+    let size = height.min(((rect.width() - st.cell_pad_x + st.action_gap) / count - st.action_gap).floor().max(0.0));
+    let top = if expanded { rect.y0 + inset } else { rect.y0 };
+    let start = rect.x1 - inset - count * (size + st.action_gap) + st.action_gap;
+    tools.iter().enumerate().map(|(i, &tool)| {
+        let x = start + i as f32 * (size + st.action_gap);
+        (tool, Rect::from_size(x.round(), top.round(), size, size))
+    }).collect()
+}
+
+fn subject_name(mut label: &str, room: f32, beside: f32, expanded: bool, cx: &Ctx<'_>) -> (Vec<ShapedText>, ShapedText) {
+    let st = &cx.styles.table;
+    let font = st.subject_name_font;
+    let count = if expanded { st.subject_lines_count } else { st.name_lines_count };
+    let mut prefix = Vec::new();
+    for _ in 1..count {
+        if let Some(line) = cx.fit_entire(label, font, room) {
+            return (prefix, line);
+        }
+        let split = label.match_indices(char::is_whitespace)
+            .map_while(|(i, _)| cx.fit_entire(&label[..i], font, beside).map(|line| (i, line)))
+            .last();
+        let Some((i, line)) = split else { break };
+        prefix.push(line);
+        label = label[i..].trim_start();
+    }
+    let width = if !expanded && count == 1 { beside } else { room };
+    (prefix, cx.fit_label(label, font, width))
+}
+
+fn head_cell(model: &TableModel, c: &Col, origin: f32, h: Rect, sort: Option<(u16, Direction)>, expanded: bool, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.table;
     let look = model.look(c.column);
     let col = &model.columns()[c.column];
-    let shift = if c.pinned { 0.0 } else { scroll_x };
-    let (x0, x1) = c.inner(st.cell_pad_x);
-    let (x0, x1) = (pane_x + x0 - shift, pane_x + x1 - shift);
+    let rect = Rect::from_size(origin + c.x, h.y0, c.width, h.height());
+    let tools = head_tools(model, c.column, rect, expanded, cx);
+    let (x0, x1) = c.inner();
+    let (x0, x1) = (origin + x0, origin + x1);
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
     let sortable = order::sortable(model.spec(), c.column);
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
@@ -1434,13 +1491,21 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     }
     let first = if look.kind.text_like() { Direction::Ascending } else { Direction::Descending };
     let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
-    let drawn = crate::fit::head_label(model, c.column, room, cx);
-    let text = cx.fit_whole(&drawn, st.head_font, room);
+    let full = head_unit(&col.label, look.unit.as_deref()).map_or_else(|| col.label.to_string(), |unit| format!("{} ({unit})", col.label));
+    let (x, subject_prefix, text, whole) = if look.subject.is_some() {
+        let x = rect.x0 + st.cell_pad_x;
+        let room = (rect.x1 - st.cell_pad_x - x).max(0.0);
+        let beside = tools.first().filter(|_| !expanded).map_or(room, |(_, tool)| (tool.x0 - st.action_gap - x).clamp(0.0, room));
+        let (prefix, text) = subject_name(&col.label, room, beside, expanded, cx);
+        (x, prefix, text, *col.label == *full)
+    } else {
+        let drawn = crate::fit::head_label(model, c.column, room, cx);
+        (x0, Vec::new(), cx.fit_whole(&drawn, st.head_font, room), *drawn == *full)
+    };
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
-    let x = if c.end { x1 - text.width } else { x0 };
     let block = text.width;
     let cue = (sortable && sorted.is_none() && !text.glyphs.is_empty() && block + arrow <= x1 - x0).then_some(first);
-    let arrow_x = (if c.end { x1 - block - f32::midpoint(arrow, 0.0) } else { x0 + block + f32::midpoint(arrow, 0.0) }).round();
+    let arrow_x = (x0 + block + f32::midpoint(arrow, 0.0)).round();
     let mut parts = Vec::new();
     if let Some(group) = &look.head {
         let labels: Vec<String> = match group {
@@ -1452,17 +1517,16 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
             }).collect(),
         };
         let n = labels.len().max(1) as f32;
-        let slot = (x1 - x0) / n;
+        let gap = if matches!(group, crate::model::HeadGroup::Pair(..) | crate::model::HeadGroup::ShortOver) { st.bar_gap } else { 0.0 };
+        let slot = (x1 - x0 + gap) / n;
         for (k, l) in labels.into_iter().enumerate() {
-            let t = cx.fit_whole(&l, TypeRole::Micro, slot.max(0.0));
-            let right = x0 + slot * (k as f32 + 1.0);
-            parts.push(((right - t.width).round(), t));
+            let t = cx.fit_whole(&l, TypeRole::Micro, (slot - gap).max(0.0));
+            let left = x0 + slot * k as f32;
+            parts.push((left.round(), t));
         }
     }
-    let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    let full = head_unit(&col.label, look.unit.as_deref()).map_or_else(|| col.label.to_string(), |unit| format!("{} ({unit})", col.label));
-    let whole = *drawn == *full && !text.truncated && !text.glyphs.is_empty();
-    Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, cue, parts, scrolled: !c.pinned, whole }
+    let whole = whole && !text.truncated && !text.glyphs.is_empty();
+    Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, cue, parts, subject_prefix, tools, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";
@@ -1512,7 +1576,7 @@ fn names_beside_flags(model: &TableModel, fit: Fit, (drawn, sorted): (&[usize], 
     out
 }
 
-fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
+pub(crate) fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
     let flag = |row: usize| match model.rows.cell(row, column) {
         TableCell::Who(w) => w.art.as_ref().map(|a| a.is_flag() || model.rows.info(row).country.as_deref() == Some(&*a.short)),
         TableCell::Flags(_) => Some(true),
@@ -1533,7 +1597,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
         if !matches!(kind, Kind::Who | Kind::Flags) || !c.names {
             continue;
         }
-        let (a, b) = c.inner(st.cell_pad_x);
+        let (a, b) = c.inner();
         if kind == Kind::Flags {
             let alone: Vec<(usize, &str)> = drawn
                 .iter()
@@ -1553,16 +1617,16 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
             .filter_map(|&row| {
                 let TableCell::Who(w) = model.rows.cell(row, c.column) else { return None };
                 let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
-                let art = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some())?;
+                w.art.as_ref().filter(|a| a.is_flag() || tag.is_some())?;
                 let info = model.rows.info(row);
-                let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
-                let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
+                let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, cx) + st.tree_indent } else { 0.0 };
+                let (art_w, _, gap) = c.artwork(model, st);
                 let acts = if acting == Some(c.column) { resting_actions(model, row, over, cx) } else { 0.0 };
                 let facts = crate::facts::compose(model, row, c.column, None);
                 let named = widget_core::format::name_or_tag(facts.item(Field::Value)?.text().clone(), tag);
                 let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
                 let role = if strong { TypeRole::BodyStrong } else { st.name_font };
-                Some((row, named.drawn, role, b - a - indent - art_w - acts))
+                Some((row, named.drawn, role, b - a - indent - art_w - gap - acts))
             })
             .collect();
         let ends = widget_core::ctx::unique_ends(flagged.iter().map(|(_, name, ..)| name.as_str()));
@@ -1599,10 +1663,12 @@ pub(crate) fn acts_in(model: &TableModel, columns: impl IntoIterator<Item = usiz
 }
 
 fn actions_end(g: &Step<'_, '_>, x0: f32) -> Option<(f32, bool)> {
-    let st = &g.cx.styles.table;
+    if g.fit.stacked_log {
+        return Some((x0 + g.fit.content - g.scroll_x, false));
+    }
     let c = g.fit.cols.get(g.acting?)?;
     let shift = if c.pinned { 0.0 } else { g.scroll_x };
-    Some((x0 + c.inner(st.cell_pad_x).1 + st.cell_pad_x - shift, c.pinned))
+    Some((x0 + c.inner().1 + c.pad - shift, c.pinned))
 }
 
 fn collect_marks(key: &RowKey, end: f32, height: f32, collect: bool, (hot, pointed): (bool, Option<&TableTarget>), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> Rect {
@@ -1671,7 +1737,6 @@ struct Step<'a, 'b> {
     scales: &'a [Option<Scale>],
     next_scales: &'a [Option<Scale>],
     next_shown: Option<&'a [bool]>,
-    digits: usize,
     tree: Option<usize>,
     treed: bool,
     acting: Option<usize>,
@@ -1864,7 +1929,8 @@ fn feed_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
             p.row = Some(row);
             p.hour = info.hour;
             p.name = cells::name_of(&info.name).spoken;
-            crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, pane.x, pane.width, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
+            let band = Rect::from_size(pane.x, 0.0, pane.width, p.height);
+            crate::feed::row_marks(model, g.order, (line, start, g.cued), hovered, band, g.state.choices.density(model), g.cx, (&mut p.marks, &mut p.areas, &mut p.said));
         }
         LineKind::Group(_) => {}
     }
@@ -1952,10 +2018,10 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
     };
     let me_day = day(line);
     let span = g.order.panes.get(pane.index).map_or(0..g.order.lines.len(), |r| r.start as usize..r.end as usize);
-    let new_day = !(by_date && l.level == 1 && line > span.start && me_day.is_some() && day(line - 1) == me_day);
+    let new_day = line == g.first_visible || g.fit.stacked_log || !(by_date && l.level == 1 && line > span.start && me_day.is_some() && day(line - 1) == me_day);
     let after = g.order.lines[line + 1..span.end.max(line + 1)].iter().position(|x| x.level <= 1).map(|k| line + 1 + k);
     let day_end = me_day.is_some() && after.is_none_or(|n| day(n) != me_day);
-    let rule = if by_date { day_end || info.live } else { true };
+    let rule = line + 1 < span.end && if by_date { day_end || info.live } else { g.order.lines[line + 1].level <= 1 };
     let next_rank = match (g.fit.markers, g.next_order, g.next) {
         (true, Some(no), Some(n)) => n.rows.position(key).and_then(|r| no.line_of(r)).map(|nl| no.lines[nl].rank),
         _ => None,
@@ -1970,7 +2036,6 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         rank: l.rank,
         tied: tied(&g.order, line),
         unranked: g.fit.rank_w > 0.0 && g.order.unranked.is_some() && l.level == 1 && !info.total,
-        digits: g.digits,
         next_rank,
         level: l.level,
         open: (info.branch && g.families.kids.get(row).copied().unwrap_or(false)).then(|| match g.opened {
@@ -2020,7 +2085,8 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
     }
     if st.show_dividers && r.rule && !info.total {
-        p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
+        let inset = st.row_margin_x + st.cell_pad_x;
+        p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0 + inset, height - cx.hairline(), x1 - inset, height), role: st.divider }));
     }
     if info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.head_rule }));
@@ -2055,23 +2121,20 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     }
     if r.unranked {
         let text = cx.shape(widget_core::missing::BLANK_VALUE, st.rank_font, None);
-        let x = x0 + crate::fit::rank_right(cx) - text.width;
+        let x = x0 + cx.space(scene_style::SpaceRole::Xs);
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Withheld }));
     }
     if g.fit.rank_w > 0.0 && l.rank > 0 {
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Exact }));
-        let digits = r.digits;
-        let text = cx.shape(&format!("{:\u{2007}>digits$}", ranked(&g.order, line)), st.rank_font, None);
-        let x = x0 + crate::fit::rank_right(cx) - text.width;
+        let text = cx.shape(&ranked(&g.order, line), st.rank_font, None);
+        let x = x0 + cx.space(scene_style::SpaceRole::Xs);
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
     }
     for c in &g.fit.cols {
-        let shift = if c.pinned { 0.0 } else { g.scroll_x };
-        let cell_rect = Rect::new(x0 + c.x - shift, 0.0, x0 + c.x + c.width - shift, height);
         let target = if c.pinned { &mut p.marks } else { &mut p.scrolled };
         if r.cell_focus == Some(c.column) {
-            target.push((CELL, Mark::Focus { rect: cell_rect }));
+            target.push((CELL, Mark::Focus { rect: cell_rect(g, r, c) }));
         }
     }
 }
@@ -2183,17 +2246,20 @@ impl Families {
     }
 }
 
-fn label_reach(g: &Step<'_, '_>, row: usize, ci: usize, x0: f32) -> f32 {
-    let st = &g.cx.styles.table;
-    let Some(n) = g.fit.cols.get(ci + 1) else { return x0 + g.fit.room };
-    let shift = if n.pinned { 0.0 } else { g.scroll_x };
-    let (a, b) = n.inner(st.cell_pad_x);
-    if !n.end {
-        return x0 + a - shift;
+fn cell_rect(g: &Step<'_, '_>, r: &RowCx, c: &Col) -> Rect {
+    let left = r.x - if c.pinned { 0.0 } else { g.scroll_x };
+    if !g.fit.stacked_log {
+        return Rect::from_size(left + c.x, 0.0, c.width, r.height);
     }
-    let facts = crate::facts::compose(g.model, row, n.column, None);
-    let drawn = facts.item(Field::Value).map_or(0.0, |v| g.cx.text.width(&v.text().drawn, &g.cx.ty(TypeRole::FigureStrong)));
-    x0 + b - shift - drawn
+    let st = &g.cx.styles.table;
+    let right = left + g.fit.content;
+    let middle = f32::midpoint(r.height, 0.0).round();
+    let date_end = (left + g.cx.text.width("30 May 1948", &g.cx.ty(TypeRole::Label)) + st.cell_pad_x + st.cell_pad_x + st.flag_gap).ceil().min(right);
+    match g.model.look(c.column).kind {
+        Kind::Who | Kind::Text if g.fit.cols.get(1).is_some_and(|name| name.column == c.column) => Rect::new(left, 0.0, right, middle),
+        Kind::Date => Rect::new(left, middle, date_end, r.height),
+        _ => Rect::new(date_end, middle, right, r.height),
+    }
 }
 
 fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> CellOut {
@@ -2203,14 +2269,12 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let l = &g.order.lines[line];
     let row = l.row as usize;
     let info = model.rows.info(row);
-    let x0 = r.x;
-    let height = r.height;
-    let shift = if c.pinned { 0.0 } else { g.scroll_x };
-    let (a, b) = c.inner(st.cell_pad_x);
+    let cell_rect = cell_rect(g, r, c);
+    let height = cell_rect.height();
     let tree_cell = Some(ci) == g.tree && g.treed;
     let open = r.open == Some(true);
-    let (x0c, x1c, cx0, cx1) = (x0 + a - shift, x0 + b - shift, x0 + c.x - shift, x0 + c.x + c.width - shift);
-    let cell_rect = Rect::new(cx0, 0.0, cx1, height);
+    let (cx0, cx1) = (cell_rect.x0, cell_rect.x1);
+    let (x0c, x1c) = (cx0 + c.lead + c.pad, cx1 - c.trail - c.pad);
     let next_row = g.next.and_then(|n| n.rows.position(&l.key));
     let next = g.next.zip(next_row).filter(|&(_, nr)| revealed(g.next_shown, Some(nr)) == Some(true)).and_then(|(n, nr)| next_column(model, n, c.column).map(|nc| (n, nr, nc, g.next_scales[c.column])));
     let mut cc = CellCx {
@@ -2225,9 +2289,10 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         x1: x1c,
         cell_x0: cx0,
         cell_x1: cx1,
+        top: cell_rect.y0,
         height,
         indent: 0.0,
-        muted: info.muted,
+        muted: info.muted || cell_rect.y0 > 0.0,
         strong: info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong),
         new_day: r.new_day,
         hover: r.hovered,
@@ -2242,7 +2307,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     };
     if tree_cell {
         let lane = st.tree_indent;
-        let indent = fit::tree_offset(model, row, c.column, cx);
+        let indent = fit::tree_offset(model, row, cx);
         if r.open.is_some() {
             let cxp = cc.x0 + indent + f32::midpoint(lane, 0.0);
             let my = f32::midpoint(height, 0.0);
@@ -2257,7 +2322,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
             };
             cc.marks.push(Mark::Line { from: a, to: b, width: w, colour: ink });
             cc.marks.push(Mark::Line { from: b, to: c2, width: w, colour: ink });
-            cc.areas.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, height)));
+            cc.areas.push((TableTarget::Toggle(l.key.clone()), Rect::new(cc.x0 + indent - f32::midpoint(st.cell_pad_x, 0.0), 0.0, cc.x0 + indent + lane, r.height)));
         }
         cc.indent = indent + lane;
     }
@@ -2265,15 +2330,12 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     if info.band.is_some() && kind != Kind::Who {
         return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true, sub_whole: false };
     }
-    if (kind == Kind::Who && info.total && !c.names) || (matches!(kind, Kind::Who | Kind::Text) && model.heading(row)) {
-        cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
-    }
     if Some(ci) == g.acting {
         let at_rest = if row_acts(model, row, cx) { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
         let room = if g.fit.buttons_over && !(r.hovered || r.focused) { at_rest } else { actions_width(model, row, cx) };
         cc.x1 = (cc.x1 - room).max(cc.x0);
     }
-    let placed = cells::place(&mut cc);
+    let placed = cells::place(&mut cc, &g.fit.cols);
     let CellCx { mut marks, mut areas, partial, sub_whole, .. } = cc;
     if (!tree_cell || r.open.is_none()) && g.families.repeats(model, row, c.column) {
         marks.retain(Mark::is_shown);

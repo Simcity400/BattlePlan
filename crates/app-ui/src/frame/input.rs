@@ -349,6 +349,19 @@ fn tooltip(ctl: Ctl) -> bool {
     matches!(ctl, Ctl::Collapse | Ctl::AddPage | Ctl::AddRecording | Ctl::Pin(_) | Ctl::Close(_) | Ctl::Settings | Ctl::Recorder | Ctl::Edit | Ctl::ExportPage | Ctl::AddWidget | Ctl::ResetLayout | Ctl::More | Ctl::Notices | Ctl::ZoomIn | Ctl::ZoomOut | Ctl::Tool(_) | Ctl::Minimise | Ctl::Maximise | Ctl::CloseWindow | Ctl::Play | Ctl::Speed)
 }
 
+fn shows_label(ctx: &egui::Context, kit: &Kit, laid: &Laid, ctl: Ctl, tip: &str) -> bool {
+    let Some(owner) = laid.find(ctl).and_then(|control| control.owner) else { return false };
+    laid.items.iter().filter(|item| item.owner == Some(owner)).any(|item| {
+        let Kind::Text { text, role, .. } = &item.kind else { return false };
+        if chrome_controls::tip::adds(Some(text), tip).is_some() {
+            return false;
+        }
+        let rect = egui_rect(item.rect);
+        let visible = item.clip.map_or(rect, |clip| rect.intersect(egui_rect(clip)));
+        crate::menu::measure(ctx).width(text, &kit.tokens.type_scale.get(*role)) <= visible.width().ceil()
+    })
+}
+
 fn sense(model: &Model, ctl: Ctl, page_stop: Option<usize>) -> egui::Sense {
     match ctl {
         Ctl::Page(at) if page_stop != Some(at) => egui::Sense::CLICK | egui::Sense::DRAG,
@@ -650,7 +663,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
                 None => tooltip(ctl).then(|| name(&ctx, model, &laid, ctl, frame).label),
             },
         }
-        .filter(|_| !opened);
+        .filter(|tip| !(opened || response.hovered() && shows_label(&ctx, kit, &laid, ctl, tip)));
         let response = match tip {
             Some(tip) if !tip.is_empty() => kit_ui::on_hover_tooltip(response, kit, &tip, true),
             _ => response,

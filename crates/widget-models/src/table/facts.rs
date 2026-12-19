@@ -9,7 +9,7 @@ use widget_data::tooltip::{TipRow, TipValue, Tone};
 use widget_data::value::Reason;
 use widget_data::{Art, Fact, Format, Formatted, Look, Ratio, Share, Shown, TextValue, Value};
 
-use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Restates, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, TipTone, Tone as CellTone, Who};
+use super::model::{Band, Figure, FlagList, HeadGroup, Icons, Kind, Mark as MarkCell, Restates, Segment, SortKey, Status, TableCell, TableModel, TipFigure, TipLine, Tone as CellTone, Who};
 pub use crate::heat::matrix_facts::name_of;
 
 pub const RANK: &str = "Rank";
@@ -272,6 +272,7 @@ pub struct CellFacts<'a> {
     pub key: &'a str,
     pub label: &'a str,
     pub kind: Kind,
+    look: &'a super::model::Look,
     pub shape: Shape<'a>,
     pub tips: &'a [TipLine],
     pub art: Vec<(Field, Arc<str>)>,
@@ -344,7 +345,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
             let f: &'a Figure = f;
             tips = &f.tips;
             let format = f.format.as_ref().unwrap_or(format);
-            let mut value = Item::figure(Field::Value, label, &f.value, format).worded(word);
+            let mut value = Item::figure(Field::Value, f.tip_label.as_deref().unwrap_or(label), &f.value, format).worded(word);
             value.signed = matches!(look.kind, Kind::TwoWay | Kind::Shaded);
             let skill = (look.kind == Kind::Skill).then(|| f.art.as_ref().or(look.icon.as_ref())).flatten();
             art.extend(skill.and_then(unseen).map(|n| (Field::Art(0), n)));
@@ -410,7 +411,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
         TableCell::Action(t) => Shape::Action(Item::word(Field::Value, label, t.as_str())),
         TableCell::Mark(m) => Shape::Mark(m),
     };
-    CellFacts { column, key: &col.key, label, kind: look.kind, shape, tips, art }
+    CellFacts { column, key: &col.key, label, kind: look.kind, look, shape, tips, art }
 }
 
 pub fn mark_art(m: &MarkCell) -> Art {
@@ -451,13 +452,25 @@ pub fn unread(key: SortKey<'_>) -> bool {
     }
 }
 
-fn tip_tone(t: TipTone) -> Tone {
+fn tip_tone(t: CellTone) -> Tone {
     match t {
-        TipTone::Default => Tone::Default,
-        TipTone::Positive => Tone::Positive,
-        TipTone::Negative => Tone::Negative,
-        TipTone::Muted => Tone::Muted,
+        CellTone::Accent => Tone::Accent,
+        CellTone::Warning => Tone::Warning,
+        CellTone::Positive => Tone::Positive,
+        CellTone::Negative => Tone::Negative,
+        CellTone::Grey | CellTone::Muted => Tone::Muted,
+        CellTone::Plain | CellTone::Secondary => Tone::Default,
     }
+}
+
+fn named_art(mut row: TipRow, art: Option<&Art>) -> TipRow {
+    if let Some(art) = art.filter(|a| a.why_missing().is_none()) {
+        if let TipValue::Figure(name) = row.value {
+            row.value = TipValue::Text(name);
+        }
+        row.art = Some(art.clone());
+    }
+    row
 }
 
 pub const FACT_COLUMN: &str = "column";
@@ -475,7 +488,11 @@ pub fn tip_line(line: &TipLine) -> TipRow {
         TipFigure::Value(v, f) => widget_data::fact::printed(v, f),
         TipFigure::Text(t) => text_of(t),
     };
-    let mut row = TipRow::of(line.label.to_string(), &printed).tone(tip_tone(line.tone));
+    let tone = match &line.figure {
+        TipFigure::Value(v, _) if matches!(line.tone, Tone::Positive | Tone::Negative) => line.tone.for_amount(v),
+        _ => line.tone,
+    };
+    let mut row = TipRow::of(line.label.to_string(), &printed).tone(tone);
     if let TipFigure::Value(v, Format::Date) = &line.figure
         && let Some(hour) = v.measured().and_then(|h| i32::try_from(h.trunc()).ok())
     {
@@ -487,7 +504,11 @@ pub fn tip_line(line: &TipLine) -> TipRow {
         Some(Restates::Sub) => row = row.about(widget_data::tooltip::Of::sub()),
         None => {}
     }
-    row.art = line.art.clone();
+    if line.indent && let Some(icon) = line.art.as_ref().filter(|art| !art.is_flag()) {
+        row = row.label_icon(Some(icon));
+    } else {
+        row = named_art(row, line.art.as_ref());
+    }
     row.indent = line.indent;
     row.divider = line.divider;
     row.strong = line.strong;
@@ -567,7 +588,18 @@ impl CellFacts<'_> {
     }
 
     pub fn tip_rows(&self, focus: bool, title: &str, whole: bool) -> Vec<TipRow> {
-        let tone = |r: TipRow| if focus { r.strong() } else { r };
+        let whole = whole && !matches!(&self.shape, Shape::Figure(f) if f.value.label != self.label);
+        let focused = |r: TipRow| if focus { r.strong() } else { r };
+        let amount = |item: &Item<'_>, mark| {
+            let Some(value) = item.value() else { return Tone::Default };
+            if focus && value.is_nothing() {
+                Tone::Default
+            } else if self.look.balance {
+                Tone::balance(value)
+            } else {
+                tip_tone(mark).for_amount(value)
+            }
+        };
         let said = |i: &Item<'_>| !whole || i.partial() || i.text().look.is_missing();
         let row = |i: &Item<'_>| said(i).then(|| i.row().about(item_fact(self.key, i.field)));
         let note = |i: &Item<'_>| said(i).then(|| TipRow { indent: i.label.is_empty(), ..i.row().about(item_fact(self.key, i.field)) });
@@ -577,25 +609,30 @@ impl CellFacts<'_> {
             Shape::Blank | Shape::Mark(_) | Shape::Action(_) => {}
             Shape::Figure(f) => {
                 rows.extend(f.prefix.as_ref().and_then(row));
+                let mark = if f.alert { CellTone::Negative } else { f.mark.unwrap_or(self.look.tone) };
+                let figure = |r: TipRow| focused(r.tone(amount(&f.value, mark)).label_icon(f.art));
                 match f.of.as_ref().filter(|of| said(&f.value) || said(of)) {
                     Some(of) => match out_of(&f.value, of) {
-                        Some(both) => rows.push(tone(TipRow::new(f.value.label.to_string(), both))),
+                        Some(both) => rows.push(figure(TipRow::new(f.value.label.to_string(), both))),
                         None => {
-                            rows.extend(row(&f.value).map(tone));
+                            rows.extend(row(&f.value).map(figure));
                             if !f.value.text().look.is_missing() {
                                 rows.extend(row(of).map(under));
                             }
                         }
                     },
-                    None => rows.extend(row(&f.value).map(tone)),
+                    None => rows.extend(row(&f.value).map(figure)),
                 }
-                rows.extend(f.note.as_ref().and_then(note));
+                rows.extend(f.note.as_ref().and_then(note).map(|r| r.tone(tip_tone(f.note_tone))));
                 tips.extend(self.tips.iter().map(tip_line));
             }
-            Shape::Text { value, note: n, .. } => {
+            Shape::Text { value, note: n, who, status } => {
                 let t = value.text();
                 if said(value) && (!exact(t) || t.drawn != title) {
-                    rows.push(tone(value.row().about(item_fact(self.key, value.field))));
+                    let art = who.and_then(|w| w.art.as_ref());
+                    let ink = tip_tone(status.map_or(self.look.tone, |s| s.tone));
+                    let row = value.row().about(item_fact(self.key, value.field)).tone(ink);
+                    rows.push(focused(named_art(row, art)));
                 }
                 rows.extend(n.as_ref().and_then(note));
             }
@@ -603,6 +640,9 @@ impl CellFacts<'_> {
                 for i in l.items.iter().filter(|i| said(i)) {
                     let first = rows.is_empty();
                     let mut row = i.tip(if first { self.label } else { "" }).about(item_fact(self.key, i.field));
+                    if let [art] = l.arts.as_slice() {
+                        row = named_art(row, *art);
+                    }
                     row.indent = !first;
                     rows.push(row);
                 }
@@ -610,9 +650,15 @@ impl CellFacts<'_> {
                     rows.push(TipRow::new(self.label, TipValue::Figure(l.list.text().exact.clone())));
                 }
             }
-            Shape::Absent(i) | Shape::Date(i, _) => rows.extend(row(i).map(tone)),
-            Shape::WinRate { won, lost, rate } => rows.extend([row(won), row(lost), row(rate).map(tone)].into_iter().flatten()),
-            Shape::Pair { a, b, .. } => rows.extend([row(a), row(b)].into_iter().flatten()),
+            Shape::Absent(i) | Shape::Date(i, _) => rows.extend(row(i).map(focused)),
+            Shape::WinRate { rate, .. } => rows.extend(row(rate).map(focused)),
+            Shape::Pair { a, b, heads: (left, right), .. } if (said(a) || said(b)) && exact(a.text()) && exact(b.text()) => {
+                let heads = [left.to_string(), right.to_string()];
+                let values = [a.text().unabbreviated.clone(), b.text().unabbreviated.clone()];
+                let tones = [a, b].map(|item| amount(item, self.look.tone));
+                rows.push(focused(TipRow::new(self.label, TipValue::Comparison { heads, values, tones })));
+            }
+            Shape::Pair { a, b, .. } => rows.extend([a, b].into_iter().filter_map(|i| row(i).map(|r| focused(r.tone(amount(i, self.look.tone)))))),
         }
         let fact = column_fact(self.key);
         rows.into_iter().map(|row| if row.of.is_some() { row } else { row.about(fact.clone()) }).chain(tips).collect()

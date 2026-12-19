@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use widget_core::model::{Paint, Table};
-use widget_core::tooltip::{TipRow, TipValue};
+use widget_core::tooltip::{TipRow, TipValue, Tone};
 use widget_core::value::Reason;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
@@ -71,10 +71,13 @@ pub fn status_row(label: &str, status: &TextValue) -> TipRow {
     TipRow::new(label, tip_text(f, printed))
 }
 
-pub fn fact_rows(t: &Table, i: usize) -> impl Iterator<Item = TipRow> + '_ {
+pub fn fact_rows(t: &Table, i: usize, balance: bool) -> impl Iterator<Item = TipRow> + '_ {
     t.columns().iter().enumerate().filter(|(_, c)| c.key.starts_with(crate::model::col::FACT)).filter_map(move |(c, column)| match t.cell(i, c) {
         widget_core::model::Cell::Text(text) => Some(status_row(&column.label, text)),
-        widget_core::model::Cell::Value(v) => Some(TipRow::of(&*column.label, &widget_core::fact::printed(v, &column.format))),
+        widget_core::model::Cell::Value(v) => {
+            let row = TipRow::of(&*column.label, &widget_core::fact::printed(v, &column.format));
+            Some(if balance { row.tone(Tone::balance(v)) } else { row })
+        }
         _ => None,
     })
 }
@@ -368,13 +371,13 @@ impl Facts<'_> {
         said.join(", ")
     }
 
-    pub fn tip_rows(&self, opponent: bool, readout_label: &str) -> Vec<(About, TipRow)> {
+    pub fn tip_rows(&self, opponent: bool, readout_label: &str, balance: bool) -> Vec<(About, TipRow)> {
         let mut rows = Vec::new();
         match &self.shape {
             Shape::Race { value, target, shortfall, parts } => {
                 rows.push(row_of(value, VALUE));
                 rows.extend(target.iter().map(|f| row_of(f, TARGET)));
-                rows.extend(shortfall.iter().map(|f| row_of(f, SHORTFALL_FACT)));
+                rows.extend(shortfall.iter().map(|f| (About::Row, tip_row(f).about(fact(SHORTFALL_FACT)).tone(Tone::Negative))));
                 for p in parts.iter().filter(|p| p.count.text().look != Look::Zero) {
                     part_rows(p, &mut rows);
                 }
@@ -407,7 +410,8 @@ impl Facts<'_> {
                 }
             },
             Shape::Net { value, inflow, outflow, caption } => {
-                rows.push(row_of(value, VALUE));
+                let net = tip_row(value).about(fact(VALUE));
+                rows.push((About::Row, if balance { net.tone(Tone::balance(value.value())) } else { net }));
                 if let Some(c) = caption {
                     let f = text_of(c);
                     let printed = f.drawn.clone();

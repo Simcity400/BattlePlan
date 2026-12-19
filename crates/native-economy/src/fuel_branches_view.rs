@@ -44,7 +44,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     let priority = t.column(PRIORITY);
     let format = fuel_format(options);
     let mut b = BarsBuilder::race(hour, "Received", format.clone());
-    b.unit("Fuel Per Day").axis(AxisChoice::Off).tracks();
+    b.unit("Fuel Per Day").axis(AxisChoice::Off);
     if let Some(why) = &population.refused {
         b.warn(why.as_str());
     }
@@ -71,7 +71,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     }
     let shown = branches.len();
     for (key, who, need, used, ranked) in branches {
-        let readout = Readout { note: Some(need_words(&need, &format)), ..Readout::of(words(&used, &format)) };
+        let readout = Readout { note: (!zero(&need) || !zero(&used)).then(|| need_words(&need, &format)), ..Readout::of(words(&used, &format)) };
         let mut bar = b.row(key.as_str(), who, used).readout(readout);
         if let Some(value) = ranked {
             bar = bar.fact_value(PRIORITY_LABEL, value, Format::Integer);

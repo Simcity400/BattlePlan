@@ -86,10 +86,10 @@ pub fn raid_log_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) 
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", SINCE).id();
-    let parties = t.flags("parties", "Raider And Target").led().keep().id();
+    let parties = t.flags("parties", "Raider And Target").short("Parties").led().keep().id();
+    let place = t.text("place", "Place").keep().id();
+    let state = t.status("status", "Status").id();
     let raid = t.text("raid", "Raid").id();
-    let state = t.status("status", "Status").keep().id();
-    let place = t.text("place", "Place").id();
     let preparation = t.text("preparation", "Preparation").id();
     t.title(RAID_LOG.title);
     views::log::gaps(&mut t, page);

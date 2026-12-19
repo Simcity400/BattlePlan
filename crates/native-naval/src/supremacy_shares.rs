@@ -24,7 +24,7 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
 };
 
 pub const READS: &[Read] = &[Read { dataset: &SUPREMACY, params: &[] }, LABELS, Read { dataset: &SEA_REGIONS, params: &[] }];
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, TOP_REGIONS];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, TOP_REGIONS, views::chart::LEGEND, views::chart::HIDDEN];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its naval supremacy";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
 const UNRANKED_WHY: &str = "A region's naval scores are not recorded at this hour.";
@@ -103,7 +103,7 @@ fn value_cell(cell: &Cell, fallback: Reason) -> Value {
     cell.value().cloned().unwrap_or(Value::NotRecorded(fallback))
 }
 
-pub const SHIPS: &str = "Ships";
+pub const SHIPS: &str = "Own / Enemy";
 const SHIPS_NOT_RECORDED: &str = "Ships not recorded";
 const ENEMY_SHIPS_UNREAD: &str = "The enemy's ships here were not recorded";
 const OWN_SHIPS_UNREAD: &str = "This side's own ships here were not recorded";
@@ -113,7 +113,7 @@ fn ships_readout(own: &Value, enemy: &Value) -> TextValue {
     let enemy_n = enemy.measured().filter(|f| f.scale() == 0).map(Fixed::trunc);
     let unread = |side: &Value, said: &str| side.reason().cloned().unwrap_or_else(|| reason(said));
     let (text, missing) = match (own_n, enemy_n) {
-        (Some(o), Some(e)) => (Some(format!("{o} \u{2013} {e}")), None),
+        (Some(o), Some(e)) => (Some(format!("{o} / {e}")), None),
         (Some(o), None) => (Some(format!("{o} Own")), Some(unread(enemy, ENEMY_SHIPS_UNREAD))),
         (None, Some(e)) => (Some(format!("{e} Enemy")), Some(unread(own, OWN_SHIPS_UNREAD))),
         (None, None) => (None, None),
@@ -280,7 +280,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 
     let share = Format::Number(NumberFormat::new(widget_data::format::DEFAULT_PERCENT_DECIMALS).fixed().percent(Percent::Points));
     let mut b = BarsBuilder::shares(hour, "Dominance Share", share, &parts);
-    b.unit("Naval Dominance").readout_header(SHIPS).empty("No Active Sea Regions").status(CONTROL_LABEL);
+    b.unit("Naval Dominance").readout_header(SHIPS).empty("No Active Sea Regions").status(CONTROL_LABEL).legend(views::chart::legend_at(options)).hidden(options.rows(views::chart::HIDDEN.name));
     if unranked {
         b.unranked(UNRANKED_WHY);
     }

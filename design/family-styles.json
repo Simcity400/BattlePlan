@@ -286,6 +286,7 @@
   "swatchRadiusMax": 2,
   "wrapMinHeight": 240,
   "foldRowCount": 2,
+  "foldSingleMinCount": 4,
   "foldTipCount": 12,
   "unitMaxRatio": 0.3,
   "font": "type-key",
@@ -309,6 +310,7 @@
  },
  "table": {
   "nameLinesCount": 2,
+  "compactMinColumnsCount": 3,
   "statusReachRatio": 0.9,
   "rowHeight": {
    "compact": 22,
@@ -336,7 +338,7 @@
   "headFont": "type-label-strong",
   "divider": "hairline",
   "headRule": "hairline-strong",
-  "hoverBand": "row-hover",
+  "hoverBand": "table-hover",
   "selectedBand": "row-selected",
   "selectedEdge": 2,
   "behindBarHeight": {
@@ -559,7 +561,7 @@
   "axisRule": "axis",
   "skeletonGround": "fill-control-hover",
   "showBehindBars": true,
-  "showDividers": false,
+  "showDividers": true,
   "showHeadRule": true,
   "showRankCues": true
 ,
@@ -788,6 +790,7 @@
   "readoutMin": 88,
   "readoutMax": 230,
   "readoutMaxRatio": 0.44,
+  "singleShareTrackOpacity": 0.5,
   "readoutPartGap": 4,
   "readoutShortfallGap": 8,
   "readoutPad": 6,
@@ -1048,6 +1051,7 @@
   "holeFillRatio": 0.82,
   "holeNameDropRatio": 0.9,
   "holeNameLineCount": 2,
+  "contextLineCount": 2,
   "hoverBand": "row-hover",
   "primaryInk": {
    "role": "text-primary",
@@ -1119,9 +1123,10 @@
   "cellTextMinWidth": 12,
   "cellTextMinHeight": 10,
   "cellFontMinHeight": 20,
+  "divergingOpacity": 0.70,
   "nameFont": "type-body",
   "headFont": "type-key",
-  "cellFont": "type-label-strong",
+  "cellFont": "type-label",
   "cellCompactFont": "type-micro",
   "marginFont": "type-data",
   "hoverBand": "row-hover",
@@ -1591,6 +1596,7 @@
   "artPortraitW": 30,
   "artPortraitH": 38,
   "artRadius": 3,
+  "artPlateCanvasOpacity": 0.65,
   "gap": 10,
   "titleMin": 120,
   "titleUp": 7,
@@ -1981,23 +1987,23 @@
   "noticePadX": 12,
   "noticePadY": 10,
   "noticeGap": 10,
-  "tooltipPadX": 10,
-  "tooltipPadY": 8,
+  "tooltipPadX": 12,
+  "tooltipPadY": 10,
   "tooltipMaxWidth": 320,
   "tooltipOffset": 14,
   "tooltipSwatchSize": 8,
   "tooltipSwatchRadius": 2,
-  "tooltipRowGap": 3,
+  "tooltipRowGap": 4,
   "tooltipFlagWidth": 30,
   "tooltipFlagHeight": 20,
-  "tooltipRowFlagWidth": 18,
-  "tooltipRowFlagHeight": 12,
+  "tooltipRowFlagWidth": 20,
+  "tooltipRowFlagHeight": 13,
   "tooltipHeadGap": 7,
   "tooltipValueGap": 12,
   "tooltipMarkGap": 4,
   "tooltipMinWidth": 110,
-  "tooltipRuleAbove": 5,
-  "tooltipRuleBelow": 5,
+  "tooltipRuleAbove": 7,
+  "tooltipRuleBelow": 7,
   "tooltipRowsCount": 8,
   "tooltipListCount": 3,
   "tooltipValueLinesCount": 4,
@@ -2310,6 +2316,12 @@
     "backdrop+overlayPlate",
     "backdrop+overlayGround+overlayPlate",
     "panel"
+   ]
+  },
+  "tooltipAccentInk": {
+   "role": "accent-ink",
+   "on": [
+    "backdrop+overlayGround+overlayPlate"
    ]
   },
   "positiveInk": {

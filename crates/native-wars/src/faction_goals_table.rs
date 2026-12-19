@@ -129,7 +129,7 @@ fn held_in(key: &str) -> Option<&'static str> {
 }
 
 fn goals(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    let faction = match views::choices::one_followed(options, beside, &FACTION_OPTION)? {
+    let faction = match crate::faction_pooled_strength::pick_faction(options, beside)? {
         Followed::Row(faction) => faction,
         Followed::Absent(_) => return Err(views::choices::not_here(&FACTION_OPTION)),
     };
@@ -161,6 +161,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
 
     let mut b = TableBuilder::new(hour);
     b.noun("Goal", "Goals");
+    let heading = b.pane(&faction.key, faction.name, faction.flag);
     let who_col = b.who("item", "Goal").pinned().id();
     let prog_col = b
         .figure(PROGRESS.key, PROGRESS.label, Format::Number(NumberFormat::new(1).percent(Percent::Points)))
@@ -211,6 +212,7 @@ fn goals(options: &Options, state: &State, _population: &Population, beside: &Be
         }
         let mut out = b
             .row(row.key.as_str())
+            .pane(heading)
             .who(who_col, who)
             .value(prog_col, progress)
             .value(rank_col, Value::known(Fixed::from(state_rank(state_str))))

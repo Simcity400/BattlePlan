@@ -101,10 +101,7 @@ impl Family for Breakdown {
         for e in events {
             match e {
                 ListEvent::Activate(Piece::Legend(k)) if widget_core::legend_toggle::is_more(k.as_str()) => next.legend_open = !next.legend_open,
-                ListEvent::Activate(Piece::Legend(k)) => {
-                    let ids = crate::breakdown::mosaic::toggled_ids(&layout.level);
-                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, k.as_str()));
-                }
+                ListEvent::Activate(Piece::Legend(k)) => intents.push(widget_core::legend_toggle::intent(&model.spec.0.hidden, k.as_str())),
                 ListEvent::Activate(piece) => {
                     if let Some(path) = drill_to(model, layout, state, &piece) {
                         next.path = path;

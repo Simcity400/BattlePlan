@@ -587,10 +587,10 @@ fn naval_hover_read_enriches_tooltip_and_rejects_late_replies_after_hover_moves(
 
     assert!(reads.arrived(ticket_b, Read::Ready(Arc::new(sample_naval_detail(false, NavalBattleStatus::AttackerWon)))));
     let rows = naval_battle::hover_tooltip_rows(reads.get(&key_b).unwrap(), 200);
-    assert!(rows.iter().any(|r| r.label == naval_battle::ATTACKING_FLEETS));
-    assert!(rows.iter().any(|r| r.label == "First Battle Fleet"));
-    assert!(rows.iter().any(|r| r.label == naval_battle::NAMED_SHIPS_LOST));
-    assert!(rows.iter().any(|r| r.label == "BNS Valkor"));
+    let value = |label| rows.iter().find(|r| r.label == label).unwrap().value.printed().0;
+    assert_eq!(value(naval_battle::ATTACKING_FLEETS), "First Battle Fleet");
+    assert_eq!(value(naval_battle::DEFENDING_FLEETS), "Home Defence Squadron");
+    assert_eq!(value(naval_battle::NAMED_SHIPS_LOST), "BNS Valkor (Destroyer)");
 
     reads.hover(None);
     assert_eq!(reads.held(), 0, "leaving hover frees held naval detail reads");

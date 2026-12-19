@@ -799,7 +799,12 @@ fn data_missing(subject: &Subject, missing: Option<&Missing>, cause: Option<&Cau
 fn not_recorded_text(reason: &Option<Missing>, span: &Option<Span>, subject: &Subject) -> StateText {
     match span {
         Some(_) => StateText { title: Some(STATE_NOT_RECORDED.to_owned()), actions: time_actions(subject), ..StateText::default() },
-        None => data_missing(subject, reason.as_ref(), None),
+        None => {
+            let mut text = data_missing(subject, reason.as_ref(), None);
+            let why = reason.as_ref().filter(|m| m.in_part() && !m.trim().is_empty()).map_or(STATE_NOT_RECORDED, Missing::as_str);
+            text.title = Some(why.to_owned());
+            text
+        }
     }
 }
 

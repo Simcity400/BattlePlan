@@ -272,7 +272,7 @@ fn card(m: &mut Menu<'_>, card: &Card<'_>, settings: &Settings, out: &mut Vec<Se
         });
     });
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, chosen, format!("Theme: {}", theme.name)));
-    let response = kit_ui::on_hover_tooltip(response, &m.kit, if card.built_in { card.subtitle } else { &theme.name }, true);
+    let response = if card.built_in { kit_ui::on_hover_tooltip(response, &m.kit, card.subtitle, true) } else { m.reveal_label(response) };
     match pressed {
         Some(CardAct::Edit) => acts.push(Act::app(AppEvent::Theme(ThemeEvent::Begin { base: Some(theme.clone()), draft: theme.clone(), half: page::editing_half(&m.kit) }))),
         Some(CardAct::Duplicate) => {

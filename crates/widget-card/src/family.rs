@@ -30,6 +30,18 @@ impl Family for Card {
         std::mem::replace(&mut state.every, on) != on
     }
 
+    fn body_heading(model: &CardModel) -> Option<&str> {
+        let rows = &model.rows;
+        if rows.is_empty() {
+            return None;
+        }
+        let cols = crate::facts::Cols::of(rows);
+        if crate::facts::look(rows, &cols, 0) != crate::model::ItemLook::Lead {
+            return None;
+        }
+        Some(crate::facts::cell(rows, 0, cols.title).text()?.text()?.as_str())
+    }
+
     fn foot(model: &CardModel, _: &CardState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         let cols = crate::facts::Cols::of(&model.rows);
         let meter_cols = crate::meter::Cols::of(&model.meters.rows);
@@ -151,7 +163,6 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     let row = item.look == crate::model::ItemLook::Row;
                     let drawn = |of: Option<&widget_core::tooltip::Of>| match of.map(|of| of.field) {
                         Some(widget_models::card::facts::FACT_DATE) => row && l.geo.date_w > 0.0 && !l.geo.date_short,
-                        Some(widget_models::card::facts::FACT_PLACE) => row && l.geo.place,
                         Some(widget_models::card::facts::FACT_STATE) => row && l.geo.state_w > 0.0,
                         _ => false,
                     };

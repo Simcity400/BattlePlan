@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+#[cfg(not(feature = "link"))]
 #[global_allocator]
 static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
 
@@ -18,6 +19,7 @@ fn cli_mode() -> bool {
 }
 
 fn main() -> ExitCode {
+    #[cfg(not(feature = "link"))]
     engine_heap::return_freed_memory_promptly();
     if cli_mode() {
         app_shell::console::attach();

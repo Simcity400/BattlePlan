@@ -131,6 +131,7 @@ pub fn marks(model: &TimelineModel, l: &TimelineLayout, _state: &TimelineState, 
             continue;
         }
         out.b.set_clip(plot_clip);
+        let y = y + p.run_offset;
         let rows = Some((lanes_y(), (y, y + 1.0)));
         out.project(Projection { key: k("plot", lane), x: Some(window), y: rows, point: None, fade: None, opacity: 1.0 });
         let done = k("runs group", lane);

@@ -213,6 +213,558 @@ fn compared(golden: &str, now: &str) -> (BTreeSet<String>, Vec<String>) {
 }
 
 #[test]
+fn every_time_chart_accepts_its_legend_selection() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+
+    let given = BTreeMap::from([
+        (views::chart::HIDDEN.name.to_owned(), OptionValue::Rows(vec!["first".to_owned()])),
+        (views::chart::LEGEND.name.to_owned(), OptionValue::Choice("bottom".to_owned())),
+    ]);
+    for entry in &catalogue::build().views {
+        let Some(view) = catalogue::find(&entry.view) else { continue };
+        if view.family == views::Family::TimeChart {
+            let options = catalogue::options(view, &given).unwrap();
+            assert_eq!(options.choice(views::chart::LEGEND.name), "bottom", "{}", name(&entry.view));
+            assert_eq!(options.rows(views::chart::HIDDEN.name), &[std::sync::Arc::from("first")], "{}", name(&entry.view));
+        }
+    }
+}
+
+#[test]
+fn compact_shares_use_the_visible_total_and_keep_the_hidden_legend_entry() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::Paint;
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, Who};
+
+    let mut chart = TimeChartBuilder::share(0, 1, "Divisions", Format::Integer);
+    chart.step().end_labels(true).hidden(&["strained".into()]);
+    for (name, count) in [("supplied", 80), ("strained", 20)] {
+        chart.line(name, Who::named(name, Paint::Series(0))).reading(0, Value::known(Fixed::from(count)));
+    }
+    let model = chart.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 320.0, 240.0);
+    let layout = TimeChart::layout(&model, None, &ChartState::default(), body, &cx, None);
+    let (_, entries, _) = layout.legend.unwrap();
+    assert!(entries.iter().any(|e| e.label == "supplied 100%" && !e.hidden), "{entries:?}");
+    assert!(entries.iter().any(|e| e.id.as_deref() == Some("strained") && e.hidden), "{entries:?}");
+}
+
+#[test]
+fn occupation_race_keeps_both_legend_targets_when_measures_are_hidden() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+    use dataset::level::Held;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{Bars, Form};
+    use widget_core::{Ctx, Family};
+
+    let view = catalogue::find(&ViewRef { kind: "occupation-trend".into(), view: "race".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("expected the occupation race") };
+    let held = BTreeMap::from([
+        (views::series::part_key(1, 0), Held::Value(14)),
+        (views::series::part_key(1, 1), Held::Value(30)),
+        (views::series::part_key(1, 2), Held::Value(3)),
+    ]);
+    let state = views::series::state(view.reads[0].dataset, &held);
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 500.0, 240.0);
+    for hidden in [vec![], vec!["resistance"], vec!["compliance"], vec!["resistance", "compliance"]] {
+        let mut given = BTreeMap::from([
+            ("measure".into(), OptionValue::Choice("both".into())),
+            (views::chart::HIDDEN.name.into(), OptionValue::Rows(hidden.iter().map(|s| s.to_string()).collect())),
+        ]);
+        if hidden.len() == 2 {
+            given.insert("countries".into(), OptionValue::Countries(vec!["AAA".into()]));
+            given.insert("follow".into(), OptionValue::Country(Some("BBB".into())));
+        }
+        let options = catalogue::options(view, &given).unwrap();
+        let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+        let layout = Bars::layout(&model, None, &Default::default(), body, &cx, None);
+        assert_eq!(model.spec.0.form, if hidden.is_empty() { Form::StackedPair } else { Form::Race });
+        assert_eq!(layout.visible.is_empty(), hidden.len() == 2);
+        assert!(!Bars::empty(&model, &layout));
+        assert_eq!(layout.legend_stops.len(), 2);
+        let (_, entries) = layout.legend.unwrap();
+        for id in ["resistance", "compliance"] {
+            let entry = entries.iter().find(|e| e.id.as_deref() == Some(id)).unwrap();
+            assert_eq!(entry.hidden, hidden.contains(&id));
+        }
+    }
+}
+
+#[test]
+fn trend_hover_keeps_equal_state_counts_with_their_own_percentages() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::Paint;
+    use widget_core::tooltip::SampleCount;
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_time_chart::{ChartState, ChartTarget, TimeChart, TimeChartBuilder, Who};
+
+    let mut chart = TimeChartBuilder::lines(0, 1, "Average Resistance", Format::RecordedPercent(1));
+    chart.step().sample(&SampleCount { label: "States", singular: "state", plural: "states" });
+    let number = |n: i32| Value::known(Fixed::from(n));
+    for (name, percent, states) in [("A", 14, 3), ("B", 7, 3), ("C", 0, 1)] {
+        chart.line(name, Who::named(name, Paint::Series(0))).reading(0, number(percent)).fact("States", Format::Integer, [(0, number(states))]);
+    }
+    chart.line("D", Who::named("D", Paint::Series(1))).reading(0, number(5));
+    let model = chart.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 320.0, 240.0);
+    let layout = TimeChart::layout(&model, None, &ChartState::default(), body, &cx, None);
+    let rows = widget_time_chart::tooltip(&model, &layout, &ChartTarget::Hour(0)).unwrap().lines();
+    assert_eq!(rows.len(), 4);
+    for (name, expected) in [("A", "3 states · 14%"), ("B", "3 states · 7%"), ("C", "1 state · 0%"), ("D", "5%")] {
+        assert_eq!(rows.iter().find(|row| row.label == name).unwrap().value.printed().0, expected);
+    }
+}
+
+#[test]
+fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
+    use app_shell::catalogue;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Art, Ctx, Family, Fixed, Text, TextValue, Tone, Value};
+    use widget_models::table::exact_text;
+    use widget_table::{Choices, TableFamily, TableState, TableTarget};
+
+    let view = catalogue::find(&ViewRef { kind: "lend-lease-agreements".into(), view: "default".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected the agreements table") };
+    let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let monthly = table.column("monthly").unwrap();
+    let delivered = table.column("delivered").unwrap();
+    let once = table.column("once").unwrap();
+    let lost = table.column("lost").unwrap();
+    let since = table.column("since").unwrap();
+    let equipment = dataset::art::sprite("GFX_support", "Support Equipment");
+    let ended = dataset::rows::reason("Delivery terms ended");
+    for (key, terms, count, agreed) in [
+        ("1:42", ended.clone(), 500, None),
+        ("1:77", dataset::rows::label("25%"), 300, None),
+        ("1:fuel", ended.clone(), 500, None),
+        ("1:terms", ended, 0, None),
+        ("1:81", dataset::rows::label("Once"), 0, Some(2000)),
+        ("1:82", dataset::rows::label("Once"), 400, Some(600)),
+    ] {
+        let mut row = vec![Cell::Empty; table.columns().len()];
+        row[table.column(dataset::NAME.key).unwrap()] = Cell::Text(TextValue::Known(Text::new("Country A").unwrap()));
+        row[table.column(dataset::ART.key).unwrap()] = Cell::Art(Art::new("flag-chain/1/AAA", "AAA"));
+        row[table.column("receiver").unwrap()] = Cell::Text(TextValue::Known(Text::new("Country B").unwrap()));
+        row[table.column("receiver-art").unwrap()] = Cell::Art(Art::new("flag-chain/1/BBB", "BBB"));
+        row[table.column("equipment").unwrap()] = Cell::Text(TextValue::Known(Text::new("Support Equipment").unwrap()));
+        row[table.column("equipment-art").unwrap()] = Cell::Art(equipment.clone());
+        row[monthly] = Cell::Value(Value::NotApplicable(terms));
+        row[delivered] = Cell::Value(Value::known(Fixed::from(count)));
+        row[lost] = Cell::Value(if key == "1:82" { Value::known(Fixed::from(20)) } else { Value::Zero });
+        row[since] = Cell::Value(Value::known(Fixed::from(60_823_986)));
+        if let Some(amount) = agreed {
+            row[once] = Cell::Value(Value::known(Fixed::from(amount)));
+        }
+        table.push(RowKey::from(key), row).unwrap();
+    }
+    let state = dataset::State::new(table);
+    let model = project(&view.options([]).unwrap(), &state, &state.population, &views::Beside::NONE, 0).unwrap();
+    let schedule = model.column("schedule").unwrap();
+    assert_eq!(exact_text(&model, 0, schedule), "Once");
+    assert_eq!(exact_text(&model, 1, schedule), "25%");
+    assert_eq!(exact_text(&model, 2, schedule), "");
+    assert_eq!(exact_text(&model, 3, schedule), "");
+    assert_eq!(exact_text(&model, 4, schedule), "Once");
+    let quantity = model.column("delivered").unwrap();
+    assert_eq!(exact_text(&model, 0, quantity), "500");
+    assert_eq!(exact_text(&model, 4, quantity), "2,000");
+    assert_eq!(exact_text(&model, 5, quantity), "400");
+    assert_eq!(state.table.cell(4, delivered).value(), Some(&Value::Zero));
+    let widget_models::table::TableCell::Figure(figure) = model.rows().cell(4, quantity) else { panic!("expected the one-off quantity") };
+    assert_eq!(figure.tip_label.as_deref(), Some("Agreed"));
+    assert_eq!(figure.tips.len(), 1);
+    assert_eq!(&*figure.tips[0].label, "Received");
+    assert!(matches!(figure.tips[0].figure, widget_models::table::TipFigure::Value(Value::Zero, _)));
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 300.0, 360.0);
+    let choices = Choices::default()
+        .shown_as(&"lost".into(), false, false)
+        .shown_as(&"since".into(), false, false)
+        .with_column(&"equipment".into(), |column| column.width = Some(96));
+    let state = TableState { choices: choices.into(), ..Default::default() };
+    let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+    let hover = |key: &str| widget_table::tooltip(&model, &layout, &TableTarget::Cell(key.into(), "delivered".into())).unwrap().lines();
+    let pending = hover("1:81");
+    assert!(pending.iter().any(|r| r.label == "Agreed" && r.strong && r.figure() == Some("2,000")), "{pending:#?}");
+    assert!(pending.iter().any(|r| r.label == "Received" && r.tone == Tone::Muted));
+    assert!(pending.iter().any(|r| r.label == "Lost On The Way" && r.tone == Tone::Muted), "{pending:#?}");
+    assert!(pending.iter().any(|r| r.figure() == Some("Support Equipment") && r.art.as_ref() == Some(&equipment)), "{pending:#?}");
+    assert!(pending.last().is_some_and(|r| r.label == "Since" && r.divider && r.tone == Tone::Muted));
+    let active = hover("1:82");
+    assert!(active.iter().any(|r| r.label == "Agreed" && r.figure() == Some("600")));
+    assert!(active.iter().any(|r| r.label == "Lost On The Way" && r.tone == Tone::Negative));
+}
+
+#[test]
+fn battle_hovers_keep_both_sides_and_only_show_distinct_times() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, TipValue, Tone, Value};
+    use widget_table::{TableBuilder, TableFamily, TableState, TableTarget, Who};
+
+    let mut log = TableBuilder::log(100, None);
+    let name = log.who("battle", "Battle").keep().id();
+    let date = log.date("date", "Date").keep().id();
+    let end = log.date("end", "Ended").id();
+    let sides = ("Attacker", "Defender");
+    let losses = log.pair("losses", "Casualties", Format::Integer, sides).tone(widget_table::Tone::Negative).id();
+    let divisions = log.pair("divisions", "Divisions", Format::Integer, sides).id();
+    let count = |n: i32| Value::known(Fixed::from(n));
+    log.row("a")
+        .who(name, Who::named("Hannover"))
+        .at(date, 82)
+        .date(end, count(84))
+        .pair(losses, count(819), Value::Zero, Vec::new())
+        .pair(divisions, count(4), count(2), Vec::new());
+    let model = log.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 300.0, 300.0);
+    let choices = ["losses", "divisions", "end"].into_iter().fold(widget_table::Choices::default(), |choices, key| choices.shown_as(&key.into(), false, false));
+    let state = TableState { choices: choices.into(), ..Default::default() };
+    let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+    let tip = widget_table::tooltip(&model, &layout, &TableTarget::Cell("a".into(), "date".into())).unwrap();
+    let lines = tip.lines();
+    assert_eq!(tip.hour, Some(82));
+    assert!(!lines.iter().any(|r| r.label == "Date"));
+    assert!(lines.iter().any(|r| r.label == "Ended" && r.figure() == Some(widget_core::date::format_date_time(84).as_str())));
+    for (label, pair, expected) in [("Casualties", ["819", "0"], [Tone::Negative, Tone::Muted]), ("Divisions", ["4", "2"], [Tone::Default; 2])] {
+        let row = lines.iter().find(|r| r.label == label).unwrap();
+        assert!(matches!(&row.value, TipValue::Comparison { heads, values, tones } if heads == &["Attacker", "Defender"] && values == &pair && tones == &expected));
+    }
+}
+
+#[test]
+fn division_template_rules_are_opt_in_even_when_expanded() {
+    use app_shell::catalogue;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Ctx, Family, Fixed, Text, TextValue, Value};
+    use widget_table::{Choices, TableFamily, TableState, TableTarget, exact_text};
+
+    let view = catalogue::find(&ViewRef { kind: "division-template".into(), view: "default".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected templates") };
+    let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let mut row = vec![Cell::Empty; table.columns().len()];
+    for (key, name) in [("country", "ZZA"), ("name", "Armour"), ("line", "Heavy Tank ×10"), ("support", "Logistics Company")] {
+        row[table.column(key).unwrap()] = Cell::Text(TextValue::Known(Text::new(name).unwrap()));
+    }
+    let rules = [("locked", 0), ("recruits", 1), ("new-equipment", 1), ("foreign-equipment", 0)];
+    for (key, n) in rules.into_iter().chain([("obsolete", 0), ("fielded", 2), ("manpower", 12000)]) {
+        row[table.column(key).unwrap()] = Cell::Value(Value::known(Fixed::from(n)));
+    }
+    table.push(RowKey::from("17"), row).unwrap();
+    let state = dataset::State::new(table);
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 1400.0, 400.0);
+    let layout = |choices: Choices| TableFamily::layout(&model, None, &TableState { choices: choices.into(), ..Default::default() }, body, &cx, None);
+    for opened in [false, true] {
+        let choices = Choices { opened, ..Default::default() };
+        let shown = layout(choices.clone());
+        let tip = widget_table::tooltip(&model, &shown, &TableTarget::Row("17".into())).unwrap().lines();
+        assert!(tip.iter().any(|line| line.figure() == Some("Heavy Tank ×10")));
+        let menu = choices.arranged(&model);
+        for (key, n) in rules {
+            let choice = menu.iter().find(|c| &*c.key == key).unwrap();
+            assert!(!choice.shown && choice.optional);
+            assert!(!tip.iter().any(|line| line.label == *choice.label || line.label == "Equipment"));
+            let added = layout(choices.shown_as(&choice.key, true, choice.optional));
+            let column = model.column(key).unwrap();
+            assert!(added.fit.cols.iter().any(|c| c.column == column), "{key}");
+            assert_eq!(exact_text(&model, 0, column), if n == 0 { "No" } else { "Yes" });
+        }
+    }
+}
+
+#[test]
+fn trait_dates_are_specific_to_the_icon_column() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Text, TextValue};
+    use widget_models::table::Icon;
+    use widget_table::{TableBuilder, TableFamily, TableTarget, Who};
+
+    let mut table = TableBuilder::new(0);
+    let commander = table.who("commander", "Commander").pinned().id();
+    let traits = table.icons("traits", "Traits").unsortable().id();
+    let icons = [("Engineer", "First observed 2 May"), ("Organizer", "First observed 2 May"), ("Ranger", "Gained 12 June")].map(|(name, date)| Icon {
+        art: Art::new(name, name),
+        name: Text::new(name).unwrap(),
+        count: None,
+        detail: Some(TextValue::Known(Text::new(date).unwrap())),
+    });
+    table.row("a").who(commander, Who::named("Commander")).icons(traits, icons.to_vec());
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 440.0, 200.0);
+    let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+    let hover = |column: &str| widget_table::tooltip(&model, &layout, &TableTarget::Cell("a".into(), column.into())).unwrap().lines();
+    let row = hover("commander");
+    assert!(row.iter().all(|line| line.label != "Engineer" && line.label != "Organizer"));
+    let details = hover("traits");
+    assert_eq!(details.len(), 4);
+    assert_eq!(details[0].label, "Ranger");
+    assert_eq!(details[0].figure(), Some("Gained 12 June"));
+    assert!(details[1].divider && details[1].label == "First observed 2 May");
+    assert_eq!(details[2].label, "Engineer");
+    assert_eq!(details[2].label_icon.as_ref(), Some(&icons[0].art));
+    assert_eq!(details[3].label, "Organizer");
+}
+
+#[test]
+fn compact_hovers_keep_skill_art_and_colour_only_directional_figures() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, NumberFormat, Tone, Value};
+    use widget_table::{Choices, Kind, TableBuilder, TableFamily, TableState, TableTarget, Who};
+
+    let mut table = TableBuilder::new(0);
+    let name = table.who("commander", "Commander").pinned().id();
+    let icon = Art::new("mod/command", "Coordination");
+    let skill = table.figure_as("coord", "Coordination", Format::Integer, Kind::Skill).icon(icon.clone()).id();
+    let won = table.figure("won", "Won", Format::Integer).tone(widget_table::Tone::Positive).id();
+    let lost = table.figure("lost", "Lost", Format::Integer).tone(widget_table::Tone::Negative).id();
+    let signed = Format::Number(NumberFormat::new(0).signed());
+    let net = table.figure_as("net", "Balance", signed.clone(), Kind::TwoWay).id();
+    let other = table.figure("other", "Reading", signed).id();
+    for (key, balance) in [("a", -2), ("b", 2), ("c", 0)] {
+        let count = Value::known(Fixed::from(5));
+        let value = Value::known(Fixed::from(balance));
+        table.row(key).who(name, Who::named(key)).value(skill, count.clone()).value(won, count.clone()).value(lost, count).value(net, value.clone()).value(other, value);
+    }
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 300.0, 300.0);
+    let choices = ["coord", "won", "lost", "net", "other"].into_iter().fold(Choices::default(), |choices, key| choices.shown_as(&key.into(), false, false));
+    let state = TableState { choices: choices.into(), ..Default::default() };
+    let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+    let wide = TableFamily::layout(&model, None, &TableState::default(), scene_marks::Rect::from_size(0.0, 0.0, 960.0, 300.0), &cx, None);
+    for (key, expected) in [("a", Tone::Negative), ("b", Tone::Positive), ("c", Tone::Muted)] {
+        let row = wide.placed(&key.into()).unwrap();
+        let ink = |name| {
+            let column = model.column(name).unwrap();
+            let cell = row.outs.iter().find(|cell| cell.column == column).unwrap();
+            cell.marks.iter().find_map(|mark| match mark {
+                widget_table::Mark::Text { ink, .. } => Some(*ink),
+                _ => None,
+            }).unwrap()
+        };
+        let role = match expected {
+            Tone::Positive => styles.table.positive_ink,
+            Tone::Negative => styles.table.negative_ink,
+            _ => styles.table.primary_ink,
+        };
+        assert_eq!(ink("net"), cx.ink(role));
+        assert_eq!(ink("other"), cx.ink(styles.table.primary_ink));
+        let rows = widget_table::tooltip(&model, &layout, &TableTarget::Row(key.into())).unwrap().lines();
+        let line = |label: &str| rows.iter().find(|r| r.label == label).unwrap();
+        assert_eq!(line("Coordination").label_icon.as_ref(), Some(&icon));
+        assert_eq!(line("Coordination").tone, Tone::Default);
+        assert_eq!(line("Won").tone, Tone::Positive);
+        assert_eq!(line("Lost").tone, Tone::Negative);
+        assert_eq!(line("Balance").tone, expected);
+        assert_eq!(line("Reading").tone, if key == "c" { Tone::Muted } else { Tone::Default });
+    }
+}
+
+#[test]
+fn comparison_headers_keep_tools_at_the_trailing_edge() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, Value};
+    use widget_table::{Subject, TableBuilder, TableFamily, TableState, TableTarget, Who};
+
+    let mut table = TableBuilder::new(0);
+    table.picks("designs");
+    let name = table.who("stat", "Stat").pinned().id();
+    let subject = Subject { art: Some(Art::new("mod/tank", "Tank")), flag: None, sub: None, short: None, mark: None };
+    let long = "Panzergrenadierdivision";
+    let left = table.figure("a", long, Format::Integer).subject(subject.clone()).unsortable().bars().grow().widest(&[long]).id();
+    let right = table.figure("b", "Cavalry", Format::Integer).subject(subject).unsortable().bars().grow().widest(&["Cavalry"]).id();
+    table.row("attack").who(name, Who::named("Attack")).value(left, Value::known(Fixed::from(5))).value(right, Value::known(Fixed::from(9)));
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for (width, expanded) in [(260.0, false), (850.0, true)] {
+        let mut state = TableState::default();
+        TableFamily::expanded(&mut state, expanded);
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 240.0);
+        let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+        for (key, count) in [("a", 1), ("b", 2)] {
+            let head = layout.heads.iter().find(|h| h.column == model.column(key).unwrap()).unwrap();
+            assert_eq!(head.tools.len(), count);
+            assert!(!head.text.glyphs.is_empty());
+            let first = head.tools[0].1;
+            assert!(first.x0 > head.x);
+            let tip = widget_table::tooltip(&model, &layout, &TableTarget::Head(key.into()));
+            if expanded {
+                assert!(first.x0 >= head.x + styles.table.subject_art_w);
+                assert!(tip.is_none());
+            } else if key == "b" {
+                assert_eq!(head.text, cx.shape("Cavalry", styles.table.subject_name_font, None));
+                assert!(head.x + head.text.width > first.x0);
+                assert!(first.y1 <= head.rect.y0 + cx.ty(styles.table.subject_name_font).line_height);
+                assert!(tip.is_none());
+            } else {
+                assert!(head.text.truncated);
+                assert_eq!(tip.unwrap().title, long);
+            }
+            let last = head.tools.last().unwrap().1;
+            assert!(last.x1 <= head.rect.x1 && last.x1 >= head.rect.x1 - styles.table.cell_pad_x);
+        }
+    }
+}
+
+#[test]
+fn commander_skill_icons_stay_next_to_their_own_values() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, Value};
+    use widget_table::{Kind, Mark, TableBuilder, TableFamily, Who};
+
+    let mut table = TableBuilder::new(0);
+    let commander = table.who("commander", "Commander").pinned().id();
+    let skill = table.figure_as("skill", "Skill", Format::Integer, Kind::Skill).icon(Art::new("mod/skill", "Skill")).id();
+    let attack = table.figure_as("attack", "Attack", Format::Integer, Kind::Skill).icon(Art::new("mod/attack", "Attack")).id();
+    let won = table.figure("won", "Won", Format::Integer).id();
+    for (key, name, level, strength, wins) in [("a", "General", 8, 10, 8), ("b", "General B", 10, 8, 21)] {
+        table.row(key).who(commander, Who::named(name))
+            .value(skill, Value::known(Fixed::from(level)))
+            .value(attack, Value::known(Fixed::from(strength)))
+            .value(won, Value::known(Fixed::from(wins)));
+    }
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for width in [400.0, 1000.0] {
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 200.0);
+        let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+        let pair = |row: &str, key: &str| {
+            let row = layout.placed(&row.into()).unwrap();
+            let column = model.column(key).unwrap();
+            let cell = row.outs.iter().find(|cell| cell.column == column).unwrap();
+            let icon = cell.marks.iter().find_map(|mark| match mark {
+                Mark::TrimmedArt { rect, .. } => Some(rect),
+                _ => None,
+            });
+            let value_x = cell.marks.iter().find_map(|mark| match mark {
+                Mark::Text { origin, .. } => Some(origin.x),
+                _ => None,
+            }).unwrap();
+            let head = layout.heads.iter().find(|head| head.column == column).unwrap();
+            let col = layout.fit.cols.iter().find(|col| col.column == column).unwrap();
+            assert_eq!(head.x, (head.rect.x0 + col.lead + col.pad).round(), "{key} at {width}");
+            if key == "won" {
+                assert_eq!(value_x, head.x, "{key} at {width}");
+            } else {
+                let icon = icon.unwrap();
+                assert_eq!(icon.x0, head.x, "{key} at {width}");
+                assert_eq!(value_x - icon.x1, styles.table.icon_gap, "{key} at {width}");
+            }
+            value_x
+        };
+        for key in ["skill", "attack", "won"] {
+            assert_eq!(pair("a", key), pair("b", key), "{key} at {width}");
+        }
+    }
+}
+
+#[test]
+fn table_icons_use_more_of_the_row_without_moving_the_label() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family};
+    use widget_table::{Mark, TableBuilder, TableFamily, Who};
+
+    let mut table = TableBuilder::new(0);
+    let item = table.who("item", "Item").pinned().id();
+    table.row("country").who(item, Who::named("Country").art(Art::new("flag-chain/1/AAA", "AAA")));
+    table.row("fuel").who(item, Who::named("Fuel").art(dataset::art::sprite("GFX_fuel", "Fuel")));
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 281.0, 200.0);
+    let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+    let marks = |key: &str| &layout.placed(&key.into()).unwrap().outs[0].marks;
+    let label = |key: &str| marks(key).iter().find_map(|mark| match mark {
+        Mark::Text { origin, .. } => Some(origin.x),
+        _ => None,
+    }).unwrap();
+    let icon = marks("fuel").iter().find_map(|mark| match mark {
+        Mark::TrimmedArt { rect, .. } => Some(rect),
+        _ => None,
+    }).unwrap();
+    assert!(icon.width() > styles.table.flag_w && icon.height() > styles.table.flag_h);
+    assert!(icon.y0 >= 0.0 && icon.y1 <= layout.placed(&"fuel".into()).unwrap().height);
+    assert!(icon.x1 < label("fuel"));
+    assert_eq!(label("fuel"), label("country"));
+}
+
+#[test]
+fn the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{Bars, BarsBuilder, Mark, Who};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, Value, model::Paint};
+
+    let mut chart = BarsBuilder::butterfly(0, "Industry Received", "Industry Sent", Format::Integer);
+    for tag in ["ZZA", "ZZB"] {
+        let country = Who::named(tag, Paint::Series(0)).art(Art::new(format!("flag-chain/1/{tag}"), tag));
+        chart.sides_row(tag, country, Value::known(Fixed::from(200)), Value::known(Fixed::from(80)));
+    }
+    chart.follow("ZZA");
+    let model = chart.finish().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for width in [281.0, 385.0] {
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 200.0);
+        let layout = Bars::layout(&model, None, &Default::default(), body, &cx, None);
+        let band = layout.visible.iter().find_map(|row| row.selected).expect("the followed row is highlighted");
+        for row in &layout.visible {
+            let flag = row.marks.iter().find_map(|mark| match mark {
+                Mark::Art { rect, .. } => Some(rect),
+                _ => None,
+            }).expect("each country has a flag");
+            assert!(flag.x0 > band.x0 + styles.bars.selected_edge, "the flag clears the full stripe at width {width}");
+        }
+    }
+}
+
+#[test]
 fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time() {
     let unplaced = app_shell::catalogue::unplaced();
     assert!(
@@ -295,7 +847,8 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
                 if reply["expanded"] == true {
                     seen.insert((view.clone(), 2, h), shown(&[&reply], &reply["values"]));
                 }
-                ok(&root, &["app", "widget", &widget, "--restore", "--no-settle"]);
+                let restored = ok(&root, &["app", "widget", &widget, "--restore", "--timeout", "60"]);
+                assert_eq!(restored["expanded"], false, "{view} remained expanded after restore");
             }
         }
     }

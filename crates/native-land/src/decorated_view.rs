@@ -88,18 +88,18 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
             .and_then(Value::measured)
             .and_then(|v| u32::try_from(v.trunc()).ok())
             .filter(|&n| n > 1);
-        award_icons.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name: label, count });
+        award_icons.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name: label, count, detail: None });
     }
 
     let mut b = TableBuilder::new(hour);
     b.noun("Division", "Divisions");
     let who = b.who("division", "Division").pinned().id();
-    let flags = b.flags("country", "Country");
+    let flags = b.flags("country", "Country").short("Flag");
     let flags = if options.countries(COUNTRIES.name).len() == 1 { flags.optional() } else { flags }.id();
     let medals_spec = &t.columns()[medals_col];
     let medals_id = b.figure(&medals_spec.key, &medals_spec.label, Format::Integer).absent(absent.clone()).id();
     let awards_id = b.icons("awards", "Awards").unsortable().id();
-    let level_id = b.text("experience", "Experience").id();
+    let level_id = b.text("experience", "Experience").short("Exp.").id();
     let killed_id = b.figure(KILLED.key, KILLED.label, Format::Integer).absent(absent.clone()).id();
     let casualties_col = at(CASUALTIES.key).map_err(views::not_recorded)?;
     let casualties_spec = &t.columns()[casualties_col];

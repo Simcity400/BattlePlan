@@ -1,9 +1,9 @@
-use views::common::COUNTRY;
+use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 
-use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, OPTIONS, Parts, mix};
+use views::series::{self, Fact, HOLDERS, LABELS, Lines, Look, MixForm, MixLook, Names, Parts, mix};
 use views::{Beside, Choose, Family, Gain, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 
-const BREAKDOWN_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::FROM, views::chart::TO];
+const BREAKDOWN_OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::FROM, views::chart::TO, views::chart::LEGEND, views::chart::HIDDEN];
 use widget_data::Format;
 use widget_data::model::Valid;
 use widget_models::time_chart::{Form, TimeChartModel};
@@ -65,7 +65,7 @@ pub static MAIN: View = View {
     label: "Holders",
     family: Family::Bars,
     reads: &[Read { dataset: &OCCUPATION_RESERVE, params: &[] }, LABELS],
-    options: OPTIONS,
+    options: &[TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN],
     choose: None,
     program: Program::Stamped(views::Stamped::Bars(|o, s, _, b, h| main_bars(o, s, b, h).map_err(|why| views::not_recorded(why.to_string())))),
 };

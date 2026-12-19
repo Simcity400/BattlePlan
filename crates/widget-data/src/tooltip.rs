@@ -5,6 +5,7 @@ use scene_marks::Rect;
 use crate::art::Art;
 use crate::format::{Formatted, Look};
 use crate::model::Paint;
+use crate::value::Value;
 
 pub fn more(count: usize) -> String {
     format!("+{count} More")
@@ -179,8 +180,6 @@ impl Seen {
     }
 }
 
-pub const CLICK: &str = "Click";
-
 pub const PAIR: &str = " \u{2192} ";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -220,37 +219,68 @@ impl Click {
             _ => None,
         }
     }
-
-    pub fn words(self) -> &'static str {
-        match self {
-            Click::OverTime => "Show Over Time",
-            Click::Drill => "Break Down",
-            Click::Detail => "Open Details",
-            Click::Hide => "Hide Series",
-            Click::Show => "Show Series",
-            Click::Columns => "Choose Columns",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub enum Tone {
     #[default]
     Default,
+    Accent,
+    Warning,
     Positive,
     Negative,
     Muted,
 }
 
+impl Tone {
+    pub fn balance(value: &Value) -> Self {
+        match value.exact() {
+            Some(n) if n.is_zero() => Self::Muted,
+            Some(n) if n.is_negative() => Self::Negative,
+            Some(_) => Self::Positive,
+            None => Self::Default,
+        }
+    }
+
+    pub fn for_amount(self, value: &Value) -> Self {
+        match value.measured() {
+            None => Self::Default,
+            Some(n) if n.is_zero() => Self::Muted,
+            Some(_) => self,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SampleCount {
+    pub label: &'static str,
+    pub singular: &'static str,
+    pub plural: &'static str,
+}
+
+impl SampleCount {
+    pub fn attach(&self, row: &mut TipRow, detail: &TipRow) -> bool {
+        if detail.label != self.label {
+            return false;
+        }
+        let (TipValue::Figure(figure), TipValue::Figure(count)) = (&row.value, &detail.value) else { return false };
+        let unit = if count == "1" { self.singular } else { self.plural };
+        row.value = TipValue::WithCount { count: format!("{count} {unit}"), figure: figure.clone() };
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TipValue {
     Figure(String),
+    WithCount { count: String, figure: String },
     NotRecorded,
     NotApplicable,
     Pending,
     Text(String),
     List(Listed),
     Pair(Pair),
+    Comparison { heads: [String; 2], values: [String; 2], tones: [Tone; 2] },
 }
 
 impl TipValue {
@@ -277,8 +307,10 @@ impl TipValue {
     pub fn printed(&self) -> (String, bool) {
         match self {
             TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), false),
+            TipValue::WithCount { count, figure } => (format!("{count} · {figure}"), false),
             TipValue::List(list) => (list.words(), false),
             TipValue::Pair(pair) => (pair.words(), false),
+            TipValue::Comparison { heads: [a, b], values: [x, y], .. } => (format!("{a} {x} / {b} {y}"), false),
             TipValue::NotApplicable | TipValue::NotRecorded => (crate::missing::BLANK_VALUE.to_owned(), true),
             TipValue::Pending => (crate::missing::BUSY.to_owned(), true),
         }
@@ -321,6 +353,7 @@ pub struct TipRow {
     pub label: String,
     pub value: TipValue,
     pub swatch: Option<Swatch>,
+    pub label_icon: Option<Art>,
     pub art: Option<Art>,
     pub pair_art: Option<Art>,
     pub pair: Option<Pair>,
@@ -337,7 +370,7 @@ pub struct TipRow {
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, swatch: None, art: None, pair_art: None, pair: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
+        Self { label: label.into(), value, swatch: None, label_icon: None, art: None, pair_art: None, pair: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
     }
 
     pub fn about(self, of: Of) -> Self {
@@ -386,6 +419,10 @@ impl TipRow {
         Self { swatch: Some(swatch.into()), ..self }
     }
 
+    pub fn label_icon(self, icon: Option<&Art>) -> Self {
+        Self { label_icon: icon.filter(|art| art.why_missing().is_none()).cloned(), ..self }
+    }
+
     pub fn art(self, art: Option<Art>) -> Self {
         Self { art, ..self }
     }
@@ -401,7 +438,7 @@ impl TipRow {
     pub fn figure(&self) -> Option<&str> {
         match &self.value {
             TipValue::Figure(text) | TipValue::Text(text) => Some(text),
-            TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending | TipValue::List(_) | TipValue::Pair(_) => None,
+            TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending | TipValue::List(_) | TipValue::Pair(_) | TipValue::Comparison { .. } | TipValue::WithCount { .. } => None,
         }
     }
 
@@ -472,8 +509,8 @@ impl Tooltip {
     }
 
     pub fn adds(&self) -> bool {
-        let (_, sub, dated) = self.heading();
-        !self.title_seen || sub.is_some() || dated.is_some() || !self.lines().is_empty()
+        let (title, sub, dated) = self.heading();
+        (!self.title_seen && !title.trim().is_empty()) || sub.is_some() || dated.is_some() || !self.lines().is_empty()
     }
 
     pub fn art(self, art: Option<Art>) -> Self {
@@ -528,18 +565,22 @@ impl Tooltip {
         let keep = most.saturating_sub(states.len()).max(1);
         if lines.len() > keep {
             let joins = |a: &TipRow, b: &TipRow| (a.indent && b.indent) || (!a.indent && !b.indent && !a.label.is_empty() && a.label == b.label);
-            let last = keep - 1;
-            if let Some(at) = lines[last..].iter().position(|row| row.strong).map(|at| at + last).filter(|&at| at > last && last > 0) {
-                let lit = lines.remove(at);
+            let mut last = keep - 1;
+            if last > 0 && !lines[last - 1].strong && let Some(at) = lines[last..].iter().position(|row| row.strong && !row.value.printed().0.is_empty()) {
+                let lit = lines.remove(last + at);
                 lines.insert(last - 1, lit);
             }
-            let run = last > 0 && joins(&lines[last - 1], &lines[last]);
-            let cut: Vec<&TipRow> = if run { lines[last..].iter().take_while(|row| joins(&lines[last - 1], row)).collect() } else { lines[last..].iter().collect() };
+            if last > 0 && lines[last].indent && !lines[last - 1].indent && lines[last - 1].value.printed().0.is_empty() {
+                last -= 1;
+            }
+            let cut = &lines[last..];
+            let run = last > 0 && cut.iter().all(|row| joins(&lines[last - 1], row));
+            let parents = cut.iter().any(|row| !row.indent);
             let named = |r: &TipRow| if r.label.is_empty() || (run && !r.indent) { r.value.printed().0 } else { r.label.clone() };
-            let items = Listed::of(cut.iter().map(|r| named(r)));
+            let items = Listed::of(cut.iter().filter(|row| !parents || !row.indent).map(named));
             let label = if run && !lines[last].indent { lines[last].label.clone() } else { String::new() };
             lines[last] = TipRow { indent: lines[last].indent && run, ..TipRow::new(label, TipValue::List(items.capped(listed))) };
-            lines.truncate(keep);
+            lines.truncate(last + 1);
         }
         lines.extend(states);
         lines

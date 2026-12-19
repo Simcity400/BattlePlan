@@ -63,6 +63,7 @@ pub enum Said<'a> {
 
 pub struct CellFacts<'a> {
     pub said: Said<'a>,
+    scale: &'a Scale,
     pub own: bool,
     pub empty: bool,
     pub parts: &'a [Part],
@@ -92,7 +93,7 @@ impl CellFacts<'_> {
 
     fn tip_said(&self, label: &str) -> TipRow {
         match &self.said {
-            Said::Figure(f) => TipRow::of(label, f.text()),
+            Said::Figure(f) => TipRow::of(label, f.text()).tone(figure_tone(self.scale, f.value())),
             Said::Word(w) => TipRow::new(label, TipValue::Text((*w).to_owned())),
             Said::Category(c) => {
                 let row = TipRow::new(label, TipValue::Text(c.label.to_string()));
@@ -120,14 +121,25 @@ fn said_row(text: String) -> TipRow {
 }
 
 pub fn cell_tips(m: &MatrixModel, row: usize, column: &str) -> Vec<TipRow> {
-    tips_of(m, row, column).iter().map(tip_of).collect()
+    tips_of(m, row, column).iter().map(|fact| tip_of(fact, &m.spec.0.scale)).collect()
 }
 
-fn tip_of(fact: &TipFact) -> TipRow {
+fn figure_tone(scale: &Scale, value: &Value) -> widget_data::Tone {
+    if scale.ramp == Ramp::Diverging && scale.midpoint.is_zero() && !scale.reversed {
+        widget_data::Tone::balance(value)
+    } else {
+        widget_data::Tone::Default
+    }
+}
+
+fn tip_of(fact: &TipFact, scale: &Scale) -> TipRow {
     match fact {
         TipFact::Text { label, text: TextValue::Known(t) } => TipRow::new(&**label, TipValue::Text(t.as_str().to_owned())),
         TipFact::Text { label, text } => TipRow::of(&**label, &format_text(text, &FormatOptions::default())),
-        TipFact::Figure { label, value, format } => TipRow::of(&**label, &widget_data::fact::printed(value, format)),
+        TipFact::Figure { label, value, format } => {
+            let row = TipRow::of(&**label, &widget_data::fact::printed(value, format));
+            if format == &scale.format { row.tone(figure_tone(scale, value)) } else { row }
+        }
         TipFact::Said(text) => said_row(text.to_string()),
     }
 }
@@ -163,7 +175,7 @@ pub fn cell<'a>(m: &'a MatrixModel, row: usize, column: &str) -> CellFacts<'a> {
         },
     };
     let empty = !own && matches!(&said, Said::Figure(f) if none(f.value(), spec.scale.ramp));
-    CellFacts { said, own, empty, parts: parts_of(m, row, column) }
+    CellFacts { said, scale: &spec.scale, own, empty, parts: parts_of(m, row, column) }
 }
 
 pub struct RowFacts<'a> {

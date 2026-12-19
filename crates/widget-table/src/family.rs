@@ -4,14 +4,14 @@ use scene_marks::Rect;
 use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
 use widget_core::value::Direction;
 use widget_core::{Button, Ctx, Drawn, Family, Hit, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
 use crate::facts::{self, name_of};
 use crate::layout::{self, Mark, Resize, TableLayout, TableState, TableTarget};
 use crate::marks;
-use crate::model::{Kind, TableCell, TableModel};
+use crate::model::{Kind, TableCell, TableModel, Visibility};
 use crate::order;
 
 fn tables<'a>(cx: &Ctx<'a>) -> Ctx<'a> {
@@ -50,6 +50,11 @@ impl Family for TableFamily {
 
     fn reduce(model: &TableModel, layout: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
         reduce(model, layout, state, input, &tables(cx))
+    }
+
+    fn body_heading(model: &TableModel) -> Option<&str> {
+        let [pane] = model.spec().panes.as_ref() else { return None };
+        Some(pane.title.text()?.as_str())
     }
 
     fn foot(model: &TableModel, state: &TableState, _: &Ctx<'_>) -> widget_core::frame::Foot {
@@ -445,6 +450,33 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
 
 pub const DESCRIPTION: &str = "Description";
 
+fn icon_details(title: &str, icons: &[crate::model::Icon], anchor: Rect) -> Tooltip {
+    let mut groups: Vec<(String, Vec<&crate::model::Icon>)> = Vec::new();
+    for icon in icons {
+        let detail = icon.detail.as_ref().map_or_else(String::new, |text| facts::text_of(text).drawn);
+        if let Some((_, group)) = groups.iter_mut().find(|(date, _)| *date == detail) {
+            group.push(icon);
+        } else {
+            groups.push((detail, vec![icon]));
+        }
+    }
+    groups.sort_by_key(|(_, group)| group.len());
+    let mut rows = Vec::new();
+    for (detail, group) in groups {
+        if let [icon] = group.as_slice() {
+            rows.push(TipRow::new(icon.name.as_str(), TipValue::Text(detail)).label_icon(Some(&icon.art)));
+            continue;
+        }
+        if !detail.is_empty() {
+            rows.push(TipRow { divider: true, ..TipRow::new(detail, TipValue::Text(String::new())).strong() });
+        }
+        for icon in group {
+            rows.push(TipRow::new(icon.name.as_str(), TipValue::Text(String::new())).label_icon(Some(&icon.art)));
+        }
+    }
+    Tooltip::new(title, None, rows, anchor)
+}
+
 pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Option<Tooltip> {
     match target {
         TableTarget::Head(c) => return head_tip(model, l, model.column(c)?),
@@ -483,6 +515,13 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     }
     let row = model.rows.position(key)?;
     let info = model.rows.info(row);
+    if let TableTarget::Cell(_, key) = target
+        && let Some(column) = model.column(key)
+        && let TableCell::Icons(crate::model::Icons::Listed(icons, _)) = model.rows().cell(row, column)
+        && icons.iter().any(|icon| icon.detail.is_some())
+    {
+        return Some(icon_details(&model.columns()[column].label, icons, anchor));
+    }
     let name = name_of(&info.name);
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
@@ -500,16 +539,20 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let partner = flag_of(crate::model::INFO + 1).and_then(|_| {
         (crate::model::INFO + 1 + 1..model.columns().len()).find_map(|column| {
             let look = model.look(column);
-            (look.kind == Kind::Who && !look.hideable && !look.hidden).then(|| flag_of(column).map(|found| (column, found))).flatten()
+            (look.kind == Kind::Who && !look.hideable && look.visibility != Visibility::Hidden).then(|| flag_of(column).map(|found| (column, found))).flatten()
         })
     });
     let mut listed = Vec::new();
+    let mut dates = Vec::new();
     let mut seen = widget_core::tooltip::Seen::new().at(model.hour);
     let sorted = l.sort.map(|(c, _)| usize::from(c)).filter(|&c| c > 0 && c < model.columns().len());
     for column in sorted.into_iter().chain((1..model.columns().len()).filter(|&c| Some(c) != sorted)) {
         let look = model.look(column);
         let folds = column != crate::model::INFO + 1 && look.hideable && model.unheld(column).is_some();
-        if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) || folds {
+        if look.visibility == Visibility::Hidden || matches!(look.kind, Kind::Mark | Kind::Action) || folds {
+            continue;
+        }
+        if look.visibility == Visibility::Manual && out(column).is_none() && !l.fit.hidden.contains(&column) {
             continue;
         }
         if model.columns()[column].label.is_empty() && look.kind != Kind::Date {
@@ -526,6 +569,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             for item in cell.items() {
                 seen.shows(crate::facts::item_fact(cell.key, item.field), item.text().drawn.clone());
             }
+        }
+        if let (Some(hour), facts::Shape::Date(_, date)) = (info.hour, &cell.shape)
+            && date.exact().is_some_and(|value| value.trunc() == i128::from(hour))
+        {
+            continue;
         }
         if column == crate::model::INFO + 1
             && out(column).is_some_and(|o| o.sub_whole)
@@ -544,13 +592,23 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         }
         let unit = crate::layout::head_unit(&model.columns()[column].label, look.unit.as_deref()).filter(|_| l.heads.iter().any(|h| h.column == column && !h.whole));
         let unsaid = look.inapplicable.as_deref() == Some("");
+        let after_list = listed.last().is_some_and(|row| matches!(row.value, TipValue::List(_)));
+        let outcomes = look.kind == Kind::Figure && matches!(look.tone, crate::model::Tone::Positive | crate::model::Tone::Negative);
         let tips = cell
             .tip_rows(focus, &title, whole && unit.is_none())
             .into_iter()
             .map(|tip| tip.unit(unit))
             .filter(|tip| !(unsaid && matches!(tip.value, TipValue::NotApplicable)))
-            .filter(|tip| !shown_whole || !tip.value.is_missing());
-        listed.extend(tips.map(|tip| tip.seen(false)));
+            .filter(|tip| !shown_whole || !tip.value.is_missing())
+            .enumerate()
+            .map(|(i, tip)| if i == 0 && after_list && outcomes { TipRow { divider: true, ..tip } } else { tip });
+        if look.kind == Kind::Date {
+            dates.extend(tips);
+        } else if partner.is_some() && look.kind == Kind::Who {
+            rows.extend(tips);
+        } else {
+            listed.extend(tips);
+        }
     }
     rows.extend(listed.into_iter().map(|row| {
         let dated = seen.dated(&row);
@@ -560,6 +618,10 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let shown = seen.shows_row(&row) || seen.dated(&row);
         row.seen(shown)
     }));
+    if let Some(first) = dates.iter_mut().find(|date| !matches!(date.value, TipValue::NotRecorded | TipValue::NotApplicable)) {
+        first.divider = true;
+    }
+    rows.extend(dates.into_iter().map(|date| if date.strong { date } else { date.tone(Tone::Muted) }));
     let art = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) => w.art.clone(),
         _ => None,
