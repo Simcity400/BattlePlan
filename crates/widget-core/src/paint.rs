@@ -337,7 +337,6 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         return entries;
     }
     let mut rank: Vec<usize> = (0..n).collect();
-    // Bars and flows zero filtered values. Keep their restore buttons above the fold.
     let priority = |e: &LegendEntry| match e.size {
         Some(0.0) if e.hidden => f64::INFINITY,
         size => size.unwrap_or(f64::NEG_INFINITY),

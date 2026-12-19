@@ -988,7 +988,6 @@ impl BarsBuilder {
 
         let columns: Vec<_> = self.table.columns().iter().enumerate().filter_map(|(i, c)| c.key.starts_with(col::PART).then_some(i)).collect();
         if columns.len() > parts::SHOWN + 1 {
-            // Resolve Other from the original leaders before the remaining values are ranked.
             let mut rows: Vec<_> = (0..self.table.len()).collect();
             if let Some(top) = self.spec.top {
                 if let Some(direction) = self.sort {

@@ -451,7 +451,6 @@ fn head_tip(model: &TableModel, l: &TableLayout, column: usize) -> Option<Toolti
 pub const DESCRIPTION: &str = "Description";
 
 fn icon_details(title: &str, icons: &[crate::model::Icon], anchor: Rect) -> Tooltip {
-    // Keep individually dated traits visible before the group already held at first sight.
     let mut groups: Vec<(String, Vec<&crate::model::Icon>)> = Vec::new();
     for icon in icons {
         let detail = icon.detail.as_ref().map_or_else(String::new, |text| facts::text_of(text).drawn);

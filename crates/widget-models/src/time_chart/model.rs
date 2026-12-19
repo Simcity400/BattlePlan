@@ -350,7 +350,6 @@ impl TimeChartModel {
         self.series.lines().iter().map(|l| &l.key)
     }
 
-    // Keep readings for hidden lines so their legend values, colours and ranks stay stable.
     pub fn visible_keys(&self) -> impl Iterator<Item = &RowKey> + Clone {
         self.keys().filter(|key| !self.hidden(key))
     }

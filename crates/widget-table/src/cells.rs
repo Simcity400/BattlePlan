@@ -131,7 +131,6 @@ impl CellCx<'_, '_> {
         self.partial |= !widget_core::format::same_figure(&shown, &f.unabbreviated) && !widget_core::format::same_figure(&shown, &f.exact);
         self.drawn_value = Some(shown.clone());
         let t = self.shape(&shown, role, None);
-        // A skill and its icon share one starting position down the column.
         let width = if self.model.look(self.column).kind == Kind::Skill { self.col.slot.min(room).max(t.width) } else { t.width };
         let x = right - width;
         self.text_at(x, t, ink);
@@ -582,7 +581,6 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         if let Some(a) = &w.art {
             let (aw, ah, gap) = cc.col.artwork(cc.model, st);
             if !cc.model.spec().media && country.is_none() && !a.is_flag() && !a.handle.is_empty() && a.why_missing().is_none() {
-                // Borrow half the padding on each side without moving the label or changing column fit.
                 let inset = f32::midpoint(gap, 0.0).floor();
                 let width = aw + inset + inset;
                 let height = width.min(cc.height - gap).max(ah);
@@ -745,7 +743,6 @@ fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, wh
             let most = st.name_lines_count as usize;
             let lines = cc.cx.wrap_within(&f.drawn, role, room, most);
             if lines.is_empty() {
-                // The second word may not fit at all. Use the single-line ellipsis and full hover.
                 return None;
             }
             cc.partial |= noted || lines.iter().any(|l| l.truncated);

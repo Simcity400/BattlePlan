@@ -233,7 +233,6 @@ pub enum Tone {
 }
 
 impl Tone {
-    /// Use only for a net gain or shortfall. A signed measurement need not be a balance.
     pub fn balance(value: &Value) -> Self {
         match value.exact() {
             Some(n) if n.is_zero() => Self::Muted,
@@ -243,8 +242,6 @@ impl Tone {
         }
     }
 
-    /// Counts can be unsigned even when they describe losses. A lower bound of zero
-    /// gives no evidence of a loss, while a nonzero lower bound does.
     pub fn for_amount(self, value: &Value) -> Self {
         match value.measured() {
             None => Self::Default,
@@ -254,7 +251,6 @@ impl Tone {
     }
 }
 
-/// The count behind an average, shown alongside the reading it describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SampleCount {
     pub label: &'static str,
@@ -574,7 +570,6 @@ impl Tooltip {
                 let lit = lines.remove(last + at);
                 lines.insert(last - 1, lit);
             }
-            // Keep a section heading with its contents when the last row becomes a summary.
             if last > 0 && lines[last].indent && !lines[last - 1].indent && lines[last - 1].value.printed().0.is_empty() {
                 last -= 1;
             }

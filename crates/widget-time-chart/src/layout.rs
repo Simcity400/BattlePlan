@@ -954,7 +954,6 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
     let (high, low) = (Rect::new(body.x0, body.y0, body.x1, mid - half), Rect::new(body.x0, mid + half, body.x1, body.y1));
     let shares = Plot { lower_plot_bottom: Some(body.y1), ..Plot::ONLY };
     let mut above = layout_from(model, next, state, high, cx, previous, shares);
-    // The upper plot reserves the shared legend. Move the counts into the space it freed.
     let low = low.translate(0.0, above.body.y1 - high.y1);
     let counts = Plot { shared_legend: above.legend.is_some() && above.legend_hidden.is_none(), ..Plot::UNDER };
     let mut under = layout_from(model, next, state, low, cx, None, counts);

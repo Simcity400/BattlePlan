@@ -431,8 +431,6 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
     };
     let fitting = |margin: f32, upto: usize| (first..upto).find(|&k| widest(&forms[k]) + margin <= room);
     let fits = fitting(0.0, forms.len()).unwrap_or(forms.len() - 1);
-    // With mixed thousands and millions, a fixed decimal count can turn
-    // several different readings into "1M". Try three significant digits.
     if fits > first && forms[fits].compacted() && compared(model, column).len() == 1 {
         let adaptive = column_form(model, column, true);
         if widest(&adaptive) <= room {
@@ -972,7 +970,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     let mut shown = widths;
     let summary = (width < cx.styles.frame.compact_width && !choices.opened).then(|| summary_columns(model, &candidates, sorted, choices)).flatten();
     if !choices.opened && total(&shown) > width && model.spec().looks.iter().any(|l| l.subject.is_some()) {
-        // Shrink comparison charts before making the stat names wrap.
         let (minimum, with_bars): (Vec<_>, Vec<_>) = shown.iter().map(|&(c, _)| {
             let Some(subject) = model.look(c).subject.as_ref().filter(|_| set(c).is_none()) else { return (None, None) };
             let mark = subject.mark.as_ref().map_or(0.0, |s| cx.text.width(s, &cx.ty(st.subject_mark_font)) + st.flag_gap);
@@ -1032,8 +1029,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     }
     let mut flags_only = Vec::new();
     let mut dated = Vec::new();
-    // Fit the data before moving columns into the menu. A flag can stand
-    // alone, but an equipment or division icon still needs a readable name.
     let tight = model.spec().narrow == NarrowMode::Hide && model.spec().log.is_none()
         && !choices.opened && !choices.widths_set() && shown.len() + hide.len() >= st.compact_min_columns_count as usize && total(&shown) > width
         && !shown.iter().any(|&(c, _)| model.look(c).subject.is_some());
@@ -1078,8 +1073,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             *w = w.min(minimum.max(head).ceil());
         }
     }
-    // Narrow only the gaps between columns. Keep the outer inset and the
-    // natural measurement of each cell independent of how many columns fit.
     let pad = if tight { f32::midpoint(st.cell_pad_x, 0.0) } else { st.cell_pad_x };
     let inset = st.cell_pad_x - pad;
     let capacity = |n: usize| width + n.saturating_sub(1) as f32 * (inset + inset);
@@ -1217,8 +1210,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             }
         }
     }
-    // Protect the sorted heading and the complete reading, including qualifiers.
-    // Let the label use all remaining space before introducing horizontal scroll.
     if let [(name, _), (number, _)] = sized.as_slice()
         && matches!(model.look(*name).kind, Kind::Who | Kind::Text)
         && (model.look(*number).kind == Kind::TwoWay || (model.look(*number).kind == Kind::Figure && (!model.look(*number).bars || total(&sized) > width || treed(model, placed))))
@@ -1242,7 +1233,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let reading = widest_placed(model, *value, placed, cx).max(least_head(model, *value, sorted, cx));
         let labels = width - rank.get() - edges - reading;
         let named_w = cache.whole_names_width(model, *owner, placed, true, lane(*owner), cx);
-        // Split the text space evenly after reserving the occupier's flag.
         let balanced = f32::midpoint(labels, st.flag_w + st.flag_gap);
         let owner_w = if balanced >= minimum + st.slim_width { named_w.min(balanced).max(minimum) } else { minimum };
         let left = labels - owner_w;

@@ -58,7 +58,6 @@ fn schedule(cell: &Cell, completed_equipment: bool) -> TextValue {
 }
 
 fn delivery(delivered: Value, lost: &Value, once: Option<&Value>, format: &Format) -> Figure {
-    // Show the agreed amount until shipments start, with both figures on hover.
     if delivered.is_zero() && lost.is_zero()
         && let Some(amount) = once.and_then(Value::exact)
         && amount > Fixed::integer(0)
@@ -108,7 +107,6 @@ fn lend_lease_table(options: &Options, state: &State, population: &Population, b
         let value = |at: usize| row.cells[at].value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason("This agreement value was not recorded")));
         let sent = value(delivered);
         let sunk = value(lost);
-        // Only equipment rows have a numeric variant after the agreement key.
         let is_design = row.key.as_str().split_once(':').is_some_and(|(_, variant)| variant.parse::<u64>().is_ok());
         let shipped = [&sent, &sunk].iter().any(|v| v.measured().is_some_and(|n| !n.is_zero()));
         let frequency = schedule(&row.cells[monthly], is_design && shipped);

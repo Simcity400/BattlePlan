@@ -1110,9 +1110,6 @@ fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, p
     Some(Box::new(Drilled { model: m, layout }))
 }
 
-// Reclaim the label gutter in sparse country matrices. Only omit a target
-// when each row has a known zero or no applicable relationship and no
-// explicit reading, detail or drill names that target.
 fn active_targets(model: &MatrixModel) -> Option<MatrixModel> {
     let absent = model.rows.column(col::ABSENT)?;
     let mut targets = std::collections::HashSet::new();

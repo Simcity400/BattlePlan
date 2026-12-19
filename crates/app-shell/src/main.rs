@@ -2,7 +2,6 @@
 
 use std::process::ExitCode;
 
-// The linked test app exchanges allocations with the dev DLLs, which use Rust's default allocator.
 #[cfg(not(feature = "link"))]
 #[global_allocator]
 static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;

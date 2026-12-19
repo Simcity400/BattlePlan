@@ -12,7 +12,6 @@ pub struct SubUnitNeeds {
     pub dropped: Vec<String>,
 }
 
-/// A battalion whose own equipment or transport identifies this type.
 #[derive(Clone, Debug)]
 pub struct Counter {
     pub unit: String,
@@ -81,8 +80,6 @@ impl DesignerNeeds {
         let mut out = Self::default();
         for (identity, unit) in authored {
             let needs = canonical(&unit.key, &unit.need, &archetype, &mut out.requirements.dropped)?;
-            // Shared supplies do not identify a battalion. For a mixed loadout
-            // only the explicitly assigned transport can represent the unit.
             let kind = match needs.as_slice() {
                 [(name, amount)] if *amount > 0 && unit.need.len() == 1 => Some(name.as_str()),
                 _ => unit.transport.as_deref().filter(|key| needs.iter().any(|(name, n)| name.eq_ignore_ascii_case(key) && *n > 0)),

@@ -1333,7 +1333,6 @@ fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment
 
     fn click(entry: &Value) -> Vec<Value> {
         let [left, top, right, _]: [f64; 4] = serde_json::from_value(entry["shown"].clone()).unwrap();
-        // The padding belongs to the button too.
         vec![json!({ "click": { "x": left.midpoint(right), "y": top + 1.0 } }), json!("settle"), frames(5)]
     }
 

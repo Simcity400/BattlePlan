@@ -1556,8 +1556,6 @@ impl Decoded {
                 }
             }
             let Some(sprite) = found else { continue };
-            // Prefer the line battalion over its support company. When several
-            // units share a type, only use a counter that identifies it uniquely.
             let line = units.support(counter.unit.as_bytes()) == Ok(false);
             let rank = (line, counter.unit.eq_ignore_ascii_case(group), counter.unit.eq_ignore_ascii_case(&counter.sprite));
             if Some(rank) > best {
@@ -1575,8 +1573,6 @@ impl Decoded {
         if let Some(found) = self.division_counter(from, archetype, sprites)? {
             return Ok(Some(found));
         }
-        // Equipment outside the division designer can have an explicit
-        // type or department icon in the recorded stack.
         if let Some(tag) = tag.filter(|tag| !tag.is_empty()) {
             let candidate = format!("GFX_{tag}_{archetype}_medium");
             if sprites.declared(&candidate)? {

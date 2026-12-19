@@ -588,7 +588,6 @@ impl CellFacts<'_> {
     }
 
     pub fn tip_rows(&self, focus: bool, title: &str, whole: bool) -> Vec<TipRow> {
-        // An alternate label adds meaning even when the amount fits (e.g. agreed vs delivered).
         let whole = whole && !matches!(&self.shape, Shape::Figure(f) if f.value.label != self.label);
         let focused = |r: TipRow| if focus { r.strong() } else { r };
         let amount = |item: &Item<'_>, mark| {
@@ -652,7 +651,6 @@ impl CellFacts<'_> {
                 }
             }
             Shape::Absent(i) | Shape::Date(i, _) => rows.extend(row(i).map(focused)),
-            // The battle counts have their own columns and their own visibility.
             Shape::WinRate { rate, .. } => rows.extend(row(rate).map(focused)),
             Shape::Pair { a, b, heads: (left, right), .. } if (said(a) || said(b)) && exact(a.text()) && exact(b.text()) => {
                 let heads = [left.to_string(), right.to_string()];

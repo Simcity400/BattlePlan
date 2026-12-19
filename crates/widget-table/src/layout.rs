@@ -992,7 +992,6 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
         .collect();
     let mut fitted = with_descendants(model, &measured);
-    // A single pane needs its heading only when the selector cannot show it.
     let has_title = !spec.panes.is_empty() && !matches!(spec.panes.as_ref(), [pane] if pane.title.text().is_some_and(|name| Some(name.as_str()) == cx.header_measure));
     let same_title = old.as_ref().is_some_and(|o| o.panes.first().is_some_and(|p| p.title.is_some()) == has_title);
     let reusable = |fitted: &[usize], measured: &[usize]| same_model && same_title && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.fitted == fitted && (spec.log.is_none() || depth(model, &o.measured) == depth(model, measured)));

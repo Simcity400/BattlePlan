@@ -153,7 +153,6 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     let _ = section;
 
     let hundred = Value::known(Fixed::integer(100));
-    // Only combine idle slots whose banked time is known and identical.
     let mut idle = std::collections::BTreeMap::new();
     for (index, key, cells) in slot_rows {
         let banked = cells[c.banked].value();
@@ -191,8 +190,6 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
             }
         }
     }
-    // A section owns every row until the next heading. Keep single idle
-    // slots outside the collapsible groups, even with more time banked.
     let mut idle: Vec<_> = idle.into_iter().collect();
     idle.sort_by_key(|(_, slots)| slots.len() > 1);
     for (days, slots) in idle {

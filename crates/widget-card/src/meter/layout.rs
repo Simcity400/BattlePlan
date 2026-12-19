@@ -246,7 +246,6 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
 
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut all: Vec<Option<Facts<'_>>> = (0..t.len()).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
-    // Keep the exact maximum and progress notes in details and expanded views.
     if !state.every {
         for item in all.iter_mut().flatten() {
             if item.pair.is_some() {

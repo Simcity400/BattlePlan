@@ -1120,7 +1120,6 @@ pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, bo
         let now = read(&plan, model, &cols, &reads);
         let fit_routes = |plan: &Plan, reading: &Reading| {
             let geo = geometry(plan, reading, viewport, &sizes);
-            // Dense networks still need the thinner ribbons to keep all routes in view.
             if compact_routes && geo.extent > viewport + cx.styles.frame.fit_slack {
                 return geometry(plan, reading, viewport, &Sizes { min: st.ribbon_min, ..sizes });
             }

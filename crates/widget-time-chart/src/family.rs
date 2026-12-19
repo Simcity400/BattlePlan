@@ -721,7 +721,6 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
         }
         let add_facts = |rows: &mut Vec<TipRow>, key: Option<&RowKey>| {
             let source = exact_read.filter(|read| key.is_none_or(|k| read.has_line(k))).map_or(model, |read| &**read);
-            // A series count belongs only to that series. A chart-wide count is shared by the measures.
             let start = if key.is_some() { rows.len() - 1 } else { 0 };
             let readings = start..rows.len();
             for detail in fact_rows(source, key.map_or("", RowKey::as_str), h, key.is_some()) {

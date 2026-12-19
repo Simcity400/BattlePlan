@@ -1035,8 +1035,6 @@ fn alone(marks: &mut [Mark], at: Option<usize>) {
     }
 }
 
-// A short run may never have room for its title inside the bar. Follow the
-// pointed or keyboard-selected run, falling back to the last visible activity.
 fn run_caption(c: &Context<'_, '_>, lane: &LaneFacts<'_>, marks: &mut Vec<Mark>, x: f32, right: f32, mid: f32) {
     let list = &c.state.list;
     let selected = list.hover.iter().chain(list.focus.iter().filter(|_| list.keyboard)).find_map(|t| match t {

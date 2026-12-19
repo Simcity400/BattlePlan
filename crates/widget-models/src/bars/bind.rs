@@ -715,7 +715,6 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
     model.spec.0.sample = bind.sample;
-    // The bound table is already filtered before ranking.
     model.spec.0.hidden = Arc::from(bind.hidden.as_slice());
     model.spec.0.top = bind.top.filter(|&t| t > 0 && bind.only.is_none());
     if let Some(filtered) = &shown {

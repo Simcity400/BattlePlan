@@ -596,7 +596,6 @@ impl Stockpile {
         if batch_variants.len() >= 128 {
             batch_variants.sort_unstable();
             batch_variants.dedup();
-            // Warm the design cache in parallel for the individual rows below.
             self.designs.design_batch(at, holders, &batch_variants);
         }
 
