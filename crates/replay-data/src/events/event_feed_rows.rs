@@ -13,6 +13,7 @@ use crate::kit::event_feed_values::{compact_len, compact_read, compact_write, si
 use std::io;
 pub mod columns;
 pub mod decisions;
+pub mod random;
 pub mod state;
 pub use state::{DelayedEvent, PendingEvent, ScriptEventState, ScriptIdentity};
 

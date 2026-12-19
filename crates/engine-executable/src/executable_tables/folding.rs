@@ -14,7 +14,6 @@ pub struct FoldingTable {
 
 impl FoldingTable {
     pub(super) fn decode_native(file: &[u8]) -> io::Result<Self> {
-        // The x86-64 ELF stores the pairs in .rodata in insertion order.
         let bytes = file.get(0x3a3bcd4..0x3a3c2a4)
             .ok_or_else(|| invalid("native diacritic folding table is truncated"))?;
         super::verify_digest(

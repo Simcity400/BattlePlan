@@ -123,7 +123,7 @@ pub fn gather_queues(memory: &impl Memory, instances: &[usize], bytes: &mut [u8]
     gather_records(memory, instances, &QUEUE_LAYOUT, &mut bytes[..instances.len() * QUEUE_BYTES], &mut complete[..instances.len()]);
 }
 
-fn construction_of(memory: &impl Memory, headers: [Array; 2]) -> Result<(i16, i16), &'static str> {
+pub fn construction_of(memory: &impl Memory, headers: [Array; 2]) -> Result<(i16, i16), &'static str> {
     let mut ordinary = 0i16;
     let mut conversion = 0i16;
     for (entries, sum) in [(headers[0], false), (headers[1], true)] {
@@ -145,6 +145,10 @@ fn construction_of(memory: &impl Memory, headers: [Array; 2]) -> Result<(i16, i1
 fn category_limit(memory: &impl Memory, category: usize, token: u32, fallback: i32) -> Result<i32, &'static str> {
     if field::<u8>(memory, category, CATEGORY_HAS_OVERRIDES)? == 0 { return Ok(fallback); }
     let root = category.checked_add(CATEGORY_OVERRIDES).ok_or("infrastructure map category overflow")?;
+    category_limit_at(memory, root, token, fallback)
+}
+
+pub fn category_limit_at(memory: &impl Memory, root: usize, token: u32, fallback: i32) -> Result<i32, &'static str> {
     let data = field::<u64>(memory, root, CATEGORY_MAP_DATA)? as usize;
     let mask = field::<u32>(memory, root, CATEGORY_MAP_MASK)?;
     let overflow = field::<u8>(memory, root, CATEGORY_MAP_OVERFLOW)?;

@@ -72,6 +72,60 @@ pub fn read_outer(memory: &impl Memory, root: usize) -> Result<Map, &'static str
     Map::read(memory, root + ROUTE_MAP, OUTER_STRIDE, 4)
 }
 
+#[cfg(target_os = "linux")]
+pub struct LinuxRoutes {
+    outer: Map,
+    inner: InnerMemo,
+    empty: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxRoutes {
+    pub fn read(
+        memory: &impl Memory,
+        image: &engine_sites::linux::Located,
+        root: usize,
+    ) -> Result<Self, &'static str> {
+        const ROUTE_MAP: usize = 0xe8;
+        const OUTER_STRIDE: usize = 0x28;
+        const EMPTY: Rva = Rva(0x4551ea8);
+        Ok(Self {
+            outer: Map::read(memory, root + ROUTE_MAP, OUTER_STRIDE, 4)?,
+            inner: InnerMemo::try_with_scratch().map_err(|_| "cannot allocate native supply route memo")?,
+            empty: image.at(EMPTY).ok_or("native supply route sentinel unverified")?,
+        })
+    }
+
+    pub fn edge(
+        &mut self,
+        memory: &impl Memory,
+        parent: u32,
+        province: u32,
+        path: &mut Vec<u32>,
+    ) -> Result<Row, &'static str> {
+        const INNER_HEADER: usize = 0x10;
+        let (row, required) = read_edge(
+            memory,
+            &self.outer,
+            &mut self.inner,
+            RouteLayout { empty: self.empty, inner_header: INNER_HEADER },
+            parent,
+            province,
+            engine_native_memory::walk::Buffer::Growing(path),
+        )?;
+        if row.len != required {
+            return Err("native supply route incomplete");
+        }
+        path.truncate(required);
+        Ok(row)
+    }
+}
+
+struct RouteLayout {
+    empty: usize,
+    inner_header: usize,
+}
+
 #[derive(Default)]
 pub struct InnerMemo {
     parent: Option<u32>,
@@ -105,6 +159,7 @@ impl InnerMemo {
         memory: &impl Memory,
         outer: &Map,
         parent: u32,
+        inner_header: usize,
     ) -> Result<Option<Map>, &'static str> {
         if self.parent == Some(parent) {
             return Ok(self.map);
@@ -115,7 +170,7 @@ impl InnerMemo {
             return Ok(map);
         }
         let map = match outer.find(memory, parent)? {
-            Some(bucket) => Some(Map::read(memory, bucket + INNER_HEADER, INNER_STRIDE, 4)?),
+            Some(bucket) => Some(Map::read(memory, bucket + inner_header, INNER_STRIDE, 4)?),
             None => None,
         };
         if self.worker {
@@ -136,11 +191,23 @@ pub fn read_edge_buffer(
     inner: &mut InnerMemo,
     parent: u32,
     province: u32,
-    mut output: engine_native_memory::walk::Buffer<'_, u32>,
+    output: engine_native_memory::walk::Buffer<'_, u32>,
 ) -> Result<(Row, usize), &'static str> {
     let empty = engine_sites::at(base, EMPTY_RVA).ok_or("empty supply route withheld")?;
+    read_edge(memory, outer, inner, RouteLayout { empty, inner_header: INNER_HEADER }, parent, province, output)
+}
+
+fn read_edge(
+    memory: &impl Memory,
+    outer: &Map,
+    inner: &mut InnerMemo,
+    RouteLayout { empty, inner_header }: RouteLayout,
+    parent: u32,
+    province: u32,
+    mut output: engine_native_memory::walk::Buffer<'_, u32>,
+) -> Result<(Row, usize), &'static str> {
     let mut pointer = empty;
-    if let Some(map) = inner.resolve(memory, outer, parent)?
+    if let Some(map) = inner.resolve(memory, outer, parent, inner_header)?
         && let Some(bucket) = map.find(memory, province)?
     {
         pointer = bucket + VALUE;

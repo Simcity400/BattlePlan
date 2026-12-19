@@ -64,18 +64,16 @@ impl Context {
         }
         result.conversion = global(memory, base, Rva(0x033e_23e8))?;
         let mask = global::<u32>(memory, base, crate::dlc_feature_state::MASK_RVA)?;
-        result.module_mask = (if mask & (1 << 4) != 0 {
-            0x80004001c0
-        } else {
-            0
-        }) | (if mask & (1 << 7) != 0 { 4 } else { 0 })
-            | (if mask & (1 << 8) != 0 {
-                0x1d0026fc00
-            } else {
-                0
-            });
+        result.module_mask = module_mask(mask);
         Ok(result)
     }
+}
+
+pub fn module_mask(features: u32) -> u64 {
+    let naval = if features & (1 << 4) != 0 { 0x80004001c0 } else { 0 };
+    let land = if features & (1 << 7) != 0 { 4 } else { 0 };
+    let air = if features & (1 << 8) != 0 { 0x1d0026fc00 } else { 0 };
+    naval | land | air
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -221,7 +219,7 @@ fn add(value: &mut usize, amount: usize) -> Result<(), &'static str> {
         .ok_or("production modifier demand overflow")?;
     Ok(())
 }
-fn normalized(mut flags: u64) -> u64 {
+pub fn normalized(mut flags: u64) -> u64 {
     if flags & ty::SHIP_MASK != 0 {
         if flags & ty::NORMALIZE_FIRST_SELECTOR != 0 {
             flags &= !ty::NORMALIZE_FIRST_CLEAR;

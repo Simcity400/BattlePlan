@@ -98,7 +98,7 @@ impl Source {
     }
 }
 
-pub(super) fn target(class: u64) -> Target {
+pub(super) const fn bindings() -> &'static [(Target, &'static [u64])] {
     use Object::*;
     use Source::{Country, Reference as R, References as A};
     const OWNERS: [(Target, &[u64]); 70] = [
@@ -761,7 +761,11 @@ pub(super) fn target(class: u64) -> Target {
             ],
         ),
     ];
-    OWNERS
+    &OWNERS
+}
+
+pub(super) fn target(class: u64) -> Target {
+    bindings()
         .iter()
         .find(|(_, classes)| classes.contains(&class))
         .map_or(Target::Unknown, |&(target, _)| target)

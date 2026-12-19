@@ -10,6 +10,8 @@ mod verify;
 pub use channel::{Channel, load_from, load_in, path_from, path_in, save_in};
 pub use feed::{Highlight, Pull, ReleaseNotes};
 pub use os::restart_into_update;
+#[cfg(target_os = "linux")]
+pub use os::relaunch_command;
 #[cfg(windows)]
 pub use os::{control, refused_during_setup, saving, session};
 

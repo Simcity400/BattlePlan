@@ -528,7 +528,6 @@ impl Builder<'_> {
         settings.style.flex_shrink = 1.0;
         settings.style.min_size.width = length(0.0);
         let mut footer = vec![settings];
-        #[cfg(windows)]
         footer.push(self.ghost(Ctl::Recorder, c.gear_size, false, Icon::Recorder, c.gear_glyph_size));
         let update = el(Style { margin: push_right(), size: sq(c.gear_size, c.gear_size), flex_shrink: 0.0, ..Default::default() }, Kind::Slot(Slot::Update), vec![]);
         footer.push(update);

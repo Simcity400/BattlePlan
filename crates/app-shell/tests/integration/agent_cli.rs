@@ -134,24 +134,23 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
 #[test]
 fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture() {
     let root = dir("native-game");
-    let game = root.0.join("Steam/steamapps/common/Hearts of Iron IV");
+    let game = root.path.join("Steam/steamapps/common/Hearts of Iron IV");
     std::fs::create_dir_all(&game).unwrap();
     std::fs::write(game.join("hoi4"), b"native").unwrap();
     let ask = |args: &[&str]| -> Value {
-        let output = program().args(args)
-            .env("HOME", &root.0)
-            .env("XDG_CONFIG_HOME", &root.0)
-            .env("XDG_DATA_HOME", &root.0)
+        let output = root.command().args(args)
+            .env("HOME", &root.path)
+            .envs(platform::redirect(&root.path, &root.path))
             .env_remove("STEAM_COMPAT_DATA_PATH")
             .output().unwrap();
-        serde_json::from_slice(&output.stdout).unwrap()
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{args:?}: {error}\n{}", String::from_utf8_lossy(&output.stderr)))
     };
     assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
     assert_eq!(ask(&["record", "stop", "--confirm"])["error"]["code"], "recorder.notRunning");
     let start = ask(&["record", "start", "--confirm"]);
     assert!(start["error"]["message"].as_str().unwrap().contains("native Linux"), "{start}");
     assert_eq!(ask(&["dev", "record", "--out", "--once", "--confirm"])["error"]["code"], "dev.outRequired");
-    let output = root.0.join("captures");
+    let output = root.path.join("captures");
     let output = output.to_str().unwrap();
     for args in [
         vec!["--game-dir", "--once"],
@@ -164,9 +163,35 @@ fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_c
         let result = ask(&input);
         assert_eq!(result["error"]["class"], "usage", "{result}");
     }
-    std::fs::create_dir_all(root.0.join("Paradox Interactive/Hearts of Iron IV")).unwrap();
+    let user = root.path.join("Paradox Interactive/Hearts of Iron IV");
+    std::fs::create_dir_all(&user).unwrap();
+    let standalone = ask(&["dev", "record", "--out", output, "--game-dir", game.to_str().unwrap(), "--user-dir", user.to_str().unwrap(), "--once", "--confirm"]);
+    assert_eq!(standalone["error"]["code"], "recorder.nativeLayout", "{standalone}");
     let start = ask(&["record", "start", "--confirm"]);
     assert!(start["error"]["message"].as_str().unwrap().contains("ELF"), "{start}");
+    assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
+
+    let library = platform::Folders::under(&root.path, &root.path).captures().unwrap();
+    let session = library.join("sessions/42");
+    std::fs::create_dir_all(&session).unwrap();
+    let lock = std::fs::File::create(library.join(".native-recorder.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let status = json!({
+        "id": 42, "pid": std::process::id(), "state": "recording",
+        "session": session, "hour": 60759371, "missedHours": 2,
+    });
+    std::fs::write(library.join(".native-recorder.json"), serde_json::to_vec(&status).unwrap()).unwrap();
+    let current = ask(&["record", "status"]);
+    assert_eq!(current["result"]["recording"]["last"]["date"], "1936.1.1.12", "{current}");
+    assert_eq!(current["result"]["recording"]["missedHours"], 2);
+    let target = library.to_str().unwrap();
+    assert_eq!(ask(&["dev", "refresh", "--out", target])["error"]["code"], "recorder.restartRequired");
+    assert_eq!(ask(&["dev", "detach", "--out", target])["ok"], true);
+    assert!(session.join("stop").is_file());
+    let discard = ask(&["record", "stop", "--discard", "--confirm", "--timeout", "1"]);
+    assert_eq!(discard["error"]["code"], "recorder.refused", "{discard}");
+    assert!(!session.join("discard").exists(), "a second request cannot discard a session already stopping to save");
+    drop(lock);
     assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
 }
 

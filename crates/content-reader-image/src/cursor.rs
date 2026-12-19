@@ -8,6 +8,18 @@ pub struct Cursor {
     pub hotspot: [u16; 2],
 }
 
+pub fn decode_png(input: &[u8]) -> io::Result<Cursor> {
+    if !input.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(invalid("expected a PNG cursor image"));
+    }
+    let texture = crate::native::decode_texture_image(b"", input, crate::native::Decode::default())
+        .map_err(|error| invalid(format!("PNG cursor: {error:?}")))?;
+    Ok(Cursor {
+        image: crate::rgba::dds_base(texture)?,
+        hotspot: [0, 0],
+    })
+}
+
 fn u16_at(input: &[u8], at: usize) -> io::Result<u16> {
     input
         .get(at..at + 2)

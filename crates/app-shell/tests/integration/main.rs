@@ -52,7 +52,6 @@ mod form_rows;
 mod identity;
 mod map_sweep;
 mod mod_stack;
-#[cfg(windows)]
 mod recording_lifecycle;
 #[cfg(windows)]
 mod shutdown;

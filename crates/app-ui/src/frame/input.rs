@@ -1161,7 +1161,6 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
             }
         }
         Ctl::Settings if clicked => app(acts, AppEvent::Go(Location::Settings(Section::Folders))),
-        #[cfg(windows)]
         Ctl::Recorder if clicked => acts.push(Act::OpenRecorder),
         Ctl::Rail => rail_input(ui, laid, kit, response, acts, app_ref),
         Ctl::Collapse if clicked && sidebar_over(&ctx) => crate::chrome::dismiss_archive(&ctx),

@@ -35,21 +35,18 @@ You need your own copy of HOI4 to record and to see the map and game artwork. Yo
 
 ### On Linux
 
-Choose your game, user folder and recordings folder in BattlePlan. Recordings default to `$XDG_DATA_HOME/battleplan/captures`, usually `~/.local/share/battleplan/captures`. Choose **Open BattlePlan Recorder** in the desktop shortcut menu or run `battleplan --recorder`. For the AppImage, use its filename in place of `battleplan` or `battleplan-cli`. Open **Archive** in the Linux app to watch the result.
+Choose your game, user folder and recordings folder in BattlePlan. Recordings default to `$XDG_DATA_HOME/battleplan/captures`, usually `~/.local/share/battleplan/captures`. Choose **Record my campaign** on the welcome screen, **Open BattlePlan Recorder** in the sidebar, or run `battleplan --recorder`. For the AppImage, use its filename in place of `battleplan` or `battleplan-cli`. Open **Archive** in the Linux app to watch the result.
 
 #### Native Linux game preview
 
 1. Start the native game once from Steam. Set the language and mod playset, then exit the game and keep Steam running.
-2. Open BattlePlan Recorder and confirm the launch. Load a campaign in the game it opens. The recorder reads this child process with your ordinary Linux permissions.
-3. Use `battleplan-cli record status` to check that the recorder has captured the first hour. Open the recorder again to stop and save, or exit the game.
+2. Open BattlePlan Recorder. To resume your campaign, select **Continue last save**. Choose **Launch Hearts of Iron IV**. The recorder reads the game process it starts with your ordinary Linux permissions.
+3. Wait for the first recorded date in the panel before unpausing. You can check progress with `battleplan-cli record status`. Closing the panel keeps recording.
+4. Choose **Stop and save** to keep playing, or exit the game. After an interruption, use **Recover recording** to save completed hours.
 
-The preview targets the x86-64 Linux build of Operation Postern 1.20.2. It records players, country identities, politics, national focuses, experience, command power, fuel stocks and consumers, research slots and progress, technology, factions, wars, world tension, buildings, resources, factory totals, production lines, stockpiles, territory, cores and claims, weather and game scores. It also captures special project programs, scientist assignments, facility map flags and breakthrough points.
+The native preview supports the x86-64 Linux builds of Operation Postern 1.20.2.0 and 1.20.2.1. BattlePlan checks the content loaded by the game against your chosen playset before recording the first hour.
 
-At country level, BattlePlan records the ordered lists of owned, controlled and core states, the first division and the pride of the fleet reference. It reads the game's recruitment, movement, attack, air combat, naval detection and mine effect modifiers when available.
-
-Military coverage includes division templates and garrison selections, equipment and manpower, division movement and panel stats, province unit order, land battles, army orders, fleets, ships, naval bases, naval battle participants, supply hub motorization and floating harbor deployments. The recorder also reads air bases, carrier ownership, wings and transfers, theatres, aces, regional missions, regional air power, spotting, combat records and air statistics. It tracks which countries contribute to each side through their diplomatic relations.
-
-Some research entries show a technology ID when the name is unavailable. Completion estimates depend on which modifiers were recorded. BattlePlan samples pause and speed changes between updates. The clock shows partial coverage. Player orders, eAPM, detailed naval results, production modifiers and some other game tables are unavailable. If the game advances during capture, the recorder can miss hours. The recording marks those gaps. Use Steam Proton for the full Windows collector.
+Player orders, eAPM, pause and speed changes, peace settlements and production events depend on Linux performance events. When these are unavailable, BattlePlan can still record snapshots. The panel reports missed hours. Some combat, political and map events have limited coverage. Use `battleplan-cli dev inspect "your recording.battleplan" --coverage` for details by table and hour.
 
 #### Steam Proton
 

@@ -13,6 +13,10 @@ pub struct Map {
     marker: usize,
 }
 impl Map {
+    pub fn parents(memory: &impl Memory, address: usize) -> Result<Self, &'static str> {
+        Self::read(memory, address, STRIDE, 0)
+    }
+
     pub(crate) fn hint(&self, key: u32) {
         if self.count == 0 {
             return;
@@ -93,7 +97,7 @@ impl Map {
         }
         Ok(None)
     }
-    pub(crate) fn parent(&self, memory: &impl Memory, province: u32) -> Result<i32, &'static str> {
+    pub fn parent(&self, memory: &impl Memory, province: u32) -> Result<i32, &'static str> {
         self.find(memory, province)?.map_or(Ok(-1), |p| {
             read::<i32>(memory, p + 8).ok_or("supply parent unreadable")
         })

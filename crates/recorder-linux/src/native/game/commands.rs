@@ -1,0 +1,576 @@
+#[cfg(target_arch = "x86_64")]
+mod observe;
+mod owners;
+mod timeline;
+
+pub(in crate::native) use timeline::Timing;
+
+use super::{Clock, Game, Result, Rva};
+use engine_executable::executable_tables::{
+    self,
+    commands::{Target, Token, class_hash},
+};
+use engine_native::{ccountry, cgame_state};
+use engine_native_air::command_inputs;
+use replay_data::rows::{CombatLogEquipmentRow, PeaceSettlementRow};
+use replay_recording::command_packet::{Actor, Category, Control, Kind, Origin, SPEEDS, classes};
+use std::{
+    collections::{HashMap, VecDeque},
+    io,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Instant,
+};
+
+const GAME_APPLICATION: Rva = Rva(0x44703c0);
+const SESSION: Rva = Rva(0x44f2578);
+const APPLICATION_SESSION: usize = 0x380;
+const EXECUTED_COUNT: usize = 0x6c8;
+const EXECUTING: usize = 0x6cc;
+const REMOVE_PLAYER_KEY: usize = 0x28;
+pub(super) const HUMAN_AI: Rva = Rva(0x45a1799);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Mode {
+    hour: i32,
+    paused: bool,
+    speed: i32,
+}
+
+struct Descriptor {
+    kind: Kind,
+    class: u64,
+    target: Target,
+}
+
+struct Accepted {
+    mode: Mode,
+    roster: Vec<Actor>,
+    player: i32,
+    sequence: u32,
+    kind: u32,
+    target: Option<u32>,
+    origin: Origin,
+    clock: Option<(Control, classes::Step)>,
+    removed: Option<i32>,
+    capture: bool,
+    hourly: bool,
+}
+
+struct PendingCommand {
+    roster: bool,
+    choice: Option<Result<super::feed::Choice>>,
+}
+
+enum Update {
+    Begin(Mode, Vec<Kind>, Vec<Actor>, bool),
+    Mode(Mode),
+    Check(Mode),
+    Command(Accepted),
+    Choice(Result<super::feed::Choice>),
+    Executed(Mode, Option<Vec<Actor>>),
+    PrunedEquipment(Result<Vec<CombatLogEquipmentRow>>),
+    Settlement(Result<Box<PeaceSettlementRow>>),
+    Production(Box<super::production::deliveries::Batch>),
+    AirLosses(Box<super::air::AirLosses>),
+    NavalResults(Box<super::naval::sources::NavalResults>),
+    Power(Box<super::politics::power::PowerBatch>),
+    Fuel(Box<super::progress::awards::FuelBatch>),
+    Lost,
+    End,
+}
+
+#[derive(Default)]
+struct Shared {
+    pending: Mutex<VecDeque<(u64, Update)>>,
+    hour: Mutex<Option<HourBoundary>>,
+    stop: AtomicBool,
+    campaign_ended: AtomicBool,
+    verify: AtomicBool,
+    settlement_sequence: AtomicU64,
+}
+
+// Each boundary owns a separate acknowledgement so a late release, including
+// one during a campaign change, cannot resume the next hour.
+pub(in crate::native) struct HourBoundary {
+    worker: thread::Thread,
+    captured: Arc<AtomicBool>,
+}
+
+impl Drop for HourBoundary {
+    fn drop(&mut self) {
+        self.captured.store(true, Ordering::Release);
+        self.worker.unpark();
+    }
+}
+
+impl Shared {
+    fn lost(&self, epoch: Instant) {
+        self.push(epoch, Update::Lost);
+        #[cfg(target_arch = "x86_64")]
+        {
+            let reason = "native event observation interrupted";
+            let mut batch = super::production::deliveries::Batch::default();
+            batch.fail(reason);
+            self.push(epoch, Update::Production(Box::new(batch)));
+            self.push(epoch, Update::PrunedEquipment(Err(reason)));
+        }
+    }
+
+    fn hold_hour(&self) {
+        let captured = Arc::new(AtomicBool::new(false));
+        let boundary = HourBoundary {
+            worker: thread::current(),
+            captured: captured.clone(),
+        };
+        *self
+            .hour
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(boundary);
+        while !captured.load(Ordering::Acquire) && !self.stop.load(Ordering::Acquire) {
+            thread::park();
+        }
+    }
+
+    fn push(&self, epoch: Instant, update: Update) {
+        let mut queue = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        queue.push_back((epoch.elapsed().as_nanos() as u64, update));
+    }
+}
+
+#[derive(Default)]
+pub(in crate::native) struct Observer {
+    shared: Arc<Shared>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Observer {
+    pub(in crate::native) fn lost(&self, epoch: Instant) {
+        self.shared.lost(epoch);
+    }
+
+    pub(in crate::native) fn hour_boundary(&self) -> Option<HourBoundary> {
+        self.shared
+            .hour
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    pub(in crate::native) fn campaign_ended(&self) -> bool {
+        self.shared.campaign_ended.load(Ordering::Acquire)
+    }
+
+    pub(in crate::native) fn tracing(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+    }
+
+    pub(in crate::native) fn stop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            self.shared.stop.store(true, Ordering::Release);
+            worker.thread().unpark();
+            if worker.join().is_err() {
+                eprintln!("Native player command observation stopped unexpectedly");
+            }
+            drop(self.hour_boundary());
+        }
+    }
+
+    pub(in crate::native) fn drain(&self, timing: &mut Timing, until: u64) {
+        self.shared.verify.store(true, Ordering::Release);
+        let mut queue = self
+            .shared
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while queue.front().is_some_and(|(time, _)| *time <= until) {
+            if let Some((time, update)) = queue.pop_front() {
+                timing.apply(time, update);
+            }
+        }
+    }
+
+    // The first frame ends at the stopped child's baseline, before it can
+    // execute another order. Retry if the sampled clock has already changed.
+    pub(in crate::native) fn start(
+        &mut self,
+        game: &Game,
+        clock: &Clock,
+        epoch: Instant,
+    ) -> Option<u64> {
+        self.stop();
+        self.shared.stop.store(false, Ordering::Release);
+        self.shared.campaign_ended.store(false, Ordering::Release);
+        self.spawn(game, clock, epoch).unwrap_or_else(|error| {
+            eprintln!("Native player orders, eAPM and peace settlements unavailable: {error}");
+            Some(epoch.elapsed().as_nanos() as u64)
+        })
+    }
+
+    #[cfg(not(target_arch = "x86_64"))]
+    fn spawn(&mut self, _: &Game, _: &Clock, _: Instant) -> io::Result<Option<u64>> {
+        Err(io::Error::other(
+            "command observation requires x86-64 Linux",
+        ))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn spawn(&mut self, game: &Game, clock: &Clock, epoch: Instant) -> io::Result<Option<u64>> {
+        let context =
+            Context::new(game, clock, epoch, self.shared.clone()).map_err(io::Error::other)?;
+        let shared = self.shared.clone();
+        let (ready, armed) = std::sync::mpsc::sync_channel(0);
+        let initial = Mode {
+            hour: clock.row.hour,
+            speed: clock.row.speed,
+            paused: clock
+                .paused
+                .ok_or_else(|| io::Error::other("native pause state unavailable"))?,
+        };
+        self.worker = Some(
+            thread::Builder::new()
+                .name("native commands".into())
+                .spawn(move || {
+                    if let Err(error) = observe::run(context, &shared.stop, initial, &ready) {
+                        eprintln!(
+                            "Native player orders, eAPM and peace settlements unavailable: {error}"
+                        );
+                        shared.lost(epoch);
+                    }
+                    shared.push(epoch, Update::End);
+                })?,
+        );
+        // On perf/ptrace denial the worker queues an explicit loss and exits.
+        // The caller can then continue recording snapshots by polling.
+        Ok(armed
+            .recv()
+            .unwrap_or_else(|_| Some(epoch.elapsed().as_nanos() as u64)))
+    }
+}
+
+impl Drop for Observer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct Context {
+    game: Game,
+    state: usize,
+    idler: usize,
+    application: usize,
+    session: usize,
+    start: i64,
+    epoch: Instant,
+    shared: Arc<Shared>,
+    kinds: HashMap<usize, Descriptor>,
+    unclassified: Descriptor,
+    expected_count: Option<u32>,
+    pending_commands: Vec<PendingCommand>,
+    reported: bool,
+}
+
+impl Context {
+    fn new(game: &Game, clock: &Clock, epoch: Instant, shared: Arc<Shared>) -> Result<Self> {
+        let idler = game.pointer(game.site(super::IDLER)?, 0)?;
+        game.check(idler, super::IN_GAME_IDLER, "native command idler mismatch")?;
+        let application = game.pointer(idler, engine_native_parts::cin_game_idler::MAP_DELEGATE)?;
+        game.check(
+            application,
+            GAME_APPLICATION,
+            "native game application mismatch",
+        )?;
+        let session = game.pointer(application, APPLICATION_SESSION)?;
+        game.check(session, SESSION, "native command session mismatch")?;
+        let mut kinds = HashMap::new();
+        let tables =
+            executable_tables::commands().map_err(|_| "native command registry unavailable")?;
+        for (index, entry) in tables.kinds.iter().enumerate() {
+            let class = class_hash(&entry.name);
+            let category = classes::CATEGORIES
+                .iter()
+                .find_map(|(category, names)| names.contains(&class).then_some(*category))
+                .ok_or("unclassified native command")?;
+            let token = match entry.token {
+                Token::Constant(value) => value,
+                Token::Word(offset) => game.field(game.site(Rva(offset as usize))?, 0)?,
+            };
+            let kind = Kind {
+                id: u32::try_from(index + 1).map_err(|_| "native command kind overflow")?,
+                name: entry.name.clone(),
+                category,
+                token,
+            };
+            let address = game.site(Rva(entry.vtable as usize))?;
+            if kinds
+                .insert(
+                    address,
+                    Descriptor {
+                        kind,
+                        class,
+                        target: entry.target,
+                    },
+                )
+                .is_some()
+            {
+                return Err("duplicate native command type");
+            }
+        }
+        if kinds.is_empty() {
+            return Err("empty native command registry");
+        }
+        Ok(Self {
+            game: Game {
+                sharing_roster: game.sharing_roster,
+                image: game.image.clone(),
+                memory: game
+                    .memory
+                    .try_clone()
+                    .map_err(|_| "native command memory unavailable")?,
+                pid: game.pid,
+            },
+            state: clock.state,
+            idler,
+            application,
+            session,
+            start: clock.row.play_session_started_at,
+            epoch,
+            shared,
+            kinds,
+            unclassified: Descriptor {
+                kind: Kind {
+                    id: 0,
+                    name: "Unclassified command".to_owned(),
+                    token: 0,
+                    category: Category::Other,
+                },
+                class: 0,
+                target: Target::Unknown,
+            },
+            expected_count: None,
+            pending_commands: Vec::new(),
+            reported: false,
+        })
+    }
+
+    fn begin(&mut self, daily: bool) -> Result<()> {
+        let mode = self.mode()?;
+        let roster = self.roster()?;
+        self.expected_count = Some(self.game.field(self.session, EXECUTED_COUNT)?);
+        let mut catalog: Vec<_> = self
+            .kinds
+            .values()
+            .map(|entry| entry.kind.clone())
+            .collect();
+        catalog.push(self.unclassified.kind.clone());
+        catalog.sort_unstable_by_key(|kind| kind.id);
+        println!(
+            "Observing {} native command kinds, hourly updates, pause, speed and peace settlements",
+            self.kinds.len()
+        );
+        self.shared
+            .push(self.epoch, Update::Begin(mode, catalog, roster, daily));
+        Ok(())
+    }
+
+    fn executing(&self) -> Result<bool> {
+        Ok(self.game.field::<u8>(self.session, EXECUTING)? != 0)
+    }
+
+    fn verify(&mut self) -> Option<Mode> {
+        let expected = self.expected_count?;
+        // Execute increments the counter before its post-action and return
+        // watchpoint. Nested commands can run while an hourly tick is open.
+        let result = (|| {
+            let mode = self.mode()?;
+            let count: u32 = self.game.field(self.session, EXECUTED_COUNT)?;
+            // A return watchpoint may already be pending after the store
+            // cleared EXECUTING but before waitid delivered its SIGTRAP.
+            let returning = !self.pending_commands.is_empty() && expected.wrapping_add(1) == count;
+            if count != expected && !returning {
+                self.expected_count = Some(count);
+                return Err("native command execution counter skipped");
+            }
+            Ok(mode)
+        })();
+        match result {
+            Ok(mode) => Some(mode),
+            Err(reason) => {
+                self.publish(Err(reason));
+                None
+            }
+        }
+    }
+
+    fn mode(&self) -> Result<Mode> {
+        let game = &self.game;
+        if game.pointer(game.site(super::CURRENT_GAME)?, 0)? != self.state
+            || game.pointer(game.site(super::IDLER)?, 0)? != self.idler
+            || game.field::<i64>(game.site(super::SESSION_STARTED)?, 0)? != self.start
+            || game.pointer(self.application, APPLICATION_SESSION)? != self.session
+        {
+            self.shared.campaign_ended.store(true, Ordering::Release);
+            self.shared.stop.store(true, Ordering::Release);
+            return Err("native command campaign changed");
+        }
+        let speed = game.field(self.state, super::SPEED)?;
+        if !SPEEDS.contains(&speed) {
+            return Err("native command speed invalid");
+        }
+        Ok(Mode {
+            hour: game.field(self.state, super::CURRENT_DATE + 8)?,
+            paused: command_inputs::idler_paused(game, self.idler)?,
+            speed,
+        })
+    }
+
+    fn roster(&self) -> Result<Vec<Actor>> {
+        let game = &self.game;
+        let tags = game.array(self.state, cgame_state::COUNTRY_TAGS, 32)?;
+        let mut players = Vec::new();
+        for player in game.players(self.state)? {
+            if player.id < 0 {
+                continue;
+            }
+            let tag = if player.country == 0 {
+                Vec::new()
+            } else {
+                let canonical = self.canonical(player.country)?;
+                let id = game.field(canonical.pointer, ccountry::ID)?;
+                game.text(tags.element(id, 32).ok_or("native player tag missing")?)?
+            };
+            players.push(Actor {
+                id: 0,
+                player: player.id,
+                country: player.country,
+                since_qpc: 0,
+                at_qpc: 0,
+                name: player.name,
+                tag,
+            });
+        }
+        if players
+            .windows(2)
+            .any(|pair| pair[0].player == pair[1].player)
+        {
+            return Err("duplicate native player key");
+        }
+        Ok(players)
+    }
+
+    fn accept(&mut self, command: usize) -> Result<Update> {
+        let mode = self.mode()?;
+        let count: u32 = self.game.field(self.session, EXECUTED_COUNT)?;
+        if Some(count) != self.expected_count {
+            self.publish(Err("native command execution counter skipped"));
+        }
+        self.expected_count = Some(count);
+        let header = command_inputs::header(&self.game, command)?;
+        let descriptor = self.kinds.get(&header.vtable).unwrap_or(&self.unclassified);
+        self.pending_commands.push(PendingCommand {
+            roster: classes::ROSTER.contains(&descriptor.class),
+            choice: super::feed::Choice::read(
+                &self.game,
+                self.state,
+                command,
+                &descriptor.kind.name,
+                mode.hour,
+            ),
+        });
+        let clock = classes::CLOCK.iter().find_map(|&(class, control, step)| {
+            (descriptor.class == class).then_some((control, step))
+        });
+        let removed = (descriptor.class == classes::REMOVE_PLAYER)
+            .then(|| self.game.field(command, REMOVE_PLAYER_KEY))
+            .transpose()?;
+        let capture = !matches!(
+            descriptor.kind.category,
+            Category::System | Category::Session | Category::Automatic
+        );
+        let roster = self.roster()?;
+        let country = roster
+            .iter()
+            .find(|actor| actor.player == header.player)
+            .map(|actor| actor.country);
+        let (origin, target) = if capture {
+            self.origin(command, descriptor.target, country, header.player)
+                .unwrap_or((Origin::Unresolved, None))
+        } else {
+            (Origin::Unresolved, None)
+        };
+        Ok(Update::Command(Accepted {
+            mode,
+            roster,
+            player: header.player,
+            sequence: header.sequence,
+            kind: descriptor.kind.id,
+            target,
+            origin,
+            clock,
+            removed,
+            capture,
+            hourly: header.vtable == self.game.site(engine_sites::linux::HOURLY_TICK_COMMAND)?,
+        }))
+    }
+
+    fn executed(&mut self) -> Result<Update> {
+        let mode = self.mode()?;
+        let count: u32 = self.game.field(self.session, EXECUTED_COUNT)?;
+        let complete = self
+            .expected_count
+            .replace(count)
+            .is_some_and(|old| old.wrapping_add(1) == count);
+        if !complete {
+            self.publish(Err("native command return counter skipped"));
+        }
+        let pending = self
+            .pending_commands
+            .pop()
+            .ok_or("unpaired native command return")?;
+        if let Some(choice) = pending.choice {
+            let result = if complete {
+                choice
+            } else {
+                Err("unverified native choice command return")
+            };
+            self.publish(Ok(Update::Choice(result)));
+        }
+        let roster = pending.roster.then(|| self.roster()).transpose()?;
+        Ok(Update::Executed(mode, roster))
+    }
+
+    fn settlement(&self, conference: usize) -> Result<Box<PeaceSettlementRow>> {
+        let sequence = self
+            .shared
+            .settlement_sequence
+            .fetch_add(1, Ordering::Relaxed);
+        let hour = self.mode().ok().map(|mode| mode.hour);
+        self.game
+            .peace_settlement(conference, sequence, hour)
+            .map(Box::new)
+    }
+
+    fn publish(&mut self, update: Result<Update>) {
+        // A return to the menu ends this campaign's observation window. Never
+        // attribute a subsequent campaign's events or losses to this one.
+        if self.shared.campaign_ended.load(Ordering::Acquire) {
+            return;
+        }
+        let update = update.unwrap_or_else(|reason| {
+            if !self.reported {
+                eprintln!("Native command coverage interrupted: {reason}");
+                self.reported = true;
+            }
+            Update::Lost
+        });
+        self.shared.push(self.epoch, update);
+    }
+}

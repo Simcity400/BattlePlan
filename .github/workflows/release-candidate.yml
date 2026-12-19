@@ -364,7 +364,7 @@ jobs:
           retention-days: 1
 
   linux-build:
-    name: Linux x64 app and CLI
+    name: Linux x64 app, CLI and recorder
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -412,7 +412,7 @@ jobs:
       - name: Set cached file times
         run: python tools/ci.py times --target target
 
-      - name: Build the replay once for both packages
+      - name: Build the replay and recorder once for both packages
         run: |
           [[ "$FEED" == none ]] || export BATTLEPLAN_RELEASES="$FEED"
           export BATTLEPLAN_VERSION="$VERSION"
@@ -424,12 +424,12 @@ jobs:
             flags+=("-Cllvm-args=-import-instr-limit=10")
           fi
           export CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")"
-          cargo build --locked --profile "$PROFILE" -p app-shell --bin battleplan --timings \
+          cargo build --locked --profile "$PROFILE" -p app-shell -p recorder-linux --bins --timings \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.jsonl"
           python tools/release_cache.py timings --target target
           mkdir -p "$RUNNER_TEMP/bin"
-          cp "target/$PROFILE/battleplan" "$RUNNER_TEMP/bin/battleplan"
-          ls -lh "$RUNNER_TEMP/bin/battleplan"
+          cp "target/$PROFILE/battleplan" "target/$PROFILE/battleplan-linux-recorder" "$RUNNER_TEMP/bin/"
+          ls -lh "$RUNNER_TEMP/bin"
 
       - name: Prune Cargo cache
         if: steps.cargo-cache.outputs.cache-hit != 'true'
@@ -446,11 +446,13 @@ jobs:
             target
           key: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
-      - name: Keep the Linux executable
+      - name: Keep the Linux executables
         uses: actions/upload-artifact@v7
         with:
           name: linux-bin-${{ github.run_id }}
-          path: ${{ runner.temp }}/bin/battleplan
+          path: |
+            ${{ runner.temp }}/bin/battleplan
+            ${{ runner.temp }}/bin/battleplan-linux-recorder
           if-no-files-found: error
           retention-days: 1
           compression-level: 1
@@ -491,7 +493,7 @@ jobs:
             "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
           wait "$pid_setup"
 
-      - name: Take the Linux executable
+      - name: Take the Linux executables
         uses: actions/download-artifact@v8
         with:
           name: linux-bin-${{ github.run_id }}
@@ -513,7 +515,7 @@ jobs:
             echo "::error::The Debian package names its maintainer from the BATTLEPLAN_DEB_MAINTAINER variable (\"NAME <EMAIL>\"), which is not set."
             exit 1
           fi
-          chmod +x "$RUNNER_TEMP/bin/battleplan"
+          chmod +x "$RUNNER_TEMP/bin/battleplan" "$RUNNER_TEMP/bin/battleplan-linux-recorder"
           date=$(git log -1 --format=%ct HEAD)
           common=(--version "$VERSION" --profile "$PROFILE" --feed "$FEED" --dxc-archive "$RUNNER_TEMP/inputs/dxc.tar.gz"
                   --app "$RUNNER_TEMP/bin/battleplan" --prebuilt-dir "$RUNNER_TEMP/prebuilt" --commit "$COMMIT" --source-date "$date")

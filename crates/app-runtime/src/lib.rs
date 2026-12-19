@@ -13,9 +13,7 @@ pub mod overlay_window;
 pub mod passes;
 #[cfg(target_os = "linux")]
 mod native_recorder;
-#[cfg(target_os = "linux")]
-pub mod proton;
-#[cfg(windows)]
+#[cfg_attr(target_os = "linux", path = "proton.rs")]
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]
 pub use app_render::reveal;

@@ -244,7 +244,7 @@ impl ResolvedContent {
 const CHANGED_LAYER: &str = "changed since the recording (content hash mismatch)";
 
 pub use engine_executable::{GameExecutable, NATIVE_EXECUTABLE, WINDOWS_EXECUTABLE};
-pub const NATIVE_EXECUTABLE_UNPROVEN: &str = "The installed native hoi4 executable could not be matched to this recording. Playback uses the recorded game facts.";
+pub const NATIVE_EXECUTABLE_UNPROVEN: &str = "The installed native hoi4 executable could not be matched to this recording. BattlePlan reads executable tables from the recording.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangedLayer {

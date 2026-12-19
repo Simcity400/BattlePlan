@@ -56,7 +56,7 @@ impl PlanRow {
     }
 }
 
-pub(crate) fn census_instance(
+pub fn census_instance(
     visits: &[Visit],
     pointer: usize,
     owner: usize,
@@ -1953,6 +1953,7 @@ pub fn walk_native_orders(
     groups: &[corders_group::Root],
     output: &mut Vec<Row>,
     geometry: &mut Vec<u32>,
+    visits: &mut Vec<Visit>,
 ) -> Walk {
     walk_graph_census_part(
         memory,
@@ -1962,7 +1963,7 @@ pub fn walk_native_orders(
         groups,
         Outcome::Rows { len: groups.len() },
         None,
-        &mut Vec::new(),
+        visits,
         None,
     )
     .walk

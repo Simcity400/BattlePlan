@@ -3,6 +3,8 @@ use replay_recording::control::ControlRecord;
 use serde_json::json;
 use std::{ffi::OsString, path::Path};
 
+mod coverage;
+
 const USAGE: &str =
     "battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]";
 
@@ -66,6 +68,10 @@ pub fn player_commands(args: Vec<OsString>) -> Result<(), String> {
 pub fn inspect(args: &[OsString], usage: fn() -> String) -> Result<(), String> {
     if let [path] = args {
         return crate::replay_io::inspect(Path::new(path));
+    }
+    if let [path, option] = args && option == "--coverage" {
+        return coverage::write(Path::new(path), &mut std::io::stdout().lock())
+            .map_err(|error| format!("{}: {error}", Path::new(path).display()));
     }
     let (path, options) = args.split_first().ok_or_else(usage)?;
     let (mut needle, mut hour, mut branch) = (None, None, None);

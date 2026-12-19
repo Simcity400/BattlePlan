@@ -57,6 +57,7 @@ pub const PANIC: &str = "panicked at";
 #[derive(Default)]
 pub struct Variant<'a> {
     pub files: &'a [(&'a str, &'a str)],
+    pub install_backed: bool,
     pub withheld: &'a [(synthetic_game::Part, &'a str)],
     pub unrecorded: Option<&'a str>,
     pub raid_cache: Option<&'a str>,
@@ -93,14 +94,20 @@ pub fn world_with(recording: &Path, variant: &Variant<'_>) -> synthetic_game::Bu
     identity.verification = Verification::Verified { launcher: identity.roster(), memory: identity.roster() };
     let source = content_reader_layers::content::facts::Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
     let recorded = variant.unrecorded.map_or_else(|| Ok(engine_executable::executable_tables::recorded::encode(tables)), |reason| Err(reason.to_owned()));
-    let (pack, _) = content_reader_layers::content::facts::write(
-        &source,
-        &identity,
-        recorded,
-        &game.cache_dir,
-        &|| false,
-        |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
-    )
+    let (pack, _) = if variant.install_backed {
+        content_reader_layers::content::facts::write_manifest_only(
+            &source, &identity, recorded, content_reader_key_names::equipment_facts::AWAITING_VERDICT,
+        )
+    } else {
+        content_reader_layers::content::facts::write(
+            &source,
+            &identity,
+            recorded,
+            &game.cache_dir,
+            &|| false,
+            |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
+        )
+    }
     .expect("the game facts of the synthetic map installation are packed");
     let mut records = dashboard_base::test_fixtures::records(1, (0..HOURS).map(|hour| unavailable(truncated(raided(frame(hour), variant.raid_cache), variant.truncated), variant.unavailable.as_ref())).collect());
     let Record::SessionStart(session) = &mut records[0] else {

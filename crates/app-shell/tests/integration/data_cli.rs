@@ -63,3 +63,37 @@ fn program() -> Command {
     command.env("BATTLEPLAN_CLI_SHIM", "1");
     command
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers() {
+    use replay_data::rows::{TableId, TableRows};
+    use replay_frame::frame::TableView;
+
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-inspect-coverage-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let path = root.0.join("coverage.battleplan");
+    let links = TableId::CountryLinks;
+    dashboard_base::test_fixtures::fixture_loads_with(&path, b"coverage", &[(10..14, 0)], &|hour, frame| {
+        frame.tables[links.index()] = match hour {
+            11 => TableView::Truncated { rows: TableRows::empty(links), missing: 2 },
+            12 => TableView::Unavailable { reason: "missing country link array".into() },
+            _ => return,
+        }.into();
+    });
+    let output = common::recorder::command(&root.0).args(["dev", "inspect"]).arg(&path).arg("--coverage").output().unwrap();
+    assert!(output.status.success(), "{}\n{}", text(&output.stdout), text(&output.stderr));
+    let mut lines = text(&output.stdout).lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()).collect::<Vec<_>>();
+    assert_eq!(lines.pop().unwrap()["ok"], true);
+    let [header, first, cut, lost, recovered] = &lines[..] else { panic!("expected a header and four hours, got {} lines", lines.len()) };
+    assert_eq!(header["hours"], 4);
+    for frame in [first, cut, lost, recovered] {
+        assert_eq!(frame["tables"].as_object().unwrap().len(), TableId::ALL.len());
+    }
+    assert_eq!(cut["hour"], 11);
+    assert_eq!(cut["tables"]["CountryLinks"]["missing"], 2);
+    assert_eq!(lost["tables"]["CountryLinks"]["unavailable"], "missing country link array");
+    assert_eq!(recovered["tables"]["CountryLinks"]["rows"], 2);
+    assert_eq!(recovered["tables"]["CountryLinks"]["missing"], 0);
+}

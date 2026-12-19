@@ -101,7 +101,7 @@ impl SessionSnapshot {
     }
 }
 
-fn resolved_install_dirs(data: Option<&Path>) -> (PathBuf, PathBuf) {
+pub(crate) fn resolved_install_dirs(data: Option<&Path>) -> (PathBuf, PathBuf) {
     let folders = user_folders(data);
     let mut game = None;
     let mut user = None;
@@ -1322,7 +1322,7 @@ pub fn recorder_endpoint() -> Result<String, Failure> {
 
 #[cfg(target_os = "linux")]
 fn record(request: &Request) -> Reply {
-    match crate::proton::record(request) {
+    match crate::recorder_launch::record(request) {
         Err(error) if error.code == "recorder.unconfigured" => idle_recorder(request, || Reply::failed(error)),
         other => other.unwrap_or_else(Reply::failed),
     }

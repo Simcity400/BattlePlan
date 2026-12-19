@@ -339,15 +339,15 @@ fn values(bytes: &[u8]) -> [i64; CHANNELS] {
 
 fn headers(
     memory: &impl Memory,
-    base: usize,
+    locate: impl Fn(engine_sites::Rva) -> Option<usize>,
     histories: &[usize],
     scratch: &mut Scratch,
     whole: bool,
 ) -> Result<(), &'static str> {
-    let history_vtable = engine_sites::at(base, cloop_history::VTABLE_RVA)
+    let history_vtable = locate(cloop_history::VTABLE_RVA)
         .ok_or("air menu history address overflow")?;
     let window_vtable =
-        engine_sites::at(base, window::VTABLE_RVA).ok_or("air menu history address overflow")?;
+        locate(window::VTABLE_RVA).ok_or("air menu history address overflow")?;
     scratch.heads.clear();
     crate::allocation::resize(&mut scratch.heads, histories.len(), Head::default())
         .map_err(|_| "air menu history allocation failed")?;
@@ -516,10 +516,20 @@ pub fn capture(
     base: usize,
     histories: &[usize],
     scratch: &mut Scratch,
+    each: impl FnMut(usize, Result<History, &'static str>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    capture_located(memory, |site| engine_sites::at(base, site), histories, scratch, each)
+}
+
+pub fn capture_located(
+    memory: &impl Memory,
+    locate: impl Fn(engine_sites::Rva) -> Option<usize>,
+    histories: &[usize],
+    scratch: &mut Scratch,
     mut each: impl FnMut(usize, Result<History, &'static str>) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     for (first, batch) in (0..).step_by(BATCH).zip(histories.chunks(BATCH)) {
-        headers(memory, base, batch, scratch, true)?;
+        headers(memory, &locate, batch, scratch, true)?;
         channel_pointers(memory, batch, scratch)?;
         let mut copies: [Option<History>; BATCH] = std::array::from_fn(|_| None);
         for (at, head) in scratch.heads.iter().enumerate() {
@@ -574,7 +584,7 @@ pub fn capture_current(
     mut each: impl FnMut(usize, Result<Current, &'static str>) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     for (first, batch) in (0..).step_by(BATCH).zip(histories.chunks(BATCH)) {
-        headers(memory, base, batch, scratch, false)?;
+        headers(memory, |site| engine_sites::at(base, site), batch, scratch, false)?;
         channel_pointers(memory, batch, scratch)?;
         let mut read: [Option<[i64; CHANNELS]>; BATCH] = [None; BATCH];
         scratch.each_gathered(

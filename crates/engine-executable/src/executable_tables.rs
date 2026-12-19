@@ -3,6 +3,7 @@ pub mod auxiliary;
 pub mod commands;
 pub mod cursors;
 pub mod effect_identity;
+mod elf;
 pub mod folding;
 pub mod keywords;
 pub mod numeric;
@@ -31,7 +32,7 @@ pub type Tables = &'static ExecutableTables;
 
 fn verified_1_20(identity: &ExecutableIdentity) -> bool {
     build::BUILD_1_20_1.matches(identity) || identity.postern_1_20_2()
-        || build::NATIVE_1_20_2.matches(identity)
+        || identity.native_postern_1_20_2()
 }
 
 static REGISTRY: Mutex<Vec<Tables>> = Mutex::new(Vec::new());
@@ -241,17 +242,27 @@ const CURSORS: &str = "map cursor registry";
 
 pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> ExecutableTables {
     if bytes.starts_with(b"\x7fELF\x02\x01\x01") {
-        let missing = |name: &'static str| Withheld::new(name, "unavailable for the native Linux game");
+        let keywords = table(KEYWORDS, || keywords::native::decode(&bytes, &identity));
+        let registries = match &keywords {
+            Ok(keywords) => table(REGISTRIES, || registries::native::decode(&bytes, keywords, &identity)),
+            Err(withheld) => Err(withheld.requires(REGISTRIES)),
+        };
+        let auxiliary = match &keywords {
+            Ok(keywords) => table(AUXILIARY, || {
+                auxiliary::AuxiliaryTables::decode_native(&bytes, keywords, &identity)
+            }),
+            Err(withheld) => Err(withheld.requires(AUXILIARY)),
+        };
         return ExecutableTables {
             version: build::version_banner(&[bytes.get(0x3690000..0x3b04299).unwrap_or_default()]),
-            keywords: table(KEYWORDS, || keywords::native::decode(&bytes, &identity)),
+            keywords,
             variables: table(VARIABLES, || variables::VariableTables::decode(game_dir, &identity)),
-            registries: Err(missing(REGISTRIES)),
-            auxiliary: Err(missing(AUXILIARY)),
-            numeric: Err(missing(NUMERIC)),
-            commands: Err(missing(COMMANDS)),
+            registries,
+            auxiliary,
+            numeric: table(NUMERIC, || numeric::NumericTables::decode_native(&bytes, &identity)),
+            commands: table(COMMANDS, || commands::CommandTables::decode_native(&bytes, &identity)),
             folding: table(FOLDING, || folding::FoldingTable::decode_native(&bytes)),
-            cursors: Err(missing(CURSORS)),
+            cursors: table(CURSORS, || cursors::CursorTable::decode_native(&bytes, &identity)),
             identity,
         };
     }

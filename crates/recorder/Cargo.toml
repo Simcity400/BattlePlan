@@ -20,12 +20,7 @@ memory-labels = ["replay-journal/memory-labels", "recorder-derive/memory-labels"
 engine-native-memory.workspace = true
 engine-native-politics.workspace = true
 engine-native-air.workspace = true
-content-reader-key-names.workspace = true
-content-reader-layers = { workspace = true, features = ["recording"] }
-content-reader-map.workspace = true
-content-reader-parser.workspace = true
-content-reader-politics.workspace = true
-content-reader-script.workspace = true
+content-reader-layers.workspace = true
 replay.workspace = true
 replay-capture-spool.workspace = true
 replay-files.workspace = true
@@ -35,7 +30,6 @@ replay-recording.workspace = true
 replay-settings.workspace = true
 engine-sites.workspace = true
 content-reader-localisation.workspace = true
-content-reader-scripted-localisation.workspace = true
 engine-allocation.workspace = true
 engine-heap.workspace = true
 engine-executable.workspace = true
@@ -55,7 +49,6 @@ recorder-platform.workspace = true
 serde_json.workspace = true
 rayon.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Console", "Win32_System_Registry", "Win32_System_Environment", "Win32_System_Performance", "Win32_Storage_FileSystem"] }
-content-reader-defines.workspace = true
 
 [lints]
 workspace = true

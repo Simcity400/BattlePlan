@@ -172,6 +172,28 @@ fn intel_lane(
     Ok(result)
 }
 
+#[derive(Default)]
+pub struct MineTotals {
+    total: i64,
+    weighted: i64,
+}
+
+impl MineTotals {
+    pub fn add(&mut self, mines: i64, intel_difference: i64) {
+        self.total = self.total.wrapping_add(mines);
+        self.weighted = self.weighted.wrapping_add(multiply(mines, intel_difference));
+    }
+
+    pub fn total_and_mean(self) -> Result<(i64, i64), &'static str> {
+        let mean = if self.total == 0 {
+            0
+        } else {
+            fraction(self.weighted, self.total)?
+        };
+        Ok((self.total, mean))
+    }
+}
+
 fn totals<M: Memory>(
     memory: &M,
     base: usize,
@@ -184,8 +206,7 @@ fn totals<M: Memory>(
     let relations = diplomacy(memory, base, owner)?;
     let root = at(relations, engine_native_parts::cdiplomacy_status_layout::ENEMY_COUNTRIES)?;
     let array = Array::read(memory, root, 4).ok_or("transport enemy roster invalid")?;
-    let mut total = 0_i64;
-    let mut weighted = 0_i64;
+    let mut totals = MineTotals::default();
     for index in 0..array.count {
         let raw = read::<u32>(
             memory,
@@ -213,20 +234,21 @@ fn totals<M: Memory>(
             .element(region, 8)
             .ok_or("navy regional operand outside array")?;
         let operand = read::<i64>(memory, at).ok_or("navy regional operand unreadable")?;
-        total = total.wrapping_add(operand);
-        weighted = weighted.wrapping_add(multiply(operand, weight));
+        totals.add(operand, weight);
     }
-    Ok((
-        total,
-        if total == 0 {
-            0
-        } else {
-            fraction(weighted, total)?
-        },
-    ))
+    totals.total_and_mean()
 }
 
-fn reduction_fraction(
+pub fn mine_fraction(total: i64, maximum: i64) -> Result<i64, &'static str> {
+    let bounded = if total < 0 {
+        0
+    } else {
+        total.min(maximum)
+    };
+    fraction(bounded, maximum)
+}
+
+pub fn reduction_fraction(
     total: i64,
     mean: i64,
     maximum: i64,
@@ -235,14 +257,7 @@ fn reduction_fraction(
     maximum_intel: i64,
     intel_reduction: i64,
 ) -> Result<i64, &'static str> {
-    let bounded = if total < 0 {
-        0
-    } else if total > maximum {
-        maximum
-    } else {
-        total
-    };
-    let mut result = fraction(bounded, maximum)?;
+    let mut result = mine_fraction(total, maximum)?;
     if result != 0 {
         let mut reduction = country_reduction;
         let surplus = mean.wrapping_sub(minimum_intel);
@@ -287,14 +302,7 @@ fn composed_inputs<M: Memory>(
     cstrategic_navy_manager::navy(memory, base, state, owner)?;
     let (total, mean) = totals(memory, base, state, countries, owner, region)?;
     let maximum = global::<i64>(memory, base, MAXIMUM_TOTAL_RVA)?;
-    let bounded = if total < 0 {
-        0
-    } else if total > maximum {
-        maximum
-    } else {
-        total
-    };
-    let first_fraction = fraction(bounded, maximum)?;
+    let first_fraction = mine_fraction(total, maximum)?;
     let reduction = if first_fraction != 0 {
         modifier_accumulator::lookup_effective_at(
             memory,
@@ -398,12 +406,12 @@ pub fn movement_speed(
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpeedInputs {
-    speed: i64,
-    weather: i64,
-    composed: ComposedInputs,
+    pub speed: i64,
+    pub weather: i64,
+    pub composed: ComposedInputs,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ComposedInputs {
+pub enum ComposedInputs {
     Zero,
     Modifier {
         raw: i64,
@@ -422,11 +430,12 @@ impl ComposedInputs {
     }
 }
 impl SpeedInputs {
+    pub fn factor(self) -> i64 {
+        P.wrapping_add(self.weather).wrapping_add(self.composed.evaluate())
+    }
+
     pub fn evaluate(self) -> i64 {
-        multiply(
-            P.wrapping_add(self.weather).wrapping_add(self.composed.evaluate()),
-            self.speed,
-        )
+        multiply(self.factor(), self.speed)
     }
 }
 

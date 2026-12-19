@@ -8,8 +8,8 @@ included) and names each difference in path, type, mode, size, SHA-256, link tar
 from the inventory its pack wrote (`<image>.inventory.json`) and from the approved entries of
 packaging/linux/appimage/shipped.json. Exits 1 when anything differs. Runs on Linux.
 
---run         also audits dynamic dependencies of the runtime, executable and DXC, starts the
-              image through FUSE and again with APPIMAGE_EXTRACT_AND_RUN=1 (usage, data CLI,
+--run         also audits dynamic dependencies of the runtime, executables and DXC, starts the
+              image through FUSE and again with APPIMAGE_EXTRACT_AND_RUN=1 (usage, recorder, data CLI,
               and when --recording is given, recording open, data reads and frame
               render), and verifies zero desktop or MIME registrations are created.
 """
@@ -185,7 +185,7 @@ def check(image, inventory=None, manifest=MANIFEST, unsquashfs="unsquashfs"):
 
 
 def audit_dependencies(image, manifest=MANIFEST, unsquashfs="unsquashfs"):
-    """Audits the dynamic dependencies of the outer runtime, executable and DXC."""
+    """Audits the dynamic dependencies of the outer runtime, executables and DXC."""
     approved = rl.load_manifest(manifest)
     offset = approved["runtime"].get("size") or 0
     problems = []
@@ -199,7 +199,7 @@ def audit_dependencies(image, manifest=MANIFEST, unsquashfs="unsquashfs"):
         root = Path(folder) / "AppDir"
         if unsquash([unsquashfs, "-no-xattrs", "-d", str(root), str(filesystem)], problems) is None:
             return problems
-        for elf in ("usr/lib/battleplan/battleplan", "usr/lib/battleplan/libdxcompiler.so"):
+        for elf in rl.PACKAGED_ELFS:
             dynamic = run_tool(["readelf", "-d", str(root / elf)], problems, f"readelf {elf}") or ""
             needed = dynamic_needed(dynamic)
             print(f"{elf} needs: {', '.join(needed)}")
@@ -295,6 +295,7 @@ def run_in(image, label, extra, scratch, recording):
         return [f"{label}: the image could not run: {error}"]
     if "battleplan [" not in ran.stdout + ran.stderr:
         problems.append(f"{label}: --help printed no usage (exit {ran.returncode}): {(ran.stderr or ran.stdout).strip()[:400]}")
+    problems += [f"{label}: {problem}" for problem in rl.recorder_problems(resolved_image, scratch, environment, recording)]
 
     try:
         datasets = invoke(["data", "datasets", "--json"])
@@ -314,19 +315,6 @@ def run_in(image, label, extra, scratch, recording):
 
     if recording is not None:
         rec_path = str(Path(recording).resolve())
-        try:
-            read_out = invoke(["data", "read", rec_path, "world.factories", "--hour", "0", "--format", "json"], timeout=180)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            problems.append(f"{label}: data read failed: {error}")
-        else:
-            if read_out.returncode != 0:
-                problems.append(f"{label}: data read exited {read_out.returncode}: {read_out.stderr.strip()[:400]}")
-            else:
-                try:
-                    json.loads(read_out.stdout)
-                except json.JSONDecodeError as error:
-                    problems.append(f"{label}: data read emitted invalid JSON: {error}")
-
         headless_data = scratch / "headless-data"
         headless_data.mkdir()
         script = scratch / "smoke.json"
@@ -389,7 +377,7 @@ def main(argv=None):
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--unsquashfs", default="unsquashfs")
     parser.add_argument("--run", action="store_true")
-    parser.add_argument("--recording", type=Path, help="optional synthetic .battleplan recording to exercise CLI, worker and headless open")
+    parser.add_argument("--recording", type=Path, help="optional .battleplan recording to exercise CLI, worker and headless open")
     args = parser.parse_args(argv)
     inventory = args.inventory or args.image.with_name(args.image.name + ".inventory.json")
     problems = check(args.image, inventory, args.manifest, args.unsquashfs)

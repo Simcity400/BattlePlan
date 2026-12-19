@@ -30,19 +30,23 @@
   "shared": [
     {
       "what": "the Proton battleplan.exe",
-      "entries": {"linux-deb-amd64": "usr/lib/battleplan/proton/battleplan.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan.exe"}
+      "entries": {"windows-x86_64": "battleplan.exe", "linux-deb-amd64": "usr/lib/battleplan/proton/battleplan.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan.exe"}
     },
     {
       "what": "the Proton battleplan-recorder.exe",
-      "entries": {"linux-deb-amd64": "usr/lib/battleplan/proton/battleplan-recorder.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan-recorder.exe"}
+      "entries": {"windows-x86_64": "battleplan-recorder.exe", "linux-deb-amd64": "usr/lib/battleplan/proton/battleplan-recorder.exe", "linux-appimage-x86_64": "usr/lib/battleplan/proton/battleplan-recorder.exe"}
     },
     {
       "what": "the Proton collector.dll",
-      "entries": {"linux-deb-amd64": "usr/lib/battleplan/proton/collector.dll", "linux-appimage-x86_64": "usr/lib/battleplan/proton/collector.dll"}
+      "entries": {"windows-x86_64": "collector.dll", "linux-deb-amd64": "usr/lib/battleplan/proton/collector.dll", "linux-appimage-x86_64": "usr/lib/battleplan/proton/collector.dll"}
     },
     {
       "what": "the replay executable",
       "entries": {"linux-deb-amd64": "usr/lib/battleplan/battleplan", "linux-appimage-x86_64": "usr/lib/battleplan/battleplan"}
+    },
+    {
+      "what": "the native Linux recorder",
+      "entries": {"linux-deb-amd64": "usr/lib/battleplan/battleplan-linux-recorder", "linux-appimage-x86_64": "usr/lib/battleplan/battleplan-linux-recorder"}
     },
     {
       "what": "the pinned Linux shader compiler",

@@ -1,4 +1,4 @@
-pub use crate::output_log::Drained;
+pub use crate::entries::construction_ic::{Drained, Entry, Levels, advanced, linked_levels, spending};
 use crate::{
     opinion_changes::Padded,
     output_hooks,
@@ -180,30 +180,6 @@ const HAS_IDENTITY: u16 = 1024;
 const LEVELS: u16 = 2048;
 const LEVELS_UNKNOWN: u16 = 4096;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Entry {
-    pub line: u64,
-    pub identity: Option<engine_production::construction_ic_sites::Identity>,
-    pub carry: bool,
-    pub amount: i64,
-    pub bank: i64,
-    pub railway: bool,
-    pub repair: bool,
-    pub instant: bool,
-    pub partner: Option<u64>,
-    pub completion: Option<replay_data::rows::ConstructionCompletion>,
-    pub linked_completion: bool,
-    pub count_reset: Option<i32>,
-    pub levels: Option<Levels>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Levels {
-    pub built: u32,
-    pub repaired: u32,
-    pub unknown: bool,
-}
-
 #[derive(Clone, Copy)]
 struct Bracket {
     line: usize,
@@ -235,7 +211,6 @@ fn observe(line: usize, amount: i64, railway: bool, carry: bool) -> Option<engin
                 return None;
             }
         };
-    let amount = if railway { amount } else { operands.speed };
     let cheat = if railway {
         let instant = match operands.identity {
             Some(identity) => engine_production::construction_ic_sites::railway_instant_owned(
@@ -255,49 +230,16 @@ fn observe(line: usize, amount: i64, railway: bool, carry: bool) -> Option<engin
     } else {
         operands.instant
     };
-    if railway
-        && cheat
-        && amount != engine_production::construction_ic_sites::RAILWAY_INSTANT_AMOUNT
-    {
-        refuse("construction output railway instant amount unsupported");
-        return None;
+    match spending(operands, railway, amount, carry, cheat) {
+        Ok(entry) => {
+            append(entry);
+            Some(operands)
+        }
+        Err(reason) => {
+            refuse(reason);
+            None
+        }
     }
-    let unwithdrawn = cheat && !railway && operands.repair;
-    let instant = cheat && !unwithdrawn;
-    if (railway && amount < 0)
-        || operands.bank < 0
-        || (!carry && !instant && amount >= 0 && operands.bank > amount)
-    {
-        refuse("construction output amount or CIC bank draw unsupported");
-        return None;
-    }
-    let amount = if instant && !railway {
-        amount.max(operands.cost)
-    } else if unwithdrawn {
-        amount.wrapping_sub(operands.bank)
-    } else {
-        amount
-    };
-    append(Entry {
-        line: operands.line,
-        identity: operands.identity,
-        amount,
-        bank: if carry || instant || unwithdrawn {
-            0
-        } else {
-            operands.bank
-        },
-        railway,
-        repair: operands.repair,
-        instant,
-        partner: operands.partner,
-        carry,
-        completion: None,
-        linked_completion: false,
-        count_reset: None,
-        levels: None,
-    });
-    Some(operands)
 }
 
 fn refuse(reason: &'static str) {
@@ -347,30 +289,11 @@ fn observe_advance(line: usize, caller: usize) {
         return;
     }
     append(Entry { line: own, levels: Some(levels), ..Entry::default() });
-    if let Some((partner, amount)) = bracket.partner {
-        let levels = match amount.filter(|_| !levels.unknown) {
-            Some(amount) => Levels { built: levels.built.min(u32::try_from(amount).unwrap_or(0)), ..Levels::default() },
-            None => Levels { unknown: true, ..Levels::default() },
-        };
-        if levels.built != 0 || levels.unknown {
-            append(Entry { line: partner, levels: Some(levels), ..Entry::default() });
-        }
+    if let Some((partner, amount)) = bracket.partner
+        && let Some(levels) = linked_levels(levels, amount)
+    {
+        append(Entry { line: partner, levels: Some(levels), ..Entry::default() });
     }
-}
-
-fn advanced(
-    before: engine_production::construction_ic_sites::AdvanceLevels,
-    after: engine_production::construction_ic_sites::AdvanceLevels,
-) -> Option<Levels> {
-    let built = i32::from(after.level) - i32::from(before.level);
-    let repaired = i32::from(after.healthy_level) - i32::from(before.healthy_level);
-    if after.line != before.line || built < 0 {
-        return None;
-    }
-    if before.repair_levels > 0 {
-        return (built == 0 && repaired >= 0).then_some(Levels { repaired: repaired as u32, ..Levels::default() });
-    }
-    Some(Levels { built: built as u32, ..Levels::default() })
 }
 
 fn observe_completion(line: usize, caller: usize, result: u8, railway: bool) {

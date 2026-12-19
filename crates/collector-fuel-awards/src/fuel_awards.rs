@@ -4,6 +4,8 @@ use crate::{
 };
 use collector_primitives::spill_stack::SpillStack;
 use engine_fuel::fuel_awards as native;
+pub use crate::entries::Entry;
+use crate::entries::{CompactEntry, CompactPayload, NO_NAME, RootData};
 use engine_native_memory::{Memory, memory::LiveMemory};
 use engine_sites::Rva;
 use std::{
@@ -70,126 +72,7 @@ static CURRENT_STRIDE: AtomicUsize = AtomicUsize::new(0);
 static PACKED_NAMES: AtomicUsize = AtomicUsize::new(0);
 static DISPOSED: AtomicPtr<Buffer> = AtomicPtr::new(std::ptr::null_mut());
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Entry {
-    pub root: u64,
-    pub country: u32,
-    pub recipient: Option<native::Recipient>,
-    pub amount: i64,
-    pub started: native::Started,
-    pub settled: native::Settled,
-    pub refused: bool,
-    pub reset: bool,
-    pub name: Option<(usize, usize)>,
-    pub name_reason: Option<&'static str>,
-}
-
-pub(crate) const NO_NAME: u32 = u32::MAX;
-
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct RootData {
-    pub started: native::Started,
-    pub settled: native::Settled,
-    pub amount: i64,
-    pub name: Option<(usize, usize)>,
-    pub name_reason: Option<&'static str>,
-    pub refused: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum CompactPayload {
-    Recipient {
-        reference: u64,
-        host: u64,
-        amount: i64,
-        name_reason: Option<&'static str>,
-        country: u32,
-        owner: u32,
-        kind: u32,
-        name_start: u32,
-        name_len: u32,
-    },
-    Root {
-        country: u32,
-        index: u32,
-    },
-    Reset {
-        country: u32,
-        status: usize,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct CompactEntry {
-    pub root: u64,
-    pub payload: CompactPayload,
-}
-
-impl Default for CompactEntry {
-    fn default() -> Self {
-        Self {
-            root: 0,
-            payload: CompactPayload::Reset {
-                country: 0,
-                status: 0,
-            },
-        }
-    }
-}
-
 impl CompactEntry {
-    pub(crate) fn from_entry(entry: Entry, roots: &mut Vec<RootData>) -> std::io::Result<Self> {
-        if entry.reset {
-            return Ok(Self {
-                root: entry.root,
-                payload: CompactPayload::Reset {
-                    country: entry.country,
-                    status: entry.started.status,
-                },
-            });
-        }
-        if let Some(recipient) = entry.recipient {
-            let (name_start, name_len) = match entry.name {
-                Some((start, len)) => (
-                    u32::try_from(start).unwrap_or(NO_NAME),
-                    u32::try_from(len).unwrap_or(0),
-                ),
-                None => (NO_NAME, 0),
-            };
-            return Ok(Self {
-                root: entry.root,
-                payload: CompactPayload::Recipient {
-                    reference: recipient.reference,
-                    amount: entry.amount,
-                    name_reason: entry.name_reason,
-                    country: entry.country,
-                    owner: recipient.owner,
-                    host: recipient.host,
-                    name_start,
-                    name_len,
-                    kind: recipient.kind,
-                },
-            });
-        }
-        let index = u32::try_from(roots.len()).map_err(|_| engine_allocation::oom())?;
-        engine_allocation::reserve(roots, 1)?;
-        roots.push(RootData {
-            started: entry.started,
-            settled: entry.settled,
-            amount: entry.amount,
-            name: entry.name,
-            name_reason: entry.name_reason,
-            refused: entry.refused,
-        });
-        Ok(Self {
-            root: entry.root,
-            payload: CompactPayload::Root {
-                country: entry.country,
-                index,
-            },
-        })
-    }
-
     fn name_span(&self, root_data: Option<&RootData>) -> Option<(usize, usize)> {
         match self.payload {
             CompactPayload::Recipient {

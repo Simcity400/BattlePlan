@@ -120,13 +120,13 @@ fn run(tool: &str, passed: Vec<String>, name: &str) -> ExitCode {
             Ok(())
         }
         "inspect" => recorder_replay::commands::inspect(&args, || {
-            "battleplan-cli dev inspect <campaign.battleplan> [--characters <substring> --hour <n> --branch <id>]".into()
+            "battleplan-cli dev inspect <campaign.battleplan> [--coverage | --characters <substring> --hour <n> --branch <id>]".into()
         }),
         "commands" => recorder_replay::commands::player_commands(args),
         "metrics" => recorder_metrics::metrics::command(args),
         "sizes" => recorder_sizes::sizes::command(args),
         "record" | "detach" | "refresh" | "finalize" => {
-            return print(&app_runtime::proton::dev(tool, &args).unwrap_or_else(Reply::failed), name);
+            return print(&app_runtime::recorder_launch::dev(tool, &args).unwrap_or_else(Reply::failed), name);
         }
         _ => return print(&Reply::failed(Failure::unavailable("dev.windowsOnly", format!("{name} needs the Windows developer build."))), name),
     };

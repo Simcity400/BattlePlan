@@ -1060,7 +1060,7 @@ fn check_names(
 
 fn keyword_digest(identity: Option<&ExecutableIdentity>) -> Option<&'static str> {
     let identity = identity?;
-    if identity.postern_1_20_2() || crate::build::NATIVE_1_20_2.matches(identity) {
+    if identity.postern_1_20_2() || identity.native_postern_1_20_2() {
         Some(KEYWORDS_DIGEST_1_20_2)
     } else if BUILD_1_20_1.matches(identity) {
         Some(KEYWORDS_DIGEST_1_20_1)

@@ -349,7 +349,7 @@ pub fn start_held(
             return Err("fuel award owner backlink mismatch");
         }
         let country_instance = value(memory, owner, ccountry::SURRENDER_TARGET)?;
-        let started = payload(memory, status, country.id, country_instance)?;
+        let started = start_verified(memory, status, country.id, country_instance)?;
         return Ok((
             started,
             Located {
@@ -589,7 +589,8 @@ pub fn start_held(
         taken,
     ))
 }
-fn payload(
+/// Read the operands after the caller has verified the status, owner and country slot.
+pub fn start_verified(
     memory: &impl Memory,
     status: usize,
     country: u32,
@@ -752,7 +753,7 @@ pub fn settle_held(
     }
     let (now, taken) = match held {
         Some(_) if status == begun.status => (
-            payload(memory, status, begun.country, begun.country_instance)?,
+            start_verified(memory, status, begun.country, begun.country_instance)?,
             true,
         ),
         _ => {
@@ -760,6 +761,16 @@ pub fn settle_held(
             (now, taken)
         }
     };
+    Ok((settle_verified(memory, begun, now)?, taken))
+}
+
+/// Settle two reads of a verified status before the game advances its history ring.
+pub fn settle_verified(
+    memory: &impl Memory,
+    begun: Started,
+    now: Started,
+) -> Result<Settled, &'static str> {
+    let status = now.status;
     if now.status != begun.status
         || now.country != begun.country
         || now.history_index != begun.history_index
@@ -804,7 +815,7 @@ pub fn settle_held(
         received,
         current: value(memory, status, fuel::CURRENT)?,
     };
-    Ok((settled, taken))
+    Ok(settled)
 }
 
 fn read_consumer_receipts(memory: &impl Memory, data: usize) -> Result<[i64; 3], &'static str> {

@@ -27,7 +27,7 @@ def stand_in_elf(path, filler=b"stand-in"):
     return path
 
 
-def windows_package(folder, version=VERSION, commit=COMMIT, feed=FEED, setup=b"MZ unsigned setup"):
+def windows_package(folder, prebuilt, version=VERSION, commit=COMMIT, feed=FEED, setup=b"MZ unsigned setup"):
     """A Windows package folder as the packer leaves it: the setup, its listing and package.json."""
     folder.mkdir(parents=True)
     index = pr.load_index()
@@ -38,6 +38,9 @@ def windows_package(folder, version=VERSION, commit=COMMIT, feed=FEED, setup=b"M
     for entry in spec["entries"]:
         record = {key: entry[key] for key in ("id", "location", "type", "origin", "startable") }
         record["path"] = entry["path"].replace("{label}", "Nightly")
+        if record["origin"] == "cargo":
+            binary = prebuilt / record["path"]
+            record.update(size=binary.stat().st_size, sha256=pr.sha256(binary))
         if "target" in entry:
             record["target"] = entry["target"]
         entries.append(record)
@@ -55,7 +58,7 @@ def write_record(folder, platform, version, commit, feed, asset, listing):
         "commit": commit, "feed": feed, "fixture": False, "asset": pr.file_record(asset), "listing": pr.file_record(listing)}))
 
 
-def appimage_package(folder, deb_listing, version=VERSION, commit=COMMIT, feed=FEED, app_digest=None):
+def appimage_package(folder, deb_listing, version=VERSION, commit=COMMIT, feed=FEED, changed=None):
     """An AppImage package folder whose shared entries carry the Debian package's bytes."""
     folder.mkdir(parents=True)
     _, deb = rl.read_inventory(deb_listing)
@@ -71,7 +74,7 @@ def appimage_package(folder, deb_listing, version=VERSION, commit=COMMIT, feed=F
             entries.append(rl.link_entry(spec["path"], spec["target"]))
         elif spec["path"] in shared:
             twin = by_path[shared[spec["path"]]]
-            digest = app_digest if (app_digest and spec["from"] == "app") else twin.sha256
+            digest = "f" * 64 if spec["from"] == changed else twin.sha256
             entries.append(rl.Entry(spec["path"], "file", spec["mode"], twin.size, digest, origin="build"))
         else:
             entries.append(rl.Entry(spec["path"], "file", spec["mode"], 10, "e" * 64, origin="generated"))
@@ -97,6 +100,7 @@ class Fixture(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.app = stand_in_elf(self.root / "battleplan")
+        stand_in_elf(self.root / "battleplan-linux-recorder", b"native-recorder")
         self.prebuilt = create_synthetic_prebuilt(self.root / "prebuilt", VERSION, "Nightly")
         library = stand_in_elf(self.root / "libdxcompiler.so", b"compiler")
         self.archive = self.root / "dxc.tar.gz"
@@ -138,7 +142,8 @@ class Fixture(unittest.TestCase):
         pr.pack(self.pack_args(feed=feed), root=self.repo, index=self.index)
         deb = self.root / "deb"
         deb_listing = deb / pr.listing_name(self.index, "linux-deb-amd64", VERSION)
-        return [windows_package(self.root / "windows", feed=feed), deb, appimage_package(self.root / "appimage", deb_listing, feed=feed)]
+        return [windows_package(self.root / "windows", self.prebuilt, feed=feed), deb,
+                appimage_package(self.root / "appimage", deb_listing, feed=feed)]
 
     def aggregate(self, folders, out="candidate", **changes):
         values = dict(channel="nightly", version=VERSION, commit=COMMIT, feed=FEED, out=self.root / out, allow_fixtures=False,
@@ -184,13 +189,18 @@ class Aggregate(Fixture):
         with self.assertRaisesRegex(pr.Refused, "Two packages are for windows-x86_64"):
             self.aggregate([windows, windows, deb, appimage], out="b")
         with self.assertRaisesRegex(pr.Refused, "has commit d+, not c+"):
-            self.aggregate([windows_package(self.root / "w2", commit="d" * 40), deb, appimage], out="c")
+            self.aggregate([windows_package(self.root / "w2", self.prebuilt, commit="d" * 40), deb, appimage], out="c")
         with self.assertRaisesRegex(pr.Refused, "has feed None, not https"):
-            self.aggregate([windows_package(self.root / "w3", feed=None), deb, appimage], out="d")
+            self.aggregate([windows_package(self.root / "w3", self.prebuilt, feed=None), deb, appimage], out="d")
         deb_listing = deb / pr.listing_name(self.index, "linux-deb-amd64", VERSION)
-        drifted = appimage_package(self.root / "a2", deb_listing, app_digest="f" * 64)
-        with self.assertRaisesRegex(pr.Refused, "the replay executable differs between linux-appimage-x86_64 and linux-deb-amd64"):
-            self.aggregate([windows, deb, drifted], out="e")
+        for binary, label in (("app", "replay executable"), ("recorder", "native Linux recorder")):
+            drifted = appimage_package(self.root / f"other-{binary}", deb_listing, changed=binary)
+            with self.assertRaisesRegex(pr.Refused, f"the {label} differs between linux-appimage-x86_64 and linux-deb-amd64"):
+                self.aggregate([windows, deb, drifted], out=f"mismatched-{binary}")
+        (self.prebuilt / "collector.dll").write_bytes(b"from a different build")
+        other = windows_package(self.root / "other", self.prebuilt)
+        with self.assertRaisesRegex(pr.Refused, "Proton collector.dll differs"):
+            self.aggregate([other, deb, appimage], out="mismatched-collector")
         setup = windows / pr.asset_name(self.index, "windows-x86_64", VERSION)
         setup.write_bytes(setup.read_bytes() + b"!")
         with self.assertRaisesRegex(pr.Refused, "is not the file its package.json records"):

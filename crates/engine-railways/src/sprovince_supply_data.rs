@@ -60,10 +60,21 @@ fn walk_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
+    output: Buffer<'_, Row>,
+) -> Outcome {
+    match csupply_system::read_root(memory, base, game_state) {
+        Ok(root) => walk_provinces(memory, root, game_state, output),
+        Err(reason) => Outcome::Unavailable { reason },
+    }
+}
+
+pub fn walk_provinces(
+    memory: &impl Memory,
+    root: usize,
+    game_state: usize,
     mut output: Buffer<'_, Row>,
 ) -> Outcome {
     let result = (|| {
-        let root = csupply_system::read_root(memory, base, game_state)?;
         let provinces = game_state
             .checked_add(cgame_state::PROVINCES)
             .and_then(|p| Array::read(memory, p, 8))

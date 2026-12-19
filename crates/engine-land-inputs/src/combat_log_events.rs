@@ -132,8 +132,15 @@ fn header<const N: usize>(
     pointer: usize,
     vtable: Rva,
 ) -> Result<[u8; N], &'static str> {
+    header_located(memory, engine_sites::at(base, vtable), pointer)
+}
+fn header_located<const N: usize>(
+    memory: &impl Memory,
+    vtable: Option<usize>,
+    pointer: usize,
+) -> Result<[u8; N], &'static str> {
     let bytes: [u8; N] = field(memory, pointer, 0)?;
-    if engine_sites::at(base, vtable).map(|p| p as u64) != Some(word(&bytes, 0)) {
+    if vtable.map(|p| p as u64) != Some(word(&bytes, 0)) {
         return Err("combat log event class differs");
     }
     Ok(bytes)
@@ -419,8 +426,17 @@ pub fn battle(
     token: u64,
     put: &mut impl FnMut(Fact),
 ) -> Result<(), &'static str> {
-    let bytes =
-        header::<{ layout::BATTLE_SIZE }>(memory, base, pointer, layout::BATTLE_VTABLE_RVA)?;
+    battle_located(memory, |key| engine_sites::at(base, key), pointer, token, put)
+}
+
+pub fn battle_located(
+    memory: &impl Memory,
+    locate: impl Fn(Rva) -> Option<usize> + Copy,
+    pointer: usize,
+    token: u64,
+    put: &mut impl FnMut(Fact),
+) -> Result<(), &'static str> {
+    let bytes = header_located::<{ layout::BATTLE_SIZE }>(memory, locate(layout::BATTLE_VTABLE_RVA), pointer)?;
     emit(
         put,
         BATTLE,
@@ -438,12 +454,13 @@ pub fn battle(
         .into_iter()
         .enumerate()
     {
-        side_data(
+        side_data_inner(
             memory,
-            base,
+            locate,
             &bytes[at..at + layout::SIDE_SIZE],
             token,
             side as u64,
+            false,
             put,
         )?;
     }
@@ -457,11 +474,11 @@ pub fn side_data(
     side: u64,
     put: &mut impl FnMut(Fact),
 ) -> Result<(), &'static str> {
-    side_data_inner(memory, base, bytes, root, side, false, put)
+    side_data_inner(memory, |key| engine_sites::at(base, key), bytes, root, side, false, put)
 }
 fn side_data_inner(
     memory: &impl Memory,
-    base: usize,
+    locate: impl Fn(Rva) -> Option<usize>,
     bytes: &[u8],
     root: u64,
     side: u64,
@@ -469,7 +486,7 @@ fn side_data_inner(
     put: &mut impl FnMut(Fact),
 ) -> Result<(), &'static str> {
     if bytes.len() != layout::SIDE_SIZE
-        || engine_sites::at(base, layout::SIDE_VTABLE_RVA).map(|p| p as u64) != Some(word(bytes, 0))
+        || locate(layout::SIDE_VTABLE_RVA).map(|p| p as u64) != Some(word(bytes, 0))
     {
         return Err("combat log event side class differs");
     }
@@ -499,7 +516,7 @@ fn side_data_inner(
     .enumerate()
     {
         let p = &bytes[at..];
-        if engine_sites::at(base, engine_native::cequipment_variant::pool::VTABLE_RVA).map(|p| p as u64)
+        if locate(engine_native::cequipment_variant::pool::VTABLE_RVA).map(|p| p as u64)
             != Some(word(p, 0))
         {
             return Err("combat log event side pool class differs");
@@ -535,9 +552,10 @@ fn side_data_inner(
             equipment_entry::STRIDE,
         )?;
         for ordinal in 0..items.count {
-            let entry = equipment_entry::read(
+            let entry = equipment_entry::read_located(
                 memory,
-                base,
+                locate(engine_native::equipment_variant_identity::VTABLE_RVA)
+                    .ok_or("combat log equipment variant type unavailable")?,
                 element(items, ordinal, equipment_entry::STRIDE)?,
                 ordinal,
             )?;
@@ -558,11 +576,10 @@ fn side_data_inner(
     }
     let modifiers = array(bytes, layout::SIDE_MODIFIERS, 16)?;
     for ordinal in 0..modifiers.count {
-        let entry = header::<16>(
+        let entry = header_located::<16>(
             memory,
-            base,
+            locate(layout::MODIFIER_HOURS_VTABLE_RVA),
             element(modifiers, ordinal, 16)?,
-            layout::MODIFIER_HOURS_VTABLE_RVA,
         )?;
         emit(
             put,
@@ -600,7 +617,17 @@ pub fn observer(
     let pointer = side
         .checked_add(engine_native::cland_combatant::STATS_OBSERVER)
         .ok_or("combat log observer address overflow")?;
-    let bytes = header::<OBSERVER_SIZE>(memory, base, pointer, crate::cstats_observer::VTABLE_RVA)?;
+    observer_located(memory, |key| engine_sites::at(base, key), pointer, put)
+}
+
+/// The observer is embedded at a platform-specific offset in the combatant.
+pub fn observer_located(
+    memory: &impl Memory,
+    locate: impl Fn(Rva) -> Option<usize> + Copy,
+    pointer: usize,
+    put: &mut impl FnMut(Fact),
+) -> Result<(), &'static str> {
+    let bytes = header_located::<OBSERVER_SIZE>(memory, locate(crate::cstats_observer::VTABLE_RVA), pointer)?;
     emit(
         put,
         OBSERVER_STATE,
@@ -625,7 +652,7 @@ pub fn observer(
     }
     side_data_inner(
         memory,
-        base,
+        locate,
         &bytes[OBSERVER_SIDE..OBSERVER_SIDE + layout::SIDE_SIZE],
         0,
         0,
@@ -645,11 +672,10 @@ pub fn observer(
     }
     let damages = array(&bytes, crate::cstats_observer::DAMAGE, 32)?;
     for ordinal in 0..damages.count {
-        let entry = header::<32>(
+        let entry = header_located::<32>(
             memory,
-            base,
+            locate(DAMAGE_VTABLE_RVA),
             element(damages, ordinal, 32)?,
-            DAMAGE_VTABLE_RVA,
         )?;
         emit(
             put,
@@ -668,7 +694,7 @@ pub fn observer(
     let groups = array(&bytes, OBSERVER_GROUPS, 8)?;
     for ordinal in 0..groups.count {
         let pointer = field::<u64>(memory, element(groups, ordinal, 8)?, 0)? as usize;
-        let entry = header::<ACTIVITY_SIZE>(memory, base, pointer, ACTIVITY_VTABLE_RVA)?;
+        let entry = header_located::<ACTIVITY_SIZE>(memory, locate(ACTIVITY_VTABLE_RVA), pointer)?;
         emit(
             put,
             ACTIVITY,
@@ -710,7 +736,7 @@ pub fn observer(
             );
         }
         let pool_at = ACTIVITY_EQUIPMENT_POOL;
-        if engine_sites::at(base, engine_native::cequipment_variant::pool::VTABLE_RVA).map(|p| p as u64)
+        if locate(engine_native::cequipment_variant::pool::VTABLE_RVA).map(|p| p as u64)
             != Some(word(&entry, pool_at))
         {
             return Err("combat log activity pool class differs");
@@ -747,9 +773,10 @@ pub fn observer(
                 equipment_entry::STRIDE,
             )?;
             for index in 0..items.count {
-                let item = equipment_entry::read(
+                let item = equipment_entry::read_located(
                     memory,
-                    base,
+                    locate(engine_native::equipment_variant_identity::VTABLE_RVA)
+                        .ok_or("combat log equipment variant type unavailable")?,
                     element(items, index, equipment_entry::STRIDE)?,
                     index,
                 )?;

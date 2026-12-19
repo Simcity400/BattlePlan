@@ -201,6 +201,10 @@ fn read_operands(
 
 pub fn table(memory: &impl Memory, base: usize) -> Result<Array, &'static str> {
     let root = engine_sites::at(base, TABLE_RVA).ok_or("modifier definition table withheld")?;
+    table_at(memory, root)
+}
+
+fn table_at(memory: &impl Memory, root: usize) -> Result<Array, &'static str> {
     let header =
         read::<[u8; HEADER_LEN]>(memory, root).ok_or("modifier definition table unreadable")?;
     Array::from_header(header, STRIDE).ok_or("modifier definition table header invalid")
@@ -548,7 +552,17 @@ impl CategoryFilter {
         category_mask: u32,
         extra_keys: &[u32],
     ) -> Result<Self, &'static str> {
-        let before = table(memory, base)?;
+        let root = engine_sites::at(base, TABLE_RVA).ok_or("modifier definition table withheld")?;
+        Self::read_at(memory, root, category_mask, extra_keys)
+    }
+
+    pub fn read_at(
+        memory: &impl Memory,
+        root: usize,
+        category_mask: u32,
+        extra_keys: &[u32],
+    ) -> Result<Self, &'static str> {
+        let before = table_at(memory, root)?;
         let words = (before.count as usize).div_ceil(64);
         let mut keep = engine_allocation::default_vec::<u64>(words)
             .map_err(|_| "modifier category filter allocation failed")?;
@@ -577,7 +591,7 @@ impl CategoryFilter {
             }
             first += count as u32;
         }
-        if table(memory, base)? != before {
+        if table_at(memory, root)? != before {
             return Err("modifier definition table changed during category filter read");
         }
         Ok(Self {

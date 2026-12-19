@@ -5498,7 +5498,6 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     assert!(find(&start, app_shell::chrome::OPEN_REPLAY).is_some());
     assert!(find(&start, app_shell::chrome::TIMELINE).is_none());
     assert!(find(&start, app_shell::chrome::PLAY).is_none());
-    #[cfg(windows)]
     assert!(find(&start, app_shell::chrome::RECORD_CAMPAIGN).is_some());
     assert!(find(&start, DETECT_FOLDERS).is_none());
     assert!(find(&end, DETECT_FOLDERS).is_some(), "folder detection is available on request");

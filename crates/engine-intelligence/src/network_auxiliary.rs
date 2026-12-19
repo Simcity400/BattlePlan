@@ -10,10 +10,6 @@ const LOCAL_SUBNETWORK_COUNT: usize = 0x10;
 const LOCAL_QUIET: usize = 0x18;
 const LOCAL_PREVIOUS_MAX_DEPTH: usize = 0x30;
 const LOCAL_PREVIOUS_SOURCES: usize = 0x38;
-const GRAPH_EDGES: usize = 0x00;
-const GRAPH_EDGE_COUNT: usize = 0x08;
-const GRAPH_ROWS_BEGIN: usize = 0x10;
-const GRAPH_ROWS_END: usize = 0x18;
 const EDGE_NEXT: usize = 0x00;
 const EDGE_FROM: usize = 0x10;
 const EDGE_TO: usize = 0x18;
@@ -128,6 +124,46 @@ pub struct State {
     pub selector: i32,
 }
 
+pub struct Layout {
+    pub network_vtable: u64,
+    pub local_vtable: u64,
+    pub subnetwork_vtable: Option<u64>,
+    pub state_id: usize,
+    pub edges: EdgeList,
+}
+
+#[derive(Clone, Copy)]
+pub enum EdgeList {
+    IndirectHead,
+    EmbeddedHead,
+}
+
+impl EdgeList {
+    fn count_offset(self) -> usize {
+        match self {
+            Self::IndirectHead => 0x08,
+            Self::EmbeddedHead => 0x10,
+        }
+    }
+
+    pub fn rows(self, memory: &impl Memory, graph: usize) -> Result<(usize, u32), &'static str> {
+        let begin = field::<u64>(memory, graph, self.count_offset() + 8)? as usize;
+        let end = field::<u64>(memory, graph, self.count_offset() + 16)? as usize;
+        let bytes = end
+            .checked_sub(begin)
+            .filter(|bytes| bytes % crate::intel_network_graph_row::STRIDE == 0)
+            .ok_or("network auxiliary row range invalid")?;
+        let rows = u32::try_from(bytes / crate::intel_network_graph_row::STRIDE)
+            .ok()
+            .filter(|n| *n <= i32::MAX as u32)
+            .ok_or("network auxiliary native row count invalid")?;
+        if rows != 0 && begin == 0 {
+            return Err("network auxiliary rows absent");
+        }
+        Ok((begin, rows))
+    }
+}
+
 pub fn acquire(
     memory: &impl Memory,
     base: usize,
@@ -135,8 +171,33 @@ pub fn acquire(
     states: &[State],
     out: &mut Vec<Entry>,
 ) -> Result<(), &'static str> {
+    let layout = Layout {
+        network_vtable: auth(
+            base,
+            network::VTABLE_RVA,
+            "network auxiliary holder authentication failed",
+        )?,
+        local_vtable: auth(
+            base,
+            crate::clocal_intel_network::VTABLE_RVA,
+            "network auxiliary local holder authentication failed",
+        )?,
+        subnetwork_vtable: engine_sites::at(base, sub::VTABLE_RVA).map(|address| address as u64),
+        state_id: cstate::ID,
+        edges: EdgeList::IndirectHead,
+    };
+    acquire_with_layout(memory, &layout, seed, states, out)
+}
+
+pub fn acquire_with_layout(
+    memory: &impl Memory,
+    layout: &Layout,
+    seed: &network::Summary,
+    states: &[State],
+    out: &mut Vec<Entry>,
+) -> Result<(), &'static str> {
     let object = seed.native_pointer;
-    if field::<u64>(memory, object, 0)? != auth(base, network::VTABLE_RVA, "network auxiliary holder authentication failed")?
+    if field::<u64>(memory, object, 0)? != layout.network_vtable
         || field::<u32>(memory, object, network::TARGET)? != seed.target_country
     {
         return Err("network auxiliary holder authentication failed");
@@ -145,30 +206,14 @@ pub fn acquire(
     let local = object
         .checked_add(network::LOCAL_NETWORK)
         .ok_or("network auxiliary address overflow")?;
-    if field::<u64>(memory, local, 0)? != auth(
-        base,
-        crate::clocal_intel_network::VTABLE_RVA,
-        "network auxiliary local holder authentication failed",
-    )? {
+    if field::<u64>(memory, local, 0)? != layout.local_vtable {
         return Err("network auxiliary local holder authentication failed");
     }
     let graph = field::<u64>(memory, local, LOCAL_GRAPH)? as usize;
     if graph == 0 {
         return Err("network auxiliary graph absent");
     }
-    let begin = field::<u64>(memory, graph, GRAPH_ROWS_BEGIN)? as usize;
-    let end = field::<u64>(memory, graph, GRAPH_ROWS_END)? as usize;
-    let bytes = end
-        .checked_sub(begin)
-        .filter(|bytes| bytes % crate::intel_network_graph_row::STRIDE == 0)
-        .ok_or("network auxiliary row range invalid")?;
-    let rows = u32::try_from(bytes / crate::intel_network_graph_row::STRIDE)
-        .ok()
-        .filter(|n| *n <= i32::MAX as u32)
-        .ok_or("network auxiliary native row count invalid")?;
-    if rows != 0 && begin == 0 {
-        return Err("network auxiliary rows absent");
-    }
+    let (begin, rows) = layout.edges.rows(memory, graph)?;
     let subnetworks = array(memory, object, network::SUBNETWORKS_DATA, sub::STRIDE)?;
     push(
         out,
@@ -218,8 +263,11 @@ pub fn acquire(
                 },
             )?;
         }
-        let head = field::<u64>(memory, graph, GRAPH_EDGES)? as usize;
-        let count = field::<u64>(memory, graph, GRAPH_EDGE_COUNT)?;
+        let head = match layout.edges {
+            EdgeList::IndirectHead => field::<u64>(memory, graph, 0)? as usize,
+            EdgeList::EmbeddedHead => graph,
+        };
+        let count = field::<u64>(memory, graph, layout.edges.count_offset())?;
         allocation::reserve(
             out,
             usize::try_from(count).map_err(|_| "network auxiliary edge count invalid")?,
@@ -295,7 +343,7 @@ pub fn acquire(
         let at = subnetworks
             .element(ordinal, sub::STRIDE)
             .ok_or("network auxiliary subnetwork address overflow")?;
-        if field::<u64>(memory, at, 0)? != auth(base, sub::VTABLE_RVA, "network auxiliary subnetwork authentication failed")? {
+        if Some(field::<u64>(memory, at, 0)?) != layout.subnetwork_vtable {
             return Err("network auxiliary subnetwork authentication failed");
         }
         push(
@@ -382,7 +430,7 @@ pub fn acquire(
                     if state == 0 {
                         return Err("network auxiliary state reference null");
                     }
-                    row.count_a = field(r, state, cstate::ID)?;
+                    row.count_a = field(r, state, layout.state_id)?;
                     if stride == 16 {
                         row.first = field(r, at, 8)?;
                     }
@@ -594,9 +642,9 @@ mod tests {
         assert_eq!(operatives.len(), 2);
         assert_eq!(operatives[0].first, -1);
         assert_ne!(operatives[0].ordinal, operatives[1].ordinal);
-        word(&mut bytes, GRAPH + GRAPH_ROWS_BEGIN, 0x2500);
-        word(&mut bytes, GRAPH + GRAPH_ROWS_END, 0x2550);
-        word(&mut bytes, GRAPH + GRAPH_EDGES, 0x2700);
+        word(&mut bytes, GRAPH + crate::intel_network_graph::ROWS_BEGIN, 0x2500);
+        word(&mut bytes, GRAPH + crate::intel_network_graph::ROWS_END, 0x2550);
+        word(&mut bytes, GRAPH, 0x2700);
         word(&mut bytes, 0x2700, 0x2700);
         let selected = [State {
             ordinal: 0,
@@ -622,6 +670,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![1]
         );
+        let expected = entries.clone();
+        word(&mut bytes, GRAPH, GRAPH as u64);
+        word(&mut bytes, GRAPH + 8, GRAPH as u64);
+        word(&mut bytes, GRAPH + 0x10, 0);
+        word(&mut bytes, GRAPH + 0x18, 0x2500);
+        word(&mut bytes, GRAPH + 0x20, 0x2550);
+        let layout = Layout {
+            network_vtable: network::VTABLE_RVA.0 as u64,
+            local_vtable: crate::clocal_intel_network::VTABLE_RVA.0 as u64,
+            subnetwork_vtable: Some(sub::VTABLE_RVA.0 as u64),
+            state_id: cstate::ID,
+            edges: EdgeList::EmbeddedHead,
+        };
+        acquire_with_layout(
+            &SliceMemory { base: 0, bytes: &bytes },
+            &layout,
+            &seed,
+            &selected,
+            &mut entries,
+        )
+        .unwrap();
+        assert_eq!(entries, expected);
         bytes[OBJECT] = 0;
         assert_eq!(
             acquire(
