@@ -601,21 +601,22 @@ fn compact_hovers_keep_skill_art_and_colour_only_directional_figures() {
 fn comparison_headers_keep_tools_at_the_trailing_edge() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Art, Ctx, Family, Fixed, Format, Value};
-    use widget_table::{Subject, TableBuilder, TableFamily, TableState, Who};
+    use widget_table::{Subject, TableBuilder, TableFamily, TableState, TableTarget, Who};
 
     let mut table = TableBuilder::new(0);
     table.picks("designs");
     let name = table.who("stat", "Stat").pinned().id();
     let subject = Subject { art: Some(Art::new("mod/tank", "Tank")), flag: None, sub: None, short: None, mark: None };
-    let left = table.figure("a", "First Design", Format::Integer).subject(subject.clone()).unsortable().grow().id();
-    let right = table.figure("b", "Second Design", Format::Integer).subject(subject).unsortable().grow().id();
+    let long = "Panzergrenadierdivision";
+    let left = table.figure("a", long, Format::Integer).subject(subject.clone()).unsortable().bars().grow().widest(&[long]).id();
+    let right = table.figure("b", "Cavalry", Format::Integer).subject(subject).unsortable().bars().grow().widest(&["Cavalry"]).id();
     table.row("attack").who(name, Who::named("Attack")).value(left, Value::known(Fixed::from(5))).value(right, Value::known(Fixed::from(9)));
     let model = table.build().unwrap();
     let text = scene_text::TextSystem::bundled_only();
     let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
     let cx = Ctx::new(&tokens, &styles, &text, 1);
-    for (width, expanded) in [(330.0, false), (850.0, true)] {
+    for (width, expanded) in [(260.0, false), (850.0, true)] {
         let mut state = TableState::default();
         TableFamily::expanded(&mut state, expanded);
         let body = scene_marks::Rect::from_size(0.0, 0.0, width, 240.0);
@@ -623,10 +624,21 @@ fn comparison_headers_keep_tools_at_the_trailing_edge() {
         for (key, count) in [("a", 1), ("b", 2)] {
             let head = layout.heads.iter().find(|h| h.column == model.column(key).unwrap()).unwrap();
             assert_eq!(head.tools.len(), count);
+            assert!(!head.text.glyphs.is_empty());
             let first = head.tools[0].1;
             assert!(first.x0 > head.x);
+            let tip = widget_table::tooltip(&model, &layout, &TableTarget::Head(key.into()));
             if expanded {
                 assert!(first.x0 >= head.x + styles.table.subject_art_w);
+                assert!(tip.is_none());
+            } else if key == "b" {
+                assert_eq!(head.text, cx.shape("Cavalry", styles.table.subject_name_font, None));
+                assert!(head.x + head.text.width > first.x0);
+                assert!(first.y1 <= head.rect.y0 + cx.ty(styles.table.subject_name_font).line_height);
+                assert!(tip.is_none());
+            } else {
+                assert!(head.text.truncated);
+                assert_eq!(tip.unwrap().title, long);
             }
             let last = head.tools.last().unwrap().1;
             assert!(last.x1 <= head.rect.x1 && last.x1 >= head.rect.x1 - styles.table.cell_pad_x);

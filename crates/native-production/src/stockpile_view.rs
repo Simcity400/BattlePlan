@@ -47,8 +47,8 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, beside: &Be
     let mut b = TableBuilder::new(hour);
     b.noun("Equipment Type", "Equipment Types");
     let first = b.who("item", "Equipment").pinned().id();
-    let held = b.figure(STORED.key, STORED.label, format(stored)).short("Held").unit("Units").priority(1).keep().absent(absent.clone()).id();
     let made = b.figure(PRODUCED.key, "Output Per Day", format(produced)).short("Output/Day").unit("Units").priority(3).absent(absent.clone()).id();
+    let held = b.figure(STORED.key, STORED.label, format(stored)).short("Held").unit("Units").priority(1).keep().absent(absent.clone()).id();
     let needed = b.figure(NEED.key, NEED.label, format(need)).unit("Units").priority(2).absent(absent.clone()).inapplicable("").id();
     let left = b.figure_as(BALANCE.key, BALANCE.label, format(balance), Kind::TwoWay).short("Net").unit("Units").priority(1).keep().absent(absent.clone()).inapplicable("").id();
     b.sort(left, Direction::Ascending);

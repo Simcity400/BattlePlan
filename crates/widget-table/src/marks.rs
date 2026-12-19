@@ -287,7 +287,7 @@ fn chrome(model: &TableModel, l: &TableLayout, expanded: bool, head_clips: &[(Re
             let parts_h = cx.ty(TypeRole::Micro).line_height;
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
-                subject_head(model, head, expanded, subject, key, cx, out);
+                subject_head(head, expanded, subject, key, cx, out);
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
@@ -415,7 +415,7 @@ fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More,
     });
 }
 
-fn subject_head(model: &TableModel, head: &crate::layout::Head, expanded: bool, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+fn subject_head(head: &crate::layout::Head, expanded: bool, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     let h = head.rect;
     let (x0, x1) = (head.rect.x0 + st.cell_pad_x, head.rect.x1 - st.cell_pad_x);
@@ -445,12 +445,9 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, expanded: bool, 
     if let Some(text) = &sub {
         out.b.text(key.child("sub"), Point::new(sub_x.round(), baseline(sub_top, sub_style.line_height, text)), text, cx.ink(st.tertiary_ink));
     }
-    let label = model.columns()[head.column].label.to_string();
-    let count = if expanded { st.subject_lines_count } else { st.name_lines_count } as usize;
-    let lines = cx.wrap_clamped(&label, st.subject_name_font, if expanded { room } else { top_room }, count);
-    let mut y = sub_top - st.subject_gap - name_style.line_height * lines.len() as f32;
-    for (k, line) in lines.iter().enumerate() {
-        out.b.text(key.child(("name", k)), Point::new(x0.round(), baseline(y, name_style.line_height, line)), line, cx.ink(st.primary_ink));
+    let mut y = sub_top - st.subject_gap - name_style.line_height * (head.subject_prefix.len() + 1) as f32;
+    for (k, line) in head.subject_prefix.iter().chain([&head.text]).enumerate() {
+        out.b.text(key.child(("name", k)), Point::new(head.x, baseline(y, name_style.line_height, line)), line, cx.ink(st.primary_ink));
         y += name_style.line_height;
     }
     if let Some(text) = mark {

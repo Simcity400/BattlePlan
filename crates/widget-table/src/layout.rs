@@ -328,6 +328,7 @@ pub struct Head {
     pub sortable: bool,
     pub cue: Option<Direction>,
     pub parts: Vec<(f32, ShapedText)>,
+    pub subject_prefix: Vec<ShapedText>,
     pub tools: Vec<(HeadTool, Rect)>,
     pub scrolled: bool,
     pub whole: bool,
@@ -1219,10 +1220,11 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
             if let Some(h) = head {
                 for p in panes.iter().take(if stacked { 1 } else { panes.len() }) {
                     for c in &fit.cols {
-                        let mut cell = head_cell(model, c, p.x, h, sort, scroll_x, cx);
+                        let origin = if c.pinned { p.x } else { p.x - scroll_x };
+                        let mut cell = head_cell(model, c, origin, h, sort, state.choices.opened, cx);
                         let left = if c.pinned { p.x } else { p.x + fit.pinned_w };
                         let visible = |x: f32, width: f32| x >= left && x + width <= p.x + fit.room;
-                        cell.whole &= visible(cell.x, cell.text.width);
+                        cell.whole &= visible(cell.x, cell.text.width) && cell.subject_prefix.iter().all(|line| visible(cell.x, line.width));
                         heads.push(cell);
                     }
                 }
@@ -1426,10 +1428,11 @@ pub(crate) fn head_unit<'a>(label: &str, unit: Option<&'a str>) -> Option<&'a st
     if u.is_empty() || unit_in_label(label, u) { None } else { Some(u) }
 }
 
-fn head_tools(model: &TableModel, column: usize, rect: Rect, st: &TableStyle) -> Vec<(HeadTool, Rect)> {
+fn head_tools(model: &TableModel, column: usize, rect: Rect, expanded: bool, cx: &Ctx<'_>) -> Vec<(HeadTool, Rect)> {
     if model.spec().picks.is_none() || model.look(column).subject.is_none() {
         return Vec::new();
     }
+    let st = &cx.styles.table;
     let tools: &[HeadTool] = if (0..column).any(|c| model.look(c).subject.is_some()) {
         &[HeadTool::Baseline, HeadTool::Remove]
     } else {
@@ -1437,21 +1440,44 @@ fn head_tools(model: &TableModel, column: usize, rect: Rect, st: &TableStyle) ->
     };
     let inset = f32::midpoint(st.cell_pad_x, 0.0);
     let count = tools.len() as f32;
-    let size = st.head_tool_size.min(((rect.width() - st.cell_pad_x + st.action_gap) / count - st.action_gap).floor().max(0.0));
+    let height = if expanded { st.head_tool_size } else { cx.ty(st.subject_name_font).line_height.min(st.head_tool_size) };
+    let size = height.min(((rect.width() - st.cell_pad_x + st.action_gap) / count - st.action_gap).floor().max(0.0));
+    let top = if expanded { rect.y0 + inset } else { rect.y0 };
     let start = rect.x1 - inset - count * (size + st.action_gap) + st.action_gap;
     tools.iter().enumerate().map(|(i, &tool)| {
         let x = start + i as f32 * (size + st.action_gap);
-        (tool, Rect::from_size(x.round(), (rect.y0 + inset).round(), size, size))
+        (tool, Rect::from_size(x.round(), top.round(), size, size))
     }).collect()
 }
 
-fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u16, Direction)>, scroll_x: f32, cx: &Ctx<'_>) -> Head {
+fn subject_name(mut label: &str, room: f32, beside: f32, expanded: bool, cx: &Ctx<'_>) -> (Vec<ShapedText>, ShapedText) {
+    let st = &cx.styles.table;
+    let font = st.subject_name_font;
+    let count = if expanded { st.subject_lines_count } else { st.name_lines_count };
+    let mut prefix = Vec::new();
+    for _ in 1..count {
+        if let Some(line) = cx.fit_entire(label, font, room) {
+            return (prefix, line);
+        }
+        let split = label.match_indices(char::is_whitespace)
+            .map_while(|(i, _)| cx.fit_entire(&label[..i], font, beside).map(|line| (i, line)))
+            .last();
+        let Some((i, line)) = split else { break };
+        prefix.push(line);
+        label = label[i..].trim_start();
+    }
+    let width = if !expanded && count == 1 { beside } else { room };
+    (prefix, cx.fit_label(label, font, width))
+}
+
+fn head_cell(model: &TableModel, c: &Col, origin: f32, h: Rect, sort: Option<(u16, Direction)>, expanded: bool, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.table;
     let look = model.look(c.column);
     let col = &model.columns()[c.column];
-    let shift = if c.pinned { 0.0 } else { scroll_x };
+    let rect = Rect::from_size(origin + c.x, h.y0, c.width, h.height());
+    let tools = head_tools(model, c.column, rect, expanded, cx);
     let (x0, x1) = c.inner();
-    let (x0, x1) = (pane_x + x0 - shift, pane_x + x1 - shift);
+    let (x0, x1) = (origin + x0, origin + x1);
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
     let sortable = order::sortable(model.spec(), c.column);
     let arrow = if sortable { st.sort_arrow_width } else { 0.0 };
@@ -1465,10 +1491,18 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     }
     let first = if look.kind.text_like() { Direction::Ascending } else { Direction::Descending };
     let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
-    let drawn = crate::fit::head_label(model, c.column, room, cx);
-    let text = cx.fit_whole(&drawn, st.head_font, room);
+    let full = head_unit(&col.label, look.unit.as_deref()).map_or_else(|| col.label.to_string(), |unit| format!("{} ({unit})", col.label));
+    let (x, subject_prefix, text, whole) = if look.subject.is_some() {
+        let x = rect.x0 + st.cell_pad_x;
+        let room = (rect.x1 - st.cell_pad_x - x).max(0.0);
+        let beside = tools.first().filter(|_| !expanded).map_or(room, |(_, tool)| (tool.x0 - st.action_gap - x).clamp(0.0, room));
+        let (prefix, text) = subject_name(&col.label, room, beside, expanded, cx);
+        (x, prefix, text, *col.label == *full)
+    } else {
+        let drawn = crate::fit::head_label(model, c.column, room, cx);
+        (x0, Vec::new(), cx.fit_whole(&drawn, st.head_font, room), *drawn == *full)
+    };
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
-    let x = x0;
     let block = text.width;
     let cue = (sortable && sorted.is_none() && !text.glyphs.is_empty() && block + arrow <= x1 - x0).then_some(first);
     let arrow_x = (x0 + block + f32::midpoint(arrow, 0.0)).round();
@@ -1491,11 +1525,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
             parts.push((left.round(), t));
         }
     }
-    let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
-    let full = head_unit(&col.label, look.unit.as_deref()).map_or_else(|| col.label.to_string(), |unit| format!("{} ({unit})", col.label));
-    let whole = *drawn == *full && !text.truncated && !text.glyphs.is_empty();
-    let tools = head_tools(model, c.column, rect, st);
-    Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, cue, parts, tools, scrolled: !c.pinned, whole }
+    let whole = whole && !text.truncated && !text.glyphs.is_empty();
+    Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, cue, parts, subject_prefix, tools, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";
