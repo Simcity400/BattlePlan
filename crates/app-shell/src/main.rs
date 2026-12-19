@@ -30,9 +30,15 @@ fn main() -> ExitCode {
     let cli = cli_mode();
     #[cfg(target_os = "linux")]
     if !cli && std::env::args_os().skip(1).eq([std::ffi::OsString::from("--recorder")]) {
-        return app_runtime::recorder_launch::show_panel().unwrap_or_else(|failure| {
-            eprintln!("{}", failure.message);
-            app_base::console::alert(&failure.message);
+        let setup = match app_runtime::recorder_launch::panel() {
+            Ok(None) => return ExitCode::SUCCESS,
+            Ok(Some(panel)) => Ok(panel),
+            Err(error) => Err(error.message),
+        };
+        let settings = app_details::io::settings_of(platform::process()).unwrap_or_default();
+        return app_ui::recorder::run(setup, settings).unwrap_or_else(|failure| {
+            eprintln!("{failure}");
+            app_base::console::alert(&failure);
             ExitCode::FAILURE
         });
     }

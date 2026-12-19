@@ -9,12 +9,12 @@ use std::process::{Command, Stdio};
 use app_agent::{Failure, Reply, request::Request};
 use serde_json::{Value, json};
 
-pub use crate::native_recorder::show_panel;
+pub use crate::native_recorder::panel;
 use crate::{agent, detect};
 
 const APP_ID: &str = "394360";
 const CLI: &str = "battleplan.exe";
-pub(crate) const RECORDER: &str = "BattlePlan Recorder";
+pub(crate) use app_base::recorder::TITLE as RECORDER;
 const WINDOWS_RECORDER: &str = "battleplan-recorder.exe";
 const HELPERS: [&str; 3] = [CLI, WINDOWS_RECORDER, "collector.dll"];
 

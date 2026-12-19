@@ -20,7 +20,8 @@ use std::{
 impl Progress {
     fn coverage(&self) -> String {
         if let Some(reason) = &self.command_failure {
-            format!("Native Linux preview. {reason} Orders, eAPM, peace settlements, production and combat data may be missing. Event history, power changes and equipment losses can be partial.")
+            let reason = reason.trim_end_matches('.');
+            format!("Native Linux preview. {reason}. Orders, eAPM, peace settlements, production and combat data may be missing. Event history, power changes and equipment losses can be partial.")
         } else {
             COVERAGE.to_owned()
         }
@@ -95,17 +96,23 @@ fn failed(error: impl ToString) -> Failure {
 
 fn sampled(
     result: io::Result<native::Sample>,
-    failure_started: &mut Option<Instant>,
+    failures: &mut Option<(Instant, Instant)>,
     now: Instant,
 ) -> io::Result<bool> {
+    const TOLERANCE: Duration = Duration::from_secs(3);
     match result {
+        Ok(native::Sample::Pending) => Ok(false),
         Ok(sample) => {
-            *failure_started = None;
+            *failures = None;
             Ok(matches!(sample, native::Sample::Written))
         }
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-            let since = failure_started.get_or_insert(now);
-            if now.duration_since(*since) > Duration::from_secs(3) {
+            let (first, last) = failures.get_or_insert((now, now));
+            if now.duration_since(*last) > TOLERANCE {
+                *first = now;
+            }
+            *last = now;
+            if now.duration_since(*first) > TOLERANCE {
                 Err(error)
             } else {
                 Ok(false)
@@ -227,7 +234,7 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
         };
         report("waiting", &progress, None)?;
         let mut problem = None;
-        let mut failure_started = None;
+        let mut failures = None;
         let mut requests = replay_capture_spool::refresh::Requests::default();
         let mut refresh = false;
         while !stopping() {
@@ -242,11 +249,7 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
             if let Err(error) = requests.poll(&session, || refresh = true) {
                 eprintln!("Native refresh request failed: {error}");
             }
-            match sampled(
-                recorder.sample(refresh),
-                &mut failure_started,
-                Instant::now(),
-            ) {
+            match sampled(recorder.sample(refresh), &mut failures, Instant::now()) {
                 Ok(true) => refresh = false,
                 Ok(false) => {}
                 Err(error) => {

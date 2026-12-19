@@ -11,7 +11,7 @@ use std::{
     io,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command, ExitCode, Stdio},
+    process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -405,14 +405,13 @@ fn control(options: Options, command: &str, timeout: Option<f64>, discard: bool)
     }
 }
 
+fn last_date(state: &Value) -> Option<String> {
+    let date = game_model::calendar::game_date(state["hour"].as_i64()?.try_into().ok()?)?;
+    Some(format!("{}.{}.{}.{}", date.year, date.month, date.day, date.hour))
+}
+
 fn summary(target: &Path, state: &Value) -> Value {
-    let last = state["hour"].as_i64().and_then(|hour| {
-        game_model::calendar::game_date(hour as i32).map(|date| {
-            json!({
-                "hour": hour, "date": format!("{}.{}.{}.{}", date.year, date.month, date.day, date.hour)
-            })
-        })
-    });
+    let last = last_date(state).map(|date| json!({"hour": state["hour"], "date": date}));
     json!({
         "recorder": "running", "phase": state["state"], "coverage": coverage(state),
         "recording": {"session": state["session"], "state": state["state"], "last": last, "missedHours": state["missedHours"]},
@@ -437,14 +436,10 @@ pub(super) fn record(folders: &platform::Folders, request: &Request) -> Result<O
     .map(Some)
 }
 
-pub fn show_panel() -> Result<ExitCode, Failure> {
-    let setup = match options(platform::process(), &[]) {
-        Ok(Some(options)) => Ok(options),
-        Ok(None) => match crate::recorder_launch::windows_panel() {
-            Ok(()) => return Ok(ExitCode::SUCCESS),
-            Err(error) => Err(error),
-        },
-        Err(error) => Err(error),
-    };
-    panel::run(setup)
+pub fn panel() -> Result<Option<impl app_base::recorder::Controller>, Failure> {
+    if let Some(options) = options(platform::process(), &[])? {
+        return Ok(Some(panel::new(options)));
+    }
+    crate::recorder_launch::windows_panel()?;
+    Ok(None)
 }
