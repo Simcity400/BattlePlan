@@ -21,8 +21,8 @@ pub static LEND_LEASE: Descriptor = Descriptor {
         ColumnSpec::new("receiver", CellKind::Text, "The receiving country at the hour; its recorded id with the reason when it has no country").label("Receiver"),
         ColumnSpec::new("receiver-art", CellKind::Art, "The receiver's recorded flag chain at the hour").label("Receiver Flag"),
         ColumnSpec::new("equipment", CellKind::Text, "The design sent, from the recording's own design definitions and localisation, or Fuel").label("Equipment"),
-        ColumnSpec::new("equipment-art", CellKind::Art, "The design's icon as the game picks it at the hour: the recorded icon, else the equipment's fallback sprites and graphics pools over the creator's recorded ruling party, culture, faction and capital continent; a named placeholder when no picture matches or a fact is not recorded; empty for fuel").label("Equipment Icon"),
-        ColumnSpec::new("monthly", CellKind::Value, "Units sent a month (recorded in hundred-thousandths); not applicable, naming the schedule, when the design is sent as a production share or once, and for fuel").label("Per Month").decimals(5),
+        ColumnSpec::new("equipment-art", CellKind::Art, "The game's fuel sprite or the design's recorded icon. The game picks fallback sprites and graphics pools using the creator's recorded ruling party, culture, faction and capital continent. A named placeholder identifies missing art or facts").label("Equipment Icon"),
+        ColumnSpec::new("monthly", CellKind::Value, "Units sent a month (recorded in hundred-thousandths). Other active terms give the production share, one-time amount or daily fuel rate. Past deliveries can have no active terms").label("Per Month").decimals(5),
         ColumnSpec::new("delivered", CellKind::Value, "Units delivered so far (recorded in hundred-thousandths; fuel in 32,768ths)").label("Delivered").decimals(15),
         ColumnSpec::new("lost", CellKind::Value, "Units lost on the way (recorded in hundred-thousandths; fuel in 32,768ths)").label("Lost On The Way").decimals(15),
         ColumnSpec::new("last", CellKind::Value, "The game hour of the agreement's last delivery; not recorded when deliveries were made but the date was not, not applicable before any delivery").label("Last"),
@@ -48,11 +48,16 @@ pub static DATASET: Dataset = Dataset {
 };
 
 pub const SHARE_SCALE: u8 = 3;
-const ONE_DELIVERY: &str = "One Delivery";
+const INACTIVE: &str = "This item has no active delivery terms";
 
 fn grouped(value: Option<Fixed>, raw: i64, scale: u8) -> String {
     value.and_then(|v| widget_data::format::format_shown(v, &widget_data::Format::Number(widget_data::NumberFormat::new(3))).ok()).unwrap_or_else(|| market::decimal(raw, scale))
 }
+
+fn production_share(raw: i64) -> String {
+    widget_data::format::percent_text(grouped(Fixed::from_i64(raw, SHARE_SCALE).ok(), raw, SHARE_SCALE))
+}
+
 pub const LAST_UNKNOWN: &str = "The last delivery date was not recorded, though deliveries were";
 pub const NO_DELIVERY: &str = "No delivery yet";
 pub const NO_TERMS: &str = "Its terms list no equipment or fuel";
@@ -165,14 +170,17 @@ impl Rows for LendLease {
         }
         for &variant in &sent {
             let design = cx.design(variant);
-            let month = match amount(monthly, variant) {
-                Some(raw) => market::fixed(raw, FIXED5),
-                None => Value::NotApplicable(label(&match (amount(percentage, variant), amount(once, variant)) {
-                    (Some(share), _) => format!("{} Of Production", widget_data::format::percent_text(grouped(Fixed::from_i64(share, SHARE_SCALE).ok(), share, SHARE_SCALE))),
-                    (None, Some(0)) => ONE_DELIVERY.to_owned(),
-                    (None, Some(single)) => format!("{ONE_DELIVERY} Of {}", grouped(Fixed::from_i64(single, FIXED5).ok(), single, FIXED5)),
-                    (None, None) => "No Schedule".to_owned(),
-                })),
+            let month = if let Some(raw) = amount(monthly, variant) {
+                market::fixed(raw, FIXED5)
+            } else if let Some(share) = amount(percentage, variant) {
+                Value::NotApplicable(label(&production_share(share)))
+            } else if let Some(single) = amount(once, variant) {
+                Value::NotApplicable(match single {
+                    0 => label("Once"),
+                    _ => label(&format!("{} once", grouped(Fixed::from_i64(single, FIXED5).ok(), single, FIXED5))),
+                })
+            } else {
+                Value::NotApplicable(reason(INACTIVE))
             };
             let delivered = market::fixed(amount(delivered, variant).unwrap_or(0), FIXED5);
             let lost = market::fixed(amount(sunk, variant).unwrap_or(0), FIXED5);
@@ -182,19 +190,25 @@ impl Rows for LendLease {
         if fuelled {
             let mut schedule: Vec<String> = Vec::new();
             if daily != 0 {
-                schedule.push(format!("{}/Day", grouped(market::fuel_fixed(daily), daily, market::FUEL_SCALE)));
+                schedule.push(format!("{}/day", grouped(market::fuel_fixed(daily), daily, market::FUEL_SCALE)));
             }
             if fuel_share != 0 {
-                schedule.push(format!("{} Of Production", widget_data::format::percent_text(grouped(Fixed::from_i64(fuel_share, SHARE_SCALE).ok(), fuel_share, SHARE_SCALE))));
+                schedule.push(production_share(fuel_share));
             }
-            let schedule = if schedule.is_empty() { "No Schedule".to_owned() } else { schedule.join(" \u{b7} ") };
-            let cells = [Cell::Text(market::text("Fuel")), Cell::Empty, Cell::Value(Value::NotApplicable(label(&schedule))), Cell::Value(fuel_value(fuel.sent, FUEL_SENT_NOT_RECORDED)), Cell::Value(fuel_value(fuel.sunk, FUEL_LOST_NOT_RECORDED))];
+            let schedule = if schedule.is_empty() { reason(INACTIVE) } else { label(&schedule.join(" \u{b7} ")) };
+            let cells = [
+                Cell::Text(market::text("Fuel")),
+                Cell::Art(dataset::art::sprite("GFX_fuel", "Fuel")),
+                Cell::Value(Value::NotApplicable(schedule)),
+                Cell::Value(fuel_value(fuel.sent, FUEL_SENT_NOT_RECORDED)),
+                Cell::Value(fuel_value(fuel.sunk, FUEL_LOST_NOT_RECORDED)),
+            ];
             row((key, 1, 0), format!("{key}:fuel"), cells);
         }
         if sent.is_empty() && !fuelled {
             let nothing = |why: &str| Cell::Value(Value::NotApplicable(reason(why)));
             let unread = |raw: Option<i64>, why: &str| if raw.is_none() { Cell::Value(Value::NotRecorded(reason(why))) } else { nothing("Nothing is listed to deliver") };
-            let cells = [Cell::Text(TextValue::NotApplicable(reason(NO_TERMS))), Cell::Empty, Cell::Value(Value::NotApplicable(label("No schedule"))), unread(fuel.sent, FUEL_SENT_NOT_RECORDED), unread(fuel.sunk, FUEL_LOST_NOT_RECORDED)];
+            let cells = [Cell::Text(TextValue::NotApplicable(reason(NO_TERMS))), Cell::Empty, nothing(NO_TERMS), unread(fuel.sent, FUEL_SENT_NOT_RECORDED), unread(fuel.sunk, FUEL_LOST_NOT_RECORDED)];
             row((key, 2, 0), format!("{key}:terms"), cells);
         }
         variants.extend(sent);

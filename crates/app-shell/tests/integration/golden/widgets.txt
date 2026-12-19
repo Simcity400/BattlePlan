@@ -8607,7 +8607,7 @@ body: picture
   cell: From =  @24
   cell: To =  @24
   cell: Equipment = Fuel @24
-  cell: Schedule = −281,474,976,710,656/Day · −<0.01% Of Production @24
+  cell: Schedule = −281,474,976,710,656/day · −<0.01% @24
   cell: Delivered = 281,474,976,710,655.999969482421875 @24
   cell: Lost On The Way = −281,474,976,710,656 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8615,7 +8615,7 @@ body: picture
   cell: From =  @24
   cell: To =  @24
   cell: Equipment = Fuel @24
-  cell: Schedule = −281,474,976,710,656/Day · −<0.01% Of Production @24
+  cell: Schedule = −281,474,976,710,656/day · −<0.01% @24
   cell: Delivered = 281,474,976,710,655.999969482421875 @24
   cell: Lost On The Way = −281,474,976,710,656 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8623,7 +8623,7 @@ body: picture
   cell: From =  @24
   cell: To =  @24
   cell: Equipment =  @24
-  cell: Schedule = 9,223,372,036,854,775% Of Production @24
+  cell: Schedule = 9,223,372,036,854,775% @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 92,233,720,368,547.75807 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8631,7 +8631,7 @@ body: picture
   cell: From =  @24
   cell: To =  @24
   cell: Equipment =  @24
-  cell: Schedule = One Delivery Of −92,233,720,368,547 @24
+  cell: Schedule = −92,233,720,368,547 once @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 0 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8639,7 +8639,7 @@ body: picture
   cell: From =  @24
   cell: To =  @24
   cell: Equipment =  @24
-  cell: Schedule = 9,223,372,036,854,775% Of Production @24
+  cell: Schedule = 9,223,372,036,854,775% @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 92,233,720,368,547.75807 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8647,7 +8647,7 @@ body: picture
   cell: From =  @24
   cell: To =  @24
   cell: Equipment =  @24
-  cell: Schedule = One Delivery Of −92,233,720,368,547 @24
+  cell: Schedule = −92,233,720,368,547 once @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 0 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8689,7 +8689,7 @@ body: picture
   cell: From =  @48
   cell: To =  @48
   cell: Equipment = Fuel @48
-  cell: Schedule = −281,474,976,710,656/Day · −<0.01% Of Production @48
+  cell: Schedule = −281,474,976,710,656/day · −<0.01% @48
   cell: Delivered = 281,474,976,710,655.999969482421875 @48
   cell: Lost On The Way = −281,474,976,710,656 @48
   cell: Since = Hour -2,147,483,648 @48
@@ -8697,7 +8697,7 @@ body: picture
   cell: From =  @48
   cell: To =  @48
   cell: Equipment = Fuel @48
-  cell: Schedule = −281,474,976,710,656/Day · −<0.01% Of Production @48
+  cell: Schedule = −281,474,976,710,656/day · −<0.01% @48
   cell: Delivered = 281,474,976,710,655.999969482421875 @48
   cell: Lost On The Way = −281,474,976,710,656 @48
   cell: Since = Hour -2,147,483,648 @48
@@ -8705,7 +8705,7 @@ body: picture
   cell: From =  @48
   cell: To =  @48
   cell: Equipment =  @48
-  cell: Schedule = 9,223,372,036,854,775% Of Production @48
+  cell: Schedule = 9,223,372,036,854,775% @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 92,233,720,368,547.75807 @48
   cell: Since = Hour -2,147,483,648 @48
@@ -8713,7 +8713,7 @@ body: picture
   cell: From =  @48
   cell: To =  @48
   cell: Equipment =  @48
-  cell: Schedule = One Delivery Of −92,233,720,368,547 @48
+  cell: Schedule = −92,233,720,368,547 once @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 0 @48
   cell: Since = Hour -2,147,483,648 @48
@@ -8721,7 +8721,7 @@ body: picture
   cell: From =  @48
   cell: To =  @48
   cell: Equipment =  @48
-  cell: Schedule = 9,223,372,036,854,775% Of Production @48
+  cell: Schedule = 9,223,372,036,854,775% @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 92,233,720,368,547.75807 @48
   cell: Since = Hour -2,147,483,648 @48
@@ -8729,7 +8729,7 @@ body: picture
   cell: From =  @48
   cell: To =  @48
   cell: Equipment =  @48
-  cell: Schedule = One Delivery Of −92,233,720,368,547 @48
+  cell: Schedule = −92,233,720,368,547 once @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 0 @48
   cell: Since = Hour -2,147,483,648 @48

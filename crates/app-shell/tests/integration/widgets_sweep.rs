@@ -228,6 +228,32 @@ fn every_time_chart_accepts_its_legend_selection() {
 }
 
 #[test]
+fn lend_lease_keeps_past_deliveries_without_printing_a_schedule_for_them() {
+    use app_shell::catalogue;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Fixed, Value};
+    use widget_models::table::exact_text;
+
+    let view = catalogue::find(&ViewRef { kind: "lend-lease-agreements".into(), view: "default".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected the agreements table") };
+    let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let monthly = table.column("monthly").unwrap();
+    let delivered = table.column("delivered").unwrap();
+    for (key, terms) in [("past", dataset::rows::reason("Delivery terms ended")), ("active", dataset::rows::label("25%"))] {
+        let mut row = vec![Cell::Empty; table.columns().len()];
+        row[monthly] = Cell::Value(Value::NotApplicable(terms));
+        row[delivered] = Cell::Value(Value::known(Fixed::from(500)));
+        table.push(RowKey::from(key), row).unwrap();
+    }
+    let state = dataset::State::new(table);
+    let model = project(&view.options([]).unwrap(), &state, &state.population, &views::Beside::NONE, 0).unwrap();
+    let schedule = model.column("schedule").unwrap();
+    assert_eq!(exact_text(&model, 0, schedule), "");
+    assert_eq!(exact_text(&model, 1, schedule), "25%");
+    assert_eq!(exact_text(&model, 0, model.column("delivered").unwrap()), "500");
+}
+
+#[test]
 fn the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_bars::{Bars, BarsBuilder, Mark, Who};

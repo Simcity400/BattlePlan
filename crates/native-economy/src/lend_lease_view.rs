@@ -3,6 +3,7 @@ use views::table::{Shown, TableLook, table};
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Column, Table, Valid};
+use widget_data::value::Wording;
 use widget_data::{Direction, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::table::TableModel;
 
@@ -66,6 +67,7 @@ const UNSAID: &str = "The schedule could not be written";
 
 fn schedule(cell: &Cell) -> TextValue {
     match cell.value() {
+        Some(Value::NotApplicable(why)) if why.wording() == Wording::Explanation => TextValue::NotApplicable(why.clone()),
         Some(Value::NotApplicable(why)) => Text::new(why.as_str()).map_or_else(|_| TextValue::NotRecorded(dataset::rows::reason(UNSAID)), TextValue::Known),
         Some(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         Some(Value::Pending(why)) => TextValue::Pending(why.clone()),
