@@ -139,6 +139,75 @@ pub fn at(
 pub const CANDIDATE_STRIDE: usize = 0x18;
 pub const CANDIDATE_DEFINITION: usize = 8;
 pub const CANDIDATE_ROOT: usize = 0x10;
+
+pub struct Candidate {
+    pub definition: u64,
+    pub target: u32,
+    pub root: u32,
+}
+
+impl Candidate {
+    pub fn decode(bytes: &[u8; CANDIDATE_STRIDE]) -> Self {
+        Self {
+            definition: u64::from_le_bytes(
+                bytes[CANDIDATE_DEFINITION..CANDIDATE_DEFINITION + 8]
+                    .try_into()
+                    .unwrap(),
+            ),
+            target: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
+            root: u32::from_le_bytes(
+                bytes[CANDIDATE_ROOT..CANDIDATE_ROOT + 4]
+                    .try_into()
+                    .unwrap(),
+            ),
+        }
+    }
+
+    pub fn read_fields(memory: &impl Memory, at: usize) -> Result<Self, &'static str> {
+        Ok(Self {
+            definition: at
+                .checked_add(CANDIDATE_DEFINITION)
+                .and_then(|address| read(memory, address))
+                .ok_or("decision candidate definition unreadable")?,
+            target: read(memory, at).ok_or("decision candidate target unreadable")?,
+            root: at
+                .checked_add(CANDIDATE_ROOT)
+                .and_then(|address| read(memory, address))
+                .ok_or("decision candidate root unreadable")?,
+        })
+    }
+}
+
+pub fn walk_candidates<const BATCH: usize>(
+    memory: &impl Memory,
+    array: Array,
+    recover: impl Fn(usize) -> Result<Candidate, &'static str>,
+    mut visit: impl FnMut(Candidate) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    const { assert!(BATCH > 0) };
+    let mut page = [[0_u8; CANDIDATE_STRIDE]; BATCH];
+    for first in (0..array.count).step_by(BATCH) {
+        let count = ((array.count - first) as usize).min(BATCH);
+        let span = array
+            .slice(first, count as u32, CANDIDATE_STRIDE)
+            .map_err(|_| "decision candidate baseline ordinal differs")?;
+        let rows = &mut page[..count];
+        if engine_native_memory::read_slice(memory, span.data, rows.as_flattened_mut()) {
+            for row in rows {
+                visit(Candidate::decode(row))?;
+            }
+        } else {
+            for index in 0..span.count {
+                let at = span
+                    .element(index, CANDIDATE_STRIDE)
+                    .ok_or("decision candidate baseline ordinal differs")?;
+                visit(recover(at)?)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub const IGNORED_TOKENS: usize = 0x14f8;
 pub const REMOVAL_PASS_ACTIVE: usize = 0x1c1;
 pub const EXPLICIT_TARGETS: usize = 0x21;

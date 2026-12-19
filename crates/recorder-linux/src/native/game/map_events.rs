@@ -10,7 +10,7 @@ use replay_data::rows::{
     MapEvent, MapEventFamily as Family, MapEventFamilyHealth, MapEventFault as Fault,
     MapEventFaults, MapEventsRow, TableId, TableRows,
 };
-use replay_frame::frame::{FrameInput, READ_TIME_NOT_RECORDED, TableInput, TableView};
+use replay_frame::frame::FrameInput;
 
 #[derive(Default)]
 pub(in crate::native) struct Batch {
@@ -284,14 +284,7 @@ impl Ledger {
         };
         let previous = previous.filter(|_| !opening);
         let result = batch.and_then(|batch| self.interval(frame, previous, batch, absent));
-        let index = TableId::MapEvents.index();
-        frame.tables[index] = TableInput::Sampled(match result {
-            Ok(rows) => TableView::Complete(rows),
-            Err(reason) => TableView::Unavailable {
-                reason: reason.into(),
-            },
-        });
-        frame.metrics.table_ns[index] = READ_TIME_NOT_RECORDED;
+        frame.record_read(TableId::MapEvents, result);
     }
 
     fn interval(

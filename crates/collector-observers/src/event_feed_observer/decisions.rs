@@ -1414,13 +1414,7 @@ pub fn candidates(
                     generation,
                     sw.owner,
                     sw.hour,
-                    DecisionChange {
-                        operation: Operation::Candidate,
-                        container: kind,
-                        flags: 0,
-                        ordinal: target,
-                        political_power: None,
-                    },
+                    DecisionChange::candidate(kind, target),
                     token,
                     Some(root),
                 )?;

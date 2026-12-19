@@ -183,7 +183,7 @@ impl Proton {
 }
 
 fn recorder_command(folders: &platform::Folders, binary: &str) -> Result<Command, Failure> {
-    let settings = agent::settings_of(folders).map_err(unavailable)?;
+    let settings = crate::io::settings_of(folders).map_err(unavailable)?;
     let mut command = Proton::locate(folders, settings.folders.game)?.command(binary)?;
     let default = folders.captures().map_err(|error| unavailable(error.to_string()))?;
     let library = settings.folders.recordings.as_deref().unwrap_or(&default);
@@ -305,7 +305,7 @@ pub fn dev(tool: &str, args: &[OsString]) -> Result<Reply, Failure> {
     }
     let args = arguments(tool, args)?;
     let folders = platform::process();
-    let settings = agent::settings_of(folders).map_err(unavailable)?;
+    let settings = crate::io::settings_of(folders).map_err(unavailable)?;
     let mut command = Proton::locate(folders, settings.folders.game)?.command(CLI)?;
     if let Some(cache) = std::env::var_os("BATTLEPLAN_CACHE").filter(|s| !s.is_empty()) {
         command.env("BATTLEPLAN_CACHE", windows_path(Path::new(&cache))?);

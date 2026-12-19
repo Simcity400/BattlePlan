@@ -1,7 +1,7 @@
 use super::{Options, active, failed, status, stop, summary};
-use crate::{agent, brand, recorder_launch::RECORDER, style};
+use crate::{brand, recorder_launch::RECORDER, style};
 use app_agent::Failure;
-use recorder_replay::{native, replay_io};
+use recorder_replay::replay_io;
 use serde_json::Value;
 use std::{
     path::PathBuf,
@@ -35,7 +35,7 @@ pub(super) fn run(setup: Result<Options, Failure>) -> Result<ExitCode, Failure> 
         window,
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
-            let settings = agent::settings_of(platform::process()).unwrap_or_default();
+            let settings = crate::io::settings_of(platform::process()).unwrap_or_default();
             let look = style::Look::of(
                 &settings,
                 (ctx.theme() == egui::Theme::Dark, style::system_reduced_motion()),
@@ -190,7 +190,7 @@ impl Progress {
         ui.strong("Recordings folder");
         ui.label(options.target.display().to_string());
         ui.separator();
-        ui.label(native::COVERAGE);
+        ui.label(super::coverage(&self.state));
     }
 
     fn started(&mut self, result: Result<Child, Failure>) {

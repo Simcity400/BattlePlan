@@ -65,7 +65,7 @@ impl Game {
             .iter()
             .map(|&country| Decisions::read(self, country))
             .collect::<Vec<_>>();
-        let history = &mut snapshot.research.feed;
+        let history = &mut snapshot.history.feed;
         let result = self
             .array(state, cgame_state::COUNTRIES, 8)
             .and_then(|slots| {

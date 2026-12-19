@@ -1662,7 +1662,7 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
                 self.staggered_cache.insert(table, cached);
             }
         }
-        mark_reads(source, &skipped);
+        source.mark_reads(&skipped);
         Ok(skipped)
     }
 
@@ -2315,13 +2315,16 @@ fn retry_table_with(
         if suppress(table, input) {
             return false;
         }
+        if let TableInput::Sampled(TableView::Unavailable { reason }) = input {
+            return replay_data::cadence::retry_unavailable(table, reason);
+        }
         match replay_data::cadence::cadence(table) {
             replay_data::cadence::Cadence::Static => !matches!(
                 input,
                 TableInput::Sampled(TableView::Complete(_))
                     | TableInput::SharedComplete(_)
                     | TableInput::SliceUpdate { .. }
-            ) && !matches!(input, TableInput::Sampled(TableView::Unavailable { reason }) if reason == replay_data::cadence::SKIPPED_REASON),
+            ),
             replay_data::cadence::Cadence::Daily(_) => {
                 matches!(input, TableInput::Sampled(TableView::Truncated { .. }))
             }
@@ -4977,28 +4980,6 @@ fn decoded(
     ))
 }
 
-fn mark_reads(source: &mut FrameInput, skipped: &[bool; TABLE_COUNT]) {
-    for ((input, ns), &skipped) in source
-        .tables
-        .iter()
-        .zip(&mut source.metrics.table_ns)
-        .zip(skipped)
-    {
-        let read = !skipped
-            && match input {
-                TableInput::Sampled(
-                    TableView::Unavailable { .. } | TableView::NotRecorded { .. },
-                ) => *ns != 0,
-                _ => true,
-            };
-        if !read {
-            *ns = 0;
-        } else if *ns == 0 {
-            *ns = replay_frame::frame::READ_TIME_NOT_RECORDED;
-        }
-    }
-}
-
 #[cfg(test)]
 fn decoded_with_costs(
     captured: &Captured,
@@ -7051,6 +7032,9 @@ mod tests {
             })
             .unwrap();
         prepared.source.tables[static_table.index()] =
+            unavailable(replay_data::cadence::SKIPPED_REASON).into();
+        assert!(!needs_retry(&prepared.source.tables));
+        prepared.source.tables[static_table.index()] =
             unavailable("synthetic static failure").into();
         prepared.retry_full = needs_retry(&prepared.source.tables);
         assert!(prepared.needs_retry());
@@ -8140,6 +8124,7 @@ mod tests {
             SliceSelection::for_test(0, true, &[]).with_census(&[1, 2])
         ));
         assert!(matches!(merged(&first), TableInput::SharedComplete(merged) if **merged == rows));
+        assert_eq!(first.sampled_rows(TableId::ResearchInputs), Some(&rows));
         assert_eq!(reads(&first), [(1, 0), (2, 0)]);
         let (mut fresh, _) = campaign();
         let mut truncated = sliced_input(
@@ -8155,6 +8140,7 @@ mod tests {
             &mut truncated,
             SliceSelection::for_test(0, true, &[]).with_census(&[1, 2])
         ));
+        assert!(truncated.sampled_rows(TableId::ResearchInputs).is_none());
         assert!(matches!(
             merged(&truncated),
             TableInput::Sampled(TableView::Unavailable { .. })

@@ -1,5 +1,5 @@
 use super::{
-    Array, Block, Game, ResearchHistory, Result, Rva, Snapshot, Status, TableId, TableRows, status,
+    Array, Block, CaptureHistory, Game, Result, Rva, Snapshot, Status, TableId, TableRows, status,
 };
 use engine_projects::{
     nproject_cproject as project, nproject_cproject_pool as pool,
@@ -64,7 +64,7 @@ pub(super) fn capture(
     statuses: Result<&[(u32, usize, Status)]>,
     links: Array,
     hour: i32,
-    previous: Option<&ResearchHistory>,
+    previous: Option<&CaptureHistory>,
     snapshot: &mut Snapshot,
 ) {
     let pools = statuses.and_then(|statuses| {
@@ -148,7 +148,7 @@ pub(super) fn capture(
             TableRows::ProjectHistory(rows)
         }),
     );
-    snapshot.research.projects = pools;
+    snapshot.history.projects = pools;
 }
 
 impl Pool {

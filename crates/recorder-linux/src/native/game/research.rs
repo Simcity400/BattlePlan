@@ -2,7 +2,7 @@ mod grants;
 mod modifiers;
 mod sharing;
 
-use super::{Block, Clock, Game, Result, Snapshot};
+use super::{Block, CaptureHistory, Clock, Game, Result, Snapshot};
 use engine_native_memory::{country_identity::Country, cpdx_array::Array};
 use engine_research::{cresearch_slot as slot, ctechnology as tech, ctechnology_status as status};
 use engine_sites::Rva;
@@ -10,8 +10,8 @@ use rayon::prelude::*;
 use replay_data::cadence::{self, slice_active};
 use replay_data::rows::{
     CountryRow, Recorded, ResearchAppliedBonusRow, ResearchInputRow, ResearchModifierRow,
-    ResearchSlotRow, ResearchTechnologyRow, ReservedCountryIntelSample, SliceReadRow, TableId,
-    TableRows, TechnologyDefinitionRow,
+    ResearchSlotRow, ResearchTechnologyRow, SliceReadRow, TableId, TableRows,
+    TechnologyDefinitionRow,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -33,19 +33,6 @@ const YEAR: usize = 0x3c8;
 const MAX_LEVEL: usize = 0x3cc;
 const RESEARCH_COST: usize = 0x3d0;
 const INSTANCE_SIZE: usize = APPLIED_BONUS_IDS + 16;
-
-#[derive(Default)]
-pub(in crate::native) struct ResearchHistory {
-    pub(super) shared_counter: Option<u32>,
-    pub(super) lexical_max: Option<u32>,
-    research: Vec<Arc<Research>>,
-    pub(super) projects: Vec<Arc<super::projects::Pool>>,
-    pub(super) designs: Option<super::equipment::DesignBaseline>,
-    pub(super) division_mark: Option<super::equipment::DivisionMark>,
-    pub(super) intel_sample: Recorded<Option<ReservedCountryIntelSample>>,
-    pub(super) intel: super::intel::History,
-    pub(super) feed: super::feed::History,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Cost {
@@ -77,7 +64,7 @@ struct ActiveSlot {
     bonus_count: u32,
 }
 
-struct Research {
+pub(super) struct Research {
     status: ResearchStatus,
     hour: i32,
     technologies: Vec<(usize, ResearchTechnologyRow)>,
@@ -127,7 +114,7 @@ impl Game {
         links: Array,
         countries: &mut [CountryRow],
         clock: &Clock,
-        previous: Option<&ResearchHistory>,
+        previous: Option<&CaptureHistory>,
         snapshot: &mut Snapshot,
     ) {
         let hour = clock.row.hour;
@@ -191,7 +178,7 @@ impl Game {
                 |r| &r.modifiers,
                 TableRows::ResearchModifiers,
             );
-            snapshot.research.research = results;
+            snapshot.history.research = results;
             Ok(tables)
         });
         if let Err(reason) = tables {

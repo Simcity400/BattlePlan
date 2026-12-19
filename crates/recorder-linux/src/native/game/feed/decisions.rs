@@ -1,7 +1,7 @@
 use super::{
     Change, Country, Decisions, Event, History, Identity, Result, Row, World, state_event, store,
 };
-use crate::native::game::Block;
+use crate::native::game::pointer_value;
 use engine_decisions::{cdecision_status as status, decision_runtime as runtime};
 use replay_data::event_feed_rows::decisions::{
     DecisionChange, IGNORED, Operation, PERMANENT, REMOVE_REQUESTED, TAKEN, TARGETED,
@@ -151,26 +151,25 @@ impl World<'_> {
     fn candidates(&self, status: usize, actor: Identity, row: &mut Row) -> Result<()> {
         for (kind, offset) in runtime::CANDIDATE_HEADERS.into_iter().enumerate() {
             let candidates = self.game.array(status, offset, runtime::CANDIDATE_STRIDE)?;
-            for ordinal in 0..candidates.count {
-                let at = candidates
-                    .element(ordinal, runtime::CANDIDATE_STRIDE)
-                    .ok_or("native decision candidate missing")?;
-                let candidate = Block::<{ runtime::CANDIDATE_STRIDE }>::read(self.game, at)?;
-                let token = self
-                    .game
-                    .decision_token(candidate.pointer(runtime::CANDIDATE_DEFINITION)?)?;
-                let root = candidate.field(runtime::CANDIDATE_ROOT)?;
-                self.country(root)?;
-                let mut change = DecisionChange::new(Operation::Candidate, kind as u8);
-                change.ordinal = candidate.field(0)?;
-                let mut entry = event(row, actor, change);
-                if matches!(kind, 0 | 2) {
-                    entry.target = self.country(change.ordinal)?.0;
-                }
-                let mut script = entry.script.unwrap();
-                script.country_target = Some(root);
-                store(row, entry, script, &token, &[])?;
-            }
+            runtime::walk_candidates::<64>(
+                self.game,
+                candidates,
+                |at| Ok(runtime::Candidate::decode(&self.game.field(at, 0)?)),
+                |candidate| {
+                    let token = self
+                        .game
+                        .decision_token(pointer_value(candidate.definition)?)?;
+                    self.country(candidate.root)?;
+                    let change = DecisionChange::candidate(kind as u8, candidate.target);
+                    let mut entry = event(row, actor, change);
+                    if let Some(reference) = change.candidate_country() {
+                        entry.target = self.country(reference)?.0;
+                    }
+                    let mut script = entry.script.unwrap();
+                    script.country_target = Some(candidate.root);
+                    store(row, entry, script, &token, &[])
+                },
+            )?;
             if self.game.array(status, offset, runtime::CANDIDATE_STRIDE)? != candidates {
                 return Err("native decision candidates changed during capture");
             }

@@ -7,7 +7,7 @@ use engine_native::{cgame_state, cnaval_combat as combat, cprovince};
 use engine_naval_history::cnaval_combat_results as result;
 use engine_sites::linux::{NAVAL_COMBAT_RETURN, NAVAL_RESULT_RETURN, NAVAL_STRIKE_RETURNS};
 use replay_data::rows::NavalResultSourceRow;
-use replay_frame::frame::{FrameInput, READ_TIME_NOT_RECORDED, TableInput, TableView};
+use replay_frame::frame::FrameInput;
 use std::collections::HashSet;
 
 const REGISTERED: usize = 0x20;
@@ -259,8 +259,7 @@ impl Output {
         if batch.state == 0 || batch.pending() {
             return Err("incomplete native naval result observation");
         }
-        let TableInput::Sampled(TableView::Complete(TableRows::NavalResults(results))) =
-            &frame.tables[TableId::NavalResults.index()]
+        let Some(TableRows::NavalResults(results)) = frame.sampled_rows(TableId::NavalResults)
         else {
             return Err("native naval result census unavailable");
         };
@@ -295,14 +294,9 @@ impl Output {
         continuous: bool,
         opening: bool,
     ) {
-        let index = TableId::NavalResultSources.index();
-        let view = match self.interval(frame, continuous, opening) {
-            Ok(rows) => TableView::Complete(rows),
-            Err(reason) => TableView::Unavailable {
-                reason: reason.into(),
-            },
-        };
-        frame.tables[index] = TableInput::Sampled(view);
-        frame.metrics.table_ns[index] = READ_TIME_NOT_RECORDED;
+        frame.record_read(
+            TableId::NavalResultSources,
+            self.interval(frame, continuous, opening),
+        );
     }
 }

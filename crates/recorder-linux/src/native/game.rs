@@ -43,11 +43,10 @@ use replay_data::{
     identity::is_campaign_uuid,
     rows::{
         CampaignRow, ClockRow, CountryLinkRow, CountryRow, HumanControllerRow, LocalPlayerRow,
-        PlayerRow, ProvinceNameRow, ProvinceRow, Recorded, SliceReadRow, StateFlagRow, StateRow,
-        TableId, TableRows,
+        PlayerRow, ProvinceNameRow, ProvinceRow, Recorded, ReservedCountryIntelSample,
+        SliceReadRow, StateFlagRow, StateRow, TableId, TableRows,
     },
 };
-pub(super) use research::ResearchHistory;
 use std::{collections::HashMap, fs::File, os::unix::fs::FileExt, sync::Arc};
 
 use super::factories;
@@ -220,16 +219,38 @@ pub(super) struct Game {
     pub memory: File,
 }
 
+#[derive(Default)]
+pub(super) struct CaptureHistory {
+    retries: cadence::Retries,
+    shared_counter: Option<u32>,
+    lexical_max: Option<u32>,
+    research: Vec<Arc<research::Research>>,
+    projects: Vec<Arc<projects::Pool>>,
+    designs: Option<equipment::DesignBaseline>,
+    division_mark: Option<equipment::DivisionMark>,
+    intel_sample: Recorded<Option<ReservedCountryIntelSample>>,
+    intel: intel::History,
+    feed: feed::History,
+}
+
 #[derive(Clone, Copy)]
 struct CaptureHour<'a> {
     hour: i32,
-    previous: Option<&'a ResearchHistory>,
+    previous: Option<&'a CaptureHistory>,
     full: bool,
 }
 
 impl<'a> CaptureHour<'a> {
-    fn cached(self) -> Option<&'a ResearchHistory> {
+    fn cached(self) -> Option<&'a CaptureHistory> {
         self.previous.filter(|_| !self.full)
+    }
+
+    fn part(self) -> Snapshot {
+        let mut part = Snapshot::default();
+        if let Some(previous) = self.cached() {
+            part.history.retries.clone_from(&previous.retries);
+        }
+        part
     }
 }
 
@@ -240,7 +261,7 @@ pub(super) struct Snapshot {
     pub tables: Vec<TableRows>,
     pub(super) shared_tables: Vec<Arc<TableRows>>,
     pub unavailable: Vec<(TableId, &'static str)>,
-    pub research: ResearchHistory,
+    pub history: CaptureHistory,
     pub(super) experience: Option<Result<experience::Census>>,
     pub(super) market: Option<Result<market::events::Census>>,
     pub(super) shared_allocations: Vec<(u32, Rva)>,
@@ -271,7 +292,7 @@ impl Snapshot {
         full: bool,
         read: impl FnOnce() -> Result<TableRows>,
     ) {
-        let rows = if cadence::should_walk(table, hour, full) {
+        let rows = if self.history.retries.should_walk(table, hour, full) {
             read()
         } else {
             Err(cadence::SKIPPED_REASON)
@@ -488,7 +509,7 @@ impl Game {
     pub fn snapshot(
         &self,
         clock: &Clock,
-        previous: Option<&ResearchHistory>,
+        previous: Option<&CaptureHistory>,
         refresh: bool,
     ) -> Result<Snapshot> {
         let capture = CaptureHour {
@@ -511,9 +532,9 @@ impl Game {
                     observer_country: self.field(state, OBSERVED_COUNTRY)?,
                 }]),
             ],
-            ..Snapshot::default()
+            ..capture.part()
         };
-        snapshot.research.shared_counter = shared;
+        snapshot.history.shared_counter = shared;
         if let Some((last, current)) = previous
             .and_then(|history| history.shared_counter)
             .zip(shared)
@@ -525,9 +546,9 @@ impl Game {
             self.players(state).map(TableRows::Players),
         );
         snapshot.record(TableId::SimulationFeatures, self.simulation_features(state));
-        self.lexical_tokens(capture.cached(), &mut snapshot);
-        let mut territory = Snapshot::default();
-        let mut air_rows = Snapshot::default();
+        self.lexical_tokens(capture, &mut snapshot);
+        let mut territory = capture.part();
+        let mut air_rows = capture.part();
         let (air_result, territory_result, weather, roster) =
             std::thread::scope(|scope| -> Result<_> {
                 let regions = scope.spawn(|| self.territory(clock, capture.full, &mut territory));
@@ -584,6 +605,7 @@ impl Game {
         snapshot
             .tables
             .push(TableRows::SliceReads(std::mem::take(&mut snapshot.reads)));
+        snapshot.history.retries = cadence::Retries::after(&snapshot.unavailable);
         Ok(snapshot)
     }
 
@@ -725,13 +747,13 @@ impl Game {
             return Err("empty native country roster");
         }
         snapshot.captures_unallocated = self.captures_unallocated(slots, &diplomatic_statuses);
-        let mut military = Snapshot::default();
-        let mut battles = Snapshot::default();
-        let mut production = Snapshot::default();
-        let mut government = Snapshot::default();
-        let mut intelligence = Snapshot::default();
-        let mut scripts = Snapshot::default();
-        let mut equipment = Snapshot::default();
+        let mut military = capture.part();
+        let mut battles = capture.part();
+        let mut production = capture.part();
+        let mut government = capture.part();
+        let mut intelligence = capture.part();
+        let mut scripts = capture.part();
+        let mut equipment = capture.part();
         let mut navy = naval::Navy::default();
         let mut naval_result = Ok(());
         let mut land_result = Ok(());
@@ -825,12 +847,12 @@ impl Game {
         {
             reserved.country_intel_sample = previous.intel_sample.clone();
         }
-        snapshot.research.intel_sample = reserved.country_intel_sample.clone();
-        snapshot.research.intel = std::mem::take(&mut intelligence.research.intel);
-        snapshot.research.projects = std::mem::take(&mut battles.research.projects);
-        snapshot.research.designs = equipment.research.designs.take();
-        snapshot.research.division_mark = military.research.division_mark;
-        snapshot.research.feed = std::mem::take(&mut government.research.feed);
+        snapshot.history.intel_sample = reserved.country_intel_sample.clone();
+        snapshot.history.intel = std::mem::take(&mut intelligence.history.intel);
+        snapshot.history.projects = std::mem::take(&mut battles.history.projects);
+        snapshot.history.designs = equipment.history.designs.take();
+        snapshot.history.division_mark = military.history.division_mark;
+        snapshot.history.feed = std::mem::take(&mut government.history.feed);
         snapshot.market = production.market.take();
         snapshot.extend(intelligence);
         snapshot.extend(scripts);

@@ -1,7 +1,7 @@
 mod designs;
 mod organisations;
 
-use super::{Block, CaptureHour, Country, Game, ResearchHistory, Result, Snapshot, read_blocks};
+use super::{Block, CaptureHistory, CaptureHour, Country, Game, Result, Snapshot, read_blocks};
 use engine_native::{
     allocation_equipment_row as allocation, carmy, cequipment_type,
     cequipment_variant::pool::{self, DivisionSource, ITEMS},
@@ -265,7 +265,7 @@ impl Game {
         &self,
         divisions: &[DivisionSource],
         hour: i32,
-        previous: Option<&ResearchHistory>,
+        previous: Option<&CaptureHistory>,
         snapshot: &mut Snapshot,
     ) {
         let full = previous.is_none();
@@ -279,7 +279,7 @@ impl Game {
             self.division_inventory(divisions)
                 .map(TableRows::DivisionEquipment)
         });
-        snapshot.research.division_mark = mark;
+        snapshot.history.division_mark = mark;
         snapshot.scheduled(TableId::NewDivisionEquipment, hour, full, || {
             if replay_data::cadence::should_walk(TableId::DivisionEquipment, hour, full) {
                 return Ok(TableRows::NewDivisionEquipment(Vec::new()));

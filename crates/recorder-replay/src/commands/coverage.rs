@@ -1,7 +1,7 @@
 use replay::campaign::recorded::Recorded;
 use replay_capture_spool::commands;
 use replay_data::event_feed_rows::EventFeedCoverage;
-use replay_data::rows::{EquipmentDestructionCoverage, MapEventFamily, Recorded as Field, TableId, TableRows};
+use replay_data::rows::{EquipmentDestructionCoverage, MapEventFamily, Recorded as Field, RowCodec, TableId, TableRows};
 use replay_frame::frame::{SharedView, TableView};
 use replay_recording::control::ControlRecord;
 use serde_json::{Value, json};
@@ -105,6 +105,14 @@ fn header(replay: &Recorded) -> io::Result<Value> {
     }))
 }
 
+fn key_digest(keys: impl Iterator<Item = u128>) -> Value {
+    let mut digest = blake3::Hasher::new();
+    for key in keys {
+        digest.update(&key.to_le_bytes());
+    }
+    json!(digest.finalize().to_hex().to_string())
+}
+
 fn table_coverage(view: &SharedView) -> Value {
     let (rows, missing) = match &**view {
         TableView::Complete(rows) => (rows, 0),
@@ -114,11 +122,7 @@ fn table_coverage(view: &SharedView) -> Value {
     };
     let mut table = json!({"rows": rows.len(), "missing": missing, "sampled": view.sampled_at()});
     if !rows.is_empty() && rows.table().key_bits() != 0 {
-        let mut keys = blake3::Hasher::new();
-        for row in rows {
-            keys.update(&row.key().to_le_bytes());
-        }
-        table["keys"] = json!(keys.finalize().to_hex().to_string());
+        table["keys"] = key_digest(rows.iter().map(|row| row.key()));
     }
     let (fields, nested) = rows.field_gaps_by_level();
     for (name, count) in fields {
@@ -140,17 +144,19 @@ fn table_coverage(view: &SharedView) -> Value {
             }
         }
     }
-    if let TableRows::EquipmentDestruction(losses) = rows {
-        for row in losses {
-            if let Field::Value(coverage) = row.coverage
-                && coverage != EquipmentDestructionCoverage::Complete
-            {
-                table["events"]["losses"] = json!({
-                    "coverage": format!("{coverage:?}"),
-                    "reason": row.unavailable_reason.require("unavailable_reason").ok(),
-                });
-            }
+    if let TableRows::EquipmentDestruction(losses) = rows
+        && let Some((marker, amounts)) = losses.split_first()
+        && let Field::Value(coverage) = marker.coverage
+        && coverage != EquipmentDestructionCoverage::Complete
+    {
+        table["data"]["rows"] = json!(amounts.len());
+        if !amounts.is_empty() {
+            table["data"]["keys"] = key_digest(amounts.iter().map(RowCodec::key));
         }
+        table["events"]["losses"] = json!({
+            "coverage": format!("{coverage:?}"),
+            "reason": marker.unavailable_reason.require("unavailable_reason").ok(),
+        });
     }
     if let TableRows::MapEvents(events) = rows {
         for row in events {
