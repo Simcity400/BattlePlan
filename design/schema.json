@@ -1690,6 +1690,7 @@
    "overlayHighlight",
    "overlayInk",
    "overlayQuietInk",
+   "tooltipAccentInk",
    "positiveInk",
    "negativeInk",
    "warningMark",

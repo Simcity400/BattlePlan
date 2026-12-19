@@ -4,7 +4,7 @@ use scene_marks::Rect;
 use widget_core::date::format_hour_span;
 use widget_core::list::{ListEvent, ListRules};
 use widget_core::model::RowKey;
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{TipRow, TipValue, Tone, Tooltip};
 use widget_core::value::Direction;
 use widget_core::{Button, Ctx, Drawn, Family, Hit, Input, Intent, Nav, Out, Previous, Rows, Shown};
 
@@ -509,6 +509,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         })
     });
     let mut listed = Vec::new();
+    let mut dates = Vec::new();
     let mut seen = widget_core::tooltip::Seen::new().at(model.hour);
     let sorted = l.sort.map(|(c, _)| usize::from(c)).filter(|&c| c > 0 && c < model.columns().len());
     for column in sorted.into_iter().chain((1..model.columns().len()).filter(|&c| Some(c) != sorted)) {
@@ -555,7 +556,13 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             .map(|tip| tip.unit(unit))
             .filter(|tip| !(unsaid && matches!(tip.value, TipValue::NotApplicable)))
             .filter(|tip| !shown_whole || !tip.value.is_missing());
-        listed.extend(tips.map(|tip| tip.seen(false)));
+        if look.kind == Kind::Date {
+            dates.extend(tips);
+        } else if partner.is_some() && look.kind == Kind::Who {
+            rows.extend(tips);
+        } else {
+            listed.extend(tips);
+        }
     }
     rows.extend(listed.into_iter().map(|row| {
         let dated = seen.dated(&row);
@@ -565,6 +572,10 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
         let shown = seen.shows_row(&row) || seen.dated(&row);
         row.seen(shown)
     }));
+    if let Some(first) = dates.iter_mut().find(|date| !matches!(date.value, TipValue::NotRecorded | TipValue::NotApplicable)) {
+        first.divider = true;
+    }
+    rows.extend(dates.into_iter().map(|date| if date.strong { date } else { date.tone(Tone::Muted) }));
     let art = match model.rows().cell(row, crate::model::INFO + 1) {
         crate::model::TableCell::Who(w) => w.art.clone(),
         _ => None,

@@ -266,8 +266,9 @@ pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usiz
         }
         Feed::Cards => card_row(&m, band, density, &mut pen),
     }
-    if st.show_dividers {
-        pen.rule(band.x0, band.x1, band.y1);
+    if st.show_dividers && line + 1 < order.lines.len() && (feed == Feed::Cards || new_day(model, order, line + 1, line)) {
+        let inset = st.row_margin_x + st.cell_pad_x;
+        pen.rule(band.x0 + inset, band.x1 - inset, band.y1);
     }
 }
 

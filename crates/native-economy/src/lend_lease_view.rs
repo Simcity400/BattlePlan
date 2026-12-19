@@ -5,7 +5,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program
 use widget_data::model::{Cell, Valid};
 use widget_data::value::Wording;
 use widget_data::{Direction, Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_models::table::{Figure, TableBuilder, TableModel, TipLine};
+use widget_models::table::{Figure, TableBuilder, TableModel, TipLine, TipTone, Tone};
 
 use crate::lend_lease::LEND_LEASE;
 use crate::parties::{Party, kept};
@@ -63,7 +63,7 @@ fn delivery(delivered: Value, lost: &Value, once: Option<&Value>, format: &Forma
         && let Some(amount) = once.and_then(Value::exact)
         && amount > Fixed::integer(0)
     {
-        let received = TipLine::value("Received", delivered, format.clone());
+        let received = TipLine::value("Received", delivered, format.clone()).tone(TipTone::Muted);
         return Figure { tip_label: Some("Agreed".into()), tips: [received].into(), ..Figure::of(Value::known(amount)) };
     }
     Figure::of(delivered)
@@ -119,7 +119,7 @@ fn lend_lease_table(options: &Options, state: &State, population: &Population, b
             .who(equipment, row_who(t, i, Some(design), None, design_art, None))
             .text(terms, frequency)
             .figure(amount, quantity)
-            .value(losses, sunk)
+            .figure(losses, Figure::of(sunk).marked(Tone::Negative))
             .date(latest, value(last))
             .date(start, value(since));
     }

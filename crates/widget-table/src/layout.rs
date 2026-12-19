@@ -1973,7 +1973,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
     let new_day = line == g.first_visible || g.fit.stacked_log || !(by_date && l.level == 1 && line > span.start && me_day.is_some() && day(line - 1) == me_day);
     let after = g.order.lines[line + 1..span.end.max(line + 1)].iter().position(|x| x.level <= 1).map(|k| line + 1 + k);
     let day_end = me_day.is_some() && after.is_none_or(|n| day(n) != me_day);
-    let rule = if by_date { day_end || info.live } else { true };
+    let rule = line + 1 < span.end && if by_date { day_end || info.live } else { g.order.lines[line + 1].level <= 1 };
     let next_rank = match (g.fit.markers, g.next_order, g.next) {
         (true, Some(no), Some(n)) => n.rows.position(key).and_then(|r| no.line_of(r)).map(|nl| no.lines[nl].rank),
         _ => None,
@@ -2038,7 +2038,8 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
         p.marks.push((ROW, Mark::Band { rect: band, role: st.hover_band }));
     }
     if st.show_dividers && r.rule && !info.total {
-        p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
+        let inset = st.row_margin_x + st.cell_pad_x;
+        p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0 + inset, height - cx.hairline(), x1 - inset, height), role: st.divider }));
     }
     if info.total {
         p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.head_rule }));

@@ -567,6 +567,8 @@ impl CellFacts<'_> {
     }
 
     pub fn tip_rows(&self, focus: bool, title: &str, whole: bool) -> Vec<TipRow> {
+        // An alternate label adds meaning even when the amount fits (e.g. agreed vs delivered).
+        let whole = whole && !matches!(&self.shape, Shape::Figure(f) if f.value.label != self.label);
         let tone = |r: TipRow| if focus { r.strong() } else { r };
         let said = |i: &Item<'_>| !whole || i.partial() || i.text().look.is_missing();
         let row = |i: &Item<'_>| said(i).then(|| i.row().about(item_fact(self.key, i.field)));
@@ -587,15 +589,26 @@ impl CellFacts<'_> {
                             }
                         }
                     },
-                    None => rows.extend(row(&f.value).map(tone)),
+                    None => {
+                        if let Some(value) = row(&f.value) {
+                            let ink = match (f.value.text().look, f.mark) {
+                                (Look::Zero, _) => if focus { Tone::Default } else { Tone::Muted },
+                                (_, Some(CellTone::Negative)) => Tone::Negative,
+                                (_, Some(CellTone::Positive)) => Tone::Positive,
+                                _ => Tone::Default,
+                            };
+                            rows.push(tone(value.tone(ink)));
+                        }
+                    }
                 }
                 rows.extend(f.note.as_ref().and_then(note));
                 tips.extend(self.tips.iter().map(tip_line));
             }
-            Shape::Text { value, note: n, .. } => {
+            Shape::Text { value, note: n, who, .. } => {
                 let t = value.text();
                 if said(value) && (!exact(t) || t.drawn != title) {
-                    rows.push(tone(value.row().about(item_fact(self.key, value.field))));
+                    let art = who.and_then(|w| w.art.as_ref()).filter(|art| !art.is_flag());
+                    rows.push(tone(value.row().about(item_fact(self.key, value.field)).art(art.cloned())));
                 }
                 rows.extend(n.as_ref().and_then(note));
             }

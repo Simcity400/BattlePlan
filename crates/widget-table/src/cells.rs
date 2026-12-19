@@ -722,7 +722,6 @@ fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, wh
     let name_h = cc.cx.ty(role).line_height;
     let top = (cc.mid() - name_h).round();
     let printed = format!("{}{}", f.drawn, note.as_deref().map(joined).unwrap_or_default());
-    cc.shown(Field::Value, facts::shown(f));
     let noted = note.is_some();
     match note.filter(|_| name_fits) {
         Some(n) => {
@@ -739,8 +738,12 @@ fn two_lines(cc: &mut CellCx<'_, '_>, f: &Formatted, note: Option<&Item<'_>>, wh
         }
         None => {
             let most = st.name_lines_count as usize;
-            let lines = cc.cx.wrap_clamped(&f.drawn, role, room, most);
-            cc.partial |= noted || lines.iter().any(|l| l.truncated) || cc.cx.wrap_clamped(&f.drawn, role, room, most + 1).len() > most;
+            let lines = cc.cx.wrap_within(&f.drawn, role, room, most);
+            if lines.is_empty() {
+                // The second word may not fit at all. Use the single-line ellipsis and full hover.
+                return None;
+            }
+            cc.partial |= noted || lines.iter().any(|l| l.truncated);
             for (k, line) in lines.into_iter().enumerate() {
                 cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h * k as f32, name_h, &line)), text: line, ink });
             }

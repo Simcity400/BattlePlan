@@ -5,7 +5,7 @@ use std::f32::consts::FRAC_PI_2;
 
 use egui::{Color32, CornerRadius, FontId, Margin, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType};
 use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, TypeRole};
-use widget_core::{TipValue, Tone, Tooltip};
+use widget_core::{TipRow, TipValue, Tone, Tooltip};
 
 use crate::icons::{self, Icon};
 
@@ -1141,12 +1141,26 @@ fn tone_ink(c: &ChromeStyle, tone: Tone) -> ColourRole {
     }
 }
 
-fn tip_value(c: &ChromeStyle, value: &TipValue, tone: Tone) -> (String, TypeRole, ColourRole) {
-    let printed = crate::details::layout::value_text(value);
-    match printed {
-        (text, true) => (text, c.tooltip_font, c.overlay_quiet_ink),
-        (text, false) => (text, if tone == Tone::Muted { c.tooltip_font } else { c.tooltip_value_font }, tone_ink(c, tone)),
+fn tip_value(c: &ChromeStyle, row: &TipRow) -> (String, TypeRole, ColourRole) {
+    let (text, missing) = crate::details::layout::value_text(&row.value);
+    if missing || row.tone == Tone::Muted {
+        return (text, c.tooltip_font, c.overlay_quiet_ink);
     }
+    let ink = if row.strong && row.tone == Tone::Default { c.tooltip_accent_ink } else { tone_ink(c, row.tone) };
+    (text, c.tooltip_value_font, ink)
+}
+
+fn tooltip_rule(m: &mut crate::menu::build::Menu<'_>, c: &ChromeStyle, gap: f32) {
+    use taffy::prelude::{auto, length, zero};
+    m.add(
+        taffy::Style {
+            size: taffy::Size { width: auto(), height: length(c.control_stroke) },
+            margin: taffy::Rect { left: zero(), right: zero(), top: length((c.tooltip_rule_above - gap).max(0.0)), bottom: length((c.tooltip_rule_below - gap).max(0.0)) },
+            flex_shrink: 0.0,
+            ..Default::default()
+        },
+        crate::menu::Kind::Rule,
+    );
 }
 
 fn hovered_column(c: &ChromeStyle, pointer: Option<egui::Pos2>, anchor: egui::Rect, within: egui::Rect) -> Option<egui::Pos2> {
@@ -1252,7 +1266,7 @@ fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect
     egui::pos2(x, y)
 }
 
-fn card_lines(c: &ChromeStyle, tip: &Tooltip) -> Vec<widget_core::TipRow> {
+fn card_lines(c: &ChromeStyle, tip: &Tooltip) -> Vec<TipRow> {
     let mut lines = tip.summary_listed(c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
     lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
     lines
@@ -1347,7 +1361,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         .filter_map(|row| match (&row.art, &row.pair_art, &row.pair) {
             (Some(_), Some(_), Some(widget_core::tooltip::Pair { from: a, to: b })) => {
                 let role = if row.strong { c.tooltip_value_font } else { c.tooltip_font };
-                let (text, value_role, _) = tip_value(c, &row.value, row.tone);
+                let (text, value_role, _) = tip_value(c, row);
                 let indent = if row.indent { c.tooltip_swatch_size + c.tooltip_mark_gap } else { 0.0 };
                 let value = if text.is_empty() { 0.0 } else { c.tooltip_value_gap + natural(&text, value_role) };
                 Some(indent + spaced(&[c.tooltip_row_flag_width, natural(a, role), natural(PAIR.trim(), role), c.tooltip_row_flag_width, natural(b, role)], c.tooltip_mark_gap) + value + padding.x + padding.x)
@@ -1361,7 +1375,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         .iter()
         .map(|row| match &row.value {
             TipValue::List(list) => {
-                let (_, value_role, _) = tip_value(c, &row.value, row.tone);
+                let (_, value_role, _) = tip_value(c, row);
                 fit_list(list, (inner - c.tooltip_swatch_size - c.tooltip_mark_gap).max(0.0), |said| natural(said, value_role))
             }
             _ => None,
@@ -1401,7 +1415,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                     m.row(c.tooltip_head_gap, |m| {
                         m.flag(from.clone(), art_width, art_height);
                         m.text(a, title_role, c.overlay_ink);
-                        m.text(PAIR.trim(), title_role, c.overlay_quiet_ink);
+                        m.text(PAIR.trim(), title_role, c.tooltip_accent_ink);
                         m.flag(to.clone(), art_width, art_height);
                         m.text(b, title_role, c.overlay_ink);
                     });
@@ -1413,7 +1427,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         name(m, a, arrow + art_width + c.tooltip_head_gap + c.tooltip_head_gap);
                     });
                     m.row(c.tooltip_head_gap, |m| {
-                        m.text(PAIR.trim(), title_role, c.overlay_quiet_ink);
+                        m.text(PAIR.trim(), title_role, c.tooltip_accent_ink);
                         m.flag(to.clone(), art_width, art_height);
                         name(m, b, arrow + art_width + c.tooltip_head_gap + c.tooltip_head_gap);
                     });
@@ -1446,19 +1460,15 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                 });
             });
             if !lines.is_empty() && headed {
-                m.space(c.tooltip_rule_above);
-                m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
-                m.space(c.tooltip_rule_below);
+                tooltip_rule(m, c, 0.0);
             }
             m.column(c.tooltip_row_gap, |m| {
-                for (row, fit) in lines.iter().zip(&fitted) {
-                    if row.divider {
-                        m.space(c.tooltip_mark_gap);
-                        m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
-                        m.space(c.tooltip_mark_gap);
+                for (index, (row, fit)) in lines.iter().zip(&fitted).enumerate() {
+                    if row.divider && index > 0 {
+                        tooltip_rule(m, c, c.tooltip_row_gap);
                     }
                     let (role, ink) = if row.strong { (c.tooltip_value_font, c.overlay_ink) } else { (c.tooltip_font, c.overlay_quiet_ink) };
-                    let (text, value_role, value_ink) = tip_value(c, &row.value, row.tone);
+                    let (text, value_role, value_ink) = tip_value(c, row);
                     let pair_value = match (&row.art, &row.pair_art, &row.value) {
                         (Some(from), Some(to), TipValue::Pair(p)) => Some((from.clone(), p.from.clone(), to.clone(), p.to.clone())),
                         _ => None,
@@ -1472,7 +1482,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                             m.row(c.tooltip_mark_gap, |m| {
                                 m.flag(from.clone(), fw, fh);
                                 m.text(a, value_role, value_ink);
-                                m.text(PAIR.trim(), value_role, c.overlay_quiet_ink);
+                                m.text(PAIR.trim(), value_role, c.tooltip_accent_ink);
                                 m.flag(to.clone(), fw, fh);
                                 m.text(b, value_role, value_ink);
                             });
@@ -1511,7 +1521,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                             m.row(c.tooltip_mark_gap, |m| {
                                 m.flag(from.clone(), *fw, *fh);
                                 m.text(a, role, ink);
-                                m.text(PAIR.trim(), role, c.overlay_quiet_ink);
+                                m.text(PAIR.trim(), role, c.tooltip_accent_ink);
                                 m.flag(to.clone(), *fw, *fh);
                                 m.text(b, role, ink);
                             });
@@ -1541,7 +1551,9 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         continue;
                     }
                     let text = fit.clone().unwrap_or(text);
-                    let lead: f32 = [row.indent.then_some(c.tooltip_swatch_size), row.swatch.map(|_| c.tooltip_swatch_size), row.art.as_ref().map(|_| c.tooltip_row_flag_width)].into_iter().flatten().map(|width| width + c.tooltip_mark_gap).sum();
+                    let icon = row.art.as_ref().filter(|art| !art.is_flag() && !text.is_empty());
+                    let art_width = row.art.as_ref().map(|_| if icon.is_some() { c.tooltip_flag_width } else { c.tooltip_row_flag_width });
+                    let lead: f32 = [row.indent.then_some(c.tooltip_swatch_size), row.swatch.map(|_| c.tooltip_swatch_size), art_width].into_iter().flatten().map(|width| width + c.tooltip_mark_gap).sum();
                     m.row(c.tooltip_mark_gap, |m| {
                         if row.indent {
                             m.space_x(c.tooltip_swatch_size);
@@ -1549,7 +1561,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         if let Some(sample) = row.swatch {
                             m.swatch(sample, c.tooltip_swatch_size, c.tooltip_swatch_radius);
                         }
-                        if let Some(art) = &row.art {
+                        if let Some(art) = &row.art && icon.is_none() {
                             m.flag(art.clone(), c.tooltip_row_flag_width, c.tooltip_row_flag_height);
                         }
                         let label = natural(&row.label, role);
@@ -1566,6 +1578,9 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                         let beside = !row.label.is_empty() && value + c.tooltip_value_gap + first_word <= room;
                         if row.label.is_empty() || (crowded && !beside) {
                             let width = label.max(value).max(hour.as_deref().map_or(0.0, |hour| natural(hour, TypeRole::Label))).min(room);
+                            if let Some(icon) = icon {
+                                m.art(icon.clone(), c.tooltip_flag_width, c.tooltip_flag_height, 0.0);
+                            }
                             m.boxed(taffy::Style { size: taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() }, ..crate::menu::build::column(0.0) }, |m| {
                                 if !row.label.is_empty() {
                                     m.label(&row.label, role, ink, false);
@@ -1585,7 +1600,14 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                             m.boxed(taffy::Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: kept, ..crate::menu::build::column(0.0) }, |m| m.label(&row.label, role, ink, false));
                         }
                         m.boxed(taffy::Style { margin: taffy::Rect { left: taffy::prelude::length(c.tooltip_value_gap - c.tooltip_mark_gap), right: taffy::prelude::zero(), top: taffy::prelude::zero(), bottom: taffy::prelude::zero() }, align_items: taffy::AlignItems::FLEX_END, ..crate::menu::build::column(0.0) }, |m| {
-                            m.text(&text, value_role, value_ink);
+                            if let Some(icon) = icon {
+                                m.row(c.tooltip_mark_gap, |m| {
+                                    m.art(icon.clone(), c.tooltip_flag_width, c.tooltip_flag_height, 0.0);
+                                    m.text(&text, value_role, value_ink);
+                                });
+                            } else {
+                                m.text(&text, value_role, value_ink);
+                            }
                             if let Some(hour) = &hour {
                                 m.text(hour, TypeRole::Label, c.overlay_quiet_ink);
                             }
@@ -1594,9 +1616,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                 }
             });
             if let Some(click) = tip.click {
-                m.space(c.tooltip_rule_above);
-                m.add(taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.control_stroke) }, flex_shrink: 0.0, ..Default::default() }, crate::menu::Kind::Rule);
-                m.space(c.tooltip_rule_below);
+                tooltip_rule(m, c, 0.0);
                 m.row(c.tooltip_value_gap, |m| {
                     m.boxed(taffy::Style { flex_grow: 1.0, ..crate::menu::build::column(0.0) }, |m| m.text(widget_core::tooltip::CLICK, TypeRole::Label, c.overlay_quiet_ink));
                     m.text(click.words(), TypeRole::Label, c.overlay_ink);

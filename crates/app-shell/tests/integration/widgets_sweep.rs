@@ -230,9 +230,11 @@ fn every_time_chart_accepts_its_legend_selection() {
 #[test]
 fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
     use app_shell::catalogue;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Fixed, Value};
+    use widget_core::{Art, Ctx, Family, Fixed, Text, TextValue, Tone, Value};
     use widget_models::table::exact_text;
+    use widget_table::{Choices, TableFamily, TableState, TableTarget};
 
     let view = catalogue::find(&ViewRef { kind: "lend-lease-agreements".into(), view: "default".into() }).unwrap();
     let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected the agreements table") };
@@ -241,6 +243,8 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
     let delivered = table.column("delivered").unwrap();
     let once = table.column("once").unwrap();
     let lost = table.column("lost").unwrap();
+    let since = table.column("since").unwrap();
+    let equipment = dataset::art::sprite("GFX_support", "Support Equipment");
     let ended = dataset::rows::reason("Delivery terms ended");
     for (key, terms, count, agreed) in [
         ("1:42", ended.clone(), 500, None),
@@ -251,9 +255,16 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
         ("1:82", dataset::rows::label("Once"), 400, Some(600)),
     ] {
         let mut row = vec![Cell::Empty; table.columns().len()];
+        row[table.column(dataset::NAME.key).unwrap()] = Cell::Text(TextValue::Known(Text::new("Country A").unwrap()));
+        row[table.column(dataset::ART.key).unwrap()] = Cell::Art(Art::new("flag-chain/1/AAA", "AAA"));
+        row[table.column("receiver").unwrap()] = Cell::Text(TextValue::Known(Text::new("Country B").unwrap()));
+        row[table.column("receiver-art").unwrap()] = Cell::Art(Art::new("flag-chain/1/BBB", "BBB"));
+        row[table.column("equipment").unwrap()] = Cell::Text(TextValue::Known(Text::new("Support Equipment").unwrap()));
+        row[table.column("equipment-art").unwrap()] = Cell::Art(equipment.clone());
         row[monthly] = Cell::Value(Value::NotApplicable(terms));
         row[delivered] = Cell::Value(Value::known(Fixed::from(count)));
-        row[lost] = Cell::Value(Value::Zero);
+        row[lost] = Cell::Value(if key == "1:82" { Value::known(Fixed::from(20)) } else { Value::Zero });
+        row[since] = Cell::Value(Value::known(Fixed::from(60_823_986)));
         if let Some(amount) = agreed {
             row[once] = Cell::Value(Value::known(Fixed::from(amount)));
         }
@@ -277,6 +288,26 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
     assert_eq!(figure.tips.len(), 1);
     assert_eq!(&*figure.tips[0].label, "Received");
     assert!(matches!(figure.tips[0].figure, widget_models::table::TipFigure::Value(Value::Zero, _)));
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 300.0, 360.0);
+    let choices = Choices::default()
+        .shown_as(&"lost".into(), false, false)
+        .shown_as(&"since".into(), false, false)
+        .with_column(&"equipment".into(), |column| column.width = Some(96));
+    let state = TableState { choices: choices.into(), ..Default::default() };
+    let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+    let hover = |key: &str| widget_table::tooltip(&model, &layout, &TableTarget::Cell(key.into(), "delivered".into())).unwrap().lines();
+    let pending = hover("1:81");
+    assert!(pending.iter().any(|r| r.label == "Agreed" && r.strong && r.figure() == Some("2,000")), "{pending:#?}");
+    assert!(pending.iter().any(|r| r.label == "Received" && r.tone == Tone::Muted));
+    assert!(pending.iter().any(|r| r.label == "Lost On The Way" && r.tone == Tone::Muted), "{pending:#?}");
+    assert!(pending.iter().any(|r| r.figure() == Some("Support Equipment") && r.art.as_ref() == Some(&equipment)), "{pending:#?}");
+    assert!(pending.last().is_some_and(|r| r.label == "Since" && r.divider && r.tone == Tone::Muted));
+    assert!(hover("1:82").iter().any(|r| r.label == "Lost On The Way" && r.tone == Tone::Negative));
 }
 
 #[test]

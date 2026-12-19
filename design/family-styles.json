@@ -336,7 +336,7 @@
   "headFont": "type-label-strong",
   "divider": "hairline",
   "headRule": "hairline-strong",
-  "hoverBand": "row-hover",
+  "hoverBand": "table-hover",
   "selectedBand": "row-selected",
   "selectedEdge": 2,
   "behindBarHeight": {
@@ -559,7 +559,7 @@
   "axisRule": "axis",
   "skeletonGround": "fill-control-hover",
   "showBehindBars": true,
-  "showDividers": false,
+  "showDividers": true,
   "showHeadRule": true,
   "showRankCues": true
 ,
@@ -1982,23 +1982,23 @@
   "noticePadX": 12,
   "noticePadY": 10,
   "noticeGap": 10,
-  "tooltipPadX": 10,
-  "tooltipPadY": 8,
+  "tooltipPadX": 12,
+  "tooltipPadY": 10,
   "tooltipMaxWidth": 320,
   "tooltipOffset": 14,
   "tooltipSwatchSize": 8,
   "tooltipSwatchRadius": 2,
-  "tooltipRowGap": 3,
+  "tooltipRowGap": 4,
   "tooltipFlagWidth": 30,
   "tooltipFlagHeight": 20,
-  "tooltipRowFlagWidth": 18,
-  "tooltipRowFlagHeight": 12,
+  "tooltipRowFlagWidth": 20,
+  "tooltipRowFlagHeight": 13,
   "tooltipHeadGap": 7,
   "tooltipValueGap": 12,
   "tooltipMarkGap": 4,
   "tooltipMinWidth": 110,
-  "tooltipRuleAbove": 5,
-  "tooltipRuleBelow": 5,
+  "tooltipRuleAbove": 7,
+  "tooltipRuleBelow": 7,
   "tooltipRowsCount": 8,
   "tooltipListCount": 3,
   "tooltipValueLinesCount": 4,
@@ -2311,6 +2311,12 @@
     "backdrop+overlayPlate",
     "backdrop+overlayGround+overlayPlate",
     "panel"
+   ]
+  },
+  "tooltipAccentInk": {
+   "role": "accent-ink",
+   "on": [
+    "backdrop+overlayGround+overlayPlate"
    ]
   },
   "positiveInk": {
