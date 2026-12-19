@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const DIRECTORY: &str = "refresh-requests";
+pub const DIRECTORY: &str = "refresh-requests";
 
 pub fn request(session: &Path, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
     check()?;

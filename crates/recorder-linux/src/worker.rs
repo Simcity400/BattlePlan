@@ -18,11 +18,11 @@ use std::{
 };
 
 impl Progress {
-    fn coverage(self) -> &'static str {
-        if self.commands_interrupted {
-            "Native Linux preview. Command observation was unavailable or interrupted. Orders, eAPM, peace settlements, production and combat data may be missing. Event history, power changes and equipment losses can be partial."
+    fn coverage(&self) -> String {
+        if let Some(reason) = &self.command_failure {
+            format!("Native Linux preview. {reason} Orders, eAPM, peace settlements, production and combat data may be missing. Event history, power changes and equipment losses can be partial.")
         } else {
-            COVERAGE
+            COVERAGE.to_owned()
         }
     }
 }
@@ -99,15 +99,10 @@ fn sampled(
     now: Instant,
 ) -> io::Result<bool> {
     match result {
-        Ok(native::Sample::Written) => {
+        Ok(sample) => {
             *failure_started = None;
-            Ok(true)
+            Ok(matches!(sample, native::Sample::Written))
         }
-        Ok(native::Sample::Unchanged) => {
-            *failure_started = None;
-            Ok(false)
-        }
-        Ok(native::Sample::Pending) => Ok(false),
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             let since = failure_started.get_or_insert(now);
             if now.duration_since(*since) > Duration::from_secs(3) {
@@ -189,7 +184,7 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
     let session = sessions.join(id.to_string());
     fs::create_dir(&session).map_err(failed)?;
     File::create(session.join("native")).map_err(failed)?;
-    let report = |state: &str, progress: Progress, error: Option<&str>| {
+    let report = |state: &str, progress: &Progress, error: Option<&str>| {
         let status = json!({
             "id": id, "pid": std::process::id(), "state": state, "session": session, "hour": progress.last,
             "coverage": progress.coverage(), "missedHours": progress.missed_hours, "error": error,
@@ -204,8 +199,8 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
         }
     };
     let mut progress = Progress::default();
-    report("starting", progress, None)?;
     let result: Result<Reply, Failure> = (|| {
+        report("starting", &progress, None)?;
         let game = native::Installation::verify(content)
             .map_err(|error| Failure::unavailable("recorder.nativeLayout", error.to_string()))?;
         let stop_file = session.join("stop");
@@ -217,7 +212,7 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
             fs::remove_dir_all(&session).map_err(failed)?;
             report(
                 if discarded { "discarded" } else { "stopped" },
-                Progress::default(),
+                &Progress::default(),
                 None,
             )?;
             Ok(Reply::ok(
@@ -230,7 +225,7 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
             }
             result => result.map_err(failed)?,
         };
-        report("waiting", progress, None)?;
+        report("waiting", &progress, None)?;
         let mut problem = None;
         let mut failure_started = None;
         let mut requests = replay_capture_spool::refresh::Requests::default();
@@ -260,8 +255,8 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
                 }
             }
             if progress != recorder.progress {
-                progress = recorder.progress;
-                if let Err(error) = report("recording", progress, None) {
+                progress.clone_from(&recorder.progress);
+                if let Err(error) = report("recording", &progress, None) {
                     problem = Some(io::Error::other(error.message));
                     break;
                 }
@@ -273,19 +268,20 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
             return cancelled();
         }
         recorder.stop().map_err(failed)?;
-        progress = recorder.progress;
+        progress.clone_from(&recorder.progress);
         let paths = save(
             progress.last,
             problem,
-            |state| report(state, progress, None),
+            |state| report(state, &progress, None),
             || recorder.finish(&target, recorder_derive::writers),
         )?;
         Ok(Reply::ok(
             json!({"exitCode": 0, "recordings": paths, "missedHours": progress.missed_hours, "coverage": progress.coverage()}),
         ))
     })();
+    recorder_replay::native::clean_session(&session);
     if let Err(error) = &result
-        && let Err(status_error) = report("failed", progress, Some(&error.message))
+        && let Err(status_error) = report("failed", &progress, Some(&error.message))
     {
         eprintln!(
             "Cannot report native recording failure: {}",

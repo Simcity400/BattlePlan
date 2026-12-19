@@ -6,7 +6,7 @@ use std::{
     io,
 };
 
-mod native;
+pub(super) mod native;
 mod owners;
 pub use owners::{Object, Source};
 
@@ -65,13 +65,6 @@ pub struct CommandTables {
 }
 
 impl CommandTables {
-    pub(super) fn decode_native(
-        file: &[u8],
-        identity: &crate::build::ExecutableIdentity,
-    ) -> io::Result<Self> {
-        native::decode(file, identity)
-    }
-
     pub(super) fn recorded(kinds: Vec<Kind>, objects: Vec<(u32, u32)>) -> Self {
         Self { kinds, objects }
     }

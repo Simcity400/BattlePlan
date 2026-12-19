@@ -15,7 +15,7 @@ const STAT_INDEX: Range<usize> = 0x143ca80..0x143cfe0;
 const STAT_LABEL_LOAD: Range<usize> = 0x143c56b..0x143c572;
 const STAT_POLARITY_LOAD: Range<usize> = 0x143c2e6..0x143c2ed;
 
-pub(super) fn decode(
+pub(in crate::executable_tables) fn decode(
     file: &[u8],
     keywords: &KeywordTables,
     layout: elf::CodeLayout,

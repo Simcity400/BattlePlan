@@ -89,6 +89,32 @@ fn malformed_headers_and_truncated_sections_are_refused() {
 }
 
 #[test]
+fn an_unrecognised_native_image_keeps_tables_that_verify_against_its_sections() {
+    use super::{ExecutableIdentity, decode, recorded};
+
+    let Some(game) = std::env::var_os("BATTLEPLAN_SHELL_GAME") else {
+        return;
+    };
+    let game = std::path::Path::new(&game);
+    let Some(crate::GameExecutable::Native(path)) = crate::GameExecutable::find(game) else {
+        return;
+    };
+    let mut bytes = std::fs::read(path).unwrap();
+    let original = decode(ExecutableIdentity::of(&bytes), bytes.clone(), game);
+    assert!(original.recognised());
+    assert_eq!(original.warnings(), Vec::<String>::new());
+
+    bytes.push(0);
+    let identity = ExecutableIdentity::of(&bytes);
+    let changed = decode(identity.clone(), bytes, game);
+    assert!(changed.build_warning().is_some());
+    assert_eq!(changed.warnings().len(), 1, "{:?}", changed.warnings());
+    let replay = recorded::decode(&recorded::encode(&changed)).unwrap();
+    assert_eq!(replay.identity(), &identity);
+    assert_eq!(replay.content_digests(), original.content_digests());
+}
+
+#[test]
 fn certificate_directory_uses_file_offsets() {
     let mut bytes = fixture();
     put_u32(&mut bytes, DIRECTORIES + 4 * 8, 0x580);

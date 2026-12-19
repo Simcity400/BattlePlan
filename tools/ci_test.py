@@ -1129,12 +1129,14 @@ class Pipeline(unittest.TestCase):
         planned = ci.platform_crates(workspace, linux)
         self.assertEqual(sorted({name for name in workspace if ci.matcher(linux["roots"])(name)} - planned), [],
                          "every crate the Linux roots name is planned there")
-        self.assertTrue({"recorder-linux", "recorder-metrics", "recorder-replay", "recorder-sizes"} <= planned)
+        self.assertTrue({"recorder-linux", "recorder-metrics", "recorder-replay", "recorder-sizes", "recorder-oracle"} <= planned)
+        built = ci.library_reach(ci.platform_graph(workspace, linux), {"recorder-linux"})
+        self.assertTrue({"recorder-oracle", "collector-output", "collector-politics"} <= built)
         windows = {"inputshim", "recorder", "recorder-app", "recorder-derived", "recorder-movement-oracle",
-                   "recorder-oracle", "recorder-platform", "engine-dlc", "engine-governance-tests", "engine-mutations"}
-        windows |= {name for name in workspace if name.startswith(("collector", "recorder-oracle-"))} - {"collector-output", "collector-primitives"}
+                   "recorder-platform", "engine-dlc", "engine-governance-tests", "engine-mutations",
+                   "collector", "collector-capture", "collector-hooks", "collector-session"}
         self.assertEqual(sorted(windows - set(workspace)), [], "the Windows crates named are workspace crates")
-        self.assertEqual(sorted(windows & planned), [])
+        self.assertEqual(sorted(windows & (planned | built)), [])
         jobs = [job for job in pipeline.jobs if job.platform == "linux"]
         definitions = {job.name: job.definition for job in pipeline.jobs}
         for path, expected in (("crates/app-shell/src/instance.rs", ["app-shell"]), ("crates/recorder-app/src/main.rs", None)):

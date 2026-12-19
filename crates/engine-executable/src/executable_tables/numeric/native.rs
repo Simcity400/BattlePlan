@@ -173,7 +173,10 @@ fn callbacks(file: &[u8], properties: &mut Vec<NumericProperty>) -> io::Result<(
     Ok(())
 }
 
-pub(super) fn decode(file: &[u8], layout: elf::CodeLayout) -> io::Result<NumericTables> {
+pub(in crate::executable_tables) fn decode(
+    file: &[u8],
+    layout: elf::CodeLayout,
+) -> io::Result<NumericTables> {
     let mut properties = Vec::new();
     for scope in NumericScope::ALL {
         scoped(file, layout, scope, &mut properties)?;

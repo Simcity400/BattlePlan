@@ -12,7 +12,7 @@ use std::{
     io,
 };
 
-mod native;
+pub(super) mod native;
 
 const DISPATCHER_TEXT: (usize, u64) = (29, 0x962d_6ca5_bde6_e20d);
 const CALLBACK_TYPE: u64 = 0xccac_759a_1467_1f98;
@@ -84,12 +84,6 @@ struct Registry {
 }
 
 impl NumericTables {
-    pub(super) fn decode_native(file: &[u8], identity: &crate::build::ExecutableIdentity) -> io::Result<Self> {
-        let layout = super::elf::CodeLayout::for_build(identity)
-            .ok_or_else(|| invalid("native numeric property dispatch is unverified for this executable"))?;
-        native::decode(file, layout)
-    }
-
     pub fn content_digest(&self) -> [u8; 32] {
         let mut digest = Sha256::new();
         for property in &self.properties {

@@ -70,8 +70,15 @@ impl KeywordTables {
         let names = names?;
         let modifiers = resolve_modifiers(&names, &reduce_modifier_groups(&assignments?)?)?;
 
-        let checks = check_names(&names, &modifiers, Some(identity));
+        let checks = check_names(&names, &modifiers, keyword_digest(Some(identity)));
+        Ok(Self::from_rows(names, modifiers, checks))
+    }
 
+    fn from_rows(
+        names: Vec<(u32, String)>,
+        modifiers: Vec<(u32, String)>,
+        checks: NameChecks,
+    ) -> Self {
         let mut folded = HashMap::with_capacity(names.len());
         let mut installed_names = Vec::with_capacity(names.len());
         for (id, name) in names {
@@ -89,12 +96,12 @@ impl KeywordTables {
             .into_iter()
             .map(|(_, name)| leak_string(name))
             .collect();
-        Ok(Self {
+        Self {
             names: installed_names,
             modifier_names,
             folded,
             checks,
-        })
+        }
     }
 
     pub(super) fn recorded(
@@ -114,7 +121,7 @@ impl KeywordTables {
                     .enumerate()
                     .map(|(key, name)| (key as u32, *name)),
             ),
-            identity,
+            keyword_digest(identity),
         );
         let folded = names
             .iter()
@@ -1010,11 +1017,10 @@ fn reduce_modifier_groups(assignments: &[ModifierAssignment]) -> io::Result<BTre
 fn check_names(
     names: &[(u32, String)],
     modifiers: &[(u32, String)],
-    identity: Option<&ExecutableIdentity>,
+    digest: Option<&str>,
 ) -> NameChecks {
     let keyword_rows = canonical_rows(names);
     let modifier_rows = canonical_rows(modifiers);
-    let digest = keyword_digest(identity);
     let label = if matches!(digest, Some(KEYWORDS_DIGEST_1_20_1 | KEYWORDS_DIGEST_1_20_2)) {
         "registry keywords"
     } else {

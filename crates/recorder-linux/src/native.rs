@@ -19,6 +19,7 @@ use std::{
     os::unix::{fs::MetadataExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -259,11 +260,11 @@ pub struct Recorder {
     pub progress: Progress,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Progress {
     pub last: Option<i32>,
     pub missed_hours: u64,
-    pub commands_interrupted: bool,
+    pub command_failure: Option<Arc<str>>,
 }
 
 pub enum Sample {
@@ -300,8 +301,8 @@ impl Recorder {
                     eprintln!("Native full read kept the end-of-update sample: {reason}");
                 }
             } else {
-                self.observer.lost(self.epoch);
-                self.observer.stop();
+                self.observer
+                    .lost(self.epoch, "Missed the start of the requested game update.");
             }
             drop(boundary);
             return self.commit(hour, false);
@@ -332,9 +333,8 @@ impl Recorder {
             if clock.follows(last) && since.elapsed() < Duration::from_secs(3) {
                 return Ok(Sample::Pending);
             }
-            eprintln!("Native HOI4 missed the hourly boundary. Continuing with snapshot polling.");
-            self.observer.lost(self.epoch);
-            self.observer.stop();
+            self.observer
+                .lost(self.epoch, "Missed the end of a game hour.");
         }
         self.waiting_since = None;
         let observed = self.drain_commands();
@@ -453,7 +453,11 @@ impl Recorder {
             &self.observer,
         )?;
         self.progress.missed_hours += missed;
-        self.progress.commands_interrupted |= !commands_observed;
+        if !commands_observed {
+            self.progress
+                .command_failure
+                .get_or_insert_with(|| self.observer.failure());
+        }
         let hour = clock.row.hour;
         self.progress.last = Some(hour);
         self.history = history;
@@ -469,8 +473,11 @@ impl Recorder {
         let observed = self.epoch.elapsed().as_nanos() as u64;
         if let Some(previous) = &self.previous
             && let Some(journal) = self.journals.get_mut(&previous.campaign)
+            && journal.commands(&self.observer, observed)
         {
-            self.progress.commands_interrupted |= journal.commands(&self.observer, observed);
+            self.progress
+                .command_failure
+                .get_or_insert_with(|| self.observer.failure());
         }
         observed
     }

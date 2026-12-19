@@ -1,6 +1,5 @@
 use super::{
-    ExecutableIdentity, KEYWORDS_DIGEST_1_20_2, KeywordTables, MODIFIERS_DIGEST, canonical_rows,
-    leak_string, resolve_modifiers, validate_keywords, verify_digest,
+    KEYWORDS_DIGEST_1_20_2, KeywordTables, check_names, resolve_modifiers, validate_keywords,
 };
 use crate::executable_tables::elf;
 use std::{collections::BTreeMap, io};
@@ -71,7 +70,7 @@ fn recorder_oracle_native_modifiers_skip_non_call_bytes() {
         (engine_build::NATIVE_1_20_2, 0),
         (engine_build::NATIVE_1_20_2_1, 0xd0),
     ] {
-        let layout = elf::CodeLayout::for_build(&ExecutableIdentity {
+        let layout = elf::CodeLayout::for_build(&engine_build::ExecutableIdentity {
             size: build.exe_size,
             sha256: build.exe_sha256,
         })
@@ -94,30 +93,15 @@ fn recorder_oracle_native_modifiers_skip_non_call_bytes() {
 
 pub(in crate::executable_tables) fn decode(
     file: &[u8],
-    identity: &ExecutableIdentity,
+    layout: elf::CodeLayout,
 ) -> io::Result<KeywordTables> {
-    let layout = elf::CodeLayout::for_build(identity).unwrap_or(elf::CodeLayout::Initial);
     let names = keywords(file, layout)?;
     let modifiers = resolve_modifiers(&names, &modifiers(file, layout)?)?;
-    verify_digest(
-        "native keywords",
-        canonical_rows(&names).as_bytes(),
-        KEYWORDS_DIGEST_1_20_2,
-    )?;
-    verify_digest(
-        "native modifiers",
-        canonical_rows(&modifiers).as_bytes(),
-        MODIFIERS_DIGEST,
-    )?;
-    Ok(KeywordTables::recorded(
-        names
-            .into_iter()
-            .map(|(id, name)| (id, leak_string(name)))
-            .collect(),
-        modifiers
-            .into_iter()
-            .map(|(_, name)| leak_string(name))
-            .collect(),
-        Some(identity),
-    ))
+    let checks = check_names(&names, &modifiers, Some(KEYWORDS_DIGEST_1_20_2));
+    for check in [&checks.registry_keywords, &checks.fixed_modifiers] {
+        if let Err(reason) = check {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, reason.clone()));
+        }
+    }
+    Ok(KeywordTables::from_rows(names, modifiers, checks))
 }
