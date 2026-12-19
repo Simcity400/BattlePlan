@@ -136,10 +136,6 @@ fn lifecycle(o: &Occurrence, hour: i32) -> Vec<TipLine> {
             tips.push(TipLine::text(label, when_text(at)).tone(TipTone::Muted));
         }
     }
-    if let Some(id) = value(&o.cells[ledger::CONTRACT_ID]).exact() {
-        let id = Text::new(id.to_string()).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known);
-        tips.push(TipLine::text("Contract ID", id).tone(TipTone::Muted));
-    }
     tips
 }
 
