@@ -280,6 +280,38 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
 }
 
 #[test]
+fn table_icons_use_more_of_the_row_without_moving_the_label() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family};
+    use widget_table::{Mark, TableBuilder, TableFamily, Who};
+
+    let mut table = TableBuilder::new(0);
+    let item = table.who("item", "Item").pinned().id();
+    table.row("country").who(item, Who::named("Country").art(Art::new("flag-chain/1/AAA", "AAA")));
+    table.row("fuel").who(item, Who::named("Fuel").art(dataset::art::sprite("GFX_fuel", "Fuel")));
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 281.0, 200.0);
+    let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+    let marks = |key: &str| &layout.placed(&key.into()).unwrap().outs[0].marks;
+    let label = |key: &str| marks(key).iter().find_map(|mark| match mark {
+        Mark::Text { origin, .. } => Some(origin.x),
+        _ => None,
+    }).unwrap();
+    let icon = marks("fuel").iter().find_map(|mark| match mark {
+        Mark::TrimmedArt { rect, .. } => Some(rect),
+        _ => None,
+    }).unwrap();
+    assert!(icon.width() > styles.table.flag_w && icon.height() > styles.table.flag_h);
+    assert!(icon.y0 >= 0.0 && icon.y1 <= layout.placed(&"fuel".into()).unwrap().height);
+    assert!(icon.x1 < label("fuel"));
+    assert_eq!(label("fuel"), label("country"));
+}
+
+#[test]
 fn the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_bars::{Bars, BarsBuilder, Mark, Who};

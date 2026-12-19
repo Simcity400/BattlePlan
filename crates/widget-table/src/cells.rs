@@ -576,7 +576,20 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     if let Some(w) = who {
         if let Some(a) = &w.art {
             let (aw, ah, gap) = cc.col.artwork(cc.model, st);
-            x += cc.art(x, aw, ah, a, Field::Art(0), &facts.art) + gap;
+            if !cc.model.spec().media && country.is_none() && !a.is_flag() && !a.handle.is_empty() && a.why_missing().is_none() {
+                // Borrow half the padding on each side without moving the label or changing column fit.
+                let inset = f32::midpoint(gap, 0.0).floor();
+                let width = aw + inset + inset;
+                let height = width.min(cc.height - gap).max(ah);
+                let rect = Rect::from_size(x - inset, cc.mid() - f32::midpoint(height, 0.0), width, height);
+                cc.marks.push(Mark::TrimmedArt { rect, art: a.clone() });
+                if facts.art.iter().any(|(field, _)| *field == Field::Art(0)) {
+                    cc.shown(Field::Art(0), Shown::Missing);
+                }
+            } else {
+                cc.art(x, aw, ah, a, Field::Art(0), &facts.art);
+            }
+            x += aw + gap;
         } else if facts.kind == Kind::Who && w.paint.is_some() {
             let s = st.status_dot;
             let colour = cc.paint(w.paint).map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens));

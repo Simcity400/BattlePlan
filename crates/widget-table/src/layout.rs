@@ -218,6 +218,7 @@ pub enum Mark {
     Hatch { rect: Rect },
     Patch { rect: Rect },
     Art { rect: Rect, art: Art, radius: f32, alone: bool },
+    TrimmedArt { rect: Rect, art: Art },
     Line { from: Point, to: Point, width: f32, colour: Color },
     Sector { centre: Point, radius: f32, angles: (f32, f32), colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },

@@ -36,6 +36,7 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
         Mark::Rule { rect, role } => out.b.rect(key, *rect, &RectStyle::fill(cx.ink(*role))),
         Mark::Hatch { rect } => out.b.hatch(key, *rect, &hatch(cx, cx.radius(RadiusRole::Mark))),
         Mark::Patch { rect } => out.b.hatch(key, *rect, &hatch(cx, 0.0)),
+        Mark::TrimmedArt { rect, art } => trimmed_art(out, key, *rect, art, cx),
         Mark::Art { rect, art: a, radius, alone } => {
             if a.handle.is_empty() {
                 widget_core::art::not_recorded(out, key, *rect, cx);
@@ -84,7 +85,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Rule { .. } => "rule",
         Mark::Hatch { .. } => "hatch",
         Mark::Patch { .. } => "patch",
-        Mark::Art { .. } => "art",
+        Mark::Art { .. } | Mark::TrimmedArt { .. } => "art",
         Mark::Line { .. } => "line",
         Mark::Sector { .. } => "sector",
         Mark::Text { .. } | Mark::Sliding { .. } => "text",
@@ -423,7 +424,7 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject
     let compact = h.height() < st.subject_head_height;
     if !compact && let Some(a) = &subject.art {
         let w = st.subject_art_w.min(room);
-        subject_art(out, key.child("art"), Rect::from_size((x1 - w).round(), top.round(), w, st.subject_art_h), a, cx);
+        trimmed_art(out, key.child("art"), Rect::from_size((x1 - w).round(), top.round(), w, st.subject_art_h), a, cx);
     }
     let sub_style = cx.ty(st.subject_sub_font);
     let name_style = cx.ty(st.subject_name_font);
@@ -462,7 +463,7 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject
     }
 }
 
-fn subject_art(out: &mut Out<TableTarget>, key: Key, rect: Rect, art: &widget_core::Art, cx: &Ctx<'_>) {
+fn trimmed_art(out: &mut Out<TableTarget>, key: Key, rect: Rect, art: &widget_core::Art, cx: &Ctx<'_>) {
     use widget_core::art::{lift, pixels, snapped, trimmed};
     let size = pixels(rect);
     let sprite = cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
