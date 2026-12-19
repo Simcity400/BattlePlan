@@ -30,7 +30,7 @@ content-reader-settings.workspace = true
 dashboard-engine.workspace = true
 dataset.workspace = true
 egui.workspace = true
-egui-winit = { version = "0.36.2", default-features = false, features = ["accesskit", "clipboard"] }
+egui-winit = { version = "0.37.0", default-features = false, features = ["accesskit", "clipboard"] }
 engine-heap.workspace = true
 game-model.workspace = true
 job-priority.workspace = true
@@ -62,7 +62,7 @@ viewer = { path = "../viewer" }
 viewer-game-windows.workspace = true
 viewer-runtime.workspace = true
 views.workspace = true
-wgpu = "30.0.1"
+wgpu = "31.0.1"
 widget-core.workspace = true
 widget-models.workspace = true
 winit.workspace = true

@@ -84,7 +84,7 @@ video-export.workspace = true
 video-plan.workspace = true
 viewer = { path = "../viewer" }
 views.workspace = true
-wgpu = "30.0.1"
+wgpu = "31.0.1"
 widget-bars.workspace = true
 widget-card.workspace = true
 widget-core.workspace = true

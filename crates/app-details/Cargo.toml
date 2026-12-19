@@ -63,7 +63,7 @@ unheld.workspace = true
 viewer-game-windows.workspace = true
 viewer-playback.workspace = true
 views.workspace = true
-wgpu = "30.0.1"
+wgpu = "31.0.1"
 widget-core.workspace = true
 widget-data.workspace = true
 
