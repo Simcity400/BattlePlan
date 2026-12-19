@@ -1,18 +1,22 @@
+use crate::components::Kit;
 use app_base::{
     brand,
     recorder::{Controller, REFRESH, Status, TITLE},
     style,
 };
 use app_state::settings::Settings;
+use chrome_controls::{Availability, Button, Kind, Size};
 use std::process::ExitCode;
 
 pub fn run(
     setup: Result<impl Controller + 'static, String>,
     settings: Settings,
 ) -> Result<ExitCode, String> {
+    let chrome = scene_style::FamilyStyles::at(scene_style::Scale::ONE).chrome;
+    let scale = settings.typography.factor().max(1.0);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([460., 368.])
-        .with_min_inner_size([340., 228.]);
+        .with_inner_size([chrome.recorder_width * scale, chrome.recorder_height * scale])
+        .with_min_inner_size([chrome.recorder_min_width, chrome.recorder_min_height]);
     if let Some(icon) = brand::mark() {
         viewport = viewport.with_icon(egui::IconData {
             rgba: icon.as_raw().to_vec(),
@@ -55,6 +59,7 @@ pub fn run(
             Ok(Box::new(Panel {
                 setup,
                 resume: false,
+                kit: Kit::new(&styled.logical, &styled.logical_styles, look.reduced),
             }))
         }),
     )
@@ -65,17 +70,21 @@ pub fn run(
 struct Panel<T> {
     setup: Result<T, String>,
     resume: bool,
+    kit: Kit,
 }
 
 impl<T: Controller> eframe::App for Panel<T> {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        let frame = egui::Frame::central_panel(ui.style()).inner_margin(20);
+        let kit = &self.kit;
+        let frame = egui::Frame::central_panel(ui.style())
+            .fill(kit.ink(kit.c.overlay_ground))
+            .inner_margin(ui.spacing().window_margin);
         egui::CentralPanel::default().frame(frame).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 10.;
+            ui.spacing_mut().item_spacing.y = kit.c.notice_gap;
             egui::ScrollArea::vertical().show(ui, |ui| match &mut self.setup {
                 Ok(controller) => {
                     ui.ctx().request_repaint_after(REFRESH);
-                    match show(ui, controller.status(), &mut self.resume) {
+                    match show(ui, kit, controller.status(), &mut self.resume) {
                         Some(Action::Launch) => controller.launch(self.resume),
                         Some(Action::Recover) => controller.recover(),
                         Some(Action::Stop) => controller.stop(),
@@ -84,7 +93,9 @@ impl<T: Controller> eframe::App for Panel<T> {
                 }
                 Err(error) => {
                     ui.heading("Recorder unavailable");
-                    ui.collapsing("Details", |ui| ui.monospace(error.as_str()));
+                    egui::CollapsingHeader::new("Details")
+                        .default_open(true)
+                        .show(ui, |ui| ui.monospace(error.as_str()));
                 }
             });
         });
@@ -97,7 +108,7 @@ enum Action {
     Stop,
 }
 
-fn show(ui: &mut egui::Ui, status: Status<'_>, resume: &mut bool) -> Option<Action> {
+fn show(ui: &mut egui::Ui, kit: &Kit, status: Status<'_>, resume: &mut bool) -> Option<Action> {
     let phase = status.phase;
     let title = match (status.running, phase) {
         (true, Some("saving")) => "Saving campaign",
@@ -111,7 +122,7 @@ fn show(ui: &mut egui::Ui, status: Status<'_>, resume: &mut bool) -> Option<Acti
         (false, Some("starting" | "waiting" | "recording" | "saving")) => "Recording interrupted",
         (false, _) => "Record a campaign",
     };
-    ui.heading(title);
+    ui.label(kit.text(title, kit.c.heading_font, kit.c.overlay_ink));
     if let Some(date) = status.date {
         ui.label(format!("Recorded through {date}"));
     }
@@ -125,7 +136,7 @@ fn show(ui: &mut egui::Ui, status: Status<'_>, resume: &mut bool) -> Option<Acti
         let label = egui::RichText::new("Recorder error").color(ui.visuals().error_fg_color);
         ui.collapsing(label, |ui| ui.monospace(problem));
     }
-    let action = if status.running {
+    let (action, label, enabled) = if status.running {
         ui.label("Closing this window keeps the recorder running. Open it again to stop and save.");
         let can_stop =
             !status.stopping && matches!(phase, Some("recording" | "waiting" | "starting"));
@@ -134,26 +145,28 @@ fn show(ui: &mut egui::Ui, status: Status<'_>, resume: &mut bool) -> Option<Acti
         } else {
             "Stop recording"
         };
-        ui.add_enabled(can_stop, egui::Button::new(label))
-            .clicked()
-            .then_some(Action::Stop)
+        (Action::Stop, label, can_stop)
     } else if status.recoverable {
         ui.label("BattlePlan can recover completed hours from the interrupted recording.");
-        ui.button("Recover recording")
-            .clicked()
-            .then_some(Action::Recover)
+        (Action::Recover, "Recover recording", true)
     } else {
         ui.label("Keep Steam open. BattlePlan launches the native game and starts recording when you load a campaign.");
-        ui.checkbox(resume, "Continue last save");
-        ui.button("Launch Hearts of Iron IV")
-            .clicked()
-            .then_some(Action::Launch)
+        let (_, changed) = chrome_controls::switch::switch_row(
+            ui, &kit.c, &kit.tokens, "Continue last save", (*resume).into(), Availability::Open,
+        );
+        if let Some(value) = changed {
+            *resume = value;
+        }
+        (Action::Launch, "Launch Hearts of Iron IV", true)
     };
+    let button = Button::new(Kind::Primary, Size::Small, label)
+        .held(Availability::held_if(!enabled, ""));
+    let clicked = chrome_controls::press(ui, &kit.c, &kit.tokens, kit.density, &button).clicked();
     ui.separator();
     ui.collapsing("Recordings folder", |ui| {
         ui.monospace(status.folder.display().to_string());
     });
     ui.separator();
     ui.label(status.coverage);
-    action
+    (enabled && clicked).then_some(action)
 }
