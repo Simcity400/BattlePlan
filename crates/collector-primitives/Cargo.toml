@@ -18,6 +18,8 @@ engine-sites.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
 serde = { workspace = true, features = ["derive"] }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_System_Performance"] }
 
 [dev-dependencies]

@@ -2,7 +2,7 @@
 desktop, MIME, licence and notice files, and the inventory every package is checked against.
 
 The `.deb` (tools/release_pack_deb.py) and the AppImage (tools/release_pack_appimage.py) carry
-the same replay, Proton recorder and DXC bytes. Each pack writes an inventory of what it meant to place,
+the same replay, native and Proton recorders and DXC bytes. Each pack writes an inventory of what it meant to place,
 from its inputs; each check (tools/release_smoke_deb.py, tools/release_smoke_appimage.py) reads
 the finished package back and compares every path, type, mode, size, SHA-256 and link target
 with that inventory, and the inventory with the approved manifest in packaging/linux.
@@ -28,6 +28,9 @@ SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.]+
 MIME_TYPE = "application/x-battleplan-recording"
 SUMMARY = "Campaign replays and analytics"
 PROTON_FILES = ("battleplan.exe", "battleplan-recorder.exe", "collector.dll")
+NATIVE_RECORDER = "battleplan-linux-recorder"
+APP_HELP = f"the x86-64 Linux battleplan executable with {NATIVE_RECORDER} beside it"
+PACKAGED_ELFS = ("usr/lib/battleplan/battleplan", f"usr/lib/battleplan/{NATIVE_RECORDER}", "usr/lib/battleplan/libdxcompiler.so")
 
 
 class PackError(Exception):
@@ -98,6 +101,16 @@ def elf_x86_64(path, what):
         raise PackError(f"{what} {path} is not built for x86-64")
 
 
+def native_executables(app):
+    app = Path(app)
+    recorder = app.with_name(NATIVE_RECORDER)
+    elf_x86_64(app, "--app")
+    if not recorder.is_file():
+        raise PackError(f"Missing {recorder}. Build the Linux recorder alongside the desktop app.")
+    elf_x86_64(recorder, "Linux recorder")
+    return {"app": app, "recorder": recorder}
+
+
 def proton_files(prebuilt):
     import release_pack_windows as windows
 
@@ -116,8 +129,88 @@ def proton_files(prebuilt):
     return inputs
 
 
+def recording_problems(program, recording, environment):
+    """Read the main branch at its own start hour, including games loaded from a save."""
+    def query(group, command, *args):
+        done = subprocess.run([program, group, command, recording, *args], env=environment, capture_output=True,
+                              text=True, timeout=180)
+        if done.returncode:
+            raise PackError(f"{group} {command} exited {done.returncode}: {(done.stderr or done.stdout)[:400]}")
+        return json.loads(done.stdout)["result"]
+
+    try:
+        branches = query("recording", "branches")
+        main = branches["main"]
+        branch = next((branch for branch in branches["branches"] if branch["number"] == main), None)
+        if branch is None:
+            return [f"{program}: {recording} has no main branch"]
+        hour = branch["start"]["hour"]
+        result = query("data", "read", "world.factories", "--hour", str(hour))
+        if result["branch"] != main or not any(row["hour"] == hour for row in result["readings"]):
+            return [f"{program}: world.factories gave no reading for branch {main} at hour {hour}"]
+    except (OSError, subprocess.TimeoutExpired, KeyError, TypeError, ValueError, PackError) as error:
+        return [f"{program}: could not read {recording}: {error}"]
+    return []
+
+
+def recorder_problems(program, scratch, environment, recording=None):
+    """Check native dispatch and the persistent helper bundle through the packaged CLI, without a game or Steam."""
+    root = scratch / "recorder"
+    game, profile, output = root / "game", root / "profile", root / "my recordings"
+    for folder in (game, profile, output):
+        folder.mkdir(parents=True)
+    (game / "hoi4").write_bytes(b"invalid ELF")
+    env = {key: value for key, value in environment.items() if not key.startswith(("STEAM_", "BATTLEPLAN_"))}
+    env.update(HOME=str(root), XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"),
+               XDG_CACHE_HOME=str(root / "cache"))
+    problems = recording_problems(program, Path(recording).resolve(), env) if recording is not None else []
+    steam = root / "data/Steam"
+    prefix = steam / "steamapps/compatdata/394360"
+    tool = steam / "steamapps/common/Proton test"
+    (prefix / "pfx/dosdevices").mkdir(parents=True)
+    (prefix / "pfx/dosdevices/z:").symlink_to("/")
+    (prefix / "config_info").write_text(f"test\ntest\n{tool}/files/lib\n{steam}\n")
+    tool.mkdir(parents=True)
+    launcher = tool / "proton"
+    launcher.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, sys\n"
+        "print(json.dumps({'schemaVersion': 2, 'ok': True, 'command': 'dev detach', "
+        "'result': {'args': sys.argv[1:], 'shim': os.getenv('BATTLEPLAN_CLI_SHIM')}}))\n"
+    )
+    launcher.chmod(0o755)
+
+    def run(tool_name, *args):
+        done = subprocess.run([program, "dev", tool_name, "--out", output, *args], env=env,
+                              capture_output=True, text=True, timeout=120)
+        try:
+            reply = json.loads(done.stdout.rstrip().split("\n")[-1])
+        except ValueError:
+            raise PackError(f"dev {tool_name} gave no recorder reply: {(done.stderr or done.stdout)[:400]}") from None
+        return done.returncode, reply
+
+    try:
+        status, reply = run("record", "--game-dir", game, "--user-dir", profile, "--confirm")
+        if status != 4 or reply.get("error", {}).get("code") != "recorder.nativeLayout":
+            raise PackError(f"native recorder did not reject invalid game data before launch: {reply}")
+        env["STEAM_COMPAT_DATA_PATH"] = str(prefix)
+        status, reply = run("detach")
+        result = reply.get("result", {})
+        args = result.get("args", [])
+        expected = ["dev", "detach", "--out", "Z:" + str(output).replace("/", "\\")]
+        if status or result.get("shim") != "1" or args[:1] != ["runinprefix"] or args[2:] != expected:
+            raise PackError(f"Proton test launcher received an unexpected command: {reply}")
+        helper = Path(args[1])
+        if helper.name != "battleplan.exe" or not helper.resolve().is_relative_to((root / "cache").resolve()):
+            raise PackError(f"Proton CLI {helper} is outside the persistent cache")
+        proton_files(helper.parent)
+    except (OSError, subprocess.TimeoutExpired, PackError) as error:
+        problems.append(f"{program}: recorder check failed: {error}")
+    return problems
+
+
 def input_origin(name):
-    if name == "app" or name in PROTON_FILES:
+    if name in ("app", "recorder") or name in PROTON_FILES:
         return "build"
     return {"dxc": "pin", "icon": "repository", "licence": "repository"}.get(name, "generated")
 

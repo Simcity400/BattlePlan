@@ -34,6 +34,11 @@ pub fn compare(
     let mut complete = report.attempt("ProductionLines", |report| {
         compare_lines(frame, saved, links, report)
     });
+    if daily_read(frame, TableId::ProductionLines) {
+        complete &= report.attempt("CountryProductionModifiers", |report| {
+            compare_producer_modifiers(frame, &saved.production, links, report)
+        });
+    }
     if daily_read(frame, TableId::ProductionLineModifiers) {
         complete &= report.attempt("ProductionLineModifiers", |report| {
             compare_modifiers(frame, &saved.production, links, report)
@@ -228,6 +233,50 @@ fn compare_design_templates(
         return Err(invalid("design discount demanded country absent"));
     }
     report.compared("DesignCountryTemplates", actual.len());
+    Ok(())
+}
+
+fn compare_producer_modifiers(
+    frame: &DecodedFrame,
+    saved: &production::Pack,
+    links: &BTreeMap<u32, &CountryRow>,
+    report: &mut Report,
+) -> io::Result<()> {
+    let countries = saved
+        .countries
+        .as_ref()
+        .ok_or_else(|| invalid("save lacks production country roster"))?;
+    let mut producers = BTreeSet::new();
+    for (tag, country) in report.canonical_countries(countries) {
+        let production = country
+            .production
+            .as_ref()
+            .ok_or_else(|| invalid("saved country lacks production"))?;
+        if !production.lines.is_empty() {
+            producers.insert(tag.as_slice());
+        }
+    }
+    let rows = complete::<tables::CountryProductionModifiers>(frame)?;
+    for row in rows {
+        let tag = required_country_tag(row.country, links)?;
+        if !producers.remove(tag) {
+            report.difference(format!("country production modifiers {tag:?}"), "present", "absent");
+        }
+        for tree in &row.trees {
+            if !tree.failure.is_empty() {
+                return Err(invalid(format!(
+                    "production modifier {} for {} unavailable: {}",
+                    tree.key,
+                    String::from_utf8_lossy(tag),
+                    String::from_utf8_lossy(&tree.failure)
+                )));
+            }
+        }
+    }
+    for tag in producers {
+        report.difference(format!("country production modifiers {tag:?}"), "absent", "present");
+    }
+    report.compared("CountryProductionModifiers", rows.len());
     Ok(())
 }
 

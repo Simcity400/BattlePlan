@@ -8,7 +8,6 @@ use replay::campaign::recorded::Recorded;
 const HOURS: i32 = 48;
 const STOPPED_AFTER: usize = 30;
 const LEAST_VALUED: usize = 20;
-const TRUNCATED: u64 = 3;
 
 struct Folder(PathBuf);
 
@@ -95,8 +94,10 @@ fn a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_
     answers_as_never_interrupted(&root.0, &campaign, &recovered);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_session_whose_collector_counted_truncated_hours_says_how_many_and_in_which_tables_when_it_is_finalized() {
+    const TRUNCATED: u64 = 3;
     app_shell::install();
     let root = Folder::new("truncated");
     let output = root.recordings();

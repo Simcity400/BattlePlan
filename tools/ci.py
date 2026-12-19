@@ -68,21 +68,19 @@ LINUX_SHADER_COMPILER = (
     "linux_dxc_2026_07_29.x86_x64/lib/libdxcompiler.so",
     "be01593d3ff635fca6f20b044aa49c777f6409e50a28fb0242a0c87272620b62",
 )
-SHADER_COMPILER_JOB = {"win32": "rust-test", "linux": "rust-linux"}
+TEST_JOB = {"win32": "rust-test", "linux": "rust-linux"}
 RECORDER_BUILD = ("cargo", "build", "-p", "recorder-app", "--bin", "battleplan-recorder")
+LINUX_RECORDER_BUILD = ("cargo", "build", "-p", "recorder-linux", "--bin", "battleplan-linux-recorder")
 RECORDER_DIR_ENV = "BATTLEPLAN_RECORDER_DIR"
 
 
-def builds_recorder(job, crates):
-    """Whether a build of `job` over `crates`, or the cache it restores, builds the recorder app too:
-    the Windows test job's does when it builds app-shell, whose dev tools start it."""
-    return job.name == SHADER_COMPILER_JOB["win32"] and "app-shell" in crates
-
-
-def recorder_build(beside):
-    """The recorder app's build for the target the command `beside` builds for, so the program lands
-    beside the app that command builds."""
-    return [*RECORDER_BUILD, *(beside[beside.index("--target"):][:2] if "--target" in beside else [])]
+def recorder_build(job, crates, beside):
+    """Build the recorder beside the app its tests start. The Windows archive is built on Linux,
+    so the test job selects the binary and the archive command supplies its target."""
+    if "app-shell" not in crates or job.name not in TEST_JOB.values():
+        return None
+    build = LINUX_RECORDER_BUILD if job.name == TEST_JOB["linux"] else RECORDER_BUILD
+    return [*build, *(beside[beside.index("--target"):][:2] if "--target" in beside else [])]
 
 
 def cargo_target_dir(root, env):
@@ -969,7 +967,7 @@ class Runner:
             if report:
                 report.unlink(missing_ok=True)
             loading = set()
-            if not self.local and decision.phase != "build" and SHADER_COMPILER_JOB.get(sys.platform) == job.name:
+            if not self.local and decision.phase != "build" and TEST_JOB.get(sys.platform) == job.name:
                 loading = {name for name in decision.crates if "shader-pipeline" in test_reach(self.crates, {name})}
             extra_env = None
             if loading:
@@ -978,10 +976,13 @@ class Runner:
                 if stage_code != 0:
                     return Outcome(job.name, "fail", f"staging pinned shader compiler failed, exit {stage_code}", time.monotonic() - started, str(log))
                 extra_env = {SHADER_COMPILER_ENV: str(cache)}
-            if not self.local and decision.phase != "test" and builds_recorder(job, decision.crates):
-                build_code = self.execute(recorder_build(command), log)
+            if not self.local and decision.phase != "test" and (build := recorder_build(job, decision.crates, command)):
+                build_code = self.execute(build, log)
                 if build_code != 0:
-                    return Outcome(job.name, "fail", f"building battleplan-recorder.exe, which app-shell's dev tools start, failed, exit {build_code}", time.monotonic() - started, str(log))
+                    binary = build[build.index("--bin") + 1]
+                    if job.name == TEST_JOB["win32"]:
+                        binary += ".exe"
+                    return Outcome(job.name, "fail", f"building {binary}, which app-shell's dev tools start, failed, exit {build_code}", time.monotonic() - started, str(log))
             if extra_env:
                 code = self.execute(expand(command, values), log, extra_env=extra_env)
             else:
@@ -1491,7 +1492,7 @@ def rust_unchanged(source, pipeline, jobs):
 def warm(name, target, github_output=None):
     """Fills a target folder for the cache `name`: runs the `warm` command of each job that
     restores it, one after another, a test job's once for each of its `test_shapes`, then the
-    recorder app's build where its legs build it first (`builds_recorder`), and, when
+    recorder app's build where its legs build it first (`recorder_build`), and, when
     all succeed, prunes the units none of them used and names HEAD as the commit the folder was
     built from. A failed build saves nothing: its folder mixes units rebuilt at HEAD with the
     commit it named before. A folder that neither a Rust input nor a definition of those jobs
@@ -1517,8 +1518,8 @@ def warm(name, target, github_output=None):
                 shapes = test_shapes(job, job_graph(crates, pipeline, job), names)
                 print(f"warming {job.name}: {', '.join(f'{shape[0]} alone' if len(shape) == 1 else f'{len(shape)} crates together' for shape in shapes)}", flush=True)
             commands = [job.warm if shape is None else expand(job.warm, {"packages": [arg for name in shape for arg in ("-p", name)]}) for shape in shapes]
-            if builds_recorder(job, names):
-                commands.append(recorder_build(job.warm))
+            if build := recorder_build(job, names, job.warm):
+                commands.append(build)
             for command in commands:
                 if tuple(command[:2]) == ("cargo", "metadata"):
                     code = subprocess.run(scheduled_command(command), cwd=ROOT, stdout=subprocess.DEVNULL,
@@ -1533,7 +1534,7 @@ def warm(name, target, github_output=None):
                     break
             if code:
                 break
-        if code == 0 and SHADER_COMPILER_JOB.get(sys.platform) == name:
+        if code == 0 and TEST_JOB.get(sys.platform) == name:
             with tempfile.NamedTemporaryFile(prefix="dxc-", suffix=".log", delete=False) as tmp:
                 dxc_log = Path(tmp.name)
             try:

@@ -5,7 +5,6 @@ use std::time::UNIX_EPOCH;
 
 pub mod map;
 pub mod recorder;
-#[cfg(windows)]
 pub mod recovery;
 pub mod rich;
 

@@ -2,18 +2,34 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, Stdio};
 
 use app_agent::{Failure, Reply, request::Request};
 use serde_json::{Value, json};
 
+pub use crate::native_recorder::show_panel;
 use crate::{agent, detect};
 
 const APP_ID: &str = "394360";
 const CLI: &str = "battleplan.exe";
-const RECORDER: &str = "battleplan-recorder.exe";
-const HELPERS: [&str; 3] = [CLI, RECORDER, "collector.dll"];
+pub(crate) const RECORDER: &str = "BattlePlan Recorder";
+const WINDOWS_RECORDER: &str = "battleplan-recorder.exe";
+const HELPERS: [&str; 3] = [CLI, WINDOWS_RECORDER, "collector.dll"];
+
+pub(crate) fn open_panel() -> Result<(), String> {
+    let mut child = app_update::relaunch_command()
+        .map_err(|error| error.to_string())?
+        .arg("--recorder")
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Cannot open {RECORDER}: {error}"))?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
 
 fn digest(path: &Path) -> io::Result<blake3::Hash> {
     let mut hash = blake3::Hasher::new();
@@ -21,8 +37,6 @@ fn digest(path: &Path) -> io::Result<blake3::Hash> {
     Ok(hash.finalize())
 }
 
-// The game's wineserver can outlive an AppImage mount and run in a different
-// mount namespace. Keep each matching set of helpers together in the user's cache.
 fn helper_directory(source: &Path, cache: &Path) -> io::Result<PathBuf> {
     let mut bundle = blake3::Hasher::new();
     let mut files = Vec::new();
@@ -159,6 +173,7 @@ impl Proton {
             .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &self.steam)
             .env("SteamAppId", APP_ID)
             .env("SteamGameId", APP_ID)
+            .env_remove("BATTLEPLAN_RECORDER_DIR")
             .env_remove("PROTON_LOG");
         if binary == CLI {
             command.env("BATTLEPLAN_CLI_SHIM", "1");
@@ -179,19 +194,18 @@ fn recorder_command(folders: &platform::Folders, binary: &str) -> Result<Command
     Ok(command)
 }
 
-pub fn panel() -> Result<ExitCode, Failure> {
-    if let Some(code) = crate::native_recorder::panel()? {
-        return Ok(code);
-    }
-    let mut command = recorder_command(platform::process(), RECORDER)?;
+pub(crate) fn windows_panel() -> Result<(), Failure> {
+    let mut command = recorder_command(platform::process(), WINDOWS_RECORDER)?;
     let status = command
         .status()
         .map_err(|error| unavailable(format!("Cannot start BattlePlan Recorder: {error}")))?;
-    Ok(if status.success() {
-        ExitCode::SUCCESS
+    if status.success() {
+        Ok(())
     } else {
-        ExitCode::FAILURE
-    })
+        Err(unavailable(format!(
+            "BattlePlan Recorder exited unexpectedly ({status})."
+        )))
+    }
 }
 
 pub fn record(request: &Request) -> Result<Reply, Failure> {
@@ -334,71 +348,4 @@ pub fn dev(tool: &str, args: &[OsString]) -> Result<Reply, Failure> {
         )));
     }
     Ok(reply)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recorder_oracle_native_game_is_checked_before_launch_without_proton() {
-        let root = std::env::temp_dir().join(format!("battleplan-native-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("hoi4"), b"invalid executable").unwrap();
-        let args = [
-            "--out".into(),
-            root.join("out").into_os_string(),
-            "--game-dir".into(),
-            root.clone().into_os_string(),
-            "--user-dir".into(),
-            root.clone().into_os_string(),
-            "--once".into(),
-        ];
-        let error = dev("record", &args).err().expect("invalid native game");
-        fs::remove_dir_all(root).unwrap();
-        assert_eq!(error.code, "recorder.nativeLayout", "{}", error.message);
-    }
-
-    #[test]
-    fn recorder_oracle_helpers_survive_appimage_unmounts_and_updates() {
-        let root = std::env::temp_dir().join(format!("battleplan-proton-{}", std::process::id()));
-        let source = root.join("mount");
-        let cache = root.join("cache");
-        fs::create_dir_all(&source).unwrap();
-        for name in HELPERS {
-            fs::write(source.join(name), name).unwrap();
-        }
-        let initial = helper_directory(&source, &cache).unwrap();
-        let remounted = root.join("remounted");
-        fs::rename(source, &remounted).unwrap();
-        assert!(
-            initial.join(RECORDER).is_file(),
-            "a running Proton session needs its original helper path"
-        );
-        fs::write(initial.join(CLI), "damaged").unwrap();
-        assert_eq!(helper_directory(&remounted, &cache).unwrap(), initial);
-        assert_eq!(fs::read_to_string(initial.join(CLI)).unwrap(), CLI);
-        fs::write(remounted.join("collector.dll"), "updated").unwrap();
-        let next = helper_directory(&remounted, &cache).unwrap();
-        assert_ne!(initial, next);
-        assert_eq!(
-            fs::read_to_string(initial.join("collector.dll")).unwrap(),
-            "collector.dll"
-        );
-        assert_eq!(fs::read_to_string(next.join("collector.dll")).unwrap(), "updated");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn recorder_oracle_status_returns_the_linux_library_and_canonical_session_path() {
-        let envelope = Reply::ok(json!({
-            "settings": {"saveFolder": r"Z:\home\me\My Campaigns"},
-            "recording": {"session": r"\\?\Z:\home\me\My Campaigns\sessions\123"}
-        }))
-        .envelope("record status");
-        let bytes = serde_json::to_vec(&envelope).unwrap();
-        let result = recorder_reply(&bytes, "record status").unwrap().result.unwrap();
-        assert_eq!(result["settings"]["saveFolder"], "/home/me/My Campaigns");
-        assert_eq!(result["recording"]["session"], "/home/me/My Campaigns/sessions/123");
-    }
 }

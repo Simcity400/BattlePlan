@@ -17,6 +17,7 @@ use super::{
 };
 use crate::build::ExecutableIdentity;
 
+pub(super) mod native;
 mod pinned;
 
 const ENTRY_FACTORY: u32 = 8;

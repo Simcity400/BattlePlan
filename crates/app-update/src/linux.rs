@@ -77,16 +77,27 @@ impl Target {
     }
 }
 
-pub fn restart_into_update() -> Result<(), String> {
-    let Some(path) = RELAUNCH.lock().unwrap_or_else(PoisonError::into_inner).take() else {
-        return Ok(());
-    };
-    let mut command = Command::new(&path);
+fn appimage_command(path: &Path) -> Command {
+    let mut command = Command::new(path);
     command.stdin(Stdio::null());
     for variable in APPIMAGE_RUNTIME_VARS {
         command.env_remove(variable);
     }
-    command.spawn().map(drop).map_err(|error| {
+    command
+}
+
+pub fn relaunch_command() -> io::Result<Command> {
+    match Target::current(None) {
+        Target::AppImage(image) => Ok(appimage_command(&image.path)),
+        _ => std::env::current_exe().map(Command::new),
+    }
+}
+
+pub fn restart_into_update() -> Result<(), String> {
+    let Some(path) = RELAUNCH.lock().unwrap_or_else(PoisonError::into_inner).take() else {
+        return Ok(());
+    };
+    appimage_command(&path).spawn().map(drop).map_err(|error| {
         format!("The new AppImage is in place at {}, but it couldn’t be started: {error}", path.display())
     })
 }

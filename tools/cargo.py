@@ -263,23 +263,26 @@ def shader_compiler(args, environ=None):
     return cache
 
 
-def recorder_build(args, environ=None, windows=os.name == "nt"):
-    """The build that puts battleplan-recorder.exe beside the app a Windows test run of app-shell
-    (`test`, `t` or `nextest run`) starts, whose `dev` tools start the recorder, as CI builds it, and
-    the folder it lands in. None
-    when the command runs no such tests or the caller already named the recorder's folder. `main`
-    names that folder once built, so an installed scheduler neither builds it again nor misses it."""
+def recorder_build(args, environ=None, platform=sys.platform):
+    """The command and folder for the recorder app-shell tests start. An installed scheduler can
+    also serve checkouts that predate the Linux recorder, or get a folder from the caller."""
     import ci
     base = os.environ if environ is None else environ
     flags = args[:args.index("--")] if "--" in args else args
     named = option_values(flags, "-p", "--package")
     selects = "app-shell" in named or not named or {"--workspace", "--all"} & set(flags)
     nextest = flags[:1] == ["nextest"] and flags[1:2] in (["run"], ["r"])
-    if not windows or not (nextest or flags[:1] in (["test"], ["t"])) or not selects or ci.RECORDER_DIR_ENV in base:
+    if not (nextest or flags[:1] in (["test"], ["t"])) or not selects or ci.RECORDER_DIR_ENV in base:
+        return None
+    if platform == "win32":
+        recorder = ci.RECORDER_BUILD
+    elif platform == "linux" and hasattr(ci, "LINUX_RECORDER_BUILD"):
+        recorder = ci.LINUX_RECORDER_BUILD
+    else:
         return None
     option = "--cargo-profile" if nextest else "--profile"
     chosen = profile(flags, option)
-    build = [*ci.RECORDER_BUILD[1:], *([] if chosen == "dev" else ["--profile", chosen])]
+    build = [*recorder[1:], *([] if chosen == "dev" else ["--profile", chosen])]
     return build, (ci.cargo_target_dir(ci.ROOT, base) / profile_folder(flags, option)).resolve()
 
 

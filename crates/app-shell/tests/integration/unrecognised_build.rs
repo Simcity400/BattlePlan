@@ -317,6 +317,28 @@ fn an_unrecognised_build_that_verifies_every_part_loads_the_map_and_withholds_no
     });
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_native_map_warns_only_when_the_installed_executable_differs_from_the_recording() {
+    for (name, changed) in [("native-matched", false), ("native-changed", true)] {
+        let session = Session::new(name);
+        let recording = session.folder.join("map.battleplan");
+        let game = common::map::world_with(&recording, &Variant { install_backed: true, ..Variant::default() });
+        let native = game.game_dir.join("hoi4");
+        std::fs::rename(game.game_dir.join("hoi4.exe"), &native).unwrap();
+        if changed {
+            std::fs::write(native, b"synthetic new executable").unwrap();
+        }
+        session.open(&game, &recording);
+        let report = session.loaded(0, &[]);
+        let warning = content_reader_layers::NATIVE_EXECUTABLE_UNPROVEN;
+        let warnings = report["warnings"].as_array().unwrap();
+        let unproven = warnings.iter().any(|value| value.as_str().is_some_and(|line| line.contains(warning)));
+        assert_eq!(unproven, changed, "{name}: {warnings:#?}");
+        unpanicked(&session);
+    }
+}
+
 #[test]
 fn a_recording_without_executable_tables_refuses_the_map_by_the_keyword_table() {
     refused_by_name(

@@ -2,6 +2,7 @@ use replay_data::codec::{Decoder, invalid_static as invalid, put_varint};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+pub mod classes;
 mod codec;
 use codec::{decode_batch, encode_batch, narrow};
 

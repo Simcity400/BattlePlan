@@ -6,6 +6,7 @@ use std::{
     io,
 };
 
+mod native;
 mod owners;
 pub use owners::{Object, Source};
 
@@ -23,6 +24,24 @@ pub enum Target {
     Units(u32),
     Wings(u32),
     Sources(&'static [Source]),
+}
+
+impl Target {
+    pub fn sources(self) -> impl Iterator<Item = Source> {
+        let single = match self {
+            Self::Country(field) => Some(Source::Country(field)),
+            Self::Group(field) => Some(Source::Reference(field, Object::Group)),
+            Self::Unit(field) => Some(Source::Reference(field, Object::Unit)),
+            Self::Units(field) => Some(Source::References(field, Object::Unit)),
+            Self::Wings(field) => Some(Source::References(field, Object::Wing)),
+            Self::Unknown | Self::Sources(_) => None,
+        };
+        let multiple = match self {
+            Self::Sources(sources) => sources,
+            _ => &[],
+        };
+        single.into_iter().chain(multiple.iter().copied())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,6 +65,13 @@ pub struct CommandTables {
 }
 
 impl CommandTables {
+    pub(super) fn decode_native(
+        file: &[u8],
+        identity: &crate::build::ExecutableIdentity,
+    ) -> io::Result<Self> {
+        native::decode(file, identity)
+    }
+
     pub(super) fn recorded(kinds: Vec<Kind>, objects: Vec<(u32, u32)>) -> Self {
         Self { kinds, objects }
     }
@@ -188,7 +214,7 @@ impl CommandTables {
             if !fields.is_empty() {
                 let read = confirmed
                     .entry(slot(image, vtable, permission_slot)?)
-                    .or_insert_with_key(|&check| operand_offsets(image, check));
+                    .or_insert_with_key(|&check| operand_offsets(CommandImage::Windows(image), check));
                 if fields
                     .iter()
                     .any(|&field| read.binary_search(&i64::from(field)).is_err())
@@ -261,19 +287,7 @@ fn hash(bytes: &[u8]) -> u64 {
 }
 
 fn target_fields(target: Target) -> Vec<u32> {
-    match target {
-        Target::Unknown => Vec::new(),
-        Target::Country(field)
-        | Target::Group(field)
-        | Target::Unit(field)
-        | Target::Units(field)
-        | Target::Wings(field) => vec![field],
-        Target::Sources(sources) => sources
-            .iter()
-            .flat_map(|source| source.fields())
-            .flatten()
-            .collect(),
-    }
+    target.sources().flat_map(Source::fields).flatten().collect()
 }
 
 fn target_content(target: Target, digest: &mut Sha256) {
@@ -455,23 +469,53 @@ fn reaches(image: &PeImage, function: u32, target: u32) -> bool {
     false
 }
 
-fn decode(image: &PeImage, rva: u32) -> io::Result<Instruction> {
-    let (_, end) = image
-        .executable_ranges()
-        .iter()
-        .copied()
-        .find(|&(start, end)| (start..end).contains(&rva))
-        .ok_or_else(|| invalid("command code lies outside executable storage"))?;
-    let bytes = image.bytes(rva, (end - rva).min(15) as usize)?;
-    let instruction =
-        Decoder::with_ip(64, bytes, image.base + u64::from(rva), DecoderOptions::NONE).decode();
-    if instruction.is_invalid() {
-        return Err(invalid("command code has an invalid instruction"));
-    }
-    Ok(instruction)
+#[derive(Clone, Copy)]
+enum CommandImage<'a> {
+    Windows(&'a PeImage),
+    Native(&'a [u8]),
 }
 
-fn operand_offsets(image: &PeImage, function: u32) -> Vec<i64> {
+impl CommandImage<'_> {
+    fn receiver(self) -> Register {
+        match self {
+            Self::Windows(_) => Register::RCX,
+            Self::Native(_) => Register::RDI,
+        }
+    }
+
+    fn decode(self, rva: u32) -> io::Result<Instruction> {
+        let (bytes, ip) = match self {
+            Self::Windows(image) => {
+                let (_, end) = image
+                    .executable_ranges()
+                    .iter()
+                    .copied()
+                    .find(|&(start, end)| (start..end).contains(&rva))
+                    .ok_or_else(|| invalid("command code lies outside executable storage"))?;
+                (image.bytes(rva, (end - rva).min(15) as usize)?, image.base + u64::from(rva))
+            }
+            Self::Native(file) => {
+                let bytes = file.get(rva as usize..).ok_or_else(|| invalid("native command code missing"))?;
+                (&bytes[..bytes.len().min(15)], u64::from(rva))
+            }
+        };
+        let instruction = Decoder::with_ip(64, bytes, ip, DecoderOptions::NONE).decode();
+        if instruction.is_invalid() {
+            return Err(invalid("command code has an invalid instruction"));
+        }
+        Ok(instruction)
+    }
+
+    fn branch(self, instruction: &Instruction) -> io::Result<u32> {
+        let target = instruction.near_branch_target();
+        match self {
+            Self::Windows(image) => image.va_to_rva(target),
+            Self::Native(_) => u32::try_from(target).map_err(|_| invalid("native command branch overflow")),
+        }
+    }
+}
+
+fn operand_offsets(image: CommandImage<'_>, function: u32) -> Vec<i64> {
     let mut found = Vec::new();
     let mut budget = CONFIRMATION_BUDGET;
     trace(image, function, 0, true, &mut budget, &mut found);
@@ -481,7 +525,7 @@ fn operand_offsets(image: &PeImage, function: u32) -> Vec<i64> {
 }
 
 fn trace(
-    image: &PeImage,
+    image: CommandImage<'_>,
     start: u32,
     receiver: i64,
     follow: bool,
@@ -489,13 +533,13 @@ fn trace(
     found: &mut Vec<i64>,
 ) {
     let mut initial = [None; 16];
-    initial[Register::RCX.number()] = Some(receiver);
+    initial[image.receiver().number()] = Some(receiver);
     let mut work = vec![(start, initial)];
     let mut seen = HashSet::new();
     while let Some((mut at, mut state)) = work.pop() {
         while *budget > 0 && seen.insert(at) {
             *budget -= 1;
-            let Ok(instruction) = decode(image, at) else {
+            let Ok(instruction) = image.decode(at) else {
                 break;
             };
             at += instruction.len() as u32;
@@ -507,14 +551,14 @@ fn trace(
                     break;
                 }
                 FlowControl::UnconditionalBranch => {
-                    let Ok(target) = branch(image, &instruction) else {
+                    let Ok(target) = image.branch(&instruction) else {
                         break;
                     };
                     at = target;
                     continue;
                 }
                 FlowControl::ConditionalBranch => {
-                    if let Ok(target) = branch(image, &instruction) {
+                    if let Ok(target) = image.branch(&instruction) {
                         work.push((target, state));
                     }
                     continue;
@@ -522,8 +566,8 @@ fn trace(
                 FlowControl::Call | FlowControl::IndirectCall => {
                     if follow
                         && instruction.op0_kind() == OpKind::NearBranch64
-                        && let Some(receiver) = state[Register::RCX.number()]
-                        && let Ok(target) = branch(image, &instruction)
+                        && let Some(receiver) = state[image.receiver().number()]
+                        && let Ok(target) = image.branch(&instruction)
                     {
                         trace(image, target, receiver, false, budget, found);
                     }
@@ -538,6 +582,10 @@ fn trace(
                     ] {
                         state[register.number()] = None;
                     }
+                    if matches!(image, CommandImage::Native(_)) {
+                        state[Register::RDI.number()] = None;
+                        state[Register::RSI.number()] = None;
+                    }
                     continue;
                 }
                 _ => {}
@@ -545,10 +593,6 @@ fn trace(
             track(&instruction, &mut state, found);
         }
     }
-}
-
-fn branch(image: &PeImage, instruction: &Instruction) -> io::Result<u32> {
-    image.va_to_rva(instruction.near_branch_target())
 }
 
 fn memory_offset(instruction: &Instruction, state: &[Option<i64>; 16]) -> Option<i64> {
@@ -693,7 +737,12 @@ mod tests {
     #[test]
     fn operand_offsets_follow_the_receiver_into_one_call_and_forget_it_after() {
         let image = image();
-        assert_eq!(operand_offsets(&image, CALLER), [0x10, 0x18, 0x40]);
+        assert_eq!(operand_offsets(CommandImage::Windows(&image), CALLER), [0x10, 0x18, 0x40]);
+        let native = [
+            0x48, 0x8d, 0x77, 0x24, 0x48, 0x83, 0xc7, 0x28, 0xe8, 0x04, 0x00, 0x00, 0x00,
+            0x8b, 0x46, 0x10, 0xc3, 0x8b, 0x47, 0x08, 0xc3,
+        ];
+        assert_eq!(operand_offsets(CommandImage::Native(&native), 0), [0x24, 0x28, 0x30]);
     }
 
     #[test]

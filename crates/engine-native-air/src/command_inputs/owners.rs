@@ -573,24 +573,13 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         player: i32,
         actor_country: u32,
     ) -> Result<Resolution, &'static str> {
-        let source = match target {
-            Target::Unknown => return Ok(Resolution::Unknown),
-            Target::Country(offset) => Source::Country(offset),
-            Target::Group(offset) => Source::Reference(offset, Object::Group),
-            Target::Unit(offset) => Source::Reference(offset, Object::Unit),
-            Target::Units(offset) => Source::References(offset, Object::Unit),
-            Target::Wings(offset) => Source::References(offset, Object::Wing),
-            Target::Sources(sources) => {
-                for &source in sources {
-                    let result = self.source(command, source, player, actor_country)?;
-                    if result != Resolution::Unknown {
-                        return Ok(result);
-                    }
-                }
-                return Ok(Resolution::Unknown);
+        for source in target.sources() {
+            let result = self.source(command, source, player, actor_country)?;
+            if result != Resolution::Unknown {
+                return Ok(result);
             }
-        };
-        self.source(command, source, player, actor_country)
+        }
+        Ok(Resolution::Unknown)
     }
 }
 

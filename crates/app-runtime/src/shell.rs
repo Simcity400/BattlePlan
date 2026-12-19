@@ -522,7 +522,6 @@ pub enum Done {
     Fonts(Option<Arc<scene_text::Catalogue>>),
     LastResortFonts,
     PickedRecording { path: Option<PathBuf>, replace_failed: Option<(Role, PathBuf)> },
-    #[cfg(windows)]
     RecorderPanel(Result<(), String>),
     Detected(crate::detect::Detected),
     Chosen { job: Option<app_state::files::Job> },

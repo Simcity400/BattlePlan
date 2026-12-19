@@ -8,6 +8,7 @@ use std::io;
 
 mod combat_log;
 pub use combat_log::*;
+pub mod observer_projection;
 mod economy_construction;
 pub use economy_construction::*;
 mod equipment_destruction;

@@ -579,26 +579,32 @@ class Routing(unittest.TestCase):
             self.assertEqual(cargo.main(["clippy", "-p", "app-shell"]), 0)
             self.assertEqual(seen, [(["clippy", "-p", "app-shell"], None)])
 
-    def test_a_windows_test_run_of_the_app_builds_the_recorder_its_dev_tools_start(self):
+    def test_a_test_run_of_the_app_builds_the_recorder_its_dev_tools_start(self):
         import ci
         build = list(ci.RECORDER_BUILD[1:])
         target = {"CARGO_TARGET_DIR": "somewhere"}
         debug, release = (Path("somewhere") / "debug").resolve(), (Path("somewhere") / "release").resolve()
-        self.assertEqual(cargo.recorder_build(["test", "-p", "app-shell", "--", "dev_finalize"], target, windows=True), (build, debug))
-        self.assertEqual(cargo.recorder_build(["test", "--package=app-shell", "--release"], target, windows=True), ([*build, "--profile", "release"], release))
-        self.assertEqual(cargo.recorder_build(["test", "--workspace"], target, windows=True), (build, debug))
-        self.assertEqual(cargo.recorder_build(["test"], target, windows=True), (build, debug))
-        self.assertEqual(cargo.recorder_build(["t", "-p", "app-shell", "a_recorder_stopped"], target, windows=True), (build, debug))
-        self.assertEqual(cargo.recorder_build(["nextest", "run", "--profile", "hosted", "-p", "app-shell", "a_recorder_stopped"], target, windows=True),
-                         (build, debug), "nextest's --profile picks its runner's settings, not the target folder")
-        self.assertEqual(cargo.recorder_build(["nextest", "r", "--cargo-profile", "release", "-p", "app-shell"], target, windows=True),
-                         ([*build, "--profile", "release"], release))
-        self.assertEqual(cargo.recorder_build(["nextest", "run", "--workspace", "--release"], target, windows=True), ([*build, "--profile", "release"], release))
-        self.assertIsNone(cargo.recorder_build(["nextest", "list", "-p", "app-shell"], target, windows=True))
-        for args, environ, windows in [(["test", "-p", "app-shell"], target, False), (["test", "-p", "dataset", "--", "-p", "app-shell"], target, True),
-                                       (["clippy", "-p", "app-shell"], target, True), (["test", "-p", "app-shell"], {ci.RECORDER_DIR_ENV: "named"}, True)]:
-            with self.subTest(args=args, environ=environ, windows=windows):
-                self.assertIsNone(cargo.recorder_build(args, environ, windows=windows))
+        linux = ["build", "-p", "recorder-linux", "--bin", "battleplan-linux-recorder"]
+        for platform, expected in (("win32", build), ("linux", linux)):
+            with self.subTest(platform=platform):
+                def run(args, env=target):
+                    return cargo.recorder_build(args, env, platform=platform)
+
+                self.assertEqual(run(["test", "-p", "app-shell", "--", "dev_finalize"]), (expected, debug))
+                self.assertEqual(run(["test", "--package=app-shell", "--release"]), ([*expected, "--profile", "release"], release))
+                self.assertEqual(run(["test", "--workspace"]), (expected, debug))
+                self.assertEqual(run(["test"]), (expected, debug))
+                self.assertEqual(run(["t", "-p", "app-shell", "a_recorder_stopped"]), (expected, debug))
+                self.assertEqual(run(["nextest", "run", "--profile", "hosted", "-p", "app-shell", "a_recorder_stopped"]),
+                                 (expected, debug), "nextest's --profile picks its runner's settings, not the target folder")
+                self.assertEqual(run(["nextest", "r", "--cargo-profile", "release", "-p", "app-shell"]),
+                                 ([*expected, "--profile", "release"], release))
+                self.assertEqual(run(["nextest", "run", "--workspace", "--release"]), ([*expected, "--profile", "release"], release))
+                self.assertIsNone(run(["nextest", "list", "-p", "app-shell"]))
+                self.assertIsNone(run(["test", "-p", "dataset", "--", "-p", "app-shell"]))
+                self.assertIsNone(run(["clippy", "-p", "app-shell"]))
+                self.assertIsNone(run(["test", "-p", "app-shell"], {ci.RECORDER_DIR_ENV: "named"}))
+        self.assertIsNone(cargo.recorder_build(["test", "-p", "app-shell"], target, platform="darwin"))
 
     def test_the_recorder_is_built_once_before_the_tests_and_its_folder_reaches_an_installed_scheduler(self):
         import ci
@@ -609,7 +615,7 @@ class Routing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": folder, cargo.STATIC_TESTS_ENV: "1"}), \
                 mock.patch.object(cargo, "shader_compiler", return_value=None), \
-                mock.patch.object(cargo, "recorder_build", lambda args: real(args, windows=True)), \
+                mock.patch.object(cargo, "recorder_build", lambda args: real(args, platform="win32")), \
                 mock.patch.object(cargo, "git_directory", return_value=Path(folder)), \
                 mock.patch.object(cargo, "load_installed", return_value=older):
             os.environ.pop(ci.RECORDER_DIR_ENV, None)

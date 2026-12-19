@@ -1,8 +1,10 @@
 use super::output_continuity::OutputMap;
 use super::output_continuity::{self, Progress, Reasons, State};
 pub use super::output_continuity::{Receipt, holds_publication};
-use crate::line_output::{Drained, Entry, OutputKind};
-use crate::table_conversion::unavailable;
+#[cfg(any(windows, test))]
+use crate::line_output::Drained;
+use crate::line_output::{Entry, OutputKind};
+use crate::unavailable;
 use engine_allocation::{owned_vec, reserve, reserve_exact, reserve_map};
 use engine_native::cproduction_status::equipment_line::KIND_SHIP_REFIT;
 use replay_data::{
@@ -28,6 +30,7 @@ pub struct Observation;
 impl output_continuity::Observation for Observation {
     type Entry = Entry;
     const ASSEMBLED_BY_SPOOL: &'static str = ASSEMBLED_BY_SPOOL;
+    #[cfg(windows)]
     /// # Safety
     /// Only the admitted hour's sole observer boundary (or an isolated test holding
     /// `line_output::test_lock()`) may drain the live line-output interval once while its storage
@@ -336,6 +339,7 @@ fn add(lines: &mut OutputMap<Line>, entry: &Entry, hour: i32) {
         .spent
         .zip(spent)
         .and_then(|(total, value)| total.checked_add(value));
+    #[cfg(windows)]
     if output.spent.is_some() && spent.is_some() && next.is_none() {
         crate::line_output::refuse_spending("production line spent_raw cumulative overflow");
     }
@@ -398,9 +402,8 @@ mod tests {
     }
 
     fn frame(epoch: u64, first: u64, entries: &[Entry]) -> Captured {
-        let mut captured = Captured::with_capacities(&Capacities::default());
         let end = first + entries.len() as u64;
-        captured.set_drained_for_test(
+        Captured::from_entries(
             Ok(Drained {
                 epoch,
                 first,
@@ -408,9 +411,8 @@ mod tests {
                 copied: entries.len(),
                 pending: entries.len(),
             }),
-            entries,
-        );
-        captured
+            entries.to_vec(),
+        )
     }
 
     fn assemble(
@@ -796,8 +798,19 @@ mod tests {
     #[test]
     fn lost_ticks_withhold_the_table_until_the_next_branch_resets_it() {
         let lines = [(LINE_A, TANK, ORG)];
+        let short = Captured::from_entries(
+            Ok(Drained {
+                epoch: 1,
+                first: 11,
+                cursor: 12,
+                copied: 1,
+                pending: 1,
+            }),
+            Vec::new(),
+        );
         for (broken, expected) in [
             (frame(1, 12, &[]), "production ticks were lost"),
+            (short, "output drain bounds do not match its owned entries"),
             (
                 frame(2, 11, &[]),
                 "the production line observation restarted",

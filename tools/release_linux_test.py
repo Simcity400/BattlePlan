@@ -32,6 +32,8 @@ class Fixture(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.app = stand_in_elf(self.root / "battleplan")
+        self.recorder = stand_in_elf(self.root / "battleplan-linux-recorder")
+        self.recorder.write_bytes(self.recorder.read_bytes() + b"recorder")
         self.prebuilt = create_synthetic_prebuilt(self.root / "prebuilt", "0.2.0", "Nightly")
         self.dxc = stand_in_elf(self.root / "libdxcompiler.so")
         digest = rl.sha256_file(self.dxc)
@@ -72,6 +74,20 @@ class Versions(unittest.TestCase):
 
 
 class Inputs(Fixture):
+    def test_the_packaged_cli_reads_the_recorded_start_of_the_main_branch(self):
+        recording = self.root / "FRA 1936.battleplan"
+        first = 60759371
+        branches = {"main": 4, "branches": [{"number": 3, "start": {"hour": 91}}, {"number": 4, "start": {"hour": first}}]}
+        def response(result):
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"ok": True, "result": result}))
+
+        read = {"branch": 4, "readings": [{"hour": first, "rows": [["FRA"]]}]}
+        with mock.patch.object(rl.subprocess, "run", side_effect=[response(branches), response(read)]) as launch:
+            self.assertEqual(rl.recording_problems(self.app, recording, {}), [])
+            self.assertEqual(launch.call_args.args[0], [self.app, "data", "read", recording, "world.factories", "--hour", str(first)])
+        with mock.patch.object(rl.subprocess, "run", side_effect=[response(branches), response({"branch": 4, "readings": []})]):
+            self.assertIn(str(first), str(rl.recording_problems(self.app, recording, {})))
+
     def test_only_a_64_bit_x86_64_elf_is_taken_as_the_program(self):
         rl.elf_x86_64(self.app, "--app")
         for name, path in (("arm", stand_in_elf(self.root / "arm", machine=0xB7)), ("32-bit", stand_in_elf(self.root / "x86", width=1)),
@@ -135,6 +151,14 @@ class Inputs(Fixture):
 
 
 class Debian(Fixture):
+    def test_a_missing_or_foreign_native_recorder_stops_the_pack(self):
+        self.recorder.unlink()
+        with self.assertRaisesRegex(rl.PackError, "battleplan-linux-recorder"):
+            self.pack_deb("missing")
+        stand_in_elf(self.recorder, machine=0xB7)
+        with self.assertRaisesRegex(rl.PackError, "battleplan-linux-recorder.*x86-64"):
+            self.pack_deb("foreign")
+
     def test_a_missing_or_mislabelled_proton_collector_stops_the_pack(self):
         collector = self.prebuilt / "collector.dll"
         collector.unlink()
@@ -149,6 +173,8 @@ class Debian(Fixture):
         self.assertEqual(deb.name, "battleplan_0.2.0~nightly.20261202.5_amd64.deb")
         self.assertEqual(sorted(path.name for path in deb.parent.iterdir()), sorted([deb.name, inventory.name]))
         document, entries = rl.read_inventory(inventory)
+        recorder = next(entry for entry in entries if entry.path == "usr/lib/battleplan/battleplan-linux-recorder")
+        self.assertEqual((recorder.mode, recorder.origin, recorder.sha256), ("0755", "build", rl.sha256_file(self.recorder)))
         for name in ("battleplan.exe", "battleplan-recorder.exe", "collector.dll"):
             helper = next(entry for entry in entries if entry.path == f"usr/lib/battleplan/proton/{name}")
             self.assertEqual((helper.origin, helper.sha256), ("build", rl.sha256_file(self.prebuilt / name)))
@@ -225,9 +251,11 @@ class AppImage(Fixture):
     def test_the_appdir_manifest_matches_the_debian_bytes_it_shares(self):
         deb = {entry["from"]: entry for entry in rl.load_manifest(pack_deb.MANIFEST)["entries"] if "from" in entry}
         image = rl.load_manifest(pack_appimage.MANIFEST)
-        self.assertEqual(len(image["entries"]), 11)
+        self.assertEqual(len(image["entries"]), 12)
+        self.assertEqual(next(entry["path"] for entry in image["entries"] if entry.get("from") == "recorder"),
+                         "usr/lib/battleplan/battleplan-linux-recorder")
         for entry in image["entries"]:
-            if entry.get("from") in ("dxc", "icon", "app", "battleplan.exe", "battleplan-recorder.exe", "collector.dll"):
+            if entry.get("from") in ("dxc", "icon", "app", "recorder", *rl.PROTON_FILES):
                 self.assertEqual({key: entry.get(key) for key in ("mode", "size", "sha256")},
                                  {key: deb[entry["from"]].get(key) for key in ("mode", "size", "sha256")})
         run = next(entry for entry in image["entries"] if entry["path"] == "AppRun")

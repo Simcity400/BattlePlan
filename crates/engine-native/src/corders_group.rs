@@ -50,6 +50,7 @@ pub const SIZE: usize = 0x230;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00c3_f480);
 
 mod counter_tooltips;
+pub use counter_tooltips::hq_deployment_days;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Root {

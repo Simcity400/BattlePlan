@@ -604,7 +604,7 @@ fn developer() -> Vec<Command> {
         dev("dev detach", "Asks a standalone recorder writing into --out to stop and save.", UNSTABLE, "dev detach --out C:\\captures\\run1"),
         dev("dev refresh", "Asks a standalone recorder writing into --out to refresh its content.", UNSTABLE, "dev refresh --out C:\\captures\\run1"),
         dev("dev finalize", "Finalizes a standalone session's spool into recordings in --out.", UNSTABLE, "dev finalize C:\\captures\\run1\\session-7 --out C:\\captures\\run1"),
-        dev("dev inspect", "Prints a recording's raw header, identity, sessions and runs (or characters with --characters --hour --branch).", UNSTABLE, "dev inspect spain.battleplan"),
+        dev("dev inspect", "Prints a recording's header, identity, sessions and runs. Use --coverage for hourly table coverage as JSON lines or --characters with --hour and --branch for characters.", UNSTABLE, "dev inspect spain.battleplan"),
         dev("dev commands", "Prints the player commands a recording holds.", UNSTABLE, "dev commands spain.battleplan"),
         dev("dev features", "Prints the spool journal features this build writes.", UNSTABLE, "dev features"),
         dev("dev clock", "Reads the game's clock read-only as JSON lines, one per line read on stdin.", UNSTABLE, "dev clock --pid 1234"),
@@ -1226,7 +1226,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             runs: Runs::Here,
             args: vec![CONFIRM, Arg::switch("discard", "throw the unsaved recording away (also needs --confirm)"), Arg::flag("timeout", Kind::Number, "seconds to wait for the stop (default 60)")],
             actions: &[],
-            result: || obj(&[("recorder", s()), ("discarded", boolean()), ("recording?", any()), ("phase?", s())]),
+            result: || obj(&[("recorder", s()), ("discarded", boolean()), ("recording?", any()), ("phase?", s()), ("missedHours?", int())]),
             errors: &[
                 ("confirm.required", Class::Refused, "stopping needs --confirm; ask the user first"),
                 ("recorder.notRunning", Class::Unavailable, "the tray app isn't running"),

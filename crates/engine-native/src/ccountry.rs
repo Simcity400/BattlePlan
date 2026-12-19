@@ -2398,7 +2398,7 @@ fn movement_capital_area(
 }
 
 #[derive(Clone, Copy)]
-struct MovementHash {
+pub struct MovementHash {
     data: usize,
     mask: u32,
     sentinel: usize,
@@ -2425,6 +2425,10 @@ impl MovementHash {
                 movement_field::<u8>(memory, object, 0x38)? as usize,
             )
         };
+        Self::from_header(data, mask, max_probe, wide)
+    }
+
+    pub fn from_header(data: usize, mask: i32, max_probe: usize, wide: bool) -> Result<Self, &'static str> {
         if mask < 0 || !(mask as u32 + 1).is_power_of_two() || data == 0 {
             return Err("movement supply hash header invalid");
         }
@@ -2440,7 +2444,7 @@ impl MovementHash {
         })
     }
 
-    fn lookup(&self, memory: &impl Memory, key: u32) -> Result<Option<i64>, &'static str> {
+    pub fn lookup(&self, memory: &impl Memory, key: u32) -> Result<Option<i64>, &'static str> {
         let mut hash = (key ^ (key >> 16)).wrapping_mul(0x045d_9f3b);
         hash = (hash ^ (hash >> 16)).wrapping_mul(0x045d_9f3b);
         let index = ((hash ^ (hash >> 16)) & self.mask) as usize;

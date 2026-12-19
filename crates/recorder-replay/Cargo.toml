@@ -34,35 +34,17 @@ engine-allocation.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 recording.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 content-reader-key-names.workspace = true
-content-reader-layers.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-engine-air-history.workspace = true
-engine-deployment.workspace = true
-engine-events.workspace = true
-engine-executable.workspace = true
-engine-focus.workspace = true
-engine-fuel.workspace = true
-engine-native.workspace = true
-engine-native-air.workspace = true
-engine-native-memory.workspace = true
-engine-native-parts.workspace = true
-engine-native-politics.workspace = true
-engine-occupation.workspace = true
-engine-projects.workspace = true
-engine-research.workspace = true
-engine-resources.workspace = true
-engine-sites.workspace = true
-engine-stability.workspace = true
-libc.workspace = true
-rayon.workspace = true
-sha2.workspace = true
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+content-reader-layers = { workspace = true, features = ["recording"] }
+content-reader-map.workspace = true
+content-reader-parser.workspace = true
+content-reader-script.workspace = true
+content-reader-defines.workspace = true
+content-reader-politics.workspace = true
+content-reader-scripted-localisation.workspace = true
 
 [lints]
 workspace = true

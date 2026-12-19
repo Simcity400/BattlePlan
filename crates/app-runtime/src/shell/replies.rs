@@ -157,9 +157,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             }
         }
         Done::PickedRecording { path: None, .. } => {}
-        #[cfg(windows)]
         Done::RecorderPanel(Ok(())) => shell.act(AppEvent::Notice(NoticeEvent::End(About::Fact(crate::recorder_launch::RECORDER.into())))),
-        #[cfg(windows)]
         Done::RecorderPanel(Err(why)) => shell.post(About::Fact(crate::recorder_launch::RECORDER.into()), why, Dismissal::ByUser),
         Done::Forgotten(Ok(())) => {}
         Done::Forgotten(Err(why)) => shell.post(About::Fact(BACKDROP_IMAGE.into()), why, Dismissal::ByUser),

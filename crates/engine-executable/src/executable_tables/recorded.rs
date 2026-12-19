@@ -381,12 +381,12 @@ fn numeric_out(out: &mut Out, table: &numeric::NumericTables) {
                 out.u32(handler_rva);
             }
             numeric::NumericIdentity::Callback {
-                vtable_rva,
+                registration_rva,
                 value_reader_rva,
                 input_reader_rva,
             } => {
                 out.u8(1);
-                out.u32(vtable_rva);
+                out.u32(registration_rva);
                 out.u32(value_reader_rva);
                 out.u32(input_reader_rva);
             }
@@ -411,7 +411,7 @@ fn numeric_in(input: &mut In) -> io::Result<numeric::NumericTables> {
                     handler_rva: input.u32()?,
                 },
                 1 => numeric::NumericIdentity::Callback {
-                    vtable_rva: input.u32()?,
+                    registration_rva: input.u32()?,
                     value_reader_rva: input.u32()?,
                     input_reader_rva: input.u32()?,
                 },

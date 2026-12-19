@@ -89,7 +89,7 @@ def squashfs(appdir, out, settings, epoch, mksquashfs):
 def pack(args):
     manifest = rl.load_manifest(args.manifest)
     rl.semver(args.version)
-    rl.elf_x86_64(args.app, "--app")
+    executables = rl.native_executables(args.app)
     problems = runtime_problems(args.runtime, manifest["runtime"])
     if problems:
         raise rl.PackError("\n".join(problems))
@@ -104,7 +104,7 @@ def pack(args):
                   "files": notice["files"]} for notice in manifest["runtime"]["notices"]]
         inputs = {
             **rl.proton_files(args.prebuilt_dir),
-            "app": Path(args.app),
+            **executables,
             "dxc": rl.dxc_library(work / "libdxcompiler.so", args.dxc_archive, args.dxc_library),
             "icon": rl.PACKAGING / "battleplan.png",
             "desktop": rl.stage_generated(work, "battleplan.desktop", rl.desktop_entry("AppRun")),
@@ -138,7 +138,7 @@ def pack(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--version", required=True)
-    parser.add_argument("--app", required=True, type=Path, help="the release battleplan executable for x86_64-unknown-linux-gnu")
+    parser.add_argument("--app", required=True, type=Path, help=rl.APP_HELP)
     parser.add_argument("--prebuilt-dir", required=True, type=Path, help="Windows binaries from this build for Proton")
     parser.add_argument("--dxc-archive", type=Path, help="the pinned Linux DXC release archive")
     parser.add_argument("--dxc-library", type=Path, help="libdxcompiler.so already extracted from that archive")

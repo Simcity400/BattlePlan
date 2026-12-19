@@ -1,6 +1,8 @@
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, io::{self, Read}};
 
+pub mod linux;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Build {
     pub version: &'static str,
@@ -18,6 +20,15 @@ pub const NATIVE_1_20_2: Build = Build {
     exe_sha256: [
         0x3c, 0x0b, 0x4f, 0x5c, 0x3f, 0xe7, 0x64, 0xe1, 0xd2, 0xfa, 0x7b, 0x9e, 0xa2, 0x04, 0x00, 0x63,
         0x79, 0xda, 0x5f, 0x26, 0x8e, 0xd7, 0xe4, 0x2d, 0x76, 0xc5, 0x33, 0x7b, 0x2d, 0xb4, 0x93, 0x4b,
+    ],
+};
+
+pub const NATIVE_1_20_2_1: Build = Build {
+    version: "1.20.2.1",
+    exe_size: 72_663_240,
+    exe_sha256: [
+        0xa8, 0x1f, 0x82, 0x33, 0x1a, 0x2b, 0x3a, 0x46, 0xe8, 0xd4, 0x75, 0x46, 0xde, 0xad, 0xff, 0xbc,
+        0x5f, 0x4f, 0xdb, 0x49, 0x90, 0xdf, 0xb3, 0xcc, 0xe7, 0xfe, 0x14, 0x58, 0x9e, 0xd7, 0xe2, 0x97,
     ],
 };
 
@@ -95,8 +106,12 @@ impl ExecutableIdentity {
         POSTERN_1_20_2.iter().any(|build| build.matches(self))
     }
 
+    pub fn native_postern_1_20_2(&self) -> bool {
+        linux::CodeLayout::for_build(self).is_some()
+    }
+
     pub fn recognised(&self) -> bool {
-        CURRENT_BUILD.matches(self) || PINNED_BUILD.matches(self) || NATIVE_1_20_2.matches(self)
+        CURRENT_BUILD.matches(self) || PINNED_BUILD.matches(self) || self.native_postern_1_20_2()
     }
 
     pub fn warning(&self, version: Option<&str>) -> Option<String> {
@@ -193,7 +208,7 @@ mod tests {
 
     #[test]
     fn current_and_reference_builds_require_the_exact_executable() {
-        for build in [BUILD_1_19_5, BUILD_1_20_2_1, NATIVE_1_20_2] {
+        for build in [BUILD_1_19_5, BUILD_1_20_2_1, NATIVE_1_20_2, NATIVE_1_20_2_1] {
             let mut identity = ExecutableIdentity {
                 size: build.exe_size,
                 sha256: build.exe_sha256,
@@ -220,7 +235,12 @@ mod tests {
             identity.sha256[0] ^= 1;
             assert!(!identity.postern_1_20_2());
         }
-        for build in [BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1, NATIVE_1_20_2] {
+        for build in [NATIVE_1_20_2, NATIVE_1_20_2_1] {
+            let identity = ExecutableIdentity { size: build.exe_size, sha256: build.exe_sha256 };
+            assert!(identity.native_postern_1_20_2());
+            assert!(!identity.postern_1_20_2());
+        }
+        for build in [BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1] {
             assert!(!ExecutableIdentity { size: build.exe_size, sha256: build.exe_sha256 }.postern_1_20_2());
         }
     }

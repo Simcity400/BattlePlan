@@ -315,17 +315,21 @@ pub fn resolve_linux(
     handle: u64,
 ) -> Result<Option<usize>, &'static str> {
     const LOW_ROOTS: Rva = Rva(0x45be338);
+    const MID_ROOT: Rva = Rva(0x45be330);
+    const HIGH_ROOT: Rva = Rva(0x45be328);
     const STATIC_EMPTY: Rva = Rva(0x45be690);
     if handle == 0 {
         return Ok(None);
     }
     let kind = handle as u32;
-    if kind >= LOW_ROOT_COUNT {
-        return Err("unsupported native reference type");
+    let root = if kind < LOW_ROOT_COUNT {
+        image.at(LOW_ROOTS).and_then(|address| address.checked_add(kind as usize * 8))
+    } else if kind < MID_TYPE_LIMIT {
+        image.at(MID_ROOT)
+    } else {
+        image.at(HIGH_ROOT)
     }
-    let root = image.at(LOW_ROOTS)
-        .and_then(|address| address.checked_add(kind as usize * 8))
-        .ok_or("native reference root overflow")?;
+    .ok_or("native reference root overflow")?;
     let Some(header) = read_table(memory, root, 0, || image.at(STATIC_EMPTY))? else {
         return Ok(None);
     };

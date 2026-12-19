@@ -861,7 +861,7 @@ pub fn modified_base(base: i64, ace: i64, country: i64) -> i64 {
         .wrapping_mul(base)
         / P
 }
-fn ace_count_factor(count: i32, numerator: i64, cap: i64) -> i64 {
+pub fn ace_count_factor(count: i32, numerator: i64, cap: i64) -> i64 {
     let denominator = i64::from(count).wrapping_mul(P);
     if denominator != 0
         && (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd
@@ -871,7 +871,7 @@ fn ace_count_factor(count: i32, numerator: i64, cap: i64) -> i64 {
         SENTINEL.min(cap)
     }
 }
-fn ace_term(raw: i64, count: i64, owner: i64) -> i64 {
+pub fn ace_term(raw: i64, count: i64, owner: i64) -> i64 {
     (raw.wrapping_mul(count) / P).wrapping_mul(P.wrapping_add(owner)) / P
 }
 pub fn current_term(modified: i64, weight: i64, mission_cost: i64) -> i64 {
@@ -889,13 +889,13 @@ fn capacity_gate(planes: i32, capacity: i32, threshold: i64) -> bool {
         threshold <= i64::from(planes).wrapping_mul(10_000_000_000) / denominator
     }
 }
-fn province_forecast(vector: [i64; 3], coefficients: [i64; 3], subtract: i64, scale: i64) -> i64 {
+pub fn province_forecast(vector: [i64; 3], coefficients: [i64; 3], subtract: i64, scale: i64) -> i64 {
     let value = (coefficients[0].wrapping_mul(vector[0]) / P)
         .wrapping_add(coefficients[2].wrapping_mul(vector[2]) / P)
         .wrapping_add(coefficients[1].wrapping_mul(vector[1]) / P);
     (value.wrapping_sub(subtract).wrapping_mul(scale) / P).clamp(0, P)
 }
-fn region_average(sum: i64, count: u32) -> i64 {
+pub fn region_average(sum: i64, count: u32) -> i64 {
     let denominator = i64::from(count).wrapping_mul(P);
     if denominator != 0 && (sum as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd
     {
@@ -904,7 +904,7 @@ fn region_average(sum: i64, count: u32) -> i64 {
         SENTINEL
     }
 }
-fn period_term(amount: i64, mode: u8, nights: u8) -> i64 {
+pub fn period_term(amount: i64, mode: u8, nights: u8) -> i64 {
     let nights = i64::from(nights);
     let count = if mode == 0 {
         FORECAST_HOURS as i64 - nights

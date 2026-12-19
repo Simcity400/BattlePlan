@@ -356,7 +356,6 @@ pub enum Act {
     PickFolder(Folder),
     PickRecording { replace_failed: Option<Role> },
     UpdateAndReopen(Role),
-    #[cfg(windows)]
     OpenRecorder,
     DetectFolders,
     PickTheme,

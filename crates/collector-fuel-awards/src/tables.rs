@@ -1,8 +1,9 @@
-use crate::{
-    fuel_awards::{self, CompactEntry, CompactPayload, NO_NAME, RootData},
-    output_log::Drained,
-    table_capture::{grow_capacity, grow_vec},
-};
+use crate::entries::{CompactEntry, CompactPayload, NO_NAME, RootData};
+#[cfg(windows)]
+use crate::fuel_awards;
+use collector_primitives::table_capture::Drained;
+#[cfg(windows)]
+use collector_primitives::table_capture::{grow_capacity, grow_vec};
 use engine_allocation::{copy_vec, default_vec, owned_vec, reserve_map};
 use replay_data::{
     BranchId, rows::FuelAwardDay, rows::FuelAwardDayHour, rows::FuelAwardDayRecipient,
@@ -141,8 +142,39 @@ impl Captured {
         Self::with_capacities(&Capacities::default())
     }
     pub fn fail(&mut self, reason: &'static str) {
+        #[cfg(windows)]
         fuel_awards::lost_drain();
         self.drained = Some(Err(reason));
+    }
+    #[cfg(not(windows))]
+    pub fn from_entries(
+        cursor: &mut u64,
+        entries: Vec<crate::fuel_awards::Entry>,
+        names: Vec<u8>,
+    ) -> io::Result<Self> {
+        let mut roots = Vec::new();
+        let mut compact = Vec::new();
+        engine_allocation::reserve(&mut compact, entries.len())?;
+        for entry in entries {
+            compact.push(CompactEntry::from_entry(entry, &mut roots)?);
+        }
+        let first = *cursor;
+        *cursor = first
+            .checked_add(compact.len() as u64)
+            .ok_or_else(|| io::Error::other("fuel award cursor overflow"))?;
+        let drained = Drained {
+            first,
+            cursor: *cursor,
+            pending: compact.len(),
+            copied: compact.len(),
+            ..Default::default()
+        };
+        Ok(Self {
+            entries: compact,
+            roots,
+            drained: Some(Ok((drained, names.len(), names.len()))),
+            names,
+        })
     }
     pub fn with_capacities(capacity: &Capacities) -> Self {
         Self {
@@ -161,6 +193,7 @@ impl Captured {
             + self.roots.capacity() * size_of::<RootData>()
             + self.names.capacity()
     }
+    #[cfg(windows)]
     pub fn grow(&mut self, capacity: &mut Capacities) {
         let (entries, names) = fuel_awards::drained_capacities();
         grow_capacity(&mut capacity.entries, entries);
@@ -172,6 +205,7 @@ impl Captured {
         grow_vec(&mut self.entries, capacity.entries);
         grow_vec(&mut self.names, capacity.names);
     }
+    #[cfg(windows)]
     pub fn drain(&mut self) {
         self.drained = Some(fuel_awards::drain_compact(
             &mut self.entries,

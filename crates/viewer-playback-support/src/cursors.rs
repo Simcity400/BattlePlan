@@ -84,16 +84,18 @@ impl Animated {
                 .map(|&(frame, jiffies)| (frame as usize, f64::from(jiffies) * JIFFY))
                 .collect();
             (animated.frames.into_iter().map(image).collect(), steps)
-        } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("cur")) {
-            (
-                vec![image(content_reader_image::cursor::decode(bytes)?)],
-                vec![(0, f64::INFINITY)],
-            )
         } else {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "unsupported cursor file format",
-            ));
+            let cursor = if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("cur")) {
+                content_reader_image::cursor::decode(bytes)?
+            } else if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+                content_reader_image::cursor::decode_png(bytes)?
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "unsupported cursor file format",
+                ));
+            };
+            (vec![image(cursor)], vec![(0, f64::INFINITY)])
         };
         let period = steps.iter().map(|&(_, seconds)| seconds).sum();
         Ok(Self { frames, steps, period })

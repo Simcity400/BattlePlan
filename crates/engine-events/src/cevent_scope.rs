@@ -60,6 +60,29 @@ pub fn copy_graph(
     nodes: &mut [Node],
     index: &mut [IndexSlot],
 ) -> Graph {
+    use engine_native::cstrategic_region;
+    let layout = Layout {
+        scope: engine_sites::at(base, VTABLE_RVA),
+        region: engine_sites::at(base, cstrategic_region::VTABLE_RVA),
+        region_id: cstrategic_region::ID,
+    };
+    copy_graph_with(memory, layout, root, nodes, index)
+}
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub scope: Option<usize>,
+    pub region: Option<usize>,
+    pub region_id: usize,
+}
+
+pub fn copy_graph_with(
+    memory: &impl engine_native_memory::Memory,
+    layout: Layout,
+    root: usize,
+    nodes: &mut [Node],
+    index: &mut [IndexSlot],
+) -> Graph {
     let mut len = 0;
     let mut required = 1;
     let mut count = 0;
@@ -99,8 +122,7 @@ pub fn copy_graph(
         };
         intern(root, nodes)?;
         let mut discovered = 1;
-        let vtable = engine_sites::at(base, VTABLE_RVA)
-            .ok_or("event scope vtable unreadable or differs")? as u64;
+        let vtable = layout.scope.ok_or("event scope vtable unreadable or differs")? as u64;
         let mut raw_node = [0u8; SIZE];
         while len < discovered {
             let address = nodes[len].address;
@@ -207,15 +229,14 @@ pub fn copy_graph(
             let strategic_region = if region == 0 {
                 None
             } else {
-                use engine_native::cstrategic_region;
-                let vtable = engine_sites::at(base, cstrategic_region::VTABLE_RVA)
+                let vtable = layout.region
                     .ok_or("event scope strategic region vtable unreadable or differs")?;
                 if engine_native_memory::read::<u64>(memory, region) != Some(vtable as u64) {
                     return Err("event scope strategic region vtable unreadable or differs");
                 }
                 Some(
                     region
-                        .checked_add(cstrategic_region::ID)
+                        .checked_add(layout.region_id)
                         .and_then(|at| engine_native_memory::read(memory, at))
                         .ok_or("event scope strategic region identity unreadable")?,
                 )

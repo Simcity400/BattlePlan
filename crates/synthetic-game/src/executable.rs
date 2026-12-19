@@ -334,7 +334,7 @@ impl Executable {
         self.numeric.push(NumericProperty {
             name: leak(name),
             identity: NumericIdentity::Callback {
-                vtable_rva,
+                registration_rva: vtable_rva,
                 value_reader_rva: vtable_rva + 0x10,
                 input_reader_rva: vtable_rva + 0x18,
             },

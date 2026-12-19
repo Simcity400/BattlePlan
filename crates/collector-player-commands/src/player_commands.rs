@@ -9,7 +9,7 @@ use engine_native_memory::{Memory, cpdx_array::Array, memory::LiveMemory, read};
 use engine_native::cgame_state;
 use engine_native_air::command_inputs as native;
 use replay_recording::command_packet::{
-    Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, SPEEDS, Span,
+    Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, SPEEDS, Span, classes,
 };
 use std::{
     borrow::Cow,
@@ -22,8 +22,6 @@ use std::{
         atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence},
     },
 };
-
-mod classes;
 
 const EVENT_ALLOCATION: &str = "command event allocation failed";
 const WORLD_CONTEXT_ALLOCATION: &str = "command world context allocation failed";

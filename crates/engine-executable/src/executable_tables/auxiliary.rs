@@ -18,6 +18,8 @@ use std::{
     io,
 };
 
+mod native;
+
 const CATEGORY_ERROR: Anchor = Anchor {
     what: "the category lookup error",
     text: Hashed {
@@ -246,6 +248,16 @@ pub struct AuxiliaryTables {
 }
 
 impl AuxiliaryTables {
+    pub(super) fn decode_native(
+        file: &[u8],
+        keywords: &KeywordTables,
+        identity: &ExecutableIdentity,
+    ) -> io::Result<Self> {
+        let layout = super::elf::CodeLayout::for_build(identity)
+            .ok_or_else(|| invalid("native equipment, strategy and rule initializers are unverified"))?;
+        Ok(native::decode(file, keywords, layout))
+    }
+
     pub fn content_digest(&self) -> [u8; 32] {
         let mut digest = Sha256::new();
         for (part, text) in self.canonical() {
@@ -365,15 +377,8 @@ impl AuxiliaryTables {
     ) -> io::Result<Self> {
         let build_1_20_2 = identity.postern_1_20_2();
         let anchors = Anchors::find(image);
-        let (equipment_categories, category_names) = match part(EQUIPMENT_CATEGORIES, || {
-            categories(image, &anchors, keywords)
-        }) {
-            Ok((rows, names)) => (Ok(rows), Ok(names)),
-            Err(withheld) => (
-                Err(withheld.clone()),
-                Err(Withheld::new(CATEGORY_NAMES, withheld.reason)),
-            ),
-        };
+        let (equipment_categories, category_names) =
+            category_tables(|| categories(image, &anchors, keywords));
         let strategy = part("AI strategy reader", || ai_dispatchers(image, &anchors));
         let strategy = strategy.map_err(|withheld| withheld.to_string());
         let front_control = part("front-control reader", || front_control(image, &anchors));
@@ -445,6 +450,14 @@ fn category_families(
     for extent in anchors.functions(INVALID_CATEGORY_ERROR)? {
         cases.extend(family_cases(&code(image, extent)?));
     }
+    checked_families(&cases, &designers, keywords)
+}
+
+fn checked_families(
+    cases: &[(u32, u64)],
+    designers: &[u64],
+    keywords: &KeywordTables,
+) -> io::Result<CategoryFamilies> {
     let families = FAMILY_WORDS.map(|word| {
         let masks: BTreeSet<u64> = cases
             .iter()
@@ -773,22 +786,46 @@ fn first_call(image: &PeImage, extent: (u32, u32)) -> io::Result<u32> {
         .ok_or_else(|| invalid("the anchored function calls nothing"))
 }
 
+type CategoryRows = Vec<(u32, u64, &'static str)>;
+type CategoryNames = Vec<(&'static str, u64)>;
+
+fn category_tables(
+    decode: impl FnOnce() -> io::Result<(CategoryRows, CategoryNames)>,
+) -> (Verified<CategoryRows>, Verified<CategoryNames>) {
+    match part(EQUIPMENT_CATEGORIES, decode) {
+        Ok((rows, names)) => (Ok(rows), Ok(names)),
+        Err(withheld) => (
+            Err(withheld.clone()),
+            Err(Withheld::new(CATEGORY_NAMES, withheld.reason)),
+        ),
+    }
+}
+
 fn categories(
     image: &PeImage,
     anchors: &Anchors,
     keywords: &KeywordTables,
-) -> io::Result<(Vec<(u32, u64, &'static str)>, Vec<(&'static str, u64)>)> {
-    let mut dispatch = Dispatch::new(image, first_call(image, anchors.function(CATEGORY_ERROR)?)?)?;
-    let unnamed = dispatch.select(Register::ECX, 0, false)?.result;
+) -> io::Result<(CategoryRows, CategoryNames)> {
+    let dispatch = Dispatch::new(image, first_call(image, anchors.function(CATEGORY_ERROR)?)?)?;
+    categories_from(dispatch, Register::ECX, keywords, None)
+}
+
+fn categories_from(
+    mut dispatch: Dispatch<'_>,
+    input: Register,
+    keywords: &KeywordTables,
+    empty_token: Option<u32>,
+) -> io::Result<(CategoryRows, CategoryNames)> {
+    let unnamed = dispatch.select(input, 0, false)?.result;
     if !unnamed.is_power_of_two() {
         return Err(invalid("the empty token's category is not one bit"));
     }
     let mut rows = Vec::new();
     let mut empty = Vec::new();
     for &(token, name) in &keywords.names {
-        let outcome = dispatch.select(Register::ECX, token, false)?;
+        let outcome = dispatch.select(input, token, false)?;
         match outcome.result {
-            0 if outcome.matched => empty.push(name),
+            0 if empty_token.map_or(outcome.matched, |id| token == id) => empty.push(name),
             0 => {}
             mask if mask == unnamed => {}
             mask => rows.push((token, mask, name)),
@@ -832,21 +869,8 @@ fn stats(
             None
         }
     });
-    let mut dispatch = Dispatch::new(image, sole(selectors, "stat index lookup")?)?;
-    let count = dispatch.select(Register::ECX, 0, false)?.result;
-    let mut indexed = BTreeMap::new();
-    for &(token, name) in &keywords.names {
-        let index = dispatch.select(Register::ECX, token, false)?.result;
-        if index != count && (index > count || indexed.insert(index, name).is_some()) {
-            return Err(invalid("a stat index repeats or exceeds the stat count"));
-        }
-    }
-    if indexed.len() as u64 != count {
-        return Err(invalid(format!(
-            "{} stats are named, but the lookup counts {count}",
-            indexed.len()
-        )));
-    }
+    let dispatch = Dispatch::new(image, sole(selectors, "stat index lookup")?)?;
+    let indexed = stat_names(dispatch, Register::ECX, keywords)?;
     let labels = stat_labels(image, anchors)?;
     let polarity = stat_polarity(image, anchors)?;
     let mut rows = Vec::new();
@@ -870,6 +894,28 @@ fn stats(
         rows[MAX_STRENGTH_FACTOR_NATIVE..].rotate_left(1);
     }
     Ok(rows)
+}
+
+fn stat_names(
+    mut dispatch: Dispatch<'_>,
+    input: Register,
+    keywords: &KeywordTables,
+) -> io::Result<BTreeMap<u64, &'static str>> {
+    let count = dispatch.select(input, 0, false)?.result;
+    let mut indexed = BTreeMap::new();
+    for &(token, name) in &keywords.names {
+        let index = dispatch.select(input, token, false)?.result;
+        if index != count && (index > count || indexed.insert(index, name).is_some()) {
+            return Err(invalid("a stat index repeats or exceeds the stat count"));
+        }
+    }
+    if indexed.len() as u64 != count {
+        return Err(invalid(format!(
+            "{} stats are named, but the lookup counts {count}",
+            indexed.len()
+        )));
+    }
+    Ok(indexed)
 }
 
 fn stat_labels(image: &PeImage, anchors: &Anchors) -> io::Result<u32> {
@@ -1164,9 +1210,17 @@ fn equipment_missions(
     let mut terminal = Instruction::new();
     terminal.set_code(Code::Retnq);
     dispatch.put(join, terminal);
+    equipment_missions_from(dispatch, entry.op0_register(), keywords)
+}
+
+fn equipment_missions_from(
+    mut dispatch: Dispatch<'_>,
+    input: Register,
+    keywords: &KeywordTables,
+) -> io::Result<Vec<(&'static str, u32)>> {
     let mut rows = Vec::new();
     for &(token, name) in &keywords.names {
-        let value = dispatch.select(entry.op0_register(), token, false)?.result as u32;
+        let value = dispatch.select(input, token, false)?.result as u32;
         if value != 0 {
             rows.push((name, value));
         }
@@ -1553,10 +1607,17 @@ fn enum_projection(
     keywords: &KeywordTables,
     entry: u32,
 ) -> io::Result<Vec<(&'static str, u32)>> {
-    let mut dispatch = Dispatch::new(image, entry)?;
+    enum_projection_from(Dispatch::new(image, entry)?, keywords, Register::EDX)
+}
+
+fn enum_projection_from(
+    mut dispatch: Dispatch<'_>,
+    keywords: &KeywordTables,
+    token_register: Register,
+) -> io::Result<Vec<(&'static str, u32)>> {
     let mut rows = Vec::new();
     for &(token, name) in &keywords.names {
-        let writes = dispatch.select(Register::EDX, token, true)?.writes;
+        let writes = dispatch.select(token_register, token, true)?.writes;
         match writes.get(&(OUTPUT + 4)) {
             Some(1) => rows.push((
                 name,
@@ -1578,8 +1639,27 @@ struct Outcome {
     matched: bool,
 }
 
+#[derive(Clone, Copy)]
+enum SelectorImage<'a> {
+    Pe(&'a PeImage),
+    Elf(&'a [u8]),
+}
+
+impl<'a> SelectorImage<'a> {
+    fn bytes(self, address: u64, width: usize) -> io::Result<&'a [u8]> {
+        match self {
+            Self::Pe(image) => image.bytes(image.va_to_rva(address)?, width),
+            Self::Elf(file) => usize::try_from(address)
+                .ok()
+                .and_then(|start| file.get(start..))
+                .and_then(|tail| tail.get(..width))
+                .ok_or_else(|| invalid("selector: jump table outside native image")),
+        }
+    }
+}
+
 struct Dispatch<'a> {
-    image: &'a PeImage,
+    image: SelectorImage<'a>,
     entry: u64,
     start: u64,
     bytes: &'a [u8],
@@ -1593,10 +1673,23 @@ impl<'a> Dispatch<'a> {
             Err(_) => leaf_extent(image, entry)?,
         };
         Ok(Self {
-            image,
+            image: SelectorImage::Pe(image),
             entry: image.base + u64::from(entry),
             start: image.base + u64::from(start),
             bytes: image.bytes(start, (end - start) as usize)?,
+            code: Vec::new(),
+        })
+    }
+
+    fn native(file: &'a [u8], range: std::ops::Range<usize>) -> io::Result<Self> {
+        let start = range.start as u64;
+        Ok(Self {
+            image: SelectorImage::Elf(file),
+            entry: start,
+            start,
+            bytes: file
+                .get(range)
+                .ok_or_else(|| invalid("selector: missing native code"))?,
             code: Vec::new(),
         })
     }
@@ -1634,7 +1727,11 @@ impl<'a> Dispatch<'a> {
         set_register(&mut regs, Register::RSP, STACK)?;
         set_register(&mut regs, input, u64::from(token))?;
         if output {
-            set_register(&mut regs, Register::RCX, OUTPUT)?;
+            let destination = match self.image {
+                SelectorImage::Pe(_) => Register::RCX,
+                SelectorImage::Elf(_) => Register::RDI,
+            };
+            set_register(&mut regs, destination, OUTPUT)?;
         }
         let mut writes = BTreeMap::new();
         let mut matched = false;
@@ -1650,6 +1747,9 @@ impl<'a> Dispatch<'a> {
             let mut next = i.next_ip();
             let read = |operand| operand_value(self.image, &regs, &writes, &i, operand);
             match i.mnemonic() {
+                Mnemonic::Push | Mnemonic::Pop
+                    if matches!(self.image, SelectorImage::Elf(_))
+                        && i.op0_register() == Register::RBP => {}
                 Mnemonic::Mov | Mnemonic::Movzx | Mnemonic::Movsx | Mnemonic::Movsxd => {
                     let mut value = read(1)?;
                     if matches!(i.mnemonic(), Mnemonic::Movsx | Mnemonic::Movsxd) {
@@ -1659,7 +1759,13 @@ impl<'a> Dispatch<'a> {
                         set_register(&mut regs, i.op0_register(), value)?;
                     } else if i.op0_kind() == OpKind::Memory {
                         let address = memory_address(&regs, &i)?;
-                        if address >= self.image.base {
+                        let writable = match self.image {
+                            SelectorImage::Pe(image) => address < image.base,
+                            SelectorImage::Elf(_) => {
+                                output && (OUTPUT..OUTPUT + 8).contains(&address)
+                            }
+                        };
+                        if !writable {
                             return Err(invalid("selector: result writes image storage"));
                         }
                         writes.insert(address, value & mask(operand_width(&i, 0)?));
@@ -1767,7 +1873,7 @@ fn leaf_extent(image: &PeImage, entry: u32) -> io::Result<(u32, u32)> {
 }
 
 fn operand_value(
-    image: &PeImage,
+    image: SelectorImage<'_>,
     regs: &Registers,
     writes: &BTreeMap<u64, u64>,
     i: &Instruction,
@@ -1780,7 +1886,7 @@ fn operand_value(
             if let Some(value) = writes.get(&address) {
                 return Ok(*value & mask(operand_width(i, operand)?));
             }
-            let bytes = image.bytes(image.va_to_rva(address)?, operand_width(i, operand)?)?;
+            let bytes = image.bytes(address, operand_width(i, operand)?)?;
             let mut value = [0; 8];
             value[..bytes.len()].copy_from_slice(bytes);
             Ok(u64::from_le_bytes(value))
@@ -2775,6 +2881,33 @@ mod tests {
             assert_eq!(writes.get(&OUTPUT), Some(&7));
             assert_eq!(writes.get(&(OUTPUT + 4)), Some(&1));
         }
+        let sysv = [
+            0x55, 0x48, 0x89, 0xe5, 0x48, 0x89, 0xf8, 0x89, 0x30, 0xb1, 1, 0x88, 0x48, 4, 0x5d,
+            0xc3,
+        ];
+        let writes = Dispatch::native(&sysv, 0..sysv.len())
+            .unwrap()
+            .select(Register::ESI, 42, true)
+            .unwrap()
+            .writes;
+        assert_eq!(writes.get(&OUTPUT), Some(&42));
+        assert_eq!(writes.get(&(OUTPUT + 4)), Some(&1));
+    }
+
+    #[test]
+    fn native_selector_reads_signed_jump_table_offsets() {
+        let mut code = [
+            0x48, 0x8d, 0x0d, 18, 0, 0, 0, 0x48, 0x63, 0x04, 0xb9, 0x48, 0x01, 0xc8, 0xff, 0xe0,
+            0xb8, 12, 0, 0, 0, 0xc3, 0x31, 0xc0, 0xc3, 0xf7, 0xff, 0xff, 0xff, 0xfd, 0xff, 0xff,
+            0xff,
+        ];
+        let select =
+            |file: &[u8], token| Dispatch::native(file, 0..25)?.select(Register::EDI, token, false);
+        assert_eq!(select(&code, 0).unwrap().result, 12);
+        assert_eq!(select(&code, 1).unwrap().result, 0);
+        assert!(select(&code, 2).is_err());
+        code[25..29].copy_from_slice(&0_i32.to_le_bytes());
+        assert!(select(&code, 0).is_err());
     }
 
     #[test]

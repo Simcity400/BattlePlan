@@ -255,7 +255,20 @@ impl Store {
         output: &mut Output,
         take: Option<[u64; 2]>,
     ) -> Result<Counts, &'static str> {
-        let result = self.capture_inner(memory, base, rows, pointers, take);
+        let vtable = engine_sites::at(base, ccontroller_area::VTABLE_RVA);
+        self.capture_located(memory, vtable, rows, pointers, output, take)
+    }
+
+    pub fn capture_located(
+        &mut self,
+        memory: &impl Memory,
+        vtable: Option<usize>,
+        rows: &mut [cprovince::Row],
+        pointers: &[Pointers],
+        output: &mut Output,
+        take: Option<[u64; 2]>,
+    ) -> Result<Counts, &'static str> {
+        let result = self.capture_inner(memory, vtable, rows, pointers, take);
         self.marks.clear();
         let result = result.and_then(|counts| {
             self.publish(rows, output)?;
@@ -277,7 +290,7 @@ impl Store {
     fn capture_inner(
         &mut self,
         memory: &impl Memory,
-        base: usize,
+        vtable: Option<usize>,
         rows: &[cprovince::Row],
         pointers: &[Pointers],
         take: Option<[u64; 2]>,
@@ -289,9 +302,9 @@ impl Store {
         let mut counts = Counts::default();
         let eligible = !self.force_full && take.is_some() && take == self.epochs;
         self.force_full = false;
-        let carried = eligible && self.carry(memory, base, rows, pointers, &mut counts)?;
+        let carried = eligible && self.carry(memory, vtable, rows, pointers, &mut counts)?;
         if !carried {
-            self.full(memory, base, rows, pointers, &mut counts)?;
+            self.full(memory, vtable, rows, pointers, &mut counts)?;
         }
         self.epochs = take;
         Ok(counts)
@@ -300,7 +313,7 @@ impl Store {
     fn full(
         &mut self,
         memory: &impl Memory,
-        base: usize,
+        vtable: Option<usize>,
         rows: &[cprovince::Row],
         pointers: &[Pointers],
         counts: &mut Counts,
@@ -313,7 +326,7 @@ impl Store {
         self.group_owners()?;
         for at in 0..self.areas.len() {
             let label = self.areas[at].label;
-            let first = self.read_area(memory, base, at)?;
+            let first = self.read_area(memory, vtable, at)?;
             if self.areas[at].failure.is_none() && first != Some(label) {
                 self.areas[at].failure =
                     Some("controller area first member is not its smallest linked province");
@@ -420,7 +433,7 @@ impl Store {
     fn carry(
         &mut self,
         memory: &impl Memory,
-        base: usize,
+        vtable: Option<usize>,
         rows: &[cprovince::Row],
         pointers: &[Pointers],
         counts: &mut Counts,
@@ -520,7 +533,7 @@ impl Store {
                 continue;
             };
             let before = self.areas[at].label;
-            let Some(first) = self.read_area(memory, base, at)? else {
+            let Some(first) = self.read_area(memory, vtable, at)? else {
                 return Ok(false);
             };
             counts.read += 1;
@@ -593,7 +606,7 @@ impl Store {
     fn read_area(
         &mut self,
         memory: &impl Memory,
-        base: usize,
+        expected: Option<usize>,
         at: usize,
     ) -> Result<Option<u32>, &'static str> {
         let Self {
@@ -618,8 +631,7 @@ impl Store {
             [pointer, members, contacts],
             &mut [&mut vtable, &mut fields, &mut header],
         );
-        let expected = engine_sites::at(base, ccontroller_area::VTABLE_RVA).map(|v| v as u64);
-        if copied < 1 || Some(u64::from_le_bytes(vtable)) != expected {
+        if copied < 1 || Some(u64::from_le_bytes(vtable)) != expected.map(|v| v as u64) {
             area.failure = Some("controller area type unreadable or unsupported");
             return Ok(None);
         }

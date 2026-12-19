@@ -1,14 +1,20 @@
 
-use collector_hooks::hook;
-use collector_primitives::world_lifetime;
-use collector_observers::output_log;
-use collector_primitives::country_slots as country_scale;
-use collector_primitives::raw_memory;
-use collector_primitives::table_capture;
-#[cfg(feature = "callback_profile")]
+#[cfg(all(windows, feature = "callback_profile"))]
 use collector_status::status;
-use collector_timing::hook_timing;
+#[cfg(windows)]
+use {
+    collector_hooks::hook,
+    collector_observers::output_log,
+    collector_primitives::{country_slots as country_scale, raw_memory, table_capture, world_lifetime},
+    collector_timing::hook_timing,
+};
 
+mod entries;
+#[cfg(not(windows))]
+pub mod fuel_awards {
+    pub use crate::entries::Entry;
+}
+#[cfg(windows)]
 pub mod fuel_awards;
 pub mod tables;
 
@@ -17,7 +23,7 @@ pub mod tables;
 static TEST_ALLOCATOR: collector_test_support::FailingAllocator =
     collector_test_support::FailingAllocator;
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[used]
 #[unsafe(link_section = ".CRT$XCU")]
 static TEST_THREAD_STACK: unsafe extern "C" fn() = collector_test_support::reserve_test_stack;
