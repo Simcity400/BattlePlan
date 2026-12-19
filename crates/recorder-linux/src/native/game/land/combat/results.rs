@@ -25,6 +25,7 @@ pub(in crate::native) struct LandResults {
     prepared: Option<Result<Pending>>,
     pending: Option<Pending>,
     results: Vec<LandCombatResultsRow>,
+    history_tail: usize,
     history_hour: Option<i32>,
     observers: Vec<CombatLogObserverRow>,
     edges: edges::Edges,
@@ -44,18 +45,6 @@ struct Pending {
 }
 
 impl LandResults {
-    pub(in crate::native) fn begin(&mut self, game: &Game, state: usize) {
-        if self.state != 0
-            || game
-                .site(CURRENT_GAME)
-                .and_then(|site| game.pointer(site, 0))
-                != Ok(state)
-        {
-            self.fail("native land result interval changed game");
-        }
-        self.state = state;
-    }
-
     pub(in crate::native) fn fail(&mut self, reason: &'static str) {
         self.failure.get_or_insert(reason);
         self.lost = self.lost.saturating_add(1);
@@ -65,10 +54,8 @@ impl LandResults {
         self.pending.is_some()
     }
 
-    pub(in crate::native) fn border_pending(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|pending| pending.row.border_war)
+    pub(in crate::native) fn clear_prepared(&mut self) {
+        self.prepared = None;
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -90,7 +77,7 @@ impl LandResults {
         let result = self
             .prepared
             .take()
-            .unwrap_or(Err("native land result participants missing"))
+            .unwrap_or_else(|| Pending::read(game, self.state, regs.rbx as usize, false))
             .and_then(|pending| pending.before(game, regs.rdi as usize, regs.rsp));
         match result {
             Ok(pending) => self.pending = Some(pending),

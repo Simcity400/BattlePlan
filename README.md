@@ -37,7 +37,7 @@ You need your own copy of HOI4 to record and to see the map and game artwork. Yo
 
 Choose your game, user folder and recordings folder in BattlePlan. Recordings default to `$XDG_DATA_HOME/battleplan/captures`, usually `~/.local/share/battleplan/captures`. Choose **Record my campaign** on the welcome screen, **Open BattlePlan Recorder** in the sidebar, or run `battleplan --recorder`. For the AppImage, use its filename in place of `battleplan` or `battleplan-cli`. Open **Archive** in the Linux app to watch the result.
 
-#### Native Linux game preview
+#### Native Linux game
 
 BattlePlan launches the native `hoi4` executable directly. On Ubuntu 24.04, the game needs the 64-bit packages `libx11-6`, `libopengl0`, `libglx0`, `libglu1-mesa` and `libatomic1` on the host, even if it already runs in Steam.
 
@@ -46,7 +46,7 @@ BattlePlan launches the native `hoi4` executable directly. On Ubuntu 24.04, the 
 3. Wait for the first recorded date in the panel before unpausing. You can check progress with `battleplan-cli record status`. Closing the panel keeps recording.
 4. Choose **Stop and save** to keep playing, or exit the game. After an interruption, use **Recover recording** to save completed hours.
 
-The native preview supports the x86-64 Linux builds of Operation Postern 1.20.2.0 and 1.20.2.1. Both Linux packages include a collector that runs with your ordinary permissions. It installs temporary hooks in the game process BattlePlan launches to capture events between hourly reads. **Stop and save** disables the hooks. They stay inactive in memory until you exit the game.
+BattlePlan supports the x86-64 Linux builds of Operation Postern 1.20.2.0 and 1.20.2.1. Both Linux packages include a collector that runs with your ordinary permissions. It installs temporary hooks in the game process BattlePlan launches to capture events between hourly reads. **Stop and save** disables the hooks. They stay inactive in memory until you exit the game.
 
 BattlePlan checks the loaded content against your chosen playset. Each time you load a campaign, the first recorded hour establishes a starting point and has partial event history. The panel and `battleplan-cli record status` report interruptions and missed hours. Use `battleplan-cli dev inspect "your recording.battleplan" --coverage` for details by table and hour.
 

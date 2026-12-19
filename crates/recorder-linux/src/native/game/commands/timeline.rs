@@ -199,7 +199,15 @@ impl Timing {
             Update::Check(mode) => self.check_mode(now, mode),
             Update::Command(command) => self.command(now, command),
             Update::Choice(choice) => self.choices.observe(choice),
-            Update::EventBoundary { hour, produced, status, presentations } => {
+            Update::EventBoundary {
+                hour,
+                at_entry,
+                damage,
+                produced,
+                status,
+                presentations,
+            } => {
+                self.building_damage.observe(hour, at_entry, *damage);
                 self.market.boundary(hour);
                 self.choices.boundary(hour, produced, status, presentations);
             }
@@ -244,7 +252,6 @@ impl Timing {
             Update::LandResults(batch) => self.land_results.observe(*batch),
             Update::Engagements(batch) => self.land_results.engagements.observe(batch),
             Update::AirLosses(batch) => self.air_losses.observe(*batch),
-            Update::BuildingDamage(batch) => self.building_damage.observe(*batch),
             Update::MapEvents(batch) => {
                 self.map_events = Some(if self.map_events.is_some() {
                     Err("multiple native map intervals before the next sample")

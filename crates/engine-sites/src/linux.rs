@@ -56,13 +56,9 @@ pub const HOURLY_COMBAT_END: Rva = Rva(0x20fa6fc);
 pub const COMBAT_ATTACK: Rva = Rva(0x1c195ec);
 pub const COMBAT_ATTACK_RETURN: Rva = Rva(0x1c195f2);
 pub const COMBAT_REFRESH_ALL: Rva = Rva(0x1c19b10);
-pub const COMBAT_SIDE_REFRESH_ADD: Rva = Rva(0x1beac9b);
-pub const COMBAT_SIDE_REFRESH_REMOVE: Rva = Rva(0x1beb2a9);
-pub const COMBAT_SIDE_REFRESH_TRANSFER: Rva = Rva(0x1ae4af4);
-pub const COMBAT_OPEN_ATTACKER_ADDED: Rva = Rva(0x1c1b7a1);
-pub const COMBAT_OPEN_DEFENDER_ADDED: Rva = Rva(0x1c1b7b2);
-pub const LAND_WITHDRAWALS: Rva = Rva(0x1bfc459);
-pub const LAND_CHECK_UNITS: Rva = Rva(0x1bfc46c);
+pub const COMBAT_SIDE_REFRESH_ADD: Rva = Rva(0x1beac96);
+pub const COMBAT_SIDE_REFRESH_REMOVE: Rva = Rva(0x1beb2a4);
+pub const COMBAT_SIDE_REFRESH_TRANSFER: Rva = Rva(0x1ae4aef);
 pub const LAND_ATTACK_BEGIN: Rva = Rva(0x1bfc4db);
 pub const LAND_HIT: Rva = Rva(0x1bf9fd2);
 pub const LAND_ATTACK_END: Rva = Rva(0x1bfc4e8);
@@ -75,12 +71,7 @@ pub const COMBAT_UPDATE_END: Rva = Rva(0x1c1974b);
 pub const COMBAT_TERMINATION_CHECK: Rva = Rva(0x1c19895);
 pub const COMBAT_TERMINATION_RESULT: Rva = Rva(0x1c198a5);
 pub const COMBAT_TERMINATION_END: Rva = Rva(0x1c198bf);
-pub const COMBAT_REENTRY_QUEUE: Rva = Rva(0x1c199b2);
-pub const COMBAT_JOIN_BEGIN: Rva = Rva(0x1c1c206);
-pub const COMBAT_JOIN_PREVIOUS: Rva = Rva(0x1c1c33b);
-pub const COMBAT_JOIN_END: Rva = Rva(0x1c1c352);
 pub const FAKE_DIVISION_REVEAL: Rva = Rva(0x1c025ef);
-pub const COMBAT_REENTRY_END: Rva = Rva(0x1c1c62a);
 pub const RAILWAY_GUN_OVERRUN: Rva = Rva(0x14172e0);
 pub const GENERAL_CAPTURE: Rva = Rva(0x145bf7e);
 pub const COMBAT_FINALIZE: Rva = Rva(0x1c1a7a3);
@@ -98,6 +89,9 @@ pub const BUILDING_LEVEL_NOTIFICATION: Rva = Rva(0x886cd0);
 pub const SCORCH_RETURN: Rva = Rva(0x1d10314);
 pub const CRITICAL_BOMBARDMENT_RETURN: Rva = Rva(0x1bfadf8);
 pub const SCRIPTED_BUILDING_DAMAGE_RETURN: Rva = Rva(0xc63891);
+pub const DISMANTLE_DAMAGE_RETURN: Rva = Rva(0x116e878);
+pub const PROGRAM_TEARDOWN_RETURN: Rva = Rva(0x116ef54);
+pub const ABORT_DISMANTLE_RETURN: Rva = Rva(0x27a3bc7);
 pub const BUILDING_DAMAGE_RETURNS: [Rva; 7] = [
     Rva(0x1accbb0),
     Rva(0x1b1b78a),
@@ -130,11 +124,7 @@ pub const OPERATION_COMPLETION: Rva = Rva(0x22ce85a);
 pub const LAND_COMBAT_OPENED: Rva = Rva(0x1c1b81c);
 pub const ARMY_EXIT_BEFORE: Rva = Rva(0x1b79480);
 pub const ARMY_EXIT_AFTER: Rva = Rva(0x1b79834);
-pub const ARMY_SIDE_EXIT: Rva = Rva(0x1beba36);
-pub const ARMY_SIDE_REMOVED: Rva = Rva(0x1beba53);
-pub const COMBAT_SIDE_REFRESH: Rva = Rva(0x1bea860);
 pub const ARMY_WIPE: Rva = Rva(0x1bebd78);
-pub const ARMY_WIPE_RETURN: Rva = Rva(0x1bebd7e);
 pub const ARMY_WIPE_DELETED: Rva = Rva(0x1beb6cf);
 pub const ARMY_OVERRUN: Rva = Rva(0x1b5e977);
 pub const DEFERRED_DELETED: Rva = Rva(0x2130b9f);
@@ -198,7 +188,6 @@ pub const NAVAL_STRIKE_RETURNS: [Rva; 3] = [Rva(0x1c1cce6), Rva(0x1c1cf18), Rva(
 pub const DAILY_RESISTANCE_ENTER: Rva = Rva(0x20fe2b2);
 pub const DAILY_RESISTANCE_EXIT: Rva = Rva(0x20fe2e2);
 pub const RESISTANCE_ACTIVITY: Rva = Rva(0x23a31c0);
-pub const RESISTANCE_ACTIVITY_RETURN: Rva = Rva(0x23a2ee2);
 pub const GARRISON_DAMAGE_BEFORE: Rva = Rva(0x23a3018);
 pub const GARRISON_DAMAGE_AFTER: Rva = Rva(0x23a301d);
 pub const DAILY_COUNTRY_DISPATCH: Rva = Rva(0x20fe5ad);
@@ -231,10 +220,8 @@ pub const GOVERNMENT_CONSOLE_PARTY: Rva = Rva(0x1c7433e);
 pub const GOVERNMENT_PEACE: Rva = Rva(0x2724058);
 pub const DAILY_XP_RESET: Rva = Rva(0x1caff54);
 pub const DAILY_MARKET_ENTER: Rva = Rva(0x21002bb);
+pub const LEND_LEASE_CREATED: Rva = Rva(0x12b842a);
 pub const DAILY_MARKET_EXIT: Rva = Rva(0x21002c0);
-pub const WEEKLY_BRANCH: Rva = Rva(0x20f8768);
-pub const WEEKLY_STATES_ENTER: Rva = Rva(0x2101220);
-pub const WEEKLY_STATES_EXIT: Rva = Rva(0x2101260);
 pub const MARKET_DELIVERY: Rva = Rva(0xe0031a);
 pub const MARKET_PAYMENT: Rva = Rva(0xe0066a);
 pub const FOCUS_SPENT: Rva = Rva(0xf21285);
@@ -262,16 +249,29 @@ pub const DELIVERY_RETURNS: [Rva; 5] = [
     Rva(0x2742db3),
 ];
 
-const CODE: &[Rva] = &[
-    MODIFIER_FLAGS_GETTER,
+pub const COMBAT_SITES: &[Rva] = &[
+    COMBAT_FINALIZE,
+    NAVAL_COMBAT_RETURN,
+    BORDER_TERMINATION_RESULT,
     COMBAT_SIDE_REFRESH_ADD,
     COMBAT_SIDE_REFRESH_REMOVE,
     COMBAT_SIDE_REFRESH_TRANSFER,
-    COMBAT_OPEN_ATTACKER_ADDED,
-    COMBAT_OPEN_DEFENDER_ADDED,
+    LAND_COMBAT_OPENED,
+    ARMY_EXIT_BEFORE,
+    ARMY_EXIT_AFTER,
+    ARMY_LOSS_BEFORE,
+    ARMY_LOSS_AFTER,
+    ARMY_WIPE,
+    ARMY_OVERRUN,
+];
+
+const CODE: &[Rva] = &[
+    DISMANTLE_DAMAGE_RETURN,
+    PROGRAM_TEARDOWN_RETURN,
+    ABORT_DISMANTLE_RETURN,
+    MODIFIER_FLAGS_GETTER,
     WINDOW_CREATED,
     WINDOW_REBUILT,
-    ARMY_SIDE_EXIT,
     AIR_LOSS_OWN_RETURN,
     AIR_LOSS_CREDIT_RETURN,
     CAS_HISTORY_RETURN,
@@ -297,6 +297,7 @@ pub fn event_sites() -> impl Iterator<Item = Rva> {
     [
         candidates::SITES,
         clock::SITES,
+        COMBAT_SITES,
         destruction::SITES,
         effects::SITES,
         lifecycle::SITES,
@@ -310,6 +311,7 @@ pub fn event_sites() -> impl Iterator<Item = Rva> {
     .into_iter()
     .flatten()
     .copied()
+    .chain([LEND_LEASE_CREATED, BUILDING_DAMAGE_BEFORE, BUILDING_DAMAGE_AFTER])
     .chain(scheduled::exclusive())
 }
 

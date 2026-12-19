@@ -107,7 +107,7 @@ impl Installation {
             version,
             hash,
             size,
-            format!("{} (Linux native preview)", env!("CARGO_PKG_VERSION")),
+            format!("{} (Linux native)", env!("CARGO_PKG_VERSION")),
             collector.sha256,
         )?;
         if let Some(reason) = content.unproven_note() {

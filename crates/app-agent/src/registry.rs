@@ -1214,7 +1214,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ("recorder.unreachable", Class::Unavailable, "the tray app didn't answer"),
                 ("timeout", Class::Timeout, "recording didn't begin in time"),
             ],
-            notes: "For Proton, load the game through Steam first. For native Linux, keep Steam open and load a campaign in the game the recorder launches. The preview reports its coverage in record status.",
+            notes: "For Proton, load the game through Steam first. For native Linux, keep Steam open and load a campaign in the game the recorder launches. Use record status to check coverage.",
             example: "record start --confirm",
         },
         Command {

@@ -117,7 +117,8 @@ impl BuildingDamage {
 #[derive(Default)]
 pub(in crate::native) struct DamageOutput {
     previous: Option<Damage>,
-    received: Option<BuildingDamage>,
+    received: BuildingDamage,
+    ended: Option<i32>,
 }
 
 #[derive(Default)]
@@ -126,11 +127,16 @@ struct Damage {
 }
 
 impl DamageOutput {
-    pub(in crate::native) fn observe(&mut self, mut batch: BuildingDamage) {
-        if self.received.is_some() {
-            batch.fail("multiple native building damage intervals before one snapshot");
+    pub(in crate::native) fn observe(&mut self, hour: i32, at_entry: bool, batch: BuildingDamage) {
+        if !at_entry && self.ended.replace(hour).is_some() {
+            self.received.fail("multiple native building damage intervals before one snapshot");
         }
-        self.received = Some(batch);
+        if batch.pending.is_some() || batch.changes.pending.is_some() {
+            self.received.fail("unclosed native building damage call");
+        }
+        self.received.failure = self.received.failure.or(batch.failure);
+        self.received.events.extend(batch.events);
+        self.received.changes.deltas.extend(batch.changes.deltas);
     }
 
     pub(in crate::native) fn assemble(
@@ -141,7 +147,8 @@ impl DamageOutput {
         sequence: &mut u64,
     ) {
         let previous = self.previous.take();
-        let received = self.received.take();
+        let batch = std::mem::take(&mut self.received);
+        let ended = self.ended.take();
         let current = Damage::read(snapshot);
         let result = if continuous {
             current
@@ -150,8 +157,9 @@ impl DamageOutput {
                 .and_then(|current| {
                     let mut previous =
                         previous.ok_or("previous native building health unavailable")?;
-                    let batch =
-                        received.ok_or("native building damage events were not observed")?;
+                    if ended != Some(hour) {
+                        return Err("native building damage events were not observed for this hour");
+                    }
                     previous.strikes(snapshot, hour)?;
                     previous.verify(current, batch, hour, sequence)
                 })
@@ -251,11 +259,8 @@ impl Damage {
         if let Some(reason) = batch.failure {
             return Err(reason);
         }
-        if batch.pending.is_some() || batch.changes.pending.is_some() {
-            return Err("unclosed native building damage call");
-        }
         for event in &batch.events {
-            if event.game_hour != hour {
+            if event.game_hour != hour && event.game_hour.checked_add(1) != Some(hour) {
                 return Err("native building damage belongs to another hour");
             }
             self.apply(

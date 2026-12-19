@@ -34,11 +34,7 @@ impl Census {
             }
         }
         let book = Book::read(game, state, game.pointer(state, MANAGER)?)?;
-        Ok(Self {
-            leases,
-            book,
-            shared: None,
-        })
+        Ok(Self { leases, book })
     }
 
     pub(super) fn between_commands(
@@ -65,6 +61,7 @@ pub(in crate::native) struct LeaseAction {
     hour: i32,
     before: Census,
     after: Option<Census>,
+    created: Option<Result<u64>>,
 }
 
 impl LeaseAction {
@@ -88,12 +85,34 @@ impl LeaseAction {
                 hour,
                 before,
                 after: None,
+                created: None,
             })
         }))
     }
 
+    pub(in crate::native) fn created(&mut self, game: &Game, exchange: usize) {
+        self.created = Some(if self.created.is_some() {
+            Err("multiple native lease creations in one command")
+        } else {
+            game.reference(
+                exchange,
+                super::super::LEND_LEASE,
+                engine_native::creference_registry::MID_TYPE_LIMIT,
+            )
+        });
+    }
+
     pub(in crate::native) fn finish(mut self: Box<Self>, game: &Game) -> Result<Box<Self>> {
-        self.after = Some(Census::at_command(game, self.state)?);
+        let after = Census::at_command(game, self.state)?;
+        let created = self.created.transpose()?;
+        let new = after
+            .leases
+            .keys()
+            .filter(|id| !self.before.leases.contains_key(id));
+        if !new.copied().eq(created) {
+            return Err("native lend-lease creation differs from the observed command");
+        }
+        self.after = Some(after);
         Ok(self)
     }
 

@@ -5732,7 +5732,7 @@ fn help_and_a_bad_argument_reach_a_pipe_with_their_exit_status() {
     assert!(help.status.success(), "{:?}: {}", help.status, spoken(&help.stderr));
     let usage = app_shell::args::USAGE;
     #[cfg(target_os = "linux")]
-    let usage = format!("{usage}\nbattleplan --recorder opens BattlePlan Recorder for Steam Proton or the native Linux game preview.");
+    let usage = format!("{usage}\nbattleplan --recorder opens BattlePlan Recorder for Steam Proton or the native Linux game.");
     assert_eq!(spoken(&help.stdout).trim_end(), usage, "the usage goes to stdout, whole");
     assert!(help.stderr.is_empty(), "{}", spoken(&help.stderr));
     let bad = run.command().arg("--no-such-flag").output().unwrap();

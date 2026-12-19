@@ -1,9 +1,10 @@
 use super::super::MANAGER;
-use super::{CURRENT_DATE, Game, LandResults, Result, cgame_state};
+use super::{CURRENT_DATE, CURRENT_GAME, Game, LandResults, Result, cgame_state};
 use crate::native::game::Block;
 use engine_sites::Rva;
 
 const HISTORY: usize = 0x28;
+const TAIL: usize = 16;
 const HISTORY_LIST: Rva = Rva(0x4428750);
 const RESULT: Rva = Rva(0x44286f0);
 const LAND: u32 = 1;
@@ -12,6 +13,22 @@ const PREVIOUS: usize = 0x30;
 const NEXT: usize = 0x38;
 
 impl LandResults {
+    pub(in crate::native) fn begin(&mut self, game: &Game, state: usize) {
+        if self.state != 0
+            || game
+                .site(CURRENT_GAME)
+                .and_then(|site| game.pointer(site, 0))
+                != Ok(state)
+        {
+            self.fail("native land result interval changed game");
+        }
+        self.state = state;
+        match game.pointer(state, cgame_state::COMBATS + HISTORY + TAIL) {
+            Ok(tail) => self.history_tail = tail,
+            Err(reason) => self.fail(reason),
+        }
+    }
+
     pub(in crate::native) fn finish(&mut self, game: &Game) {
         match self.check_history(game) {
             Ok(hour) => self.history_hour = Some(hour),
@@ -28,7 +45,7 @@ impl LandResults {
         game.check(manager, MANAGER, "native combat manager type mismatch")?;
         let list = Block::<32>(game.field(manager, HISTORY)?);
         let head = list.pointer(8)?;
-        let mut current = list.pointer(16)?;
+        let mut current = list.pointer(TAIL)?;
         let count = list.field::<u32>(24)?;
         if list.pointer(0)? != game.site(HISTORY_LIST)?
             || (count == 0) != (head == 0)
@@ -39,6 +56,9 @@ impl LandResults {
         let mut next = 0;
         let mut results = self.results.iter().rev();
         for remaining in (0..count).rev() {
+            if current == self.history_tail {
+                break;
+            }
             let node = Block::<64>::read(game, current)?;
             let previous = node.pointer(PREVIOUS)?;
             let end = node.field::<i32>(0x10)?;
@@ -50,7 +70,7 @@ impl LandResults {
             {
                 return Err("native combat history entry invalid");
             }
-            if end < hour {
+            if end < hour.saturating_sub(1) {
                 break;
             }
             match node.field::<u32>(0x20)? {

@@ -42,9 +42,19 @@ pub const AIR_SOURCE_KIND: u32 = 1;
 pub const SOURCE_WING: usize = 8;
 
 #[cfg(target_os = "linux")]
-pub fn linux_cause(caller: Rva) -> Result<Cause, &'static str> {
-    use engine_sites::linux::BUILDING_DAMAGE_RETURNS;
+pub fn linux_cause(caller: Rva, enclosing: Option<Rva>) -> Result<Cause, &'static str> {
+    use engine_sites::linux::{
+        ABORT_DISMANTLE_RETURN, BUILDING_DAMAGE_RETURNS, DISMANTLE_DAMAGE_RETURN,
+        PROGRAM_TEARDOWN_RETURN,
+    };
 
+    if caller == DISMANTLE_DAMAGE_RETURN {
+        return match enclosing {
+            Some(ABORT_DISMANTLE_RETURN) => Ok(Cause::AbortDismantle),
+            Some(PROGRAM_TEARDOWN_RETURN) => Ok(Cause::ProgramTeardown),
+            _ => Err("unknown native facility dismantle caller"),
+        };
+    }
     match BUILDING_DAMAGE_RETURNS.iter().position(|&site| site == caller) {
         Some(0) => Ok(Cause::AirNaval),
         Some(1) => Ok(Cause::AirMission),

@@ -5,9 +5,9 @@ use super::{
 use crate::native::game::{LOCAL_PLAYER, OBSERVED_COUNTRY};
 use engine_native::{cnaval_combatant, combat_engagement};
 use engine_native_parts::cfex_group as group;
-use engine_sites::linux::{
-    COMBAT_OPEN_ATTACKER_ADDED, COMBAT_OPEN_DEFENDER_ADDED, COMBAT_SIDE_REFRESH_ADD,
-    COMBAT_SIDE_REFRESH_REMOVE, COMBAT_SIDE_REFRESH_TRANSFER,
+use engine_sites::{
+    Rva,
+    linux::{COMBAT_SIDE_REFRESH_ADD, COMBAT_SIDE_REFRESH_REMOVE, COMBAT_SIDE_REFRESH_TRANSFER},
 };
 use replay_data::rows::{
     CombatEngagementRefreshRow as Row, LandCombatResultsRow, TableId, TableRows,
@@ -113,13 +113,10 @@ impl Engagements {
         game: &Game,
         state: usize,
         regs: &libc::user_regs_struct,
-    ) -> bool {
-        match self.side_refresh(game, state, regs) {
-            Ok(opening) => opening,
-            Err(reason) => {
-                self.fail(reason);
-                false
-            }
+        site: Rva,
+    ) {
+        if let Err(reason) = self.side_refresh(game, state, regs, site) {
+            self.fail(reason);
         }
     }
 
@@ -182,11 +179,11 @@ impl Engagements {
         game: &Game,
         state: usize,
         regs: &libc::user_regs_struct,
-    ) -> Result<bool> {
-        let caller = game.image.which(game.pointer(regs.rsp as usize, 0)?);
-        let triggers = match caller {
-            Some(COMBAT_SIDE_REFRESH_ADD | COMBAT_SIDE_REFRESH_TRANSFER) => Row::TRIGGER_RECORDED,
-            Some(COMBAT_SIDE_REFRESH_REMOVE) => Row::TRIGGER_UNITS,
+        site: Rva,
+    ) -> Result<()> {
+        let triggers = match site {
+            COMBAT_SIDE_REFRESH_ADD | COMBAT_SIDE_REFRESH_TRANSFER => Row::TRIGGER_RECORDED,
+            COMBAT_SIDE_REFRESH_REMOVE => Row::TRIGGER_UNITS,
             _ => return Err("unknown native combat engagement refresh caller"),
         };
         let object = regs.rdi as usize;
@@ -195,7 +192,7 @@ impl Engagements {
         game.check(object, class, "native engagement combatant mismatch")?;
         let naval = class == NAVAL_SIDE;
         let side = combat_engagement::side_index(game, battle, object, naval)?;
-        if !naval && caller == Some(COMBAT_SIDE_REFRESH_TRANSFER) {
+        if !naval && site == COMBAT_SIDE_REFRESH_TRANSFER {
             return Err("native convoy transfer reached a land combatant");
         }
         self.rows.push(Row {
@@ -209,7 +206,7 @@ impl Engagements {
             viewer: local_viewer(game, state)?,
             triggers,
         });
-        if caller == Some(COMBAT_SIDE_REFRESH_TRANSFER) {
+        if site == COMBAT_SIDE_REFRESH_TRANSFER {
             let group = regs.r15 as usize;
             let members = group_members(game, object, group)?;
             let last = members
@@ -232,9 +229,9 @@ impl Engagements {
             {
                 return Err("invalid native convoy transfer slot");
             }
-            return Ok(false);
+            return Ok(());
         }
-        let added = caller == Some(COMBAT_SIDE_REFRESH_ADD);
+        let added = site == COMBAT_SIDE_REFRESH_ADD;
         let unit = if added { regs.r12 } else { regs.r15 };
         let (id, kind) = game.unit(unit as usize)?;
         let change = ((entry.combat, id, side), added);
@@ -243,15 +240,7 @@ impl Engagements {
             (false, 0) => self.divisions.push(change),
             _ => return Err("native engagement member class mismatch"),
         }
-        if naval || !added {
-            return Ok(false);
-        }
-        let land_add = game.pointer(regs.rbp as usize, 0)?;
-        let combat_add = game.pointer(land_add, 0)?;
-        Ok(matches!(
-            game.image.which(game.pointer(combat_add, 8)?),
-            Some(COMBAT_OPEN_ATTACKER_ADDED | COMBAT_OPEN_DEFENDER_ADDED)
-        ))
+        Ok(())
     }
 }
 
