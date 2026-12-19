@@ -5,7 +5,7 @@ use dataset::fold::{self, HOLDER_TABLES, Holding, Hour, In, Input, Seed};
 use dataset::stream::{Dark, Kind, Reading, Stream, StreamDataset};
 use dataset::stream_out::SeriesOut;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Instance, ParamSpec, Shape, handover};
-use game_model::factories::{Group, Unknown, available, built};
+use dataset::factories::rule::{Group, Unknown, available, built};
 use replay_data::rows::TableId;
 
 use crate::factions::link;

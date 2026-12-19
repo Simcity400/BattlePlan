@@ -5,7 +5,7 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, Shape, Shown};
-use game_model::air_missions::{MISSION_KEYS, MISSIONS as MISSION_COUNT};
+use crate::air_missions::{MISSION_KEYS, MISSIONS as MISSION_COUNT};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};

@@ -5,7 +5,7 @@ use dataset::definitions::Definitions;
 use dataset::fold::{Dataset, Fold, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
-use game_model::air_losses::cause_name;
+use crate::air_losses::cause_name;
 use replay_data::rows::TableId;
 use views::{Choices, OptionKind, OptionSpec, Options, Unset};
 use widget_data::model::{Cell, Column, RowKey};

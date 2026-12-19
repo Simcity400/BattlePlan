@@ -21,6 +21,7 @@ link = [
     "dep:app-content",
     "dep:app-details",
     "dep:catalogue",
+    "dep:catalogue-native",
     "dep:dashboard-base",
     "dep:dashboard-engine",
     "dep:dashboard-live",
@@ -43,6 +44,7 @@ app-capture = { workspace = true, optional = true }
 app-content = { workspace = true, optional = true }
 app-details = { workspace = true, optional = true }
 catalogue = { workspace = true, optional = true }
+catalogue-native = { workspace = true, optional = true }
 dashboard-base = { workspace = true, optional = true }
 dashboard-engine = { workspace = true, optional = true }
 dashboard-live = { workspace = true, optional = true }

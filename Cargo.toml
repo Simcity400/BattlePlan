@@ -79,6 +79,7 @@ recorder = { path = "crates/recorder" }
 recorder-forms = { path = "crates/recorder-forms" }
 views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
+catalogue-native = { path = "crates/catalogue-native" }
 dashboard-engine = { path = "crates/dashboard-engine" }
 dashboard-live = { path = "crates/dashboard-live" }
 dashboard-contract = { path = "crates/dashboard-contract" }
@@ -328,6 +329,7 @@ engine-native-intelligence = { path = "crates/engine-native-intelligence" }
 engine-native-land = { path = "crates/engine-native-land" }
 engine-native-parts = { path = "crates/engine-native-parts" }
 engine-native-memory = { path = "crates/engine-native-memory" }
+game-air = { path = "crates/game-air" }
 game-base = { path = "crates/game-base" }
 game-model = { path = "crates/game-model" }
 unheld = { path = "crates/unheld" }

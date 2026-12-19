@@ -11,6 +11,9 @@ test = false
 bench = false
 doctest = false
 
+[features]
+frame-log = []
+
 [dependencies]
 viewer-frame.workspace = true
 platform.workspace = true

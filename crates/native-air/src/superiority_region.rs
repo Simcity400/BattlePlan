@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use dataset::State;
 use dataset::rows::{label, reason};
-use game_model::air_superiority::{SuperiorityState, sides_lead_and_total, superiority_state, view_lead_and_total};
+use game_air::{SuperiorityState, sides_lead_and_total, superiority_state, view_lead_and_total};
 use views::common::COUNTRY;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};

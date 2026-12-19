@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock, Weak};
 
-use game_model::equipment_names::{NamingCountry, naming_country, variant_suffix, with_suffix};
+use game_base::equipment_names::{NamingCountry, naming_country, variant_suffix, with_suffix};
 use replay_data::rows::TableId;
 use widget_data::model::Cell;
 use widget_data::{Art, Text, TextValue};

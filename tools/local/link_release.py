@@ -51,7 +51,7 @@ def write_changed(path, data):
 
 
 def expand(archive, folder, previous, current):
-    """Unpack libraries edited on successive links. A branch switch can rebuild most of the workspace once."""
+    """Switch to loose objects after two edits and back to the archive after two unchanged links."""
     info = archive.stat()
     stamp = [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
     name = archive.stem
@@ -60,7 +60,7 @@ def expand(archive, folder, previous, current):
     if cached is None or "changed" not in cached:
         count = 0
     elif not changed:
-        count = cached["count"]
+        count = cached["count"] if cached["changed"] else 0
         if not isinstance(count, int) or count < 0:
             raise ValueError("invalid object count")
     elif not cached["count"] and not cached["changed"]:

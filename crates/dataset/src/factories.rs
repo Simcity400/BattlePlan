@@ -236,7 +236,8 @@ const UNPLACED_WHY: &str = "Some factory readings could not be placed on a count
 
 const NOT_READ: &str = "A count this figure is made from was not recorded at this hour";
 
-pub(crate) use game_model::factories::Unknown as Missing;
+pub mod rule;
+pub(crate) use rule::Unknown as Missing;
 
 fn missing_reason(missing: Missing) -> &'static str {
     match missing {
@@ -253,7 +254,6 @@ fn sum(values: impl IntoIterator<Item = Result<i64, Missing>>) -> Result<i64, Mi
 }
 
 fn group_count(reading: &Reading, group: usize, mode: usize) -> Result<i64, Missing> {
-    use game_model::factories as rule;
     let [total_raw, damaged_raw, to_overlord, to_others] = [0, 1, 2, 3].map(|i| reading[group * GROUP_FIELDS + i]);
     let counts = rule::Group { total_raw, damaged_raw, to_overlord, to_others };
     match mode {

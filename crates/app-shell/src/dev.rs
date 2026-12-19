@@ -67,6 +67,9 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
 }
 
 #[cfg(windows)]
+mod child;
+
+#[cfg(windows)]
 fn run(tool: &str, passed: Vec<String>, name: &str) -> ExitCode {
     use crate::recorder_launch::{RECORDER, beside_replay};
     let recorder = match std::env::var_os("BATTLEPLAN_RECORDER_DIR").filter(|dir| !dir.is_empty()) {
@@ -83,12 +86,12 @@ fn run(tool: &str, passed: Vec<String>, name: &str) -> ExitCode {
     let mut command = std::process::Command::new(&recorder);
     command.arg("dev").arg(tool).args(passed);
     leave_interrupts_to_the_recorder();
-    let (_tied, waiting) = match platform::child::spawn(&mut command, false) {
+    let (_job, mut child) = match child::spawn(&mut command) {
         Ok(spawned) => spawned,
         Err(error) => return failed(format!("{} could not start: {error}", recorder.display()), name),
     };
-    match waiting.wait() {
-        Ok(code) => std::process::exit(code.unwrap_or(1)),
+    match child.wait() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
         Err(error) => failed(format!("{} could not be waited for: {error}", recorder.display()), name),
     }
 }

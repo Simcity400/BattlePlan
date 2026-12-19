@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use dataset::State;
-use game_model::air_missions::MISSIONS as MISSION_COUNT;
+use crate::air_missions::MISSIONS as MISSION_COUNT;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::frame::Total;
