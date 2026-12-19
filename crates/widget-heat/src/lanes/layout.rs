@@ -595,7 +595,7 @@ fn readout(said: &Said2, rect: Rect, cx: &Ctx<'_>) -> PlacedReadout {
     let st = &cx.styles.heat_lanes;
     let t = cx.fit_whole(&said.text, TypeRole::Data, fits(rect.width()));
     let ink = if said.quiet { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
-    let x = (rect.x1 - t.width).max(rect.x0);
+    let x = rect.x0;
     let whole = (!t.truncated && !t.glyphs.is_empty()).then(|| said.text.clone());
     PlacedReadout { rect, text: Some((x, t, ink)), whole, shown: said.shown }
 }

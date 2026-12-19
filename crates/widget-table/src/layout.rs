@@ -222,14 +222,13 @@ pub enum Mark {
     Line { from: Point, to: Point, width: f32, colour: Color },
     Sector { centre: Point, radius: f32, angles: (f32, f32), colour: Color },
     Text { origin: Point, text: ShapedText, ink: Color },
-    Sliding { origin: Tween<Point>, text: ShapedText, ink: Color },
     Icon { rect: Rect, icon: widget_core::icons::Icon, ink: Color },
     Shown { field: Field, shown: Shown },
 }
 
 impl Mark {
     pub fn is_text(&self) -> bool {
-        matches!(self, Mark::Text { .. } | Mark::Sliding { .. })
+        matches!(self, Mark::Text { .. })
     }
 
     pub fn is_shown(&self) -> bool {
@@ -302,7 +301,6 @@ pub struct RowCx {
     pub rank: u32,
     pub tied: bool,
     pub unranked: bool,
-    pub digits: usize,
     pub next_rank: Option<u32>,
     pub level: u32,
     pub open: Option<bool>,
@@ -1309,7 +1307,6 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         scales: &scales,
         next_scales: &next_scales,
         next_shown: next_shown.as_deref(),
-        digits: order.lines.len().max(1).to_string().len(),
         tree: fit::tree_column(model, fit.cols.iter().map(|c| c.column)),
         treed: fit::treed(model, &fitted),
         acting: acts_in(model, fit.cols.iter().map(|c| c.column)).and_then(|a| fit.cols.iter().position(|c| c.column == a)),
@@ -1451,10 +1448,10 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let drawn = crate::fit::head_label(model, c.column, room, cx);
     let text = cx.fit_whole(&drawn, st.head_font, room);
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
-    let x = if c.end { x1 - text.width } else { x0 };
+    let x = x0;
     let block = text.width;
     let cue = (sortable && sorted.is_none() && !text.glyphs.is_empty() && block + arrow <= x1 - x0).then_some(first);
-    let arrow_x = (if c.end { x1 - block - f32::midpoint(arrow, 0.0) } else { x0 + block + f32::midpoint(arrow, 0.0) }).round();
+    let arrow_x = (x0 + block + f32::midpoint(arrow, 0.0)).round();
     let mut parts = Vec::new();
     if let Some(group) = &look.head {
         let labels: Vec<String> = match group {
@@ -1466,11 +1463,12 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
             }).collect(),
         };
         let n = labels.len().max(1) as f32;
-        let slot = (x1 - x0) / n;
+        let gap = if matches!(group, crate::model::HeadGroup::Pair(..) | crate::model::HeadGroup::ShortOver) { st.bar_gap } else { 0.0 };
+        let slot = (x1 - x0 + gap) / n;
         for (k, l) in labels.into_iter().enumerate() {
-            let t = cx.fit_whole(&l, TypeRole::Micro, slot.max(0.0));
-            let right = x0 + slot * (k as f32 + 1.0);
-            parts.push(((right - t.width).round(), t));
+            let t = cx.fit_whole(&l, TypeRole::Micro, (slot - gap).max(0.0));
+            let left = x0 + slot * k as f32;
+            parts.push((left.round(), t));
         }
     }
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
@@ -1687,7 +1685,6 @@ struct Step<'a, 'b> {
     scales: &'a [Option<Scale>],
     next_scales: &'a [Option<Scale>],
     next_shown: Option<&'a [bool]>,
-    digits: usize,
     tree: Option<usize>,
     treed: bool,
     acting: Option<usize>,
@@ -1987,7 +1984,6 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
         rank: l.rank,
         tied: tied(&g.order, line),
         unranked: g.fit.rank_w > 0.0 && g.order.unranked.is_some() && l.level == 1 && !info.total,
-        digits: g.digits,
         next_rank,
         level: l.level,
         open: (info.branch && g.families.kids.get(row).copied().unwrap_or(false)).then(|| match g.opened {
@@ -2073,15 +2069,14 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     }
     if r.unranked {
         let text = cx.shape(widget_core::missing::BLANK_VALUE, st.rank_font, None);
-        let x = x0 + crate::fit::rank_right(cx) - text.width;
+        let x = x0 + cx.space(scene_style::SpaceRole::Xs);
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Withheld }));
     }
     if g.fit.rank_w > 0.0 && l.rank > 0 {
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Exact }));
-        let digits = r.digits;
-        let text = cx.shape(&format!("{:\u{2007}>digits$}", ranked(&g.order, line)), st.rank_font, None);
-        let x = x0 + crate::fit::rank_right(cx) - text.width;
+        let text = cx.shape(&ranked(&g.order, line), st.rank_font, None);
+        let x = x0 + cx.space(scene_style::SpaceRole::Xs);
         p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
     }
     for c in &g.fit.cols {
@@ -2199,21 +2194,6 @@ impl Families {
     }
 }
 
-fn label_reach(g: &Step<'_, '_>, row: usize, ci: usize, x0: f32) -> f32 {
-    let Some(n) = g.fit.cols.get(ci + 1) else { return x0 + g.fit.room };
-    let shift = if n.pinned { 0.0 } else { g.scroll_x };
-    let (a, b) = n.inner();
-    if !n.end {
-        return x0 + a - shift;
-    }
-    let facts = crate::facts::compose(g.model, row, n.column, None);
-    let drawn = facts.item(Field::Value).map_or(0.0, |v| {
-        let value = fit::drawn(g.model, (row, n.column), v.text(), v.value(), &n.form);
-        g.cx.text.width(&value, &g.cx.ty(TypeRole::FigureStrong)).ceil()
-    });
-    x0 + b - shift - drawn
-}
-
 fn cell_rect(g: &Step<'_, '_>, r: &RowCx, c: &Col) -> Rect {
     let left = r.x - if c.pinned { 0.0 } else { g.scroll_x };
     if !g.fit.stacked_log {
@@ -2237,7 +2217,6 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let l = &g.order.lines[line];
     let row = l.row as usize;
     let info = model.rows.info(row);
-    let x0 = r.x;
     let cell_rect = cell_rect(g, r, c);
     let height = cell_rect.height();
     let tree_cell = Some(ci) == g.tree && g.treed;
@@ -2298,12 +2277,6 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let kind = model.look(c.column).kind;
     if info.band.is_some() && kind != Kind::Who {
         return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true, sub_whole: false };
-    }
-    let beside_count = !g.fit.stacked_log && g.fit.content <= g.fit.room && kind == Kind::Who && !c.set && g.fit.cols.get(ci + 1).is_some_and(|next| {
-        !next.bars && !next.set && g.model.rows.cell(row, next.column).figure().is_some_and(|f| f.note.is_none()) && g.model.look(next.column).kind == Kind::Figure && g.model.look(next.column).subject.is_none()
-    });
-    if (beside_count && Some(ci) != g.acting) || (kind == Kind::Who && info.total && !c.names) || (matches!(kind, Kind::Who | Kind::Text) && model.heading(row)) {
-        cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
     }
     if Some(ci) == g.acting {
         let at_rest = if row_acts(model, row, cx) { widget_core::paint::drill_cue_width(cx) } else { 0.0 };

@@ -714,11 +714,24 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let cue_w = cue_room(c, &specs);
     let amounts = column_figures(c, &specs, rect.width() - share_w_of(cols, cx) - cue_w);
     let amounts_said: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).spoken).collect();
-    let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(a, s)| cx.text.width(a, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
+    let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some() || s.shown.missing()).map(|(a, s)| {
+        let font = if s.shown.missing() { st.share_font } else if s.sub { st.sub_value_font } else { st.value_font };
+        cx.text.width(a, &cx.ty(font))
+    }).fold(0.0f32, f32::max);
     let share_x1 = rect.x1 - cue_w;
     let share_w = if cols.share { st.share_width } else { 0.0 };
     let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
-    let count_label = c.model.spec.0.count_label.as_deref();
+    let count_label = c.model.spec.0.count_label.as_deref().filter(|_| c.size >= Size::Medium);
+    let count = c.model.rows.column(col::COUNT);
+    let units: Vec<_> = specs.iter().map(|s| {
+        let label = count_label?;
+        let units = c.model.rows.cell(s.shown.row?, count?).value()?;
+        let f = facts::figure(units, &widget_core::Format::Integer, c.compact());
+        Some(if f.look.is_missing() { format!("{label} {}", facts::MISSING) } else { format!("{} {label}", f.drawn) })
+    }).collect();
+    let units_w = units.iter().flatten().map(|text| cx.text.width(text, &cx.ty(st.share_font))).fold(0.0f32, f32::max);
+    let amount_x = amount_x1 - value_w;
+    let units_x = amount_x - st.units_gap - units_w;
     let mut entries = Vec::with_capacity(specs.len());
     let first_visible = tops.partition_point(|(t, h)| t + h < scroll);
     let last_visible = tops.partition_point(|(t, _)| *t < scroll + whole);
@@ -759,28 +772,19 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             && let Some(sh) = share_drawn(s.shown).filter(|_| !missing)
         {
             let t = cx.shape(&sh, st.share_font, None);
-            let tx = share_x1 - t.width;
+            let tx = share_x1 - share_w.max(t.width);
             figures.push(text_mark(key("share", p), tx, 0.0, h, t, ink.tertiary));
         }
         if cols.amount || missing {
             let (font, colour) = if missing { (st.share_font, ink.tertiary) } else { (value_font, if s.sub { ink.secondary } else { ink.primary }) };
             let t = cx.shape(amount, font, None);
-            let tx = amount_x1 - t.width;
-            right_edge = right_edge.min(tx);
-            figures.push(text_mark(key("amount", p), tx, 0.0, h, t, colour));
+            right_edge = right_edge.min(amount_x);
+            figures.push(text_mark(key("amount", p), amount_x, 0.0, h, t, colour));
         }
-        if let (Some(label), Some(i)) = (count_label, s.shown.row)
-            && let Some(units) = c.model.rows.column(col::COUNT).and_then(|k| c.model.rows.cell(i, k).value())
-            && c.size >= Size::Medium
-        {
-            let f = facts::figure(units, &widget_core::Format::Integer, c.compact());
-            let text = if f.look.is_missing() { format!("{label} {}", facts::MISSING) } else { format!("{} {label}", f.drawn) };
-            let t = cx.shape(&text, st.share_font, None);
-            let ux = amount_x1 - value_w - st.units_gap - t.width;
-            if ux > x + st.name_min {
-                right_edge = right_edge.min(ux);
-                figures.push(text_mark(key("units", p), ux, 0.0, h, t, ink.tertiary));
-            }
+        if let Some(text) = &units[n] && units_x > x + st.name_min {
+            let t = cx.shape(text, st.share_font, None);
+            right_edge = right_edge.min(units_x);
+            figures.push(text_mark(key("units", p), units_x, 0.0, h, t, ink.tertiary));
         }
         let font = if s.bold { st.open_name_font } else { st.name_font };
         let flagged = flag.is_some();

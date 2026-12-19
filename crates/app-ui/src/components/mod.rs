@@ -1409,7 +1409,26 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
     };
     let mut columns = [0.0_f32; 2];
     let mut reading_width = 0.0_f32;
+    let mut label_column = 0.0_f32;
     for row in &lines {
+        if !row.label.is_empty() && !row.value.printed().0.is_empty() {
+            let font = if row.strong { c.tooltip_value_font } else { c.tooltip_font };
+            let mut width = natural(&row.label, font);
+            if row.swatch.is_some() {
+                width += c.tooltip_swatch_size + c.tooltip_mark_gap;
+            }
+            if row.label_icon.is_some() {
+                width += if row.indent { c.tooltip_flag_width } else { c.tooltip_row_flag_width } + c.tooltip_mark_gap;
+            } else if row.indent {
+                width += c.tooltip_swatch_size + c.tooltip_mark_gap;
+            }
+            if row.art.as_ref().is_some_and(widget_core::Art::is_flag) && !matches!(row.value, TipValue::Text(_)) {
+                width += c.tooltip_row_flag_width + c.tooltip_mark_gap;
+            }
+            if width < inner - c.tooltip_value_gap {
+                label_column = label_column.max(width);
+            }
+        }
         if let TipValue::WithCount { figure, .. } = &row.value {
             reading_width = reading_width.max(natural(figure, c.tooltip_value_font));
         }
@@ -1506,7 +1525,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                                 for ((cell, width), colour) in cells.iter().zip(columns).zip(colours) {
                                     m.boxed(taffy::Style {
                                         size: taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() },
-                                        align_items: taffy::AlignItems::FLEX_END,
+                                        align_items: taffy::AlignItems::FLEX_START,
                                         ..crate::menu::build::column(0.0)
                                     }, |m| m.wrapped(cell, font, colour));
                                 }
@@ -1543,7 +1562,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                             }
                             if one_line {
                                 if !row.label.is_empty() {
-                                    m.boxed(taffy::Style { flex_grow: 1.0, ..crate::menu::build::column(0.0) }, |m| m.label(&row.label, role, ink, false));
+                                    m.label(&row.label, role, ink, false);
                                 }
                                 pair_line(m);
                             } else {
@@ -1589,8 +1608,8 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                                 m.space_x(c.tooltip_swatch_size);
                             }
                             if one_line {
-                                m.boxed(taffy::Style { flex_grow: 1.0, ..crate::menu::build::column(0.0) }, pair_line);
-                                m.boxed(taffy::Style { margin: taffy::Rect { left: taffy::prelude::length(c.tooltip_value_gap - c.tooltip_mark_gap), right: taffy::prelude::zero(), top: taffy::prelude::zero(), bottom: taffy::prelude::zero() }, align_items: taffy::AlignItems::FLEX_END, ..crate::menu::build::column(0.0) }, value);
+                                pair_line(m);
+                                m.boxed(taffy::Style { margin: taffy::Rect { left: taffy::prelude::length(c.tooltip_value_gap - c.tooltip_mark_gap), right: taffy::prelude::zero(), top: taffy::prelude::zero(), bottom: taffy::prelude::zero() }, align_items: taffy::AlignItems::FLEX_START, ..crate::menu::build::column(0.0) }, value);
                             } else {
                                 m.column(0.0, |m| {
                                     pair_line(m);
@@ -1666,10 +1685,12 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                             let width = taffy::Size { width: taffy::prelude::length((room - value - c.tooltip_value_gap).max(first_word)), height: taffy::prelude::auto() };
                             m.boxed(taffy::Style { size: width, flex_shrink: 0.0, ..crate::menu::build::column(0.0) }, |m| m.wrapped(&row.label, role, ink));
                         } else {
-                            let kept = taffy::Size { width: taffy::prelude::length(label), height: taffy::prelude::auto() };
-                            m.boxed(taffy::Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: kept, ..crate::menu::build::column(0.0) }, |m| m.label(&row.label, role, ink, false));
+                            let label_lead = if icon.is_some() { lead - art_width.unwrap_or_default() - c.tooltip_mark_gap } else { lead };
+                            let width = (label_column - label_lead).min(room - value - c.tooltip_value_gap).max(label);
+                            let size = taffy::Size { width: taffy::prelude::length(width), height: taffy::prelude::auto() };
+                            m.boxed(taffy::Style { size, flex_shrink: 0.0, ..crate::menu::build::column(0.0) }, |m| m.label(&row.label, role, ink, false));
                         }
-                        m.boxed(taffy::Style { margin: taffy::Rect { left: taffy::prelude::length(c.tooltip_value_gap - c.tooltip_mark_gap), right: taffy::prelude::zero(), top: taffy::prelude::zero(), bottom: taffy::prelude::zero() }, align_items: taffy::AlignItems::FLEX_END, ..crate::menu::build::column(0.0) }, |m| {
+                        m.boxed(taffy::Style { margin: taffy::Rect { left: taffy::prelude::length(c.tooltip_value_gap - c.tooltip_mark_gap), right: taffy::prelude::zero(), top: taffy::prelude::zero(), bottom: taffy::prelude::zero() }, align_items: taffy::AlignItems::FLEX_START, ..crate::menu::build::column(0.0) }, |m| {
                             if let Some(icon) = icon {
                                 m.row(c.tooltip_mark_gap, |m| {
                                     value_art(m, icon);
@@ -1681,7 +1702,7 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                                     m.text("·", c.tooltip_font, c.overlay_quiet_ink);
                                     m.boxed(taffy::Style {
                                         size: taffy::Size { width: taffy::prelude::length(reading_width), height: taffy::prelude::auto() },
-                                        align_items: taffy::AlignItems::FLEX_END,
+                                        align_items: taffy::AlignItems::FLEX_START,
                                         ..crate::menu::build::column(0.0)
                                     }, |m| m.text(figure, value_role, value_ink));
                                 });

@@ -17,7 +17,7 @@ const READS: &[Read] = &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS];
 
 pub const RANK: OptionSpec = OptionSpec { name: "rank", label: "Rank Both Measures By", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance")], default: "resistance" } };
 pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals In Chart Labels", kind: OptionKind::decimals(1) };
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS, views::chart::legend_when(views::When::equal(MEASURE.name, "both"))];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS, views::chart::legend_when(views::When::equal(MEASURE.name, "both")), views::chart::HIDDEN];
 const OTHER: &str = "other";
 const HELD_STATES: &str = "held";
 
@@ -38,6 +38,10 @@ fn label(part: u32) -> &'static str {
     if part == COMPLIED { crate::occupation_trend::AVERAGE_COMPLIANCE } else { crate::occupation_trend::AVERAGE_RESISTANCE }
 }
 
+fn measure_id(part: u32) -> &'static str {
+    if part == COMPLIED { "compliance" } else { "resistance" }
+}
+
 fn base(key: &RowKey) -> &str {
     key.as_str().split_once(':').map_or(key.as_str(), |(base, _)| base)
 }
@@ -45,6 +49,12 @@ fn base(key: &RowKey) -> &str {
 fn race(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     views::recorded(state)?;
     let (first, second) = measures(options);
+    let legend = second.map(|other| [first, other].map(|part| (measure_id(part), label(part))));
+    let hidden = options.rows(views::chart::HIDDEN.name);
+    let visible = |part| legend.is_none() || !widget_data::legend_toggle::is_hidden(hidden, measure_id(part));
+    let mut parts = std::iter::once(first).chain(second).filter(|&part| visible(part));
+    let first = parts.next().unwrap_or(first);
+    let second = parts.next();
     let table = &state.table;
     let value = table.column(RESISTANCE.key).ok_or_else(|| format!("the dataset holds no column {:?}", RESISTANCE.key)).map_err(views::not_recorded)?;
     let part_of = |at: usize| table.column(PART).map_or(Some(i64::from(RESISTED)), |col| table.rows()[at].cells[col].int());
@@ -57,7 +67,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
     let held = of_part(HELD);
     let mut filtered = Table::new(columns);
     for (at, row) in table.rows().iter().enumerate() {
-        if part_of(at) != Some(i64::from(first)) {
+        if !visible(first) || part_of(at) != Some(i64::from(first)) {
             continue;
         }
         let mut cells = row.cells.to_vec();
@@ -76,7 +86,9 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         sample: Some(&crate::occupation_trend::STATE_COUNT),
         ..views::common::countries(measure, options)
     };
-    widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, population, hour).map_err(views::not_built)
+    let mut model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, population, hour).map_err(views::not_built)?.into_model();
+    model.spec.0.pair_legend = legend;
+    Valid::new(model).map_err(views::not_built)
 }
 
 pub static RACE: View = View {

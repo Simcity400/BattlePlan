@@ -451,8 +451,8 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
         let hour = pen.said(widget_core::tooltip::Of::field(FACT_HOUR), hour_said.clone(), hour);
         let day = pen.said(widget_core::tooltip::Of::field(FACT_DAY), day_said.clone(), day);
         let date_width = day.width.max(hour.width);
-        pen.text(right - day.width, top, title_lh, day, cx.ink(st.secondary_ink));
-        pen.text(right - hour.width, top + title_lh, label_lh, hour, cx.ink(st.tertiary_ink));
+        pen.text(right - date_width, top, title_lh, day, cx.ink(st.secondary_ink));
+        pen.text(right - date_width, top + title_lh, label_lh, hour, cx.ink(st.tertiary_ink));
         right -= date_width + st.feed_part_gap;
     }
     if let Some(flag) = m.title_flag().filter(|_| right - x > st.flag_w + st.flag_gap) {

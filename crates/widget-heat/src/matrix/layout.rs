@@ -938,11 +938,11 @@ fn place_row(f: &Frame<'_>, i: usize, y: f32, cx: &Ctx<'_>) -> PlacedRow {
         let shown = rf.margin_shown().unwrap_or(Shown::Exact);
         let text = margin_text(m, i, g.margin_compact, cx).map(|s| {
             let t = cx.fit_whole(&s, st.margin_font, fits(r.width() - g.rest));
-            (r.x1 - t.width, t)
+            (r.x0 + g.rest, t)
         });
         let rest = rest_text(m, i, g.margin_compact, cx).filter(|_| g.rest > 0.0).map(|(s, _)| {
             let t = cx.fit_whole(&s, st.margin_font, fits(g.rest - st.margin_gap));
-            (r.x0 + g.rest - t.width, t)
+            (r.x0, t)
         });
         PlacedMargin { text, rest, shown }
     });
@@ -1217,11 +1217,11 @@ pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSta
     let columns = place_columns(m, &geo, &slots, cx);
     let margin_head = geo.margin.zip(m.spec.0.margin.as_ref()).map(|(r, mg)| {
         let t = cx.fit_whole(&mg.header, st.head_font, fits(r.width() - geo.rest));
-        (r.x1 - t.width, t)
+        (r.x0 + geo.rest, t)
     });
     let rest_head = geo.margin.zip(m.spec.0.margin.as_ref().and_then(|mg| mg.rest.as_deref())).filter(|_| geo.rest > 0.0).map(|(r, rest)| {
         let t = cx.fit_whole(rest, st.head_font, fits(geo.rest - st.margin_gap));
-        (r.x0 + geo.rest - t.width, t)
+        (r.x0, t)
     });
     let axes = axis_words(m, &geo, cx);
     let shortened = !slots.iter().all(|&(c, _)| full_fits(m, rows_window, &m.columns.rows()[c].key.0, geo.cw, cx));

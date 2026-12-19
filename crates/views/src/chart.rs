@@ -123,7 +123,7 @@ pub struct Asked {
     pub unit: Option<Arc<str>>,
     pub share: Option<bool>,
     pub months: Option<Months>,
-    pub placed: widget_data::legend_at::LegendAt,
+    pub placed: Option<widget_data::legend_at::LegendAt>,
     pub hidden: Vec<Arc<str>>,
     pub plain: bool,
 }
@@ -150,7 +150,7 @@ impl Asked {
             unit: None,
             share,
             months: months(options),
-            placed: legend_at(options),
+            placed: options.get(LEGEND.name).map(|_| legend_at(options)),
             hidden: hidden(options),
             plain: !options.emphasis(),
         }
@@ -165,7 +165,9 @@ impl Asked {
         }
         b.log(self.log);
         b.split(self.split);
-        b.placed(self.placed);
+        if let Some(at) = self.placed {
+            b.placed(at).legend(true);
+        }
         b.hidden(&self.hidden);
         b.emphasis(!self.plain);
         if let Some(unit) = &self.unit {

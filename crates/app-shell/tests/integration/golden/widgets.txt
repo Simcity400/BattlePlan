@@ -713,6 +713,8 @@ body: picture
   button: Air Kills & Losses: time, Live
   button: Expand Air Kills & Losses
   button: Configure Air Kills & Losses
+  button: Zedland · Losses = Shown
+  button: Zedland · Kills = Shown
   chart: Air Kills & Losses: 2 series, Hour 0 – Hour 24 @24
   series: Zedland · Losses = 0 or more @24
   series: Zedland · Kills = 0 or more @24
@@ -726,6 +728,8 @@ body: picture
   button: Air Kills & Losses: time, Live
   button: Expand Air Kills & Losses
   button: Configure Air Kills & Losses
+  button: Zedland · Losses = Shown
+  button: Zedland · Kills = Shown
   chart: Air Kills & Losses: 2 series, Hour 0 – Hour 48 @48
   series: Zedland · Losses = 0 or more @48
   series: Zedland · Kills = 0 or more @48
@@ -739,6 +743,8 @@ body: picture
   button: Air Kills & Losses: time, Live
   button: Restore Air Kills & Losses
   button: Configure Air Kills & Losses
+  button: Zedland · Losses = Shown
+  button: Zedland · Kills = Shown
   chart: Air Kills & Losses: 2 series, Hour 0 – Hour 24 @24
   series: Zedland · Losses = 0 or more @24
   series: Zedland · Kills = 0 or more @24
@@ -752,6 +758,8 @@ body: picture
   button: Air Kills & Losses: time, Live
   button: Restore Air Kills & Losses
   button: Configure Air Kills & Losses
+  button: Zedland · Losses = Shown
+  button: Zedland · Kills = Shown
   chart: Air Kills & Losses: 2 series, Hour 0 – Hour 48 @48
   series: Zedland · Losses = 0 or more @48
   series: Zedland · Kills = 0 or more @48
@@ -1258,6 +1266,7 @@ body: picture
   button: Configure Army Size
   label: Total = Total 7 Battalions
   label: Line Battalions
+  button: Striders = Shown
   chart: Line Battalions: 1 series, Hour 0 – Hour 24 @24
   series: Striders = 7 @1
 ## army-size/breakdown | normal | last
@@ -1273,6 +1282,7 @@ body: picture
   button: Configure Army Size
   label: Total = Total 7 Battalions
   label: Line Battalions
+  button: Striders = Shown
   chart: Line Battalions: 1 series, Hour 0 – Hour 48 @48
   series: Striders = 7 @1
 ## army-size/breakdown | expanded | middle
@@ -1287,6 +1297,7 @@ body: picture
   button: Restore Army Size
   button: Configure Army Size
   label: Total = Total 7 Battalions
+  button: Striders = Shown
   chart: Line Battalions: 1 series, Hour 0 – Hour 24 @24
   series: Striders = 7 @1
 ## army-size/breakdown | expanded | last
@@ -1301,6 +1312,7 @@ body: picture
   button: Restore Army Size
   button: Configure Army Size
   label: Total = Total 7 Battalions
+  button: Striders = Shown
   chart: Line Battalions: 1 series, Hour 0 – Hour 48 @48
   series: Striders = 7 @1
 ## army-size/lines | least | middle
@@ -1344,6 +1356,8 @@ body: picture
   button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1358,6 +1372,8 @@ body: picture
   button: Army Size: time, Live
   button: Expand Army Size
   button: Configure Army Size
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1372,6 +1388,8 @@ body: picture
   button: Army Size: time, Live
   button: Restore Army Size
   button: Configure Army Size
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -1386,6 +1404,8 @@ body: picture
   button: Army Size: time, Live
   button: Restore Army Size
   button: Configure Army Size
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Fielded Manpower: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 1,000 @0
   series: Bexmark = 1,000 @0
@@ -2930,6 +2950,7 @@ body: picture
   button: Command Power: time, Live
   button: Expand Command Power
   button: Configure Command Power
+  button: Command Power = Shown
   chart: Command Power: 1 series, Hour 0 – Hour 24 @24
   series: Command Power = 0 @0
 ## command-power/default | normal | last
@@ -2941,6 +2962,7 @@ body: picture
   button: Command Power: time, Live
   button: Expand Command Power
   button: Configure Command Power
+  button: Command Power = Shown
   chart: Command Power: 1 series, Hour 0 – Hour 48 @48
   series: Command Power = 0 @0
 ## command-power/default | expanded | middle
@@ -2952,6 +2974,7 @@ body: picture
   button: Command Power: time, Live
   button: Restore Command Power
   button: Configure Command Power
+  button: Command Power = Shown
   chart: Command Power: 1 series, Hour 0 – Hour 24 @24
   series: Command Power = 0 @0
 ## command-power/default | expanded | last
@@ -2963,6 +2986,7 @@ body: picture
   button: Command Power: time, Live
   button: Restore Command Power
   button: Configure Command Power
+  button: Command Power = Shown
   chart: Command Power: 1 series, Hour 0 – Hour 48 @48
   series: Command Power = 0 @0
 ## construction-log/default | least | middle
@@ -6474,6 +6498,8 @@ body: picture
   button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Available: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 15 @24
   series: Bexmark = 9 @24
@@ -6488,6 +6514,8 @@ body: picture
   button: Factories: time, Live
   button: Expand Factories
   button: Configure Factories
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Available: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 16 @48
   series: Bexmark = 10 @48
@@ -6502,6 +6530,8 @@ body: picture
   button: Factories: time, Live
   button: Restore Factories
   button: Configure Factories
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Available: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 15 @24
   series: Bexmark = 9 @24
@@ -6516,6 +6546,8 @@ body: picture
   button: Factories: time, Live
   button: Restore Factories
   button: Configure Factories
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Available: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 16 @48
   series: Bexmark = 10 @48
@@ -6776,6 +6808,7 @@ body: picture
   button: Expand Factories
   button: Configure Factories
   label: Total = Total 7 Factories
+  button: Available = Shown
   chart: Factories: 9 series, Hour 0 – Hour 24 @24
   series: Available = 7 @0
   series: Damaged = 0 @0
@@ -6797,6 +6830,7 @@ body: picture
   button: Expand Factories
   button: Configure Factories
   label: Total = Total 7 Factories
+  button: Available = Shown
   chart: Factories: 9 series, Hour 0 – Hour 48 @48
   series: Available = 7 @0
   series: Damaged = 0 @0
@@ -6818,6 +6852,7 @@ body: picture
   button: Restore Factories
   button: Configure Factories
   label: Total = Total 7 Factories
+  button: Available = Shown
   chart: Factories: 9 series, Hour 0 – Hour 24 @24
   series: Available = 7 @0
   series: Damaged = 0 @0
@@ -6839,6 +6874,7 @@ body: picture
   button: Restore Factories
   button: Configure Factories
   label: Total = Total 7 Factories
+  button: Available = Shown
   chart: Factories: 9 series, Hour 0 – Hour 48 @48
   series: Available = 7 @0
   series: Damaged = 0 @0
@@ -7153,6 +7189,8 @@ body: picture
   button: Game Score: time, Live
   button: Expand Game Score
   button: Configure Game Score
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Total Score: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 13 @24
   series: Bexmark = 9 @24
@@ -7166,6 +7204,8 @@ body: picture
   button: Game Score: time, Live
   button: Expand Game Score
   button: Configure Game Score
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Total Score: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 14 @48
   series: Bexmark = 10 @48
@@ -7179,6 +7219,8 @@ body: picture
   button: Game Score: time, Live
   button: Restore Game Score
   button: Configure Game Score
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Total Score: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 13 @24
   series: Bexmark = 9 @24
@@ -7192,6 +7234,8 @@ body: picture
   button: Game Score: time, Live
   button: Restore Game Score
   button: Configure Game Score
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Total Score: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 14 @48
   series: Bexmark = 10 @48
@@ -9590,6 +9634,7 @@ body: picture
   button: Naval Losses: time, Live
   button: Expand Naval Losses
   button: Configure Naval Losses
+  button: Zedland = Shown
   chart: Ships And Convoys Lost: 1 series, Hour 0 – Hour 24 @24
   series: Zedland = 0 @0
 ## naval-losses/lines | normal | last
@@ -9603,6 +9648,7 @@ body: picture
   button: Naval Losses: time, Live
   button: Expand Naval Losses
   button: Configure Naval Losses
+  button: Zedland = Shown
   chart: Ships And Convoys Lost: 1 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @0
 ## naval-losses/lines | expanded | middle
@@ -9616,6 +9662,7 @@ body: picture
   button: Naval Losses: time, Live
   button: Restore Naval Losses
   button: Configure Naval Losses
+  button: Zedland = Shown
   chart: Ships And Convoys Lost: 1 series, Hour 0 – Hour 24 @24
   series: Zedland = 0 @0
 ## naval-losses/lines | expanded | last
@@ -9629,6 +9676,7 @@ body: picture
   button: Naval Losses: time, Live
   button: Restore Naval Losses
   button: Configure Naval Losses
+  button: Zedland = Shown
   chart: Ships And Convoys Lost: 1 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @0
 ## naval-losses/mix | least | middle
@@ -10213,6 +10261,7 @@ body: picture
   button: Nuclear Arsenal: time, Live
   button: Expand Nuclear Arsenal
   button: Configure Nuclear Arsenal
+  button: Zedland = Shown
   chart: Nuclear Weapons: 1 series, Hour 0 – Hour 24 @24
   series: Zedland = 0 @0
 ## nuclear-arsenal/lines | normal | last
@@ -10225,6 +10274,7 @@ body: picture
   button: Nuclear Arsenal: time, Live
   button: Expand Nuclear Arsenal
   button: Configure Nuclear Arsenal
+  button: Zedland = Shown
   chart: Nuclear Weapons: 1 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @0
 ## nuclear-arsenal/lines | expanded | middle
@@ -10237,6 +10287,7 @@ body: picture
   button: Nuclear Arsenal: time, Live
   button: Restore Nuclear Arsenal
   button: Configure Nuclear Arsenal
+  button: Zedland = Shown
   chart: Nuclear Weapons: 1 series, Hour 0 – Hour 24 @24
   series: Zedland = 0 @0
 ## nuclear-arsenal/lines | expanded | last
@@ -10249,6 +10300,7 @@ body: picture
   button: Nuclear Arsenal: time, Live
   button: Restore Nuclear Arsenal
   button: Configure Nuclear Arsenal
+  button: Zedland = Shown
   chart: Nuclear Weapons: 1 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @0
 ## nuclear-arsenal/mix | least | middle
@@ -10552,6 +10604,8 @@ body: picture
   button: Occupation Trend: time, Live
   button: Expand Occupation Trend
   button: Configure Occupation Trend
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Average Resistance: 2 series, Hour 0 – Hour 24 @24
   series: Zedland =  @22
   series: Bexmark = −0.00001% @24
@@ -10566,6 +10620,8 @@ body: picture
   button: Occupation Trend: time, Live
   button: Expand Occupation Trend
   button: Configure Occupation Trend
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: Average Resistance: 2 series, Hour 0 – Hour 48 @48
   series: Zedland =  @22
   series: Bexmark = −0.00001% @48
@@ -10636,6 +10692,7 @@ body: picture
   button: Occupation Trend: time, Live
   button: Expand Occupation Trend
   button: Configure Occupation Trend
+  button: Average Resistance = Shown
   chart: Average Resistance and Compliance: 1 series, Hour 0 – Hour 24 @24
   series: Average Resistance =  @22
 ## occupation-trend/mix | normal | last
@@ -10649,6 +10706,7 @@ body: picture
   button: Occupation Trend: time, Live
   button: Expand Occupation Trend
   button: Configure Occupation Trend
+  button: Average Resistance = Shown
   chart: Average Resistance and Compliance: 1 series, Hour 0 – Hour 48 @48
   series: Average Resistance =  @22
 ## occupation-trend/mix | expanded | middle
@@ -11374,6 +11432,7 @@ body: picture
   button: Political Power: time, Live
   button: Expand Political Power
   button: Configure Political Power
+  button: Zedland = Shown
   chart: Political Power: 1 series, Hour 0 – Hour 24 @24
   series: Zedland =  @0
 ## political-power/default | normal | last
@@ -11385,6 +11444,7 @@ body: picture
   button: Political Power: time, Live
   button: Expand Political Power
   button: Configure Political Power
+  button: Zedland = Shown
   chart: Political Power: 1 series, Hour 0 – Hour 48 @48
   series: Zedland =  @0
 ## political-power/default | expanded | middle
@@ -11396,6 +11456,7 @@ body: picture
   button: Political Power: time, Live
   button: Restore Political Power
   button: Configure Political Power
+  button: Zedland = Shown
   chart: Political Power: 1 series, Hour 0 – Hour 24 @24
   series: Zedland =  @0
 ## political-power/default | expanded | last
@@ -11407,6 +11468,7 @@ body: picture
   button: Political Power: time, Live
   button: Restore Political Power
   button: Configure Political Power
+  button: Zedland = Shown
   chart: Political Power: 1 series, Hour 0 – Hour 48 @48
   series: Zedland =  @0
 ## production-licences/default | least | middle
@@ -11939,6 +12001,8 @@ body: picture
   button: Raid Tally: time, Live
   button: Expand Raid Tally
   button: Configure Raid Tally
+  button: Zedland · Launched = Shown
+  button: Zedland · Succeeded = Shown
   chart: Raids Launched and Succeeded: 2 series, Hour 0 – Hour 24 @24
   series: Zedland · Launched = 0 @0
   series: Zedland · Succeeded = 0 @0
@@ -11952,6 +12016,8 @@ body: picture
   button: Raid Tally: time, Live
   button: Expand Raid Tally
   button: Configure Raid Tally
+  button: Zedland · Launched = Shown
+  button: Zedland · Succeeded = Shown
   chart: Raids Launched and Succeeded: 2 series, Hour 0 – Hour 48 @48
   series: Zedland · Launched = 0 @0
   series: Zedland · Succeeded = 0 @0
@@ -11965,6 +12031,8 @@ body: picture
   button: Raid Tally: time, Live
   button: Restore Raid Tally
   button: Configure Raid Tally
+  button: Zedland · Launched = Shown
+  button: Zedland · Succeeded = Shown
   chart: Raids Launched and Succeeded: 2 series, Hour 0 – Hour 24 @24
   series: Zedland · Launched = 0 @0
   series: Zedland · Succeeded = 0 @0
@@ -11978,6 +12046,8 @@ body: picture
   button: Raid Tally: time, Live
   button: Restore Raid Tally
   button: Configure Raid Tally
+  button: Zedland · Launched = Shown
+  button: Zedland · Succeeded = Shown
   chart: Raids Launched and Succeeded: 2 series, Hour 0 – Hour 48 @48
   series: Zedland · Launched = 0 @0
   series: Zedland · Succeeded = 0 @0
@@ -13616,6 +13686,8 @@ body: picture
   button: Territory: time, Live
   button: Expand Territory
   button: Configure Territory
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: States Controlled: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 0 @24
   series: Bexmark = 2 @24
@@ -13630,6 +13702,8 @@ body: picture
   button: Territory: time, Live
   button: Expand Territory
   button: Configure Territory
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: States Controlled: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @24
   series: Bexmark = 2 @24
@@ -13644,6 +13718,8 @@ body: picture
   button: Territory: time, Live
   button: Restore Territory
   button: Configure Territory
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: States Controlled: 2 series, Hour 0 – Hour 24 @24
   series: Zedland = 0 @24
   series: Bexmark = 2 @24
@@ -13658,6 +13734,8 @@ body: picture
   button: Territory: time, Live
   button: Restore Territory
   button: Configure Territory
+  button: Zedland = Shown
+  button: Bexmark = Shown
   chart: States Controlled: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @24
   series: Bexmark = 2 @24

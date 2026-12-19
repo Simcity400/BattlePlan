@@ -232,6 +232,71 @@ fn every_time_chart_accepts_its_legend_selection() {
 }
 
 #[test]
+fn compact_shares_use_the_visible_total_and_keep_the_hidden_legend_entry() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::Paint;
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, Who};
+
+    let mut chart = TimeChartBuilder::share(0, 1, "Divisions", Format::Integer);
+    chart.step().end_labels(true).hidden(&["strained".into()]);
+    for (name, count) in [("supplied", 80), ("strained", 20)] {
+        chart.line(name, Who::named(name, Paint::Series(0))).reading(0, Value::known(Fixed::from(count)));
+    }
+    let model = chart.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 320.0, 240.0);
+    let layout = TimeChart::layout(&model, None, &ChartState::default(), body, &cx, None);
+    let (_, entries, _) = layout.legend.unwrap();
+    assert!(entries.iter().any(|e| e.label == "supplied 100%" && !e.hidden), "{entries:?}");
+    assert!(entries.iter().any(|e| e.id.as_deref() == Some("strained") && e.hidden), "{entries:?}");
+}
+
+#[test]
+fn occupation_race_keeps_both_legend_targets_when_measures_are_hidden() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+    use dataset::level::Held;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{Bars, Form};
+    use widget_core::{Ctx, Family};
+
+    let view = catalogue::find(&ViewRef { kind: "occupation-trend".into(), view: "race".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Bars(project)) = view.program else { panic!("expected the occupation race") };
+    let held = BTreeMap::from([
+        (views::series::part_key(1, 0), Held::Value(14)),
+        (views::series::part_key(1, 1), Held::Value(30)),
+        (views::series::part_key(1, 2), Held::Value(3)),
+    ]);
+    let state = views::series::state(view.reads[0].dataset, &held);
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 500.0, 240.0);
+    for hidden in [vec![], vec!["resistance"], vec!["compliance"], vec!["resistance", "compliance"]] {
+        let options = catalogue::options(view, &BTreeMap::from([
+            ("measure".into(), OptionValue::Choice("both".into())),
+            (views::chart::HIDDEN.name.into(), OptionValue::Rows(hidden.iter().map(|s| s.to_string()).collect())),
+        ])).unwrap();
+        let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+        let layout = Bars::layout(&model, None, &Default::default(), body, &cx, None);
+        assert_eq!(model.spec.0.form, if hidden.is_empty() { Form::StackedPair } else { Form::Race });
+        assert_eq!(layout.visible.is_empty(), hidden.len() == 2);
+        assert!(!Bars::empty(&model, &layout));
+        assert_eq!(layout.legend_stops.len(), 2);
+        let (_, entries) = layout.legend.unwrap();
+        for id in ["resistance", "compliance"] {
+            let entry = entries.iter().find(|e| e.id.as_deref() == Some(id)).unwrap();
+            assert_eq!(entry.hidden, hidden.contains(&id));
+        }
+    }
+}
+
+#[test]
 fn trend_hover_keeps_equal_state_counts_with_their_own_percentages() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::model::Paint;
@@ -340,7 +405,9 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
     assert!(pending.iter().any(|r| r.label == "Lost On The Way" && r.tone == Tone::Muted), "{pending:#?}");
     assert!(pending.iter().any(|r| r.figure() == Some("Support Equipment") && r.art.as_ref() == Some(&equipment)), "{pending:#?}");
     assert!(pending.last().is_some_and(|r| r.label == "Since" && r.divider && r.tone == Tone::Muted));
-    assert!(hover("1:82").iter().any(|r| r.label == "Lost On The Way" && r.tone == Tone::Negative));
+    let active = hover("1:82");
+    assert!(active.iter().any(|r| r.label == "Agreed" && r.figure() == Some("600")));
+    assert!(active.iter().any(|r| r.label == "Lost On The Way" && r.tone == Tone::Negative));
 }
 
 #[test]
@@ -518,8 +585,13 @@ fn commander_skill_icons_stay_next_to_their_own_values() {
     let commander = table.who("commander", "Commander").pinned().id();
     let skill = table.figure_as("skill", "Skill", Format::Integer, Kind::Skill).icon(Art::new("mod/skill", "Skill")).id();
     let attack = table.figure_as("attack", "Attack", Format::Integer, Kind::Skill).icon(Art::new("mod/attack", "Attack")).id();
-    table.row("a").who(commander, Who::named("General")).value(skill, Value::known(Fixed::from(8))).value(attack, Value::known(Fixed::from(10)));
-    table.row("b").who(commander, Who::named("General B")).value(skill, Value::known(Fixed::from(10))).value(attack, Value::known(Fixed::from(8)));
+    let won = table.figure("won", "Won", Format::Integer).id();
+    for (key, name, level, strength, wins) in [("a", "General", 8, 10, 8), ("b", "General B", 10, 8, 21)] {
+        table.row(key).who(commander, Who::named(name))
+            .value(skill, Value::known(Fixed::from(level)))
+            .value(attack, Value::known(Fixed::from(strength)))
+            .value(won, Value::known(Fixed::from(wins)));
+    }
     let model = table.build().unwrap();
     let text = scene_text::TextSystem::bundled_only();
     let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
@@ -533,17 +605,26 @@ fn commander_skill_icons_stay_next_to_their_own_values() {
             let column = model.column(key).unwrap();
             let cell = row.outs.iter().find(|cell| cell.column == column).unwrap();
             let icon = cell.marks.iter().find_map(|mark| match mark {
-                Mark::Art { rect, .. } => Some(rect),
+                Mark::TrimmedArt { rect, .. } => Some(rect),
                 _ => None,
-            }).unwrap();
+            });
             let value_x = cell.marks.iter().find_map(|mark| match mark {
                 Mark::Text { origin, .. } => Some(origin.x),
                 _ => None,
             }).unwrap();
-            assert_eq!(value_x - icon.x1, styles.table.icon_gap, "{key} at {width}");
-            (icon.x0, value_x)
+            let head = layout.heads.iter().find(|head| head.column == column).unwrap();
+            let col = layout.fit.cols.iter().find(|col| col.column == column).unwrap();
+            assert_eq!(head.x, (head.rect.x0 + col.lead + col.pad).round(), "{key} at {width}");
+            if key == "won" {
+                assert_eq!(value_x, head.x, "{key} at {width}");
+            } else {
+                let icon = icon.unwrap();
+                assert_eq!(icon.x0, head.x, "{key} at {width}");
+                assert_eq!(value_x - icon.x1, styles.table.icon_gap, "{key} at {width}");
+            }
+            value_x
         };
-        for key in ["skill", "attack"] {
+        for key in ["skill", "attack", "won"] {
             assert_eq!(pair("a", key), pair("b", key), "{key} at {width}");
         }
     }
@@ -695,7 +776,8 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
                 if reply["expanded"] == true {
                     seen.insert((view.clone(), 2, h), shown(&[&reply], &reply["values"]));
                 }
-                ok(&root, &["app", "widget", &widget, "--restore", "--no-settle"]);
+                let restored = ok(&root, &["app", "widget", &widget, "--restore", "--timeout", "60"]);
+                assert_eq!(restored["expanded"], false, "{view} remained expanded after restore");
             }
         }
     }

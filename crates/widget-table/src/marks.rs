@@ -49,7 +49,6 @@ fn emit(out: &mut Out<TableTarget>, key: Key, m: &Mark, within: Key, cx: &Ctx<'_
         Mark::Line { from, to, width, colour } => out.b.line(key, (*from, *to), *width, *colour),
         Mark::Sector { centre, radius, angles, colour } => out.b.sector(key, *centre, (0.0, *radius), *angles, 0.0, *colour),
         Mark::Text { origin, text, ink } => out.b.text(key, *origin, text, *ink),
-        Mark::Sliding { origin, text, ink } => out.b.text(key, *origin, text, *ink),
         Mark::Icon { rect, icon, ink } => widget_core::icons::draw(out, key, *rect, *icon, *ink),
         Mark::Shown { .. } => {}
     }
@@ -88,7 +87,7 @@ fn kind_of(m: &Mark) -> &'static str {
         Mark::Art { .. } | Mark::TrimmedArt { .. } => "art",
         Mark::Line { .. } => "line",
         Mark::Sector { .. } => "sector",
-        Mark::Text { .. } | Mark::Sliding { .. } => "text",
+        Mark::Text { .. } => "text",
         Mark::Icon { .. } => "icon",
         Mark::Shown { .. } => "shown",
     }
@@ -424,7 +423,7 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject
     let compact = h.height() < st.subject_head_height;
     if !compact && let Some(a) = &subject.art {
         let w = st.subject_art_w.min(room);
-        trimmed_art(out, key.child("art"), Rect::from_size((x1 - w).round(), top.round(), w, st.subject_art_h), a, cx);
+        trimmed_art(out, key.child("art"), Rect::from_size(x0.round(), top.round(), w, st.subject_art_h), a, cx);
     }
     let sub_style = cx.ty(st.subject_sub_font);
     let name_style = cx.ty(st.subject_name_font);
@@ -436,23 +435,21 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject
     let gap = f32::midpoint(st.flag_gap, 0.0);
     let fits = |t: &scene_marks::ShapedText| mark_w + flag_w + gap + t.width <= room;
     let sub = [subject.sub.as_ref(), subject.short.as_ref()].into_iter().flatten().map(|sub| cx.shape(sub, st.subject_sub_font, None)).find(fits);
-    let mut sub_x = x1;
-    if let Some(text) = &sub {
-        sub_x = x1 - text.width;
-        out.b.text(key.child("sub"), Point::new(sub_x.round(), baseline(sub_top, sub_style.line_height, text)), text, cx.ink(st.tertiary_ink));
-        sub_x -= gap;
-    }
-    let flagged = subject.flag.as_ref().filter(|_| mark_w + flag_w <= room);
-    if let Some(f) = flagged {
-        let r = Rect::from_size((sub_x - st.flag_w).round(), (sub_top + f32::midpoint(sub_style.line_height, -st.flag_h)).round(), st.flag_w, st.flag_h);
+    let mut sub_x = x0 + mark_w;
+    if let Some(f) = subject.flag.as_ref().filter(|_| mark_w + flag_w <= room) {
+        let r = Rect::from_size(sub_x.round(), (sub_top + f32::midpoint(sub_style.line_height, -st.flag_h)).round(), st.flag_w, st.flag_h);
         widget_core::art::flag(out, key.child("flag"), r, f, cx);
+        sub_x += st.flag_w + gap;
+    }
+    if let Some(text) = &sub {
+        out.b.text(key.child("sub"), Point::new(sub_x.round(), baseline(sub_top, sub_style.line_height, text)), text, cx.ink(st.tertiary_ink));
     }
     let label = model.columns()[head.column].label.to_string();
     let count = if compact { st.name_lines_count } else { st.subject_lines_count } as usize;
     let lines = cx.wrap_clamped(&label, st.subject_name_font, room, count);
     let mut y = sub_top - st.subject_gap - name_style.line_height * lines.len() as f32;
     for (k, line) in lines.iter().enumerate() {
-        out.b.text(key.child(("name", k)), Point::new((x1 - line.width).round(), baseline(y, name_style.line_height, line)), line, cx.ink(st.primary_ink));
+        out.b.text(key.child(("name", k)), Point::new(x0.round(), baseline(y, name_style.line_height, line)), line, cx.ink(st.primary_ink));
         y += name_style.line_height;
     }
     if let Some(text) = mark {

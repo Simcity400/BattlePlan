@@ -1032,7 +1032,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let in_view = window.1 >= head;
     let compact_stack = spec.months.is_none() && in_view && body.width() < cx.styles.frame.compact_width
         && stacked.interactive() && (spec.end_labels || (form == Form::Stacked && (spec.ruled || spec.headline_fact.is_some())));
-    let compact_shares = if compact_stack && form == Form::Share { crate::facts::share_texts(model, model.keys()) } else { Vec::new() };
+    let compact_shares = if compact_stack && form == Form::Share { crate::facts::share_texts(model, model.visible_keys()) } else { Vec::new() };
     let headline = spec.headline_fact.as_ref().filter(|_| in_view).and_then(|label| {
         let (fact, value) = model.fact_at("", model.hour()).into_iter().find(|(fact, _)| fact.label == *label)?;
         let text = widget_core::format::format_value(&value, &fact.format, &Default::default()).ok()?;
@@ -1156,7 +1156,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 let art = model.art(k).filter(|a| a.is_flag()).cloned();
                 let mut name = name_of(model.name(k)).drawn;
                 let mut flag_name = None;
-                if compact_stack && let Some(Answer::At { value, .. }) = model.answer(k, model.hour())
+                if compact_stack && (form != Form::Share || !model.hidden(k)) && let Some(Answer::At { value, .. }) = model.answer(k, model.hour())
                     && let Ok(text) = widget_core::format::format_value(&value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() })
                     && !text.drawn.is_empty()
                 {

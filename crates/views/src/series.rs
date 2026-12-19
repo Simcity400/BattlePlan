@@ -863,7 +863,7 @@ impl Lines {
         format!("{}: {shown}", named.label)
     }
 
-    fn fact_of(&self, key: u64) -> Option<(&'static Fact, Option<u64>, bool)> {
+    fn fact_of(&self, key: u64, hour: i32) -> Option<(&'static Fact, Option<u64>, bool)> {
         let (slot, part) = split(key);
         let fact = self.facts.iter().find(|f| f.part == part)?;
         if let Some(world) = self.world {
@@ -871,7 +871,11 @@ impl Lines {
         }
         match &self.keys {
             Keys::Part(drawn) if *drawn != part => Some((fact, Some(part_key(slot, *drawn)), false)),
-            Keys::Paired { first, second, .. } if part != *first && part != *second => Some((fact, Some(part_key(slot, *first)), false)),
+            Keys::Paired { first, second, .. } if part != *first && part != *second => {
+                let primary = part_key(slot, *first);
+                let hidden = !self.chart.hidden.is_empty() && self.line_at(primary, hour).is_some_and(|id| self.chart.hidden.contains(&id));
+                Some((fact, Some(if hidden { part_key(slot, *second) } else { primary }), false))
+            }
             Keys::Parts { parts, .. } if parts.drawn.is_empty() => Some((fact, None, true)),
             Keys::Parts { parts, .. } if parts.role(part).is_none() => parts.drawn.first().map(|(drawn, _)| (fact, Some(part_key(slot, *drawn)), true)),
             _ => None,
@@ -2438,9 +2442,9 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         });
         let mut hovered = false;
         for line in plan.lines.iter().filter(|_| lines.world.is_none()) {
-            let Some(&(key, ..)) = line.segs.first() else { continue };
+            let Some(&(key, start, _)) = line.segs.first() else { continue };
             for f in lines.facts {
-                let Some((_, drawn, hover)) = lines.fact_of(part_key(split(key).0, f.part)) else { continue };
+                let Some((_, drawn, hover)) = lines.fact_of(part_key(split(key).0, f.part), start) else { continue };
                 if (hover && hovered) || (!hover && drawn != Some(key)) {
                     continue;
                 }
@@ -2737,7 +2741,7 @@ fn step_scaled_with(
                     }
                     continue;
                 }
-                if let Some((f, drawn, hover)) = lines.fact_of(*key) {
+                if let Some((f, drawn, hover)) = lines.fact_of(*key, *at) {
                     let anchored = match drawn {
                         Some(drawn) => lines.line_at(drawn, *at).filter(|id| model.has_line(&RowKey::new(&**id))),
                         None => model.keys().next().map(|_| Arc::from("")),

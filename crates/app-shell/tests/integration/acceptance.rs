@@ -1310,8 +1310,7 @@ fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment
         chart.options.insert("legend".into(), OptionValue::Choice(position.into()));
         chart
     };
-    let mut side = shares(4, Cell { h: 22, w: Share::new(2, 3), ..fixture::cell(3) }, "side");
-    side.options.insert("endLabels".into(), OptionValue::Toggle(false));
+    let side = shares(4, Cell { h: 22, w: Share::new(2, 3), ..fixture::cell(3) }, "side");
     pages_file(&run, &custom_page(vec![
         place_view("game-score", "lines", 1, fixture::cell(0)),
         place_view("factories", "country", 2, fixture::cell(1)),

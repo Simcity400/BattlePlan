@@ -58,14 +58,15 @@ fn schedule(cell: &Cell, completed_equipment: bool) -> TextValue {
 }
 
 fn delivery(delivered: Value, lost: &Value, once: Option<&Value>, format: &Format) -> Figure {
-    if delivered.is_zero() && lost.is_zero()
-        && let Some(amount) = once.and_then(Value::exact)
-        && amount > Fixed::integer(0)
-    {
+    let Some(amount) = once.and_then(Value::exact).filter(|n| *n > Fixed::ZERO) else {
+        return Figure::of(delivered);
+    };
+    if delivered.is_zero() && lost.is_zero() {
         let received = TipLine::value("Received", delivered, format.clone()).tone(TipTone::Muted);
         return Figure { tip_label: Some("Agreed".into()), tips: [received].into(), ..Figure::of(Value::known(amount)) };
     }
-    Figure::of(delivered)
+    let agreed = TipLine::value("Agreed", Value::known(amount), format.clone());
+    Figure { tips: [agreed].into(), ..Figure::of(delivered) }
 }
 
 fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

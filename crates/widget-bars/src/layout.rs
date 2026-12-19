@@ -1134,7 +1134,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let mut drawn = drawn_rows(t, &cols, spec.top, followed);
     let keyed_race = form == Form::Race && !cols.every.is_empty() && spec.unsplit.is_none() && !spec.own_parts;
     let keyed_parts = matches!(form, Form::Shares | Form::Stacked) && !spec.own_parts || keyed_race;
-    let keyed = keyed_parts || form == Form::StackedPair;
+    let keyed = keyed_parts || form == Form::StackedPair || spec.pair_legend.is_some();
     let legend_at = if keyed { spec.legend.shown(widget_core::paint::wide(body, cx)) } else { LegendAt::Top };
     let side = keyed && legend_at == LegendAt::Side;
     let on_top = keyed && legend_at != LegendAt::Bottom;
@@ -1167,7 +1167,13 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let caption_text = has_caption.then(|| prior.as_mut().and_then(|p| p.caption_text.take()).unwrap_or_else(|| caption_text(spec, caption_width, cx)));
     let caption_lines = caption_text.as_ref().map_or(1, CaptionText::lines) as f32;
     let caption_h = if headed { st.head_height } else if has_caption { st.caption_height * caption_lines } else { 0.0 };
-    let legend_entries: Vec<LegendEntry> = if form == Form::StackedPair {
+    let legend_entries: Vec<LegendEntry> = if let Some(pair) = spec.pair_legend {
+        pair.into_iter().zip([Pattern::Solid, Pattern::Outlined]).map(|((id, label), pattern)| {
+            let entry = LegendEntry::new(label, cx.ink(st.primary_ink)).toggles(Arc::from(id), &spec.hidden);
+            let pattern = if form == Form::Race && !entry.hidden { Pattern::Solid } else { pattern };
+            LegendEntry { pattern, ..entry }
+        }).collect()
+    } else if form == Form::StackedPair {
         [(&spec.right_header, Pattern::Solid), (&spec.left_header, Pattern::Outlined)]
             .into_iter()
             .filter_map(|(label, pattern)| Some(LegendEntry { pattern, ..LegendEntry::new(label.as_deref()?, cx.ink(st.primary_ink)) }))
@@ -1666,7 +1672,7 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
                 let room = g.readout_w - cx.styles.table.sort_arrow_width;
                 let fits = |label: &str| cx.text.width(label, &cx.ty(cx.styles.bars.head_font)) <= room;
                 let said = [named.as_str(), crate::ratio::RATIO].into_iter().find(|label| fits(label));
-                row.place(Some(Head::Ratio), said, &named, span, true, None, false);
+                row.place(Some(Head::Ratio), said, &named, span, false, None, false);
             }
         }
         Form::Net => {
@@ -1678,22 +1684,22 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
                 let style = cx.ty(cx.styles.bars.head_font);
                 let gap = cx.styles.bars.name_gap;
                 let after = row.out.last().and_then(|h| h.text.as_ref().map(|t| h.x + t.width + gap)).unwrap_or(g.plot_left);
-                let before = net.as_deref().map_or(g.plot_right, |n| g.readout_x + g.readout_w - cx.text.width(n, &style) - gap);
+                let before = g.readout_x - gap;
                 let (from, to) = (after.min(g.plot_left), before.max(g.plot_right));
                 let tried: &[&str] = if g.short { &[short] } else { &[full, short] };
                 let said = tried.iter().copied().find(|s| cx.text.width(s, &style) <= to - from);
                 let shaped = said.map_or_else(|| cx.shape("", cx.styles.bars.head_font, Some(0.0)), |s| cx.shape(s, cx.styles.bars.head_font, None));
-                let x = (f32::midpoint(g.plot_left, g.plot_right) - f32::midpoint(shaped.width, 0.0)).clamp(from, (to - shaped.width).max(from)).round();
+                let x = g.plot_left.min(to - shaped.width).max(from).round();
                 row.out.push(HeadPlace { head: None, text: Some(shaped), x, swatch: None, arrow: None, cue: None, ink: row.ink(None), rect: Rect::new(g.plot_left, rect.y0, g.plot_right, rect.y1), name: full.to_string(), whole: said == Some(&**full) });
             }
             if let Some(net) = net {
-                row.place(None, Some(&net), &net, (g.readout_x, g.readout_x + g.readout_w), true, None, false);
+                row.place(None, Some(&net), &net, (g.readout_x, g.readout_x + g.readout_w), false, None, false);
             }
             if g.show_pair {
                 let col_w = f32::midpoint(g.pair_w - cx.styles.bars.net_gap, 0.0);
                 for (c, x0) in [(cols.inflow, g.pair_x), (cols.outflow, g.pair_x + g.pair_w - col_w)] {
                     if let Some(l) = label(c) {
-                        row.place(None, Some(&l), &l, (x0, x0 + col_w), true, None, false);
+                        row.place(None, Some(&l), &l, (x0, x0 + col_w), false, None, false);
                     }
                 }
             }
@@ -2222,7 +2228,7 @@ impl Row<'_, '_> {
         let cx = self.cx;
         let st = &cx.styles.bars;
         let shaped = cx.shape(&p.drawn, role, Some(g.readout_w.max(0.0)));
-        let x = g.readout_x + g.readout_w - shaped.width;
+        let x = g.readout_x;
         let w = shaped.width;
         let ink = if p.look.is_missing() { cx.ink(st.missing_ink) } else { own };
         self.text(None, Tween::from(x.round()), shaped, ink, (x, x + w));
@@ -2301,12 +2307,12 @@ fn place(
             let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
             if let Some(said) = crate::facts::ranked(t, cols, i) {
                 let text = cx.shape(&said, st.rank_font, None);
-                r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
+                r.plain(g.rank_x, text, cx.ink(st.rank_ink));
                 r.shows_as(Field::Rank, Shown::Exact);
             } else if spec.ranks && spec.unranked.is_some() {
                 if g.ranked {
                     let text = cx.shape(widget_core::missing::BLANK_VALUE, st.rank_font, None);
-                    r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
+                    r.plain(g.rank_x, text, cx.ink(st.rank_ink));
                 }
                 r.shows_as(Field::Rank, Shown::Withheld);
             }
@@ -2652,8 +2658,9 @@ fn place(
                             r.text(Some(0), end, widget_core::ctx::shifted(shaped, st.name_gap), total_ink, (x0, x0 + w));
                         }
                         None => {
-                            let (w, x1) = (shaped.width, g.readout_x + g.readout_w);
-                            r.text(None, Tween::from((x1 - w).round()), shaped, total_ink, (x1 - w, x1));
+                            let x = g.readout_x;
+                            let end = x + shaped.width;
+                            r.text(None, Tween::from(x.round()), shaped, total_ink, (x, end));
                         }
                     }
                 }
@@ -2708,9 +2715,9 @@ fn place(
                         Ratio::Undivided => muted,
                         Ratio::Of(_) | Ratio::Bounded(..) => ink,
                     };
-                    let x1 = g.readout_x + g.readout_w;
-                    let w = text.width;
-                    r.text(None, Tween::from((x1 - w).round()), text, ink, (x1 - w, x1));
+                    let x = g.readout_x;
+                    let end = x + text.width;
+                    r.text(None, Tween::from(x.round()), text, ink, (x, end));
                     r.shows_as(Field::Ratio, if matches!(ratio, Ratio::Unknown(_)) { Shown::Missing } else { Shown::Exact });
                     if !matches!(ratio, Ratio::Unknown(_)) {
                         r.said.shows(crate::facts::fact(crate::facts::RATIO), said);
@@ -2857,9 +2864,8 @@ fn place(
                 _ => ink,
             };
             let text = cx.shape(&f.drawn, TypeRole::Data, None);
-            let right_edge = g.readout_x + g.readout_w;
+            let x = g.readout_x.round();
             let w = text.width;
-            let x = (right_edge - w).round();
             r.text(None, Tween::from(x), text, tone, (x, x + w));
             r.shows(Field::Value, f.look);
             if g.show_pair {
@@ -2868,9 +2874,10 @@ fn place(
                     let Some(pf) = fact else { continue };
                     let shown = g.figure(pf.value(), pf.format());
                     let vt = cx.shape(&shown.drawn, TypeRole::Data, None);
-                    let x0 = x1 - vt.width;
+                    let x0 = x1 - col_w;
+                    let end = x0 + vt.width;
                     let ink = if shown.look.is_missing() { cx.ink(st.missing_ink) } else { muted };
-                    r.text(None, Tween::from(x0.round()), vt, ink, (x0, x1));
+                    r.text(None, Tween::from(x0.round()), vt, ink, (x0, end));
                     r.shows(field, shown.look);
                     if !shown.look.is_missing() {
                         r.said.shows(crate::facts::fact(said), shown.drawn);
