@@ -35,6 +35,32 @@ fn a_new_fog_refusal_withdraws_the_earlier_daily_snapshot() {
     assert!(capture.design_fog().is_some());
 }
 
+#[test]
+fn a_skipped_daily_census_keeps_the_hourly_organisation_observation() {
+    let mut capture = super::super::Captured::vacant();
+    let hour = replay_data::cadence::refresh_slot(TableId::VariantDefinitions).unwrap() as i32;
+    let authors = rows::TableRows::DesignOrganisationLiveness(vec![
+        rows::DesignOrganisationLivenessRow {
+            organisation: 79,
+            live: true,
+        },
+    ]);
+    capture.changes.liveness = liveness::Observation {
+        admitted: true,
+        snapshot: Some(std::sync::Arc::new(authors)),
+        ..liveness::Observation::refused()
+    };
+    capture
+        .variants
+        .fail(replay_data::cadence::SKIPPED_REASON, hour, false);
+    assert!(capture.design_liveness().is_some());
+
+    capture
+        .variants
+        .fail("variant acquisition failed", hour, false);
+    assert!(capture.design_liveness().is_none());
+}
+
 pub(super) fn fixture() -> Vec<u8> {
     let mut bytes = kit::fixture();
     for offset in [
