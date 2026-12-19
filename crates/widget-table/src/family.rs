@@ -11,7 +11,7 @@ use widget_core::{Button, Ctx, Drawn, Family, Hit, Input, Intent, Nav, Out, Prev
 use crate::facts::{self, name_of};
 use crate::layout::{self, Mark, Resize, TableLayout, TableState, TableTarget};
 use crate::marks;
-use crate::model::{Kind, TableCell, TableModel};
+use crate::model::{Kind, TableCell, TableModel, Visibility};
 use crate::order;
 
 fn tables<'a>(cx: &Ctx<'a>) -> Ctx<'a> {
@@ -488,6 +488,17 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     }
     let row = model.rows.position(key)?;
     let info = model.rows.info(row);
+    if let TableTarget::Cell(_, key) = target
+        && let Some(column) = model.column(key)
+        && let TableCell::Icons(crate::model::Icons::Listed(icons, _)) = model.rows().cell(row, column)
+        && icons.iter().any(|icon| icon.detail.is_some())
+    {
+        let details = icons.iter().map(|icon| {
+            let detail = icon.detail.as_ref().map_or_else(String::new, |text| facts::text_of(text).drawn);
+            TipRow::new(icon.name.as_str(), TipValue::Text(detail))
+        }).collect();
+        return Some(Tooltip::new(model.columns()[column].label.to_string(), None, details, anchor));
+    }
     let name = name_of(&info.name);
     let title = info.tip_title.as_ref().map_or_else(|| name.drawn.clone(), ToString::to_string);
     let mut rows = Vec::new();
@@ -505,7 +516,7 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     let partner = flag_of(crate::model::INFO + 1).and_then(|_| {
         (crate::model::INFO + 1 + 1..model.columns().len()).find_map(|column| {
             let look = model.look(column);
-            (look.kind == Kind::Who && !look.hideable && !look.hidden).then(|| flag_of(column).map(|found| (column, found))).flatten()
+            (look.kind == Kind::Who && !look.hideable && look.visibility != Visibility::Hidden).then(|| flag_of(column).map(|found| (column, found))).flatten()
         })
     });
     let mut listed = Vec::new();
@@ -515,7 +526,10 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
     for column in sorted.into_iter().chain((1..model.columns().len()).filter(|&c| Some(c) != sorted)) {
         let look = model.look(column);
         let folds = column != crate::model::INFO + 1 && look.hideable && model.unheld(column).is_some();
-        if look.hidden || matches!(look.kind, Kind::Mark | Kind::Action) || folds {
+        if look.visibility == Visibility::Hidden || matches!(look.kind, Kind::Mark | Kind::Action) || folds {
+            continue;
+        }
+        if look.visibility == Visibility::Manual && out(column).is_none() && !l.fit.hidden.contains(&column) {
             continue;
         }
         if model.columns()[column].label.is_empty() && look.kind != Kind::Date {
@@ -532,6 +546,11 @@ pub fn tooltip(model: &TableModel, l: &TableLayout, target: &TableTarget) -> Opt
             for item in cell.items() {
                 seen.shows(crate::facts::item_fact(cell.key, item.field), item.text().drawn.clone());
             }
+        }
+        if let (Some(hour), facts::Shape::Date(_, date)) = (info.hour, &cell.shape)
+            && date.exact().is_some_and(|value| value.trunc() == i128::from(hour))
+        {
+            continue;
         }
         if column == crate::model::INFO + 1
             && out(column).is_some_and(|o| o.sub_whole)

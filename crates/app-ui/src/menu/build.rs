@@ -291,7 +291,7 @@ impl<'u> Menu<'u> {
         (self.width(text, *role) > placed.rect.width().ceil()).then_some(text.as_str())
     }
 
-    pub(super) fn reveal_label(&self, response: Response) -> Response {
+    pub(crate) fn reveal_label(&self, response: Response) -> Response {
         if response.layer_id.order != egui::Order::Tooltip
             && (response.hovered() || response.has_focus())
             && let Some(text) = self.nodes.iter().rev().take_while(|node| node.key != response.id).find_map(|node| self.clipped_label(node))

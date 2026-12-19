@@ -163,7 +163,6 @@ pub fn tooltip(model: &CardModel, l: &CardLayout, target: &CardTarget) -> Option
                     let row = item.look == crate::model::ItemLook::Row;
                     let drawn = |of: Option<&widget_core::tooltip::Of>| match of.map(|of| of.field) {
                         Some(widget_models::card::facts::FACT_DATE) => row && l.geo.date_w > 0.0 && !l.geo.date_short,
-                        Some(widget_models::card::facts::FACT_PLACE) => row && l.geo.place,
                         Some(widget_models::card::facts::FACT_STATE) => row && l.geo.state_w > 0.0,
                         _ => false,
                     };

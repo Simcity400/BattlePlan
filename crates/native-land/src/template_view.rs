@@ -65,43 +65,34 @@ enum Status {
     Unknown(String),
 }
 
-const DETAILS: [(&str, &str); 8] = [
-    ("line", "Line Battalions"),
-    ("support", "Support Companies"),
-    ("locked", "Locked"),
-    ("recruits", "Recruits Regardless Of Manpower"),
-    ("new-equipment", "Accepts New Equipment"),
-    ("foreign-equipment", "Accepts Foreign Equipment"),
-    ("manpower", "Manpower"),
-    ("obsolete-since", "Obsolete Since"),
+const RULES: [(&str, &str, &str); 4] = [
+    ("locked", "Locked", "Locked"),
+    ("recruits", "Recruits Regardless of Manpower", "Ignore MP"),
+    ("new-equipment", "Accepts New Equipment", "New Equip."),
+    ("foreign-equipment", "Accepts Foreign Equipment", "Foreign Equip."),
 ];
-const YES: &str = "Yes";
-const NO: &str = "No";
 
-fn tips(t: &Table, row: usize, details: &[usize]) -> Vec<TipLine> {
-    let mut tips = Vec::with_capacity(details.len());
-    for (at, (&column, (key, label))) in details.iter().zip(DETAILS).enumerate() {
-        let line = match at {
-            0 | 1 => match chosen::text(t, row, column) {
-                TextValue::NotApplicable(_) => continue,
-                text => TipLine::text(label, text).strong(),
-            },
-            2..=5 => match chosen::value(t, row, column) {
-                Value::Zero => TipLine::text(label, known(NO)),
-                value if value.measured().is_some() => TipLine::text(label, known(YES)),
-                value => TipLine::value(label, value, Format::Integer),
-            },
-            6 => TipLine::value(label, chosen::value(t, row, column), Format::Integer),
-            _ => match chosen::number(t, row, column).and_then(|hour| i32::try_from(hour).ok()) {
-                Some(hour) => TipLine::text(label, known(&format_day(hour))),
-                None => match chosen::value(t, row, column) {
-                    Value::NotApplicable(_) => continue,
-                    value => TipLine::value(label, value, Format::Integer),
-                },
-            },
-        };
-        let line = line.of_column(key);
-        tips.push(if at == 0 || at == 2 { line.divider() } else { line });
+fn permission(value: Value) -> TextValue {
+    match value {
+        Value::Zero => known("No"),
+        Value::Known(_) => known("Yes"),
+        Value::NotRecorded(why) | Value::Partial { reason: why, .. } => TextValue::NotRecorded(why),
+        Value::NotApplicable(why) => TextValue::NotApplicable(why),
+        Value::Pending(why) => TextValue::Pending(why),
+    }
+}
+
+fn tips(t: &Table, row: usize, [line, support, since]: [usize; 3]) -> Vec<TipLine> {
+    let mut tips = Vec::new();
+    for (column, label) in [(line, "Line Battalions"), (support, "Support Companies")] {
+        let text = chosen::text(t, row, column);
+        if !matches!(text, TextValue::NotApplicable(_)) {
+            let group = TipLine::text(label, text).strong();
+            tips.push(if tips.is_empty() { group.divider() } else { group });
+        }
+    }
+    if let Some(hour) = chosen::number(t, row, since).and_then(|hour| i32::try_from(hour).ok()) {
+        tips.push(TipLine::text("Obsolete Since", known(&format_day(hour))).divider());
     }
     tips
 }
@@ -165,7 +156,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let at = |key: &str| t.column(key).ok_or_else(|| MISSING.to_owned());
     let (country, name, counter, fielded, width, priority, ordinal, obsolete, manpower) = (at("country").map_err(views::not_recorded)?, at("name").map_err(views::not_recorded)?, at("counter").map_err(views::not_recorded)?, at("fielded").map_err(views::not_recorded)?, at("width").map_err(views::not_recorded)?, at("priority").map_err(views::not_recorded)?, at("ordinal").map_err(views::not_recorded)?, at("obsolete").map_err(views::not_recorded)?, at("manpower").map_err(views::not_recorded)?);
     let training = at("training-time").map_err(views::not_recorded)?;
-    let details = DETAILS.map(|(key, _)| at(key)).into_iter().collect::<Result<Vec<_>, _>>().map_err(views::not_recorded)?;
+    let details = [at("line").map_err(views::not_recorded)?, at("support").map_err(views::not_recorded)?, at("obsolete-since").map_err(views::not_recorded)?];
     let designer: Vec<Option<usize>> = DESIGNER_STATS.iter().map(|(key, _)| t.column(key)).collect();
     let format_of = |column: Option<usize>| column.map_or(Format::Decimal1, |column| t.columns()[column].format.clone());
     let mut rows = chosen::rows(t, country, tag)?;
@@ -198,6 +189,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let width_col = recorded(&mut b, "width", "Combat Width", "CW", Format::Width, None, RECORDED_NARROWING[0]);
     let manpower_col = recorded(&mut b, "manpower", "Manpower", "MP", Format::Integer, None, RECORDED_NARROWING[1]);
     let training_col = recorded(&mut b, "training-time", "Training Time", "Training", Format::Integer, Some("Days"), RECORDED_NARROWING[2]);
+    let rules = RULES.map(|(key, label, short)| (b.text(key, label).short(short).manual().id(), t.column(key)));
     b.sort(fielded_col, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "template") {
         b.warn(&why);
@@ -237,12 +229,16 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         for (&col, value) in stat_cols.iter().zip(stats) {
             r = r.value(col, value);
         }
+        for (col, source) in rules {
+            let value = source.map_or_else(|| TextValue::NotRecorded(chosen::absent()), |column| permission(chosen::value(t, row, column)));
+            r = r.text(col, value);
+        }
         r = r
             .value(fielded_col, chosen::value(t, row, fielded))
             .value(width_col, chosen::value(t, row, width))
             .value(manpower_col, chosen::value(t, row, manpower))
             .value(training_col, chosen::value(t, row, training))
-            .tips(tips(t, row, &details));
+            .tips(tips(t, row, details));
         if let Some(shown) = shown {
             r = r.detail(DETAIL, "Division Designer", &shown.subject());
         }
@@ -262,6 +258,9 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
         let mut r = b.row(key).who(who, Who::new(known(label)).note(&children.len().to_string())).text(badge, TextValue::NotApplicable(reason(why)));
         for &col in &stat_cols {
             r = r.value(col, na());
+        }
+        for (col, _) in rules {
+            r = r.text(col, TextValue::NotApplicable(reason(why)));
         }
         r.value(fielded_col, na()).value(width_col, na()).value(manpower_col, na()).value(training_col, na()).branch();
         for &row in children {

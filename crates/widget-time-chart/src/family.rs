@@ -824,16 +824,19 @@ pub fn tooltip(model: &TimeChartModel, l: &ChartLayout, target: &ChartTarget) ->
             let panels = l.panels.as_ref()?;
             widget_core::paint::legend_tip(&panels.entries, k.as_str(), panels.legend)
         }
-        ChartTarget::Legend(k) | ChartTarget::Label(k) => {
+        ChartTarget::Legend(k) => {
+            let (_, entries, hits) = l.legend.as_ref()?;
+            let (_, rect) = hits.iter().find(|(t, _)| t == target)?;
+            widget_core::paint::legend_tip(entries, k.as_str(), *rect)
+        }
+        ChartTarget::Label(k) => {
             let said = said_last(model, k)?;
             let rows = vec![TipRow::of(said.label, &said.text).swatch(l.paints.line(model, k)).at(said.at).about(series_fact(k))];
-            let key = l.legend.as_ref().filter(|_| matches!(target, ChartTarget::Legend(_))).and_then(|(_, entries, hits)| hits.iter().find(|(t, _)| t == target).and_then(|(_, rect)| widget_core::paint::legend_tip(entries, k.0.as_ref(), *rect)));
-            let tip = Tooltip::new(said.name.drawn, Some(said.at), rows, key.as_ref().map_or(l.plot, |k| k.anchor)).art(model.art(k).filter(|a| a.is_flag()).cloned());
-            let tip = match l.labels.iter().find(|e| &e.key == k).filter(|_| matches!(target, ChartTarget::Label(_))) {
+            let tip = Tooltip::new(said.name.drawn, Some(said.at), rows, l.plot).art(model.art(k).filter(|a| a.is_flag()).cloned()).shown_at(model.hour());
+            Some(match l.labels.iter().find(|e| &e.key == k) {
                 Some(e) => tip.beyond(&label_seen(e)),
                 None => tip,
-            };
-            Some(Tooltip { click: key.and_then(|k| k.click), ..tip })
+            })
         }
         ChartTarget::LegendMore => l.legend.as_ref().and_then(|(rect, entries, _)| widget_core::paint::more_tip(entries, *rect)),
         ChartTarget::LabelMore => {

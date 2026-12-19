@@ -256,6 +256,38 @@ impl Sheeted<'_> {
     fn text(&self, b: &mut SceneBuilder, key: Key, text: &str, role: TypeRole, lines: Lines, rect: Rect, colour: Color) {
         match lines {
             Lines::One => self.line(b, key, text, role, rect, colour),
+            Lines::Counts(most, accent) => {
+                let measure = super::layout::Text { tokens: self.p.cx.tokens, measure: &self.p.cx.text };
+                let style = self.p.cx.tokens.type_scale.get(role);
+                let width = rect.width() + self.p.s;
+                for (at, line) in measure.wrap(text, role, width, most.max(1), true).iter().enumerate() {
+                    let top = rect.y0 + at as f32 * style.line_height;
+                    let row = Rect::new(rect.x0, top, rect.x1, top + style.line_height);
+                    let key = key.child(("line", at));
+                    if self.p.cx.text.width(line, &style) > width {
+                        self.line(b, key, line, role, row, colour);
+                        continue;
+                    }
+                    let draw = |b: &mut SceneBuilder, start: usize, end: usize, ink| {
+                        let x = rect.x0 + self.p.cx.text.width(&line[..start], &style);
+                        self.line(b, key.child(start), &line[start..end], role, Rect { x0: x, ..row }, ink);
+                    };
+                    let mut cursor = 0;
+                    for (start, mark) in line.match_indices('×') {
+                        let tail = &line[start + mark.len()..];
+                        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+                        if digits == 0 || !line[..start].ends_with(' ') || !(digits == tail.len() || tail[digits..].starts_with([',', ' '])) {
+                            continue;
+                        }
+                        draw(b, cursor, start, colour);
+                        cursor = start + mark.len() + digits;
+                        draw(b, start, cursor, self.ink(accent));
+                    }
+                    if cursor < line.len() {
+                        draw(b, cursor, line.len(), colour);
+                    }
+                }
+            }
             Lines::Path => {
                 let measure = super::layout::Text { tokens: self.p.cx.tokens, measure: &self.p.cx.text };
                 let height = self.p.cx.tokens.type_scale.get(role).line_height;

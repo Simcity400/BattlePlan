@@ -830,7 +830,7 @@ fn worded(model: &TableModel, column: usize) -> bool {
 
 fn hides_before(model: &TableModel, (a, ia): (usize, usize), (b, ib): (usize, usize)) -> std::cmp::Ordering {
     let (la, lb) = (model.look(a), model.look(b));
-    (!happened(model, a)).cmp(&!happened(model, b)).then(la.optional.cmp(&lb.optional)).then((la.narrow == Narrow::Hide).cmp(&(lb.narrow == Narrow::Hide))).then(la.priority.cmp(&lb.priority)).then(ia.cmp(&ib))
+    (!happened(model, a)).cmp(&!happened(model, b)).then(la.visibility.optional().cmp(&lb.visibility.optional())).then((la.narrow == Narrow::Hide).cmp(&(lb.narrow == Narrow::Hide))).then(la.priority.cmp(&lb.priority)).then(ia.cmp(&ib))
 }
 
 fn logged_name(model: &TableModel, candidates: &[usize]) -> Option<usize> {

@@ -446,7 +446,7 @@ fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, populat
     with_drill(model, &r, &keys)
 }
 
-const WORLD_SHARE: &str = "Share Of The World";
+const WORLD_SHARE: &str = "World Share";
 const AVERAGE_COST: &str = "Average Production Cost";
 const HOVER_FACTS: [&str; 4] = ["share", "other", "per-unit", "main"];
 const SAID: &str = "said";

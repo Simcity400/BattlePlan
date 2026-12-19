@@ -179,8 +179,6 @@ impl Seen {
     }
 }
 
-pub const CLICK: &str = "Click";
-
 pub const PAIR: &str = " \u{2192} ";
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -220,17 +218,6 @@ impl Click {
             _ => None,
         }
     }
-
-    pub fn words(self) -> &'static str {
-        match self {
-            Click::OverTime => "Show Over Time",
-            Click::Drill => "Break Down",
-            Click::Detail => "Open Details",
-            Click::Hide => "Hide Series",
-            Click::Show => "Show Series",
-            Click::Columns => "Choose Columns",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -251,6 +238,7 @@ pub enum TipValue {
     Text(String),
     List(Listed),
     Pair(Pair),
+    Comparison { heads: [String; 2], values: [String; 2] },
 }
 
 impl TipValue {
@@ -279,6 +267,7 @@ impl TipValue {
             TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), false),
             TipValue::List(list) => (list.words(), false),
             TipValue::Pair(pair) => (pair.words(), false),
+            TipValue::Comparison { heads: [a, b], values: [x, y] } => (format!("{a} {x} / {b} {y}"), false),
             TipValue::NotApplicable | TipValue::NotRecorded => (crate::missing::BLANK_VALUE.to_owned(), true),
             TipValue::Pending => (crate::missing::BUSY.to_owned(), true),
         }
@@ -401,7 +390,7 @@ impl TipRow {
     pub fn figure(&self) -> Option<&str> {
         match &self.value {
             TipValue::Figure(text) | TipValue::Text(text) => Some(text),
-            TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending | TipValue::List(_) | TipValue::Pair(_) => None,
+            TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending | TipValue::List(_) | TipValue::Pair(_) | TipValue::Comparison { .. } => None,
         }
     }
 
@@ -472,8 +461,8 @@ impl Tooltip {
     }
 
     pub fn adds(&self) -> bool {
-        let (_, sub, dated) = self.heading();
-        !self.title_seen || sub.is_some() || dated.is_some() || !self.lines().is_empty()
+        let (title, sub, dated) = self.heading();
+        (!self.title_seen && !title.trim().is_empty()) || sub.is_some() || dated.is_some() || !self.lines().is_empty()
     }
 
     pub fn art(self, art: Option<Art>) -> Self {
@@ -528,18 +517,23 @@ impl Tooltip {
         let keep = most.saturating_sub(states.len()).max(1);
         if lines.len() > keep {
             let joins = |a: &TipRow, b: &TipRow| (a.indent && b.indent) || (!a.indent && !b.indent && !a.label.is_empty() && a.label == b.label);
-            let last = keep - 1;
-            if let Some(at) = lines[last..].iter().position(|row| row.strong).map(|at| at + last).filter(|&at| at > last && last > 0) {
-                let lit = lines.remove(at);
+            let mut last = keep - 1;
+            if last > 0 && !lines[last - 1].strong && let Some(at) = lines[last..].iter().position(|row| row.strong && !row.value.printed().0.is_empty()) {
+                let lit = lines.remove(last + at);
                 lines.insert(last - 1, lit);
             }
-            let run = last > 0 && joins(&lines[last - 1], &lines[last]);
-            let cut: Vec<&TipRow> = if run { lines[last..].iter().take_while(|row| joins(&lines[last - 1], row)).collect() } else { lines[last..].iter().collect() };
+            // Keep a section heading with its contents when the last row becomes a summary.
+            if last > 0 && lines[last].indent && !lines[last - 1].indent && lines[last - 1].value.printed().0.is_empty() {
+                last -= 1;
+            }
+            let cut = &lines[last..];
+            let run = last > 0 && cut.iter().all(|row| joins(&lines[last - 1], row));
+            let parents = cut.iter().any(|row| !row.indent);
             let named = |r: &TipRow| if r.label.is_empty() || (run && !r.indent) { r.value.printed().0 } else { r.label.clone() };
-            let items = Listed::of(cut.iter().map(|r| named(r)));
+            let items = Listed::of(cut.iter().filter(|row| !parents || !row.indent).map(named));
             let label = if run && !lines[last].indent { lines[last].label.clone() } else { String::new() };
             lines[last] = TipRow { indent: lines[last].indent && run, ..TipRow::new(label, TipValue::List(items.capped(listed))) };
-            lines.truncate(keep);
+            lines.truncate(last + 1);
         }
         lines.extend(states);
         lines

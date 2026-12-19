@@ -134,7 +134,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
             }
             tips.push(TipLine::text(STATE.label, text(i, state_col)));
             if !matches!(text(i, mio), TextValue::NotApplicable(_)) {
-                tips.push(TipLine::text(MIO.label, text(i, mio)));
+                tips.push(TipLine::text("MIO", text(i, mio)));
             }
             tips[0].divider = true;
             r = r

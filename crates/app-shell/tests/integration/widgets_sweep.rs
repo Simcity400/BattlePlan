@@ -311,6 +311,126 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
 }
 
 #[test]
+fn battle_hovers_keep_both_sides_and_only_show_distinct_times() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, TipValue, Value};
+    use widget_table::{TableBuilder, TableFamily, TableState, TableTarget, Who};
+
+    let mut log = TableBuilder::log(100, None);
+    let name = log.who("battle", "Battle").keep().id();
+    let date = log.date("date", "Date").keep().id();
+    let end = log.date("end", "Ended").id();
+    let sides = ("Attacker", "Defender");
+    let losses = log.pair("losses", "Casualties", Format::Integer, sides).id();
+    let divisions = log.pair("divisions", "Divisions", Format::Integer, sides).id();
+    let count = |n: i32| Value::known(Fixed::from(n));
+    log.row("a")
+        .who(name, Who::named("Hannover"))
+        .at(date, 82)
+        .date(end, count(84))
+        .pair(losses, count(819), count(482), Vec::new())
+        .pair(divisions, count(4), count(2), Vec::new());
+    let model = log.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 300.0, 300.0);
+    let choices = ["losses", "divisions", "end"].into_iter().fold(widget_table::Choices::default(), |choices, key| choices.shown_as(&key.into(), false, false));
+    let state = TableState { choices: choices.into(), ..Default::default() };
+    let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+    let tip = widget_table::tooltip(&model, &layout, &TableTarget::Cell("a".into(), "date".into())).unwrap();
+    let lines = tip.lines();
+    assert_eq!(tip.hour, Some(82));
+    assert!(!lines.iter().any(|r| r.label == "Date"));
+    assert!(lines.iter().any(|r| r.label == "Ended" && r.figure() == Some(widget_core::date::format_date_time(84).as_str())));
+    for (label, pair) in [("Casualties", ["819", "482"]), ("Divisions", ["4", "2"])] {
+        let row = lines.iter().find(|r| r.label == label).unwrap();
+        assert!(matches!(&row.value, TipValue::Comparison { heads, values } if heads == &["Attacker", "Defender"] && values == &pair));
+    }
+}
+
+#[test]
+fn division_template_rules_are_opt_in_even_when_expanded() {
+    use app_shell::catalogue;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Ctx, Family, Fixed, Text, TextValue, Value};
+    use widget_table::{Choices, TableFamily, TableState, TableTarget, exact_text};
+
+    let view = catalogue::find(&ViewRef { kind: "division-template".into(), view: "default".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected templates") };
+    let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let mut row = vec![Cell::Empty; table.columns().len()];
+    for (key, name) in [("country", "ZZA"), ("name", "Armour"), ("line", "Heavy Tank ×10"), ("support", "Logistics Company")] {
+        row[table.column(key).unwrap()] = Cell::Text(TextValue::Known(Text::new(name).unwrap()));
+    }
+    let rules = [("locked", 0), ("recruits", 1), ("new-equipment", 1), ("foreign-equipment", 0)];
+    for (key, n) in rules.into_iter().chain([("obsolete", 0), ("fielded", 2), ("manpower", 12000)]) {
+        row[table.column(key).unwrap()] = Cell::Value(Value::known(Fixed::from(n)));
+    }
+    table.push(RowKey::from("17"), row).unwrap();
+    let state = dataset::State::new(table);
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 1400.0, 400.0);
+    let layout = |choices: Choices| TableFamily::layout(&model, None, &TableState { choices: choices.into(), ..Default::default() }, body, &cx, None);
+    for opened in [false, true] {
+        let choices = Choices { opened, ..Default::default() };
+        let shown = layout(choices.clone());
+        let tip = widget_table::tooltip(&model, &shown, &TableTarget::Row("17".into())).unwrap().lines();
+        assert!(tip.iter().any(|line| line.figure() == Some("Heavy Tank ×10")));
+        let menu = choices.arranged(&model);
+        for (key, n) in rules {
+            let choice = menu.iter().find(|c| &*c.key == key).unwrap();
+            assert!(!choice.shown && choice.optional);
+            assert!(!tip.iter().any(|line| line.label == *choice.label || line.label == "Equipment"));
+            let added = layout(choices.shown_as(&choice.key, true, choice.optional));
+            let column = model.column(key).unwrap();
+            assert!(added.fit.cols.iter().any(|c| c.column == column), "{key}");
+            assert_eq!(exact_text(&model, 0, column), if n == 0 { "No" } else { "Yes" });
+        }
+    }
+}
+
+#[test]
+fn trait_dates_are_specific_to_the_icon_column() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Text, TextValue};
+    use widget_models::table::Icon;
+    use widget_table::{TableBuilder, TableFamily, TableTarget, Who};
+
+    let mut table = TableBuilder::new(0);
+    let commander = table.who("commander", "Commander").pinned().id();
+    let traits = table.icons("traits", "Traits").unsortable().id();
+    let icons = ["Engineer", "Organizer"].map(|name| Icon {
+        art: Art::new(name, name),
+        name: Text::new(name).unwrap(),
+        count: None,
+        detail: Some(TextValue::Known(Text::new("First observed 2 May").unwrap())),
+    });
+    table.row("a").who(commander, Who::named("Commander")).icons(traits, icons.to_vec());
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 440.0, 200.0);
+    let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+    let hover = |column: &str| widget_table::tooltip(&model, &layout, &TableTarget::Cell("a".into(), column.into())).unwrap().lines();
+    let row = hover("commander");
+    assert!(row.iter().all(|line| line.label != "Engineer" && line.label != "Organizer"));
+    let details = hover("traits");
+    assert_eq!(details.len(), 2);
+    assert_eq!(details[0].label, "Engineer");
+    assert_eq!(details[0].figure(), Some("First observed 2 May"));
+}
+
+#[test]
 fn table_icons_use_more_of_the_row_without_moving_the_label() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Art, Ctx, Family};

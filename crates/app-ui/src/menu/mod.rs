@@ -25,6 +25,7 @@ pub use layout::{Laid, Placed, lay_out};
 pub enum Lines {
     One,
     Wrap(usize),
+    Counts(usize, ColourRole),
     Path,
 }
 

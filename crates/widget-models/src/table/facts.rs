@@ -624,7 +624,13 @@ impl CellFacts<'_> {
                 }
             }
             Shape::Absent(i) | Shape::Date(i, _) => rows.extend(row(i).map(tone)),
-            Shape::WinRate { won, lost, rate } => rows.extend([row(won), row(lost), row(rate).map(tone)].into_iter().flatten()),
+            // The battle counts have their own columns and their own visibility.
+            Shape::WinRate { rate, .. } => rows.extend(row(rate).map(tone)),
+            Shape::Pair { a, b, heads: (left, right), .. } if (said(a) || said(b)) && exact(a.text()) && exact(b.text()) => {
+                let heads = [left.to_string(), right.to_string()];
+                let values = [a.text().unabbreviated.clone(), b.text().unabbreviated.clone()];
+                rows.push(tone(TipRow::new(self.label, TipValue::Comparison { heads, values })));
+            }
             Shape::Pair { a, b, .. } => rows.extend([row(a), row(b)].into_iter().flatten()),
         }
         let fact = column_fact(self.key);

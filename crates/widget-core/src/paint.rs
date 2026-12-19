@@ -210,6 +210,7 @@ pub struct LegendEntry {
     pub size: Option<f64>,
     pub art: Option<crate::Art>,
     pub flag_name: Option<String>,
+    pub clipped: bool,
     pub folded: Vec<crate::TipRow>,
 }
 
@@ -287,7 +288,8 @@ pub fn legend_tip(entries: &[LegendEntry], id: &str, anchor: Rect) -> Option<cra
     }
     let entry = entries.iter().find(|e| e.id.as_deref() == Some(id))?;
     let click = if entry.hidden { crate::tooltip::Click::Show } else { crate::tooltip::Click::Hide };
-    Some(crate::Tooltip { click: Some(click), ..crate::Tooltip::new(String::new(), None, Vec::new(), anchor) })
+    let title = if entry.clipped { crate::legend_toggle::spoken(entry) } else { entry.flag_name.clone().unwrap_or_default() };
+    Some(crate::Tooltip { click: Some(click), ..crate::Tooltip::new(title, None, Vec::new(), anchor) })
 }
 
 pub fn legend_fewer() -> LegendEntry {
@@ -321,7 +323,11 @@ pub fn legend_room(lines: usize, at: LegendAt, cx: &Ctx<'_>) -> usize {
 }
 
 pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, named }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
-    let entries: Vec<LegendEntry> = entries.into_iter().filter(|e| e.hidden || e.size != Some(0.0)).collect();
+    let mut entries: Vec<LegendEntry> = entries.into_iter().filter(|e| e.hidden || e.size != Some(0.0)).collect();
+    let font = cx.ty(cx.styles.legend.font);
+    for entry in &mut entries {
+        entry.clipped = entry_width(entry, &font, cx) > width;
+    }
     let lines = lines.max(1);
     let n = entries.len();
     let rows = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx);

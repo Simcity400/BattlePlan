@@ -85,6 +85,7 @@ pub struct PlacedTile {
 pub struct PlacedReadout {
     pub rect: Rect,
     pub text: Option<(f32, ShapedText, Color)>,
+    pub whole: Option<String>,
     pub shown: Shown,
 }
 
@@ -595,7 +596,8 @@ fn readout(said: &Said2, rect: Rect, cx: &Ctx<'_>) -> PlacedReadout {
     let t = cx.fit_whole(&said.text, TypeRole::Data, fits(rect.width()));
     let ink = if said.quiet { cx.ink(st.muted_ink) } else { cx.ink(st.name_ink) };
     let x = (rect.x1 - t.width).max(rect.x0);
-    PlacedReadout { rect, text: Some((x, t, ink)), shown: said.shown }
+    let whole = (!t.truncated && !t.glyphs.is_empty()).then(|| said.text.clone());
+    PlacedReadout { rect, text: Some((x, t, ink)), whole, shown: said.shown }
 }
 
 fn place_lane(f: &Frame<'_>, index: &Index, i: usize, (top, height): (f32, f32), said: &Said2, reuse: Option<Vec<PlacedTile>>, cx: &Ctx<'_>) -> PlacedLane {

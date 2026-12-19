@@ -146,9 +146,6 @@ fn hour_value(cell: &Cell) -> Option<Value> {
 
 fn tips(cells: &[Cell]) -> Vec<TipLine> {
     let mut tips = Vec::new();
-    if let Cell::Int(_) = cells[log::FACTORIES] {
-        tips.push(TipLine::text(FACTORIES, factories(cells)));
-    }
     if let Some(started) = hour_value(&cells[log::DATE]) {
         tips.push(TipLine::value(STARTED, started, Format::Date));
     }

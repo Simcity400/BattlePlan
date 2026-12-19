@@ -183,10 +183,14 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
         shaped
     };
     let fits = |fold: &Fold| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, &word, cx)) <= last.width();
-    let chosen = steps.iter().find(|fold| fits(fold)).unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
+    let fit = steps.iter().find(|fold| fits(fold));
+    let chosen = fit.unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
     let left = match &chosen.total {
         Some(t) => {
             let area = total(out, t, chosen.short, last, &word, cx);
+            if fit.is_none() || chosen.total != steps[0].total || (chosen.short && t.words(true) != t.words(false)) {
+                out.hit_frame(FrameControl::Total, area);
+            }
             placed.total = Some(area);
             area.x0 - f.foot_slot_gap
         }
@@ -351,7 +355,6 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Re
         x += tw + gap;
     }
     let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
-    out.hit_frame(FrameControl::Total, area);
     out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(total.printed(), total.said()));
     area
 }
@@ -359,7 +362,7 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Re
 pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
     use crate::tooltip::{TipRow, TipValue, Tooltip};
     let value = TipValue::Figure(total.figure_words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" "));
-    Tooltip::new(TOTAL, None, vec![TipRow::new(TOTAL, value).strong()], anchor)
+    Tooltip::new(String::new(), None, vec![TipRow::new(TOTAL, value).strong()], anchor)
 }
 
 pub fn shown_title(content: &FrameContent) -> String {

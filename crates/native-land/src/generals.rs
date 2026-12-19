@@ -6,7 +6,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, 
 use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Art, Direction, Format, Reason, Text, TextValue, Value};
-use widget_models::table::{Icon, Kind, TableBuilder, TableModel, TipLine, Who};
+use widget_models::table::{Icon, Kind, TableBuilder, TableModel, Who};
 
 use crate::leader_career::{FOUGHT, LEADER_CAREER, LOST, WON};
 use crate::leaders::{LEADERS, PARENT, SKILL_PARENT, TRAIT_DATE, TRAIT_GAIN};
@@ -27,7 +27,6 @@ const NO_CAREER: &str = "The commanders' careers, which hold their battle counts
 const NOT_IN_CAREER: &str = "This commander's battle counts were not recorded at this hour";
 const FOUGHT_LABEL: &str = "Battles Fought";
 const UNRESOLVED_LABEL: &str = "Unresolved";
-const TRAITS_LABEL: &str = "Traits";
 pub const HELD_BEFORE: &str = "Held before";
 pub const GAINED: &str = "Gained";
 pub const UNDATED: &str = "Date not recorded";
@@ -85,7 +84,8 @@ fn trait_date_cached(
     }
     let text = match key {
         (Some(hour), Some(0)) => format!("{HELD_BEFORE} {}", format_date_time(hour)),
-        (Some(hour), Some(_)) => format!("{GAINED} {}", format_date_time(hour)),
+        (Some(hour), Some(1)) => format!("{GAINED} {}", format_date_time(hour)),
+        (Some(hour), Some(2)) => format!("First observed {}", format_date_time(hour)),
         _ => UNDATED.to_owned(),
     };
     let val = Text::new(text).map_or_else(|_| TextValue::NotRecorded(dataset::rows::label(UNDATED)), TextValue::Known);
@@ -123,11 +123,11 @@ impl std::hash::BuildHasher for FnvBuild {
 
 type FastMap<K, V> = HashMap<K, V, FnvBuild>;
 
-type Held<'a> = (FastMap<&'a str, (Vec<Icon>, Vec<TipLine>)>, HashMap<&'a str, Art>);
+type Held<'a> = (FastMap<&'a str, Vec<Icon>>, HashMap<&'a str, Art>);
 
 fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
     let [parent, name, art, date, gain] = *columns;
-    let mut by_parent: FastMap<&'a str, (Vec<Icon>, Vec<TipLine>)> = HashMap::with_capacity_and_hasher((t.len() / 6).max(64), FnvBuild);
+    let mut by_parent: FastMap<&'a str, Vec<Icon>> = HashMap::with_capacity_and_hasher((t.len() / 6).max(64), FnvBuild);
     let mut skill_sprites: HashMap<&'a str, Art> = HashMap::new();
     let mut date_cache: FastMap<(Option<i32>, Option<i32>), TextValue> = HashMap::with_hasher(FnvBuild);
     let fallback_name = Text::new(NO_TRAITS_NAMED).expect("fixed text");
@@ -146,10 +146,8 @@ fn icons<'a>(t: &'a Table, columns: &[usize; 5]) -> Held<'a> {
             _ => None,
         };
         let name = named.unwrap_or_else(|| fallback_name.clone());
-        let (icons_vec, lines) = by_parent.entry(parent_str).or_default();
-        let line = TipLine::text(name.as_str(), trait_date_cached(t, row, date, gain, &mut date_cache)).indent();
-        lines.push(if lines.is_empty() { line.divider() } else { line });
-        icons_vec.push(Icon { art: art.clone(), name, count: None });
+        let detail = Some(trait_date_cached(t, row, date, gain, &mut date_cache));
+        by_parent.entry(parent_str).or_default().push(Icon { art: art.clone(), name, count: None, detail });
     }
     (by_parent, skill_sprites)
 }
@@ -272,16 +270,9 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         for &(c, id) in &skills {
             r = r.value(id, value(t, row, c));
         }
-        let tips = match t.cell(row, traits) {
-            Cell::Text(TextValue::NotRecorded(why)) => {
-                r = r.icons_missing(strip, why.clone());
-                vec![TipLine::text(TRAITS_LABEL, TextValue::NotRecorded(why.clone())).divider()]
-            }
-            _ => {
-                let (icons_vec, lines) = by_parent.remove(key).unwrap_or_default();
-                r = r.icons(strip, icons_vec);
-                lines
-            }
+        let r = match t.cell(row, traits) {
+            Cell::Text(TextValue::NotRecorded(why)) => r.icons_missing(strip, why.clone()),
+            _ => r.icons(strip, by_parent.remove(key).unwrap_or_default()),
         };
         let [f, w, l] = battles.counts(key);
         let open = unresolved(&f, &w, &l);
@@ -291,7 +282,6 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
             .win_rate(rate, w, l)
             .value(fought_col, f)
             .value(unresolved_col, open)
-            .tips(tips)
             .detail(DETAIL, "Dossier", key);
         if let Some(owner) = owner {
             r.country(owner);

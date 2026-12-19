@@ -608,6 +608,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
             let shaped = cx.shape(&p.drawn, st.lead_figure_font, None);
             let w = shaped.width;
             pen.text(right - w, mid, shaped, cx.ink(st.hero_ink));
+            pen.said.shows(MeterField::Value.of(), p.drawn.clone());
             right -= w.max(cx.text.width(crate::facts::LEAD_PROBE, &cx.ty(st.lead_figure_font))) + st.lead_gap;
         }
         pen.shows(Field::Figure, p.shown);
@@ -800,11 +801,15 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
                 pen.text(sx, sy + k as f32 * sub_lh, line, sub_ink);
             }
             pen.shows(Field::Sub, Shown::of(f.look));
-        } else if let Some((f, field)) = joined {
-            let _ = pen.words((sx, x + tw - sx, sy), &f, (st.sub_font, sub_ink), field, false);
-            if field == Field::Sub && place_line.is_some() {
-                pen.shows(Field::Place, Shown::Exact);
-            }
+        } else if let Some((f, field)) = &joined {
+            let _ = pen.words((sx, x + tw - sx, sy), f, (st.sub_font, sub_ink), *field, false);
+        }
+        if let (Some((f, Field::Sub)), Some(sub), Some(place)) = (&joined, i.sub, place_line)
+            && pen.said.has(&Field::Sub.of(), &f.drawn)
+        {
+            pen.said.shows(Field::Sub.of(), text_of(sub, "Detail").drawn);
+            pen.said.shows(Field::Place.of(), text_of(place, "Place").drawn);
+            pen.shows(Field::Place, Shown::Exact);
         }
     }
     for (k, line) in note_lines.into_iter().enumerate() {

@@ -88,7 +88,7 @@ pub fn decorated(options: &Options, state: &State, population: &Population, besi
             .and_then(Value::measured)
             .and_then(|v| u32::try_from(v.trunc()).ok())
             .filter(|&n| n > 1);
-        award_icons.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name: label, count });
+        award_icons.entry(of.as_str().to_owned()).or_default().push(Icon { art: art.clone(), name: label, count, detail: None });
     }
 
     let mut b = TableBuilder::new(hour);

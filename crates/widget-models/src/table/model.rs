@@ -97,6 +97,20 @@ pub enum HeadGroup {
     Parts(Arc<[Part]>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Visibility {
+    Default,
+    Expanded,
+    Manual,
+    Hidden,
+}
+
+impl Visibility {
+    pub fn optional(self) -> bool {
+        matches!(self, Self::Expanded | Self::Manual)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Look {
     pub kind: Kind,
@@ -105,8 +119,7 @@ pub struct Look {
     pub hideable: bool,
     pub sortable: bool,
     pub bars: bool,
-    pub hidden: bool,
-    pub optional: bool,
+    pub visibility: Visibility,
     pub led: bool,
     pub short: Option<Arc<str>>,
     pub widest: Arc<[Arc<str>]>,
@@ -143,8 +156,7 @@ impl Look {
             hideable: true,
             sortable: kind.sortable(),
             bars: false,
-            hidden: false,
-            optional: false,
+            visibility: Visibility::Default,
             led: false,
             short: None,
             widest: Arc::from([]),
@@ -711,6 +723,7 @@ pub struct Icon {
     pub art: Art,
     pub name: Text,
     pub count: Option<u32>,
+    pub detail: Option<TextValue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1086,6 +1099,9 @@ impl TableModel {
 
     pub fn constant(&self, column: usize) -> Option<usize> {
         let look = self.look(column);
+        if look.visibility == Visibility::Manual {
+            return None;
+        }
         let worded = matches!(look.kind, Kind::Text | Kind::Who | Kind::Date | Kind::Status | Kind::Pair | Kind::Flags);
         let counted = matches!(look.kind, Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share);
         if column == INFO + 1 || look.pinned || (look.kind == Kind::Flags && look.led && !look.hideable) || !(worded || counted) {

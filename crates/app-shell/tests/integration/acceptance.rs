@@ -1325,6 +1325,10 @@ fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment
         vec![json!({ "click": { "x": left.midpoint(right), "y": top + 1.0 } }), json!("settle"), frames(5)]
     }
 
+    let hover = |entry: &Value, file: &str| {
+        let [left, top, right, bottom]: [f64; 4] = serde_json::from_value(entry["shown"].clone()).unwrap();
+        vec![json!({ "move": { "x": left.midpoint(right), "y": top.midpoint(bottom) } }), frames(8), json!({ "snapshot": run.path(file) })]
+    };
     let start = || [opened(recording), vec![frames(3), json!("settle"), frames(3)]];
     let probe = run.play(script(start()), &[]);
     assert_eq!(series(&probe), ["Zedland", "Bexmark"]);
@@ -1333,6 +1337,8 @@ fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment
     assert_eq!(parts.len(), 2);
     assert_eq!(entries.len(), 2);
     let steps = script(start().into_iter().chain([
+        hover(entries[0], "flag-hover.json"),
+        hover(parts[0], "label-hover.json"),
         click(entries[0]),
         click(parts[0]),
         vec![json!({ "snapshot": run.path("hidden.json") })],
@@ -1343,6 +1349,12 @@ fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment
         click(parts[0]),
     ]));
     let restored = run.play(steps, &[]);
+    let flag = run.snapshot("flag-hover.json");
+    assert_eq!(flag["tooltips"][0]["title"], "Zedland");
+    assert_eq!(flag["tooltips"][0]["rows"], json!([]), "only the country name is missing from the flag and value");
+    let label = run.snapshot("label-hover.json");
+    assert_eq!(label["tooltips"], json!([]), "a visible legend needs no tooltip");
+    assert!(!label["accessibility"].as_array().unwrap().iter().any(|node| node["value"].as_str().is_some_and(|text| text.contains("Hide Series"))));
     let hidden = run.snapshot("hidden.json");
     let all_hidden = run.snapshot("all-hidden.json");
     assert_eq!(series(&hidden), ["Bexmark"]);

@@ -628,7 +628,7 @@ impl Job<'_> {
                 let point = rect.min + egui::vec2(rect.width() * fx, rect.height() * fy);
                 self.step(0.0, Vec::new(), vec![egui::Event::PointerMoved(point)])?;
                 let at = *at;
-                let has_tip = |shell: &crate::shell::Shell| shell.dashboard.tooltips().iter().any(|(tipped, _)| *tipped == at);
+                let has_tip = |shell: &crate::shell::Shell| shell.dashboard.tooltips().iter().any(|(tipped, tip)| *tipped == at && tip.adds());
                 let mut tipped = has_tip(self.frames.view());
                 if !tipped && self.pictured_ok {
                     let shell = self.frames.view();
