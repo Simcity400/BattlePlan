@@ -18,6 +18,7 @@ pub use entries::{construction_ic, line_output};
 #[cfg(windows)]
 pub mod construction_ic;
 pub mod construction_tables;
+pub mod country_factories;
 #[cfg(windows)]
 pub mod line_output;
 pub mod line_tables;

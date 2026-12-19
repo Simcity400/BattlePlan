@@ -62,23 +62,24 @@ pub fn copy_graph(
 ) -> Graph {
     use engine_native::cstrategic_region;
     let layout = Layout {
-        scope: engine_sites::at(base, VTABLE_RVA),
-        region: engine_sites::at(base, cstrategic_region::VTABLE_RVA),
+        scope: VTABLE_RVA,
+        region: cstrategic_region::VTABLE_RVA,
         region_id: cstrategic_region::ID,
     };
-    copy_graph_with(memory, layout, root, nodes, index)
+    copy_graph_with(memory, layout, |key| engine_sites::at(base, key), root, nodes, index)
 }
 
 #[derive(Clone, Copy)]
 pub struct Layout {
-    pub scope: Option<usize>,
-    pub region: Option<usize>,
+    pub scope: Rva,
+    pub region: Rva,
     pub region_id: usize,
 }
 
 pub fn copy_graph_with(
     memory: &impl engine_native_memory::Memory,
     layout: Layout,
+    locate: impl Fn(Rva) -> Option<usize>,
     root: usize,
     nodes: &mut [Node],
     index: &mut [IndexSlot],
@@ -122,7 +123,7 @@ pub fn copy_graph_with(
         };
         intern(root, nodes)?;
         let mut discovered = 1;
-        let vtable = layout.scope.ok_or("event scope vtable unreadable or differs")? as u64;
+        let vtable = locate(layout.scope).ok_or("event scope vtable unreadable or differs")? as u64;
         let mut raw_node = [0u8; SIZE];
         while len < discovered {
             let address = nodes[len].address;
@@ -229,7 +230,7 @@ pub fn copy_graph_with(
             let strategic_region = if region == 0 {
                 None
             } else {
-                let vtable = layout.region
+                let vtable = locate(layout.region)
                     .ok_or("event scope strategic region vtable unreadable or differs")?;
                 if engine_native_memory::read::<u64>(memory, region) != Some(vtable as u64) {
                     return Err("event scope strategic region vtable unreadable or differs");

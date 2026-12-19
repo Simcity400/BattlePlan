@@ -1,5 +1,6 @@
 use super::{
-    ARMY_LEADER, CONTROLLER_AREA, Game, Recorded::Value, Result, Rva, TableRows, ctheatre, cunit_leader, group,
+    ARMY_LEADER, CONTROLLER_AREA, Game, Recorded::Value, Result, Rva, TableRows, ctheatre,
+    cunit_leader, group,
 };
 use crate::native::game::{
     Block, CURRENT_DATE, CURRENT_GAME, DATE,
@@ -7,13 +8,14 @@ use crate::native::game::{
     land::{DIVISION_TEMPLATE, movement::ADJUSTER, template},
 };
 use engine_native::{
-    cequipment_variant::pool, cgame_state, cprovince, creference_registry, csub_unit_definition as stats,
+    cequipment_variant::pool, cgame_state, cprovince, creference_registry,
+    csub_unit_definition as stats,
 };
 use engine_native_land::template_hq_context as hq;
 use engine_native_parts::ccontroller_area as area;
 use replay_data::rows::{
-    CommanderAttackStats, CommanderMovementStats, HqDeployment, HqEquipment, HqRequirement, OrdersGroupCounterInputRow,
-    TemplateHqContext, TheatreAreaRow, Witnessed,
+    CommanderAttackStats, CommanderMovementStats, HqDeployment, HqEquipment, HqRequirement,
+    OrdersGroupCounterInputRow, TemplateHqContext, TheatreAreaRow, Witnessed,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -32,6 +34,9 @@ const REFERENCE_MANPOWER: (Rva, Rva) = (Rva(0x45b0ba8), Rva(0x445e280));
 const MANPOWER_EXPONENT: (Rva, Rva) = (Rva(0x45b0bb8), Rva(0x445e2b8));
 
 pub(super) fn theatre_areas(game: &Game, theatres: &[(u64, usize)]) -> Result<TableRows> {
+    if theatres.is_empty() {
+        return Ok(TableRows::TheatreAreas(Vec::new()));
+    }
     let state = game.pointer(game.site(CURRENT_GAME)?, 0)?;
     let provinces = game.slots(state, cgame_state::PROVINCES)?;
     let mut identities = HashMap::new();
@@ -58,12 +63,18 @@ pub(super) fn theatre_areas(game: &Game, theatres: &[(u64, usize)]) -> Result<Ta
             .into_iter()
             .enumerate()
         {
-            game.check(area, CONTROLLER_AREA, "native theatre controller area type mismatch")?;
+            game.check(
+                area,
+                CONTROLLER_AREA,
+                "native theatre controller area type mismatch",
+            )?;
             let representative = game.pointer(area, area::REPRESENTATIVE_PROVINCE)?;
             rows.push(TheatreAreaRow {
                 theatre,
                 ordinal: ordinal as u32,
-                representative: (representative != 0).then(|| province_id(representative)).transpose()?,
+                representative: (representative != 0)
+                    .then(|| province_id(representative))
+                    .transpose()?,
                 provinces: game
                     .pointers(area, area::PROVINCE_DATA)?
                     .into_iter()
@@ -141,8 +152,10 @@ fn deployment_days(game: &Game, formation: usize) -> Result<i32> {
     let invalid = "native headquarters deployment define mismatch";
     group::hq_deployment_days(
         manpower,
-        game.scalar_define(DEPLOY_DAYS.0, DEPLOY_DAYS.1).ok_or(invalid)?,
-        game.scalar_define(DEPLOY_MINIMUM.0, DEPLOY_MINIMUM.1).ok_or(invalid)?,
+        game.scalar_define(DEPLOY_DAYS.0, DEPLOY_DAYS.1)
+            .ok_or(invalid)?,
+        game.scalar_define(DEPLOY_MINIMUM.0, DEPLOY_MINIMUM.1)
+            .ok_or(invalid)?,
         || {
             game.scalar_define(REFERENCE_MANPOWER.0, REFERENCE_MANPOWER.1)
                 .ok_or(invalid)
@@ -168,7 +181,10 @@ fn cooldown_days(game: &Game, leader: usize) -> Result<i32> {
     Ok(end.wrapping_add(23_i32.wrapping_sub(now)) / 24)
 }
 
-fn commander(game: &Game, pointer: usize) -> Result<(CommanderAttackStats, CommanderMovementStats)> {
+fn commander(
+    game: &Game,
+    pointer: usize,
+) -> Result<(CommanderAttackStats, CommanderMovementStats)> {
     let leader = game.reference(pointer, ARMY_LEADER, cunit_leader::REFERENCE_TYPE)?;
     let terrain = game.array(pointer, 0x238, stats::UNIT_ADJUSTER_STRIDE)?;
     let expected = game.site(ADJUSTER)?;
@@ -183,7 +199,11 @@ fn commander(game: &Game, pointer: usize) -> Result<(CommanderAttackStats, Comma
     })?;
     let (attack, movement) = entries.into_iter().unzip();
     let scalar = |offset| {
-        game.check(pointer + offset, ADJUSTER, "native leader attack adjuster mismatch")?;
+        game.check(
+            pointer + offset,
+            ADJUSTER,
+            "native leader attack adjuster mismatch",
+        )?;
         game.field(pointer + offset, stats::UNIT_ADJUSTER_ATTACK)
     };
     Ok((

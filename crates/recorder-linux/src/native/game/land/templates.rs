@@ -1,24 +1,26 @@
 use super::{Block, Country, DIVISION_TEMPLATE, Game, Result, TableRows, ccountry, template};
 use crate::native::game::supply::occupation::{
-    DEFAULT_GARRISON, OCCUPATION, OCCUPATION_OWNER, OCCUPATION_STATUS, OCCUPATION_TABLE, OCCUPIED_COUNTRY,
+    DEFAULT_GARRISON, OCCUPATION, OCCUPATION_OWNER, OCCUPATION_STATUS, OCCUPATION_TABLE,
+    OCCUPIED_COUNTRY,
 };
 use engine_native::csub_unit_definition as definition;
 use engine_native::{carmy_combat_inputs::EXILE_ORIGIN, cname_group_member};
 use engine_native_memory::cpdx_array::Array;
 use engine_occupation::{
-    ccountry_occupation_data as occupation, ccountry_occupation_status::GARRISON_PRIORITY, pdx_robin_hood_table,
+    ccountry_occupation_data as occupation, ccountry_occupation_status::GARRISON_PRIORITY,
+    pdx_robin_hood_table,
 };
-use engine_sites::Rva;
+use engine_sites::{FixedToken, Rva};
 use replay_data::rows::{
-    CountryTemplateStateRow, DivisionTemplateIconRow, DivisionTemplateRow, GarrisonTemplateSelection, Recorded,
-    TemplateCell, TemplateDisplayName, TemplateGrid, TemplateGrids, TemplateLayout, TemplateSettings, TemplateSubunit,
+    CountryTemplateStateRow, DivisionTemplateIconRow, DivisionTemplateRow,
+    GarrisonTemplateSelection, Recorded, TemplateCell, TemplateDisplayName, TemplateGrid,
+    TemplateGrids, TemplateLayout, TemplateSettings, TemplateSubunit,
 };
 use std::collections::HashMap;
 
 const DATABASE: Rva = Rva(0x454db38);
 const DATABASE_TYPE: Rva = Rva(0x448ab10);
 const NULL_DEFINITION: Rva = Rva(0x448ac30);
-const NULL_TOKEN: u32 = 0x165;
 const DEPLOYMENT: Rva = Rva(0x43b0ac0);
 pub(super) const NAME_GROUP: Rva = Rva(0x446e458);
 const SUBUNIT_CATEGORY: Rva = Rva(0x448a930);
@@ -63,7 +65,8 @@ fn settings(
         creator_country: body.field(template::CREATOR_COUNTRY)?,
         origin_type: body.field(template::ORIGIN_TYPE)?,
         fake_intel: body.field(template::FAKE_INTEL)?,
-        division_cap: optional(template::DIVISION_CAP_PRESENT, template::DIVISION_CAP)?.map(|cap| cap as i32),
+        division_cap: optional(template::DIVISION_CAP_PRESENT, template::DIVISION_CAP)?
+            .map(|cap| cap as i32),
         equipment_niche: body.field(template::EQUIPMENT_NICHE)?,
         role: optional(template::ROLE_PRESENT, template::ROLE)?,
         ai_role: optional(template::AI_ROLE_PRESENT, template::AI_ROLE)?,
@@ -92,7 +95,11 @@ pub(super) struct Units<'a> {
 impl<'a> Units<'a> {
     pub(super) fn new(game: &'a Game) -> Result<Self> {
         let database = game.pointer(game.site(DATABASE)?, 0)?;
-        game.check(database, DATABASE_TYPE, "native subunit database type mismatch")?;
+        game.check(
+            database,
+            DATABASE_TYPE,
+            "native subunit database type mismatch",
+        )?;
         let mut units = Self {
             game,
             database: game.slots(database, definition::DATABASE_VECTOR)?,
@@ -105,7 +112,11 @@ impl<'a> Units<'a> {
     }
 
     pub(super) fn template_speed_keys(&mut self, pointer: usize) -> Result<Vec<u32>> {
-        self.game.check(pointer, DIVISION_TEMPLATE, "native speed template type mismatch")?;
+        self.game.check(
+            pointer,
+            DIVISION_TEMPLATE,
+            "native speed template type mismatch",
+        )?;
         let selected = match self.game.pointer(pointer, template::PRIORITY_UNIT)? {
             0 => {
                 let grid = self.game.slots(pointer, template::REGIMENT_DATA)?;
@@ -142,7 +153,7 @@ impl<'a> Units<'a> {
             0 if class == self.game.site(NULL_DEFINITION)?
                 && index == 0
                 && global == pointer
-                && token == NULL_TOKEN =>
+                && token == engine_sites::proven(FixedToken::NullDefinition)? =>
             {
                 0
             }
@@ -151,7 +162,9 @@ impl<'a> Units<'a> {
                     self.game
                         .check(global, SUBUNIT, "native global subunit type mismatch")?;
                     if self.game.field::<u32>(global, definition::TOKEN)? != token {
-                        return Err("native local template subunit differs from its database entry");
+                        return Err(
+                            "native local template subunit differs from its database entry",
+                        );
                     }
                 }
                 token
@@ -168,8 +181,13 @@ impl<'a> Units<'a> {
         Ok(unit)
     }
 
-    fn grid(&mut self, body: &Template, offset: usize) -> Result<(TemplateGrid, Vec<TemplateSubunit>)> {
-        let array = Array::from_header(body.field(offset)?, 8).ok_or("invalid native template grid")?;
+    fn grid(
+        &mut self,
+        body: &Template,
+        offset: usize,
+    ) -> Result<(TemplateGrid, Vec<TemplateSubunit>)> {
+        let array =
+            Array::from_header(body.field(offset)?, 8).ok_or("invalid native template grid")?;
         let mut grid = TemplateGrid {
             columns: u32::from(body.field::<u16>(offset - 8)?),
             rows: u32::from(body.field::<u16>(offset - 6)?),
@@ -194,8 +212,11 @@ impl<'a> Units<'a> {
     }
 
     fn composition(&mut self, body: &Template) -> Result<(Vec<TemplateSubunit>, i64)> {
-        let array = Array::from_header(body.field(template::SUBUNIT_COUNTS)?, template::SUBUNIT_COUNT_STRIDE)
-            .ok_or("invalid native template composition")?;
+        let array = Array::from_header(
+            body.field(template::SUBUNIT_COUNTS)?,
+            template::SUBUNIT_COUNT_STRIDE,
+        )
+        .ok_or("invalid native template composition")?;
         let mut counts = Vec::new();
         let mut width = 0_i64;
         for index in 0..array.count {
@@ -205,7 +226,12 @@ impl<'a> Units<'a> {
             let entry = Block::<{ template::SUBUNIT_COUNT_STRIDE }>::read(self.game, at)?;
             let unit = self.unit(entry.pointer(0)?)?;
             let count = entry.field::<i32>(8)?;
-            width = width.wrapping_add(i64::from(count).wrapping_mul(100_000).wrapping_mul(unit.width) / 100_000);
+            width = width.wrapping_add(
+                i64::from(count)
+                    .wrapping_mul(100_000)
+                    .wrapping_mul(unit.width)
+                    / 100_000,
+            );
             counts.push(TemplateSubunit {
                 token: unit.token,
                 local: unit.local,
@@ -222,9 +248,14 @@ impl<'a> Units<'a> {
             keys.push(key);
         }
         for category in self.game.pointers(selected, CATEGORIES)? {
-            self.game
-                .check(category, SUBUNIT_CATEGORY, "native subunit category type mismatch")?;
-            let key = self.game.field::<u32>(category, definition::CATEGORY_MODIFIER_KEY)?;
+            self.game.check(
+                category,
+                SUBUNIT_CATEGORY,
+                "native subunit category type mismatch",
+            )?;
+            let key = self
+                .game
+                .field::<u32>(category, definition::CATEGORY_MODIFIER_KEY)?;
             if key != 0 {
                 keys.push(key);
             }
@@ -240,7 +271,11 @@ impl<'a> Units<'a> {
         let names_group = match body.pointer(cname_group_member::TEMPLATE_NAME_GROUP)? {
             0 => None,
             group => {
-                game.check(group, NAME_GROUP, "native template name group type mismatch")?;
+                game.check(
+                    group,
+                    NAME_GROUP,
+                    "native template name group type mismatch",
+                )?;
                 Some(game.text(group + cname_group_member::GROUP_KEY)?)
             }
         };
@@ -258,7 +293,12 @@ impl<'a> Units<'a> {
         settings(body, ordinal, names_group, equipment)
     }
 
-    fn read(&mut self, at: usize, owner: u32, ordinal: u32) -> Result<(DivisionTemplateRow, DivisionTemplateIconRow)> {
+    fn read(
+        &mut self,
+        at: usize,
+        owner: u32,
+        ordinal: u32,
+    ) -> Result<(DivisionTemplateRow, DivisionTemplateIconRow)> {
         let game = self.game;
         let body = Template::read(game, at)?;
         let handle = body.field::<u64>(template::TYPE)?;
@@ -270,7 +310,8 @@ impl<'a> Units<'a> {
         }
         let (regiments, regiment_counts) = self.grid(&body, template::REGIMENT_DATA)?;
         let (support, support_counts) = self.grid(&body, template::SUPPORT_DATA)?;
-        let (regimental_support, extra_counts) = self.grid(&body, template::REGIMENTAL_SUPPORT_DATA)?;
+        let (regimental_support, extra_counts) =
+            self.grid(&body, template::REGIMENTAL_SUPPORT_DATA)?;
         let priority = match body.pointer(template::PRIORITY_UNIT)? {
             0 if regiments.cells.iter().any(|cell| cell.token != 0) => {
                 game.pointer(body.pointer(template::REGIMENT_DATA)?, 0)?
@@ -304,7 +345,9 @@ impl<'a> Units<'a> {
         };
         let icon = DivisionTemplateIconRow {
             template: handle,
-            manpower_exile: Recorded::Value(body.field::<i32>(template::ORIGIN_TYPE)? == EXILE_ORIGIN),
+            manpower_exile: Recorded::Value(
+                body.field::<i32>(template::ORIGIN_TYPE)? == EXILE_ORIGIN,
+            ),
             base_width: Recorded::Value(Some(width)),
             priority_unit: selected.token,
             priority_unit_name: game.text(priority + NAME)?,
@@ -321,7 +364,9 @@ impl<'a> Units<'a> {
             model_entity: body.text(game, at, template::MODEL_ENTITY)?,
             excluded_variants,
             model_unreadable: 0,
-            formation_division_count: Recorded::Value(Some(body.field(template::FORMATION_DIVISION_COUNT)?)),
+            formation_division_count: Recorded::Value(Some(
+                body.field(template::FORMATION_DIVISION_COUNT)?,
+            )),
             display_name: Recorded::Value(Some(TemplateDisplayName::default())),
             grids: Recorded::Value(TemplateGrids {
                 regiments: regiment_counts,
@@ -351,7 +396,10 @@ fn add_cell(counts: &mut Vec<TemplateSubunit>, cell: &TemplateCell) -> Result<()
         .iter_mut()
         .find(|unit| unit.token == cell.token && unit.local == cell.local)
     {
-        unit.count = unit.count.checked_add(1).ok_or("native template grid count overflow")?;
+        unit.count = unit
+            .count
+            .checked_add(1)
+            .ok_or("native template grid count overflow")?;
     } else {
         counts.push(TemplateSubunit {
             token: cell.token,
@@ -375,7 +423,11 @@ impl Game {
             template: self.garrison_template(self.pointer(status, DEFAULT_GARRISON)?)?,
         }];
         pdx_robin_hood_table::visit(self, status + OCCUPATION_TABLE, |entry| {
-            self.check(entry.value, OCCUPIED_COUNTRY, "native occupation data type mismatch")?;
+            self.check(
+                entry.value,
+                OCCUPIED_COUNTRY,
+                "native occupation data type mismatch",
+            )?;
             let occupied = self.field(entry.value, occupation::OCCUPIED_COUNTRY)?;
             let link = links
                 .element(occupied, 4)
@@ -404,14 +456,22 @@ impl Game {
 
     pub(in crate::native::game) fn deployment_manager(&self, country: usize) -> Result<usize> {
         let manager = self.pointer(country, DEPLOYMENT_STATUS)?;
-        self.check(manager, DEPLOYMENT, "native deployment manager type mismatch")?;
+        self.check(
+            manager,
+            DEPLOYMENT,
+            "native deployment manager type mismatch",
+        )?;
         if self.pointer(manager, DEPLOYMENT_OWNER)? != country {
             return Err("native deployment country mismatch");
         }
         Ok(manager)
     }
 
-    pub(in crate::native::game) fn template_states(&self, countries: &[Country], links: Array) -> Result<TableRows> {
+    pub(in crate::native::game) fn template_states(
+        &self,
+        countries: &[Country],
+        links: Array,
+    ) -> Result<TableRows> {
         let mut rows = Vec::with_capacity(countries.len());
         for country in countries {
             let manager = self.deployment_manager(country.pointer)?;
@@ -432,7 +492,10 @@ impl Game {
         Ok(TableRows::CountryTemplateState(rows))
     }
 
-    pub(in crate::native::game) fn templates(&self, countries: &[Country]) -> Result<[TableRows; 2]> {
+    pub(in crate::native::game) fn templates(
+        &self,
+        countries: &[Country],
+    ) -> Result<[TableRows; 2]> {
         let mut units = Units::new(self)?;
         let mut rows = Vec::new();
         let mut icons = Vec::new();
@@ -449,7 +512,10 @@ impl Game {
         }
         rows.sort_unstable_by_key(|row| row.template);
         icons.sort_unstable_by_key(|row| row.template);
-        if rows.windows(2).any(|pair| pair[0].template == pair[1].template) {
+        if rows
+            .windows(2)
+            .any(|pair| pair[0].template == pair[1].template)
+        {
             return Err("duplicate native division template handle");
         }
         Ok([

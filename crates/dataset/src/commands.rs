@@ -717,7 +717,6 @@ impl Commands {
             }
             clock_only = true;
         }
-        // A gap in an order stream keeps the earlier partial totals.
         !clock_only
     }
 

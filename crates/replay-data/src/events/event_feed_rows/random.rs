@@ -1,4 +1,3 @@
-/// The game reseeds the event scope before applying a selected option.
 pub fn scope_seed(seed: u32) -> u32 {
     lane(seed, 0x205a_d647, 0xb4f3_c315, 0x387a_9f3a)
 }

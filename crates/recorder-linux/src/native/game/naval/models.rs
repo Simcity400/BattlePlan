@@ -2,7 +2,7 @@ use super::{Array, Block, Game, Recorded, Result, Rva, TableRows, cship};
 use crate::native::game::air::SUBUNIT;
 use crate::native::game::equipment::{self, EQUIPMENT_POOL, EQUIPMENT_TYPE, EQUIPMENT_VARIANT};
 use engine_native::{cequipment_type, cequipment_variant as variant, equipment_entry};
-use engine_sites::after_strength;
+use engine_sites::{FixedToken, after_strength};
 use replay_data::rows::{HullVariantInputs, Retired, ShipModelRow};
 use std::collections::HashMap;
 
@@ -12,7 +12,6 @@ const EQUIPMENT_DATABASE_TYPE: Rva = Rva(0x43a1ff8);
 const EQUIPMENT_DEFINITIONS: usize = 0x60;
 const NULL_DEFINITION: Rva = Rva(0x454f148);
 const NULL_DEFINITION_TYPE: Rva = Rva(0x43a20c0);
-const NULL_TOKEN: u32 = 0x165;
 const DEFINITION_ACTIVE: usize = 0xc;
 const EQUIPMENT_TOKEN: usize = 0x14;
 const HULL_SPRITE: usize = 0x110;
@@ -33,25 +32,12 @@ pub(super) const CRITICALS: usize = 0x8f8;
 pub(super) type Ship = Block<{ CRITICALS + 16 }>;
 type Variant = Block<0x4c0>;
 
-fn carrier_kind(body: &Ship, special: impl FnOnce() -> Result<bool>) -> Result<u32> {
-    if body.field::<u64>(FORMATION_FLAGS)? & 0x80 != 0 {
-        return Ok(3);
-    }
-    let capacity = if body.field::<u8>(AIR_CAPACITY + 1)? != 0 {
-        body.field::<u8>(AIR_CAPACITY)? != 0
-    } else {
-        special()?
-    };
-    Ok(1 + u32::from(capacity))
-}
-
 struct Hull {
     id: u64,
     flags: u64,
     sprite: Vec<u8>,
     variant: HullVariantInputs,
     power: Option<[i64; 5]>,
-    special: Option<bool>,
 }
 
 #[derive(Default)]
@@ -103,7 +89,6 @@ impl Models {
             ))
         })?;
         let mut selected = None;
-        let mut special = Some(false);
         let mut flags = 0;
         for (design, amount) in items {
             if selected.is_none_or(|(_, largest)| amount > largest) {
@@ -118,14 +103,19 @@ impl Models {
             if amount > 0 {
                 flags |= hull.flags;
             }
-            special = special.zip(hull.special).map(|(a, b)| a || b);
         }
         let hull = selected.and_then(|(design, _)| self.hulls.get(&design));
         let formation_flags = body.field::<u64>(FORMATION_FLAGS)?;
-        let air_capacity_kind = carrier_kind(body, || {
-            special.ok_or("native carrier module capacity unavailable")
-        })
-        .ok();
+        let counter = self.counters.read(game, pointer, body, ordinal, flags).ok();
+        let air_capacity_kind = if formation_flags & 0x80 == 0
+            && counter
+                .as_ref()
+                .is_some_and(|row| row.carrier_air_base != 0)
+        {
+            game.carrier_kind(pointer, body).ok()
+        } else {
+            None
+        };
         let criticals = Array::from_header(body.field(CRITICALS)?, 16);
         let subunit_index = if body.pointer(cship::SUBUNIT_DEFINITION)? == game.site(SUBUNIT)? {
             Some(body.field(SUBUNIT_INDEX)?)
@@ -145,7 +135,7 @@ impl Models {
             has_criticals: Recorded::Value(criticals.map(|list| u32::from(list.count != 0))),
             air_capacity_kind: Recorded::Value(air_capacity_kind),
             naval_power: Recorded::Value(hull.and_then(|h| h.power)),
-            counter: self.counters.read(game, pointer, body, ordinal, flags).ok(),
+            counter,
         })
     }
 }
@@ -156,26 +146,36 @@ impl Game {
         if body.pointer(0)? != self.site(super::SHIP)? {
             return Err("native carrier ship type mismatch");
         }
-        carrier_kind(&body, || {
-            let pool = ship + cship::EQUIPMENT_POOL;
-            self.check(
-                pool,
-                EQUIPMENT_POOL,
-                "native carrier equipment pool type mismatch",
-            )?;
-            let list = self.array(pool, variant::pool::ITEMS, equipment_entry::STRIDE)?;
-            for index in 0..list.count {
-                let address = list
-                    .element(index, equipment_entry::STRIDE)
-                    .ok_or("native carrier equipment slot invalid")?;
-                let pointer = self.pointer(address, equipment_entry::VARIANT)?;
-                self.variant(pointer)?;
-                if self.hull_air_capacity(&Variant::read(self, pointer)?)? {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
+        self.carrier_kind(ship, &body)
+    }
+
+    fn carrier_kind(&self, ship: usize, body: &Ship) -> Result<u32> {
+        if body.field::<u64>(FORMATION_FLAGS)? & 0x80 != 0 {
+            return Ok(3);
+        }
+        if body.field::<u8>(AIR_CAPACITY + 1)? != 0 {
+            return match body.field::<u8>(AIR_CAPACITY)? {
+                value @ 0..=1 => Ok(1 + u32::from(value)),
+                _ => Err("invalid native carrier capacity cache value"),
+            };
+        }
+        let pool = ship + cship::EQUIPMENT_POOL;
+        self.check(
+            pool,
+            EQUIPMENT_POOL,
+            "native carrier equipment pool type mismatch",
+        )?;
+        let list = self.array(pool, variant::pool::ITEMS, equipment_entry::STRIDE)?;
+        let mut capacity = false;
+        for index in 0..list.count {
+            let address = list
+                .element(index, equipment_entry::STRIDE)
+                .ok_or("native carrier equipment slot invalid")?;
+            let pointer = self.pointer(address, equipment_entry::VARIANT)?;
+            self.variant(pointer)?;
+            capacity |= self.hull_air_capacity(&Variant::read(self, pointer)?)?;
+        }
+        Ok(1 + u32::from(capacity))
     }
 
     fn ship_hull(&self, pointer: usize) -> Result<Hull> {
@@ -194,7 +194,7 @@ impl Game {
             self.hull_definition_index(definition).ok()
         } else if header.pointer(0)? == self.site(NULL_DEFINITION_TYPE)?
             && id >> 32 != 0
-            && token == NULL_TOKEN
+            && token == engine_sites::proven(FixedToken::NullDefinition)?
             && header.0[DEFINITION_ACTIVE] == 0
             && self.pointer(self.site(NULL_DEFINITION)?, 0)? == definition
         {
@@ -219,7 +219,6 @@ impl Game {
                     .ok(),
             },
             power: self.hull_power(definition, &design).ok(),
-            special: self.hull_air_capacity(&design).ok(),
         })
     }
 

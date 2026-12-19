@@ -28,7 +28,6 @@ impl Tooltip<'_> {
         let entries = data.as_chunks::<16>().0;
         let key = |entry: &[u8; 16]| u32::from_le_bytes(entry[..4].try_into().unwrap());
         let raw = |entry: &[u8; 16]| i64::from_le_bytes(entry[8..].try_into().unwrap());
-        // Direct contributions preserve duplicates. A lookup uses the first match.
         for entry in entries {
             let id = key(entry);
             if matches!(id, keys::AIR_DEFENCE_FACTOR | keys::AIR_AGILITY_FACTOR)

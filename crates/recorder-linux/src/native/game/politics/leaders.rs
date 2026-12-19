@@ -1,15 +1,19 @@
 mod operatives;
 
-use super::super::{COUNTRY, CURRENT_GAME, appearance::ORIGINAL_TAG, equipment::visit_entries, read_blocks};
+use super::super::{
+    COUNTRY, CURRENT_GAME, appearance::ORIGINAL_TAG, equipment::visit_entries, read_blocks,
+};
 use super::characters::{Character, TEMPLATE, TEMPLATE_POINTER};
 use super::{Block, Country, Game, Recorded, Result, Snapshot, TableRows};
 use engine_land_inputs::{active_ability_record as ability, cability};
-use engine_native::{ccharacter, ccountry, cgame_state, corders_group as group, cunit_leader as leader};
+use engine_native::{
+    ccharacter, ccountry, cgame_state, corders_group as group, cunit_leader as leader,
+};
 use engine_native_parts::{cunit_leader_skill as skill, cunit_leader_trait as traits};
 use engine_sites::Rva;
 use replay_data::rows::{
-    ActiveAbilityRow, LeaderPortraitPathRow, LeaderPortraitRow, ScientistTemplateOrigin, TableId, UnitLeaderRow,
-    UnitLeaderTraitExperienceRow, UnitLeaderTraitRow,
+    ActiveAbilityRow, LeaderPortraitPathRow, LeaderPortraitRow, ScientistTemplateOrigin, TableId,
+    UnitLeaderRow, UnitLeaderTraitExperienceRow, UnitLeaderTraitRow,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -47,7 +51,11 @@ impl Game {
         Ok(handle)
     }
 
-    pub(super) fn active_abilities(&self, state: usize, countries: &[Country]) -> Result<TableRows> {
+    pub(super) fn active_abilities(
+        &self,
+        state: usize,
+        countries: &[Country],
+    ) -> Result<TableRows> {
         let regions = self.array(state, cgame_state::STRATEGIC_REGIONS, 8)?;
         let mut rows = Vec::new();
         for country in countries {
@@ -68,8 +76,11 @@ impl Game {
                     ordinal,
                     scope_country: record.field(ability::COUNTRY)?,
                     token: definition.text(self, object, cability::TOKEN)?,
-                    caster: (caster != 0).then(|| self.commander_handle(caster)).transpose()?,
-                    strategic_region: self.mission_region(record.pointer(ability::STRATEGIC_REGION)?, regions)?,
+                    caster: (caster != 0)
+                        .then(|| self.commander_handle(caster))
+                        .transpose()?,
+                    strategic_region: self
+                        .mission_region(record.pointer(ability::STRATEGIC_REGION)?, regions)?,
                     division_count: record.field(DIVISION_COUNT)?,
                     activation_hour: record.field(ability::ACTIVATION_HOUR)?,
                     phase: record.field(ability::PHASE)?,
@@ -84,7 +95,11 @@ impl Game {
         Ok(TableRows::ActiveAbilities(rows))
     }
 
-    pub(in crate::native::game) fn leader_portraits(&self, roots: &[group::Root], snapshot: &mut Snapshot) {
+    pub(in crate::native::game) fn leader_portraits(
+        &self,
+        roots: &[group::Root],
+        snapshot: &mut Snapshot,
+    ) {
         let sources = self.hq_leaders(roots);
         let sources = sources.as_ref().map_err(|&reason| reason);
         snapshot.record(
@@ -215,7 +230,11 @@ pub(in crate::native::game) struct Traits {
 }
 
 impl Traits {
-    pub(in crate::native::game) fn read(&mut self, game: &Game, pointer: usize) -> Result<(i32, i32)> {
+    pub(in crate::native::game) fn read(
+        &mut self,
+        game: &Game,
+        pointer: usize,
+    ) -> Result<(i32, i32)> {
         if let Some(&previous) = self.definitions.get(&pointer) {
             return Ok(previous);
         }
@@ -230,7 +249,13 @@ impl Traits {
 }
 
 impl Game {
-    pub(super) fn commanders(&self, characters: Result<&[Character]>, hour: i32, full: bool, snapshot: &mut Snapshot) {
+    pub(super) fn commanders(
+        &self,
+        characters: Result<&[Character]>,
+        hour: i32,
+        full: bool,
+        snapshot: &mut Snapshot,
+    ) {
         let mut traits = Traits::default();
         snapshot.record(
             TableId::CharacterOperatives,
@@ -277,7 +302,10 @@ impl Game {
             Ok(())
         })?;
         commanders.sort_unstable_by_key(|row| row.reference);
-        if commanders.windows(2).any(|pair| pair[0].reference == pair[1].reference) {
+        if commanders
+            .windows(2)
+            .any(|pair| pair[0].reference == pair[1].reference)
+        {
             return Err("duplicate native unit leader handle");
         }
         Ok(commanders)
@@ -342,7 +370,8 @@ impl Game {
             if kind == leader::KIND_ARMY {
                 row.captured = self.field(pointer, CAPTURED)?;
                 if (category as u32) < 2 {
-                    row.formation_reference = Recorded::Value(Some(self.field(pointer, FORMATION_REFERENCE)?));
+                    row.formation_reference =
+                        Recorded::Value(Some(self.field(pointer, FORMATION_REFERENCE)?));
                     row.deployment_command_power =
                         Recorded::Value(Some(self.field(pointer, DEPLOYMENT_COMMAND_POWER)?));
                 }
@@ -361,7 +390,11 @@ impl Game {
         if role == 0 && template_visibility != 0 {
             let template = character.body.pointer(TEMPLATE_POINTER)?;
             if template != 0 {
-                self.check(template, TEMPLATE, "native commander template type mismatch")?;
+                self.check(
+                    template,
+                    TEMPLATE,
+                    "native commander template type mismatch",
+                )?;
                 role = self.pointer(template, TEMPLATE_ROLE)?;
             }
         }
@@ -372,10 +405,18 @@ impl Game {
         self.visible_origin(role + ROLE_VISIBLE)
     }
 
-    fn commander_traits(&self, leaders: &[Commander<'_>], traits: &mut Traits) -> Result<TableRows> {
+    fn commander_traits(
+        &self,
+        leaders: &[Commander<'_>],
+        traits: &mut Traits,
+    ) -> Result<TableRows> {
         let mut rows = Vec::new();
         for leader in leaders {
-            for (ordinal, pointer) in self.pointers(leader.pointer, TRAIT_DATA)?.into_iter().enumerate() {
+            for (ordinal, pointer) in self
+                .pointers(leader.pointer, TRAIT_DATA)?
+                .into_iter()
+                .enumerate()
+            {
                 let (token_id, definition_ordinal) = traits.read(self, pointer)?;
                 rows.push(UnitLeaderTraitRow {
                     leader_reference: leader.reference,
@@ -389,7 +430,11 @@ impl Game {
         Ok(TableRows::UnitLeaderTraits(rows))
     }
 
-    fn commander_progress(&self, leaders: &[Commander<'_>], traits: &mut Traits) -> Result<TableRows> {
+    fn commander_progress(
+        &self,
+        leaders: &[Commander<'_>],
+        traits: &mut Traits,
+    ) -> Result<TableRows> {
         let mut rows = Vec::new();
         for leader in leaders {
             if !matches!(leader.kind, leader::KIND_ARMY | leader::KIND_NAVY) {

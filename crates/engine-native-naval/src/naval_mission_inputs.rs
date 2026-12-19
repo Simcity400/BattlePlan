@@ -38,7 +38,8 @@ use engine_sites::Rva;
 
 mod convoy_targets;
 pub use convoy_targets::{
-    ConvoyDesign, ConvoyDesigns, SourceSpeed, TargetOperands, read_source_speed,
+    ConvoyDesign, ConvoyDesigns, SourceSpeed, TargetOperands, first_in_pool, read_source_speed,
+    read_source_speed_at,
 };
 
 pub const TASK_FORCE_KEYS: [u32; 9] = [
@@ -97,6 +98,28 @@ pub struct RaidingGrid {
     pub source_speed: SourceSpeed,
 }
 
+impl RaidingGrid {
+    pub fn has_live_target(&self) -> bool {
+        self.targets.is_some_and(|targets| {
+            targets[0] == Some(true)
+                || targets[0] == Some(false) && targets[1] == Some(true)
+        })
+    }
+
+    pub fn read_convoy(
+        &mut self,
+        design: impl FnOnce(u32) -> ConvoyDesign,
+        source_speed: impl FnOnce() -> SourceSpeed,
+    ) {
+        if let Some(owner) = self.target.country {
+            self.design = design(owner);
+            if self.has_live_target() && self.design.variant != Some(0) {
+                self.source_speed = source_speed();
+            }
+        }
+    }
+}
+
 const RAID_SPOTTING: usize = 0x80;
 const RAID_TARGETS: usize = 0x90;
 const RAID_REGION: usize = 0xe8;
@@ -110,7 +133,21 @@ pub fn read_raiding_grid(
     if visit.kind != RAIDING {
         return None;
     }
-    let mission = visit.task.checked_add(MISSION)?;
+    read_raiding_grid_with(
+        memory,
+        visit.task,
+        |pointer| engine_native::cstrategic_region::id(memory, base, pointer).ok().flatten(),
+        |reference| resolver.resolve(memory, reference),
+    )
+}
+
+pub fn read_raiding_grid_with(
+    memory: &impl Memory,
+    task: usize,
+    region_id: impl FnOnce(usize) -> Option<u32>,
+    resolve: impl FnMut(u64) -> Result<Option<usize>, &'static str>,
+) -> Option<RaidingGrid> {
+    let mission = task.checked_add(MISSION)?;
     let active: u8 = read(memory, mission.checked_add(cnaval_mission::IS_IN_REGIONS)?)?;
     if active == 0 {
         return Some(RaidingGrid::default());
@@ -122,9 +159,7 @@ pub fn read_raiding_grid(
             if pointer == 0 {
                 Some(0)
             } else {
-                engine_native::cstrategic_region::id(memory, base, pointer as usize)
-                    .ok()
-                    .flatten()
+                region_id(pointer as usize)
             }
         });
     let spotting = mission
@@ -134,8 +169,7 @@ pub fn read_raiding_grid(
         .checked_add(RAID_TARGETS)
         .and_then(|at| read::<[u8; 16]>(memory, at))
         .map(|bytes| {
-            [u64_at(&bytes, 0), u64_at(&bytes, 8)]
-                .map(|reference| resolver.resolve(memory, reference))
+            [u64_at(&bytes, 0), u64_at(&bytes, 8)].map(resolve)
         });
     let targets =
         resolved.map(|values| values.map(|value| value.ok().map(|pointer| pointer.is_some())));

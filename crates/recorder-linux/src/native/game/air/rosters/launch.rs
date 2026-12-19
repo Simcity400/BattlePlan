@@ -16,8 +16,6 @@ use replay_data::rows::{AceRangeInputRow, RaidCountryInputRow};
 
 const CONVOY_STATUS: usize = 0x11c8;
 pub(in crate::native::game::air) const ACE_TYPE: usize = 0x160;
-const NIGHT_PENALTY: u32 = 0x105;
-const WEATHER_PENALTY: u32 = 0x106;
 
 impl Game {
     pub(super) fn raid_launch_countries(
@@ -143,9 +141,11 @@ impl Game {
                     type_combat_flags: Recorded::Value(0),
                 };
                 if alive != 0 {
+                    let [night, weather] =
+                        engine_native::air_wing_mission_stats::NORMALIZATION_MODIFIERS;
                     row.normalization = Recorded::Value(Some([
-                        raw(accumulator, NIGHT_PENALTY)?,
-                        raw(accumulator, WEATHER_PENALTY)?,
+                        raw(accumulator, night)?,
+                        raw(accumulator, weather)?,
                     ]));
                     row.fuel_modifier = Recorded::Value(Some([raw(
                         accumulator,

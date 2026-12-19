@@ -620,7 +620,6 @@ pub fn observer(
     observer_located(memory, |key| engine_sites::at(base, key), pointer, put)
 }
 
-/// The observer is embedded at a platform-specific offset in the combatant.
 pub fn observer_located(
     memory: &impl Memory,
     locate: impl Fn(Rva) -> Option<usize> + Copy,

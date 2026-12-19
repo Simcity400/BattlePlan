@@ -1,8 +1,8 @@
 mod eta;
 
 use super::{
-    Array, Block, Country, Game, Recorded::Value, Result, Rva, Snapshot, THEATRE, TableId, TableRows, carmy, ccountry,
-    cgame_state, ctheatre, cunit, movement::strategic, speed,
+    Array, Block, Country, Game, Recorded::Value, Result, Rva, Snapshot, THEATRE, TableId,
+    TableRows, carmy, ccountry, cgame_state, ctheatre, cunit, movement::strategic, speed,
 };
 use crate::native::game::{
     BUILDING, air::SUBUNIT, buildings::OWNER, cores::words, naval::combat::TRANSFER, supply::rail,
@@ -60,7 +60,9 @@ impl Game {
             .and_then(|guns| world.speeds(guns));
         let rows = guns.map(|guns| {
             let speeds = speeds.as_deref().unwrap_or_default();
-            guns.into_iter().map(|gun| world.finish(gun, speeds)).collect()
+            guns.into_iter()
+                .map(|gun| world.finish(gun, speeds))
+                .collect()
         });
         snapshot.record(
             TableId::OwnerTransportSpeeds,
@@ -77,12 +79,18 @@ impl World<'_> {
     fn roster(&self) -> Result<Vec<Observation>> {
         let mut guns = Vec::new();
         for &country in self.countries {
-            for gun in self.game.pointers(country.pointer, ccountry::RAILWAY_UNITS)? {
+            for gun in self
+                .game
+                .pointers(country.pointer, ccountry::RAILWAY_UNITS)?
+            {
                 guns.push(self.gun(country, gun)?);
             }
         }
         guns.sort_unstable_by_key(|gun| gun.row.gun);
-        if guns.windows(2).any(|pair| pair[0].row.gun == pair[1].row.gun) {
+        if guns
+            .windows(2)
+            .any(|pair| pair[0].row.gun == pair[1].row.gun)
+        {
             return Err("native railway gun appears in multiple rosters");
         }
         Ok(guns)
@@ -108,7 +116,9 @@ impl World<'_> {
                     continue;
                 }
                 let pointer = self.province(id)?;
-                if let Some(region) = game.mission_region(game.pointer(pointer, STRATEGIC_REGION)?, regions)? {
+                if let Some(region) =
+                    game.mission_region(game.pointer(pointer, STRATEGIC_REGION)?, regions)?
+                {
                     owners.insert((row.logical_owner, region));
                 }
             }
@@ -134,7 +144,8 @@ impl World<'_> {
         let (gun, class) = game.unit(pointer)?;
         if class != 13
             || body.field::<u64>(cunit::HANDLE)? != gun
-            || creference_registry::resolve_linux(game, &game.image, gun)? != Some(pointer + carmy::SECONDARY_BASE)
+            || creference_registry::resolve_linux(game, &game.image, gun)?
+                != Some(pointer + carmy::SECONDARY_BASE)
         {
             return Err("native railway gun identity mismatch");
         }
@@ -149,7 +160,8 @@ impl World<'_> {
         };
         let province = province_id(cunit::LOCATION)?;
         let route = |offset| {
-            let list = Array::from_header(body.field(offset)?, 4).ok_or("native railway gun path invalid")?;
+            let list = Array::from_header(body.field(offset)?, 4)
+                .ok_or("native railway gun path invalid")?;
             words(game, list)
         };
         let list = Array::from_header(body.field(cunit::COMBAT_REFERENCE_DATA)?, 8)
@@ -157,9 +169,15 @@ impl World<'_> {
         let motion = game.unit_combat_motion(list, logical_owner, self.links, self.provinces)?;
         let transfer = body.pointer(cunit::NAVAL_TRANSFER_MEMBERSHIP)?;
         let action = if transfer != 0 {
-            game.check(transfer, TRANSFER, "native railway gun transfer type mismatch")?;
+            game.check(
+                transfer,
+                TRANSFER,
+                "native railway gun transfer type mismatch",
+            )?;
             let handle = game.field::<u64>(transfer, transfer::HANDLE)?;
-            if handle >> 32 == 0 || creference_registry::resolve_linux(game, &game.image, handle)? != Some(transfer) {
+            if handle >> 32 == 0
+                || creference_registry::resolve_linux(game, &game.image, handle)? != Some(transfer)
+            {
                 return Err("native railway gun transfer registry mismatch");
             }
             game.field::<i32>(transfer, transfer::ACTION_STATUS)? != 0
@@ -167,7 +185,11 @@ impl World<'_> {
             false
         };
         let stats = body.pointer(cunit::STAT_BLOCK)?;
-        game.check(stats, SUBUNIT, "native railway gun stat block type mismatch")?;
+        game.check(
+            stats,
+            SUBUNIT,
+            "native railway gun stat block type mismatch",
+        )?;
         let rail = self.rail(province)?;
         let building = if rail == 0 {
             0
@@ -177,16 +199,27 @@ impl World<'_> {
         let railway_building_level = if building == 0 {
             None
         } else {
-            game.check(building, BUILDING, "native railway gun building type mismatch")?;
-            if game.pointer(building, OWNER)? != body.pointer(cunit::LOCATION)? + rail::PROVINCE_BUILDINGS {
+            game.check(
+                building,
+                BUILDING,
+                "native railway gun building type mismatch",
+            )?;
+            if game.pointer(building, OWNER)?
+                != body.pointer(cunit::LOCATION)? + rail::PROVINCE_BUILDINGS
+            {
                 return Err("native railway gun building backlink mismatch");
             }
             Some(game.field(building, cbuilding::LEVEL)?)
         };
         let flag = |offset| body.field::<u8>(offset).map(|value| u8::from(value != 0));
         let theatre = body.pointer(cunit::THEATRE)?;
-        let theatre = if theatre == 0 || game.pointers(country.pointer, ccountry::THEATRES)?.contains(&theatre) {
-            game.reference(theatre, THEATRE, ctheatre::REFERENCE_TYPE).ok()
+        let theatre = if theatre == 0
+            || game
+                .pointers(country.pointer, ccountry::THEATRES)?
+                .contains(&theatre)
+        {
+            game.reference(theatre, THEATRE, ctheatre::REFERENCE_TYPE)
+                .ok()
         } else {
             None
         };
@@ -219,7 +252,10 @@ impl World<'_> {
             assignee_group,
             subunit_token: game.field(stats, stats::TOKEN)?,
             current_strength: body.field(gun::CURRENT_STRENGTH)?,
-            maximum_strength: game.field(stats, super::subunit_stat(stats::PANEL_CACHE_FIELDS[0].0 as usize))?,
+            maximum_strength: game.field(
+                stats,
+                super::subunit_stat(stats::PANEL_CACHE_FIELDS[0].0 as usize),
+            )?,
             received_supply_ratio: body.field(cunit::RECEIVED_SUPPLY_RATIO)?,
             railway_building_level,
             target: province_id(cunit::MOVEMENT_TARGET)?,
@@ -265,16 +301,28 @@ impl World<'_> {
         }
         let game = self.game;
         let manager = game.pointer(self.state, rail::RAIL_MANAGER)?;
-        game.check(manager, rail::MANAGER, "native railway manager type mismatch")?;
+        game.check(
+            manager,
+            rail::MANAGER,
+            "native railway manager type mismatch",
+        )?;
         let list = game.array(manager, crailway_manager::PROVINCE_INFO_TABLE, 8)?;
         if list.count != self.provinces.count {
             return Err("native railway gun rail roster mismatch");
         }
-        let pointer = game.pointer(list.element(id, 8).ok_or("missing native railway gun rail slot")?, 0)?;
+        let pointer = game.pointer(
+            list.element(id, 8)
+                .ok_or("missing native railway gun rail slot")?,
+            0,
+        )?;
         if pointer == 0 {
             return Ok(0);
         }
-        game.check(pointer, rail::RAIL_INFO, "native railway gun rail info type mismatch")?;
+        game.check(
+            pointer,
+            rail::RAIL_INFO,
+            "native railway gun rail info type mismatch",
+        )?;
         let province = self.province(id)?;
         let definition = game.pointer(province, rail::DEFINITION)?;
         if game.field::<u32>(definition, definition::ID)? != id

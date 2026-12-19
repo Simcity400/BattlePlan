@@ -38,8 +38,6 @@ impl Keys {
     }
 }
 
-// libstdc++ links the unordered map's nodes from _M_before_begin, independent
-// of bucket order. The payload is a lexical token followed by a modifier key.
 fn modifier_names(game: &Game, dictionary: &Dictionary) -> Result<HashMap<Vec<u8>, u32>> {
     let map = game.site(MODIFIER_MAP)?;
     let header = Block::<32>::read(game, map)?;

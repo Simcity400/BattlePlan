@@ -1,7 +1,8 @@
-use super::{COUNTRY_INSTANCE, PowerBatch, Result};
+use super::{PowerBatch, Result};
 use crate::native::game::{
     Block, COUNTRY, Game, diplomacy::SECOND_COUNTRY, equipment::ORGANISATION,
 };
+use collector_politics::events::{Event, Identity, Kind, component_cause};
 use engine_native::{ccountry, crelation};
 use engine_native_parts::cpolitical_status_layout::POLITICAL_POWER;
 use engine_production::nindustrial_organisation_corganisation as mio;
@@ -14,17 +15,15 @@ use engine_sites::{
     },
 };
 use libc::user_regs_struct;
-use replay_data::rows::{
-    CountryPowerDailyCostRow, PowerCause, PowerDailyCostKind, PowerIdentity, PowerObjectKind,
-    PowerSite,
-};
+use replay_data::rows::{PowerDailyCostKind, PowerObjectKind, PowerSite};
 
 const RATE_STATUS_LOCAL: usize = 0x98;
 
 impl PowerBatch {
     pub(in crate::native) fn start(&mut self, country: usize, hour: i32) {
         self.owner = country;
-        self.day.day_hour = hour;
+        self.day.kind = Kind::Daily;
+        self.day.hour = hour;
     }
 
     pub(in crate::native) fn fail(&mut self, reason: &'static str) {
@@ -44,7 +43,7 @@ impl PowerBatch {
             DAILY_PP_MODIFIER => {
                 let country = Block::<16>::read(game, self.owner)?;
                 self.day.country = country.field(ccountry::ID)?;
-                self.day.instance = country.field(COUNTRY_INSTANCE)?;
+                self.day.instance = country.field(ccountry::SURRENDER_TARGET)?;
                 self.status = game.political_status(self.owner)?;
                 let local = (regs.rbp as usize)
                     .checked_sub(RATE_STATUS_LOCAL)
@@ -59,20 +58,16 @@ impl PowerBatch {
                 self.component(
                     PowerDailyCostKind::PoliticalPowerCostModifier,
                     regs.r12 as i64,
-                    PowerIdentity::default(),
-                )?;
+                    Identity::default(),
+                );
             }
             DAILY_PP_RELATION => {
-                // The relation's virtual call has returned. Its nonzero charge
-                // is being added to the same accumulator as the modifier.
                 let relation = regs.r14 as usize;
                 let target = game.field::<u32>(relation, SECOND_COUNTRY)?;
-                let identity = PowerIdentity {
-                    item_token: Some(game.field(relation, crelation::TYPE_ID)?),
-                    target_country: (target != 0).then_some(target),
-                    ..Default::default()
-                };
-                self.component(PowerDailyCostKind::Relation, regs.rbx as i64, identity)?;
+                let mut identity = Identity::default();
+                identity.set(0, Some(game.field(relation, crelation::TYPE_ID)?));
+                identity.set(2, (target != 0).then_some(target));
+                self.component(PowerDailyCostKind::Relation, regs.rbx as i64, identity);
             }
             DAILY_PP_MIO_RESEARCH | DAILY_PP_MIO_PRODUCTION => {
                 let organisation = game.pointer(regs.r12 as usize, 0)?;
@@ -85,46 +80,33 @@ impl PowerBatch {
                 if reference as u32 != mio::REFERENCE_TYPE_ID || reference >> 32 == 0 {
                     return Err("invalid native daily cost organisation handle");
                 }
-                let identity = PowerIdentity {
-                    item_token: Some(game.field(organisation, mio::TOKEN)?),
+                let mut identity = Identity {
                     object_kind: PowerObjectKind::Organisation,
-                    object_reference: Some(reference),
                     ..Default::default()
                 };
+                identity.set(0, Some(game.field(organisation, mio::TOKEN)?));
+                identity.set_reference(Some(reference));
                 let kind = if site == DAILY_PP_MIO_RESEARCH {
                     PowerDailyCostKind::MioResearch
                 } else {
                     PowerDailyCostKind::MioProduction
                 };
-                self.component(kind, regs.rax as i64, identity)?;
+                self.component(kind, regs.rax as i64, identity);
             }
             DAILY_PP_RATE => {
-                // The engine has added the blockade charge in rdx to r13.
-                // Read both before it reuses the registers for tooltip work.
                 self.component(
                     PowerDailyCostKind::Blockade,
                     regs.rdx as i64,
-                    PowerIdentity::default(),
-                )?;
-                let total = regs.r13 as i64;
-                if self
-                    .costs
-                    .iter()
-                    .fold(0i64, |sum, row| sum.wrapping_add(row.cost_raw))
-                    != total
-                {
-                    self.costs.clear();
-                }
-                self.day.pp_gross_gain_raw = Some(regs.r12 as i64);
-                self.day.pp_cost_raw = Some(total);
-                self.day.pp_net_gain_raw = Some((regs.r12 as i64).wrapping_sub(total));
+                    Identity::default(),
+                );
+                self.day.gross = regs.r12 as i64;
+                self.day.cost = regs.r13 as i64;
+                self.day.net = self.day.gross.wrapping_sub(self.day.cost);
             }
             DAILY_PP_ADD => {
-                self.pp.requested = regs.rsi as i64;
-                if regs.rdi as usize != self.status
-                    || self.day.pp_net_gain_raw != Some(self.pp.requested)
-                {
-                    return Err("native daily political power rate and addition disagree");
+                self.pp.requested = Some(regs.rsi as i64);
+                if regs.rdi as usize != self.status {
+                    return Err("native daily political power addition owner mismatch");
                 }
                 self.pp.before = game.field(self.status, POLITICAL_POWER)?;
             }
@@ -133,7 +115,6 @@ impl PowerBatch {
                     return Err("native daily political power owner changed");
                 }
                 self.pp.after = game.field(self.status, POLITICAL_POWER)?;
-                self.day.pp_realized_delta_raw = Some(self.pp.after.wrapping_sub(self.pp.before));
             }
             DAILY_CP_ADD | DAILY_CP_RESULT => {
                 if regs.r15 as usize != self.owner {
@@ -142,11 +123,9 @@ impl PowerBatch {
                 let balance = game.field(self.owner, ccountry::COMMAND_POWER)?;
                 if site == DAILY_CP_ADD {
                     self.cp.before = balance;
-                    self.cp.requested = regs.rdx as i64;
-                    self.day.cp_gain_raw = Some(self.cp.requested);
+                    self.cp.requested = Some(regs.rdx as i64);
                 } else {
                     self.cp.after = balance;
-                    self.day.cp_realized_delta_raw = Some(balance.wrapping_sub(self.cp.before));
                 }
             }
             _ => return Err("unexpected native daily power phase"),
@@ -154,29 +133,18 @@ impl PowerBatch {
         Ok(())
     }
 
-    fn component(
-        &mut self,
-        component: PowerDailyCostKind,
-        cost_raw: i64,
-        identity: PowerIdentity,
-    ) -> Result<()> {
-        self.costs.push(CountryPowerDailyCostRow {
+    fn component(&mut self, component: PowerDailyCostKind, cost_raw: i64, identity: Identity) {
+        self.components.push(Event {
+            kind: Kind::Cost,
             country: self.day.country,
             instance: self.day.instance,
-            ordinal: u32::try_from(self.costs.len())
-                .map_err(|_| "native daily power cost ordinal overflow")?,
-            day_hour: self.day.day_hour,
+            hour: self.day.hour,
             component,
-            cost_raw,
-            cause: match component {
-                PowerDailyCostKind::Relation => PowerCause::Diplomacy,
-                PowerDailyCostKind::Blockade => PowerCause::Blockade,
-                _ => PowerCause::DailyGain,
-            },
+            cost: cost_raw,
+            cause: component_cause(component),
             site: PowerSite::AddPoliticalPowerNoDeficit,
             identity,
             ..Default::default()
         });
-        Ok(())
     }
 }

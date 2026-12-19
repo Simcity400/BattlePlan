@@ -2,7 +2,8 @@ use super::{Army, Array, Game, Result, cunit};
 use crate::native::game::{
     COUNTRY, PROVINCE, STATE,
     diplomacy::{
-        COUNTRY_FACTION, FIRST_COUNTRY, RELATION_STATUS, SECOND_COUNTRY, STATUS_OWNER, STATUS_WAR, WAR,
+        COUNTRY_FACTION, FIRST_COUNTRY, RELATION_STATUS, SECOND_COUNTRY, STATUS_OWNER, STATUS_WAR,
+        WAR,
         relations::{MILITARY_ACCESS, STATUS_SUBJECT, SUBJECT},
     },
     land::PROVINCE_STATE,
@@ -21,15 +22,26 @@ pub(in crate::native::game::land) fn slot(game: &Game, links: Array, raw: u32) -
     if raw == 0 {
         return Ok(0);
     }
-    let address = links.element(raw, 4).ok_or("native movement country outside links")?;
+    let address = links
+        .element(raw, 4)
+        .ok_or("native movement country outside links")?;
     let value = game.field::<u32>(address, 0)?;
-    (value != 0).then_some(value).ok_or("native movement country unlinked")
+    (value != 0)
+        .then_some(value)
+        .ok_or("native movement country unlinked")
 }
 
-pub(in crate::native::game::land) fn country(game: &Game, state: usize, links: Array, raw: u32) -> Result<usize> {
+pub(in crate::native::game::land) fn country(
+    game: &Game,
+    state: usize,
+    links: Array,
+    raw: u32,
+) -> Result<usize> {
     let countries = game.array(state, cgame_state::COUNTRIES, 8)?;
     let index = slot(game, links, raw)?;
-    let address = countries.element(index, 8).ok_or("native movement country missing")?;
+    let address = countries
+        .element(index, 8)
+        .ok_or("native movement country missing")?;
     let country = game.pointer(address, 0)?;
     game.check(country, COUNTRY, "native movement country type mismatch")?;
     if slot(game, links, game.field(country, ccountry::ID)?)? != index {
@@ -54,12 +66,22 @@ impl Game {
         } else {
             slot(self, links, target_raw)?
         };
-        let position = matrix.element(target, 8).ok_or("native movement relation missing")?;
+        let position = matrix
+            .element(target, 8)
+            .ok_or("native movement relation missing")?;
         let pair = self.pointer(position, 0)?;
         if pair != 0 {
-            self.check(pair, RELATION_STATUS, "native movement relation type mismatch")?;
+            self.check(
+                pair,
+                RELATION_STATUS,
+                "native movement relation type mismatch",
+            )?;
             if self.pointer(pair, STATUS_OWNER)? != source
-                || slot(self, links, self.field(pair, crelation::status::TARGET_COUNTRY)?)? != target
+                || slot(
+                    self,
+                    links,
+                    self.field(pair, crelation::status::TARGET_COUNTRY)?,
+                )? != target
             {
                 return Err("native movement relation identity mismatch");
             }
@@ -76,7 +98,9 @@ impl Game {
             return Ok(false);
         }
         self.check(war, WAR, "native movement war type mismatch")?;
-        if self.field::<u32>(war, crelation::TYPE_ID)? != engine_sites::proven(FixedToken::WarRelation)? {
+        if self.field::<u32>(war, crelation::TYPE_ID)?
+            != engine_sites::proven(FixedToken::WarRelation)?
+        {
             return Err("native movement war relation mismatch");
         }
         Ok(self.field::<u8>(war, crelation::RETIRED)? == 0)
@@ -99,7 +123,11 @@ impl Game {
             return Err("native movement friendly relation missing");
         }
         if self.movement_war(pair)? {
-            return Ok(if (owner_raw as i32) > 0 { Enemy } else { Neither });
+            return Ok(if (owner_raw as i32) > 0 {
+                Enemy
+            } else {
+                Neither
+            });
         }
         if self.pointer(pair, MILITARY_ACCESS)? != 0 {
             return Ok(Friendly);
@@ -114,9 +142,14 @@ impl Game {
         }
         let subject = self.pointer(pair, STATUS_SUBJECT)?;
         if subject != 0
-            && self.field::<u32>(subject, crelation::TYPE_ID)? == engine_sites::proven(FixedToken::SubjectRelation)?
+            && self.field::<u32>(subject, crelation::TYPE_ID)?
+                == engine_sites::proven(FixedToken::SubjectRelation)?
         {
-            self.check(subject, SUBJECT, "native movement subject relation mismatch")?;
+            self.check(
+                subject,
+                SUBJECT,
+                "native movement subject relation mismatch",
+            )?;
             for offset in [FIRST_COUNTRY, SECOND_COUNTRY] {
                 if slot(self, links, self.field(subject, offset)?)? == target {
                     return Ok(Friendly);
@@ -135,7 +168,9 @@ impl Game {
         let expeditionary = body
             .field::<i32>(cunit::EXPEDITIONARY_OWNER)
             .map_err(|_| Failure::Owner)?;
-        let roster = body.field(cunit::ROSTER_OWNER).map_err(|_| Failure::Owner)?;
+        let roster = body
+            .field(cunit::ROSTER_OWNER)
+            .map_err(|_| Failure::Owner)?;
         let owner_raw = if expeditionary > 0 {
             expeditionary as u32
         } else {
@@ -148,8 +183,11 @@ impl Game {
             let definition = definitions.registered_operands(self, key)?;
             Ok::<_, &'static str>(definition.effective(value.raw))
         };
-        let country_modifier = effective(owner + COUNTRY_MODIFIERS, keys::DISABLE_STRATEGIC_REDEPLOYMENT)
-            .map_err(|_| Failure::CountryModifier)?;
+        let country_modifier = effective(
+            owner + COUNTRY_MODIFIERS,
+            keys::DISABLE_STRATEGIC_REDEPLOYMENT,
+        )
+        .map_err(|_| Failure::CountryModifier)?;
         let mut inputs = Inputs {
             country_modifier,
             ..Inputs::default()
@@ -157,7 +195,9 @@ impl Game {
         if inputs.blocked() {
             return Ok(inputs);
         }
-        let province = body.pointer(cunit::LOCATION).map_err(|_| Failure::CurrentState)?;
+        let province = body
+            .pointer(cunit::LOCATION)
+            .map_err(|_| Failure::CurrentState)?;
         self.check(province, PROVINCE, "invalid native movement location")
             .map_err(|_| Failure::CurrentState)?;
         let location = self
@@ -171,8 +211,10 @@ impl Game {
         let accumulator = self
             .state_modifiers(location, roster, links)
             .map_err(|_| Failure::StateModifier)?;
-        inputs.state_modifier =
-            Some(effective(accumulator, keys::DISABLE_STRATEGIC_REDEPLOYMENT).map_err(|_| Failure::StateModifier)?);
+        inputs.state_modifier = Some(
+            effective(accumulator, keys::DISABLE_STRATEGIC_REDEPLOYMENT)
+                .map_err(|_| Failure::StateModifier)?,
+        );
         if inputs.blocked() {
             return Ok(inputs);
         }
@@ -185,8 +227,11 @@ impl Game {
             == MovementRelation::Friendly
         {
             inputs.friendly_state_modifier = Some(
-                effective(accumulator, keys::DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER)
-                    .map_err(|_| Failure::FriendlyStateModifier)?,
+                effective(
+                    accumulator,
+                    keys::DISABLE_STRATEGIC_REDEPLOYMENT_FOR_CONTROLLER,
+                )
+                .map_err(|_| Failure::FriendlyStateModifier)?,
             );
         }
         Ok(inputs)

@@ -4,7 +4,7 @@ use std::{io, ops::Range};
 const TEXT: Range<u32> = 0x5171c0..0x368f0de;
 const READ_ONLY: Range<u32> = 0x3690000..0x3b04299;
 const RELOCATED: Range<u32> = 0x43581b0..0x451b9f8;
-const DATA_BIAS: u32 = 0x1000;
+const DATA_BIAS: u32 = 4 * 1024;
 
 fn invalid() -> io::Error {
     io::Error::new(

@@ -10,19 +10,19 @@ mod templates;
 use super::{Block, Game, Result, Snapshot};
 pub(super) use combat::NAVAL;
 pub(in crate::native) use combat::results::{LandResults, Output};
-pub(super) use movement::subunit_stat;
 use engine_deployment::manpower_value_entry;
 use engine_native::{
-    carmy, ccountry, cequipment_variant::pool::DivisionSource, cgame_state, creferenced_division_template as template,
-    ctheatre, cunit,
+    carmy, ccountry, cequipment_variant::pool::DivisionSource, cgame_state,
+    creferenced_division_template as template, ctheatre, cunit,
 };
 use engine_native_memory::{country_identity::Country, cpdx_array::Array};
 use engine_native_parts::unit_history_layout;
 use engine_sites::Rva;
+pub(super) use movement::subunit_stat;
 use replay_data::rows::{
-    ArmyIconInputRow, DivisionCensusRow, DivisionLandInputsRow, DivisionManpowerContributor, DivisionMovementRow,
-    DivisionPanelStatsRow, DivisionRow, LandTheatreRow, LandUnitOrderRow, ProvinceUnitOrderRow, Recorded,
-    SharedDivisionHistoryRow, StationedUnitRow, TableId, TableRows,
+    ArmyIconInputRow, DivisionCensusRow, DivisionLandInputsRow, DivisionManpowerContributor,
+    DivisionMovementRow, DivisionPanelStatsRow, DivisionRow, LandTheatreRow, LandUnitOrderRow,
+    ProvinceUnitOrderRow, Recorded, SharedDivisionHistoryRow, StationedUnitRow, TableId, TableRows,
 };
 
 pub(super) const TABLES: &[TableId] = &[
@@ -45,7 +45,6 @@ pub(super) const TABLES: &[TableId] = &[
     TableId::DivisionPanelStats,
     TableId::DivisionPanelSources,
     TableId::DivisionStatus,
-    TableId::DivisionModelInputs,
     TableId::DivisionRetreatBans,
     TableId::DivisionLandInputs,
     TableId::Divisions,
@@ -69,6 +68,7 @@ pub(super) const TABLES: &[TableId] = &[
 ];
 
 const ARMY: Rva = Rva(0x4424990);
+const PROVINCE_CONTROLLER: usize = 0x1a8;
 const ARMY_BODY: Rva = Rva(0x4424c18);
 pub(super) const MANPOWER: Rva = Rva(0x4363cf0);
 const TASK_FORCE: Rva = Rva(0x448ae88);
@@ -99,7 +99,26 @@ pub(super) struct Land {
 }
 
 impl Game {
-    pub(super) fn battles(&self, state: usize, provinces: Array, countries: &[Country], snapshot: &mut Snapshot) {
+    pub(super) fn attrition_roster(&self, country: usize) -> Result<Vec<usize>> {
+        let mut positive = Vec::new();
+        for pointer in self.pointers(country, ccountry::DIVISIONS)? {
+            if self.unit(pointer)?.1 != 0 {
+                return Err("native attrition roster contains a non-division");
+            }
+            if self.field::<i64>(pointer, carmy::COUNTER_ATTRITION)? > 0 {
+                positive.push(pointer);
+            }
+        }
+        Ok(positive)
+    }
+
+    pub(super) fn battles(
+        &self,
+        state: usize,
+        provinces: Array,
+        countries: &[Country],
+        snapshot: &mut Snapshot,
+    ) {
         self.naval_combats(state, snapshot);
         self.land_battles(state, provinces, countries, snapshot);
         snapshot.record(TableId::LandUnitOrder, self.land_unit_order(state));
@@ -118,14 +137,16 @@ impl Game {
         let mut rows = Vec::with_capacity(provinces.len());
         for (id, province, body) in provinces {
             let units = |offset| {
-                let list = Array::from_header(body.field(offset)?, 8).ok_or("invalid native province unit list")?;
+                let list = Array::from_header(body.field(offset)?, 8)
+                    .ok_or("invalid native province unit list")?;
                 if list.count == 0 {
                     return Ok(Vec::new());
                 }
                 let mut handles = Vec::with_capacity(list.count as usize);
                 for pointer in self.read_slots(list)? {
                     let (handle, class) = self.unit(pointer)?;
-                    if (offset == NAVAL_OCCUPANTS && class != 1) || self.pointer(pointer, cunit::LOCATION)? != *province
+                    if (offset == NAVAL_OCCUPANTS && class != 1)
+                        || self.pointer(pointer, cunit::LOCATION)? != *province
                     {
                         return Err("native province unit roster backlink mismatch");
                     }
@@ -164,13 +185,21 @@ impl Game {
         if body.pointer(carmy::MANPOWER_VALUES)? != self.site(MANPOWER)? {
             return Err("native division manpower type mismatch");
         }
-        let array = Array::from_header(body.field(carmy::MANPOWER_DATA)?, manpower_value_entry::STRIDE)
-            .ok_or("invalid native division manpower list")?;
+        let array = Array::from_header(
+            body.field(carmy::MANPOWER_DATA)?,
+            manpower_value_entry::STRIDE,
+        )
+        .ok_or("invalid native division manpower list")?;
         let mut manpower = Vec::new();
-        manpower_value_entry::visit_array(self, array, array.count as usize, |_, country, amount| {
-            manpower.push(DivisionManpowerContributor { country, amount });
-            Ok(())
-        })?;
+        manpower_value_entry::visit_array(
+            self,
+            array,
+            array.count as usize,
+            |_, country, amount| {
+                manpower.push(DivisionManpowerContributor { country, amount });
+                Ok(())
+            },
+        )?;
         Ok(DivisionLandInputsRow {
             division,
             manpower,
@@ -229,27 +258,45 @@ impl Land {
             } else {
                 &mut row.grouped
             };
-            *count = count.checked_add(1).ok_or("native division count overflow")?;
+            *count = count
+                .checked_add(1)
+                .ok_or("native division count overflow")?;
         }
         Ok(TableRows::DivisionCensus(counts.into_values().collect()))
     }
 
-    pub(super) fn country(&mut self, game: &Game, country: Country, links: Array, provinces: Array) -> Result<()> {
+    pub(super) fn country(
+        &mut self,
+        game: &Game,
+        country: Country,
+        links: Array,
+        provinces: Array,
+    ) -> Result<()> {
         let theatres = game.pointers(country.pointer, ccountry::THEATRES)?;
         for (ordinal, &theatre) in theatres.iter().enumerate() {
             let id = game.reference(theatre, THEATRE, ctheatre::REFERENCE_TYPE)?;
             let owner = game.field(theatre, ctheatre::OWNER)?;
-            if game.field::<u32>(links.element(owner, 4).ok_or("native theatre owner missing")?, 0)?
-                != country.canonical_slot
+            if game.field::<u32>(
+                links
+                    .element(owner, 4)
+                    .ok_or("native theatre owner missing")?,
+                0,
+            )? != country.canonical_slot
             {
                 return Err("native theatre owner differs from country roster");
             }
+            let volunteers_theatre = game.field(theatre, ctheatre::VOLUNTEERS_THEATRE)?;
             self.theatres.push(LandTheatreRow {
                 id,
                 owner,
                 ordinal: ordinal as u32,
-                volunteers_theatre: game.field(theatre, ctheatre::VOLUNTEERS_THEATRE)?,
+                volunteers_theatre,
             });
+            self.orders.theatre(game, theatre, id)?;
+            if !ctheatre::records_stationed_units(volunteers_theatre) {
+                continue;
+            }
+            self.orders.volunteer_theatres.push((id, theatre));
             for (index, unit) in game
                 .pointers(theatre, ctheatre::STATIONED_UNIT_DATA)?
                 .into_iter()
@@ -261,7 +308,6 @@ impl Land {
                     unit: game.unit(unit)?.0,
                 });
             }
-            self.orders.theatre(game, theatre, id)?;
         }
         for (ordinal, pointer) in game
             .pointers(country.pointer, ccountry::DIVISIONS)?
@@ -285,7 +331,11 @@ impl Land {
                 return Err("native division owner differs from country roster");
             }
             let template_pointer = body.pointer(carmy::STANDARD_TEMPLATE)?;
-            let template = game.reference(template_pointer, DIVISION_TEMPLATE, template::REFERENCE_TYPE)?;
+            let template = game.reference(
+                template_pointer,
+                DIVISION_TEMPLATE,
+                template::REFERENCE_TYPE,
+            )?;
             let reveal_skip = if template_pointer == 0 {
                 0
             } else {
@@ -339,7 +389,11 @@ impl Land {
                 hit_points: body.field(carmy::STRENGTH)?,
                 organisation: body.field(carmy::ORGANISATION)?,
                 orders_group: game.orders_group(body.pointer(carmy::ORDERS_GROUP)?)?,
-                theatre: Recorded::Value(Some(game.reference(theatre, THEATRE, ctheatre::REFERENCE_TYPE)?)),
+                theatre: Recorded::Value(Some(game.reference(
+                    theatre,
+                    THEATRE,
+                    ctheatre::REFERENCE_TYPE,
+                )?)),
             });
             self.icons.push(ArmyIconInputRow {
                 division: id,
@@ -360,7 +414,8 @@ impl Land {
             .sort_unstable_by_key(|row| (row.division, row.list, row.ordinal));
         self.icons.sort_unstable_by_key(|row| row.division);
         self.theatres.sort_unstable_by_key(|row| row.id);
-        self.stationed.sort_unstable_by_key(|row| (row.theatre, row.ordinal));
+        self.stationed
+            .sort_unstable_by_key(|row| (row.theatre, row.ordinal));
         let transport = self.orders.publish(game, snapshot, &self.status);
         let movement: Result<Vec<_>> = self.movement.into_iter().collect();
         snapshot.record(

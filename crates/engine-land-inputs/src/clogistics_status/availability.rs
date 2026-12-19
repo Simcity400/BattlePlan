@@ -7,6 +7,7 @@ use crate::{cloop_history, loop_history_window as window};
 use engine_native::{ccountry, ccountry_supply_system, ccountry_supply_system::world};
 use engine_native_memory::{
     Memory,
+    country_identity::Country,
     cpdx_array::Array,
     memory::{RecordField, RecordSources, postern_fields},
     read, read_slice,
@@ -99,6 +100,14 @@ pub fn available(kind: Kind, stock: i64, supply: Supply, convoys: Convoys) -> Op
     Some(total.max(0))
 }
 
+pub fn state(kind: Kind, stock: i64, supply: Supply, convoys: Convoys) -> Option<u8> {
+    match available(kind, stock, supply, convoys) {
+        Some(total) if total > 0 => Some(AVAILABLE),
+        Some(_) => None,
+        None => Some(UNDECIDED),
+    }
+}
+
 pub fn walk(
     memory: &impl Memory,
     base: usize,
@@ -168,7 +177,9 @@ fn walk_inner(
         }
         let supply = read_supply(memory, &system, families)?;
         let convoys = if families.convoy {
-            read_convoys(memory, convoy_vtable, country.pointer)?
+            read_convoys(memory, convoy_vtable, country, ccountry::CONVOY_STATE, |raw| {
+                systems.canonical_slot(raw)
+            })?
         } else {
             Convoys::default()
         };
@@ -181,10 +192,8 @@ fn walk_inner(
                 return Err("logistics stock values unreadable");
             }
             for (index, &kind) in chunk.iter().enumerate() {
-                let state = match available(kind, i64_at(&stock, index * 8), supply, convoys) {
-                    Some(total) if total > 0 => AVAILABLE,
-                    Some(_) => continue,
-                    None => UNDECIDED,
+                let Some(state) = state(kind, i64_at(&stock, index * 8), supply, convoys) else {
+                    continue;
                 };
                 rows.ensure(len.checked_add(1).ok_or("equipment availability row count overflow")?)?;
                 if len == rows.len() {
@@ -294,7 +303,7 @@ fn read_kinds(
 fn read_stock_record(
     memory: &impl Memory,
     vtables: &Vtables,
-    country: engine_native_memory::country_identity::Country,
+    country: Country,
 ) -> Result<Array, &'static str> {
     let status = country
         .pointer
@@ -374,37 +383,32 @@ fn read_supply(
     Ok(supply)
 }
 
-const CONVOY_HEAD: usize = cconvoys::COUNTRY + 8;
-
-fn read_convoys(memory: &impl Memory, vtable: u64, country: usize) -> Result<Convoys, &'static str> {
-    let state = country
-        .checked_add(ccountry::CONVOY_STATE)
+pub fn read_convoys(
+    memory: &impl Memory,
+    vtable: u64,
+    country: Country,
+    pool_offset: usize,
+    canonical_slot: impl FnOnce(u32) -> Result<Option<u32>, &'static str>,
+) -> Result<Convoys, &'static str> {
+    let pool = country.pointer
+        .checked_add(pool_offset)
         .ok_or("country convoy pool address overflow")?;
-    let field = |offset: usize| state.checked_add(offset).ok_or("country convoy pool address overflow");
-    let mut head = [0_u8; CONVOY_HEAD];
-    let mut assigned = [0_u8; 4];
-    let mut valid = [0_u8; 1];
-    let mut cache = [0_u8; 8];
-    if memory.copy_scattered(
-        [state, field(cconvoys::ASSIGNED)?, field(cconvoys::CACHE_VALID)?, field(cconvoys::CACHE_RAW)?],
-        &mut [&mut head, &mut assigned, &mut valid, &mut cache],
-    ) != 4
-    {
-        return Err("country convoy pool unreadable");
-    }
-    if u64_at(&head, 0) != vtable {
+    let bytes = read::<[u8; cconvoys::CACHE_RAW + 8]>(memory, pool)
+        .ok_or("country convoy pool unreadable")?;
+    if u64_at(&bytes, 0) != vtable {
         return Err("country convoy pool vtable mismatch");
     }
-    if u64_at(&head, cconvoys::COUNTRY) != country as u64 {
+    let owner = i32_at(&bytes, cconvoys::COUNTRY) as u32;
+    if owner == 0 || canonical_slot(owner)? != Some(country.canonical_slot) {
         return Err("country convoy pool owner mismatch");
     }
-    let cache = match valid[0] {
+    let cache = match bytes[cconvoys::CACHE_VALID] {
         0 => None,
-        1 => Some(i64::from_le_bytes(cache)),
+        1 => Some(i64_at(&bytes, cconvoys::CACHE_RAW)),
         _ => return Err("country convoy pool cache flag is not a boolean"),
     };
     Ok(Convoys {
         cache,
-        assigned: i32::from_le_bytes(assigned),
+        assigned: i32_at(&bytes, cconvoys::ASSIGNED),
     })
 }

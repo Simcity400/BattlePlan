@@ -1,12 +1,15 @@
 use super::{Array, Block, Game, Result, Rva, Snapshot, TableId, TableRows, cadence};
 use engine_deployment::{
-    army_upgrade_request_row as request, carmy_upgrades_requests as group, cupgrade_delivery as delivery,
+    army_upgrade_request_row as request, carmy_upgrades_requests as group,
+    cupgrade_delivery as delivery,
 };
 use engine_native::{
     carmy,
     cequipment_variant::pool::{self, DivisionSource},
 };
-use replay_data::rows::{ArmyUpgradeDeliveryRow, ArmyUpgradeGroupRow, ArmyUpgradeProducedRow, ArmyUpgradeRequestRow};
+use replay_data::rows::{
+    ArmyUpgradeDeliveryRow, ArmyUpgradeGroupRow, ArmyUpgradeProducedRow, ArmyUpgradeRequestRow,
+};
 
 const ARMY_REQUESTS: Rva = Rva(0x4485778);
 const UPGRADE_GROUP: Rva = Rva(0x4485600);
@@ -51,7 +54,10 @@ impl Game {
         {
             let outer = self.pointer(pointer, carmy::REQUESTS)?;
             self.check(outer, ARMY_REQUESTS, "native army requests type mismatch")?;
-            let group = Block::<{ group::DELIVERIES_DATA + 16 }>::read(self, outer + group::IN_ARMY_REQUESTS)?;
+            let group = Block::<{ group::DELIVERIES_DATA + 16 }>::read(
+                self,
+                outer + group::IN_ARMY_REQUESTS,
+            )?;
             if group.pointer(0)? != self.site(UPGRADE_GROUP)?
                 || group.pointer(group::PERSISTENT_SUBOBJECT)? != self.site(PERSISTENT_GROUP)?
                 || group.pointer(group::ARMY)? != pointer
@@ -79,11 +85,18 @@ impl Game {
                     total_raw: item.field(request::TOTAL)?,
                 });
             }
-            let children = Array::from_header(group.field(group::DELIVERIES_DATA)?, group::DELIVERY_ENTRY_STRIDE)
-                .ok_or("invalid native army upgrade deliveries")?;
+            let children = Array::from_header(
+                group.field(group::DELIVERIES_DATA)?,
+                group::DELIVERY_ENTRY_STRIDE,
+            )
+            .ok_or("invalid native army upgrade deliveries")?;
             for (index, child) in self.read_slots(children)?.into_iter().enumerate() {
                 let ordinal = index as u32;
-                self.check(child, UPGRADE_DELIVERY, "native upgrade delivery type mismatch")?;
+                self.check(
+                    child,
+                    UPGRADE_DELIVERY,
+                    "native upgrade delivery type mismatch",
+                )?;
                 let status = self.field(child, delivery::STATUS)?;
                 let pool = child + delivery::PRODUCED_EQUIPMENT_POOL;
                 self.inventory(pool, |item, equipment, amount_raw| {

@@ -1,5 +1,5 @@
 use super::{Block, Clock, Game, Result, commands::HUMAN_AI, modifiers::FEATURE_FLAGS, weather};
-use engine_native::{cgame_state, cweather_manager};
+use engine_native::{cgame_state, creference_registry, cweather_manager};
 use engine_native_memory::{memory::Raw, read};
 use engine_sites::{Rva, linux};
 use replay_data::rows::{
@@ -21,7 +21,23 @@ impl Game {
         read(self, self.image.at(site)?)
     }
 
-    // Sample the save writer's allocation counters once per snapshot, outside the clock poll.
+    pub(super) fn shared_allocations(&self, last: u32, current: u32) -> Vec<(u32, Rva)> {
+        (last..current)
+            .map_while(|previous| {
+                let serial = previous + 1;
+                let handle =
+                    (u64::from(serial) << 32) | u64::from(creference_registry::MID_TYPE_LIMIT);
+                let pointer =
+                    creference_registry::resolve_linux(self, &self.image, handle).ok()??;
+                if self.field::<u64>(pointer, 8).ok()? != handle {
+                    return None;
+                }
+                let class = self.image.which(self.pointer(pointer, 0).ok()?)?;
+                Some((serial, class))
+            })
+            .collect()
+    }
+
     pub(super) fn allocation_counters(&self, clock: &Clock) -> ClockRow {
         ClockRow {
             debug_current_ref_id: self.simulation_value(DEBUG_CURRENT_REF_ID),
@@ -43,8 +59,6 @@ impl Game {
         }
     }
 
-    // A scalar define has its registry helper immediately after the value slot.
-    // Check each registration independently so one unavailable define only withholds its field.
     pub(super) fn scalar_define<T: Raw>(&self, value: Rva, registry: Rva) -> Option<T> {
         let entry = Block::<16>::read(self, self.image.at(value)?).ok()?;
         if entry.pointer(8).ok()? != self.image.at(registry)? {
@@ -71,7 +85,6 @@ impl Game {
             retreat_speed: self.scalar_define(Rva(0x45b0e58), Rva(0x445ebe8)),
             withdrawal_speed: self.scalar_define(Rva(0x45b0e68), Rva(0x445ec20)),
             out_of_fuel_speed: self.scalar_define(Rva(0x45b1b98), Rva(0x4461658)),
-            // Movement scales the division's fuel capacity by FUEL_PENALTY_START_RATIO.
             fuel_capacity_scale: self.scalar_define(Rva(0x45b1ac8), Rva(0x4461380)),
             supply_days: self
                 .scalar_define::<i32>(Rva(0x45b0df8), Rva(0x445ea98))

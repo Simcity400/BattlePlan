@@ -4,10 +4,13 @@ use super::super::{
     cores,
     modifiers::{COUNTRY_MODIFIERS, Modifiers},
 };
-use super::{Block, Country, Game, PARTY, RULING_PARTY, Recorded, Result, Snapshot, TableRows, party};
+use super::{
+    Block, Country, Game, PARTY, RULING_PARTY, Recorded, Result, Snapshot, TableRows, party,
+};
 use engine_executable::modifier_keys;
 use engine_native::{
-    ccountry_manpower as manpower, cdiplomacy_status, cgame_state, crelation, modifier_definition::Operands,
+    ccountry_manpower as manpower, cdiplomacy_status, cgame_state, crelation,
+    modifier_definition::Operands,
 };
 use engine_native_memory::{country_identity::MANPOWER, cpdx_array::Array};
 use engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS;
@@ -30,7 +33,7 @@ const LANGUAGE: Rva = Rva(0x47f1bb0);
 
 const MANPOWER_TYPE: Rva = Rva(0x44784b8);
 const STABILITY: usize = 0x10a8;
-const WAR_SUPPORT: usize = 0x10b0;
+pub(in crate::native::game) const WAR_SUPPORT: usize = 0x10b0;
 const PENALTIES: usize = 0x1480;
 const COASTAL_PROTECTION: usize = 0x15a0;
 const MODIFIER_CHILDREN: usize = COUNTRY_MODIFIERS + 0x18;
@@ -48,8 +51,6 @@ const FIRST_COUNTRY: usize = 0x0c;
 const SECOND_COUNTRY: usize = 0x10;
 const FIRST_WAS_INSTIGATOR: usize = 0x198;
 
-// The registry uses numerical order for bulk lookups, the recording uses the
-// field order of CountryStabilityInputRow::KEY_NAMES.
 const STABILITY_FACTOR: u32 = 141;
 const STABILITY_WEEKLY: u32 = 142;
 const PARTY_FACTOR: u32 = 144;
@@ -106,7 +107,13 @@ struct CountrySources {
 }
 
 impl Game {
-    pub(super) fn stability(&self, state: usize, countries: &[Country], hour: i32, snapshot: &mut Snapshot) {
+    pub(super) fn stability(
+        &self,
+        state: usize,
+        countries: &[Country],
+        hour: i32,
+        snapshot: &mut Snapshot,
+    ) {
         let dynamic = self.country_dynamic_modifiers(countries);
         let inputs = self.stability_inputs(state, countries, snapshot);
         let (inputs, lines) = match inputs {
@@ -124,11 +131,13 @@ impl Game {
             (TableId::CountryStabilityLines, lines),
         ] {
             if result.is_ok() {
-                snapshot.reads.extend(countries.iter().map(|country| SliceReadRow {
-                    table: table.index() as u32,
-                    owner: country.id,
-                    sample_hour: hour,
-                }));
+                snapshot
+                    .reads
+                    .extend(countries.iter().map(|country| SliceReadRow {
+                        table: table.index() as u32,
+                        owner: country.id,
+                        sample_hour: hour,
+                    }));
             }
             snapshot.record(table, result);
         }
@@ -220,7 +229,11 @@ impl Game {
 
     fn interception_sum(&self, country: usize) -> Result<i64> {
         let stats = self.pointer(country, AIR_STATISTICS)?;
-        self.check(stats, AIR_STATISTICS_TYPE, "native air statistics type mismatch")?;
+        self.check(
+            stats,
+            AIR_STATISTICS_TYPE,
+            "native air statistics type mismatch",
+        )?;
         let ring = self.pointer(stats, RING)?;
         self.check(ring, RING_TYPE, "native interception ring type mismatch")?;
         let header = Block::<{ RING_SIZE + 9 }>::read(self, ring)?;
@@ -243,7 +256,9 @@ impl Game {
             let row = self.pointer(data, slot * 8)?;
             let values = self.pointer(row, 0)?;
             let value = self.field::<i64>(values, INTERCEPTION_COLUMN * 8)?;
-            sum = sum.wrapping_add(value).clamp(-RING_SATURATION, RING_SATURATION);
+            sum = sum
+                .wrapping_add(value)
+                .clamp(-RING_SATURATION, RING_SATURATION);
         }
         Ok(sum)
     }
@@ -279,10 +294,22 @@ impl Context {
             registry.operands(game, WAR_FACTOR, b"MODIFIER_STABILITY_WAR_FACTOR")?,
             registry.operands(game, SUPPORT_FACTOR, b"MODIFIER_WAR_SUPPORT_FACTOR")?,
             registry.operands(game, SUPPORT_WEEKLY, b"MODIFIER_WAR_SUPPORT_WEEKLY")?,
-            registry.operands(game, OFFENSIVE_FACTOR, b"MODIFIER_STABILITY_OFFENSIVE_WAR_FACTOR")?,
-            registry.operands(game, DEFENSIVE_FACTOR, b"MODIFIER_STABILITY_DEFENSIVE_WAR_FACTOR")?,
+            registry.operands(
+                game,
+                OFFENSIVE_FACTOR,
+                b"MODIFIER_STABILITY_OFFENSIVE_WAR_FACTOR",
+            )?,
+            registry.operands(
+                game,
+                DEFENSIVE_FACTOR,
+                b"MODIFIER_STABILITY_DEFENSIVE_WAR_FACTOR",
+            )?,
         ];
-        registry.operands(game, modifier_keys::MAX_COMMAND_POWER, b"MODIFIER_MAX_COMMAND_POWER")?;
+        registry.operands(
+            game,
+            modifier_keys::MAX_COMMAND_POWER,
+            b"MODIFIER_MAX_COMMAND_POWER",
+        )?;
         registry.operands(
             game,
             modifier_keys::MAX_COMMAND_POWER_MULT,
@@ -341,12 +368,14 @@ impl Context {
             let first = slot(header.field(FIRST_COUNTRY)?)?;
             let second = slot(header.field(SECOND_COUNTRY)?)?;
             let instigator = game.field::<u8>(relation, FIRST_WAS_INSTIGATOR)? != 0;
-            let (attacker, defender) = if instigator { (first, second) } else { (second, first) };
+            let (attacker, defender) = if instigator {
+                (first, second)
+            } else {
+                (second, first)
+            };
             wars.offensive |= attacker == country.canonical_slot;
             wars.defensive |= defender == country.canonical_slot;
             wars.has_enemies = true;
-            // The stability calculation tests hosting on the second endpoint,
-            // even when that endpoint is the country being sampled.
             if !wars.active {
                 let entry = self
                     .slots
@@ -356,7 +385,8 @@ impl Context {
                 wars.active = game.field::<i32>(other, manpower::HOST)? <= 0;
             }
         }
-        wars.has_enemies |= game.field::<i32>(diplomacy, cdiplomacy_status::ENEMY_COUNTRY_COUNT)? != 0;
+        wars.has_enemies |=
+            game.field::<i32>(diplomacy, cdiplomacy_status::ENEMY_COUNTRY_COUNT)? != 0;
         Ok(wars)
     }
 }

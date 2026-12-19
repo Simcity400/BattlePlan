@@ -14,6 +14,7 @@ use super::{
     operatives::{ASSIGNMENT, COOLDOWN_END, COOLDOWN_KIND, COOLDOWN_START},
     visibility::STATE_ID,
 };
+use engine_executable::modifier_keys::INTELLIGENCE_OPERATION_SPEED;
 use engine_intelligence::{
     agency_operation_buffers as buffers, ccountry_operation_token_manager as tokens,
     operation_token_target_entry as entry,
@@ -65,7 +66,6 @@ const STATIC_MODIFIERS: Rva = Rva(0x45b76b0);
 const STATIC_MODIFIER: Rva = Rva(0x4479ff8);
 const NETWORK_GAIN_CHEAT: Rva = Rva(0x45a1784);
 const RESISTANCE: Rva = Rva(0x4485bb8);
-const ROOT_OUT_EFFECTIVENESS: u32 = 0x200;
 const OPERATIVE_MODIFIERS: usize = 0x3e8;
 const OPERATIVE_CONTROLLER: usize = 0xa40;
 const WARNING_HANDLES: usize = 0x1b8;
@@ -80,7 +80,6 @@ const HAS_TIME_MULTIPLIER: usize = 0x4f8;
 const SCALE_WITH_ALL_TARGETS: usize = 0x7b9;
 const DEFAULT_TIME_MULTIPLIER: Rva = Rva(0x45a8e20);
 const DEFENSE_COST_FACTOR: Rva = Rva(0x45a8db0);
-const OPERATION_SPEED: u32 = 0x28f;
 
 struct Operation {
     id: u64,
@@ -185,25 +184,10 @@ impl MissionContext {
         let Some(variant) = variant else {
             return Ok(None);
         };
-        let keys: &[(u32, &[u8])] = match variant {
-            action::BUILD_NETWORK => &[
-                (0x212, b"MODIFIER_INTEL_NETWORK_GAIN"),
-                (0x213, b"MODIFIER_INTEL_NETWORK_GAIN_FACTOR"),
-            ],
-            action::QUIET_NETWORK => return Ok(None),
-            action::COUNTER_INTELLIGENCE => &[(0x1ff, b"MODIFIER_INTELLIGENCE_AGENCY_DEFENSE")],
-            action::ROOT_OUT_RESISTANCE => &[(
-                ROOT_OUT_EFFECTIVENESS,
-                b"MODIFIER_ROOT_OUT_RESISTANCE_EFFECTIVENESS_FACTOR",
-            )],
-            action::BOOST_IDEOLOGY => &[(0x20e, b"MODIFIER_BOOST_IDEOLOGY_MISSION_FACTOR")],
-            action::CONTROL_TRADE => &[(0x20b, b"MODIFIER_CONTROL_TRADE_MISSION_FACTOR")],
-            action::DIPLOMATIC_PRESSURE => {
-                &[(0x20c, b"MODIFIER_DIPLOMATIC_PRESSURE_MISSION_FACTOR")]
-            }
-            action::PROPAGANDA => &[(0x20d, b"MODIFIER_PROPAGANDA_MISSION_FACTOR")],
-            _ => return Err("unsupported native operative mission effect"),
-        };
+        let keys = action::effect_modifiers(variant)?;
+        if keys.is_empty() {
+            return Ok(None);
+        }
         let target = target.ok_or("missing native operative mission target")?;
         let context = match (variant, state) {
             (action::ROOT_OUT_RESISTANCE, Some(id)) if id > 0 => {
@@ -373,7 +357,7 @@ impl Game {
         Ok(TableRows::OperationAssignments(rows))
     }
 
-    fn operation_definition(&self, pointer: usize) -> Result<u32> {
+    pub(super) fn operation_definition(&self, pointer: usize) -> Result<u32> {
         self.check(
             pointer,
             OPERATION_DEFINITION,
@@ -660,10 +644,11 @@ impl Game {
     ) -> Result<i32> {
         let speed = Modifiers::read(self)?.operands(
             self,
-            OPERATION_SPEED,
+            INTELLIGENCE_OPERATION_SPEED,
             b"MODIFIER_INTELLIGENCE_OPERATION_SPEED",
         )?;
-        let [speed] = self.country_modifiers(owner.pointer, [OPERATION_SPEED], [speed])?;
+        let [speed] =
+            self.country_modifiers(owner.pointer, [INTELLIGENCE_OPERATION_SPEED], [speed])?;
         let multiplier = if self.field::<u8>(definition, HAS_TIME_MULTIPLIER)? != 0 {
             self.field::<i64>(definition, TIME_MULTIPLIER)?
         } else {

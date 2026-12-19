@@ -22,7 +22,6 @@ pub(super) fn capture(
     packs: &mut Packs,
     tables: &[TableRows],
 ) -> Result<()> {
-    // The native air walk emits both site lists in order before any owner slicing.
     let sites = tables
         .iter()
         .find_map(TableRows::rows::<tables::RaidAirSites>)
@@ -100,7 +99,6 @@ impl Demand<'_> {
             return Err("native fuel air container unavailable");
         };
         site.container_owner = Some(container.country);
-        // The registration walk verifies that the container owner links back to this slot.
         if registration.capacity_raw != capacity {
             return Err("native fuel air capacity changed during capture");
         }

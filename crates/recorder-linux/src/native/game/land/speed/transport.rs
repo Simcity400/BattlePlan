@@ -1,11 +1,13 @@
 use super::{
-    Array, COUNTRY_MODIFIERS, Context, Country, Game, HashMap, Land, Province, Result, TableRows, ccountry,
-    cgame_state, definition, keys, modifier_accumulator, words,
+    Array, COUNTRY_MODIFIERS, Context, Country, Game, HashMap, Land, Province, Result, TableRows,
+    ccountry, cgame_state, definition, keys, modifier_accumulator, words,
 };
 use crate::native::game::modifiers::{FEATURE_FLAGS, Modifiers};
 use engine_native::{
     ccountry_intel as intel,
-    cnaval_unit_transfer::{ComposedInputs, MineTotals, SpeedInputs, mine_fraction, reduction_fraction},
+    cnaval_unit_transfer::{
+        ComposedInputs, MineTotals, SpeedInputs, mine_fraction, reduction_fraction,
+    },
     country_intel_row as lane, modifier_definition,
 };
 use engine_native_naval::naval_mine_inputs;
@@ -63,17 +65,27 @@ impl Transport {
         })
     }
 
-    pub(super) fn inputs(&mut self, world: &Context<'_>, owner: u32, region: u32, speed: i64) -> Result<SpeedInputs> {
+    pub(super) fn inputs(
+        &mut self,
+        world: &Context<'_>,
+        owner: u32,
+        region: u32,
+        speed: i64,
+    ) -> Result<SpeedInputs> {
         let game = world.game;
         let country = world.country(owner)?;
         let weather = if region < self.regions.count {
             let accumulator = game.weather_modifiers(self.regions, region)?;
-            let value = modifier_accumulator::lookup_at(game, accumulator, keys::NAVAL_SPEED_FACTOR)?;
+            let value =
+                modifier_accumulator::lookup_at(game, accumulator, keys::NAVAL_SPEED_FACTOR)?;
             self.operands.effective(value.raw)
         } else {
             0
         };
-        let penalty = self.penalties.entry(owner).or_insert_with(|| world.penalty(country));
+        let penalty = self
+            .penalties
+            .entry(owner)
+            .or_insert_with(|| world.penalty(country));
         let composed = match penalty.as_ref().map_err(|&reason| reason)? {
             None => ComposedInputs::Zero,
             Some(penalty) => penalty.composed(game, self.modifiers, country, region)?,
@@ -91,7 +103,11 @@ impl Context<'_> {
         let game = self.game;
         let table = |country: Country| {
             let pointer = game.pointer(country.pointer, INTEL_TABLE)?;
-            game.check(pointer, COUNTRY_INTEL, "native transport intel type mismatch")?;
+            game.check(
+                pointer,
+                COUNTRY_INTEL,
+                "native transport intel type mismatch",
+            )?;
             Ok::<_, &'static str>(pointer)
         };
         let owner = game.field::<i32>(table(target)?, intel::OWNER)?;
@@ -118,7 +134,11 @@ impl Context<'_> {
         if definition == 0 {
             return Ok(None);
         }
-        game.check(definition, STATIC_MODIFIER, "native transport modifier type mismatch")?;
+        game.check(
+            definition,
+            STATIC_MODIFIER,
+            "native transport modifier type mismatch",
+        )?;
         let diplomacy = game.diplomacy(owner.pointer)?;
         let opponents = game.array(diplomacy, diplomacy::ENEMY_COUNTRIES, 4)?;
         let mut countries = vec![owner];
@@ -131,7 +151,11 @@ impl Context<'_> {
             }
         }
         let mut enemies = Vec::new();
-        for (enemy, navy) in game.navy_roster(self.state, &countries)?.into_iter().skip(1) {
+        for (enemy, navy) in game
+            .navy_roster(self.state, &countries)?
+            .into_iter()
+            .skip(1)
+        {
             let mines = Array::from_header(navy.field(naval_mine_inputs::REGIONAL_MINES)?, 8)
                 .ok_or("native transport regional mines invalid")?;
             let intel_difference = self
@@ -142,7 +166,10 @@ impl Context<'_> {
                 intel_difference,
             });
         }
-        Ok(Some(Penalty { definition, enemies }))
+        Ok(Some(Penalty {
+            definition,
+            enemies,
+        }))
     }
 
     fn speeds(&self, owners: &BTreeSet<(u32, u32)>) -> Result<Vec<OwnerTransportSpeedRow>> {
@@ -161,15 +188,25 @@ impl Context<'_> {
                 .inputs(self, owner, region, speed)
                 .map(SpeedInputs::evaluate)
                 .ok();
-            rows.push(OwnerTransportSpeedRow { owner, region, speed });
+            rows.push(OwnerTransportSpeedRow {
+                owner,
+                region,
+                speed,
+            });
         }
         Ok(rows)
     }
 
-    pub(super) fn transport(&self, locations: &HashMap<u32, Province>, land: &mut Land) -> Result<TableRows> {
+    pub(super) fn transport(
+        &self,
+        locations: &HashMap<u32, Province>,
+        land: &mut Land,
+    ) -> Result<TableRows> {
         let mut requests = BTreeSet::new();
         let mut transfers = Vec::new();
-        let regions = self.game.array(self.state, cgame_state::STRATEGIC_REGIONS, 8)?;
+        let regions = self
+            .game
+            .array(self.state, cgame_state::STRATEGIC_REGIONS, 8)?;
         let mut region_ids = HashMap::new();
         let mut region = |from: &Province| {
             *region_ids.entry(from.region).or_insert_with(|| {
@@ -190,7 +227,9 @@ impl Context<'_> {
             }
             for (index, &to) in movement.path.iter().enumerate() {
                 let to = &locations[&to];
-                if (index == 0 || from.id != to.id) && (naval || from.flags & to.flags & definition::LAND_FLAG == 0) {
+                if (index == 0 || from.id != to.id)
+                    && (naval || from.flags & to.flags & definition::LAND_FLAG == 0)
+                {
                     requests.insert((division.logical_owner, region(from)?));
                 }
                 from = to;
@@ -213,7 +252,13 @@ impl Context<'_> {
 }
 
 impl Penalty {
-    fn composed(&self, game: &Game, modifiers: Modifiers, country: Country, region: u32) -> Result<ComposedInputs> {
+    fn composed(
+        &self,
+        game: &Game,
+        modifiers: Modifiers,
+        country: Country,
+        region: u32,
+    ) -> Result<ComposedInputs> {
         let mut totals = MineTotals::default();
         for enemy in &self.enemies {
             let address = enemy
@@ -232,8 +277,11 @@ impl Penalty {
             return Ok(ComposedInputs::Zero);
         }
         let key = keys::NAVAL_MINES_EFFECT_REDUCTION;
-        let value = modifier_accumulator::lookup_at(game, country.pointer + COUNTRY_MODIFIERS, key)?;
-        let reduction = modifiers.registered_operands(game, key)?.effective(value.raw);
+        let value =
+            modifier_accumulator::lookup_at(game, country.pointer + COUNTRY_MODIFIERS, key)?;
+        let reduction = modifiers
+            .registered_operands(game, key)?
+            .effective(value.raw);
         let minimum = define(MINIMUM_INTEL)?;
         let (upper, scale) = if mean.wrapping_sub(minimum) > 0 {
             (define(MAXIMUM_INTEL)?, define(INTEL_REDUCTION)?)
@@ -245,7 +293,11 @@ impl Penalty {
             return Ok(ComposedInputs::Zero);
         }
         let key = keys::NAVAL_SPEED_FACTOR;
-        let speed = modifier_accumulator::lookup_at(game, self.definition + cstatic_modifier::ACCUMULATOR, key)?;
+        let speed = modifier_accumulator::lookup_at(
+            game,
+            self.definition + cstatic_modifier::ACCUMULATOR,
+            key,
+        )?;
         if !speed.present
             || modifiers
                 .row(game, key)?

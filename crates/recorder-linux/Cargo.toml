@@ -17,6 +17,7 @@ app-agent.workspace = true
 content-reader-layers.workspace = true
 recorder-derive.workspace = true
 recorder-derive-framework.workspace = true
+recorder-oracle.workspace = true
 recorder-replay.workspace = true
 replay.workspace = true
 replay-capture-spool.workspace = true
@@ -25,9 +26,10 @@ replay-data.workspace = true
 replay-frame.workspace = true
 replay-journal = { workspace = true, features = ["recording"] }
 replay-recording.workspace = true
-serde_json.workspace = true
+collector-air-records.workspace = true
 collector-fuel-awards.workspace = true
 collector-output.workspace = true
+collector-politics.workspace = true
 engine-air-history.workspace = true
 engine-allocation.workspace = true
 engine-build.workspace = true
@@ -65,6 +67,7 @@ engine-visibility.workspace = true
 game-base.workspace = true
 libc.workspace = true
 rayon.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

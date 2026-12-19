@@ -1,27 +1,20 @@
 mod air;
 
 use super::{Country, Game, Recorded, Result, Snapshot, TableId, TableRows};
-use crate::native::game::{land, naval};
+use crate::native::game::{land, naval, operand};
 use engine_native::{
     carmy, carmy_combat_inputs::NAME_GROUP_MEMBER, ccountry, cfleet, cname_group_member,
     creference_registry, ctask_force, cunit,
 };
 use replay_data::rows::{
-    CountryFuelRow, FuelDemandFleet, FuelDemandGroup, FuelDemandHour, FuelDemandRead,
-    FuelDemandUnit, RowCodec, TableSchema, tables,
+    FuelDemandFleet, FuelDemandGroup, FuelDemandHour, FuelDemandRead, FuelDemandUnit, TableSchema,
+    tables,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const ARMY_FUEL_DEMAND: usize = 0x628;
 const TASK_FORCE_FUEL_DEMAND: usize = 0x500;
 type Packs = HashMap<u32, FuelDemandRead>;
-
-fn operand<T>(read: Result<T>) -> (Option<T>, Vec<u8>) {
-    match read {
-        Ok(value) => (Some(value), Vec::new()),
-        Err(reason) => (None, reason.as_bytes().to_vec()),
-    }
-}
 
 impl Game {
     pub(in crate::native::game) fn fuel_demand(
@@ -29,19 +22,20 @@ impl Game {
         state: usize,
         countries: &[Country],
         snapshot: &mut Snapshot,
-    ) {
+    ) -> Result<()> {
         if let Some(&(_, reason)) = snapshot
             .unavailable
             .iter()
             .find(|(id, _)| *id == TableId::CountryFuel)
         {
             snapshot.record(TableId::FuelDemandParts, Err(reason));
-            return;
+            return Ok(());
         }
         let mut packs = Packs::with_capacity(countries.len());
         for &country in countries {
             let mut pack = FuelDemandRead {
                 hour: FuelDemandHour::Host,
+                country_instance: self.field(country.pointer, ccountry::SURRENDER_TARGET).ok(),
                 ..Default::default()
             };
             if let Err(reason) = self.division_demand(country, &mut pack) {
@@ -68,8 +62,15 @@ impl Game {
             .find_map(TableRows::rows_mut::<tables::CountryFuel>);
         let parts = rows
             .ok_or("native fuel demand has no country fuel read")
-            .map(|rows| attach(rows, packs));
-        snapshot.record(TableId::FuelDemandParts, parts);
+            .and_then(|rows| {
+                FuelDemandRead::attach(rows, true, FuelDemandHour::Host, None, |country| {
+                    packs.remove(&country)
+                })
+                .map(TableRows::FuelDemandParts)
+                .map_err(|_| "native fuel demand parts could not be assembled")
+            })?;
+        snapshot.tables.push(parts);
+        Ok(())
     }
 
     fn fuel_owners(&self, pointer: usize) -> Option<[u32; 3]> {
@@ -176,7 +177,8 @@ fn command_groups(countries: &[Country], tables: &[TableRows], packs: &mut Packs
         .map(|country| (country.canonical_slot, country.id))
         .collect();
     let links = required::<tables::CountryLinks>(tables)?;
-    let mut groups = HashMap::new();
+    let mut groups = Vec::new();
+    let mut indices = HashMap::new();
     let mut owned = HashMap::<u32, Vec<u64>>::new();
     for row in required::<tables::OrdersGroups>(tables)? {
         if row.country != 0 {
@@ -191,84 +193,43 @@ fn command_groups(countries: &[Country], tables: &[TableRows], packs: &mut Packs
             Recorded::Value(Some(name)) => Ok(name.clone()),
             _ => Err("native fuel demand command name unavailable"),
         });
-        groups.insert(
-            row.handle,
-            FuelDemandGroup {
-                reference: row.handle,
-                country: row.country,
-                parent: row.parent,
-                army_group: row.is_army_group,
-                name,
-                name_reason,
-                ..Default::default()
-            },
-        );
+        if indices.insert(row.handle, groups.len()).is_some() {
+            return Err("duplicate native fuel demand command");
+        }
+        groups.push(FuelDemandGroup {
+            reference: row.handle,
+            country: row.country,
+            parent: row.parent,
+            army_group: row.is_army_group,
+            name,
+            name_reason,
+            ..Default::default()
+        });
     }
     for member in required::<tables::OrdersGroupMembers>(tables)? {
-        let group = groups
-            .get_mut(&member.group)
+        let group = indices
+            .get(&member.group)
+            .and_then(|&index| groups.get_mut(index))
             .ok_or("native fuel demand member has no command")?;
         group.members.push(member.unit);
     }
     for member in required::<tables::ArmyGroupMembers>(tables)? {
-        let group = groups
-            .get_mut(&member.group)
+        let group = indices
+            .get(&member.group)
+            .and_then(|&index| groups.get_mut(index))
             .ok_or("native fuel demand child has no command")?;
         group.children.push(member.child);
     }
     for (&id, pack) in packs {
-        // Expeditionary units may report to a command outside their roster country.
-        let mut selected = owned.remove(&id).unwrap_or_default();
-        selected.extend(pack.divisions.iter().filter_map(|division| division.group));
-        let mut seen = HashSet::new();
-        while let Some(reference) = selected.pop() {
-            if reference == 0 || !seen.insert(reference) {
-                continue;
-            }
-            let Some(group) = groups.get(&reference) else {
-                pack.group_reason =
-                    b"fuel demand referenced command or ancestor was not captured".to_vec();
-                continue;
-            };
-            selected.push(group.parent);
-            pack.groups.push(group.clone());
-        }
-        pack.groups.sort_unstable_by_key(|group| group.reference);
+        let selected = pack
+            .group_indices(
+                owned.remove(&id).unwrap_or_default().into_iter(),
+                |reference| indices.get(&reference).copied(),
+                |index| groups[index].parent,
+            )
+            .map_err(|_| "native fuel demand command selection failed")?;
+        pack.groups
+            .extend(selected.into_iter().map(|index| groups[index].clone()));
     }
     Ok(())
-}
-
-fn attach(rows: &mut [CountryFuelRow], mut packs: Packs) -> TableRows {
-    let mut parts = Vec::new();
-    for row in rows {
-        let country_instance = match row.country_instance {
-            Recorded::Value(instance) => instance,
-            Recorded::NotRecorded => None,
-        };
-        let mut pack = packs
-            .remove(&row.country)
-            .unwrap_or_else(|| FuelDemandRead {
-                hour: FuelDemandHour::Host,
-                reason: b"fuel current demand country was not captured".to_vec(),
-                ..Default::default()
-            });
-        pack.country_instance = country_instance;
-        if pack.splittable() {
-            pack = match pack.split(row.country) {
-                Ok((header, mut entries)) => {
-                    parts.append(&mut entries);
-                    header
-                }
-                Err(error) => FuelDemandRead {
-                    hour: FuelDemandHour::Host,
-                    country_instance,
-                    reason: error.to_string().into_bytes(),
-                    ..Default::default()
-                },
-            };
-        }
-        row.demand = Recorded::Value(pack);
-    }
-    parts.sort_unstable_by_key(RowCodec::key);
-    TableRows::FuelDemandParts(parts)
 }

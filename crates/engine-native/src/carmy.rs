@@ -63,7 +63,6 @@ pub const CONSTRUCTOR_RVA: Rva = Rva(0x00cc_a1b0);
 pub const HOURLY_UPDATE_RVA: Rva = Rva(0x00ce_4fc0);
 pub const UPDATE_ACTIVE_STATS_RVA: Rva = Rva(0x00ce_a3c0);
 
-/// The Linux core-supply check tests this byte before looking up the controller area.
 pub fn linux_noncore_supply_bypass(army: &[u8]) -> Result<u8, &'static str> {
     army.get(LINUX_NONCORE_SUPPLY_BYPASS)
         .copied()

@@ -30,7 +30,12 @@ fn verify_mounts(memory: &impl Memory, list: usize, expected: &[String]) -> Resu
             && bytes[..name.len()] == *name.as_bytes()
             && match bytes[name.len()] {
                 0 => true,
-                b'/' => address.checked_add(bytes.len()).and_then(|at| read::<u8>(memory, at)) == Some(0),
+                b'/' => {
+                    address
+                        .checked_add(bytes.len())
+                        .and_then(|at| read::<u8>(memory, at))
+                        == Some(0)
+                }
                 _ => false,
             };
         if !matches {

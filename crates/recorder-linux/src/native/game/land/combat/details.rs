@@ -6,14 +6,14 @@ use crate::native::game::{
     politics::leaders,
 };
 use engine_native::{
-    ccombat_tactic as tactic, ccountry, corders_group as group, ctheatre, cunit_leader, modifier_accumulator,
-    modifier_definition,
+    ccombat_tactic as tactic, ccountry, corders_group as group, ctheatre, cunit_leader,
+    modifier_accumulator, modifier_definition,
 };
 use engine_native_memory::modifier_cache::Value as Modifier;
 use engine_native_parts::land_combat_air_entry;
 use replay_data::rows::{
-    LandBorderWarInputs, LandBorderWarSide, LandCombatDetailsRow, LandCombatSideDetails, LandCombatSideInputs,
-    LandCombatTacticCountryWeight, LandCombatTacticInputs, Recorded::Value,
+    LandBorderWarInputs, LandBorderWarSide, LandCombatDetailsRow, LandCombatSideDetails,
+    LandCombatSideInputs, LandCombatTacticCountryWeight, LandCombatTacticInputs, Recorded::Value,
 };
 use std::collections::HashSet;
 
@@ -51,13 +51,17 @@ impl Countries {
     pub(super) fn resolve(&self, game: &Game, tag: u32) -> Result<usize> {
         let link = |id| {
             game.field::<u32>(
-                self.links.element(id, 4).ok_or("native combat country link missing")?,
+                self.links
+                    .element(id, 4)
+                    .ok_or("native combat country link missing")?,
                 0,
             )
         };
         let slot = link(tag)?;
         let country = game.pointer(
-            self.countries.element(slot, 8).ok_or("native combat country missing")?,
+            self.countries
+                .element(slot, 8)
+                .ok_or("native combat country missing")?,
             0,
         )?;
         game.check(country, COUNTRY, "native combat country type mismatch")?;
@@ -83,7 +87,10 @@ impl Countries {
             if id != 0 {
                 let key = game.field::<u32>(preferred, WEIGHT_KEY)?;
                 let operands = Modifiers::read(game)?.registered_operands(game, key)?;
-                if key == 0 || operands.selector != 0 || operands.flags & modifier_definition::CLAMP_MAXIMUM != 0 {
+                if key == 0
+                    || operands.selector != 0
+                    || operands.flags & modifier_definition::CLAMP_MAXIMUM != 0
+                {
                     return Err("unsupported native tactic country weight");
                 }
                 let factor = game.site(WEIGHT_FACTOR)?;
@@ -92,7 +99,8 @@ impl Countries {
                     WEIGHT_REGISTRATION,
                     "native preferred tactic factor mismatch",
                 )?;
-                let value = modifier_accumulator::lookup_at(game, country + COUNTRY_MODIFIERS, key)?;
+                let value =
+                    modifier_accumulator::lookup_at(game, country + COUNTRY_MODIFIERS, key)?;
                 inputs.country_weights[index] = LandCombatTacticCountryWeight {
                     country: game.field(country, ccountry::ID)?,
                     tactic_id: id,
@@ -107,7 +115,8 @@ impl Countries {
             }
         }
         if selected != 0 {
-            inputs.preferred_tactic_ids[index][1] = tactic_id(game, game.pointer(selected, LEADER_PREFERRED)?)?;
+            inputs.preferred_tactic_ids[index][1] =
+                tactic_id(game, game.pointer(selected, LEADER_PREFERRED)?)?;
             let country = self.resolve(game, game.field(selected, cunit_leader::COUNTRY)?)?;
             for theatre in game.pointers(country, ccountry::THEATRES)? {
                 game.check(theatre, THEATRE, "native combat theatre mismatch")?;
@@ -123,7 +132,11 @@ impl Countries {
                     game.orders_group(parent)?;
                     let leader = game.pointer(parent, group::LEADER)?;
                     if leader != 0 {
-                        game.check(leader, ARMY_LEADER, "native combat parent commander mismatch")?;
+                        game.check(
+                            leader,
+                            ARMY_LEADER,
+                            "native combat parent commander mismatch",
+                        )?;
                         inputs.preferred_tactic_ids[index][2] =
                             tactic_id(game, game.pointer(leader, LEADER_PREFERRED)?)?;
                     }
@@ -241,7 +254,11 @@ pub(super) fn commander(game: &Game, units: &[usize]) -> Result<Commander> {
         };
         selected.separate &= alternate;
         let pointer = game.pointer(leader, leaders::SKILL)?;
-        game.check(pointer, leaders::SKILL_TYPE, "native land commander skill mismatch")?;
+        game.check(
+            pointer,
+            leaders::SKILL_TYPE,
+            "native land commander skill mismatch",
+        )?;
         let skill = game.field(pointer, leaders::LEVEL)?;
         let category = game.field(leader, leaders::CATEGORY)?;
         if selected.pointer == 0

@@ -510,14 +510,8 @@ fn copy_max_factories(
     let flags = p_pool_u64(log, flags);
     let index = if kind == cequipment_production_line::KIND_MILITARY {
         0
-    } else if flags & cequipment_variant::CONVOY_CLASSIFIER_MASK != 0 {
-        1
-    } else if flags & cequipment_variant::FLOATING_HARBOR_CLASSIFIER_MASK != 0 {
-        2
-    } else if flags & cequipment_variant::CAPITAL_SHIP_CLASSIFIER_MASK != 0 {
-        4
     } else {
-        3
+        cequipment_production_line::naval_limit(flags, 1, 2, 3, 4)
     };
     copy_factory_define(log, memory, base, defines, index)
 }

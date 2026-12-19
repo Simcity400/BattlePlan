@@ -1,7 +1,6 @@
-use crate::{
-    politics_changes::{self as hooks, Drained, Event, Kind},
-    table_capture::grow_capacity,
-};
+use crate::events::{Drained, Event, Kind};
+#[cfg(windows)]
+use crate::{politics_changes as hooks, table_capture::grow_capacity};
 use engine_allocation as allocation;
 use engine_events::politics_sites::BalanceSnapshot;
 use engine_native_memory::walk::Outcome;
@@ -14,6 +13,7 @@ use std::{
 };
 
 pub const N: usize = 5;
+pub const OBSERVATION_RESTARTED: &str = "politics observation restarted";
 pub const TABLES: [TableId; N] = [
     TableId::CountryPowerDaily,
     TableId::CountryPowerChanges,
@@ -21,6 +21,7 @@ pub const TABLES: [TableId; N] = [
     TableId::GovernmentChanges,
     TableId::PoliticsCaptureCoverage,
 ];
+#[cfg(windows)]
 const ASSEMBLED: &str = "politics observations assembled by spool";
 const EVENT_SEQUENCE_STRIDE: u64 = 5;
 fn event_sequence(sequence: u64) -> u64 {
@@ -32,6 +33,7 @@ fn event_sequence(sequence: u64) -> u64 {
         .expect("politics sequence exhausted");
     first
 }
+#[cfg(windows)]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub struct Capacities {
     countries: usize,
@@ -39,11 +41,13 @@ pub struct Capacities {
     bytes: usize,
 }
 
+#[cfg(windows)]
 collector_primitives::capacity_max!(Capacities {
     countries,
     entries,
     bytes
 });
+#[cfg(windows)]
 impl Capacities {
     pub fn raise_for_countries(&mut self, slots: usize) {
         grow_capacity(&mut self.countries, slots);
@@ -56,15 +60,20 @@ pub struct Captured {
     balances: Vec<BalanceSnapshot>,
     drained: Option<Result<Drained, &'static str>>,
     census: Outcome,
+    streams: u8,
+    #[cfg(windows)]
     handoff: Option<Result<hooks::Handoff, &'static str>>,
+    #[cfg(windows)]
     cursors: Vec<hooks::LaneCursor>,
 }
+#[cfg(windows)]
 impl Captured {
     pub fn with_capacities(_capacity: &Capacities) -> Self {
         Self {
             events: Vec::new(),
             bytes: Vec::new(),
             balances: Vec::new(),
+            streams: PoliticsCaptureCoverageRow::ALL_STREAMS,
             drained: None,
             handoff: None,
             cursors: Vec::new(),
@@ -76,6 +85,7 @@ impl Captured {
             events: allocation::default_vec(capacity.entries)?,
             bytes: allocation::default_vec(capacity.bytes)?,
             balances: allocation::default_vec(capacity.countries)?,
+            streams: PoliticsCaptureCoverageRow::ALL_STREAMS,
             drained: None,
             handoff: None,
             cursors: Vec::new(),
@@ -137,13 +147,18 @@ impl Captured {
         crate::clock::qpc().saturating_sub(started).max(0) as u64
     }
 }
+#[cfg(windows)]
 fn unavailable(reason: &str) -> TableView {
     crate::table_conversion::unavailable(reason)
+}
+#[cfg(not(windows))]
+fn unavailable(reason: &str) -> TableView {
+    TableView::Unavailable { reason: reason.into() }
 }
 fn input(rows: TableRows) -> TableInput {
     TableInput::Sampled(TableView::Complete(rows))
 }
-#[cfg(test)]
+#[cfg(all(test, windows))]
 fn rows(input: &TableInput) -> Option<&TableRows> {
     match input {
         TableInput::Sampled(TableView::Complete(rows)) => Some(rows),
@@ -181,9 +196,48 @@ pub struct Ledger {
     deltas: HashMap<(u32, u8), i128>,
     party_ends: HashMap<u32, Option<u32>>,
     updated_daily: HashSet<u32>,
+    #[cfg(windows)]
     scratch: Option<Box<Captured>>,
 }
 impl Ledger {
+    #[cfg(not(windows))]
+    pub fn assemble_observed(
+        &mut self,
+        frame: &mut replay_frame::frame::FrameInput,
+        epoch: u64,
+        streams: u8,
+        mut events: Vec<Event>,
+        bytes: Vec<u8>,
+        balances: Vec<BalanceSnapshot>,
+    ) -> io::Result<()> {
+        let first = if self.branch == Some(frame.branch) && self.epoch == epoch { self.cursor } else { 0 };
+        let cursor = first.checked_add(events.len() as u64)
+            .filter(|cursor| *cursor <= (u64::MAX - EVENT_SEQUENCE_STRIDE + 1) / EVENT_SEQUENCE_STRIDE)
+            .ok_or_else(|| io::Error::other("politics sequence exhausted"))?;
+        for (index, event) in events.iter_mut().enumerate() {
+            event.sequence = first + index as u64 + 1;
+            event.epoch = epoch;
+        }
+        let captured = Captured {
+            drained: Some(Ok(Drained {
+                epoch,
+                first,
+                cursor,
+                copied: events.len(),
+                pending: events.len(),
+                bytes: bytes.len(),
+                keys_required: bytes.len(),
+            })),
+            census: Outcome::Rows { len: balances.len() },
+            streams,
+            events,
+            bytes,
+            balances,
+        };
+        self.assemble_checked(frame.branch, frame.hour, &captured, &mut frame.tables)
+    }
+
+    #[cfg(windows)]
     /// # Safety
     /// Only the originating session's sole spool consumer may assemble this captured handoff, while
     /// the politics log retained by `captured` remains live and before `politics_changes::release`.
@@ -272,7 +326,7 @@ impl Ledger {
         self.scratch = Some(scratch);
         Ok(())
     }
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     fn assemble(
         &mut self,
         branch: BranchId,
@@ -349,6 +403,7 @@ impl Ledger {
             self.cached_costs = None;
             daily_changed = true;
         }
+        #[cfg(windows)]
         if drain.is_some_and(|d| d.copied < d.pending) {
             hooks::short_handoff();
         }
@@ -493,9 +548,9 @@ impl Ledger {
                 let previous = self.balances.get(&now.country);
                 let mut streams = 0;
                 if continuous && let Some(old) = previous {
-                    streams = PoliticsCaptureCoverageRow::PP
+                    streams = captured.streams & (PoliticsCaptureCoverageRow::PP
                         | PoliticsCaptureCoverageRow::CP
-                        | PoliticsCaptureCoverageRow::GOVERNMENT;
+                        | PoliticsCaptureCoverageRow::GOVERNMENT);
                     for (currency, before, after, bit) in [
                         (
                             PowerCurrency::Political,
@@ -510,6 +565,9 @@ impl Ledger {
                             PoliticsCaptureCoverageRow::CP,
                         ),
                     ] {
+                        if streams & bit == 0 {
+                            continue;
+                        }
                         if let (Some(before), Some(after)) = (before, after) {
                             let observed = deltas
                                 .get(&(now.country, currency as u8))
@@ -518,6 +576,7 @@ impl Ledger {
                             let missing = i128::from(after) - i128::from(before) - observed;
                             if missing != 0 {
                                 streams &= !bit;
+                                #[cfg(windows)]
                                 hooks::mismatch(now.country, hour, currency, missing);
                             }
                         } else {
@@ -526,12 +585,13 @@ impl Ledger {
                     }
                     if party_ends.get(&now.country).copied().unwrap_or(old.party) != now.party {
                         streams &= !PoliticsCaptureCoverageRow::GOVERNMENT;
+                        #[cfg(windows)]
                         hooks::government_mismatch();
                     }
                     if self.cost_countries.contains(&now.country)
                         && !self.invalid_daily.contains(&now.country)
                     {
-                        streams |= PoliticsCaptureCoverageRow::PP_DAILY_COSTS;
+                        streams |= captured.streams & PoliticsCaptureCoverageRow::PP_DAILY_COSTS;
                     }
                 }
                 allocation::reserve_push_batch(&mut coverage, 1)?;
@@ -648,8 +708,7 @@ impl Ledger {
         };
         tables[TableId::CountryPowerChanges.index()] =
             publish(TableRows::CountryPowerChanges(changes));
-        tables[TableId::GovernmentChanges.index()] =
-            publish(TableRows::GovernmentChanges(governments));
+        tables[TableId::GovernmentChanges.index()] = publish(TableRows::GovernmentChanges(governments));
         tables[TableId::PoliticsCaptureCoverage.index()] =
             if matches!(captured.census, Outcome::Rows { .. }) {
                 input(TableRows::PoliticsCaptureCoverage(coverage))
@@ -665,6 +724,7 @@ impl Ledger {
             let additional = usize::from(!self.invalid_daily.contains(&event.country));
             allocation::reserve_set(&mut self.invalid_daily, additional)?;
             self.invalid_daily.insert(event.country);
+            #[cfg(windows)]
             hooks::daily_failure();
             return Ok(false);
         }
@@ -746,12 +806,14 @@ impl Ledger {
                     let additional = usize::from(!self.invalid_daily.contains(&country));
                     allocation::reserve_set(&mut self.invalid_daily, additional)?;
                     self.invalid_daily.insert(country);
+                    #[cfg(windows)]
                     hooks::daily_failure();
                 }
             } else {
                 let additional = usize::from(!self.invalid_daily.contains(&country));
                 allocation::reserve_set(&mut self.invalid_daily, additional)?;
                 self.invalid_daily.insert(country);
+                #[cfg(windows)]
                 hooks::daily_failure();
             }
         } else if batch.rate.is_some() || batch.pp.is_some() {
@@ -885,7 +947,7 @@ fn key_bytes<'a>(event: &Event, bytes: &'a [u8], index: usize) -> &'a [u8] {
         .unwrap_or_default()
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use engine_events::politics_sites as native;
@@ -1807,6 +1869,6 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[path = "politics_encoding_tests.rs"]
 mod encoding_tests;

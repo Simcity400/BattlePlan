@@ -116,7 +116,7 @@ fn walk_buffer(
     walk_with_sites(
         memory,
         engine_sites::at(base, MANAGER_RVA),
-        engine_sites::at(base, cprovince::VTABLE_RVA),
+        || engine_sites::at(base, cprovince::VTABLE_RVA),
         rows,
         provinces,
     )
@@ -125,7 +125,7 @@ fn walk_buffer(
 pub fn walk_with_sites(
     memory: &impl Memory,
     manager_global: Option<usize>,
-    province_vtable: Option<usize>,
+    province_vtable: impl Fn() -> Option<usize> + Copy,
     rows: Buffer<'_, Row>,
     provinces: Buffer<'_, u32>,
 ) -> Walk {
@@ -149,7 +149,7 @@ pub fn walk_with_sites(
 fn list(
     memory: &impl Memory,
     manager_global: Option<usize>,
-    province_vtable: Option<usize>,
+    province_vtable: impl Fn() -> Option<usize> + Copy,
     state: &mut State<'_>,
 ) -> Result<Outcome, &'static str> {
     let global = manager_global.ok_or("battle sound manager address overflow")?;
@@ -244,7 +244,7 @@ fn list(
 
 fn visit(
     memory: &impl Memory,
-    province_vtable: Option<usize>,
+    province_vtable: impl Fn() -> Option<usize> + Copy,
     battle: usize,
     state: &mut State<'_>,
 ) -> Result<(), &'static str> {
@@ -293,7 +293,7 @@ fn visit(
         members,
         "battle sound member pointer unreadable",
         |_, province| {
-            provinces[next] = province_id(memory, province_vtable, province)?;
+            provinces[next] = province_id(memory, province_vtable(), province)?;
             next += 1;
             Ok(())
         },

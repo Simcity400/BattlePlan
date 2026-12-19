@@ -10,14 +10,16 @@ mod results;
 pub(in crate::native) mod sources;
 mod supremacy;
 
-use super::{Block, Game, Result, Snapshot};
+use super::{Block, Game, Result, Snapshot, modifiers::Modifiers};
 use engine_native::{
     ccountry, cfleet, cname_group_member as name, cship, ctask_force as task, cunit,
+    modifier_accumulator,
 };
 use engine_native_memory::{
     Memory,
     country_identity::Country,
     cpdx_array::{self, Array},
+    modifier_cache::Value,
 };
 use engine_native_naval::naval_management as management_inputs;
 use engine_native_parts::cnaval_base_layout as base;
@@ -62,6 +64,36 @@ const HEALTHY_LEVEL: usize = 0x14;
 const LEVEL: usize = 0x18;
 const COUNTRY_LIST: usize = 0x40;
 type NavalBase = Block<{ COUNTRY_LIST + 16 }>;
+
+fn add<const N: usize>(total: &mut [i64; N], values: [i64; N]) {
+    for (term, value) in total.iter_mut().zip(values) {
+        *term = term.wrapping_add(value);
+    }
+}
+
+fn effective_terms<const N: usize>(
+    game: &Game,
+    definitions: Modifiers,
+    address: usize,
+    keys: &[u32; N],
+) -> Result<[i64; N]> {
+    let mut raw = [Value::default(); N];
+    modifier_accumulator::lookup_many_at(game, address, keys, &mut raw)?;
+    let mut values = [0; N];
+    for (index, value) in raw.into_iter().enumerate() {
+        if value.present {
+            values[index] = definitions
+                .registered_operands(game, keys[index])?
+                .effective(value.raw);
+        }
+    }
+    Ok(values)
+}
+
+fn scalar(game: &Game, definitions: Modifiers, address: usize, key: u32) -> Result<i64> {
+    let [term] = effective_terms(game, definitions, address, &[key])?;
+    Ok(term)
+}
 
 fn base_row(
     memory: &impl Memory,

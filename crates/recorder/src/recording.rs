@@ -3750,19 +3750,6 @@ fn completed_detach(value: &Value) -> Result<bool, String> {
 }
 
 fn request_refresh(output: &Path) -> Result<(), String> {
-    request_refresh_with(output, |_, published| {
-        if published.elapsed() >= Duration::from_secs(30) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        true
-    })
-}
-
-fn request_refresh_with(
-    output: &Path,
-    mut wait: impl FnMut(&Path, Instant) -> bool,
-) -> Result<(), String> {
     let active: Value = serde_json::from_slice(
         &fs::read(output.join("active.json"))
             .map_err(|e| format!("no active recorder here: {e}"))?,
@@ -3773,45 +3760,9 @@ fn request_refresh_with(
             .as_str()
             .ok_or("active recorder has no session directory")?,
     );
-    refuse_failed_refresh(&session_dir, &active)?;
-    let token = format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    );
-    let folder = session_dir.join("refresh-requests");
-    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let ack = folder.join(format!("{token}.ack"));
-    let request = folder.join(format!("{token}.request"));
-    let temporary = folder.join(format!("{token}.tmp"));
-    fs::write(&temporary, &token).map_err(|e| e.to_string())?;
-    if let Err(error) = fs::rename(&temporary, &request) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    let published = Instant::now();
-    let withdraw = || {
-        let _ = fs::remove_file(&request);
-        let _ = fs::remove_file(&ack);
-    };
-    loop {
-        if let Err(error) = refuse_failed_refresh(&session_dir, &active) {
-            withdraw();
-            return Err(error);
-        }
-        if fs::read_to_string(&ack).is_ok_and(|text| text.trim() == token) {
-            withdraw();
-            println!("Full refresh requested: the next hour's sample reads every scheduled table, taken as the following hourly update is entered.");
-            return Ok(());
-        }
-        if !wait(&request, published) {
-            withdraw();
-            return Err("the collector did not acknowledge the refresh request".into());
-        }
-    }
+    recorder_replay::refresh::request(&session_dir, || refuse_failed_refresh(&session_dir, &active))?;
+    println!("Full refresh requested: the next hour's sample reads every scheduled table, taken as the following hourly update is entered.");
+    Ok(())
 }
 
 fn signal_detach_request(

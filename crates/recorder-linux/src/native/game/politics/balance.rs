@@ -8,13 +8,13 @@ use engine_executable::modifier_keys::{POWER_BALANCE_DAILY, POWER_BALANCE_WEEKLY
 use engine_native::{cgame_state, modifier_accumulator};
 use engine_native_memory::{cpdx_array::Array, modifier_cache::Value};
 use engine_power_balance::{
-    power_balance_definition as definition, power_balance_gfx_override as gfx, power_balance_manager as manager,
-    power_balance_record as record, power_balance_side as side,
+    power_balance_definition as definition, power_balance_gfx_override as gfx,
+    power_balance_manager as manager, power_balance_record as record, power_balance_side as side,
 };
 use engine_sites::Rva;
 use replay_data::rows::{
-    PowerBalanceMemberRow, PowerBalanceModifierBreakdownRow, PowerBalanceOverrideRow, PowerBalanceRangeRow,
-    PowerBalanceRow,
+    PowerBalanceMemberRow, PowerBalanceModifierBreakdownRow, PowerBalanceOverrideRow,
+    PowerBalanceRangeRow, PowerBalanceRow,
 };
 
 const MANAGER: usize = 0x448;
@@ -39,7 +39,12 @@ struct Balances {
 }
 
 impl Game {
-    pub(super) fn power_balances(&self, state: usize, countries: &[Country], snapshot: &mut Snapshot) {
+    pub(super) fn power_balances(
+        &self,
+        state: usize,
+        countries: &[Country],
+        snapshot: &mut Snapshot,
+    ) {
         let roster = self.balance_roster(state);
         snapshot.group(
             [
@@ -58,15 +63,26 @@ impl Game {
 
     fn balance_roster(&self, state: usize) -> Result<Array> {
         let system = self.pointer(state, MANAGER)?;
-        self.check(system, MANAGER_TYPE, "native power balance manager type mismatch")?;
+        self.check(
+            system,
+            MANAGER_TYPE,
+            "native power balance manager type mismatch",
+        )?;
         self.array(system, manager::RECORDS, RECORD_STRIDE)
     }
 
-    fn balance_tables(&self, state: usize, countries: &[Country], records: Array) -> Result<[TableRows; 4]> {
+    fn balance_tables(
+        &self,
+        state: usize,
+        countries: &[Country],
+        records: Array,
+    ) -> Result<[TableRows; 4]> {
         let links = cores::words(self, self.array(state, cgame_state::COUNTRY_LINKS, 4)?)?;
         let registry = Modifiers::read(self)?;
-        let daily = registry.operands(self, POWER_BALANCE_DAILY, b"MODIFIER_POWER_BALANCE_DAILY")?;
-        let weekly = registry.operands(self, POWER_BALANCE_WEEKLY, b"MODIFIER_POWER_BALANCE_WEEKLY")?;
+        let daily =
+            registry.operands(self, POWER_BALANCE_DAILY, b"MODIFIER_POWER_BALANCE_DAILY")?;
+        let weekly =
+            registry.operands(self, POWER_BALANCE_WEEKLY, b"MODIFIER_POWER_BALANCE_WEEKLY")?;
         if daily.selector != 0 || weekly.selector != 0 {
             return Err("native power balance depends on a feature callback");
         }
@@ -80,7 +96,11 @@ impl Game {
                 return Err("native power balance record type or validity mismatch");
             }
             let definition = body.pointer(record::DEFINITION)?;
-            self.check(definition, DEFINITION, "native power balance definition type mismatch")?;
+            self.check(
+                definition,
+                DEFINITION,
+                "native power balance definition type mismatch",
+            )?;
             let side = |offset| {
                 let pointer = body.pointer(offset)?;
                 let class = self.pointer(pointer, 0)?;
@@ -126,7 +146,11 @@ impl Game {
                     weekly_flags: weekly.flags,
                 });
             }
-            for (index, pointer) in self.pointers(address, record::RANGES)?.into_iter().enumerate() {
+            for (index, pointer) in self
+                .pointers(address, record::RANGES)?
+                .into_iter()
+                .enumerate()
+            {
                 out.ranges.push(PowerBalanceRangeRow {
                     record: ordinal,
                     ordinal: index as u32,
@@ -168,13 +192,20 @@ impl Game {
             let address = records
                 .element(record, RECORD_STRIDE)
                 .ok_or("native power balance source outside roster")?;
-            self.check(address, RECORD, "native power balance source record type mismatch")?;
+            self.check(
+                address,
+                RECORD,
+                "native power balance source record type mismatch",
+            )?;
             let mut sources = Vec::new();
             for pointer in self.pointers(address, MODIFIERS)? {
-                self.check(pointer, STATIC_MODIFIER, "native power balance modifier type mismatch")?;
+                self.check(
+                    pointer,
+                    STATIC_MODIFIER,
+                    "native power balance modifier type mismatch",
+                )?;
                 sources.push(self.text(pointer + STATIC_NAME)?);
             }
-            // Playback derives both trees from this ordered list of static names.
             rows.push(PowerBalanceModifierBreakdownRow {
                 record,
                 sources,

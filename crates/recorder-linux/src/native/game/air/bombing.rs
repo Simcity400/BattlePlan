@@ -6,18 +6,20 @@ use crate::native::game::{
     BUILDING, BUILDING_TEMPLATE, CURRENT_DATE, CURRENT_GAME,
     buildings::{OWNER, TEMPLATE, TEMPLATE_ORDINAL, construction::Locations},
 };
+use engine_events::building_damage_sites::{
+    AIR_SOURCE_KIND, SOURCE_WING, damage_delta, health_raw as health,
+};
 use engine_native::{cbuilding, cgame_state, cprovince::buildings, cstate};
 use engine_native_parts::cbuilding_template;
-use replay_data::rows::{BuildingBombingDamageCause as Cause, BuildingBombingDamageRow};
+use replay_data::rows::BuildingBombingDamageRow;
 
-const PROVINCE_CONTROLLER: usize = 0x1a8;
-const AIR_SOURCE: u32 = 1;
-const SOURCE_WING: usize = 8;
-type Body = Block<{ TEMPLATE + 8 }>;
+pub(in crate::native::game) const PROVINCE_CONTROLLER: usize = 0x1a8;
+pub(in crate::native::game) type Body = Block<{ TEMPLATE + 8 }>;
 
 #[derive(Default)]
 pub(in crate::native) struct BuildingDamage {
     pending: Option<Pending>,
+    changes: validation::HealthChanges,
     events: Vec<BuildingBombingDamageRow>,
     failure: Option<&'static str>,
 }
@@ -34,16 +36,7 @@ struct Pending {
     before: i64,
 }
 
-fn health(level: i16, healthy: i16, partial: i64) -> Result<i64> {
-    if level < 0 || healthy < 0 || healthy > level || partial < 0 {
-        return Err("invalid native building health");
-    }
-    (i64::from(healthy) * cbuilding::PARTIAL_HEALTH_PER_LEVEL)
-        .checked_add(partial)
-        .ok_or("native building health overflow")
-}
-
-fn value(building: &Body) -> Result<i64> {
+pub(in crate::native::game) fn value(building: &Body) -> Result<i64> {
     health(
         building.field(cbuilding::LEVEL)?,
         building.field(cbuilding::HEALTHY_LEVEL)?,
@@ -94,17 +87,11 @@ impl BuildingDamage {
 #[cfg(target_arch = "x86_64")]
 impl Pending {
     fn read(game: &Game, regs: &libc::user_regs_struct, state: usize) -> Result<Self> {
-        use engine_sites::linux::BUILDING_DAMAGE_RETURNS;
-        let caller = game.image.which(game.pointer(regs.rsp as usize, 0)?);
-        let cause = match BUILDING_DAMAGE_RETURNS
-            .iter()
-            .position(|&site| Some(site) == caller)
-        {
-            Some(0) => Cause::AirNaval,
-            Some(1) => Cause::AirMission,
-            Some(2..=4) => Cause::LandCombat,
-            _ => return Err("unknown native building damage caller"),
-        };
+        let caller = game
+            .image
+            .which(game.pointer(regs.rsp as usize, 0)?)
+            .ok_or("unknown native building damage caller")?;
+        let cause = engine_events::building_damage_sites::linux_cause(caller)?;
         let building = regs.rdi as usize;
         let source = regs.rcx as usize;
         let body = Body::read(game, building)?;
@@ -130,7 +117,7 @@ impl Pending {
                 game_hour: game.field(state, CURRENT_DATE + 8)?,
                 building_type: body.field(cbuilding::TYPE_ID)?,
                 native_cause,
-                cause,
+                cause: cause.into(),
                 ..Default::default()
             },
         })
@@ -142,8 +129,6 @@ impl Pending {
         regs: &libc::user_regs_struct,
     ) -> Result<Option<BuildingBombingDamageRow>> {
         let body = Body::read(game, self.building)?;
-        // The SysV writer has saved seven words and returns its own credited
-        // amount in RAX. Health lost is measured separately on the building.
         if regs.rsp.checked_add(7 * 8) != Some(self.stack)
             || regs.rbx as usize != self.building
             || regs.r14 as usize != self.source
@@ -153,20 +138,19 @@ impl Pending {
             || body.field::<u32>(cbuilding::TYPE_ID)? != self.row.building_type
             || body.pointer(OWNER)? != self.status
             || body.pointer(TEMPLATE)? != self.template
-            || body.field::<i16>(cbuilding::LEVEL)? != self.level
         {
             return Err("native damage building changed during call");
         }
         self.row.credited_raw = regs.rax as i64;
-        self.row.amount_raw = self
-            .before
-            .checked_sub(value(&body)?)
-            .ok_or("native damage amount overflow")?;
+        self.row.amount_raw = damage_delta(
+            (self.level, self.before),
+            (body.field(cbuilding::LEVEL)?, value(&body)?),
+        )?;
         if self.row.amount_raw == 0 {
             return Ok(None);
         }
         self.target(game)?;
-        if self.row.native_cause == AIR_SOURCE {
+        if self.row.native_cause == AIR_SOURCE_KIND {
             let wing = game.pointer(self.source, SOURCE_WING)?;
             if wing != 0 {
                 let header = Block::<{ WING_POOL + 8 }>::read(game, wing)?;

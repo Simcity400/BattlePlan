@@ -1,6 +1,6 @@
 use super::{
-    AIR_WING, Array, Block, EQUIPMENT, Game, Instance, Result, TableRows, UNIT, country, entry,
-    equipment, pool, raid, raid_speed_inputs,
+    AIR_WING, Array, EQUIPMENT, Game, Instance, Result, TableRows, UNIT, country, equipment,
+    pointer_value, raid, raid_speed_inputs,
 };
 use crate::native::game::{
     COUNTRY_PRODUCTION,
@@ -91,22 +91,9 @@ impl Game {
             equipment::EQUIPMENT_POOL,
             "native raid transport pool mismatch",
         )?;
-        let items = self.array(pool, pool::ITEMS, entry::STRIDE)?;
         let flags = engine_sites::after_strength(cequipment_variant::CLASSIFIER_FLAGS);
         let maximum_speed = engine_sites::after_strength(cequipment_variant::MAXIMUM_SPEED_STAT);
-        for ordinal in 0..items.count {
-            let address = items
-                .element(ordinal, entry::STRIDE)
-                .ok_or("invalid native raid transport entry")?;
-            let item = Block::<{ entry::STRIDE }>::read(self, address)?;
-            let variant = item.pointer(entry::VARIANT)?;
-            if variant == 0 || item.field::<i64>(entry::AMOUNT)? == 0 {
-                continue;
-            }
-            let classification: u64 = self.field(variant, flags)?;
-            if classification & raid_speed_inputs::AIR_TRANSPORT == 0 {
-                continue;
-            }
+        raid_speed_inputs::each_transport(self, pool, pointer_value, |variant, classification| {
             let id = self.variant(variant)?;
             let speed = self.field(variant, maximum_speed)?;
             if speed < 0
@@ -116,7 +103,8 @@ impl Game {
                 return Err("invalid or changing native raid transport speed");
             }
             speeds.push(speed);
-        }
+            Ok(())
+        })?;
         Ok(())
     }
 

@@ -13,13 +13,14 @@ use engine_sites::Rva;
 use replay_data::{
     cadence,
     rows::{
-        CountryCollaborationRow, OccupationGroupLaw, OccupationSettingsRow, Recorded, StateOccupationLawRow, TableId,
-        TableRows,
+        CountryCollaborationRow, OccupationGroupLaw, OccupationSettingsRow, Recorded,
+        StateOccupationLawRow, TableId, TableRows,
     },
 };
 use std::collections::HashSet;
 
 pub(in crate::native::game) const OCCUPATION: Rva = Rva(0x4430450);
+pub(in crate::native::game) const GARRISON: Rva = Rva(0x4430568);
 pub(in crate::native::game) const OCCUPIED_COUNTRY: Rva = Rva(0x4430508);
 pub(in crate::native::game) const OCCUPATION_STATUS: usize = 0xfa8;
 pub(in crate::native::game) const OCCUPATION_OWNER: usize = 0x20;
@@ -102,11 +103,16 @@ pub(super) fn capture(
         groups.and_then(|groups| laws(game, groups)),
     );
     let garrisons = groups.and_then(|groups| garrisons::capture(game, groups, &states?));
-    snapshot.group([TableId::StateGarrisons, TableId::StateAssignedManpower], garrisons);
+    snapshot.group(
+        [TableId::StateGarrisons, TableId::StateAssignedManpower],
+        garrisons,
+    );
 }
 
 fn canonical(game: &Game, links: Array, id: u32) -> Result<u32> {
-    let address = links.element(id, 4).ok_or("native occupation country link missing")?;
+    let address = links
+        .element(id, 4)
+        .ok_or("native occupation country link missing")?;
     let slot = game.field(address, 0)?;
     if slot == 0 || slot >= links.count {
         return Err("native occupation country link invalid");
@@ -119,18 +125,28 @@ fn collaborations(game: &Game, countries: &[Country], links: Array) -> Result<Ta
     let mut outgoing = Vec::new();
     for country in countries {
         let pointer = game.pointer(country.pointer, COLLABORATION_STATUS)?;
-        game.check(pointer, COLLABORATION, "native collaboration status type mismatch")?;
+        game.check(
+            pointer,
+            COLLABORATION,
+            "native collaboration status type mismatch",
+        )?;
         if game.pointer(pointer, COLLABORATION_OWNER)? != country.pointer {
             return Err("native collaboration owner mismatch");
         }
         for source in cores::words(game, game.array(pointer, INCOMING, 4)?)? {
             let source = canonical(game, links, source)?;
-            if source == country.canonical_slot || !incoming.insert((source, country.canonical_slot)) {
+            if source == country.canonical_slot
+                || !incoming.insert((source, country.canonical_slot))
+            {
                 return Err("duplicate or self-referencing native collaboration");
             }
         }
         for entry in game.pointers(pointer, OUTGOING)? {
-            game.check(entry, RELATION, "native collaboration relation type mismatch")?;
+            game.check(
+                entry,
+                RELATION,
+                "native collaboration relation type mismatch",
+            )?;
             outgoing.push(CountryCollaborationRow {
                 source: country.id,
                 target: game.field(entry, collaboration::TARGET_COUNTRY)?,
@@ -139,7 +155,10 @@ fn collaborations(game: &Game, countries: &[Country], links: Array) -> Result<Ta
         }
     }
     for row in &outgoing {
-        let pair = (canonical(game, links, row.source)?, canonical(game, links, row.target)?);
+        let pair = (
+            canonical(game, links, row.source)?,
+            canonical(game, links, row.target)?,
+        );
         if !incoming.remove(&pair) {
             return Err("native collaboration missing a unique incoming link");
         }
@@ -153,7 +172,11 @@ fn collaborations(game: &Game, countries: &[Country], links: Array) -> Result<Ta
 
 fn status_pointer(game: &Game, country: Country) -> Result<usize> {
     let pointer = game.pointer(country.pointer, OCCUPATION_STATUS)?;
-    game.check(pointer, OCCUPATION, "native occupation status type mismatch")?;
+    game.check(
+        pointer,
+        OCCUPATION,
+        "native occupation status type mismatch",
+    )?;
     game.check(
         pointer + status::SECONDARY_BASE,
         OCCUPATION_SECONDARY,
@@ -172,7 +195,11 @@ struct Group {
 }
 
 fn group(game: &Game, parent: usize, pointer: usize) -> Result<u32> {
-    game.check(pointer, OCCUPIED_COUNTRY, "native occupied-country type mismatch")?;
+    game.check(
+        pointer,
+        OCCUPIED_COUNTRY,
+        "native occupied-country type mismatch",
+    )?;
     if game.pointer(pointer, data::PARENT_STATUS)? != parent {
         return Err("native occupied-country parent mismatch");
     }
@@ -216,7 +243,11 @@ fn law(game: &Game, pointer: usize) -> Result<Vec<u8>> {
 
 fn fallback(game: &Game) -> Result<Vec<u8>> {
     let db = game.pointer(game.site(LAW_DATABASE)?, 0)?;
-    game.check(db, LAW_DATABASE_TYPE, "native occupation law database type mismatch")?;
+    game.check(
+        db,
+        LAW_DATABASE_TYPE,
+        "native occupation law database type mismatch",
+    )?;
     law(game, game.pointer(db, FALLBACK_LAW)?)
 }
 
@@ -255,9 +286,15 @@ fn settings(game: &Game, owners: &[(u32, usize)], groups: Option<&[Group]>) -> R
             country,
             garrison_template: game.garrison_template(game.pointer(status, DEFAULT_GARRISON)?)?,
             default_law_present: u8::from(default != 0),
-            law: if default == 0 { Vec::new() } else { law(game, default)? },
+            law: if default == 0 {
+                Vec::new()
+            } else {
+                law(game, default)?
+            },
             occupied: Recorded::Value(occupied(game, status).ok()),
-            group_laws: Recorded::Value(groups.and_then(|groups| group_laws(game, country, groups).ok())),
+            group_laws: Recorded::Value(
+                groups.and_then(|groups| group_laws(game, country, groups).ok()),
+            ),
             fallback_law: Recorded::Value(fallback.clone()),
         });
     }

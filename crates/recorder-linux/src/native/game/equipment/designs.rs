@@ -5,8 +5,9 @@ mod owners;
 mod speed;
 
 use super::{
-    Block, EQUIPMENT_TYPE, EQUIPMENT_VARIANT, Game, MODULE, Result, Snapshot, TOKEN, TableId, TableRows, entries,
-    equipment_variant_identity, organisations, read_blocks, tokens, visit_entries,
+    Block, CaptureHour, EQUIPMENT_TYPE, EQUIPMENT_VARIANT, Game, MODULE, Result, Snapshot, TOKEN,
+    TableId, TableRows, entries, equipment_variant_identity, organisations, read_blocks, tokens,
+    visit_entries,
 };
 use bonuses::Bonuses;
 use engine_native::{cequipment_variant as variant, cname_group_member, creference_registry};
@@ -15,9 +16,9 @@ use engine_native_parts::{equipment_module_entry as module, equipment_upgrade_en
 use engine_sites::{Rva, after_strength};
 use owners::Owners;
 use replay_data::rows::{
-    DesignOrganisationLivenessRow, IndustrialOrganisationBonus, Recorded, VariantDefinitionRow, VariantDesignState,
-    VariantMissionStats, VariantModuleMissionExclusion, VariantModuleRow, VariantStatEntry, VariantStatsRow,
-    VariantUpgradeRow,
+    DesignOrganisationLivenessRow, IndustrialOrganisationBonus, Recorded, VariantDefinitionRow,
+    VariantDesignState, VariantMissionStats, VariantModuleMissionExclusion, VariantModuleRow,
+    VariantStatEntry, VariantStatsRow, VariantUpgradeRow,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -71,8 +72,7 @@ pub(super) fn capture(
     game: &Game,
     state: usize,
     sources: &[(u32, usize)],
-    hour: i32,
-    previous: Option<&DesignHistory>,
+    capture: CaptureHour<'_>,
     snapshot: &mut Snapshot,
 ) {
     let owners = Owners::read(game, state);
@@ -87,7 +87,7 @@ pub(super) fn capture(
                 TableId::DesignCountryTemplates,
                 owners.map(|owners| owners.table(game, &rows)),
             );
-            rows.publish(hour, previous, snapshot);
+            rows.publish(capture, snapshot);
         }
         Err(reason) => {
             snapshot.group(BASELINE, Err(reason));
@@ -120,10 +120,14 @@ fn terrain(game: &Game, array: Array) -> Result<Vec<i64>> {
 }
 
 fn missions(game: &Game, body: &Variant) -> Result<Vec<VariantMissionStats>> {
-    let groups = array(body, after_strength(variant::MISSION_GROUP_DATA), MISSION_STRIDE)?;
+    let groups = array(
+        body,
+        after_strength(variant::MISSION_GROUP_DATA),
+        MISSION_STRIDE,
+    )?;
     entries(game, groups, |entry: Block<MISSION_STRIDE>| {
-        let stats =
-            Array::from_header(entry.field(MISSION_STATS)?, 16).ok_or("invalid native variant mission stats")?;
+        let stats = Array::from_header(entry.field(MISSION_STATS)?, 16)
+            .ok_or("invalid native variant mission stats")?;
         Ok(VariantMissionStats {
             mask: entry.field(0)?,
             stats: stat_entries(game, stats)?,
@@ -160,7 +164,11 @@ impl DesignHistory {
             return Err("native variant registry changed during capture");
         }
         rows.definitions.sort_unstable_by_key(|row| row.id);
-        if rows.definitions.windows(2).any(|pair| pair[0].id == pair[1].id) {
+        if rows
+            .definitions
+            .windows(2)
+            .any(|pair| pair[0].id == pair[1].id)
+        {
             return Err("duplicate native variant handle");
         }
         rows.modules
@@ -203,46 +211,55 @@ impl DesignHistory {
 
     fn parts(&mut self, game: &Game, id: u64, body: &Variant) -> Result<()> {
         let modules = array(body, MODULE_ENTRIES, module::STRIDE)?;
-        visit_entries(game, modules, |source_ordinal, entry: Block<{ module::STRIDE }>| {
-            let (definition_token, definition_active) = self.module(game, entry.pointer(module::DEFINITION)?)?;
-            self.modules.push(VariantModuleRow {
-                variant: id,
-                source_ordinal,
-                slot: entry.field(module::SLOT)?,
-                definition_token,
-                definition_active,
-            });
-            Ok(())
-        })?;
+        visit_entries(
+            game,
+            modules,
+            |source_ordinal, entry: Block<{ module::STRIDE }>| {
+                let (definition_token, definition_active) =
+                    self.module(game, entry.pointer(module::DEFINITION)?)?;
+                self.modules.push(VariantModuleRow {
+                    variant: id,
+                    source_ordinal,
+                    slot: entry.field(module::SLOT)?,
+                    definition_token,
+                    definition_active,
+                });
+                Ok(())
+            },
+        )?;
         if body.pointer(variant::UPGRADES)? != game.site(UPGRADE_INSTANCE)? {
             return Err("native variant upgrade instance class mismatch");
         }
         let upgrades = array(body, UPGRADE_ENTRIES, upgrade::STRIDE)?;
-        visit_entries(game, upgrades, |source_ordinal, entry: Block<{ upgrade::STRIDE }>| {
-            let pointer = entry.pointer(upgrade::DEFINITION)?;
-            let (definition_token, currency) = match self.upgrade_types.get(&pointer) {
-                Some(&held) => held,
-                None => {
-                    let definition = Block::<{ COST_CURRENCY + 4 }>::read(game, pointer)?;
-                    if definition.pointer(0)? != game.site(UPGRADE)? {
-                        return Err("native variant upgrade class mismatch");
+        visit_entries(
+            game,
+            upgrades,
+            |source_ordinal, entry: Block<{ upgrade::STRIDE }>| {
+                let pointer = entry.pointer(upgrade::DEFINITION)?;
+                let (definition_token, currency) = match self.upgrade_types.get(&pointer) {
+                    Some(&held) => held,
+                    None => {
+                        let definition = Block::<{ COST_CURRENCY + 4 }>::read(game, pointer)?;
+                        if definition.pointer(0)? != game.site(UPGRADE)? {
+                            return Err("native variant upgrade class mismatch");
+                        }
+                        let decoded = (definition.field(TOKEN)?, definition.field(COST_CURRENCY)?);
+                        self.upgrade_types.insert(pointer, decoded);
+                        decoded
                     }
-                    let decoded = (definition.field(TOKEN)?, definition.field(COST_CURRENCY)?);
-                    self.upgrade_types.insert(pointer, decoded);
-                    decoded
+                };
+                if source_ordinal == 0 {
+                    self.first_currency.insert(id, currency);
                 }
-            };
-            if source_ordinal == 0 {
-                self.first_currency.insert(id, currency);
-            }
-            self.upgrades.push(VariantUpgradeRow {
-                variant: id,
-                source_ordinal,
-                definition_token,
-                level: entry.field(upgrade::LEVEL_STORAGE)?,
-            });
-            Ok(())
-        })
+                self.upgrades.push(VariantUpgradeRow {
+                    variant: id,
+                    source_ordinal,
+                    definition_token,
+                    level: entry.field(upgrade::LEVEL_STORAGE)?,
+                });
+                Ok(())
+            },
+        )
     }
 
     fn team_is_live(&mut self, game: &Game, team: u64) -> Result<bool> {
@@ -262,7 +279,14 @@ impl DesignHistory {
         Ok(live)
     }
 
-    fn push(&mut self, game: &Game, owners: &Result<Owners>, pointer: usize, id: u64, body: &Variant) -> Result<()> {
+    fn push(
+        &mut self,
+        game: &Game,
+        owners: &Result<Owners>,
+        pointer: usize,
+        id: u64,
+        body: &Variant,
+    ) -> Result<()> {
         let (equipment_token, archetype_token) = self.definition(game, body)?;
         self.parts(game, id, body)?;
         let creator_link = body.field(CREATOR)?;
@@ -344,7 +368,10 @@ impl DesignHistory {
             pending_parent_version: body.field(after_strength(variant::PENDING_PARENT_VERSION))?,
             module_priority_sum: body.field(after_strength(variant::MODULE_PRIORITY_SUM))?,
             module_mission_exclusions,
-            terrain_attrition: terrain(game, array(body, after_strength(variant::TERRAIN_ATTRITION), 8)?)?,
+            terrain_attrition: terrain(
+                game,
+                array(body, after_strength(variant::TERRAIN_ATTRITION), 8)?,
+            )?,
             niches: tokens(game, array(body, after_strength(variant::NICHES), 4)?)?,
             build_cost: body.field(after_strength(variant::BUILD_COST))?,
             build_resources,
@@ -352,7 +379,9 @@ impl DesignHistory {
             design_team_serialized: self.team_is_live(game, design_team)?,
             design_team_traits,
             design_team_bonus,
-            bonus_sources: self.bonuses.direct(game, array(body, variant::BONUS_SOURCES, 8)?)?,
+            bonus_sources: self
+                .bonuses
+                .direct(game, array(body, variant::BONUS_SOURCES, 8)?)?,
             named_sources: self.bonuses.named(game, owners, owner, &named_bonuses)?,
             named_bonuses,
             mission_stats: missions(game, body)?,

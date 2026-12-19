@@ -17,9 +17,9 @@ use engine_native_parts::{cdiplomacy_status_layout as diplomacy, cfaction_templa
 use engine_sites::{FixedToken, Rva};
 use engine_stability::{cthreat_source as source, cworld_threat as threat};
 use replay_data::rows::{
-    AirCountryRelationRow, CountryCivilWarRow, CountryWarRow, FactionMemberRow, FactionRow, OrderedEnemyInputs,
-    PacketHour, Recorded, SliceReadRow, TableId, TableRows, ThreatCountryAggregateRow, ThreatSourceRow, WarRelationRow,
-    WorldTensionRow,
+    AirCountryRelationRow, CountryCivilWarRow, CountryWarRow, FactionMemberRow, FactionRow,
+    OrderedEnemyInputs, PacketHour, Recorded, SliceReadRow, TableId, TableRows,
+    ThreatCountryAggregateRow, ThreatSourceRow, WarRelationRow, WorldTensionRow,
 };
 use std::collections::HashMap;
 
@@ -46,6 +46,7 @@ const THREAT_SOURCE: Rva = Rva(0x4375a30);
 const CAN_OCCUPY_NON_WAR: usize = 0x6a0;
 const CIVIL_WAR_TARGETS: usize = 0x12b8;
 const CIVIL_WAR_LINK: usize = 0x12d0;
+const CAPTURED_GENERALS: usize = 0x438;
 type War = Block<{ FIRST_WAS_INSTIGATOR + 1 }>;
 
 const RECIPROCAL_DONORS: usize = 0x13d0;
@@ -116,15 +117,32 @@ impl Diplomacy<'_> {
     }
 }
 
-fn air_relations(memory: &impl Memory, countries: &[(Country, usize)], links: u32) -> Result<TableRows> {
+fn air_relations(
+    memory: &impl Memory,
+    countries: &[(Country, usize)],
+    links: u32,
+) -> Result<TableRows> {
     let mut rows = Vec::new();
     for &(country, status) in countries {
         for (object, offset, kind) in [
-            (country.pointer, RECIPROCAL_DONORS, AirCountryRelationRow::DONOR),
-            (status, diplomacy::WARTIME_ALLIES, AirCountryRelationRow::ALLY),
-            (status, diplomacy::ENEMY_COUNTRIES, AirCountryRelationRow::ENEMY),
+            (
+                country.pointer,
+                RECIPROCAL_DONORS,
+                AirCountryRelationRow::DONOR,
+            ),
+            (
+                status,
+                diplomacy::WARTIME_ALLIES,
+                AirCountryRelationRow::ALLY,
+            ),
+            (
+                status,
+                diplomacy::ENEMY_COUNTRIES,
+                AirCountryRelationRow::ENEMY,
+            ),
         ] {
-            let list = Array::read(memory, object + offset, 4).ok_or("invalid native air participant list")?;
+            let list = Array::read(memory, object + offset, 4)
+                .ok_or("invalid native air participant list")?;
             if list.count > links {
                 return Err("native air participant list longer than the country links");
             }
@@ -143,12 +161,28 @@ fn air_relations(memory: &impl Memory, countries: &[(Country, usize)], links: u3
 }
 
 impl Game {
+    pub(super) fn captures_unallocated(
+        &self,
+        slots: Array,
+        countries: &[(Country, usize)],
+    ) -> bool {
+        let unallocated = |status| self.field::<[u8; 16]>(status, CAPTURED_GENERALS) == Ok([0; 16]);
+        self.pointer(slots.data, 0)
+            .and_then(|reserved| self.diplomacy(reserved))
+            .is_ok_and(unallocated)
+            && countries.iter().all(|&(_, status)| unallocated(status))
+    }
+
     fn relation_cell(&self, diplomacy: usize, matrix: Array, slot: u32) -> Result<usize> {
         let cell = matrix
             .element(slot, 8)
             .ok_or("native diplomatic target missing from matrix")?;
         let pair = self.pointer(cell, 0)?;
-        self.check(pair, RELATION_STATUS, "native diplomatic relation status mismatch")?;
+        self.check(
+            pair,
+            RELATION_STATUS,
+            "native diplomatic relation status mismatch",
+        )?;
         if self.pointer(pair, STATUS_OWNER)? != diplomacy {
             return Err("native diplomatic pair owner mismatch");
         }
@@ -166,11 +200,13 @@ impl Game {
     ) {
         let relations = air_relations(self, countries, links.count);
         if relations.is_ok() {
-            snapshot.reads.extend(countries.iter().map(|(country, _)| SliceReadRow {
-                table: TableId::AirCountryRelations.index() as u32,
-                owner: country.canonical_slot,
-                sample_hour: hour,
-            }));
+            snapshot
+                .reads
+                .extend(countries.iter().map(|(country, _)| SliceReadRow {
+                    table: TableId::AirCountryRelations.index() as u32,
+                    owner: country.canonical_slot,
+                    sample_hour: hour,
+                }));
         }
         snapshot.record(TableId::AirCountryRelations, relations);
         snapshot.record(TableId::CountryCivilWars, self.civil_wars(countries));
@@ -185,15 +221,17 @@ impl Game {
                     TableId::FactionAccounts,
                     self.faction_accounts(system, countries, &members),
                 );
-                snapshot
-                    .tables
-                    .extend([TableRows::Factions(factions), TableRows::FactionMembers(members)]);
+                snapshot.tables.extend([
+                    TableRows::Factions(factions),
+                    TableRows::FactionMembers(members),
+                ]);
                 roster.sort_unstable_by_key(|&(id, _)| id);
                 self.faction_details(system, &roster, snapshot);
             }
-            Err(reason) => snapshot
-                .unavailable
-                .extend([(TableId::Factions, reason), (TableId::FactionMembers, reason)]),
+            Err(reason) => snapshot.unavailable.extend([
+                (TableId::Factions, reason),
+                (TableId::FactionMembers, reason),
+            ]),
         }
         snapshot.group(
             [
@@ -224,15 +262,25 @@ impl Game {
             Ok(rows)
         });
         snapshot.group([TableId::WarRelations, TableId::CountryWars], result);
-        snapshot.scheduled(TableId::PeaceConferences, hour, full, || self.peace_conferences(state));
+        snapshot.scheduled(TableId::PeaceConferences, hour, full, || {
+            self.peace_conferences(state)
+        });
         snapshot.record(TableId::PeaceBids, self.peace_bids(state, hour));
     }
 
     fn tension(&self, state: usize) -> Result<[TableRows; 3]> {
         let manager = self.pointer(state, WORLD_THREAT)?;
-        self.check(manager, WORLD_THREAT_TYPE, "native world threat manager type mismatch")?;
+        self.check(
+            manager,
+            WORLD_THREAT_TYPE,
+            "native world threat manager type mismatch",
+        )?;
         let mut sources = Vec::new();
-        for (ordinal, pointer) in self.pointers(manager, threat::SOURCES)?.into_iter().enumerate() {
+        for (ordinal, pointer) in self
+            .pointers(manager, threat::SOURCES)?
+            .into_iter()
+            .enumerate()
+        {
             let body = Block::<{ source::SIZE }>::read(self, pointer)?;
             if body.pointer(0)? != self.site(THREAT_SOURCE)?
                 || body.pointer(source::DATE - 8)? != self.site(super::DATE)?
@@ -250,7 +298,11 @@ impl Game {
                 reason: body.text(self, pointer, source::REASON)?,
             });
         }
-        let entries = self.array(manager, threat::COUNTRY_AGGREGATES, threat::AGGREGATE_STRIDE)?;
+        let entries = self.array(
+            manager,
+            threat::COUNTRY_AGGREGATES,
+            threat::AGGREGATE_STRIDE,
+        )?;
         let mut aggregates = Vec::new();
         for country_slot in 0..entries.count {
             let address = entries
@@ -277,7 +329,8 @@ impl Game {
         if pointer == 0 {
             return Ok(None);
         }
-        self.reference(pointer, FACTION, cfaction::REFERENCE_TYPE).map(Some)
+        self.reference(pointer, FACTION, cfaction::REFERENCE_TYPE)
+            .map(Some)
     }
 
     fn factions(&self, state: usize, countries: &[(Country, usize)]) -> Result<Factions> {
@@ -296,8 +349,13 @@ impl Game {
         for object in self.pointers(system, cfaction::system::FACTIONS)? {
             let id = self.reference(object, FACTION, cfaction::REFERENCE_TYPE)?;
             roster.push((id, object));
-            self.check(object + FACTION_COLOR, COLOR, "native faction colour type mismatch")?;
-            let colour = Block::<16>(self.field(object, FACTION_COLOR + cfaction::COLOR_COMPONENTS)?);
+            self.check(
+                object + FACTION_COLOR,
+                COLOR,
+                "native faction colour type mismatch",
+            )?;
+            let colour =
+                Block::<16>(self.field(object, FACTION_COLOR + cfaction::COLOR_COMPONENTS)?);
             let template_token = match self.pointer(object, FACTION_TEMPLATE)? {
                 0 => None,
                 template => {
@@ -315,7 +373,11 @@ impl Game {
                 color_blue: colour.field(8)?,
                 color_alpha: colour.field(12)?,
             });
-            for (ordinal, pointer) in self.pointers(object, cfaction::MEMBERS)?.into_iter().enumerate() {
+            for (ordinal, pointer) in self
+                .pointers(object, cfaction::MEMBERS)?
+                .into_iter()
+                .enumerate()
+            {
                 let (country, faction) = memberships
                     .remove(&pointer)
                     .ok_or("unknown or duplicate native faction member")?;
@@ -345,7 +407,8 @@ impl Game {
     fn civil_wars(&self, countries: &[(Country, usize)]) -> Result<TableRows> {
         let mut rows = Vec::new();
         for &(country, _) in countries {
-            let targets = super::cores::words(self, self.array(country.pointer, CIVIL_WAR_TARGETS, 4)?)?;
+            let targets =
+                super::cores::words(self, self.array(country.pointer, CIVIL_WAR_TARGETS, 4)?)?;
             for (index, target) in targets.into_iter().enumerate() {
                 rows.push(CountryCivilWarRow {
                     country: country.id,
@@ -357,9 +420,16 @@ impl Game {
         Ok(TableRows::CountryCivilWars(rows))
     }
 
-    fn country_war(&self, id: u32, pointer: usize, diplomacy: usize, retired: bool) -> Result<CountryWarRow> {
+    fn country_war(
+        &self,
+        id: u32,
+        pointer: usize,
+        diplomacy: usize,
+        retired: bool,
+    ) -> Result<CountryWarRow> {
         let read = id != 0 && (retired || self.field::<u32>(pointer, CIVIL_WAR_LINK)? != 0);
-        let entries = super::cores::words(self, self.array(diplomacy, diplomacy::ENEMY_COUNTRIES, 4)?)?;
+        let entries =
+            super::cores::words(self, self.array(diplomacy, diplomacy::ENEMY_COUNTRIES, 4)?)?;
         Ok(CountryWarRow {
             country: id,
             can_occupy_non_war: self.field(pointer, CAN_OCCUPY_NON_WAR)?,
@@ -372,7 +442,12 @@ impl Game {
         })
     }
 
-    fn wars(&self, state: usize, world: &Diplomacy, details: &mut overview::Wars) -> Result<[TableRows; 2]> {
+    fn wars(
+        &self,
+        state: usize,
+        world: &Diplomacy,
+        details: &mut overview::Wars,
+    ) -> Result<[TableRows; 2]> {
         let canonical = |id| world.slot(id);
         let mut wars = HashMap::<usize, Vec<(u32, usize)>>::new();
         let slots = self.array(state, engine_native::cgame_state::COUNTRIES, 8)?;
@@ -388,7 +463,10 @@ impl Game {
             {
                 let header = Block::<{ crelation::RETIRED + 1 }>::read(self, relation)?;
                 let war = header.pointer(0)? == expected;
-                if war != (header.field::<u32>(crelation::TYPE_ID)? == engine_sites::proven(FixedToken::WarRelation)?) {
+                if war
+                    != (header.field::<u32>(crelation::TYPE_ID)?
+                        == engine_sites::proven(FixedToken::WarRelation)?)
+                {
                     return Err("native war relation type mismatch");
                 }
                 if !war {
@@ -440,16 +518,22 @@ impl Game {
                 }
                 world.check_occurrences(pair, object, slot == first)?;
             }
-            details.active.push((row.first_country, row.second_country, object));
+            details
+                .active
+                .push((row.first_country, row.second_country, object));
             rows.push(row);
         }
         rows.sort_unstable_by_key(|row| (row.first_country, row.second_country));
         if rows.windows(2).any(|pair| {
-            (pair[0].first_country, pair[0].second_country) == (pair[1].first_country, pair[1].second_country)
+            (pair[0].first_country, pair[0].second_country)
+                == (pair[1].first_country, pair[1].second_country)
         }) {
             return Err("duplicate native war relation");
         }
-        Ok([TableRows::WarRelations(rows), TableRows::CountryWars(owners)])
+        Ok([
+            TableRows::WarRelations(rows),
+            TableRows::CountryWars(owners),
+        ])
     }
 }
 

@@ -6,8 +6,8 @@ use engine_native_memory::cpdx_array::Array;
 use engine_native_politics::{ccountry_characters as roster, character_portrait_entry as portrait};
 use engine_sites::Rva;
 use replay_data::rows::{
-    AdvisorTokenRow, AvailableAdvisorRow, CharacterPortrait, CharacterPortraitRow, CharacterRow, CountryCharacterRow,
-    HiredAdvisorRow, SliceReadRow, TableId,
+    AdvisorTokenRow, AvailableAdvisorRow, CharacterPortrait, CharacterPortraitRow, CharacterRow,
+    CountryCharacterRow, HiredAdvisorRow, SliceReadRow, TableId,
 };
 
 const MANAGER: Rva = Rva(0x4494a50);
@@ -49,10 +49,16 @@ impl Game {
         snapshot: &mut Snapshot,
     ) {
         let manager = self.character_manager(state);
-        snapshot.record(TableId::AdvisorTokens, manager.and_then(|p| self.advisor_tokens(p)));
+        snapshot.record(
+            TableId::AdvisorTokens,
+            manager.and_then(|p| self.advisor_tokens(p)),
+        );
         let roster = manager.and_then(|p| self.character_roster(p));
         let roster = roster.as_deref().map_err(|&reason| reason);
-        snapshot.record(TableId::Characters, roster.and_then(|rows| self.character_names(rows)));
+        snapshot.record(
+            TableId::Characters,
+            roster.and_then(|rows| self.character_names(rows)),
+        );
         snapshot.record(
             TableId::CharacterPortraits,
             roster.and_then(|rows| self.character_portraits(rows)),
@@ -62,11 +68,13 @@ impl Game {
 
         let members = self.country_members(countries);
         if members.is_ok() {
-            snapshot.reads.extend(countries.iter().map(|country| SliceReadRow {
-                table: TableId::AvailableAdvisors.index() as u32,
-                owner: country.id,
-                sample_hour: hour,
-            }));
+            snapshot
+                .reads
+                .extend(countries.iter().map(|country| SliceReadRow {
+                    table: TableId::AvailableAdvisors.index() as u32,
+                    owner: country.id,
+                    sample_hour: hour,
+                }));
         }
         snapshot.group(
             [
@@ -209,15 +217,21 @@ impl Game {
                 (roster::RETIRED_CHARACTERS, &mut retired),
             ] {
                 let records = self.array(object, offset, roster::ACTIVE_RECORD_STRIDE)?;
-                visit_entries::<{ roster::ACTIVE_RECORD_STRIDE }>(self, records, |ordinal, record| {
-                    let pointer = record.pointer(0)?;
-                    rows.push(CountryCharacterRow {
-                        country: country.id,
-                        ordinal,
-                        character: (pointer != 0).then(|| self.character_id(pointer)).transpose()?,
-                    });
-                    Ok(())
-                })?;
+                visit_entries::<{ roster::ACTIVE_RECORD_STRIDE }>(
+                    self,
+                    records,
+                    |ordinal, record| {
+                        let pointer = record.pointer(0)?;
+                        rows.push(CountryCharacterRow {
+                            country: country.id,
+                            ordinal,
+                            character: (pointer != 0)
+                                .then(|| self.character_id(pointer))
+                                .transpose()?,
+                        });
+                        Ok(())
+                    },
+                )?;
             }
             for (ordinal, role) in self
                 .pointers(object, roster::AVAILABLE_ADVISORS)?
@@ -290,7 +304,10 @@ impl Game {
         ))
     }
 
-    pub(super) fn advisor_keys<const STRIDE: usize>(&self, header: Block<17>) -> Result<Vec<Vec<u8>>> {
+    pub(super) fn advisor_keys<const STRIDE: usize>(
+        &self,
+        header: Block<17>,
+    ) -> Result<Vec<Vec<u8>>> {
         let buckets = header.pointer(0)?;
         let count = header.field::<u32>(8)?;
         let mask = header.field::<u32>(12)?;
@@ -317,7 +334,9 @@ impl Game {
                 0 => return Ok(()),
                 255 => return Err("unexpected native advisor token sentinel"),
                 _ => {
-                    let pointer = records.element(index, STRIDE).ok_or("native advisor bucket overflow")?;
+                    let pointer = records
+                        .element(index, STRIDE)
+                        .ok_or("native advisor bucket overflow")?;
                     keys.push(bucket.text(self, pointer, advisor_tokens::KEY)?);
                 }
             }

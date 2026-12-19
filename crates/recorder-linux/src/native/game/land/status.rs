@@ -3,9 +3,9 @@ mod organisation;
 mod panel;
 
 use super::{
-    Army, Array, Block, Country, DIVISION_TEMPLATE, DivisionLandInputsRow, DivisionMovementRow, DivisionPanelStatsRow,
-    Game, NAME_MEMBER, Recorded::Value, Result, Rva, Snapshot, TableId, TableRows, carmy, cgame_state, cunit, movement,
-    template, templates,
+    Army, Array, Block, Country, DIVISION_TEMPLATE, DivisionLandInputsRow, DivisionMovementRow,
+    DivisionPanelStatsRow, Game, NAME_MEMBER, Recorded::Value, Result, Rva, Snapshot, TableId,
+    TableRows, carmy, cgame_state, cunit, movement, template, templates,
 };
 use crate::native::game::{
     COUNTRY, CURRENT_GAME,
@@ -23,7 +23,7 @@ use engine_native_parts::{
 };
 use game_base::{acclimatization, fixed5::fraction};
 use replay_data::rows::{
-    DivisionCamouflage, DivisionModelInputRow, DivisionRetreatBanRow, DivisionStatusRow as Row, NameOperands,
+    DivisionCamouflage, DivisionRetreatBanRow, DivisionStatusRow as Row, NameOperands,
     UnitSupplyDemand, UnitSupplyInputs, UnitSupplyOrigin, Witnessed,
 };
 use std::{cell::OnceCell, collections::HashMap};
@@ -49,10 +49,13 @@ struct Rules {
 
 impl Rules {
     fn read(game: &Game) -> Result<Self> {
-        // The registration record follows the value, with a full CPdxArray for the level thresholds.
         let define = |value: Rva, registered: Rva, bytes: usize| {
             let address = game.site(value)?;
-            game.check(address + bytes, registered, "native division define identity mismatch")?;
+            game.check(
+                address + bytes,
+                registered,
+                "native division define identity mismatch",
+            )?;
             Ok::<usize, &'static str>(address)
         };
         let state = game.pointer(game.site(CURRENT_GAME)?, 0)?;
@@ -65,7 +68,9 @@ impl Rules {
             attrition_threshold: game.field(define(Rva(0x45b1358), Rva(0x445fcc0), 8)?, 0)?,
             training_maximum: game.field(define(Rva(0x45b0ec8), Rva(0x445ed38), 8)?, 0)?,
             training_minimum: game.field(define(Rva(0x45b0ed8), Rva(0x445ed70), 8)?, 0)?,
-            experience_levels: entries::<8, _>(game, game.array(levels, 0, 8)?, |entry| entry.field(0))?,
+            experience_levels: entries::<8, _>(game, game.array(levels, 0, 8)?, |entry| {
+                entry.field(0)
+            })?,
             separate_hq: game.field::<u32>(game.site(FEATURE_FLAGS)?, 0)? & (1 << 17) != 0,
             show_camouflage: game.field(define(Rva(0x45ab208), Rva(0x444d810), 8)?, 0)?,
             categories: game.pointers(categories, 0)?,
@@ -86,9 +91,9 @@ impl Rules {
 
     fn threshold(&self, game: &Game, owner: usize) -> Result<i64> {
         let key = keys::UNIT_UPKEEP_ATTRITION_FACTOR;
-        let operand = self
-            .modifiers
-            .operands(game, key, b"MODIFIER_UNIT_UPKEEP_ATTRITION_FACTOR")?;
+        let operand =
+            self.modifiers
+                .operands(game, key, b"MODIFIER_UNIT_UPKEEP_ATTRITION_FACTOR")?;
         let [modifier] = game.country_modifiers(owner, [key], [operand])?;
         Ok(modifier
             .wrapping_add(100_000)
@@ -124,7 +129,6 @@ pub(super) struct Status {
     thresholds: HashMap<usize, Result<i64>>,
     assignments: HashMap<usize, Result<commander::Assignments>>,
     rows: Vec<Result<Row>>,
-    models: Vec<DivisionModelInputRow>,
     sources: panel::Sources,
     bans: Vec<Result<Option<DivisionRetreatBanRow>>>,
 }
@@ -148,15 +152,13 @@ impl Status {
             .map_err(|&reason| reason);
         let model = Model {
             number: division.body.field(carmy::RETAINED_VISUAL_VARIANT),
-            camouflage: rules.and_then(|rules| division.camouflage(game, rules)).ok(),
-            exercising: rules.and_then(|rules| division.exercising(game, rules)).map(u8::from),
+            camouflage: rules
+                .and_then(|rules| division.camouflage(game, rules))
+                .ok(),
+            exercising: rules
+                .and_then(|rules| division.exercising(game, rules))
+                .map(u8::from),
         };
-        self.models.push(DivisionModelInputRow {
-            division: division.id,
-            model_number: model.number.ok(),
-            camouflage: model.camouflage.as_ref().map(|(camo, _)| camo.clone()),
-            exercising: model.exercising.ok(),
-        });
         let result = (|| {
             let rules = rules?;
             let group = division.body.pointer(carmy::ORDERS_GROUP)?;
@@ -184,8 +186,11 @@ impl Status {
                     bans: leader.bans,
                 })
             }));
-            let source = self.sources.capture(game, &division, rules, pointer, commander.ok());
-            let mut row = division.row(game, rules, threshold?, assignments, commander.ok(), model)?;
+            let source = self
+                .sources
+                .capture(game, &division, rules, pointer, commander.ok());
+            let mut row =
+                division.row(game, rules, threshold?, assignments, commander.ok(), model)?;
             row.panel_source = Value(source);
             Ok(row)
         })();
@@ -193,13 +198,16 @@ impl Status {
     }
 
     pub(super) fn publish(self, snapshot: &mut Snapshot) {
-        let mut models = self.models;
-        models.sort_unstable_by_key(|row| row.division);
-        snapshot.tables.push(TableRows::DivisionModelInputs(models));
-        snapshot.record(TableId::DivisionPanelSources, self.sources.publish(self.rows.len()));
+        snapshot.record(
+            TableId::DivisionPanelSources,
+            self.sources.publish(self.rows.len()),
+        );
         let rows: Result<Vec<_>> = self.rows.into_iter().collect();
         let bans: Result<Vec<_>> = self.bans.into_iter().collect();
-        let complete = rows.as_ref().map(|rows| rows.len()).map_err(|&reason| reason);
+        let complete = rows
+            .as_ref()
+            .map(|rows| rows.len())
+            .map_err(|&reason| reason);
         snapshot.record(
             TableId::DivisionRetreatBans,
             bans.and_then(|bans| {
@@ -252,17 +260,20 @@ impl Division<'_> {
                 0,
             )
         };
-        let autonomous = flag(cgame_state::AUTONOMOUS_STATUS)? != 0 && flag(cgame_state::HUMAN_STATUS)? == 0;
+        let autonomous =
+            flag(cgame_state::AUTONOMOUS_STATUS)? != 0 && flag(cgame_state::HUMAN_STATUS)? == 0;
         if autonomous || game.field::<u8>(group, group::STOP_AT_MAXIMUM)? != 0 {
             let inputs = self.inputs.ok_or("native exercise manpower missing")?;
-            let manpower = inputs
-                .manpower
-                .iter()
-                .fold(0_i32, |sum, contributor| sum.wrapping_add(contributor.amount));
+            let manpower = inputs.manpower.iter().fold(0_i32, |sum, contributor| {
+                sum.wrapping_add(contributor.amount)
+            });
             let experience = if manpower < 1 {
                 0
             } else {
-                fraction(self.body.field(carmy::EXPERIENCE)?, i64::from(manpower) * 100_000)?
+                fraction(
+                    self.body.field(carmy::EXPERIENCE)?,
+                    i64::from(manpower) * 100_000,
+                )?
             };
             let level = rules
                 .experience_levels
@@ -290,7 +301,10 @@ impl Division<'_> {
             .ok_or("invalid native acclimatization entries")?;
         let mut best = acclimatization::Strongest::new();
         for (category, weight) in entries::<{ entry::STRIDE }, _>(game, list, |value| {
-            Ok((value.pointer(entry::CATEGORY)?, value.field::<i64>(entry::WEIGHT)?))
+            Ok((
+                value.pointer(entry::CATEGORY)?,
+                value.field::<i64>(entry::WEIGHT)?,
+            ))
         })? {
             best.offer(category, weight);
         }
@@ -302,7 +316,11 @@ impl Division<'_> {
         }
         let maximum = self.body.field(at + data::MAXIMUM)?;
         let factor = if pointer == self.body.pointer(at + data::ACTIVE)? {
-            acclimatization::movement_factor(weight, maximum, game.field(pointer, data::CATEGORY_FACTOR)?)
+            acclimatization::movement_factor(
+                weight,
+                maximum,
+                game.field(pointer, data::CATEGORY_FACTOR)?,
+            )
         } else {
             100_000
         };
@@ -372,7 +390,10 @@ impl Division<'_> {
             entrenchment: body.field(carmy::ENTRENCHMENT)?,
             entrenchment_cap: body.field(carmy::ENTRENCHMENT_CAP)?,
             supply_ratio: (!exact).then(|| Row::SUPPLY_RATIO_STEP.round(ratio)),
-            attrition_value: Row::displayed_attrition(threshold, body.field(carmy::COUNTER_ATTRITION)?),
+            attrition_value: Row::displayed_attrition(
+                threshold,
+                body.field(carmy::COUNTER_ATTRITION)?,
+            ),
             attrition_threshold: threshold,
             exercising: model.exercising?,
             has_order: u8::from(assignments.has_order(self.pointer)),
@@ -385,7 +406,11 @@ impl Division<'_> {
             border_combat_stats: Value(self.border_stats(stats)?),
             naming: Value(naming.as_ref().map(|(operands, _)| operands.clone())),
             supply_grace_maximum: Value(body.field(carmy::MAXIMUM_SUPPLY_GRACE)?),
-            supply_grace_remaining: Value(if exact { 0 } else { Row::SUPPLY_GRACE_STEP.round(grace) }),
+            supply_grace_remaining: Value(if exact {
+                0
+            } else {
+                Row::SUPPLY_GRACE_STEP.round(grace)
+            }),
             country_ordinal: Value(Some(self.ordinal)),
             invalid_orders_reason: Value(
                 (invalid_orders != 0)
@@ -454,7 +479,8 @@ impl Name {
         if operands.kind == 0 && operands.custom.is_empty() {
             let mut group = 0;
             if let Some(object) = creference_registry::resolve_linux(game, &game.image, template)? {
-                if game.reference(object, DIVISION_TEMPLATE, template::REFERENCE_TYPE)? != template {
+                if game.reference(object, DIVISION_TEMPLATE, template::REFERENCE_TYPE)? != template
+                {
                     return Err("native division naming template identity mismatch");
                 }
                 group = game.pointer(object, naming::TEMPLATE_NAME_GROUP)?;
@@ -462,7 +488,11 @@ impl Name {
             if group == 0 {
                 operands.custom = custom;
             } else {
-                game.check(group, templates::NAME_GROUP, "native division name group type mismatch")?;
+                game.check(
+                    group,
+                    templates::NAME_GROUP,
+                    "native division name group type mismatch",
+                )?;
                 operands.group = game.text(group + naming::GROUP_KEY)?;
             }
         }
@@ -471,10 +501,13 @@ impl Name {
 }
 
 impl Game {
-    pub(in crate::native::game) fn unit_supply_inputs(&self, pointer: usize) -> Result<UnitSupplyInputs> {
+    pub(in crate::native::game) fn unit_supply_inputs(
+        &self,
+        pointer: usize,
+    ) -> Result<UnitSupplyInputs> {
         let mut origins = Vec::new();
-        let inputs =
-            supply::capture_buffer(self, pointer, Buffer::Growing(&mut origins)).map_err(supply::Failure::reason)?;
+        let inputs = supply::capture_buffer(self, pointer, Buffer::Growing(&mut origins))
+            .map_err(supply::Failure::reason)?;
         let displayed = |value| UnitSupplyInputs::STEP.round(value);
         let demand = |input: supply::Demand| UnitSupplyDemand {
             count: input.count,

@@ -1,12 +1,14 @@
 mod targets;
 
 use super::{
-    COUNTRY, Country, Game, Result, STATE, Snapshot, appearance::CHARACTER, equipment::FLAG_MANAGER, read_blocks,
+    COUNTRY, Country, Game, Result, STATE, Snapshot, appearance::CHARACTER,
+    equipment::FLAG_MANAGER, read_blocks,
 };
 use engine_native::{ccharacter, ccountry, cflag_manager, cgame_state, cscript_flag};
 use engine_native_memory::cpdx_array::Array;
 use replay_data::rows::{
-    Recorded, ScriptFlagRow, ScriptVariableNameRow, ScriptVariableValueRow, ScriptVariablesRow, TableId, TableRows,
+    Recorded, ScriptFlagRow, ScriptVariableNameRow, ScriptVariableValueRow, ScriptVariablesRow,
+    TableId, TableRows,
 };
 use std::collections::BTreeMap;
 
@@ -47,7 +49,10 @@ impl Game {
             ],
             scopes.and_then(|roster| self.scoped_variables(roster)),
         );
-        snapshot.record(TableId::GlobalSavedEventTargets, self.saved_event_targets(state));
+        snapshot.record(
+            TableId::GlobalSavedEventTargets,
+            self.saved_event_targets(state),
+        );
     }
 
     fn script_scopes(&self, state: usize, countries: &[Country]) -> Result<Vec<Scope>> {
@@ -73,19 +78,23 @@ impl Game {
         })?;
         let states = self.slots(state, cgame_state::STATES)?;
         let before = scopes.len();
-        read_blocks::<{ STATE_VARIABLES + 8 }>(self.pid, states.get(1..).unwrap_or_default(), |index, _, body| {
-            let id = body.field::<u32>(STATE_ID)?;
-            if body.pointer(0)? != self.site(STATE)? || id as usize != index + 1 {
-                return Err("native script state identity mismatch");
-            }
-            scopes.push(Scope {
-                kind: STATE_SCOPE,
-                id,
-                flags: body.pointer(STATE_FLAGS)?,
-                variables: body.pointer(STATE_VARIABLES)?,
-            });
-            Ok(())
-        })?;
+        read_blocks::<{ STATE_VARIABLES + 8 }>(
+            self.pid,
+            states.get(1..).unwrap_or_default(),
+            |index, _, body| {
+                let id = body.field::<u32>(STATE_ID)?;
+                if body.pointer(0)? != self.site(STATE)? || id as usize != index + 1 {
+                    return Err("native script state identity mismatch");
+                }
+                scopes.push(Scope {
+                    kind: STATE_SCOPE,
+                    id,
+                    flags: body.pointer(STATE_FLAGS)?,
+                    variables: body.pointer(STATE_VARIABLES)?,
+                });
+                Ok(())
+            },
+        )?;
         if scopes.len() == before {
             return Err("native script states missing");
         }
@@ -130,8 +139,9 @@ impl Game {
             if header.pointer(0)? != self.site(FLAG_MANAGER)? {
                 return Err("native script flag manager type mismatch");
             }
-            let array = Array::from_header(header.field(cflag_manager::ROWS)?, cscript_flag::STRIDE)
-                .ok_or("invalid native script flag array")?;
+            let array =
+                Array::from_header(header.field(cflag_manager::ROWS)?, cscript_flag::STRIDE)
+                    .ok_or("invalid native script flag array")?;
             if array.count != 0 {
                 let scope = &scopes[index];
                 let flags = self.script_flags(pointer)?;
@@ -171,10 +181,14 @@ impl Game {
             entries.extend(store.entries.into_iter().map(|entry| (scope, entry)));
             Ok(())
         })?;
-        let mut ids: BTreeMap<_, _> = entries.iter().map(|(_, variable)| (&variable.name, 0_u32)).collect();
+        let mut ids: BTreeMap<_, _> = entries
+            .iter()
+            .map(|(_, variable)| (&variable.name, 0_u32))
+            .collect();
         let mut names = Vec::with_capacity(ids.len());
         for (name, id) in &mut ids {
-            *id = u32::try_from(names.len()).map_err(|_| "native script variable name index overflow")?;
+            *id = u32::try_from(names.len())
+                .map_err(|_| "native script variable name index overflow")?;
             names.push(ScriptVariableNameRow {
                 id: *id,
                 name: (*name).clone(),

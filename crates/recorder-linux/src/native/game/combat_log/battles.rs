@@ -3,8 +3,9 @@ use crate::native::game::equipment::{EQUIPMENT_POOL, EQUIPMENT_VARIANT};
 use engine_land_inputs::cstats_observer;
 use engine_native::{cequipment_variant::pool, equipment_variant_identity};
 use replay_data::rows::{
-    CombatLogBattleCountryRow, CombatLogBattleEquipmentRow, CombatLogBattleModifierRow, CombatLogBattleRow,
-    CombatLogBattleSideRow, CombatLogObserverRow, CombatLogReferenceRow, TableId, TableRows,
+    CombatLogBattleCountryRow, CombatLogBattleEquipmentRow, CombatLogBattleModifierRow,
+    CombatLogBattleRow, CombatLogBattleSideRow, CombatLogObserverRow, CombatLogReferenceRow,
+    TableId, TableRows,
 };
 
 const RECORDS: Rva = Rva(0x45a1818);
@@ -87,8 +88,6 @@ pub(super) fn read(game: &Game, references: &[CombatLogReferenceRow]) -> Result<
     if records.count != counts.count || records.count != used.count {
         return Err("native combat log battle arrays have different lengths");
     }
-    // Several groups and both sides can point to the same battle. Slots get
-    // recycled, so follow the current references and verify each live count.
     let mut ids: Vec<_> = references.iter().map(|row| row.battle).collect();
     ids.sort_unstable();
     ids.dedup();
@@ -98,17 +97,32 @@ pub(super) fn read(game: &Game, references: &[CombatLogReferenceRow]) -> Result<
         let pointer = records
             .element(id, history::BATTLE_SIZE)
             .ok_or("native combat log battle missing")?;
-        let count = game.field::<i16>(counts.element(id, 2).ok_or("native combat log count missing")?, 0)?;
-        let occupied = game.field::<u8>(used.element(id, 1).ok_or("native combat log occupancy missing")?, 0)?;
+        let count = game.field::<i16>(
+            counts
+                .element(id, 2)
+                .ok_or("native combat log count missing")?,
+            0,
+        )?;
+        let occupied = game.field::<u8>(
+            used.element(id, 1)
+                .ok_or("native combat log occupancy missing")?,
+            0,
+        )?;
         if count <= 0 || occupied == 0 {
             return Err("native combat log references an empty battle");
         }
         let mut result = Ok(());
-        event::battle_located(game, |key| game.combat_log_site(key), pointer, id.into(), &mut |fact| {
-            if result.is_ok() {
-                result = details.add(fact, count.into());
-            }
-        })?;
+        event::battle_located(
+            game,
+            |key| game.combat_log_site(key),
+            pointer,
+            id.into(),
+            &mut |fact| {
+                if result.is_ok() {
+                    result = details.add(fact, count.into());
+                }
+            },
+        )?;
         result?;
     }
     Ok([

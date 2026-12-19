@@ -46210,13 +46210,29 @@
         "unit": null
       }
     ],
-    "count": 3,
+    "count": {
+      "atLeast": 3,
+      "reason": 2
+    },
     "dataset": "politics.government-changes",
     "from": {
       "date": null,
       "hour": 0
     },
-    "gaps": [],
+    "gaps": [
+      {
+        "first": {
+          "date": null,
+          "hour": 0
+        },
+        "kind": "blind",
+        "last": {
+          "date": null,
+          "hour": 0
+        },
+        "reason": 3
+      }
+    ],
     "instance": "politics.government-changes",
     "kind": "log",
     "occurrences": [
@@ -46274,14 +46290,16 @@
     ],
     "reasons": [
       "The government change names no country the recording links to a holder slot",
-      "This ideology's name was not recorded"
+      "This ideology's name was not recorded",
+      "Some hours asked were only partly recorded, so occurrences born in them may be missing",
+      "Some government changes may be missing because the recorder could only observe part of this hour"
     ],
     "to": {
       "date": null,
       "hour": 0
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -46319,13 +46337,29 @@
         "unit": null
       }
     ],
-    "count": 2,
+    "count": {
+      "atLeast": 2,
+      "reason": 2
+    },
     "dataset": "politics.government-changes",
     "from": {
       "date": null,
       "hour": 24
     },
-    "gaps": [],
+    "gaps": [
+      {
+        "first": {
+          "date": null,
+          "hour": 24
+        },
+        "kind": "blind",
+        "last": {
+          "date": null,
+          "hour": 24
+        },
+        "reason": 3
+      }
+    ],
     "instance": "politics.government-changes",
     "kind": "log",
     "occurrences": [
@@ -46366,14 +46400,16 @@
     ],
     "reasons": [
       "The government change names no country the recording links to a holder slot",
-      "This ideology's name was not recorded"
+      "This ideology's name was not recorded",
+      "Some hours asked were only partly recorded, so occurrences born in them may be missing",
+      "Some government changes may be missing because the recorder could only observe part of this hour"
     ],
     "to": {
       "date": null,
       "hour": 24
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -46411,13 +46447,29 @@
         "unit": null
       }
     ],
-    "count": 2,
+    "count": {
+      "atLeast": 2,
+      "reason": 2
+    },
     "dataset": "politics.government-changes",
     "from": {
       "date": null,
       "hour": 48
     },
-    "gaps": [],
+    "gaps": [
+      {
+        "first": {
+          "date": null,
+          "hour": 48
+        },
+        "kind": "blind",
+        "last": {
+          "date": null,
+          "hour": 48
+        },
+        "reason": 3
+      }
+    ],
     "instance": "politics.government-changes",
     "kind": "log",
     "occurrences": [
@@ -46458,14 +46510,16 @@
     ],
     "reasons": [
       "The government change names no country the recording links to a holder slot",
-      "This ideology's name was not recorded"
+      "This ideology's name was not recorded",
+      "Some hours asked were only partly recorded, so occurrences born in them may be missing",
+      "Some government changes may be missing because the recorder could only observe part of this hour"
     ],
     "to": {
       "date": null,
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -52628,7 +52682,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 10
+    "version": 11
   },
   "schemaVersion": 2
 }
@@ -52755,7 +52809,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 10
+    "version": 11
   },
   "schemaVersion": 2
 }
@@ -52882,7 +52936,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 10
+    "version": 11
   },
   "schemaVersion": 2
 }
@@ -53009,7 +53063,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 10
+    "version": 11
   },
   "schemaVersion": 2
 }
@@ -53136,7 +53190,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 10
+    "version": 11
   },
   "schemaVersion": 2
 }
@@ -53263,7 +53317,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 10
+    "version": 11
   },
   "schemaVersion": 2
 }

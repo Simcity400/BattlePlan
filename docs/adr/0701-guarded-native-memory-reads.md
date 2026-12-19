@@ -2,6 +2,14 @@
 
 Guarded foreign copies, scalar and array reads, lexer witnesses, certified reads and the build that compiles the guarded copy helper.
 
+## Share recording rules across game builds
+
+The game executable determines how the collector reads memory. Steam Proton runs the Windows game and uses the Windows collector. For the native Linux game the recorder starts its own child, reads through the same `Memory` interface, and watches verified sites in the Linux image. The two builds can have different field offsets, string layouts, calling conventions and observation points.
+
+Keep those differences at the read boundary. Once a reader has the operands, both collectors use the same calculation, row projection, sampling schedule and recording format. A field added to the factory overview, for example, has one projection from a factory row into the recording. Both paths submit the same refresh request and keep event history across a full read. A snapshot cannot certify events between samples. Each observer accounts for the intervals it witnessed and publishes missing observations using the shared table contract. Playback and the save comparison consume that evidence on either host.
+
+[Factory projection](../../crates/collector-output/src/country_factories.rs) · [Refresh requests](../../crates/replay-capture-spool/src/refresh.rs) · [Linux capture](../../crates/recorder-linux/src/native.rs)
+
 ## Compile and retry guarded native reads
 
 The engine-native-memory build links one guarded copy helper for Windows MSVC targets. Clang must use its MSVC driver and asynchronous exception handling. Otherwise it can discard the structured exception handler around a plain load, which turns an unreadable page into a crash in the game process. Unsupported Clang driver configurations fail the build. The crate's test support installs the denying allocator so allocation pressure can exercise the same readers.

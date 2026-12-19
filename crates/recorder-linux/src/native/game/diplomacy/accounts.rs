@@ -12,8 +12,6 @@ const CONTRIBUTION: usize = 0x70;
 const CONTRIBUTION_GAIN: usize = 0x78;
 const PREVIOUS_WAR_SCORE: usize = 0xa8;
 const COMPLETED_GOALS: usize = 0xb0;
-const POPULATION_GROWTH: u32 = 0x48;
-const SUBJECT_GAIN: u32 = 0x288;
 
 impl Game {
     pub(super) fn faction_accounts(
@@ -25,7 +23,10 @@ impl Game {
         let accounts = self.array(system, account::ACCOUNTS, STRIDE)?;
         let mut active = HashMap::new();
         for &(country, _) in countries {
-            if members.binary_search_by_key(&country.id, |row| row.country).is_ok() {
+            if members
+                .binary_search_by_key(&country.id, |row| row.country)
+                .is_ok()
+            {
                 if country.canonical_slot >= accounts.count {
                     return Err("native faction member missing account");
                 }
@@ -33,9 +34,18 @@ impl Game {
             }
         }
         let modifiers = Modifiers::read(self).and_then(|source| {
+            let [population_growth, subject_gain] = account::SUBJECT_MODIFIERS;
             Ok([
-                source.operands(self, POPULATION_GROWTH, b"MODIFIER_GLOBAL_MONTHLY_POPULATION")?,
-                source.operands(self, SUBJECT_GAIN, b"MODIFIER_FACTION_SUBJECT_CONTRIBUTION_GAIN")?,
+                source.operands(
+                    self,
+                    population_growth,
+                    b"MODIFIER_GLOBAL_MONTHLY_POPULATION",
+                )?,
+                source.operands(
+                    self,
+                    subject_gain,
+                    b"MODIFIER_FACTION_SUBJECT_CONTRIBUTION_GAIN",
+                )?,
             ])
         });
         let mut rows = Vec::new();
@@ -43,25 +53,27 @@ impl Game {
         for (index, body) in bodies.into_iter().enumerate() {
             let account = index as u32;
             let country = body.field(account::COUNTRY)?;
-            let [population_growth, contribution_subject_gain] = if let Some(member) = active.get(&account) {
-                if country != member.id {
-                    return Err("native faction account country differs from member");
-                }
-                self.country_modifiers(member.pointer, [POPULATION_GROWTH, SUBJECT_GAIN], modifiers?)?
-                    .map(Some)
-            } else {
-                [None; 2]
-            };
+            let [population_growth, contribution_subject_gain] =
+                if let Some(member) = active.get(&account) {
+                    if country != member.id {
+                        return Err("native faction account country differs from member");
+                    }
+                    self.country_modifiers(member.pointer, account::SUBJECT_MODIFIERS, modifiers?)?
+                        .map(Some)
+                } else {
+                    [None; 2]
+                };
             let upgrades = self.account_upgrades(&body, account::UPGRADES)?;
-            let (upgrade_groups, upgrade_tokens) = upgrades.into_iter().map(|entry| (entry.group, entry.token)).unzip();
-            let goals =
-                Array::from_header(body.field(COMPLETED_GOALS)?, 8).ok_or("invalid native faction member goals")?;
+            let (upgrade_groups, upgrade_tokens) = upgrades
+                .into_iter()
+                .map(|entry| (entry.group, entry.token))
+                .unzip();
+            let goals = Array::from_header(body.field(COMPLETED_GOALS)?, 8)
+                .ok_or("invalid native faction member goals")?;
             let mut completed_goals = Vec::new();
             for goal in self.read_slots(goals)? {
                 completed_goals.push(self.faction_goal_token(goal)?.map_or(u64::MAX, u64::from));
             }
-            // This is a full account sample. The replay uses these stored values
-            // directly when there are no incremental writer events in the frame.
             rows.push(FactionAccountRow {
                 account,
                 country,
@@ -81,9 +93,11 @@ impl Game {
                 ..Default::default()
             });
             for (kind, offset) in [(1, account::INFLUENCE), (2, account::POWER_PROJECTION)] {
-                let list =
-                    Array::from_header(body.field(offset)?, 8).ok_or("invalid native faction account statistics")?;
-                let values = entries(self, list, |value: Block<8>| Ok(i64::from_le_bytes(value.0)))?;
+                let list = Array::from_header(body.field(offset)?, 8)
+                    .ok_or("invalid native faction account statistics")?;
+                let values = entries(self, list, |value: Block<8>| {
+                    Ok(i64::from_le_bytes(value.0))
+                })?;
                 for (ordinal, statistic_raw) in values.into_iter().enumerate() {
                     rows.push(FactionAccountRow {
                         account,
@@ -102,7 +116,11 @@ impl Game {
         self.account_upgrades(&Block::<0x18>::read(self, address)?, 0)
     }
 
-    fn account_upgrades<const N: usize>(&self, body: &Block<N>, offset: usize) -> Result<Vec<account::Upgrade>> {
+    fn account_upgrades<const N: usize>(
+        &self,
+        body: &Block<N>,
+        offset: usize,
+    ) -> Result<Vec<account::Upgrade>> {
         const NODE: usize = 0x18;
         const DISTANCE: usize = 4;
         const GROUP: usize = 8;
@@ -119,8 +137,13 @@ impl Game {
             }
             return Ok(upgrades);
         }
-        let buckets = mask.checked_add(1).ok_or("native faction upgrade mask overflow")?;
-        if storage == 0 || !buckets.is_power_of_two() || count > mask || u32::from(tail) != buckets.trailing_zeros() + 2
+        let buckets = mask
+            .checked_add(1)
+            .ok_or("native faction upgrade mask overflow")?;
+        if storage == 0
+            || !buckets.is_power_of_two()
+            || count > mask
+            || u32::from(tail) != buckets.trailing_zeros() + 2
         {
             return Err("invalid native faction upgrade storage");
         }
@@ -135,11 +158,18 @@ impl Game {
                 continue;
             }
             let home = (node.field::<u32>(0)? & mask) as usize;
-            if distance > tail || home + usize::from(distance) - 1 != index || upgrades.len() == count as usize {
+            if distance > tail
+                || home + usize::from(distance) - 1 != index
+                || upgrades.len() == count as usize
+            {
                 return Err("invalid native faction upgrade probe");
             }
             let definition = node.pointer(DEFINITION)?;
-            self.check(definition, UPGRADE, "native faction upgrade definition type mismatch")?;
+            self.check(
+                definition,
+                UPGRADE,
+                "native faction upgrade definition type mismatch",
+            )?;
             upgrades.push(account::Upgrade {
                 group: node.field(GROUP)?,
                 token: self.field(definition, TOKEN)?,

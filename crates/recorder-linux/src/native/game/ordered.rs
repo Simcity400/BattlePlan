@@ -7,11 +7,21 @@ const RIGHT: usize = 24;
 const COUNT: usize = 32;
 const HEADER: usize = COUNT + 8;
 
-pub(super) fn walk<const N: usize, F>(memory: &impl Memory, sentinel: usize, header: &[u8], mut visit: F) -> Result<()>
+pub(super) fn walk<const N: usize, F>(
+    memory: &impl Memory,
+    sentinel: usize,
+    header: &[u8],
+    mut visit: F,
+) -> Result<()>
 where
     F: FnMut(usize, usize, &Block<N>) -> Result<()>,
 {
-    let header = Block::<HEADER>(header.first_chunk().copied().ok_or("native map header incomplete")?);
+    let header = Block::<HEADER>(
+        header
+            .first_chunk()
+            .copied()
+            .ok_or("native map header incomplete")?,
+    );
     let count = header.field::<u64>(COUNT)? as usize;
     let mut current = header.pointer(PARENT)?;
     let first = header.pointer(LEFT)?;

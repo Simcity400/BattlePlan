@@ -96,6 +96,7 @@ pub fn contains_country(
     Ok(capture_country_membership(memory, base, state, side, raw)?.contains_country())
 }
 pub const IS_ATTACKER: usize = 0xd8;
+pub const LINUX_IS_ATTACKER: usize = 0xd0;
 pub const COMMITTED: usize = 0xe8;
 pub const RESERVES: usize = 0x100;
 pub const TACTIC: usize = 0x130;

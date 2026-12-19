@@ -3,20 +3,22 @@ use super::{
     cores::words,
     equipment::{POLICY, entries},
     modifiers::COUNTRY_MODIFIERS,
-    naval::{HOLDER_MANAGER, NAVAL_BASE, NAVY_MANAGER, SHIP, STRATEGIC_NAVY, STRATEGIC_NAVY_MANAGER},
+    naval::{
+        HOLDER_MANAGER, NAVAL_BASE, NAVY_MANAGER, SHIP, STRATEGIC_NAVY, STRATEGIC_NAVY_MANAGER,
+    },
     politics::{COUNTRY_CHARACTERS, COUNTRY_ROSTER},
 };
 use engine_executable::modifier_keys as keys;
 use engine_native::{
     ccountry::{self, COUNTER_MODIFIER_KEYS, counter_entries},
-    cgame_state, cproduction_status as production, creference_registry, cship, cstrategic_navy_manager,
-    modifier_accumulator,
+    cgame_state, cproduction_status as production, creference_registry, cship,
+    cstrategic_navy_manager, modifier_accumulator,
 };
 use engine_native_memory::modifier_cache::Value;
 use engine_native_parts::cnaval_base_layout as base;
 use replay_data::rows::{
-    CountryAttackModifiers, CountryCounterInputRow, CountryMovementModifiers, LaunchNavalBase, LaunchNavalBases,
-    PacketHour, Recorded, ReservedLaunchSources, Retired, TableRows, Witnessed,
+    CountryAttackModifiers, CountryCounterInputRow, CountryMovementModifiers, LaunchNavalBase,
+    LaunchNavalBases, PacketHour, Recorded, ReservedLaunchSources, Retired, TableRows, Witnessed,
 };
 use std::collections::HashMap;
 
@@ -27,10 +29,19 @@ const STATE_ID: usize = 0x48;
 const NAVAL_BASES: usize = 0x18;
 
 impl Game {
-    pub(super) fn country_counters(&self, state: usize, countries: &[Country]) -> Result<TableRows> {
+    pub(super) fn country_counters(
+        &self,
+        state: usize,
+        countries: &[Country],
+    ) -> Result<TableRows> {
         let links = words(self, self.array(state, cgame_state::COUNTRY_LINKS, 4)?)?;
         let mut state_ids = HashMap::new();
-        for (index, pointer) in self.slots(state, cgame_state::STATES)?.into_iter().enumerate().skip(1) {
+        for (index, pointer) in self
+            .slots(state, cgame_state::STATES)?
+            .into_iter()
+            .enumerate()
+            .skip(1)
+        {
             if pointer == 0 {
                 continue;
             }
@@ -70,7 +81,8 @@ impl Game {
                     }
                 },
             };
-            let pride_of_the_fleet = self.field::<u64>(country.pointer, ccountry::PRIDE_OF_THE_FLEET)?;
+            let pride_of_the_fleet =
+                self.field::<u64>(country.pointer, ccountry::PRIDE_OF_THE_FLEET)?;
             if pride_of_the_fleet != 0 && pride_of_the_fleet as u32 != cship::HANDLE_TYPE {
                 return Err("native pride of the fleet has an invalid reference type");
             }
@@ -84,7 +96,9 @@ impl Game {
                 .and_then(|list| words(self, list));
             let sent = self
                 .array(country.pointer, ccountry::SENT_EXPEDITIONARIES, 8)
-                .and_then(|list| entries(self, list, |item: Block<8>| Ok(u64::from_le_bytes(item.0))));
+                .and_then(|list| {
+                    entries(self, list, |item: Block<8>| Ok(u64::from_le_bytes(item.0)))
+                });
             let mut row = CountryCounterInputRow {
                 country: country.id,
                 pride_of_the_fleet,
@@ -168,7 +182,11 @@ impl Game {
         self.pointers(source, production::POLICIES)?
             .into_iter()
             .map(|pointer| {
-                self.check(pointer, POLICY, "native industrial organisation policy type mismatch")?;
+                self.check(
+                    pointer,
+                    POLICY,
+                    "native industrial organisation policy type mismatch",
+                )?;
                 self.field(pointer, production::POLICY_TOKEN)
             })
             .collect()
@@ -187,7 +205,11 @@ impl Game {
         self.cached_ship_name(ship)
     }
 
-    pub(super) fn reserved_launch_sources(&self, state: usize, reserved: usize) -> ReservedLaunchSources {
+    pub(super) fn reserved_launch_sources(
+        &self,
+        state: usize,
+        reserved: usize,
+    ) -> ReservedLaunchSources {
         ReservedLaunchSources {
             sample_hour: PacketHour::Host,
             owned_states: self.reserved_owned_states(state, reserved).ok(),
@@ -217,7 +239,11 @@ impl Game {
 
     fn reserved_naval_bases(&self, state: usize) -> Result<LaunchNavalBases> {
         let manager = self.pointer(state, STRATEGIC_NAVY_MANAGER)?;
-        self.check(manager, NAVY_MANAGER, "native reserved strategic navy manager mismatch")?;
+        self.check(
+            manager,
+            NAVY_MANAGER,
+            "native reserved strategic navy manager mismatch",
+        )?;
         let navies = self.array(manager, cstrategic_navy_manager::NAVIES, 8)?;
         let slot = navies
             .element(0, 8)
@@ -226,14 +252,22 @@ impl Game {
         if navy == 0 {
             return Ok(LaunchNavalBases::NativeNull);
         }
-        self.check(navy, STRATEGIC_NAVY, "native reserved strategic navy type mismatch")?;
+        self.check(
+            navy,
+            STRATEGIC_NAVY,
+            "native reserved strategic navy type mismatch",
+        )?;
         if self.pointer(navy, HOLDER_MANAGER)? != manager {
             return Err("native reserved strategic navy owner mismatch");
         }
         let country = self.field(navy, base::HOLDER_COUNTRY)?;
         let mut bases = Vec::new();
         for pointer in self.pointers(navy, NAVAL_BASES)? {
-            self.check(pointer, NAVAL_BASE, "native reserved naval base type mismatch")?;
+            self.check(
+                pointer,
+                NAVAL_BASE,
+                "native reserved naval base type mismatch",
+            )?;
             if self.pointer(pointer, base::HOLDER)? != navy {
                 return Err("native reserved naval base holder mismatch");
             }
@@ -246,7 +280,10 @@ impl Game {
     }
 }
 
-fn project_modifiers(row: &mut CountryCounterInputRow, modifiers: [Value; COUNTER_MODIFIER_KEYS.len()]) {
+fn project_modifiers(
+    row: &mut CountryCounterInputRow,
+    modifiers: [Value; COUNTER_MODIFIER_KEYS.len()],
+) {
     let values = modifiers.map(|v| v.present.then_some(v.raw));
     let [land_night_attack, land_bunker_effectiveness_factor] =
         counter_entries(&values, &ccountry::ATTACK_MODIFIER_KEYS);
@@ -278,8 +315,12 @@ fn project_modifiers(row: &mut CountryCounterInputRow, modifiers: [Value; COUNTE
         army_attack_speed_factor,
         army_retreat_speed_factor,
     }));
-    row.recruitment_modifiers = Recorded::Value(Some(counter_entries(&values, &ccountry::RECRUITMENT_MODIFIER_KEYS)));
-    row.air_modifiers = Recorded::Value(Some(counter_entries(&values, &ccountry::AIR_MODIFIER_KEYS)));
+    row.recruitment_modifiers = Recorded::Value(Some(counter_entries(
+        &values,
+        &ccountry::RECRUITMENT_MODIFIER_KEYS,
+    )));
+    row.air_modifiers =
+        Recorded::Value(Some(counter_entries(&values, &ccountry::AIR_MODIFIER_KEYS)));
     let [superiority, intercept, cas, naval, attack, defence, bomber] =
         counter_entries(&values, &ccountry::AIR_COMBAT_MODIFIER_KEYS);
     row.air_combat_modifiers_known = Recorded::Value(true);
@@ -290,7 +331,10 @@ fn project_modifiers(row: &mut CountryCounterInputRow, modifiers: [Value; COUNTE
     row.air_attack_factor = Recorded::Value(attack);
     row.air_defence_factor = Recorded::Value(defence);
     row.air_strategic_bomber_defence_factor = Recorded::Value(bomber);
-    let [mines, detection] = counter_entries(&values, &[keys::NAVAL_MINES_EFFECT_REDUCTION, keys::NAVAL_DETECTION]);
+    let [mines, detection] = counter_entries(
+        &values,
+        &[keys::NAVAL_MINES_EFFECT_REDUCTION, keys::NAVAL_DETECTION],
+    );
     row.mines_effect_reduction = Recorded::Value(Some(mines));
     row.naval_detection = Recorded::Value(Some(detection));
 }

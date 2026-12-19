@@ -4,7 +4,9 @@ use engine_native::{
     creference_registry, cwar_goal_type,
     cwar_relation::goals::{self, inventory, relation},
 };
-use replay_data::rows::{CountryWargoalRow, WarRelationGoalRow, WargoalJustificationRow, WargoalTargetRow};
+use replay_data::rows::{
+    CountryWargoalRow, WarRelationGoalRow, WargoalJustificationRow, WargoalTargetRow,
+};
 
 const GOAL: Rva = Rva(0x448f718);
 const GOAL_TYPE: Rva = Rva(0x43ac480);
@@ -56,7 +58,11 @@ impl Game {
                     expires: self.field(object, inventory::EXPIRES)?,
                 });
                 for (index, state) in self.slots(object, goals::STATES)?.into_iter().enumerate() {
-                    let id = if state == 0 { 0 } else { self.war_goal_state(state)? };
+                    let id = if state == 0 {
+                        0
+                    } else {
+                        self.war_goal_state(state)?
+                    };
                     target(0, ordinal, index as u32, u64::from(id));
                 }
                 for (kind, offset) in [(1, inventory::LIBERATE), (2, inventory::PUPPETS)] {
@@ -80,13 +86,21 @@ impl Game {
                 target(3, 0, ordinal as u32, handle);
             }
             let politics = self.political_status(owner.pointer)?;
-            for (ordinal, object) in self.pointers(politics, inventory::ACTIVITIES)?.into_iter().enumerate() {
+            for (ordinal, object) in self
+                .pointers(politics, inventory::ACTIVITIES)?
+                .into_iter()
+                .enumerate()
+            {
                 if self.pointer(object, 0)? != self.site(JUSTIFICATION)? {
                     continue;
                 }
                 let ordinal = ordinal as u32;
                 for offset in [inventory::START, inventory::END] {
-                    self.check(object + offset - 8, DATE, "native war justification date mismatch")?;
+                    self.check(
+                        object + offset - 8,
+                        DATE,
+                        "native war justification date mismatch",
+                    )?;
                 }
                 justifications.push(WargoalJustificationRow {
                     country,
@@ -120,7 +134,8 @@ impl Game {
 impl Diplomacy<'_> {
     pub(super) fn resolve_war_goal(&self, row: &mut WarRelationGoalRow) -> Result<()> {
         let game = self.game;
-        let Some(pointer) = creference_registry::resolve_linux(game, &game.image, row.handle)? else {
+        let Some(pointer) = creference_registry::resolve_linux(game, &game.image, row.handle)?
+        else {
             return Ok(());
         };
         game.check(pointer, GOAL, "native war goal type mismatch")?;

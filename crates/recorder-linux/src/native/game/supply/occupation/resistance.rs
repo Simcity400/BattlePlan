@@ -1,6 +1,6 @@
 use super::{
-    Array, Block, Country, Game, OCCUPATION_TABLE, Recorded, Result, Rva, STATE, STATE_ID, TableRows, group,
-    scope_country, status_pointer, table,
+    Array, Block, Country, Game, OCCUPATION_TABLE, Recorded, Result, Rva, STATE, STATE_ID,
+    TableRows, group, scope_country, status_pointer, table,
 };
 use crate::native::game::{
     COUNTRY,
@@ -52,7 +52,12 @@ impl World<'_> {
             .ok_or("native occupation country outside roster")
     }
 
-    fn map(&self, controller: u32, object: usize, row: &StateResistanceRow) -> Result<Option<OccupationMap>> {
+    fn map(
+        &self,
+        controller: u32,
+        object: usize,
+        row: &StateResistanceRow,
+    ) -> Result<Option<OccupationMap>> {
         if row.country as i32 <= 0 {
             return Ok(None);
         }
@@ -88,7 +93,11 @@ impl World<'_> {
                 definitions.extend(game.pointers(entry.value, core_offset)?);
             }
             for definition in definitions {
-                game.check(definition, DEFINITION, "native occupation map modifier type mismatch")?;
+                game.check(
+                    definition,
+                    DEFINITION,
+                    "native occupation map modifier type mismatch",
+                )?;
                 list.push(game.text(definition + map_icons::DEFINITION_NAME)?);
             }
         }
@@ -97,10 +106,15 @@ impl World<'_> {
 
     fn effects(&self, object: usize) -> Result<(Vec<OccupationEffect>, OccupationEffectExtra)> {
         let game = self.game;
-        game.check(object, MODIFIER, "native occupation effect modifier type mismatch")?;
+        game.check(
+            object,
+            MODIFIER,
+            "native occupation effect modifier type mismatch",
+        )?;
         let root = object + cmodifier::ACCUMULATOR;
         let count = |offset| {
-            u32::try_from(game.field::<i32>(root, offset)?).map_err(|_| "invalid native occupation effect count")
+            u32::try_from(game.field::<i32>(root, offset)?)
+                .map_err(|_| "invalid native occupation effect count")
         };
         let extra = OccupationEffectExtra {
             child_sources: count(EFFECT_CHILD_COUNT)?,
@@ -152,7 +166,8 @@ impl World<'_> {
             });
         }
         let (resistance_effects, resistance_extra) = self.effects(object + RESISTANCE_MODIFIER)?;
-        let (compliance_effects, compliance_extra) = self.effects(object + resistance::COMPLIANCE_MODIFIER)?;
+        let (compliance_effects, compliance_extra) =
+            self.effects(object + resistance::COMPLIANCE_MODIFIER)?;
         Ok(OccupationHover {
             exile_host: game.field(diplomacy, hover::EXILE_HOST)?,
             legitimacy: game.field(diplomacy, hover::LEGITIMACY)?,
@@ -178,9 +193,14 @@ impl World<'_> {
         if relation == 0 {
             return Ok(0);
         }
-        game.check(relation, RELATION_STATUS, "native resistance relation type mismatch")?;
+        game.check(
+            relation,
+            RELATION_STATUS,
+            "native resistance relation type mismatch",
+        )?;
         let target = self.country(game.field(relation, status::TARGET_COUNTRY)?)?;
-        if game.pointer(relation, STATUS_OWNER)? != diplomacy || target.pointer != occupied.pointer {
+        if game.pointer(relation, STATUS_OWNER)? != diplomacy || target.pointer != occupied.pointer
+        {
             return Err("native resistance relation ownership mismatch");
         }
         game.check(
@@ -195,7 +215,8 @@ impl World<'_> {
         let mut values = Vec::new();
         if root != 0 {
             let array = self.game.array(root, 0, modifier_entry::STRIDE)?;
-            values = entries::<{ modifier_entry::STRIDE }, _>(self.game, array, |entry| Ok(entry.0))?;
+            values =
+                entries::<{ modifier_entry::STRIDE }, _>(self.game, array, |entry| Ok(entry.0))?;
             modifier_accumulator::validate_snapshot(values.as_flattened())?;
         }
         let mut sources = Vec::with_capacity(hover::KEYS.len());
@@ -206,7 +227,9 @@ impl World<'_> {
             }
             let raw = modifier_accumulator::lookup_snapshot(values.as_flattened(), key)?;
             let total = if raw.present {
-                self.modifiers.registered_operands(self.game, key)?.effective(raw.raw)
+                self.modifiers
+                    .registered_operands(self.game, key)?
+                    .effective(raw.raw)
             } else {
                 0
             };
@@ -226,8 +249,13 @@ impl World<'_> {
         if demand.peek().is_none() {
             return Ok(sources);
         }
-        // Walk the shared modifier tree once. Retry individually if one key fails.
-        let keys = hover::KEYS.map(|(key, occupied)| if source == 3 && occupied != 0 { occupied } else { key });
+        let keys = hover::KEYS.map(|(key, occupied)| {
+            if source == 3 && occupied != 0 {
+                occupied
+            } else {
+                key
+            }
+        });
         let batch = self.game.modifier_trees(root, keys);
         for row in demand {
             let tree = match &batch {
@@ -236,7 +264,10 @@ impl World<'_> {
                 Err(_) => self
                     .game
                     .modifier_trees(root, [row.key])
-                    .and_then(|[tree]| printed_tree(&tree).map_err(|_| "invalid native resistance modifier breakdown")),
+                    .and_then(|[tree]| {
+                        printed_tree(&tree)
+                            .map_err(|_| "invalid native resistance modifier breakdown")
+                    }),
             };
             match tree {
                 Ok(nodes) => row.nodes = nodes,
@@ -246,7 +277,12 @@ impl World<'_> {
         Ok(sources)
     }
 
-    fn sources(&mut self, state: usize, controller: u32, occupied: Country) -> Result<Vec<OccupationModifierSource>> {
+    fn sources(
+        &mut self,
+        state: usize,
+        controller: u32,
+        occupied: Country,
+    ) -> Result<Vec<OccupationModifierSource>> {
         let controlling = self.country(controller)?;
         let roots = [
             controlling.pointer + COUNTRY_MODIFIERS,
@@ -288,8 +324,17 @@ pub(super) fn capture(
         sources: HashMap::new(),
     };
     let slots = game.array(state, cgame_state::COUNTRIES, 8)?;
-    let reserved = game.pointer(slots.element(0, 8).ok_or("native occupation roster empty")?, 0)?;
-    game.check(reserved, COUNTRY, "native occupation reserved country type mismatch")?;
+    let reserved = game.pointer(
+        slots
+            .element(0, 8)
+            .ok_or("native occupation roster empty")?,
+        0,
+    )?;
+    game.check(
+        reserved,
+        COUNTRY,
+        "native occupation reserved country type mismatch",
+    )?;
     world.countries.insert(
         0,
         Country {

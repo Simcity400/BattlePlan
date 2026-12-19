@@ -2,8 +2,22 @@ use engine_native_parts::cair_wing_layout::{DEFAULT_STATS, MISSION_STATS, MISSIO
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_sites::after_strength;
 
+pub const NORMALIZATION_MODIFIERS: [u32; 2] = [
+    engine_reference_values::modifier_keys::AIR_NIGHT_PENALTY,
+    engine_reference_values::modifier_keys::AIR_WEATHER_PENALTY,
+];
+
 pub fn mission_stat_stride() -> usize {
     engine_sites::stat_count() * size_of::<i64>()
+}
+
+pub fn mission_stat_entry(header: [u8; 16], index: i8) -> Result<usize, MissionStatError> {
+    let index = u32::try_from(index).map_err(|_| MissionStatError::IndexNegative)?;
+    let stride = mission_stat_stride();
+    Array::from_header(header, stride)
+        .ok_or(MissionStatError::HeaderInvalid)?
+        .element(index, stride)
+        .ok_or(MissionStatError::IndexOutsideArray)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

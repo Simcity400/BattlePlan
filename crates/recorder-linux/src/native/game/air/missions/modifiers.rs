@@ -5,7 +5,6 @@ use super::{
 use crate::native::game::modifiers::COUNTRY_MODIFIERS;
 use replay_data::rows::AirSortieModifierRow as Modifier;
 
-// The native lock_air_eff and lock_air_det commands update two adjacent arrays.
 const EFFICIENCY_OVERRIDES: Rva = Rva(0x45a1738);
 const DETECTION_OVERRIDES: Rva = Rva(0x45a1750);
 const OVERRIDE_STRIDE: usize = 16;

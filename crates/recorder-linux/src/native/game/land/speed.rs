@@ -3,12 +3,15 @@ pub(super) mod reserve;
 mod transport;
 pub(super) use transport::transport_speeds;
 
+use super::PROVINCE_CONTROLLER as CONTROLLER;
 use super::{
-    Army, Array, Block, Country, DivisionMovementRow, DivisionRow, Game, Land, PROVINCE_STATE, Recorded, Result,
-    STATE_ID, Snapshot, TableId, TableRows, carmy, ccountry, cgame_state, templates,
+    Army, Array, Block, Country, DivisionMovementRow, DivisionRow, Game, Land, PROVINCE_STATE,
+    Recorded, Result, STATE_ID, Snapshot, TableId, TableRows, carmy, ccountry, cgame_state,
+    templates,
 };
 use crate::native::game::{
-    PROVINCE, STATE, cores::words, equipment::entries, modifiers::COUNTRY_MODIFIERS, read_blocks, supply::logistics,
+    PROVINCE, STATE, cores::words, equipment::entries, modifiers::COUNTRY_MODIFIERS, read_blocks,
+    supply::logistics,
 };
 use engine_executable::modifier_keys as keys;
 use engine_native::{
@@ -16,13 +19,14 @@ use engine_native::{
     crelation, cstate, modifier_accumulator,
 };
 use engine_native_parts::province_neighbour as edge;
-use replay_data::rows::{CountryUnitSpeedEntryRow, MovementStateTermRow, RiverRelationRow, StateMovementTerms};
+use replay_data::rows::{
+    CountryUnitSpeedEntryRow, MovementStateTermRow, RiverRelationRow, StateMovementTerms,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 const DEFINITION: usize = 0xd8;
 const STRATEGIC_REGION: usize = 0xe8;
 const CONTROLLER_AREA: usize = 0xf0;
-const CONTROLLER: usize = 0x1a8;
 
 struct Context<'a> {
     game: &'a Game,
@@ -68,7 +72,8 @@ impl Land {
             TableId::DivisionTransportSpeeds,
             routes.and_then(|(locations, world)| world.transport(locations, self)),
         );
-        let inputs = routes.and_then(|(locations, world)| Ok((world.demand(self, locations)?, world, locations)));
+        let inputs = routes
+            .and_then(|(locations, world)| Ok((world.demand(self, locations)?, world, locations)));
         let inputs = inputs.as_ref().map_err(|&reason| reason);
         snapshot.record(
             TableId::MovementStateTerms,
@@ -135,30 +140,36 @@ impl<'a> Context<'a> {
             .collect::<Result<Vec<_>>>()?;
         let mut rows = HashMap::new();
         let mut definitions = Vec::new();
-        read_blocks(self.game.pid, &pointers, |index, _, body: Block<{ CONTROLLER + 4 }>| {
-            let id = ids[index];
-            if body.pointer(0)? != self.game.site(PROVINCE)? || body.field::<u32>(cprovince::ID)? != id {
-                return Err("native movement province identity mismatch");
-            }
-            let definition = body.pointer(DEFINITION)?;
-            if definition == 0 {
-                return Err("native movement province definition absent");
-            }
-            definitions.push(definition);
-            rows.insert(
-                id,
-                Province {
+        read_blocks(
+            self.game.pid,
+            &pointers,
+            |index, _, body: Block<{ CONTROLLER + 4 }>| {
+                let id = ids[index];
+                if body.pointer(0)? != self.game.site(PROVINCE)?
+                    || body.field::<u32>(cprovince::ID)? != id
+                {
+                    return Err("native movement province identity mismatch");
+                }
+                let definition = body.pointer(DEFINITION)?;
+                if definition == 0 {
+                    return Err("native movement province definition absent");
+                }
+                definitions.push(definition);
+                rows.insert(
                     id,
-                    definition,
-                    flags: 0,
-                    controller: body.field(CONTROLLER)?,
-                    state: body.pointer(PROVINCE_STATE)?,
-                    area: body.pointer(CONTROLLER_AREA)?,
-                    region: body.pointer(STRATEGIC_REGION)?,
-                },
-            );
-            Ok(())
-        })?;
+                    Province {
+                        id,
+                        definition,
+                        flags: 0,
+                        controller: body.field(CONTROLLER)?,
+                        state: body.pointer(PROVINCE_STATE)?,
+                        area: body.pointer(CONTROLLER_AREA)?,
+                        region: body.pointer(STRATEGIC_REGION)?,
+                    },
+                );
+                Ok(())
+            },
+        )?;
         read_blocks(
             self.game.pid,
             &definitions,
@@ -167,7 +178,9 @@ impl<'a> Context<'a> {
                 if body.field::<u32>(definition::ID)? != id {
                     return Err("native movement province definition mismatch");
                 }
-                rows.get_mut(&id).ok_or("missing native movement province")?.flags = body.0[definition::TERRAIN_FLAGS];
+                rows.get_mut(&id)
+                    .ok_or("missing native movement province")?
+                    .flags = body.0[definition::TERRAIN_FLAGS];
                 Ok(())
             },
         )?;
@@ -176,7 +189,12 @@ impl<'a> Context<'a> {
 
     fn demand(&self, land: &Land, locations: &HashMap<u32, Province>) -> Result<Demand> {
         let mut demand = Demand::default();
-        for ((division, movement), source) in land.divisions.iter().zip(&land.movement).zip(&land.equipment) {
+        for ((division, movement), source) in land
+            .divisions
+            .iter()
+            .zip(&land.movement)
+            .zip(&land.equipment)
+        {
             let movement = movement.as_ref().map_err(|&reason| reason)?;
             if movement.naval_transfer != 0 {
                 continue;
@@ -240,7 +258,9 @@ impl<'a> Context<'a> {
                 }
                 false
             }
-            (_, Recorded::Value(carmy::StrategicAction::Withheld(reason))) => return Err(reason.reason()),
+            (_, Recorded::Value(carmy::StrategicAction::Withheld(reason))) => {
+                return Err(reason.reason());
+            }
             _ => true,
         };
         let body = Army::read(game, army)?;
@@ -256,9 +276,15 @@ impl<'a> Context<'a> {
             game.check(location.state, STATE, "native movement state type mismatch")?;
             let id = game.field(location.state, STATE_ID)?;
             let attacking = destination.controller as i32 > 0
-                && self.slots.get(destination.controller as usize) != self.slots.get(division.logical_owner as usize)
+                && self.slots.get(destination.controller as usize)
+                    != self.slots.get(division.logical_owner as usize)
                 && game
-                    .movement_relation_pointer(self.state, self.links, destination.controller, division.logical_owner)
+                    .movement_relation_pointer(
+                        self.state,
+                        self.links,
+                        destination.controller,
+                        division.logical_owner,
+                    )
                     .and_then(|pair| game.movement_war(pair))
                     != Ok(false);
             demand
@@ -290,7 +316,13 @@ impl<'a> Context<'a> {
         TableRows::MovementStateTerms(rows)
     }
 
-    fn terms(&self, state: usize, roster: u32, owner: u32, attack: bool) -> Result<StateMovementTerms> {
+    fn terms(
+        &self,
+        state: usize,
+        roster: u32,
+        owner: u32,
+        attack: bool,
+    ) -> Result<StateMovementTerms> {
         let game = self.game;
         let controller = game.field(state, cstate::CONTROLLER)?;
         let accumulator = logistics::state_accumulator(game, state, roster, &self.slots)?;
@@ -330,7 +362,12 @@ impl<'a> Context<'a> {
         let mut keys = BTreeSet::new();
         let mut units = templates::Units::new(self.game)?;
         for &(owner, template) in &demand.templates {
-            keys.extend(units.template_speed_keys(template)?.into_iter().map(|key| (owner, key)));
+            keys.extend(
+                units
+                    .template_speed_keys(template)?
+                    .into_iter()
+                    .map(|key| (owner, key)),
+            );
         }
         let rows = keys
             .into_iter()
@@ -386,7 +423,10 @@ impl Province {
     fn crossing(&self, game: &Game, target: u32) -> Result<Option<u8>> {
         let list = game.array(self.definition, definition::NEIGHBOURS, edge::STRIDE)?;
         let neighbours = entries::<{ edge::STRIDE }, _>(game, list, |body| {
-            Ok((body.field::<u32>(edge::PROVINCE_ID)?, body.0[edge::CROSSING_KIND]))
+            Ok((
+                body.field::<u32>(edge::PROVINCE_ID)?,
+                body.0[edge::CROSSING_KIND],
+            ))
         })?;
         Ok(neighbours
             .into_iter()

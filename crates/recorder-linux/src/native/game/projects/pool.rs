@@ -14,7 +14,7 @@ use replay_data::{
         SliceReadRow,
     },
 };
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 const POOL: Rva = Rva(0x43b7940);
 const PROJECT: Rva = Rva(0x43b5910);
@@ -35,8 +35,6 @@ const PENDING_REWARD: usize = 0x188;
 const STARTED: usize = 0x1b4;
 const COMPLETED: usize = 0x1b5;
 const MACHINE_SIZE: usize = 0x1c8;
-// Replays identify phases by their original inline offsets. Resolve the
-// current Linux pointer against this build's layout before publishing that ID.
 const STATES: [(usize, usize); 4] = [
     (0x18, machine::PROTOTYPE_STATE),
     (0xa8, machine::SIMPLE_STATE_1),
@@ -52,7 +50,8 @@ const ITERATIONS: usize = 0x68;
 type Project = Block<PROJECT_STRIDE>;
 
 pub(in crate::native::game) struct Pool {
-    owner: u32,
+    current_owner: u32,
+    owners: Vec<u32>,
     pointer: usize,
     projects: Array,
     hour: i32,
@@ -69,16 +68,28 @@ pub(super) fn capture(
     snapshot: &mut Snapshot,
 ) {
     let pools = statuses.and_then(|statuses| {
+        let links = super::super::cores::words(game, links)?;
+        let mut by_slot = HashMap::<u32, Vec<u32>>::new();
+        for (raw, &slot) in links.iter().enumerate().skip(1) {
+            if slot != 0 {
+                by_slot.entry(slot).or_default().push(raw as u32);
+            }
+        }
         statuses
             .par_iter()
             .enumerate()
             .map(|(index, (owner, _, body))| {
+                let owners = links
+                    .get(*owner as usize)
+                    .and_then(|slot| by_slot.get(slot))
+                    .ok_or("native project owner missing from roster")?;
                 let pointer = body.pointer(status::PROJECT_POOL)?;
                 game.check(pointer, POOL, "native project pool type mismatch")?;
                 let projects = game.array(pointer, pool::PROJECTS, PROJECT_STRIDE)?;
-                if !slice_active(*owner, hour, false)
+                if !owners.iter().any(|&raw| slice_active(raw, hour, false))
                     && let Some(held) = previous.and_then(|last| last.projects.get(index))
-                    && held.owner == *owner
+                    && held.current_owner == *owner
+                    && held.owners == *owners
                     && held.pointer == pointer
                     && held.projects == projects
                     && held.history.is_ok()
@@ -86,14 +97,15 @@ pub(super) fn capture(
                     return Ok(Arc::clone(held));
                 }
                 let mut pool = Pool {
-                    owner: *owner,
+                    current_owner: *owner,
+                    owners: owners.clone(),
                     pointer,
                     projects,
                     hour,
                     rows: Vec::new(),
                     history: Ok(Vec::new()),
                 };
-                pool.read(game, links)?;
+                pool.read(game)?;
                 Ok(Arc::new(pool))
             })
             .collect::<Result<Vec<_>>>()
@@ -119,10 +131,12 @@ pub(super) fn capture(
         if table == TableId::ProjectHistory && history.is_err() {
             continue;
         }
-        snapshot.reads.extend(pools.iter().map(|pool| SliceReadRow {
-            table: table.index() as u32,
-            owner: pool.owner,
-            sample_hour: pool.hour,
+        snapshot.reads.extend(pools.iter().flat_map(|pool| {
+            pool.owners.iter().map(move |&owner| SliceReadRow {
+                table: table.index() as u32,
+                owner,
+                sample_hour: pool.hour,
+            })
         }));
     }
     projects.sort_unstable_by_key(|row| (row.owner, row.local_id));
@@ -138,16 +152,7 @@ pub(super) fn capture(
 }
 
 impl Pool {
-    fn read(&mut self, game: &Game, links: Array) -> Result<()> {
-        let slot = |owner| {
-            game.field::<u32>(
-                links
-                    .element(owner, 4)
-                    .ok_or("native project owner out of range")?,
-                0,
-            )
-        };
-        let country = slot(self.owner)?;
+    fn read(&mut self, game: &Game) -> Result<()> {
         let mut machines = Vec::new();
         let mut projects = Vec::new();
         for index in 0..self.projects.count {
@@ -163,7 +168,7 @@ impl Pool {
             if body.pointer(0)? != game.site(PROJECT)?
                 || body.field::<u32>(project::TYPE)? != project::REFERENCE_TYPE
                 || local_id == 0
-                || (owner != self.owner && slot(owner)? != country)
+                || self.owners.binary_search(&owner).is_err()
             {
                 return Err("native project identity mismatch");
             }

@@ -32,7 +32,11 @@ const SKILL_MODIFIER: usize = 0x10;
 const ACCUMULATOR: usize = 0x10;
 const TOOLTIPS: usize = 0x68;
 const DESCRIPTION: usize = 0x60;
-const SKILL_OFFSETS: [usize; 4] = [0xe70, 0xe80, 0xe90, 0xea0];
+const ATTACK: usize = 0xe70;
+const DEFENSE: usize = 0xe80;
+const MANEUVERING: usize = 0xe90;
+const COORDINATION: usize = 0xea0;
+const SKILL_OFFSETS: [usize; 4] = [ATTACK, DEFENSE, MANEUVERING, COORDINATION];
 
 impl Game {
     fn commander_character(&self, handle: u64) -> Result<Option<usize>> {
@@ -123,12 +127,10 @@ impl Game {
         if self.field::<i32>(leader, leaders::CATEGORY)? != 2 {
             return Ok(None);
         }
-        // Influence scopes put coordination ahead of maneuvering.
-        let [attack, defense, maneuvering, coordination] = SKILL_OFFSETS;
         let mut sources = [0; 4];
         for (source, offset) in sources
             .iter_mut()
-            .zip([attack, defense, coordination, maneuvering])
+            .zip([ATTACK, DEFENSE, COORDINATION, MANEUVERING])
         {
             let skill = self.pointer(leader, offset)?;
             self.check(

@@ -1,5 +1,7 @@
 use super::{Array, Game, Owners, Result, Rva, TableRows, stat_entries, terrain, variant};
-use replay_data::rows::{VariantBonusSnapshotRow, VariantBonusSource, VariantNamedBonus, variant_bonus_snapshot_id};
+use replay_data::rows::{
+    VariantBonusSnapshotRow, VariantBonusSource, VariantNamedBonus, variant_bonus_snapshot_id,
+};
 use std::collections::{BTreeMap, HashMap};
 
 const IDEA: Rva = Rva(0x43ac768);
@@ -29,7 +31,8 @@ impl Bonuses {
                 return Err("conflicting native equipment bonus snapshots");
             }
         } else {
-            self.rows.insert(id, VariantBonusSnapshotRow::new(id, source));
+            self.rows
+                .insert(id, VariantBonusSnapshotRow::new(id, source));
         }
         Ok(id)
     }
@@ -65,7 +68,11 @@ impl Bonuses {
         }
         let owners = owners.as_ref().map_err(|&reason| reason)?;
         let status = owners.production(game, owners.resolve(game, owner)?)?;
-        let roster = game.array(status, variant::COUNTRY_NAMED_BONUSES, variant::NAMED_BONUS_STRIDE)?;
+        let roster = game.array(
+            status,
+            variant::COUNTRY_NAMED_BONUSES,
+            variant::NAMED_BONUS_STRIDE,
+        )?;
         for &handle in handles {
             if handle == u32::MAX {
                 continue;
@@ -79,7 +86,11 @@ impl Bonuses {
                 }
                 game.check(at, NAMED, "native named equipment bonus type mismatch")?;
                 let specific = at + variant::NAMED_BONUS_SPECIFIC;
-                game.check(specific, SPECIFIC, "native named equipment bonus source mismatch")?;
+                game.check(
+                    specific,
+                    SPECIFIC,
+                    "native named equipment bonus source mismatch",
+                )?;
                 let mut bonus = source(game, specific)?;
                 bonus.named = Some(VariantNamedBonus {
                     owner,

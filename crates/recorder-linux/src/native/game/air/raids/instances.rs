@@ -2,10 +2,8 @@ mod speed;
 mod tooltip;
 
 use super::{Array, Block, Game, RaidParent, Result, Snapshot, TableId, TableRows, country};
-use crate::native::game::{DATE, PERSISTENT_DATE, air::RAID, cores::words, equipment};
-use engine_native::{
-    allocation_equipment_row as allocation, cequipment_type, cequipment_variant::pool,
-    equipment_entry as entry,
+use crate::native::game::{
+    DATE, PERSISTENT_DATE, air::RAID, cores::words, equipment, pointer_value,
 };
 use engine_native_air::{
     craid_instance as raid, craid_source as source, raid_equipment,
@@ -18,14 +16,11 @@ const TARGET: usize = 0x98;
 const UNIT: usize = 0xc0;
 const AIR_WING: usize = 0xc8;
 const SOURCE: usize = 0xd0;
-const SHIP: usize = 0x10;
+const SHIP: usize = source::SHIP_REFERENCE_TYPE;
 const EQUIPMENT: usize = 0x108;
 const NUKES: usize = 0x148;
 const DETECTED: usize = 0x188;
 const END_DATE: usize = 0x190;
-const END_HOUR: usize = 0x198;
-const END_PERSISTENT: usize = 0x1a0;
-const END_PRESENT: usize = 0x1a8;
 const SHOW_FOR: usize = 0x1b0;
 const COMPLETION_COUNTRY: usize = 0x1c8;
 
@@ -85,23 +80,15 @@ impl Game {
                 let id = body.field(raid::ID)?;
                 let phase = body.field(raid::PHASE)?;
                 let outcome = body.field(raid::OUTCOME)?;
-                if body.pointer(0)? != self.site(RAID)?
-                    || reference_type != raid::REFERENCE_TYPE_VALUE
-                    || id == 0
-                    || !(raid::PHASE_ASSEMBLING..=raid::PHASE_ENDED).contains(&phase)
-                    || !(raid::OUTCOME_NONE..=raid::OUTCOME_CANCELED).contains(&outcome)
-                {
-                    return Err("invalid native raid instance identity or phase");
+                if body.pointer(0)? != self.site(RAID)? {
+                    return Err("native raid instance type mismatch");
                 }
-                let (end_hour, end_known) = match body.field::<u8>(END_PRESENT)? {
-                    0 => (None, true),
-                    1 if body.pointer(END_DATE)? == self.site(DATE)?
-                        && body.pointer(END_PERSISTENT)? == self.site(PERSISTENT_DATE)? =>
-                    {
-                        (Some(body.field(END_HOUR)?), true)
-                    }
-                    _ => (None, false),
-                };
+                raid::validate(reference_type, id, phase, outcome)?;
+                let end = raid::end_hour(
+                    body.field(END_DATE).ok(),
+                    self.image.at(DATE),
+                    self.image.at(PERSISTENT_DATE),
+                );
                 instances.push(Instance {
                     raid: Raid {
                         pointer,
@@ -109,11 +96,11 @@ impl Game {
                         id,
                         phase,
                         outcome,
-                        end_hour,
+                        end_hour: end.ok().flatten(),
                     },
                     parent_slot: parent.slot,
                     ordinal: ordinal as u32,
-                    end_known,
+                    end_known: end.is_ok(),
                     body,
                 });
             }
@@ -134,18 +121,13 @@ impl Game {
             let body = &instance.body;
             let raid = &instance.raid;
             let mut completion_recorded = u8::from(instance.end_known) * RaidRow::END_HOUR_RECORDED;
-            let country = body.field::<i32>(COMPLETION_COUNTRY)?;
-            let completion_country = if country == 0
-                || country > 0
-                    && self
-                        .air_slot(links, country as u32)
-                        .is_ok_and(|slot| slot > 0)
-            {
+            let completion = raid::completion_country(body.field(COMPLETION_COUNTRY).ok(), |id| {
+                let slot = self.air_slot(links, id)?;
+                Ok((slot > 0).then_some(slot))
+            });
+            if completion.is_ok() {
                 completion_recorded |= RaidRow::COMPLETION_COUNTRY_RECORDED;
-                (country > 0).then_some(country as u32)
-            } else {
-                None
-            };
+            }
             let show_for = Array::from_header(body.field(SHOW_FOR)?, raid::SHOW_FOR_COUNTRY_STRIDE)
                 .ok_or("invalid native raid visibility list")?;
             rows.push(RaidRow {
@@ -162,7 +144,7 @@ impl Game {
                 travelled: Some(body.field(raid::DISTANCE)?),
                 preparation_hours: body.field(raid::PREPARATION_HOURS)?,
                 end_hour: raid.end_hour,
-                completion_country,
+                completion_country: completion.ok().flatten(),
                 completion_recorded,
             });
         }
@@ -170,35 +152,28 @@ impl Game {
     }
 
     fn raid_source(&self, body: &Body, links: Array) -> Result<RaidSource> {
-        let kind_present = body.field(SOURCE + source::KIND_PRESENT)?;
-        let kind = match kind_present {
-            0 => None,
-            1 => Some(body.field(SOURCE + source::KIND)?),
-            _ => return Err("invalid native raid source presence"),
-        };
-        if kind.is_some_and(|value| value > source::KIND_BUILDING) {
-            return Err("invalid native raid source kind");
-        }
-        let country: i32 = body.field(SOURCE + source::COUNTRY)?;
-        if country > 0 && self.air_slot(links, country as u32)? == 0 {
-            return Err("unlinked native raid source country");
-        }
-        let pointer = body.pointer(SOURCE + source::PROVINCE)?;
-        let province = self.raid_province(pointer)?;
-        if pointer != 0 && province == 0 {
-            return Err("zero native raid source province");
-        }
-        let ship: u64 = body.field(SOURCE + SHIP)?;
+        let source = source::decode(
+            body.field(SOURCE + source::KIND_PRESENT)?,
+            body.field(SOURCE + source::PROVINCE)?,
+            || body.field(SOURCE + source::KIND).ok(),
+            |country| {
+                if country > 0 && self.air_slot(links, country as u32)? == 0 {
+                    return Err("unlinked native raid source country");
+                }
+                Ok(())
+            },
+            |pointer| self.raid_province(pointer),
+        )?;
         Ok(RaidSource {
-            kind,
-            kind_present,
-            country,
-            province,
-            ship_reference_type: ship as u32,
-            ship_reference_id: (ship >> 32) as u32,
-            building_type: body.field(SOURCE + source::BUILDING_TYPE)?,
-            building_location: body.field(SOURCE + source::BUILDING_LOCATION)?,
-            building_country: body.field(SOURCE + source::BUILDING_COUNTRY)?,
+            kind: source.kind,
+            kind_present: source.kind_present,
+            country: source.country,
+            province: source.province,
+            ship_reference_type: source.ship_reference_type,
+            ship_reference_id: source.ship_reference_id,
+            building_type: source.building_type,
+            building_location: source.building_location,
+            building_country: source.building_country,
         })
     }
 
@@ -242,8 +217,7 @@ impl Game {
                 equipment::EQUIPMENT_POOL,
                 "invalid native raid equipment pool",
             )?;
-            let items = self.array(pool, pool::ITEMS, entry::STRIDE)?;
-            let allocations = self.array(pool, pool::ALLOCATIONS, allocation::STRIDE)?;
+            let (items, allocations) = raid_equipment::pool_arrays(self, pool)?;
             let mut row = RaidEquipmentRow {
                 reference_type: raid.reference_type,
                 id: raid.id,
@@ -253,32 +227,24 @@ impl Game {
                 ..Default::default()
             };
             for index in 0..items.count {
-                let address = items
-                    .element(index, entry::STRIDE)
-                    .ok_or("invalid native raid variant address")?;
-                let item = Block::<{ entry::STRIDE }>::read(self, address)?;
-                let variant = item.pointer(entry::VARIANT)?;
+                let (pointer, amount) = raid_equipment::item(self, items, index)?;
+                let variant = pointer_value(pointer)?;
                 row.variants.push(if variant == 0 {
                     0
                 } else {
                     self.variant(variant)?
                 });
-                row.amounts.push(item.field(entry::AMOUNT)?);
+                row.amounts.push(amount);
             }
             for index in 0..allocations.count {
-                let address = allocations
-                    .element(index, allocation::STRIDE)
-                    .ok_or("invalid native raid allocation address")?;
-                let item = Block::<{ allocation::STRIDE }>::read(self, address)?;
-                let archetype = item.pointer(allocation::ARCHETYPE)?;
-                self.check(
-                    archetype,
-                    equipment::EQUIPMENT_TYPE,
-                    "invalid native raid archetype",
+                let (token, amount) = raid_equipment::archetype(
+                    self,
+                    allocations,
+                    index,
+                    self.site(equipment::EQUIPMENT_TYPE)?,
                 )?;
-                row.archetype_tokens
-                    .push(self.field(archetype, cequipment_type::TOKEN)?);
-                row.archetype_amounts.push(item.field(allocation::AMOUNT)?);
+                row.archetype_tokens.push(token);
+                row.archetype_amounts.push(amount);
             }
             rows.push(row);
         }

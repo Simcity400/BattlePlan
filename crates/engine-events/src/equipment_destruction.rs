@@ -805,16 +805,26 @@ pub fn variant_amount_with_demand(
     if cequipment_variant_pool::entries(memory, base, pool)? != array {
         return Err("destruction pool changed during variant read");
     }
-    let mut amount = 0i64;
-    for bytes in output.chunks_exact(equipment_entry::STRIDE) {
-        if u64::from_le_bytes(bytes[..8].try_into().unwrap()) == variant as u64 {
-            let quantity = i64::from_le_bytes(bytes[8..].try_into().unwrap());
-            amount = amount
-                .checked_add(quantity)
-                .ok_or("destruction variant quantity overflow")?;
-        }
+    let mut amount = 0;
+    for entry in output.as_chunks::<{ equipment_entry::STRIDE }>().0 {
+        amount = add_variant_quantity(amount, variant, entry)?;
     }
     Ok(amount)
+}
+
+pub fn add_variant_quantity(
+    amount: i64,
+    variant: usize,
+    entry: &[u8; equipment_entry::STRIDE],
+) -> Result<i64, &'static str> {
+    let pointer = &entry[equipment_entry::VARIANT..equipment_entry::AMOUNT];
+    if u64::from_le_bytes(pointer.try_into().unwrap()) != variant as u64 {
+        return Ok(amount);
+    }
+    let quantity = i64::from_le_bytes(entry[equipment_entry::AMOUNT..].try_into().unwrap());
+    amount
+        .checked_add(quantity)
+        .ok_or("destruction variant quantity overflow")
 }
 
 pub fn removals(

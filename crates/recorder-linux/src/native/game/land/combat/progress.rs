@@ -7,8 +7,9 @@ use crate::native::game::{
 use engine_land_inputs::cstats_observer;
 use engine_native::cunit;
 use replay_data::rows::{
-    CombatModifierValue, LandCombatDivisionModifierRow, LandCombatModifierRow, LandCombatProgressRow,
-    LandCombatSideRow, LandEquipmentLoss, LandSideLosses, Recorded::Value, Retired,
+    CombatModifierValue, LandCombatDivisionModifierRow, LandCombatModifierRow,
+    LandCombatProgressRow, LandCombatSideRow, LandEquipmentLoss, LandSideLosses, Recorded::Value,
+    Retired,
 };
 
 const INDICATOR: usize = 0x78;
@@ -37,7 +38,11 @@ pub(super) fn modifiers(game: &Game, battles: &[Battle]) -> Result<TableRows> {
     Ok(TableRows::LandCombatModifiers(rows))
 }
 
-pub(super) fn division_modifiers(game: &Game, battles: &[Battle], roster_recorded: bool) -> Result<TableRows> {
+pub(super) fn division_modifiers(
+    game: &Game,
+    battles: &[Battle],
+    roster_recorded: bool,
+) -> Result<TableRows> {
     let mut rows = Vec::new();
     for battle in battles {
         let rosters = [&battle.row.attackers, &battle.row.defenders];
@@ -57,7 +62,6 @@ pub(super) fn division_modifiers(game: &Game, battles: &[Battle], roster_recorde
                     side: side as u8,
                     ordinal: ordinal as u32,
                     entries: modifiers,
-                    // LandCombatDivisions uses this same authenticated side and ordinal.
                     division: (!roster_recorded).then_some(division),
                 });
             }
@@ -68,14 +72,26 @@ pub(super) fn division_modifiers(game: &Game, battles: &[Battle], roster_recorde
 
 pub(super) fn side_losses(game: &Game, pointer: usize) -> Result<LandSideLosses> {
     let observer = pointer + STATS_OBSERVER;
-    game.check(observer, OBSERVER, "native combat loss observer type mismatch")?;
+    game.check(
+        observer,
+        OBSERVER,
+        "native combat loss observer type mismatch",
+    )?;
     let manpower = game.field(observer, cstats_observer::MANPOWER_LOSS)?;
     let mut equipment = Vec::new();
     game.inventory(
         observer + cstats_observer::EQUIPMENT_LOSSES,
-        |_, variant, amount_raw| equipment.push(LandEquipmentLoss { variant, amount_raw }),
+        |_, variant, amount_raw| {
+            equipment.push(LandEquipmentLoss {
+                variant,
+                amount_raw,
+            })
+        },
     )?;
-    Ok(LandSideLosses { manpower, equipment })
+    Ok(LandSideLosses {
+        manpower,
+        equipment,
+    })
 }
 
 pub(super) fn losses(game: &Game, battles: &[Battle]) -> Result<TableRows> {
@@ -103,7 +119,10 @@ pub(super) fn sides(game: &Game, state: usize, battles: &[Battle]) -> Result<Tab
         rows.push(LandCombatSideRow {
             combat: battle.row.id,
             indicator: game.field(battle.pointer, INDICATOR)?,
-            flags: [game.field(attacker, side::FLAGS)?, game.field(defender, side::FLAGS)?],
+            flags: [
+                game.field(attacker, side::FLAGS)?,
+                game.field(defender, side::FLAGS)?,
+            ],
             attacker_primary: country_set(game, attacker, side::COUNTRIES, countries)?,
             attacker_secondary: country_set(game, attacker, side::SECONDARY_COUNTRIES, countries)?,
             defender_primary: country_set(game, defender, side::COUNTRIES, countries)?,
@@ -113,7 +132,12 @@ pub(super) fn sides(game: &Game, state: usize, battles: &[Battle]) -> Result<Tab
     Ok(TableRows::LandCombatSides(rows))
 }
 
-pub(super) fn country_set(game: &Game, side: usize, offset: usize, countries: u32) -> Result<Vec<u32>> {
+pub(super) fn country_set(
+    game: &Game,
+    side: usize,
+    offset: usize,
+    countries: u32,
+) -> Result<Vec<u32>> {
     let header = Block::<20>(game.field(side, offset)?);
     let mut pointer = header.pointer(0)?;
     let tail = header.pointer(8)?;

@@ -3477,6 +3477,7 @@ dependencies = [
  "collector-logistics",
  "collector-memory",
  "collector-observers",
+ "collector-output",
  "collector-primitives",
  "collector-projection",
  "collector-slow-tables",
@@ -8501,8 +8502,10 @@ name = "recorder-linux"
 version = "0.1.0"
 dependencies = [
  "app-agent",
+ "collector-air-records",
  "collector-fuel-awards",
  "collector-output",
+ "collector-politics",
  "content-reader-layers",
  "engine-air-history",
  "engine-allocation",
@@ -8543,6 +8546,7 @@ dependencies = [
  "rayon",
  "recorder-derive",
  "recorder-derive-framework",
+ "recorder-oracle",
  "recorder-replay",
  "replay",
  "replay-capture-spool",
@@ -8648,6 +8652,7 @@ dependencies = [
  "replay",
  "replay-data",
  "replay-frame",
+ "replay-settings",
 ]
 
 [[package]]

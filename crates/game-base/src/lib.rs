@@ -2,6 +2,7 @@ pub mod air_participants;
 pub mod air_power;
 pub mod building_damage;
 pub mod calendar;
+pub mod command_owner;
 pub mod country_keys;
 pub mod designer_panels;
 pub mod equipment;

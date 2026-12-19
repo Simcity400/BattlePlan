@@ -1,11 +1,12 @@
 use super::super::{
-    ShipRow,
+    ShipRow, add, effective_terms,
     missions::{LEADER_MODIFIER, LOCAL, RANGE},
+    scalar,
 };
 use super::{Array, FreshTaskForceCounterEta, Game, Result, Rva, Task, cunit, task};
 use crate::native::game::modifiers::{COUNTRY_MODIFIERS, Modifiers};
 use engine_executable::modifier_keys as keys;
-use engine_native::{ctask_force::mission_layout as layout, modifier_accumulator};
+use engine_native::ctask_force::mission_layout as layout;
 use game_base::fixed5::{SCALE, fraction};
 use std::collections::HashMap;
 
@@ -26,12 +27,6 @@ pub(super) struct Reader<'a> {
     classes: HashMap<u64, Vec<u32>>,
     inputs: HashMap<usize, Terms>,
     ocean: Option<usize>,
-}
-
-fn add(terms: &mut Terms, values: Terms) {
-    for (term, value) in terms.iter_mut().zip(values) {
-        *term = term.wrapping_add(value);
-    }
 }
 
 fn fuel(body: &Task) -> Result<i64> {
@@ -65,25 +60,11 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn scalar(&self, address: usize, key: u32) -> Result<i64> {
-        let value = modifier_accumulator::lookup_at(self.game, address, key)?;
-        if !value.present {
-            return Ok(0);
-        }
-        Ok(self
-            .definitions?
-            .registered_operands(self.game, key)?
-            .effective(value.raw))
-    }
-
     fn terms(&mut self, address: usize) -> Result<Terms> {
         if let Some(values) = self.inputs.get(&address) {
             return Ok(*values);
         }
-        let mut values = [0; 3];
-        for (value, key) in values.iter_mut().zip(KEYS) {
-            *value = self.scalar(address, key)?;
-        }
+        let values = effective_terms(self.game, self.definitions?, address, &KEYS)?;
         self.inputs.insert(address, values);
         Ok(values)
     }
@@ -113,12 +94,18 @@ impl<'a> Reader<'a> {
         let mut terms = self.terms(country + COUNTRY_MODIFIERS)?;
         let province = body.pointer(cunit::LOCATION)?;
         if province != 0 {
-            let environment = self.game.ship_environment(self.state, province, &mut self.ocean)?;
+            let environment = self
+                .game
+                .ship_environment(self.state, province, &mut self.ocean)?;
             add(&mut terms, self.terrain(body, environment.terrain)?);
-            let adjustment = self
-                .scalar(country + COUNTRY_MODIFIERS, keys::NAVY_WEATHER_PENALTY)?
-                .wrapping_add(SCALE)
-                .clamp(0, SCALE);
+            let adjustment = scalar(
+                self.game,
+                self.definitions?,
+                country + COUNTRY_MODIFIERS,
+                keys::NAVY_WEATHER_PENALTY,
+            )?
+            .wrapping_add(SCALE)
+            .clamp(0, SCALE);
             let weather = self.terms(environment.weather)?;
             add(
                 &mut terms,
@@ -174,7 +161,9 @@ impl<'a> Reader<'a> {
         } else {
             country
         };
-        let factor = self.scalar(
+        let factor = scalar(
+            self.game,
+            self.definitions?,
             country + COUNTRY_MODIFIERS,
             keys::UNDERWAY_REPLENISHMENT_RANGE_FACTOR,
         )?;

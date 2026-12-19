@@ -1,9 +1,13 @@
-use super::{Array, Block, CLIENT, CLIENT_TYPE, CONTRACT, Country, Game, Result, Rva, TableRows, ledger};
+use super::{
+    Array, Block, CLIENT, CLIENT_TYPE, CONTRACT, Country, Game, Result, Rva, TableRows, ledger,
+};
 use engine_production::{cpurchase_contract as contract, market_contract_manager as manager};
-use replay_data::rows::{MarketContractRuntime, MarketContractTermsRow, MarketVariable, PurchaseContractRow};
+use replay_data::rows::{
+    MarketContractRuntime, MarketContractTermsRow, MarketVariable, PurchaseContractRow,
+};
 
-const REQUEST: Rva = Rva(0x4499208);
-const PENDING: usize = 0x60;
+pub(super) const REQUEST: Rva = Rva(0x4499208);
+pub(super) const PENDING: usize = 0x60;
 const DRAFT_PRICE_SENTINEL: usize = 0xb8;
 const CONVOYS_ASSIGNED: usize = 0x130;
 const CONVOYS_TOTAL: usize = 0x134;
@@ -15,7 +19,7 @@ const EFFICIENCY: usize = 0x1d8;
 const ROUTE_LOSSES: usize = 0x1e0;
 const DAYS: usize = 0x1e8;
 const FACTORY_PROGRESS: usize = 0x1f8;
-const EQUIPMENT_PROGRESS: usize = 0x200;
+pub(super) const EQUIPMENT_PROGRESS: usize = 0x200;
 const COLLECTED: usize = 0x208;
 const META_CIC: usize = 0x228;
 const META_CONVOYS: usize = 0x230;
@@ -23,7 +27,7 @@ const META_EFFICIENCY: usize = 0x238;
 const HISTORY_FACTORY: usize = 0x248;
 const HISTORY_EQUIPMENT: usize = 0x250;
 const HISTORY_COLLECTED: usize = 0x258;
-const COMPLETED: usize = 0x274;
+pub(super) const COMPLETED: usize = 0x274;
 const PERIOD_DAYS: usize = 0x280;
 const VARIABLES: usize = 0x2c8;
 
@@ -51,7 +55,10 @@ impl Game {
                 CLIENT_TYPE,
                 "native market convoy client type mismatch",
             )?;
-            for (country, offset) in [(seller, manager::CONTRACT_TABLE_A), (buyer, manager::CONTRACT_TABLE_B)] {
+            for (country, offset) in [
+                (seller, manager::CONTRACT_TABLE_A),
+                (buyer, manager::CONTRACT_TABLE_B),
+            ] {
                 let slot = self.market_slot(links, country)?;
                 if !countries.iter().any(|c| c.canonical_slot == slot) {
                     return Err("native contract party missing from country roster");
@@ -60,7 +67,13 @@ impl Game {
                     .array(manager, offset, manager::COUNTRY_VECTOR_STRIDE)?
                     .element(slot, manager::COUNTRY_VECTOR_STRIDE)
                     .ok_or("native contract party outside market index")?;
-                if self.pointers(list, 0)?.iter().filter(|&&p| p == address).count() != 1 {
+                if self
+                    .pointers(list, 0)?
+                    .iter()
+                    .filter(|&&p| p == address)
+                    .count()
+                    != 1
+                {
                     return Err("native contract directional membership missing or duplicated");
                 }
             }
@@ -139,7 +152,8 @@ impl Game {
             variables.sort_unstable_by(|left, right| left.name.cmp(&right.name));
             row.kind = 1;
             row.variables = variables.into();
-            row.variable_state = self.field(address + VARIABLES, engine_native::cvariables::SEED)?;
+            row.variable_state =
+                self.field(address + VARIABLES, engine_native::cvariables::SEED)?;
             row.runtime = self.market_runtime(address)?;
             rows.push(row);
         }

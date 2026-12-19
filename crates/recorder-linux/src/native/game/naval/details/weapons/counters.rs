@@ -4,10 +4,11 @@ use super::{
     HashMap, MODIFIER, Modifiers, Result, SHIP_CLASS, SHIP_TASK_FORCE, WEATHER_FACTOR, air, base,
     ccountry, cship, cunit, doctrine, location::TASK_MODIFIER, models, movement, visit_entries,
 };
-use crate::native::game::CURRENT_GAME;
+use crate::native::game::{
+    CURRENT_GAME,
+    naval::{add, effective_terms, scalar},
+};
 use engine_executable::modifier_keys as keys;
-use engine_native::modifier_accumulator;
-use engine_native_memory::modifier_cache::Value;
 use replay_data::rows::ShipCounterInputs;
 
 const VALID: usize = 0x8c;
@@ -32,8 +33,6 @@ struct Task {
     weather_adjustment: i64,
 }
 
-// One census shares task and class terms. A ship's own experience, medals and
-// criticals are still read separately even when two ships share a design.
 #[derive(Default)]
 pub(in crate::native::game::naval) struct Counters {
     task: Option<(usize, Result<Task>)>,
@@ -41,22 +40,6 @@ pub(in crate::native::game::naval) struct Counters {
     keys: doctrine::Keys,
     definitions: Option<Modifiers>,
     ocean: Option<usize>,
-}
-
-fn add(total: &mut Values, values: Values) {
-    for (term, value) in total.iter_mut().zip(values) {
-        *term = term.wrapping_add(value);
-    }
-}
-
-fn scalar(game: &Game, definitions: Modifiers, address: usize, key: u32) -> Result<i64> {
-    let value = modifier_accumulator::lookup_at(game, address, key)?;
-    if !value.present {
-        return Ok(0);
-    }
-    Ok(definitions
-        .registered_operands(game, key)?
-        .effective(value.raw))
 }
 
 fn doctrine_ratio(numerator: i64, denominator: i64, bonus: i64) -> Result<i64> {
@@ -156,8 +139,6 @@ impl Counters {
                 .push(values.map(|value| value.wrapping_mul(count).wrapping_mul(SCALE) / SCALE));
             Ok(())
         })?;
-        // Scale and round each critical separately, including every critical's
-        // contribution to the effect factor before applying the first one.
         add(&mut total, task.support);
         let scale = contributions
             .iter()
@@ -188,16 +169,7 @@ impl Counters {
         if let Some(values) = self.values.get(&address) {
             return Ok(*values);
         }
-        let mut raw = [Value::default(); 4];
-        modifier_accumulator::lookup_many_at(game, address, &KEYS, &mut raw)?;
-        let mut values = [0; 4];
-        for (index, value) in raw.into_iter().enumerate() {
-            if value.present {
-                values[index] = definitions
-                    .registered_operands(game, KEYS[index])?
-                    .effective(value.raw);
-            }
-        }
+        let values = effective_terms(game, definitions, address, &KEYS)?;
         self.values.insert(address, values);
         Ok(values)
     }

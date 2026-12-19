@@ -602,7 +602,7 @@ fn developer() -> Vec<Command> {
     vec![
         record,
         dev("dev detach", "Asks a standalone recorder writing into --out to stop and save.", UNSTABLE, "dev detach --out C:\\captures\\run1"),
-        dev("dev refresh", "Asks a standalone recorder writing into --out to refresh its content.", UNSTABLE, "dev refresh --out C:\\captures\\run1"),
+        dev("dev refresh", "Asks the recorder writing into --out to read every scheduled table on the next game hour.", UNSTABLE, "dev refresh --out C:\\captures\\run1"),
         dev("dev finalize", "Finalizes a standalone session's spool into recordings in --out.", UNSTABLE, "dev finalize C:\\captures\\run1\\session-7 --out C:\\captures\\run1"),
         dev("dev inspect", "Prints a recording's header, identity, sessions and runs. Use --coverage for hourly table coverage as JSON lines or --characters with --hour and --branch for characters.", UNSTABLE, "dev inspect spain.battleplan"),
         dev("dev commands", "Prints the player commands a recording holds.", UNSTABLE, "dev commands spain.battleplan"),

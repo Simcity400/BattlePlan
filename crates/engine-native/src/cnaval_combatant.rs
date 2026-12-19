@@ -143,7 +143,7 @@ pub fn member(
     read_member(memory, engine_sites::at(base, cfex_member::VTABLE_RVA), pointer, group, combat, side)
 }
 
-pub(super) fn read_member(
+pub fn read_member(
     memory: &impl Memory,
     expected: Option<usize>,
     pointer: usize,

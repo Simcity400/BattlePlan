@@ -45,10 +45,9 @@ pub(crate) struct Record {
 
 pub(crate) fn record(
     memory: &impl Memory,
-    base: usize,
+    expected: usize,
     pointer: usize,
 ) -> Result<Record, &'static str> {
-    let expected = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")?;
     let at = |offset| {
         pointer
             .checked_add(offset)

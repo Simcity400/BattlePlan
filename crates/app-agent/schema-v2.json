@@ -6698,7 +6698,7 @@
         ],
         "type": "object"
       },
-      "summary": "Asks a standalone recorder writing into --out to refresh its content.",
+      "summary": "Asks the recorder writing into --out to read every scheduled table on the next game hour.",
       "unstable": true
     },
     {

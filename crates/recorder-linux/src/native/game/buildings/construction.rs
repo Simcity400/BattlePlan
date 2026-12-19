@@ -36,13 +36,17 @@ const PROVINCE_BUILDINGS: usize = 0x1b0;
 
 type Line = Block<{ cgeneral_production_line::CREATED_DATE + 4 }>;
 
-struct Locations {
-    states: Array,
-    provinces: Array,
+pub(in crate::native::game) struct Locations {
+    pub(in crate::native::game) states: Array,
+    pub(in crate::native::game) provinces: Array,
 }
 
 impl Locations {
-    fn target(&self, game: &Game, status: usize) -> Result<(buildings::Identity, u32)> {
+    pub(in crate::native::game) fn target(
+        &self,
+        game: &Game,
+        status: usize,
+    ) -> Result<(buildings::Identity, u32)> {
         let header = Block::<{ buildings::COUNTRY + 4 }>::read(game, status)?;
         if header.pointer(0)? != game.site(BUILDING_STATUS)? {
             return Err("native construction building status type mismatch");

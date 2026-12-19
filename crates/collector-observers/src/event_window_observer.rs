@@ -48,27 +48,11 @@ impl Trace {
         if let Some(reason) = self.refused {
             return Err(reason);
         }
-        Ok(if !self.past_ai {
-            if hidden {
-                WindowVerdict::HiddenOrAiControlled
-            } else {
-                WindowVerdict::AiControlled
-            }
-        } else if !self.past_viewer {
-            WindowVerdict::NotViewingCountry
-        } else if self.sender_excluded {
-            WindowVerdict::SenderExcluded
-        } else if let Some(restricted) = self.player_restricted {
-            restricted
-        } else if !self.new_instance {
-            WindowVerdict::ExistingInstance
-        } else if !self.open_test {
-            return Err(SECTION_INCOMPLETE);
-        } else if !self.requested {
-            WindowVerdict::AlreadyOpen
-        } else {
-            WindowVerdict::Requested
-        })
+        WindowVerdict::control(self.past_ai, hidden)
+            .or_else(|| WindowVerdict::viewer(self.past_viewer, self.sender_excluded))
+            .or_else(|| WindowVerdict::player(self.player_restricted, self.new_instance))
+            .or_else(|| self.open_test.then(|| WindowVerdict::open(self.requested)))
+            .ok_or(SECTION_INCOMPLETE)
     }
 }
 
@@ -118,22 +102,22 @@ pub fn player_restriction(
     memory: &impl Memory,
     event: usize,
 ) -> Result<Option<WindowVerdict>, &'static str> {
-    if field::<u8>(memory, event, cevent::MAJOR)? == 0 {
-        return Ok(Some(WindowVerdict::PlayerRestrictedNotMajor));
-    }
-    let count = field::<i32>(memory, event, cevent::OPTION_COUNT)?;
-    let options = field::<u64>(memory, event, cevent::OPTIONS)? as usize;
-    for ordinal in 0..count.max(0) as usize {
-        let option = ordinal
-            .checked_mul(8)
-            .and_then(|offset| options.checked_add(offset))
-            .ok_or("event window option address overflow")?;
-        let option = field::<u64>(memory, option, 0)? as usize;
-        if field::<i32>(memory, option, cevent::OPTION_TRIGGER_COUNT)? != 0 {
-            return Ok(Some(WindowVerdict::PlayerRestrictedOptionTrigger));
+    let major = field::<u8>(memory, event, cevent::MAJOR)? != 0;
+    WindowVerdict::player_restriction(major, || {
+        let count = field::<i32>(memory, event, cevent::OPTION_COUNT)?;
+        let options = field::<u64>(memory, event, cevent::OPTIONS)? as usize;
+        for ordinal in 0..count.max(0) as usize {
+            let option = ordinal
+                .checked_mul(8)
+                .and_then(|offset| options.checked_add(offset))
+                .ok_or("event window option address overflow")?;
+            let option = field::<u64>(memory, option, 0)? as usize;
+            if field::<i32>(memory, option, cevent::OPTION_TRIGGER_COUNT)? != 0 {
+                return Ok(true);
+            }
         }
-    }
-    Ok(None)
+        Ok(false)
+    })
 }
 
 unsafe extern "system-unwind" fn verdict_tap(registers: &Registers, index: usize) {

@@ -359,45 +359,55 @@ impl<M: Memory> Reader<'_, M> {
                 .checked_add(viewers.count as usize)
                 .ok_or("unit viewer demand overflow")?,
         )?;
-        let mut bytes = [0; ENTRY_BATCH * STRIDE];
-        for batch in 0..(viewers.count as usize).div_ceil(ENTRY_BATCH).max(1) {
-            let first = batch * ENTRY_BATCH;
-            let count = (viewers.count as usize - first).min(ENTRY_BATCH);
-            if count == 0 {
-                break;
-            }
-            match first_block.filter(|block| first == 0 && block.len() == count * STRIDE) {
-                Some(block) => bytes[..block.len()].copy_from_slice(block),
-                None => {
-                    let address = viewers
-                        .element(first as u32, STRIDE)
-                        .ok_or("unit viewer entry address overflow")?;
-                    if !read_slice(self.memory, address, &mut bytes[..count * STRIDE]) {
-                        return Err("unit viewer entry block unreadable");
-                    }
-                }
-            }
-            for (index, entry) in bytes[..count * STRIDE].chunks_exact(STRIDE).enumerate() {
-                if counter.len == output.len() {
-                    counter.unread_rows = counter
-                        .unread_rows
-                        .checked_add(1)
-                        .ok_or("unit viewer omitted count overflow")?;
-                    continue;
-                }
-                output[counter.len] = Row {
-                    unit: id,
-                    ordinal: (first + index) as u32,
-                    viewer: u32::from_le_bytes(
-                        entry[VIEWER..VIEWER + 4].try_into().expect("four bytes"),
-                    ),
-                    level: entry[LEVEL] as i8,
-                };
+        visit_entries(self.memory, id, viewers, first_block, |row| {
+            if counter.len == output.len() {
+                counter.unread_rows = counter
+                    .unread_rows
+                    .checked_add(1)
+                    .ok_or("unit viewer omitted count overflow")?;
+            } else {
+                output[counter.len] = row;
                 counter.len += 1;
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
+}
+
+pub fn visit_entries(
+    memory: &impl Memory,
+    unit: u64,
+    viewers: Array,
+    first_block: Option<&[u8]>,
+    mut visit: impl FnMut(Row) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let mut bytes = [0; ENTRY_BATCH * STRIDE];
+    for first in (0..viewers.count as usize).step_by(ENTRY_BATCH) {
+        let size = (viewers.count as usize - first).min(ENTRY_BATCH) * STRIDE;
+        let block = match first_block.filter(|block| first == 0 && block.len() == size) {
+            Some(block) => block,
+            None => {
+                let address = viewers
+                    .element(first as u32, STRIDE)
+                    .ok_or("unit viewer entry address overflow")?;
+                if !read_slice(memory, address, &mut bytes[..size]) {
+                    return Err("unit viewer entry block unreadable");
+                }
+                &bytes[..size]
+            }
+        };
+        for (index, entry) in block.chunks_exact(STRIDE).enumerate() {
+            visit(Row {
+                unit,
+                ordinal: (first + index) as u32,
+                viewer: u32::from_le_bytes(
+                    entry[VIEWER..VIEWER + 4].try_into().expect("four bytes"),
+                ),
+                level: entry[LEVEL] as i8,
+            })?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -36,6 +36,7 @@ const INSTANCE_SIZE: usize = APPLIED_BONUS_IDS + 16;
 
 #[derive(Default)]
 pub(in crate::native) struct ResearchHistory {
+    pub(super) shared_counter: Option<u32>,
     pub(super) lexical_max: Option<u32>,
     research: Vec<Arc<Research>>,
     pub(super) projects: Vec<Arc<super::projects::Pool>>,

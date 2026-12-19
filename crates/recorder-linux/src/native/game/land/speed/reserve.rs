@@ -1,7 +1,8 @@
 use super::{
-    Army, Array, CONTROLLER, CONTROLLER_AREA, COUNTRY_MODIFIERS, Context, Country, Game, HashMap, PROVINCE_STATE,
-    Result, STATE, STATE_ID, STRATEGIC_REGION, carmy, ccountry::MovementRelation, cgame_state, cstate, entries, keys,
-    modifier_accumulator, templates, transport::Transport, words,
+    Army, Array, CONTROLLER, CONTROLLER_AREA, COUNTRY_MODIFIERS, Context, Country, Game, HashMap,
+    PROVINCE_STATE, Result, STATE, STATE_ID, STRATEGIC_REGION, carmy, ccountry::MovementRelation,
+    cgame_state, cstate, entries, keys, modifier_accumulator, templates, transport::Transport,
+    words,
 };
 use crate::native::game::{
     StateBody,
@@ -10,9 +11,12 @@ use crate::native::game::{
     modifiers::Modifiers,
 };
 use engine_native::{crelation, csub_unit_definition};
-use engine_native_land::land_reinforcement_inputs::{AcclimatizationTerm, ContextRow, ModifierTerm, SupplyTerm, speed};
+use engine_native_land::land_reinforcement_inputs::{
+    AcclimatizationTerm, ContextRow, ModifierTerm, SupplyTerm, speed,
+};
 use engine_native_parts::{
-    acclimatization_data as data, acclimatization_entry as entry, cdiplomacy_status_layout as diplomacy,
+    acclimatization_data as data, acclimatization_entry as entry,
+    cdiplomacy_status_layout as diplomacy,
 };
 use engine_sites::{FixedToken, Rva};
 use replay_data::rows::MovementDefines;
@@ -79,11 +83,12 @@ impl<'a> Reinforcement<'a> {
             let transport = self
                 .transport
                 .get_or_insert_with(|| Transport::new(&self.world, self.definitions));
-            let inputs =
-                transport
-                    .as_mut()
-                    .map_err(|reason| *reason)?
-                    .inputs(&self.world, logical_owner, id, base_speed)?;
+            let inputs = transport.as_mut().map_err(|reason| *reason)?.inputs(
+                &self.world,
+                logical_owner,
+                id,
+                base_speed,
+            )?;
             return speed::speed_share(base_speed, inputs.factor(), self.slowest);
         }
         let mut row = ContextRow::default();
@@ -161,7 +166,12 @@ impl<'a> Reinforcement<'a> {
             game.check(state, STATE, "native reserve state type mismatch")?;
             row.ids[2] = game.field(state, STATE_ID)?;
             let controller = game.field(state, cstate::CONTROLLER)?;
-            row.flags[6] = match game.movement_relation(self.world.state, self.world.links, owner, controller)? {
+            row.flags[6] = match game.movement_relation(
+                self.world.state,
+                self.world.links,
+                owner,
+                controller,
+            )? {
                 MovementRelation::Friendly => 1,
                 MovementRelation::Enemy => 2,
                 MovementRelation::Neither => 0,
@@ -207,10 +217,12 @@ impl<'a> Reinforcement<'a> {
 
     fn route(&self, body: &Army, state: usize, owner: u32, row: &mut ContextRow) -> Result<usize> {
         let game = self.world.game;
-        let path =
-            Array::from_header(body.field(cunit::ORDINARY_ROUTE_DATA)?, 4).ok_or("native reserve route invalid")?;
+        let path = Array::from_header(body.field(cunit::ORDINARY_ROUTE_DATA)?, 4)
+            .ok_or("native reserve route invalid")?;
         let path = words(game, path)?;
-        let Some(&first) = path.first() else { return Ok(state) };
+        let Some(&first) = path.first() else {
+            return Ok(state);
+        };
         let province = |id| {
             let slot = self
                 .provinces
@@ -226,10 +238,15 @@ impl<'a> Reinforcement<'a> {
         let destination = province(path[path.len() - 1])?;
         let controller = game.field::<i32>(destination, CONTROLLER)?;
         if controller > 0
-            && self.world.country(controller as u32)?.canonical_slot != self.world.country(owner)?.canonical_slot
+            && self.world.country(controller as u32)?.canonical_slot
+                != self.world.country(owner)?.canonical_slot
         {
-            let relation =
-                game.movement_relation_pointer(self.world.state, self.world.links, controller as u32, owner)?;
+            let relation = game.movement_relation_pointer(
+                self.world.state,
+                self.world.links,
+                controller as u32,
+                owner,
+            )?;
             row.flags[5] = u8::from(game.movement_war(relation)?);
         }
         game.pointer(province(first)?, PROVINCE_STATE)
@@ -240,7 +257,11 @@ impl<'a> Reinforcement<'a> {
             return Ok(());
         }
         let game = self.world.game;
-        game.check(state, STATE, "native reserve infrastructure state type mismatch")?;
+        game.check(
+            state,
+            STATE,
+            "native reserve infrastructure state type mismatch",
+        )?;
         let body = StateBody::read(game, state)?;
         let infrastructure = game.infrastructure()?;
         let building = infrastructure.movement.building(game, state, &body)?;
@@ -255,7 +276,13 @@ impl<'a> Reinforcement<'a> {
         Ok(())
     }
 
-    fn air(&self, owner: u32, region: usize, stats: &movement::Stats, row: &mut ContextRow) -> Result<()> {
+    fn air(
+        &self,
+        owner: u32,
+        region: usize,
+        stats: &movement::Stats,
+        row: &mut ContextRow,
+    ) -> Result<()> {
         let game = self.world.game;
         let owner = self.world.country(owner)?;
         let diplomacy = game.diplomacy(owner.pointer)?;
@@ -278,7 +305,10 @@ impl<'a> Reinforcement<'a> {
         if power[1] > 0 {
             let s = &mut row.scalar_values;
             s[16] = stats.field(movement::subunit_stat(AIR_DEFENSE))?;
-            s[17] = self.defines.air_speed.ok_or("native reinforcement air speed missing")?;
+            s[17] = self
+                .defines
+                .air_speed
+                .ok_or("native reinforcement air speed missing")?;
             if s[16] != 0 {
                 s[18] = self
                     .defines
@@ -293,7 +323,11 @@ impl<'a> Reinforcement<'a> {
         Ok(())
     }
 
-    fn acclimatization(&self, body: &Army, row: &mut ContextRow) -> Result<Vec<AcclimatizationTerm>> {
+    fn acclimatization(
+        &self,
+        body: &Army,
+        row: &mut ContextRow,
+    ) -> Result<Vec<AcclimatizationTerm>> {
         let base = carmy::ACCLIMATIZATION;
         let active = body.pointer(base + data::ACTIVE)?;
         if active == 0 {
@@ -362,7 +396,11 @@ impl<'a> Reinforcement<'a> {
                     .ok_or("native reinforcement supply scale missing")?;
             }
         }
-        let counts = game.array(template, template::SUBUNIT_COUNTS, template::SUBUNIT_COUNT_STRIDE)?;
+        let counts = game.array(
+            template,
+            template::SUBUNIT_COUNTS,
+            template::SUBUNIT_COUNT_STRIDE,
+        )?;
         entries::<{ template::SUBUNIT_COUNT_STRIDE }, _>(game, counts, |item| {
             let unit = item.pointer(0)?;
             game.check(unit, SUBUNIT, "native reserve subunit mismatch")?;

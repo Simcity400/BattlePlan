@@ -2,10 +2,14 @@ mod counters;
 mod plans;
 
 use super::{Game, Recorded, Result, Rva, Snapshot, TableId, TableRows, ctheatre, status::Status};
-use engine_native::{corder_instance, corders_group as group, corders_group_member as member, cunit_leader};
+use engine_native::{
+    corder_instance, corders_group as group, corders_group_member as member, cunit_leader,
+};
 use engine_native_memory::walk::Outcome;
+use engine_native_parts::ctheater_group;
 use replay_data::rows::{
-    ArmyGroupMemberRow, ArmyOrderRow, LandTheatreGroupRow, LandTheatreMemberRow, OrdersGroupMemberRow, OrdersGroupRow,
+    ArmyGroupMemberRow, ArmyOrderRow, LandTheatreGroupRow, LandTheatreMemberRow,
+    OrdersGroupMemberRow, OrdersGroupRow,
 };
 
 const GROUP: Rva = Rva(0x4484268);
@@ -14,16 +18,11 @@ const THEATRE_GROUP: Rva = Rva(0x448bb60);
 pub(super) const ARMY_LEADER: Rva = Rva(0x43eb9a8);
 pub(super) const ORDER: Rva = Rva(0x4480020);
 const ARMY_GROUP_CHILDREN: usize = 0x228;
-const THEATRE_GROUP_TYPE: u32 = 68;
-const GROUP_THEATRE: usize = 0x18;
-const GROUP_PRIORITY: usize = 0x20;
-const GROUP_NAME: usize = 0x28;
-const GROUP_MEMBERS: usize = 0x48;
 const CONTROLLER_AREA: Rva = Rva(0x4424690);
 
 #[derive(Default)]
 pub(super) struct Orders {
-    theatres: Vec<(u64, usize)>,
+    pub(super) volunteer_theatres: Vec<(u64, usize)>,
     roots: Vec<group::Root>,
     groups: Vec<OrdersGroupRow>,
     members: Vec<OrdersGroupMemberRow>,
@@ -66,8 +65,14 @@ impl Game {
     ) -> Result<Vec<ArmyOrderRow>> {
         let mut rows = Vec::new();
         let mut geometry = Vec::new();
-        let walk =
-            corder_instance::walk_native_orders(self, self.site(ORDER)?, roots, &mut rows, &mut geometry, visits);
+        let walk = corder_instance::walk_native_orders(
+            self,
+            self.site(ORDER)?,
+            roots,
+            &mut rows,
+            &mut geometry,
+            visits,
+        );
         let count = match walk.outcome {
             Outcome::Rows { len } => len,
             Outcome::Unavailable { reason } => return Err(reason),
@@ -83,7 +88,8 @@ impl Game {
                 active: row.active,
                 paradrop_target: row.paradrop_target,
                 path: geometry[row.path_start..row.path_start + row.path_len].to_vec(),
-                target_states: geometry[row.target_start..row.target_start + row.target_len].to_vec(),
+                target_states: geometry[row.target_start..row.target_start + row.target_len]
+                    .to_vec(),
             })
             .collect())
     }
@@ -91,25 +97,31 @@ impl Game {
 
 impl Orders {
     pub(super) fn theatre(&mut self, game: &Game, theatre: usize, id: u64) -> Result<()> {
-        self.theatres.push((id, theatre));
         for (ordinal, pointer) in game
             .pointers(theatre, ctheatre::THEATER_GROUP_DATA)?
             .into_iter()
             .enumerate()
         {
-            let group_id = game.reference(pointer, THEATRE_GROUP, THEATRE_GROUP_TYPE)?;
-            if game.pointer(pointer, GROUP_THEATRE)? != theatre {
+            let group_id =
+                game.reference(pointer, THEATRE_GROUP, ctheater_group::REFERENCE_TYPE)?;
+            if game.pointer(pointer, ctheater_group::THEATRE)? != theatre {
                 return Err("native theatre group backlink mismatch");
             }
             self.theatre_groups.push(LandTheatreGroupRow {
                 id: group_id,
                 theatre: id,
                 ordinal: ordinal as u32,
-                priority: game.field(pointer, GROUP_PRIORITY)?,
-                name: game.text(pointer + GROUP_NAME)?,
+                priority: game.field(pointer, ctheater_group::PRIORITY)?,
+                name: game.text(pointer + ctheater_group::NAME)?,
             });
-            for (index, child) in game.pointers(pointer, GROUP_MEMBERS)?.into_iter().enumerate() {
-                if game.pointer(child, group::THEATER_GROUP)? != pointer {
+            for (index, child) in game
+                .pointers(pointer, ctheater_group::ORDERS_GROUP_DATA)?
+                .into_iter()
+                .enumerate()
+            {
+                if game.pointer(child, group::THEATER_GROUP)? != pointer
+                    || game.pointer(child, group::THEATRE)? != theatre
+                {
                     return Err("native theatre group member backlink mismatch");
                 }
                 self.theatre_members.push(LandTheatreMemberRow {
@@ -119,12 +131,17 @@ impl Orders {
                 });
             }
         }
-        for (offset, army) in [(ctheatre::ORDERS_GROUP_DATA, false), (ctheatre::ARMY_GROUP_DATA, true)] {
+        for (offset, army) in [
+            (ctheatre::ORDERS_GROUP_DATA, false),
+            (ctheatre::ARMY_GROUP_DATA, true),
+        ] {
             for (ordinal, pointer) in game.pointers(theatre, offset)?.into_iter().enumerate() {
                 let handle = game.orders_group(pointer)?;
                 let country = game.field(pointer, group::COUNTRY)?;
                 let is_army_group = game.field::<u8>(pointer, group::IS_ARMY_GROUP)?;
-                if is_army_group != u8::from(army) || game.pointer(pointer, group::THEATRE)? != theatre {
+                if is_army_group != u8::from(army)
+                    || game.pointer(pointer, group::THEATRE)? != theatre
+                {
                     return Err("native army group differs from theatre roster");
                 }
                 self.roots.push(group::Root {
@@ -142,18 +159,27 @@ impl Orders {
                     theater_group: game.reference(
                         game.pointer(pointer, group::THEATER_GROUP)?,
                         THEATRE_GROUP,
-                        THEATRE_GROUP_TYPE,
+                        ctheater_group::REFERENCE_TYPE,
                     )?,
-                    parent: game.reference(game.pointer(pointer, group::PARENT)?, ARMY_GROUP, group::REFERENCE_TYPE)?,
+                    parent: game.reference(
+                        game.pointer(pointer, group::PARENT)?,
+                        ARMY_GROUP,
+                        group::REFERENCE_TYPE,
+                    )?,
                     leader: game.reference(
                         game.pointer(pointer, group::LEADER)?,
                         ARMY_LEADER,
                         cunit_leader::REFERENCE_TYPE,
                     )?,
-                    hq_provider: game.member_unit(pointer, game.pointer(pointer, group::HQ_PROVIDER)?)?,
+                    hq_provider: game
+                        .member_unit(pointer, game.pointer(pointer, group::HQ_PROVIDER)?)?,
                     name: Recorded::Value(Some(game.text(pointer + group::NAME)?)),
                 });
-                for (index, member) in game.pointers(pointer, group::MEMBER_DATA)?.into_iter().enumerate() {
+                for (index, member) in game
+                    .pointers(pointer, group::MEMBER_DATA)?
+                    .into_iter()
+                    .enumerate()
+                {
                     self.members.push(OrdersGroupMemberRow {
                         group: handle,
                         ordinal: index as u32,
@@ -161,7 +187,11 @@ impl Orders {
                     });
                 }
                 if army {
-                    for (index, child) in game.pointers(pointer, ARMY_GROUP_CHILDREN)?.into_iter().enumerate() {
+                    for (index, child) in game
+                        .pointers(pointer, ARMY_GROUP_CHILDREN)?
+                        .into_iter()
+                        .enumerate()
+                    {
                         if game.pointer(child, group::PARENT)? != pointer {
                             return Err("native army group child backlink mismatch");
                         }
@@ -177,16 +207,29 @@ impl Orders {
         Ok(())
     }
 
-    pub(super) fn publish(mut self, game: &Game, snapshot: &mut Snapshot, status: &Status) -> plans::Transport {
+    pub(super) fn publish(
+        mut self,
+        game: &Game,
+        snapshot: &mut Snapshot,
+        status: &Status,
+    ) -> plans::Transport {
         self.groups.sort_unstable_by_key(|row| row.handle);
-        self.members.sort_unstable_by_key(|row| (row.group, row.ordinal));
-        self.children.sort_unstable_by_key(|row| (row.group, row.ordinal));
+        self.members
+            .sort_unstable_by_key(|row| (row.group, row.ordinal));
+        self.children
+            .sort_unstable_by_key(|row| (row.group, row.ordinal));
         self.theatre_groups.sort_unstable_by_key(|row| row.id);
         self.theatre_members
             .sort_unstable_by_key(|row| (row.theater_group, row.orders_group));
         let mut visits = Vec::new();
-        snapshot.record(TableId::TheatreAreas, counters::theatre_areas(game, &self.theatres));
-        snapshot.record(TableId::OrdersGroupCounterInputs, counters::groups(game, &self.roots));
+        snapshot.record(
+            TableId::TheatreAreas,
+            counters::theatre_areas(game, &self.volunteer_theatres),
+        );
+        snapshot.record(
+            TableId::OrdersGroupCounterInputs,
+            counters::groups(game, &self.roots),
+        );
         game.leader_portraits(&self.roots, snapshot);
         let orders = game.army_orders(&self.roots, &mut visits);
         let transport = plans::publish(

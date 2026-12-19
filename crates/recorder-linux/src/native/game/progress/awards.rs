@@ -80,7 +80,6 @@ impl FuelBatch {
                     && let Err(reason) =
                         pending.distribute(game, regs, &mut self.entries, &mut self.names)
                 {
-                    // One unreadable recipient breaks only its supplying country's window.
                     pending.refused = true;
                     eprintln!(
                         "Native fuel recipients for {} unavailable: {reason}",
@@ -162,8 +161,6 @@ impl Distribution {
         entries: &mut Vec<Entry>,
         names: &mut Vec<u8>,
     ) -> Result<()> {
-        // The three vectors hold (recipient, requested fuel) pairs. The game
-        // walks them in order, sharing R12's rounding phase across all three.
         const FRAME: usize = 0xa0;
         let address = (regs.rbp as usize)
             .checked_sub(FRAME)
@@ -314,8 +311,6 @@ impl Output {
             }
             None => Captured::from_entries(&mut self.cursor, batch.entries, batch.names)?,
         };
-        // CountryFuel is sampled daily. Advance the same 24-hour window as the
-        // Windows collector even on hours when the census is skipped.
         self.windows
             .assemble(frame.branch, frame.hour, &captured, &mut frame.tables)?;
         let index = TableId::FuelAwardRecipients.index();

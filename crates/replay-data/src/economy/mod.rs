@@ -19,6 +19,7 @@ mod industrial_organisations;
 pub use industrial_organisations::*;
 mod market;
 pub use market::*;
+pub mod market_events;
 mod production_modifier_rows;
 pub use production_modifier_rows::*;
 #[cfg(test)]

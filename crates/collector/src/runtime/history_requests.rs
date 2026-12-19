@@ -227,7 +227,7 @@ impl HistoryWorker {
                     stopped: Some(Arc::clone(&remote.stop)),
                     ..HistoryRequests::default()
                 };
-                let mut refresh_requests = super::RefreshRequests::default();
+                let mut refresh_requests = replay_capture_spool::refresh::Requests::default();
                 while !remote.stop.load(Ordering::Acquire) {
                     if let Err(error) = requests.poll_with(
                         &session,

@@ -1,9 +1,14 @@
 mod choices;
+mod decisions;
+#[cfg(target_arch = "x86_64")]
+mod dispatch;
 pub(super) use choices::Choice;
 pub(in crate::native) use choices::Choices;
+#[cfg(target_arch = "x86_64")]
+pub(super) use dispatch::Dispatch;
 
-use super::{Array, COUNTRY, Country, Game, ResearchHistory, Result, Rva, Snapshot};
 use super::politics::decisions::Decisions;
+use super::{Array, COUNTRY, CaptureHour, Country, Game, Result, Rva, Snapshot};
 use engine_events::{cevent_scope as scope, script_event_registry as registry};
 use engine_native::{ccountry, cgame_state};
 use replay_data::{
@@ -23,6 +28,7 @@ const DELAYED: usize = 0x1258;
 const DELAYED_EVENT: Rva = Rva(0x446eda0);
 const EVENT: Rva = Rva(0x446ee00);
 const EVENT_TOKEN: usize = 0x18;
+const OPTIONS: usize = 0x360;
 const SCOPE: Rva = Rva(0x446f0e0);
 const REGION: Rva = Rva(0x43a6f80);
 const REGION_ID: usize = 0x48;
@@ -30,10 +36,11 @@ const REGION_ID: usize = 0x48;
 #[derive(Default)]
 pub(super) struct History {
     timers: HashMap<usize, (u32, Definition, u32)>,
+    decisions: decisions::Labels,
     last: u32,
 }
 
-struct World<'a> {
+pub(super) struct World<'a> {
     game: &'a Game,
     countries: Array,
     links: Array,
@@ -45,20 +52,20 @@ impl Game {
         state: usize,
         countries: &[Country],
         links: Array,
-        hour: i32,
-        previous: Option<&ResearchHistory>,
+        capture: CaptureHour<'_>,
         snapshot: &mut Snapshot,
     ) {
-        // A baseline certifies the registries at this hour. Instantaneous
-        // dispatches between samples need separate observation.
+        let CaptureHour { hour, full, .. } = capture;
         let mut row = Row {
             read_hour: hour,
             coverage: EventFeedCoverage::Partial,
-            script_refusals: DECISION_FAMILY_REFUSALS,
             windows: Recorded::Value(EventWindows::default()),
             ..Row::default()
         };
-        let decisions = countries.iter().map(|&country| Decisions::read(self, links, country)).collect::<Vec<_>>();
+        let decisions = countries
+            .iter()
+            .map(|&country| Decisions::read(self, country))
+            .collect::<Vec<_>>();
         let history = &mut snapshot.research.feed;
         let result = self
             .array(state, cgame_state::COUNTRIES, 8)
@@ -69,11 +76,41 @@ impl Game {
                     links,
                 };
                 world.registries(state, &mut row)?;
-                let old = previous.map(|sample| &sample.feed);
+                let old = capture.previous.map(|sample| &sample.feed);
                 history.last = old.map_or(0, |old| old.last);
-                for &country in countries {
+                history.decisions.resume(old);
+                for (&country, status) in countries.iter().zip(&decisions) {
                     let target = world.owner(country.pointer, country.id)?;
-                    world.timers(country, target, old, history, &mut row)?;
+                    let begin = Position::of(&row);
+                    if let Err(reason) = world.timers(country, target, old, history, &mut row) {
+                        begin.restore(&mut row);
+                        let event = state_event(&row, target, Change::DelayedRefused);
+                        store(
+                            &mut row,
+                            event,
+                            event.script.unwrap(),
+                            reason.as_bytes(),
+                            &[],
+                        )?;
+                    }
+                    let begin = Position::of(&row);
+                    let result = status
+                        .as_ref()
+                        .map_err(|&reason| reason)
+                        .and_then(|status| {
+                            world.decision_baseline(
+                                country,
+                                target,
+                                status,
+                                old,
+                                &mut history.decisions,
+                                &mut row,
+                            )
+                        });
+                    if let Err(reason) = result {
+                        begin.restore(&mut row);
+                        decisions::refuse(&mut row, target, reason)?;
+                    }
                 }
                 Ok(())
             });
@@ -82,13 +119,44 @@ impl Game {
             row.script_scopes.clear();
             row.script_tokens.clear();
             row.failure = Some(reason.as_bytes().to_vec());
+            row.script_refusals = DECISION_FAMILY_REFUSALS;
         }
-        Decisions::publish(decisions, hour, previous.is_none(), snapshot);
+        Decisions::publish(self, state, links, decisions, hour, full, snapshot);
         snapshot.tables.push(TableRows::EventFeedHistory(vec![row]));
     }
 }
 
-impl World<'_> {
+struct Position {
+    events: usize,
+    tokens: usize,
+    scopes: usize,
+}
+
+impl Position {
+    fn of(row: &Row) -> Self {
+        Self {
+            events: row.events.len(),
+            tokens: row.script_tokens.len(),
+            scopes: row.script_scopes.len(),
+        }
+    }
+
+    fn restore(self, row: &mut Row) {
+        row.events.truncate(self.events);
+        row.script_tokens.truncate(self.tokens);
+        row.script_scopes.truncate(self.scopes);
+    }
+}
+
+impl<'a> World<'a> {
+    pub(super) fn read(game: &'a Game, state: usize) -> Result<Self> {
+        Ok(Self {
+            game,
+            countries: game.array(state, cgame_state::COUNTRIES, 8)?,
+            links: game.array(state, cgame_state::COUNTRY_LINKS, 4)?,
+        })
+    }
+
     fn owner(&self, pointer: usize, reference: u32) -> Result<Identity> {
         self.game
             .check(pointer, COUNTRY, "native event country type mismatch")?;
@@ -99,7 +167,7 @@ impl World<'_> {
         })
     }
 
-    fn country(&self, reference: u32) -> Result<(Identity, usize)> {
+    pub(super) fn country(&self, reference: u32) -> Result<(Identity, usize)> {
         let slot = |id| {
             self.game.field::<u32>(
                 self.links
@@ -145,14 +213,21 @@ impl World<'_> {
 
     fn scopes(&self, root: usize) -> Result<Vec<Scope>> {
         let layout = scope::Layout {
-            scope: Some(self.game.site(SCOPE)?),
-            region: Some(self.game.site(REGION)?),
+            scope: SCOPE,
+            region: REGION,
             region_id: REGION_ID,
         };
         let mut nodes = vec![scope::Node::default(); 4];
         loop {
             let mut index = vec![scope::IndexSlot::default(); nodes.len() * 2];
-            let graph = scope::copy_graph_with(self.game, layout, root, &mut nodes, &mut index);
+            let graph = scope::copy_graph_with(
+                self.game,
+                layout,
+                |key| self.game.image.at(key),
+                root,
+                &mut nodes,
+                &mut index,
+            );
             if graph.required > nodes.len() {
                 nodes.resize(nodes.len() * 2, scope::Node::default());
                 continue;

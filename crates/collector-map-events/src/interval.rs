@@ -79,24 +79,13 @@ pub unsafe fn seal(hour: i32, world: Option<u64>) -> Interval {
                 all.insert(Fault::Read);
                 all
             });
-        for (applies, fault) in [
-            (!installed, Fault::Unavailable),
-            (!enabled, Fault::Disabled),
-            (start, Fault::ObservationStart),
-            (lost, Fault::OutputLost),
-            (in_flight, Fault::InFlight),
-        ] {
-            if applies {
-                faults.insert(fault);
-            }
+        if lost {
+            faults.insert(Fault::OutputLost);
         }
-        MapEventFamilyHealth {
-            installed,
-            enabled,
-            complete: enabled && faults.is_empty(),
-            faults,
-            missed: hooks::missed(family),
+        if in_flight {
+            faults.insert(Fault::InFlight);
         }
+        MapEventFamilyHealth::for_interval(installed, enabled, start, faults, hooks::missed(family))
     });
     let from_hour = if SEALED.swap(true, Ordering::SeqCst) && !start {
         HOUR.load(Ordering::SeqCst).min(hour)

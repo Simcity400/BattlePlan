@@ -1,7 +1,8 @@
 use super::{Division, DivisionRetreatBanRow, Game, Result, Rules, Rva, cunit, group, keys};
 use crate::native::game::land::orders::{ARMY_LEADER, ORDER};
 use engine_native::{
-    carmy_leader, corder_instance as order, corders_group_member as member, cunit_leader, modifier_accumulator,
+    carmy_leader, corder_instance as order, corders_group_member as member, cunit_leader,
+    modifier_accumulator,
 };
 use engine_native_memory::modifier_cache::Value;
 use std::collections::{HashMap, HashSet};
@@ -33,11 +34,21 @@ impl Commander {
         }
         let handle = game.reference(leader, ARMY_LEADER, cunit_leader::REFERENCE_TYPE)?;
         let modifier = leader + offset;
-        game.check(modifier, MODIFIER, "native army leader modifier type mismatch")?;
+        game.check(
+            modifier,
+            MODIFIER,
+            "native army leader modifier type mismatch",
+        )?;
         let accumulator = modifier + carmy_leader::MODIFIER_ACCUMULATOR;
         let mut values = [Value::default(); 6];
-        modifier_accumulator::lookup_many_at(game, accumulator, &carmy_leader::MOVEMENT_MODIFIER_KEYS, &mut values)?;
-        let [speed, armour, supply, width, river, special] = values.map(|value| value.present.then_some(value.raw));
+        modifier_accumulator::lookup_many_at(
+            game,
+            accumulator,
+            &carmy_leader::MOVEMENT_MODIFIER_KEYS,
+            &mut values,
+        )?;
+        let [speed, armour, supply, width, river, special] =
+            values.map(|value| value.present.then_some(value.raw));
         let keys = [
             keys::COMBAT_ENTRENCHMENT,
             keys::CANNOT_RETREAT_WHILE_DEFENDING,
@@ -59,7 +70,11 @@ impl Commander {
             bans |= DivisionRetreatBanRow::ATTACKING;
         }
         Ok(Self {
-            source: Some((if offset == SEPARATE_HQ { 2 } else { 1 }, handle, accumulator)),
+            source: Some((
+                if offset == SEPARATE_HQ { 2 } else { 1 },
+                handle,
+                accumulator,
+            )),
             bans,
             dig_in: 100_000_i64.wrapping_add(effective(0)?),
             modifiers: [speed, armour, supply, river, special],
@@ -149,7 +164,11 @@ impl Assignments {
     }
 
     pub(super) fn primary_order(&self, pointer: usize, body: &super::Army) -> Result<usize> {
-        let root = self.primary.get(&(pointer + member::HOST_OFFSET)).copied().unwrap_or(0);
+        let root = self
+            .primary
+            .get(&(pointer + member::HOST_OFFSET))
+            .copied()
+            .unwrap_or(0);
         if body.field::<u8>(member::HOST_OFFSET + PRIMARY_ROOT_DIRTY)? == 0
             && body.pointer(member::HOST_OFFSET + PRIMARY_ROOT_CACHE)? != root
         {
@@ -160,7 +179,10 @@ impl Assignments {
 }
 
 impl Game {
-    pub(in crate::native::game::land) fn combat_leader_source(&self, pointer: usize) -> Result<Option<(usize, bool)>> {
+    pub(in crate::native::game::land) fn combat_leader_source(
+        &self,
+        pointer: usize,
+    ) -> Result<Option<(usize, bool)>> {
         let group = self.pointer(pointer, super::carmy::ORDERS_GROUP)?;
         if group == 0 {
             return Ok(None);
@@ -190,7 +212,11 @@ impl Game {
         separate: bool,
     ) -> Result<usize> {
         let pointer = leader + if separate { SEPARATE_HQ } else { ORDINARY };
-        self.check(pointer, MODIFIER, "native combat commander modifier mismatch")?;
+        self.check(
+            pointer,
+            MODIFIER,
+            "native combat commander modifier mismatch",
+        )?;
         Ok(pointer + carmy_leader::MODIFIER_ACCUMULATOR)
     }
 }

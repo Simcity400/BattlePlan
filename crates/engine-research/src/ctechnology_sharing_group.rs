@@ -73,8 +73,6 @@ pub fn walk_buffer(
     })
 }
 
-/// Both game builds use the same array layout. Resolve the build-specific
-/// group type and country roster only when the campaign has groups.
 pub fn walk_buffer_with<F>(
     memory: &impl Memory,
     game_state: usize,

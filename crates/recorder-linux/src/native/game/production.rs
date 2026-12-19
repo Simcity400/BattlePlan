@@ -18,7 +18,10 @@ use engine_production::production_modifiers::Context;
 use engine_sites::Rva;
 use replay_data::{
     cadence,
-    rows::{CivilianFactorySinks, ProductionLineModifiersRow, ProductionLineRow, TableId, TableRows, printed_tree},
+    rows::{
+        CivilianFactorySinks, ProductionLineModifiersRow, ProductionLineRow, TableId, TableRows,
+        printed_tree,
+    },
 };
 
 pub(super) const MILITARY: Rva = Rva(0x449afd0);
@@ -41,7 +44,12 @@ const NAVAL_LIMIT: usize = 0x600;
 type Line = Block<{ line::CONVERSION + 1 }>;
 
 impl Game {
-    pub(super) fn factory_sinks(&self, country: Country, manager: usize, row: &FactoryRow) -> CivilianFactorySinks {
+    pub(super) fn factory_sinks(
+        &self,
+        country: Country,
+        manager: usize,
+        row: &FactoryRow,
+    ) -> CivilianFactorySinks {
         let mut sinks = CivilianFactorySinks::default();
         if row.special_projects > 0 {
             let sources = self
@@ -49,7 +57,9 @@ impl Game {
                     country.pointer + COUNTRY_MODIFIERS,
                     [modifier_keys::CIVILIAN_FACTORY_USE],
                 )
-                .and_then(|[nodes]| printed_tree(&nodes).map_err(|_| "invalid native national project tree"));
+                .and_then(|[nodes]| {
+                    printed_tree(&nodes).map_err(|_| "invalid native national project tree")
+                });
             match sources {
                 Ok(nodes) => sinks.projects = nodes,
                 Err(reason) => sinks.projects_failure = reason.as_bytes().to_vec(),
@@ -64,10 +74,18 @@ impl Game {
         sinks
     }
 
-    pub(super) fn production(&self, sources: &[(u32, usize)], hour: i32, full: bool, snapshot: &mut Snapshot) {
+    pub(super) fn production(
+        &self,
+        sources: &[(u32, usize)],
+        hour: i32,
+        full: bool,
+        snapshot: &mut Snapshot,
+    ) {
         self.deployments(sources, hour, full, snapshot);
         self.subunits(sources, hour, full, snapshot);
-        snapshot.scheduled(TableId::ProductionLicenses, hour, full, || self.licenses(sources));
+        snapshot.scheduled(TableId::ProductionLicenses, hour, full, || {
+            self.licenses(sources)
+        });
         snapshot.scheduled(TableId::ProductionLicenseRecords, hour, full, || {
             self.license_records(sources)
         });
@@ -81,7 +99,11 @@ impl Game {
         });
         let mut modifiers = Vec::new();
         let lines = if cadence::should_walk(TableId::ProductionLines, hour, full) {
-            self.production_lines(sources, context.as_ref().map_err(|&reason| reason), &mut modifiers)
+            self.production_lines(
+                sources,
+                context.as_ref().map_err(|&reason| reason),
+                &mut modifiers,
+            )
         } else {
             Err(cadence::SKIPPED_REASON)
         };
@@ -110,7 +132,11 @@ impl Game {
         };
         let mut equipment = self.pointer(variant, DEFINITION)?;
         for archetype in [false, true] {
-            self.check(equipment, EQUIPMENT_TYPE, "native production equipment type mismatch")?;
+            self.check(
+                equipment,
+                EQUIPMENT_TYPE,
+                "native production equipment type mismatch",
+            )?;
             let limit = Block::<8>(self.field(equipment, offset)?);
             if limit.0[4] != 0 {
                 return limit.field(0);
@@ -157,14 +183,9 @@ impl Game {
                 let variant = self.variant(design)?;
                 let max_factories = self.factory_limit(design, kind)?;
                 let active_factories = body.field::<i32>(ACTIVE_FACTORIES)?;
-                let factory_array = Array::from_header(body.field(line::FACTORY_EFFICIENCIES)?, 8)
-                    .ok_or("invalid native factory efficiencies")?;
-                let efficiencies = entries::<8, _>(self, factory_array, |value| value.field::<i64>(0))?;
-                let count = active_factories.min(max_factories).max(0);
-                let active = efficiencies
-                    .get(..count as usize)
-                    .ok_or("native production line efficiency array shorter than its factories")?;
-                let sum = active.iter().fold(0_u64, |sum, &value| sum.wrapping_add(value as u64));
+                let header = body.field(line::FACTORY_EFFICIENCIES)?;
+                let count = active_factories.min(max_factories);
+                let sum = line::efficiency_sum(self, header, count)?;
                 let row = ProductionLineRow {
                     handle,
                     country,
@@ -181,8 +202,13 @@ impl Game {
                     amount: body.field(cproduction_line::AMOUNT)?,
                     produced_raw: Default::default(),
                 };
-                modifiers
-                    .push(context.and_then(|context| self.line_modifiers(context, &row, &body, design, efficiencies)));
+                modifiers.push(context.and_then(|context| {
+                    let factory_array = Array::from_header(header, 8)
+                        .ok_or("invalid native factory efficiencies")?;
+                    let efficiencies =
+                        entries::<8, _>(self, factory_array, |value| value.field::<i64>(0))?;
+                    self.line_modifiers(context, &row, &body, design, efficiencies)
+                }));
                 rows.push(row);
             }
         }

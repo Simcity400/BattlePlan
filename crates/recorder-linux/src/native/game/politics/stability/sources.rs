@@ -6,8 +6,8 @@ use super::super::{
 };
 use super::{Block, Country, CountrySources, Game, Result, TRACKED, TableRows, party};
 use engine_native::{
-    ccountry, cdynamic_modifier, cdynamic_modifier_container as container, cmodifier, dynamic_modifier_entry as entry,
-    modifier_accumulator,
+    ccountry, cdynamic_modifier, cdynamic_modifier_container as container, cmodifier,
+    dynamic_modifier_entry as entry, modifier_accumulator,
 };
 use engine_native_memory::cpdx_array::Array;
 use engine_native_parts::{ccountry_characters_layout::APPOINTED_ADVISORS, ccountry_leader_layout};
@@ -54,7 +54,8 @@ struct Candidate {
 
 impl Candidate {
     fn matches(&self, child: &Modifier) -> bool {
-        (self.identity.kind == Line::IDEA || self.modifier.text == child.text) && self.modifier.entries == child.entries
+        (self.identity.kind == Line::IDEA || self.modifier.text == child.text)
+            && self.modifier.entries == child.entries
     }
 }
 
@@ -63,7 +64,11 @@ impl Game {
         let mut data = Dynamic::default();
         for country in countries {
             let container = country.pointer + COUNTRY_DYNAMIC;
-            self.check(container, CONTAINER, "native dynamic modifier container type mismatch")?;
+            self.check(
+                container,
+                CONTAINER,
+                "native dynamic modifier container type mismatch",
+            )?;
             if self.pointer(container, container::COUNTRY)? != country.pointer {
                 return Err("native dynamic modifiers belong to another country");
             }
@@ -111,7 +116,11 @@ impl Game {
         Ok(data)
     }
 
-    pub(super) fn stability_lines(&self, countries: &[CountrySources], dynamic: &Dynamic) -> Result<TableRows> {
+    pub(super) fn stability_lines(
+        &self,
+        countries: &[CountrySources],
+        dynamic: &Dynamic,
+    ) -> Result<TableRows> {
         let mut rows = Vec::new();
         let database = self.pointer(self.site(STATIC_DATABASE)?, 0)?;
         for source in countries {
@@ -134,11 +143,15 @@ impl Game {
     fn stability_modifier(&self, pointer: usize, class: Rva) -> Result<Modifier> {
         self.check(pointer, class, "native stability modifier type mismatch")?;
         let mut entries = Vec::new();
-        modifier_accumulator::entries_at(self, pointer + cmodifier::ACCUMULATOR, &mut |key, value| {
-            if value != 0 {
-                entries.push((key, value));
-            }
-        })?;
+        modifier_accumulator::entries_at(
+            self,
+            pointer + cmodifier::ACCUMULATOR,
+            &mut |key, value| {
+                if value != 0 {
+                    entries.push((key, value));
+                }
+            },
+        )?;
         let text = self.text(pointer + cmodifier::DISPLAY_NAME)?;
         Ok(Modifier { entries, text })
     }
@@ -163,8 +176,13 @@ impl Game {
         let leaders = self.array(source.party, party::COUNTRY_LEADERS, 8)?;
         if leaders.count > 0 {
             let leader = self.pointer(leaders.data, 0)?;
-            self.check(leader, LEADER, "native stability country leader type mismatch")?;
-            let character = self.character_id(self.pointer(leader, ccountry_leader_layout::CHARACTER)?)?;
+            self.check(
+                leader,
+                LEADER,
+                "native stability country leader type mismatch",
+            )?;
+            let character =
+                self.character_id(self.pointer(leader, ccountry_leader_layout::CHARACTER)?)?;
             candidates.push(Candidate {
                 modifier: self.stability_modifier(leader + LEADER_MODIFIER, MODIFIER)?,
                 identity: Line {
@@ -175,7 +193,11 @@ impl Game {
             });
         }
         let group = self.pointer(source.party, party::IDEOLOGY_GROUP)?;
-        self.check(group, IDEOLOGY_GROUP, "native stability ideology group type mismatch")?;
+        self.check(
+            group,
+            IDEOLOGY_GROUP,
+            "native stability ideology group type mismatch",
+        )?;
         candidates.push(Candidate {
             modifier: self.stability_modifier(group + IDEOLOGY_GROUP_MODIFIER, MODIFIER)?,
             identity: Line {
@@ -208,7 +230,9 @@ impl Game {
                 });
             }
         }
-        let pride_sunk = self.field::<u8>(country, PRIDE_SUNK_ACTIVE).is_ok_and(|flag| flag != 0);
+        let pride_sunk = self
+            .field::<u8>(country, PRIDE_SUNK_ACTIVE)
+            .is_ok_and(|flag| flag != 0);
         for (offset, active) in [
             (ATTACHE_SENT, source.wars.attache),
             (AT_PEACE, !source.wars.has_enemies),
@@ -261,7 +285,10 @@ impl Game {
                 let total = values.entry(key).or_insert(0_i64);
                 *total = total.wrapping_add(value);
             }
-            let entries = values.into_iter().filter(|&(_, value)| value != 0).collect();
+            let entries = values
+                .into_iter()
+                .filter(|&(_, value)| value != 0)
+                .collect();
             candidates.push(Candidate {
                 modifier: Modifier { entries, text },
                 identity: Line {
@@ -274,9 +301,12 @@ impl Game {
     }
 }
 
-// Repeated identical modifiers can make the owner ambiguous. Attribute a line
-// only when both directions of the game's ordered source list agree.
-fn pair(country: u32, children: &[(u32, Modifier)], candidates: &[Candidate], rows: &mut Vec<Line>) {
+fn pair(
+    country: u32,
+    children: &[(u32, Modifier)],
+    candidates: &[Candidate],
+    rows: &mut Vec<Line>,
+) {
     let mut matches = Vec::with_capacity(children.len());
     let mut next = 0;
     for (_, child) in children {

@@ -1,6 +1,8 @@
 mod designs;
 
-use super::{Array, Block, EQUIPMENT_TYPE, Game, Result, Rva, Snapshot, TableId, TableRows, entries, status};
+use super::{
+    Array, Block, EQUIPMENT_TYPE, Game, Result, Rva, Snapshot, TableId, TableRows, entries, status,
+};
 use crate::native::game::{
     air::{SUBUNIT, SUBUNIT_INDEX},
     read_blocks,
@@ -9,8 +11,8 @@ use designs::Designs;
 use engine_deployment::{cdeployment_status as deployment, unit_bonuses as bonus};
 use engine_native::{cequipment_type, cequipment_variant, csub_unit_definition as definition};
 use replay_data::rows::{
-    CountryLocalSubunitRow, CountryUnitBonusRow, LocalSubunitRequirement, UnitBonusGrant, UnitBonusStat,
-    UnitBonusTarget,
+    CountryLocalSubunitRow, CountryUnitBonusRow, LocalSubunitRequirement, UnitBonusGrant,
+    UnitBonusStat, UnitBonusTarget,
 };
 
 const DATABASE: Rva = Rva(0x454db38);
@@ -52,13 +54,18 @@ impl Units {
             return Err("missing native subunit definition");
         }
         let requirements = vectors(game, &bodies, definition::ARCHETYPE_REQUIREMENTS_DATA)?;
-        Ok(Self { bodies, requirements })
+        Ok(Self {
+            bodies,
+            requirements,
+        })
     }
 }
 
-// A country owns a separate short vector per clone. Gather the entries across
-// clones in one syscall per batch, keeping the order within each vector.
-fn vectors<const N: usize>(game: &Game, bodies: &[Unit], offset: usize) -> Result<Vec<Vec<[u8; N]>>> {
+fn vectors<const N: usize>(
+    game: &Game,
+    bodies: &[Unit],
+    offset: usize,
+) -> Result<Vec<Vec<[u8; N]>>> {
     let mut rows = vec![Vec::new(); bodies.len()];
     let mut addresses = Vec::new();
     let mut owners = Vec::new();
@@ -69,9 +76,14 @@ fn vectors<const N: usize>(game: &Game, bodies: &[Unit], offset: usize) -> Resul
         })
     };
     for (ordinal, body) in bodies.iter().enumerate() {
-        let array = Array::from_header(body.field(offset)?, N).ok_or("invalid native subunit vector")?;
+        let array =
+            Array::from_header(body.field(offset)?, N).ok_or("invalid native subunit vector")?;
         for index in 0..array.count {
-            addresses.push(array.element(index, N).ok_or("invalid native subunit vector index")?);
+            addresses.push(
+                array
+                    .element(index, N)
+                    .ok_or("invalid native subunit vector index")?,
+            );
             owners.push(ordinal);
             if addresses.len() == libc::UIO_MAXIOV as usize {
                 gather(&addresses, &owners)?;
@@ -85,7 +97,13 @@ fn vectors<const N: usize>(game: &Game, bodies: &[Unit], offset: usize) -> Resul
 }
 
 impl Game {
-    pub(super) fn subunits(&self, sources: &[(u32, usize)], hour: i32, full: bool, snapshot: &mut Snapshot) {
+    pub(super) fn subunits(
+        &self,
+        sources: &[(u32, usize)],
+        hour: i32,
+        full: bool,
+        snapshot: &mut Snapshot,
+    ) {
         let managers = sources
             .iter()
             .map(|&(country, production)| {
@@ -108,21 +126,38 @@ impl Game {
         });
     }
 
-    fn local_subunits(&self, managers: &[(u32, usize)], designs: &mut Designs) -> Result<TableRows> {
+    fn local_subunits(
+        &self,
+        managers: &[(u32, usize)],
+        designs: &mut Designs,
+    ) -> Result<TableRows> {
         let database = self.pointer(self.site(DATABASE)?, 0)?;
-        self.check(database, DATABASE_TYPE, "native subunit database type mismatch")?;
+        self.check(
+            database,
+            DATABASE_TYPE,
+            "native subunit database type mismatch",
+        )?;
         let globals = self.slots(database, definition::DATABASE_VECTOR)?;
-        let baseline = Units::read(self, globals.get(1..).ok_or("empty native subunit database")?)?;
+        let baseline = Units::read(
+            self,
+            globals.get(1..).ok_or("empty native subunit database")?,
+        )?;
         designs.capture(self, 0, &baseline);
         let mut rows = Vec::new();
         for &(country, manager) in managers {
             let clones = self.pointers(manager, deployment::LOCAL_SUBUNITS)?;
             let local = Units::read(self, &clones)?;
             designs.capture(self, country, &local);
-            for ((pointer, body), own) in clones.into_iter().zip(&local.bodies).zip(local.requirements) {
+            for ((pointer, body), own) in clones
+                .into_iter()
+                .zip(&local.bodies)
+                .zip(local.requirements)
+            {
                 let token = body.field::<u32>(definition::TOKEN)?;
                 let index = body.field::<u32>(SUBUNIT_INDEX)? as usize;
-                let &global = globals.get(index).ok_or("native local subunit outside database")?;
+                let &global = globals
+                    .get(index)
+                    .ok_or("native local subunit outside database")?;
                 if index == 0
                     || pointer == global
                     || baseline.bodies[index - 1].field::<u32>(definition::TOKEN)? != token
@@ -189,7 +224,11 @@ impl Game {
                 for exact in self.pointers(payload, bonus::EXACT_TARGETS)? {
                     targets.push(self.bonus_target(exact, None)?);
                 }
-                let categories = self.array(payload, bonus::CATEGORY_TARGETS, bonus::CATEGORY_TARGET_STRIDE)?;
+                let categories = self.array(
+                    payload,
+                    bonus::CATEGORY_TARGETS,
+                    bonus::CATEGORY_TARGET_STRIDE,
+                )?;
                 targets.extend(entries::<{ bonus::CATEGORY_TARGET_STRIDE }, _>(
                     self,
                     categories,
@@ -222,7 +261,8 @@ impl Game {
     }
 
     fn bonus_target(&self, pointer: usize, category: Option<u32>) -> Result<UnitBonusTarget> {
-        let body = Block::<{ STATS + cequipment_variant::MAX_STAT_COUNT * 8 }>::read(self, pointer)?;
+        let body =
+            Block::<{ STATS + cequipment_variant::MAX_STAT_COUNT * 8 }>::read(self, pointer)?;
         let token = category.unwrap_or(body.field(definition::TOKEN)?);
         if body.pointer(0)? != self.site(SUBUNIT)? || token == 0 {
             return Err("native unit bonus target mismatch");
@@ -247,11 +287,12 @@ impl Game {
     }
 
     fn subunit_grants(&self, header: [u8; 16]) -> Result<Vec<UnitBonusGrant>> {
-        let grants =
-            Array::from_header(header, bonus::BATTALION_GRANT_STRIDE).ok_or("invalid native unit bonus grants")?;
+        let grants = Array::from_header(header, bonus::BATTALION_GRANT_STRIDE)
+            .ok_or("invalid native unit bonus grants")?;
         entries::<{ bonus::BATTALION_GRANT_STRIDE }, _>(self, grants, |grant| {
-            let entries_header = Array::from_header(grant.field(bonus::GRANT_STATS)?, bonus::GRANT_STAT_STRIDE)
-                .ok_or("invalid native unit bonus grant stats")?;
+            let entries_header =
+                Array::from_header(grant.field(bonus::GRANT_STATS)?, bonus::GRANT_STAT_STRIDE)
+                    .ok_or("invalid native unit bonus grant stats")?;
             let stats = entries::<{ bonus::GRANT_STAT_STRIDE }, _>(self, entries_header, |stat| {
                 let native = stat.field::<u32>(0)? as usize;
                 if native >= engine_sites::stat_count() {

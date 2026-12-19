@@ -119,19 +119,15 @@ impl Game {
                 return Err("native unit intel roster class mismatch");
             }
             let viewers = self.array(pointer, cunit::VIEWER_DATA, entry::STRIDE)?;
-            for ordinal in 0..viewers.count {
-                let address = viewers
-                    .element(ordinal, entry::STRIDE)
-                    .ok_or("invalid native unit viewer entry")?;
-                let body = Block::<{ entry::STRIDE }>::read(self, address)?;
+            entry::visit_entries(self, unit, viewers, None, |row| {
                 rows.push(UnitIntelRow {
-                    unit,
-                    ordinal,
-                    viewer: body.field(entry::VIEWER)?,
-                    level: body.field(entry::LEVEL)?,
+                    unit: row.unit,
+                    ordinal: row.ordinal,
+                    viewer: row.viewer,
+                    level: row.level,
                 });
-            }
-            Ok(())
+                Ok(())
+            })
         };
         for country in countries {
             for division in self.pointers(country.pointer, ccountry::DIVISIONS)? {

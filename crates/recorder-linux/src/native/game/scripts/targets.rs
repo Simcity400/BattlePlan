@@ -28,8 +28,10 @@ impl Game {
         let names_at = self.site(NAMES)?;
         let registry_header = self.field::<[u8; 16]>(registry_at, 0)?;
         let names_header = self.field::<[u8; 16]>(names_at, 0)?;
-        let registry = Array::from_header(registry_header, STRIDE).ok_or("invalid native saved event target array")?;
-        let names = Array::from_header(names_header, 32).ok_or("invalid native saved event target names")?;
+        let registry = Array::from_header(registry_header, STRIDE)
+            .ok_or("invalid native saved event target array")?;
+        let names = Array::from_header(names_header, 32)
+            .ok_or("invalid native saved event target names")?;
         if registry.count != 0 && names.count > u32::from(u16::MAX) + 1 {
             return Err("native saved event target name IDs have wrapped");
         }
@@ -97,7 +99,9 @@ impl Game {
                     0 => resolve_linux(self, &self.image, self.field(object, OPERATIVE)?)?,
                     pointer => Some(pointer),
                 };
-                row.character_leader = leader.map(|pointer| self.field(pointer, REFERENCE)).transpose()?;
+                row.character_leader = leader
+                    .map(|pointer| self.field(pointer, REFERENCE))
+                    .transpose()?;
             }
         }
         Ok(())

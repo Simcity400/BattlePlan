@@ -32,7 +32,6 @@ const PROVINCE_STATE: usize = 0xe0;
 const PROVINCE_BUILDINGS: usize = 0x1b0;
 const TRAIT: Rva = Rva(0x435fd98);
 const TRAIT_MODIFIERS: usize = 0x50;
-const BREAKTHROUGH_KEY: u32 = 0x27b;
 const MINIMUM_SUPPLY: (Rva, Rva) = (Rva(0x45b45f8), Rva(0x446a300));
 const MINIMUM_RESOURCES: (Rva, Rva) = (Rva(0x45b4678), Rva(0x446a450));
 const SKILL_SPEED: Rva = Rva(0x45b4658);
@@ -350,7 +349,7 @@ impl Facility<'_> {
         let breakthrough = if level > 0 {
             let gain = game.research_define(SKILL_GAIN)? as i32;
             let modifier = factor(
-                BREAKTHROUGH_KEY,
+                modifier_keys::SCIENTIST_BREAKTHROUGH_BONUS_FACTOR,
                 b"MODIFIER_SCIENTIST_BREAKTHROUGH_BONUS_FACTOR",
             )?;
             let base = i64::from(level)

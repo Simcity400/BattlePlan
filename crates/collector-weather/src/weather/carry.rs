@@ -458,18 +458,7 @@ fn region_combat(
     array
         .element(slot, sweather_per_region::STRIDE)
         .and_then(|record| record.checked_add(sweather_per_region::MODIFIERS))
-        .and_then(|accumulator| {
-            let mut values =
-                [engine_native_memory::modifier_cache::Value::default(); COMBAT_KEYS.len()];
-            engine_native::modifier_accumulator::lookup_many_at(
-                memory,
-                accumulator,
-                &COMBAT_KEYS,
-                &mut values,
-            )
-            .ok()
-            .map(|()| values.map(|value| value.present.then_some(value.raw)))
-        })
+        .and_then(|accumulator| sweather_per_region::combat_modifiers(memory, accumulator))
 }
 
 pub(super) fn capture_combat(memory: &impl Memory, job: &mut WeatherJob) {

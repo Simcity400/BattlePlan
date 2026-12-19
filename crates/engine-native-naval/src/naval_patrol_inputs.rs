@@ -110,6 +110,34 @@ fn read_with(
     original_header: Option<Result<[u8; 16], &'static str>>,
     original_stats: Option<Result<usize, &'static str>>,
     convoy_demand: bool,
+    resolve: impl FnMut(u64) -> Result<Option<usize>, &'static str>,
+) -> Operands {
+    read_member_with(
+        memory,
+        MemberLayout {
+            mission_vtable: engine_sites::at(base, cnaval_mission::VTABLE_RVA),
+            surface_detection: SURFACE_DETECTION,
+        },
+        visit.task,
+        original_header,
+        original_stats,
+        convoy_demand,
+        resolve,
+    )
+}
+
+pub struct MemberLayout {
+    pub mission_vtable: Option<usize>,
+    pub surface_detection: usize,
+}
+
+pub fn read_member_with(
+    memory: &impl Memory,
+    layout: MemberLayout,
+    task: usize,
+    original_header: Option<Result<[u8; 16], &'static str>>,
+    original_stats: Option<Result<usize, &'static str>>,
+    convoy_demand: bool,
     mut resolve: impl FnMut(u64) -> Result<Option<usize>, &'static str>,
 ) -> Operands {
     let mut row = Operands::default();
@@ -119,19 +147,17 @@ fn read_with(
             .filter(|_| pointer != 0)
             .and_then(|at| read::<i64>(memory, at))
     };
-    if let Some(stats) = original_stats
+    if let Some(first) = original_stats
         .unwrap_or_else(|| {
-            word(visit.task, cunit::STAT_BLOCK)
+            word(task, cunit::STAT_BLOCK)
                 .map(|value| value as usize)
                 .ok_or("patrol stat selector unreadable")
         })
         .ok()
         .filter(|&value| value != 0)
+        .and_then(|stats| stats.checked_add(layout.surface_detection))
     {
-        if let Some(block) = stats
-            .checked_add(SURFACE_DETECTION)
-            .and_then(|at| read::<[u8; 48]>(memory, at))
-        {
+        if let Some(block) = read::<[u8; 48]>(memory, first) {
             let i64_at = |i: usize| i64::from_le_bytes(block[i * 8..i * 8 + 8].try_into().unwrap());
             row.surface_detection = Some(i64_at(0));
             row.submarine_detection = Some(i64_at(1));
@@ -142,23 +168,23 @@ fn read_with(
                 row.submarine_visibility = Some(i64_at(3));
             }
         } else {
-            row.surface_detection = word(stats, SURFACE_DETECTION);
-            row.carrier_detection = word(stats, CARRIER_DETECTION);
-            row.submarine_detection = word(stats, SUBMARINE_DETECTION);
-            row.carrier_submarine_detection = word(stats, CARRIER_SUBMARINE_DETECTION);
+            let stat = |offset| word(first, offset - SURFACE_DETECTION);
+            row.surface_detection = stat(SURFACE_DETECTION);
+            row.carrier_detection = stat(CARRIER_DETECTION);
+            row.submarine_detection = stat(SUBMARINE_DETECTION);
+            row.carrier_submarine_detection = stat(CARRIER_SUBMARINE_DETECTION);
             if convoy_demand {
-                row.surface_visibility = word(stats, SURFACE_VISIBILITY);
-                row.submarine_visibility = word(stats, SUBMARINE_VISIBILITY);
+                row.surface_visibility = stat(SURFACE_VISIBILITY);
+                row.submarine_visibility = stat(SUBMARINE_VISIBILITY);
             }
         }
     }
     if convoy_demand {
-        row.formation_class = visit
-            .task
+        row.formation_class = task
             .checked_add(FORMATION_CLASS)
             .and_then(|at| read(memory, at));
     }
-    let Some(mission) = visit.task.checked_add(ctask_force::NAVAL_MISSION) else {
+    let Some(mission) = task.checked_add(ctask_force::NAVAL_MISSION) else {
         return row;
     };
     let header = original_header.unwrap_or_else(|| {
@@ -169,9 +195,7 @@ fn read_with(
     };
     let identity = u64::from_le_bytes(header[..8].try_into().expect("mission identity"));
     let owner = u64::from_le_bytes(header[8..].try_into().expect("mission backlink"));
-    if Some(identity) != engine_sites::at(base, cnaval_mission::VTABLE_RVA).map(|at| at as u64)
-        || owner != visit.task as u64
-    {
+    if Some(identity) != layout.mission_vtable.map(|at| at as u64) || owner != task as u64 {
         return row;
     }
     if convoy_demand {

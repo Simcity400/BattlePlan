@@ -13,7 +13,7 @@ use engine_executable::executable_tables::{
 use engine_native::{ccountry, cgame_state};
 use engine_native_air::command_inputs;
 use replay_data::rows::{CombatLogEquipmentRow, PeaceSettlementRow};
-use replay_recording::command_packet::{Actor, Category, Control, Kind, Origin, SPEEDS, classes};
+use replay_recording::command_packet::{Actor, Category, Kind, Origin, SPEEDS, classes};
 use std::{
     collections::{HashMap, VecDeque},
     io,
@@ -47,6 +47,12 @@ struct Descriptor {
 }
 
 struct Accepted {
+    #[cfg(target_arch = "x86_64")]
+    scorch: bool,
+    #[cfg(target_arch = "x86_64")]
+    controller_change: Option<Result<u32>>,
+    #[cfg(target_arch = "x86_64")]
+    charge: Option<Result<Box<super::politics::power::Charge>>>,
     mode: Mode,
     roster: Vec<Actor>,
     player: i32,
@@ -54,7 +60,7 @@ struct Accepted {
     kind: u32,
     target: Option<u32>,
     origin: Origin,
-    clock: Option<(Control, classes::Step)>,
+    clock: Option<classes::Clock>,
     removed: Option<i32>,
     capture: bool,
     hourly: bool,
@@ -63,6 +69,8 @@ struct Accepted {
 struct PendingCommand {
     roster: bool,
     choice: Option<Result<super::feed::Choice>>,
+    disband: Option<Result<Box<super::destruction::Disband>>>,
+    lease: Option<Result<Box<super::market::events::LeaseAction>>>,
 }
 
 enum Update {
@@ -77,8 +85,24 @@ enum Update {
     Production(Box<super::production::deliveries::Batch>),
     AirLosses(Box<super::air::AirLosses>),
     NavalResults(Box<super::naval::sources::NavalResults>),
+    LandResults(Box<super::land::LandResults>),
+    Engagements(super::land::combat::engagements::Engagements),
+    BuildingDamage(Box<super::air::BuildingDamage>),
+    MapEvents(super::map_events::Batch),
     Power(Box<super::politics::power::PowerBatch>),
+    Government(Result<Option<Box<super::politics::power::Government>>>),
+    Charge(Result<Box<super::politics::power::Charge>>),
     Fuel(Box<super::progress::awards::FuelBatch>),
+    Experience(Result<super::experience::Reset>),
+    Operations(Box<super::intel::completions::Batch>),
+    Attrition(Box<super::destruction::Batch>),
+    CombatLosses(Box<super::destruction::Combat>),
+    Disband(Result<Box<super::destruction::Disband>>),
+    Strikes(Box<super::strikes::Batch>),
+    Market(Box<super::market::events::Batch>),
+    MarketTick(Result<Box<super::market::events::Tick>>),
+    LeaseFuel(Result<super::market::events::LeaseFuel>),
+    LeaseAction(Result<Box<super::market::events::LeaseAction>>),
     Lost,
     End,
 }
@@ -93,8 +117,6 @@ struct Shared {
     settlement_sequence: AtomicU64,
 }
 
-// Each boundary owns a separate acknowledgement so a late release, including
-// one during a campaign change, cannot resume the next hour.
 pub(in crate::native) struct HourBoundary {
     worker: thread::Thread,
     captured: Arc<AtomicBool>,
@@ -198,8 +220,6 @@ impl Observer {
         }
     }
 
-    // The first frame ends at the stopped child's baseline, before it can
-    // execute another order. Retry if the sampled clock has already changed.
     pub(in crate::native) fn start(
         &mut self,
         game: &Game,
@@ -248,8 +268,6 @@ impl Observer {
                     shared.push(epoch, Update::End);
                 })?,
         );
-        // On perf/ptrace denial the worker queues an explicit loss and exits.
-        // The caller can then continue recording snapshots by polling.
         Ok(armed
             .recv()
             .unwrap_or_else(|_| Some(epoch.elapsed().as_nanos() as u64)))
@@ -387,13 +405,9 @@ impl Context {
 
     fn verify(&mut self) -> Option<Mode> {
         let expected = self.expected_count?;
-        // Execute increments the counter before its post-action and return
-        // watchpoint. Nested commands can run while an hourly tick is open.
         let result = (|| {
             let mode = self.mode()?;
             let count: u32 = self.game.field(self.session, EXECUTED_COUNT)?;
-            // A return watchpoint may already be pending after the store
-            // cleared EXECUTING but before waitid delivered its SIGTRAP.
             let returning = !self.pending_commands.is_empty() && expected.wrapping_add(1) == count;
             if count != expected && !returning {
                 self.expected_count = Some(count);
@@ -484,17 +498,24 @@ impl Context {
                 &descriptor.kind.name,
                 mode.hour,
             ),
+            disband: super::destruction::Disband::read(
+                &self.game,
+                self.state,
+                command,
+                &descriptor.kind.name,
+            ),
+            lease: super::market::events::LeaseAction::read(
+                &self.game,
+                self.state,
+                &descriptor.kind.name,
+                mode.hour,
+            ),
         });
-        let clock = classes::CLOCK.iter().find_map(|&(class, control, step)| {
-            (descriptor.class == class).then_some((control, step))
-        });
+        let clock = classes::Clock::for_class(descriptor.class);
         let removed = (descriptor.class == classes::REMOVE_PLAYER)
             .then(|| self.game.field(command, REMOVE_PLAYER_KEY))
             .transpose()?;
-        let capture = !matches!(
-            descriptor.kind.category,
-            Category::System | Category::Session | Category::Automatic
-        );
+        let capture = descriptor.kind.category.captured();
         let roster = self.roster()?;
         let country = roster
             .iter()
@@ -502,11 +523,27 @@ impl Context {
             .map(|actor| actor.country);
         let (origin, target) = if capture {
             self.origin(command, descriptor.target, country, header.player)
-                .unwrap_or((Origin::Unresolved, None))
         } else {
             (Origin::Unresolved, None)
         };
+        let hourly = header.vtable == self.game.site(engine_sites::linux::HOURLY_TICK_COMMAND)?;
+        if hourly {
+            let tick = super::market::events::Tick::read(&self.game, self.state, mode.hour);
+            self.shared.push(self.epoch, Update::MarketTick(tick));
+        }
         Ok(Update::Command(Accepted {
+            #[cfg(target_arch = "x86_64")]
+            scorch: descriptor.kind.name == "CSetScorchedStateCommand",
+            #[cfg(target_arch = "x86_64")]
+            controller_change: (descriptor.kind.name == "CChangeCountryControllerCommand")
+                .then(|| engine_native::combat_engagement::controller_target(&self.game, command)),
+            #[cfg(target_arch = "x86_64")]
+            charge: super::politics::power::Charge::read(
+                self,
+                command,
+                &descriptor.kind.name,
+                mode.hour,
+            ),
             mode,
             roster,
             player: header.player,
@@ -517,7 +554,7 @@ impl Context {
             clock,
             removed,
             capture,
-            hourly: header.vtable == self.game.site(engine_sites::linux::HOURLY_TICK_COMMAND)?,
+            hourly,
         }))
     }
 
@@ -543,6 +580,22 @@ impl Context {
             };
             self.publish(Ok(Update::Choice(result)));
         }
+        if let Some(disband) = pending.disband {
+            let result = if complete {
+                disband.and_then(|disband| disband.finish(&self.game))
+            } else {
+                Err("unverified native disband command return")
+            };
+            self.publish(Ok(Update::Disband(result)));
+        }
+        if let Some(action) = pending.lease {
+            let result = if complete {
+                action.and_then(|action| action.finish(&self.game))
+            } else {
+                Err("unverified native lend-lease command return")
+            };
+            self.publish(Ok(Update::LeaseAction(result)));
+        }
         let roster = pending.roster.then(|| self.roster()).transpose()?;
         Ok(Update::Executed(mode, roster))
     }
@@ -559,8 +612,6 @@ impl Context {
     }
 
     fn publish(&mut self, update: Result<Update>) {
-        // A return to the menu ends this campaign's observation window. Never
-        // attribute a subsequent campaign's events or losses to this one.
         if self.shared.campaign_ended.load(Ordering::Acquire) {
             return;
         }

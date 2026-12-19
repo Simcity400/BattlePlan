@@ -2,22 +2,22 @@ use super::super::super::{
     equipment::{EQUIPMENT_POOL, EQUIPMENT_TYPE},
     land::MANPOWER,
 };
-use super::{Block, Game, Group, Recorded, Result, Rva, STATE, STATE_ID, TableRows, table};
+use super::{Block, GARRISON, Game, Group, Recorded, Result, Rva, STATE, STATE_ID, TableRows, table};
 use engine_native::{
     allocation_equipment_row as allocation, cequipment_type as equipment, cequipment_variant::pool,
     manpower_value_entry as manpower,
 };
 use engine_native_parts::carmy_manpower_values;
 use engine_occupation::{
-    cstate_garrison_data as garrison, garrison_equipment_pool as required_pool, required_equipment_row as required,
+    cstate_garrison_data as garrison, garrison_equipment_pool as required_pool,
+    required_equipment_row as required,
 };
 use replay_data::rows::{
-    CountryOccupationReserveManpowerRow, GarrisonEquipment, GarrisonEquipmentInputs, StateAssignedManpowerRow,
-    StateGarrisonRow,
+    CountryOccupationReserveManpowerRow, GarrisonEquipment, GarrisonEquipmentInputs,
+    StateAssignedManpowerRow, StateGarrisonRow,
 };
 use std::collections::HashSet;
 
-const GARRISON: Rva = Rva(0x4430568);
 const REQUIREMENTS: Rva = Rva(0x43a4bd8);
 const GARRISON_TABLE: usize = 0xc8;
 const RESERVE_MANPOWER: usize = 0x88;
@@ -25,26 +25,39 @@ const REQUIRED_TYPE: usize = 0;
 const ARCHETYPE_ACTIVE: usize = 0xc;
 
 fn contributors(game: &Game, pointer: usize, mut add: impl FnMut(u32, u32, i32)) -> Result<()> {
-    game.check(pointer, MANPOWER, "native occupation manpower type mismatch")?;
+    game.check(
+        pointer,
+        MANPOWER,
+        "native occupation manpower type mismatch",
+    )?;
     let array = game.array(pointer, carmy_manpower_values::DATA, manpower::STRIDE)?;
-    manpower::visit_array(game, array, array.count as usize, |ordinal, source, count| {
-        add(ordinal, source, count);
-        Ok(())
-    })?;
+    manpower::visit_array(
+        game,
+        array,
+        array.count as usize,
+        |ordinal, source, count| {
+            add(ordinal, source, count);
+            Ok(())
+        },
+    )?;
     Ok(())
 }
 
 pub(super) fn reserve(game: &Game, owners: &[(u32, usize)]) -> Result<TableRows> {
     let mut rows = Vec::new();
     for &(country, status) in owners {
-        contributors(game, status + RESERVE_MANPOWER, |ordinal, source_country, amount| {
-            rows.push(CountryOccupationReserveManpowerRow {
-                country,
-                ordinal,
-                source_country,
-                amount,
-            });
-        })?;
+        contributors(
+            game,
+            status + RESERVE_MANPOWER,
+            |ordinal, source_country, amount| {
+                rows.push(CountryOccupationReserveManpowerRow {
+                    country,
+                    ordinal,
+                    source_country,
+                    amount,
+                });
+            },
+        )?;
     }
     Ok(TableRows::CountryOccupationReserveManpower(rows))
 }
@@ -67,11 +80,19 @@ fn equipment_inputs(game: &Game, pointer: usize) -> Result<Vec<GarrisonEquipment
             .ok_or("invalid native garrison requirement")?;
         let pair = Block::<{ required::STRIDE }>::read(game, address)?;
         let item = pair.pointer(REQUIRED_TYPE)?;
-        game.check(item, EQUIPMENT_TYPE, "native garrison equipment type mismatch")?;
+        game.check(
+            item,
+            EQUIPMENT_TYPE,
+            "native garrison equipment type mismatch",
+        )?;
         requirements.push((item, pair.field::<i64>(required::AMOUNT)?));
     }
     let local = pointer + garrison::LOCAL_EQUIPMENT;
-    game.check(local, EQUIPMENT_POOL, "native garrison equipment pool type mismatch")?;
+    game.check(
+        local,
+        EQUIPMENT_POOL,
+        "native garrison equipment pool type mismatch",
+    )?;
     let entries = game.array(local, pool::ALLOCATIONS, allocation::STRIDE)?;
     let mut allocations = Vec::new();
     for ordinal in 0..entries.count {
@@ -80,7 +101,11 @@ fn equipment_inputs(game: &Game, pointer: usize) -> Result<Vec<GarrisonEquipment
             .ok_or("invalid native garrison allocation")?;
         let record = Block::<{ allocation::STRIDE }>::read(game, address)?;
         let item = record.pointer(allocation::ARCHETYPE)?;
-        game.check(item, EQUIPMENT_TYPE, "native garrison allocation archetype mismatch")?;
+        game.check(
+            item,
+            EQUIPMENT_TYPE,
+            "native garrison allocation archetype mismatch",
+        )?;
         let id = game.field::<i32>(item, equipment::ARCHETYPE_ID)?;
         allocations.push((id, record.field::<i64>(allocation::AMOUNT)?));
     }
@@ -118,7 +143,10 @@ fn equipment_inputs(game: &Game, pointer: usize) -> Result<Vec<GarrisonEquipment
 
 fn equipment(game: &Game, pointer: usize) -> GarrisonEquipmentInputs {
     match equipment_inputs(game, pointer) {
-        Ok(rows) => GarrisonEquipmentInputs { rows, failure: None },
+        Ok(rows) => GarrisonEquipmentInputs {
+            rows,
+            failure: None,
+        },
         Err(reason) => GarrisonEquipmentInputs {
             rows: Vec::new(),
             failure: Some(reason.as_bytes().to_vec()),

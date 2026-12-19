@@ -64,6 +64,71 @@ fn program() -> Command {
     command
 }
 
+#[test]
+fn government_history_keeps_observed_changes_and_marks_only_the_uncovered_interval() {
+    use replay_data::rows::{GovernmentChangeRow, LexicalTokenRow, PoliticsCaptureCoverageRow as Coverage, TableId, TableRows};
+    use replay_frame::frame::TableView;
+
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-government-coverage-{}", std::process::id())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let path = root.0.join("government.battleplan");
+    dashboard_base::test_fixtures::fixture_loads_with(&path, b"government-coverage", &[(10..13, 0)], &|hour, frame| {
+        let changes = if hour == 11 {
+            vec![GovernmentChangeRow { country: 701, sequence: 1, hour, after_ideology: Some(25), ..Default::default() }]
+        } else {
+            Vec::new()
+        };
+        let mut tokens = frame.complete::<replay_data::rows::tables::LexicalTokens>().unwrap().to_vec();
+        tokens.push(LexicalTokenRow { token: 25, literal: b"calm".to_vec() });
+        let streams = if hour == 11 { Coverage::PP } else { Coverage::GOVERNMENT };
+        let coverage = vec![Coverage { country: 701, since_hour: hour - 1, through_hour: hour, streams, ..Default::default() }];
+        for (table, rows) in [
+            (TableId::GovernmentChanges, TableRows::GovernmentChanges(changes)),
+            (TableId::PoliticsCaptureCoverage, TableRows::PoliticsCaptureCoverage(coverage)),
+            (TableId::LexicalTokens, TableRows::LexicalTokens(tokens)),
+        ] {
+            frame.tables[table.index()] = TableView::Complete(rows).into();
+            frame.metrics.table_ns[table.index()] = replay_frame::frame::READ_TIME_NOT_RECORDED;
+        }
+    });
+    let reply = cli(&["data", "read", path.to_str().unwrap(), "politics.government-changes", "--from", "10", "--to", "12"]);
+    assert!(reply.status.success(), "{}", text(&reply.stdout));
+    let result = &envelope(&reply)["result"];
+    assert_eq!(result["occurrences"][0]["cells"], serde_json::json!([11, 7, "calm"]), "{result}");
+    assert_eq!(result["count"]["atLeast"], 1, "{result}");
+    let gaps = result["gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 1, "{result}");
+    assert_eq!(gaps[0]["first"]["hour"], 11, "{result}");
+    assert_eq!(gaps[0]["last"]["hour"], 11, "{result}");
+}
+
+#[test]
+fn equipment_losses_explain_missing_sources_after_a_partial_first_hour() {
+    use replay_data::rows::{EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCoverage as Coverage, EquipmentDestructionRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+
+    const MISSING: &str = "Scripted equipment removals could not be observed";
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-loss-coverage-{}", std::process::id())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let path = root.0.join("losses.battleplan");
+    dashboard_base::test_fixtures::fixture_loads_with(&path, b"loss-coverage", &[(10..13, 0)], &|hour, frame| {
+        let (coverage, reason) = if hour == 10 {
+            (Coverage::PartialInterval, EQUIPMENT_DESTRUCTION_PARTIAL_REASON)
+        } else {
+            (Coverage::SupplementalUnavailable, MISSING)
+        };
+        let mut rows = Vec::new();
+        EquipmentDestructionRow::mark_incomplete(&mut rows, coverage, reason).unwrap();
+        frame.tables[TableId::EquipmentDestruction.index()] = TableView::Complete(TableRows::EquipmentDestruction(rows)).into();
+        frame.metrics.table_ns[TableId::EquipmentDestruction.index()] = replay_frame::frame::READ_TIME_NOT_RECORDED;
+    });
+    let result = cli(&["data", "read", path.to_str().unwrap(), "production.losses", "--hour", "12"]);
+    assert!(result.status.success(), "{}", text(&result.stdout));
+    let reasons = envelope(&result)["result"]["reasons"].to_string();
+    assert!(reasons.contains("only partly recorded"), "{reasons}");
+    assert!(reasons.contains(MISSING), "{reasons}");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers() {

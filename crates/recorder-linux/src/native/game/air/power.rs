@@ -26,9 +26,15 @@ impl Game {
         region: usize,
     ) -> Result<[i64; 3]> {
         let manager = self.pointer(state, super::AIR_MANAGER)?;
-        self.check(manager, super::MANAGER, "native reserve air manager mismatch")?;
+        self.check(
+            manager,
+            super::MANAGER,
+            "native reserve air manager mismatch",
+        )?;
         let owners = self.array(manager, super::COUNTRY_LIST, 8)?;
-        let slot = owners.element(owner.canonical_slot, 8).ok_or("native reserve air owner missing")?;
+        let slot = owners
+            .element(owner.canonical_slot, 8)
+            .ok_or("native reserve air owner missing")?;
         let air = self.pointer(slot, 0)?;
         self.check(air, super::COUNTRY_AIR, "native reserve air class mismatch")?;
         if self.field::<u32>(air, super::cstrategic_air::COUNTRY)? != owner.id {
@@ -36,12 +42,16 @@ impl Game {
         }
         let index = self.field(region, cstrategic_region::RUNTIME_SLOT)?;
         let regions = self.array(state, super::cgame_state::STRATEGIC_REGIONS, 8)?;
-        let slot = regions.element(index, 8).ok_or("native reserve region absent")?;
+        let slot = regions
+            .element(index, 8)
+            .ok_or("native reserve region absent")?;
         if self.pointer(slot, 0)? != region {
             return Err("native reserve air region identity mismatch");
         }
         let scores = self.array(air, SCORES, STRIDE)?;
-        let score = scores.element(index, STRIDE).ok_or("native reserve air score missing")?;
+        let score = scores
+            .element(index, STRIDE)
+            .ok_or("native reserve air score missing")?;
         let row = Block::<{ IMPACT + 8 }>::read(self, score)?;
         Ok([row.field(FRIENDLY)?, row.field(ENEMY)?, row.field(IMPACT)?])
     }
@@ -159,8 +169,6 @@ fn power_row(
     }))
 }
 
-// libstdc++ embeds the sentinel in each map. Children terminate at null,
-// and only the root links back to the sentinel.
 fn contributions(
     memory: &impl Memory,
     score: &Score,

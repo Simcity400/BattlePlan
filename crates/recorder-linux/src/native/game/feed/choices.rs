@@ -1,9 +1,10 @@
 use super::{
-    Event, Game, Recorded, Result, Scope, Script, Snapshot, Source, TableRows, World, cgame_state,
+    Event, Game, OPTIONS, Recorded, Result, Scope, Script, Snapshot, Source, TableRows, World,
     store,
 };
 use engine_native::creference_registry::resolve_linux;
 use replay_data::event_feed_rows::random::{scope_counter, scope_seed, scoped_draw};
+use replay_data::event_feed_rows::{VerdictEntry, WindowVerdict};
 use std::io;
 
 const DECISION_ACTOR: usize = 0x24;
@@ -16,12 +17,12 @@ const OPTION_DEFINITION: usize = 0x28;
 const OPTION_ACTOR: usize = 0x30;
 const OPTION_SCOPE: usize = 0x38;
 const OPTION_ORDINAL: usize = 0xe8;
-const OPTIONS: usize = 0x360;
 
 pub(in crate::native::game) struct Choice {
-    event: Event,
-    token: Vec<u8>,
-    scopes: Vec<Scope>,
+    pub(super) event: Event,
+    pub(super) token: Vec<u8>,
+    pub(super) scopes: Vec<Scope>,
+    pub(super) verdict: Option<Result<WindowVerdict>>,
 }
 
 impl Choice {
@@ -32,13 +33,7 @@ impl Choice {
         class: &str,
         hour: i32,
     ) -> Option<Result<Self>> {
-        let world = || -> Result<_> {
-            Ok(World {
-                game,
-                countries: game.array(state, cgame_state::COUNTRIES, 8)?,
-                links: game.array(state, cgame_state::COUNTRY_LINKS, 4)?,
-            })
-        };
+        let world = || World::read(game, state);
         Some(match class {
             "CSelectDecisionCommand" => {
                 world().and_then(|world| world.decision(command, hour, false))
@@ -89,6 +84,7 @@ impl World<'_> {
             },
             token,
             scopes: Vec::new(),
+            verdict: None,
         })
     }
 
@@ -109,8 +105,6 @@ impl World<'_> {
         let actor = self.country(game.field(command, OPTION_ACTOR)?)?.0;
         let mut scopes = self.scopes(command + OPTION_SCOPE)?;
         let target = self.country(scopes[0].country)?.0;
-        // Execute advances the root's random words immediately before the
-        // option effect. The command observer stops before this advance.
         let [seed, counter] = scopes[0].random;
         let draw = scoped_draw(seed, counter) as u32;
         scopes[0].random = [scope_seed(draw), scope_counter(draw)];
@@ -132,6 +126,7 @@ impl World<'_> {
             },
             token,
             scopes,
+            verdict: None,
         })
     }
 }
@@ -161,10 +156,25 @@ impl Choices {
             })
             .ok_or_else(|| io::Error::other("native event baseline missing"))?;
         let baseline = row.events.len();
-        for choice in self.pending.drain(..) {
+        let mut verdicts = Vec::new();
+        let mut withheld = None;
+        let ready = self
+            .pending
+            .iter()
+            .take_while(|choice| !matches!(choice, Ok(value) if value.event.hour > row.read_hour))
+            .count();
+        for choice in self.pending.drain(..ready) {
             match choice {
                 Ok(choice) => {
                     let event = choice.event;
+                    if let Some(verdict) = choice.verdict {
+                        match verdict {
+                            Ok(value) => verdicts.push((row.events.len() - baseline, value)),
+                            Err(reason) => {
+                                withheld.get_or_insert(reason);
+                            }
+                        }
+                    }
                     store(
                         row,
                         event,
@@ -180,7 +190,6 @@ impl Choices {
                 }
             }
         }
-        // Commands were observed before the boundary that owns this sample.
         row.events.rotate_left(baseline);
         row.generation = branch;
         for event in &mut row.events {
@@ -190,6 +199,19 @@ impl Choices {
                 .ok_or_else(|| io::Error::other("native event sequence overflow"))?;
             event.generation = branch;
             event.sequence = self.sequence;
+        }
+        if let Recorded::Value(windows) = &mut row.windows {
+            if !verdicts.is_empty() {
+                windows.verdicts = Ok(verdicts
+                    .into_iter()
+                    .map(|(index, verdict)| VerdictEntry {
+                        sequence: row.events[index].sequence,
+                        verdict,
+                    })
+                    .collect());
+            } else if let Some(reason) = withheld {
+                windows.verdicts = Err(reason.as_bytes().to_vec());
+            }
         }
         row.intern_tokens()
     }

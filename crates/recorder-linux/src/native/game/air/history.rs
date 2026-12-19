@@ -1,4 +1,4 @@
-use super::{Game, Recorded, Result, Rva, Snapshot, TableId, TableRows, cstrategic_air};
+use super::{Game, Result, Rva, Snapshot, TableId, TableRows, cstrategic_air};
 use crate::native::game::{cores::words, equipment};
 use engine_air_history::{
     cair_region_combat_data as combat, cloop_history as history, loop_history_window, menu_history,
@@ -8,59 +8,30 @@ use engine_native::cequipment_variant::pool;
 use engine_native::equipment_variant_identity;
 use engine_native_memory::cpdx_array;
 use replay_data::rows::{
-    AirCombatDamage, AirCombatEquipment, AirCombatRecord, AirHistoryWindow,
-    AirNavalPatrolHistoryRow, AirRegionCombatRow, AirRegionalMissionRow, AirStatisticsRow,
+    AirHistoryWindow, AirNavalPatrolHistoryRow, AirRegionalMissionRow, AirStatisticsRow,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, sync::Once};
 
-pub(super) const HISTORY: Rva = Rva(0x4478410);
-pub(super) const WINDOW: Rva = Rva(0x4478350);
+const HISTORY: Rva = Rva(0x4478410);
+const WINDOW: Rva = Rva(0x4478350);
 const COMBAT: Rva = Rva(0x4424070);
 const RECORD: Rva = Rva(0x4423ff8);
 const DAMAGE: Rva = Rva(0x4423f80);
 
 pub(super) type Missions = HashMap<usize, (u64, u32, Option<u32>)>;
 
-fn records(holder: &combat::Holder, side: &combat::Side) -> Arc<Vec<AirCombatRecord>> {
-    let convert = |record: &combat::Record| {
-        let damage = |channel| {
-            holder
-                .damage(record, channel)
-                .iter()
-                .map(|entry| AirCombatDamage {
-                    cause: entry.cause,
-                    amount: entry.amount,
-                })
-                .collect()
-        };
-        let equipment = holder.equipment(record).ok().map(|entries| {
-            entries
-                .iter()
-                .map(|entry| AirCombatEquipment {
-                    variant: entry.variant,
-                    amount_raw: entry.amount_raw,
-                })
-                .collect()
-        });
-        AirCombatRecord {
-            wing_id: record.wing_id,
-            date: record.date,
-            planes: record.planes,
-            mission_mask: record.mission_mask,
-            selection: record.selection,
-            classification: record.classification,
-            copied: record.copied,
-            attributed_country: record.attributed_country,
-            first_damage: damage(0),
-            second_damage: damage(1),
-            equipment: Recorded::Value(equipment),
-        }
-    };
-    Arc::new(side.records.iter().map(convert).collect())
+fn equipment_refused(index: u8) {
+    static REPORTED: [Once; combat::EQUIPMENT_REFUSALS.len()] =
+        [const { Once::new() }; combat::EQUIPMENT_REFUSALS.len()];
+    let index = usize::from(index);
+    REPORTED[index].call_once(|| {
+        let reason = combat::EQUIPMENT_REFUSALS[index];
+        eprintln!("Native regional air combat equipment unavailable: {reason}");
+    });
 }
 
 impl Game {
-    fn air_history_site(&self, key: Rva) -> Option<usize> {
+    pub(super) fn air_history_site(&self, key: Rva) -> Option<usize> {
         self.image.at(match key {
             history::VTABLE_RVA => HISTORY,
             loop_history_window::VTABLE_RVA => WINDOW,
@@ -134,21 +105,16 @@ impl Game {
         Ok(TableRows::AirRegionalMissions(rows))
     }
 
-    pub(super) fn patrol_histories(&self, owners: cpdx_array::Array) -> Result<TableRows> {
+    pub(super) fn patrol_histories(&self, owners: &[usize]) -> Result<TableRows> {
         let mut rows = Vec::new();
         let mut histories = Vec::new();
         let mut subjects = Vec::new();
-        for (slot, owner) in self.read_slots(owners)?.into_iter().enumerate() {
+        for (slot, &owner) in owners.iter().enumerate() {
             let country = slot as u32;
             rows.push(AirNavalPatrolHistoryRow::availability_witness(country));
             if owner == 0 {
                 continue;
             }
-            self.check(
-                owner,
-                super::COUNTRY_AIR,
-                "native patrol history owner mismatch",
-            )?;
             for (region, pointer) in self
                 .slots(owner, cstrategic_air::HISTORY_TABLE)?
                 .into_iter()
@@ -253,13 +219,14 @@ impl Game {
                     &mut reader,
                     &mut holder,
                 )?;
-                rows.push(AirRegionCombatRow {
-                    country,
-                    region: region as u32,
-                    owner: holder.owner,
-                    own: records(&holder, &holder.sides[0]),
-                    foreign: records(&holder, &holder.sides[1]),
-                });
+                if holder.sides.iter().any(|side| !side.records.is_empty()) {
+                    rows.push(collector_air_records::projection::row(
+                        country,
+                        region as u32,
+                        &holder,
+                        equipment_refused,
+                    ));
+                }
             }
         }
         rows.sort_unstable_by_key(|row| (row.country, row.region));

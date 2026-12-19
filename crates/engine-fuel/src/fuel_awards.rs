@@ -589,7 +589,6 @@ pub fn start_held(
         taken,
     ))
 }
-/// Read the operands after the caller has verified the status, owner and country slot.
 pub fn start_verified(
     memory: &impl Memory,
     status: usize,
@@ -764,7 +763,6 @@ pub fn settle_held(
     Ok((settle_verified(memory, begun, now)?, taken))
 }
 
-/// Settle two reads of a verified status before the game advances its history ring.
 pub fn settle_verified(
     memory: &impl Memory,
     begun: Started,

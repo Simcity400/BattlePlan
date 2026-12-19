@@ -584,21 +584,17 @@ pub fn effect_roots<M: Memory>(
     let Some(variant) = variant else {
         return Ok(None);
     };
-    if variant == operative_action::QUIET_NETWORK {
+    let modifiers = operative_action::effect_modifiers(variant)?;
+    if modifiers.is_empty() {
         return Ok(None);
     }
-    let (keys, key_count) = match variant {
-        operative_action::BUILD_NETWORK => ([0x212, 0x213], 2),
-        operative_action::COUNTER_INTELLIGENCE => ([0x1ff, 0], 1),
-        operative_action::ROOT_OUT_RESISTANCE => {
-            ([resolve_root_out(root_out, memory, base)?, 0], 1)
-        }
-        operative_action::BOOST_IDEOLOGY => ([0x20e, 0], 1),
-        operative_action::CONTROL_TRADE => ([0x20b, 0], 1),
-        operative_action::DIPLOMATIC_PRESSURE => ([0x20c, 0], 1),
-        operative_action::PROPAGANDA => ([0x20d, 0], 1),
-        _ => return Err("operative effect variant unsupported"),
-    };
+    let mut keys = [0; 2];
+    for (index, &(key, _)) in modifiers.iter().enumerate() {
+        keys[index] = key;
+    }
+    if variant == operative_action::ROOT_OUT_RESISTANCE {
+        keys[0] = resolve_root_out(root_out, memory, base)?;
+    }
     if field::<u64>(memory, row.native_pointer, IDENTITY)? != row.id
         || field::<u32>(memory, row.native_pointer, OWNER_COUNTRY)? != row.owner_country
     {
@@ -674,7 +670,7 @@ pub fn effect_roots<M: Memory>(
     }
     Ok(Some(EffectRoots {
         keys,
-        key_count,
+        key_count: modifiers.len(),
         roots,
         owned_states,
         network_gain_scale,

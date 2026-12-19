@@ -18,6 +18,10 @@ pub const CONTRIBUTION_GAIN: usize = 0x80;
 pub const PREVIOUS_WAR_SCORE: usize = 0xb0;
 pub const COMPLETED_GOALS: usize = 0xb8;
 pub const UPGRADE_VTABLE_RVA: Rva = Rva(0x0279_7c10);
+pub const SUBJECT_MODIFIERS: [u32; 2] = [
+    engine_reference_values::modifier_keys::GLOBAL_MONTHLY_POPULATION,
+    engine_reference_values::modifier_keys::FACTION_SUBJECT_CONTRIBUTION_GAIN,
+];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Upgrade {

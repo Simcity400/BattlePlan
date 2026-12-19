@@ -30,7 +30,6 @@ impl Game {
                 return Err("native naval supremacy owner mismatch");
             }
 
-            // Linux stores CDominanceValues inline in each occupied hash bucket.
             let count = header.field::<u32>(dominance::ENTRIES + table::SIZE)?;
             if count == 0 {
                 continue;

@@ -48,7 +48,12 @@ impl Owners {
         Ok(status)
     }
 
-    fn templates(&self, game: &Game, country: u32, owner: usize) -> Result<DesignCountryTemplatesRow> {
+    fn templates(
+        &self,
+        game: &Game,
+        country: u32,
+        owner: usize,
+    ) -> Result<DesignCountryTemplatesRow> {
         let status = self.production(game, owner)?;
         let mut row = DesignCountryTemplatesRow {
             country,

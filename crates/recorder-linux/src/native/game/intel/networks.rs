@@ -1,5 +1,8 @@
 use super::super::equipment::entries;
-use super::{Array, Block, Country, Game, Result, Rva, Snapshot, TableId, TableRows, country_slot};
+use super::{
+    Array, Block, CaptureHour, Country, Game, Result, Rva, Snapshot, TableId, TableRows,
+    country_slot,
+};
 use super::{MANAGER, STRATEGIC_MANAGER, STRATEGIC_OPERATIVE};
 use engine_intelligence::{
     ccountry_intel_network as network, clocal_intel_network as local,
@@ -28,6 +31,12 @@ struct Strategic {
     owner: u32,
     slot: u32,
     pointer: usize,
+}
+
+#[derive(Default)]
+struct StrategicRoster {
+    countries: Vec<Strategic>,
+    unlinked: Vec<usize>,
 }
 
 #[derive(Hash, Eq, PartialEq)]
@@ -86,24 +95,27 @@ impl Game {
         state: usize,
         countries: &[Country],
         links: Array,
-        hour: i32,
-        previous: Option<&History>,
+        capture: CaptureHour<'_>,
         snapshot: &mut Snapshot,
     ) {
-        let full = previous.is_none();
+        let CaptureHour { hour, full, .. } = capture;
+        let previous = capture.previous.map(|history| &history.intel);
         let mut history = History {
             last_id: previous.map_or(0, |prior| prior.last_id),
             ..Default::default()
         };
         let objects = self.strategic_roster(state, countries, links);
-        let roster = objects.as_deref().map_err(|&reason| reason);
+        let roster = objects
+            .as_ref()
+            .map(|roster| roster.countries.as_slice())
+            .map_err(|&reason| reason);
         snapshot.scheduled(TableId::StrategicOperatives, hour, full, || {
             self.strategic_rows(roster?, links)
         });
-        snapshot.scheduled(TableId::PropagandaEfforts, hour, full, || {
-            self.propaganda_rows(roster?, previous, &mut history)
-        });
         let summaries = roster.and_then(|entries| self.network_roster(entries, links));
+        snapshot.scheduled(TableId::PropagandaEfforts, hour, full, || {
+            self.propaganda_rows(objects?, previous, &mut history)
+        });
         let networks = summaries.as_deref().map_err(|&reason| reason);
         snapshot.group(
             [TableId::IntelContributions, TableId::IntelSources],
@@ -139,12 +151,23 @@ impl Game {
 
     fn propaganda_rows(
         &self,
-        objects: &[Strategic],
+        roster: StrategicRoster,
         previous: Option<&History>,
         current: &mut History,
     ) -> Result<TableRows> {
+        let mut objects = roster.countries;
+        for (slot, pointer) in roster.unlinked.into_iter().enumerate() {
+            if pointer != 0 {
+                objects.push(self.strategic_object(slot as u32, pointer)?);
+            }
+        }
+        objects.sort_unstable_by_key(|object| object.slot);
+        let mut seen = HashSet::new();
         let mut rows = Vec::new();
         for object in objects {
+            if !seen.insert(object.pointer) {
+                return Err("duplicate native propaganda object");
+            }
             let history = Ring::read(self, object.pointer)?;
             let prior = previous
                 .and_then(|old| old.efforts.get(&object.slot))
@@ -204,42 +227,50 @@ impl Game {
         state: usize,
         countries: &[Country],
         links: Array,
-    ) -> Result<Vec<Strategic>> {
+    ) -> Result<StrategicRoster> {
         let manager = self.pointer(state, STRATEGIC_MANAGER)?;
         if manager == 0 {
-            return Ok(Vec::new());
+            return Ok(StrategicRoster::default());
         }
         self.check(
             manager,
             MANAGER,
             "native strategic operative manager mismatch",
         )?;
-        let objects = self.slots(manager, manager::OPERATIVES_DATA)?;
-        let mut roster = Vec::new();
+        let mut unlinked = self.slots(manager, manager::OPERATIVES_DATA)?;
+        let mut linked = Vec::new();
         for country in countries {
             let slot = country.canonical_slot;
-            let &pointer = objects
-                .get(slot as usize)
+            let entry = unlinked
+                .get_mut(slot as usize)
                 .ok_or("native strategic operative slot out of range")?;
+            let pointer = std::mem::take(entry);
             if pointer == 0 {
                 continue;
             }
-            self.check(
-                pointer,
-                STRATEGIC_OPERATIVE,
-                "native strategic operative type mismatch",
-            )?;
-            let owner = self.field(pointer, strategic::OWNER)?;
-            if country_slot(self, links, owner)? != slot {
+            let object = self.strategic_object(slot, pointer)?;
+            if country_slot(self, links, object.owner)? != slot {
                 return Err("native strategic operative owner mismatch");
             }
-            roster.push(Strategic {
-                owner,
-                slot,
-                pointer,
-            });
+            linked.push(object);
         }
-        Ok(roster)
+        Ok(StrategicRoster {
+            countries: linked,
+            unlinked,
+        })
+    }
+
+    fn strategic_object(&self, slot: u32, pointer: usize) -> Result<Strategic> {
+        self.check(
+            pointer,
+            STRATEGIC_OPERATIVE,
+            "native strategic operative type mismatch",
+        )?;
+        Ok(Strategic {
+            owner: self.field(pointer, strategic::OWNER)?,
+            slot,
+            pointer,
+        })
     }
 
     fn strategic_rows(&self, objects: &[Strategic], links: Array) -> Result<TableRows> {

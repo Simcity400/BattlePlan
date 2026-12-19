@@ -1,8 +1,9 @@
 use super::super::{DATE, appearance::CHARACTER, cores::words, resources};
 use super::{Block, Game, Result, Rva, Snapshot, TableId, TableRows};
 use engine_native::{
-    cadvisor, ccharacter, cdoctrine_folder_template as folder, cdoctrine_sharing_status as doctrine, cfaction,
-    cfaction_goal_status as goals, cfaction_theater_manager as theatre, creference_registry,
+    cadvisor, ccharacter, cdoctrine_folder_template as folder,
+    cdoctrine_sharing_status as doctrine, cfaction, cfaction_goal_status as goals,
+    cfaction_theater_manager as theatre, creference_registry,
     ctechnology_sharing_faction as sharing,
 };
 use engine_native_parts::{carmy_manpower_values, modifier_entry as entry};
@@ -10,9 +11,10 @@ use engine_native_politics::{cfaction_program_status as programs, cfaction_rule_
 use engine_resources::cstrategic_resource_pool as pool;
 use engine_stability::{cfaction_upgrade_status as upgrades, cmodifier};
 use replay_data::rows::{
-    FactionAdvisorModifierRow, FactionAdvisorRow, FactionDoctrineRow, FactionGoalEntryRow, FactionGoalStatusRow,
-    FactionManpowerRow, FactionMinimumUpgradeRow, FactionProgramRow, FactionProjectionRow, FactionResearchRow,
-    FactionResourceRow, FactionRuleRow, FactionTheatreRow, FactionUnlockRow, FactionVariableRow, Recorded,
+    FactionAdvisorModifierRow, FactionAdvisorRow, FactionDoctrineRow, FactionGoalEntryRow,
+    FactionGoalStatusRow, FactionManpowerRow, FactionMinimumUpgradeRow, FactionProgramRow,
+    FactionProjectionRow, FactionResearchRow, FactionResourceRow, FactionRuleRow,
+    FactionTheatreRow, FactionUnlockRow, FactionVariableRow, Recorded,
 };
 
 const RULE_STATUS: Rva = Rva(0x436b558);
@@ -56,7 +58,12 @@ const VARIABLES: usize = 0xa00;
 type Roster = [(u64, usize)];
 
 impl Game {
-    pub(super) fn faction_details(&self, system: usize, factions: &Roster, snapshot: &mut Snapshot) {
+    pub(super) fn faction_details(
+        &self,
+        system: usize,
+        factions: &Roster,
+        snapshot: &mut Snapshot,
+    ) {
         snapshot.record(TableId::FactionRules, self.faction_rules(factions));
         snapshot.record(TableId::FactionPrograms, self.faction_programs(factions));
         snapshot.record(TableId::FactionManpower, self.faction_manpower(factions));
@@ -70,9 +77,18 @@ impl Game {
         snapshot.record(TableId::FactionVariables, self.faction_variables(factions));
         snapshot.record(TableId::FactionResearch, self.faction_research(factions));
         snapshot.record(TableId::FactionDoctrine, self.faction_doctrine(factions));
-        snapshot.record(TableId::FactionMinimumUpgrades, self.faction_minimum_upgrades(factions));
-        snapshot.record(TableId::FactionProjection, self.faction_projection(factions));
-        snapshot.record(TableId::FactionResources, self.faction_resources(system, factions));
+        snapshot.record(
+            TableId::FactionMinimumUpgrades,
+            self.faction_minimum_upgrades(factions),
+        );
+        snapshot.record(
+            TableId::FactionProjection,
+            self.faction_projection(factions),
+        );
+        snapshot.record(
+            TableId::FactionResources,
+            self.faction_resources(system, factions),
+        );
         snapshot.group(
             [TableId::FactionGoalStatus, TableId::FactionGoalEntries],
             self.faction_goals(factions),
@@ -104,9 +120,15 @@ impl Game {
     fn faction_resources(&self, system: usize, factions: &Roster) -> Result<TableRows> {
         let mut rows = Vec::new();
         let global = (0, system + cfaction::system::EXTRACTED_RESOURCES);
-        let pools = factions.iter().map(|&(id, object)| (id, object + RESOURCE_POOL));
+        let pools = factions
+            .iter()
+            .map(|&(id, object)| (id, object + RESOURCE_POOL));
         for (faction, pointer) in std::iter::once(global).chain(pools) {
-            self.check(pointer, resources::POOL, "native faction resource pool type mismatch")?;
+            self.check(
+                pointer,
+                resources::POOL,
+                "native faction resource pool type mismatch",
+            )?;
             let values = self.array(pointer, pool::VALUES, pool::VALUE_STRIDE)?;
             for ordinal in 0..values.count {
                 let item = values
@@ -127,8 +149,6 @@ impl Game {
     fn faction_projection(&self, factions: &Roster) -> Result<TableRows> {
         let mut rows = Vec::with_capacity(factions.len());
         for &(faction, object) in factions {
-            // Read the stored totals at each snapshot. Phase fields only apply to
-            // frames reconstructed from incremental member updates.
             let totals = Block::<24>::read(self, object + PROJECTION_TOTAL)?;
             rows.push(FactionProjectionRow {
                 faction,
@@ -143,7 +163,11 @@ impl Game {
 
     fn faction_upgrade_status(&self, object: usize) -> Result<usize> {
         let status = object + UPGRADES;
-        self.check(status, UPGRADE_STATUS, "native faction upgrade status type mismatch")?;
+        self.check(
+            status,
+            UPGRADE_STATUS,
+            "native faction upgrade status type mismatch",
+        )?;
         if self.pointer(status, UPGRADE_OWNER)? != object {
             return Err("native faction upgrade owner mismatch");
         }
@@ -154,7 +178,11 @@ impl Game {
         let mut rows = Vec::new();
         for &(faction, object) in factions {
             let sharing = self.faction_upgrade_status(object)? + RESEARCH;
-            self.check(sharing, RESEARCH_SHARING, "native faction research type mismatch")?;
+            self.check(
+                sharing,
+                RESEARCH_SHARING,
+                "native faction research type mismatch",
+            )?;
             if self.pointer(sharing, sharing::OWNER)? != object {
                 return Err("native faction research owner mismatch");
             }
@@ -189,8 +217,16 @@ impl Game {
                 DOCTRINE_SHARING,
                 "native faction doctrine sharing type mismatch",
             )?;
-            for (ordinal, pointer) in self.pointers(sharing, doctrine::FOLDERS)?.into_iter().enumerate() {
-                self.check(pointer, DOCTRINE_FOLDER, "native faction doctrine folder type mismatch")?;
+            for (ordinal, pointer) in self
+                .pointers(sharing, doctrine::FOLDERS)?
+                .into_iter()
+                .enumerate()
+            {
+                self.check(
+                    pointer,
+                    DOCTRINE_FOLDER,
+                    "native faction doctrine folder type mismatch",
+                )?;
                 rows.push(FactionDoctrineRow {
                     faction,
                     ordinal: ordinal as u32,
@@ -222,11 +258,19 @@ impl Game {
         let mut rows = Vec::new();
         for &(faction, object) in factions {
             let status = object + RULES;
-            self.check(status, RULE_STATUS, "native faction rule status type mismatch")?;
+            self.check(
+                status,
+                RULE_STATUS,
+                "native faction rule status type mismatch",
+            )?;
             if self.pointer(status, rules::OWNER)? != object {
                 return Err("native faction rule owner mismatch");
             }
-            for (ordinal, rule) in self.pointers(status, SELECTED_RULES)?.into_iter().enumerate() {
+            for (ordinal, rule) in self
+                .pointers(status, SELECTED_RULES)?
+                .into_iter()
+                .enumerate()
+            {
                 self.check(rule, RULE, "native faction rule type mismatch")?;
                 rows.push(FactionRuleRow {
                     faction,
@@ -242,10 +286,16 @@ impl Game {
         let mut rows = Vec::new();
         for &(faction, object) in factions {
             let status = object + PROGRAMS;
-            self.check(status, PROGRAM_STATUS, "native faction program status type mismatch")?;
+            self.check(
+                status,
+                PROGRAM_STATUS,
+                "native faction program status type mismatch",
+            )?;
             let list = self.array(status, programs::PROGRAMS, 8)?;
             for ordinal in 0..list.count {
-                let slot = list.element(ordinal, 8).ok_or("native faction program outside array")?;
+                let slot = list
+                    .element(ordinal, 8)
+                    .ok_or("native faction program outside array")?;
                 rows.push(FactionProgramRow {
                     faction,
                     ordinal,
@@ -293,7 +343,11 @@ impl Game {
         let mut rows = Vec::new();
         for &(faction, object) in factions {
             let manager = object + THEATRES;
-            self.check(manager, THEATRE_MANAGER, "native faction theatre manager type mismatch")?;
+            self.check(
+                manager,
+                THEATRE_MANAGER,
+                "native faction theatre manager type mismatch",
+            )?;
             if self.pointer(manager, theatre::OWNER)? != object {
                 return Err("native faction theatre owner mismatch");
             }
@@ -352,7 +406,11 @@ impl Game {
         }
         self.check(pointer, ADVISOR, "native faction advisor type mismatch")?;
         let character = self.pointer(pointer, cadvisor::CHARACTER)?;
-        self.check(character, CHARACTER, "native faction advisor character type mismatch")?;
+        self.check(
+            character,
+            CHARACTER,
+            "native faction advisor character type mismatch",
+        )?;
         let handle = self.field(character, ccharacter::TYPE)?;
         if creference_registry::resolve_linux(self, &self.image, handle)? != Some(character) {
             return Err("native faction advisor character reference mismatch");
@@ -376,14 +434,20 @@ impl Game {
                     faction,
                     slot,
                     country: self.field(address, upgrades::SLOT_COUNTRY)?,
-                    character: self.faction_advisor_character(self.pointer(address, upgrades::SLOT_ADVISOR)?)?,
+                    character: self.faction_advisor_character(
+                        self.pointer(address, upgrades::SLOT_ADVISOR)?,
+                    )?,
                     date,
                     date_present: u8::from(date != unset),
                     ..Default::default()
                 });
                 for (kind, offset) in [(1, upgrades::SLOT_SPYMASTER_MODIFIER), (3, SLOT_MODIFIER)] {
                     let modifier = address + offset;
-                    self.check(modifier, MODIFIER, "native faction advisor modifier type mismatch")?;
+                    self.check(
+                        modifier,
+                        MODIFIER,
+                        "native faction advisor modifier type mismatch",
+                    )?;
                     rows.push(FactionAdvisorModifierRow {
                         faction,
                         slot,
@@ -432,7 +496,11 @@ impl Game {
         let mut entries = Vec::new();
         for &(faction, object) in factions {
             let status = object + GOALS;
-            self.check(status, GOAL_STATUS, "native faction goal status type mismatch")?;
+            self.check(
+                status,
+                GOAL_STATUS,
+                "native faction goal status type mismatch",
+            )?;
             if self.pointer(status, goals::OWNER)? != object {
                 return Err("native faction goal owner mismatch");
             }
@@ -455,7 +523,10 @@ impl Game {
                     token: Some(token),
                     status: self.field(goal, goals::GOAL_STATUS)?,
                     progress_raw: self.field(goal, GOAL_PROGRESS)?,
-                    active_sections: words(self, self.array(goal, goals::GOAL_PROGRESS_STATUS, 4)?)?,
+                    active_sections: words(
+                        self,
+                        self.array(goal, goals::GOAL_PROGRESS_STATUS, 4)?,
+                    )?,
                     date: self.faction_date(goal + GOAL_DATE)?,
                     slots: 0,
                 });

@@ -13,7 +13,7 @@ const SINGLE_INHERITANCE: u32 = 42;
 const MULTIPLE_INHERITANCE: u32 = 87;
 const TYPE_SLOT: u32 = 12;
 const PERMISSION_SLOT: u32 = 21;
-const COMMAND_DIGEST: &str = "c44beec01e69e1c579d29cb62aa5146fdbd0663366775772924c05a758a245bb";
+const COMMAND_DIGEST: &str = "d9fbb2b6eccb7c54ed1444144a1484df317bc67020e67a770da3a46a20b7a7f6";
 
 fn primary_bases(file: &[u8]) -> io::Result<HashMap<u32, u32>> {
     let mut bases = HashMap::new();
@@ -52,11 +52,18 @@ fn token(file: &[u8], vtable: u32) -> io::Result<Token> {
     Ok(Token::Constant(u32::from_le_bytes([*a, *b, *c, *d])))
 }
 
+const fn reference_field(field: u32, object: Object) -> u32 {
+    match (field, object) {
+        (0x28 | 0x2c | 0x30, _) | (0x38, Object::Unit) => field - 4,
+        _ => field,
+    }
+}
+
 const fn source_field(source: Source) -> Source {
     match source {
         Source::Country(field @ (0x28 | 0x2c | 0x30 | 0x34)) => Source::Country(field - 4),
         Source::Country(0x88) => Source::Country(0x7c),
-        Source::Reference(field @ (0x28 | 0x2c | 0x30), kind) => Source::Reference(field - 4, kind),
+        Source::Reference(field, kind) => Source::Reference(reference_field(field, kind), kind),
         Source::Building { definition, state } => Source::Building {
             definition: definition - 4,
             state: state - 4,
@@ -111,7 +118,8 @@ fn translated_target(class: u64, reads: &[i64]) -> Target {
         }
         return match target {
             Target::Country(0x28) => Target::Country(0x24),
-            Target::Group(0x28) => Target::Group(0x24),
+            Target::Group(field) => Target::Group(reference_field(field, Object::Group)),
+            Target::Unit(field) => Target::Unit(reference_field(field, Object::Unit)),
             Target::Sources([Source::Country(0x30)]) if reads.contains(&0x30) => target,
             Target::Sources([Source::Reference(0x48, Object::Theatre), ..]) => Target::Sources(&[
                 Source::Reference(0x40, Object::Theatre),
@@ -200,4 +208,33 @@ pub(super) fn decode(file: &[u8], identity: &ExecutableIdentity) -> io::Result<C
         ));
     }
     Ok(tables)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_orders_start_at_the_first_word_of_the_unit_handle() {
+        let permission = [
+            0x48, 0x83, 0xc7, 0x28, 0xe8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x8b, 0x47, 0x0c, 0x0b,
+            0x47, 0x10, 0xc3,
+        ];
+        let reads = operand_offsets(CommandImage::Native(&permission), 0);
+        assert_eq!(reads, [0x28, 0x34, 0x38]);
+        for name in [
+            "CMoveCommand",
+            "CStrategicRedeploymentCommand",
+            "CTransportUnitCommand",
+        ] {
+            let owner = translated_target(class_hash(name), &reads);
+            assert!(
+                matches!(
+                    owner.sources().next(),
+                    Some(Source::Reference(0x34, Object::Unit))
+                ),
+                "{name}: {owner:?}"
+            );
+        }
+    }
 }

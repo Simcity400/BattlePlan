@@ -1,8 +1,7 @@
 mod designs;
 mod organisations;
 
-pub(super) use organisations::{ORGANISATION, POLICY};
-use super::{Block, Country, Game, ResearchHistory, Result, Snapshot, read_blocks};
+use super::{Block, CaptureHour, Country, Game, ResearchHistory, Result, Snapshot, read_blocks};
 use engine_native::{
     allocation_equipment_row as allocation, carmy, cequipment_type,
     cequipment_variant::pool::{self, DivisionSource, ITEMS},
@@ -11,9 +10,10 @@ use engine_native::{
 };
 use engine_native_memory::{Memory, cpdx_array::Array};
 use engine_sites::Rva;
+pub(super) use organisations::{ORGANISATION, POLICY};
 use replay_data::rows::{
-    AvailableEquipmentVariantRow, CountryEquipmentModuleRow, DesignObserverContextRow, DivisionEquipmentRow,
-    StockpileArchetypeRow, StockpileRow, TableId, TableRows,
+    AvailableEquipmentVariantRow, CountryEquipmentModuleRow, DesignObserverContextRow,
+    DivisionEquipmentRow, StockpileArchetypeRow, StockpileRow, TableId, TableRows,
 };
 use std::collections::HashMap;
 
@@ -23,13 +23,10 @@ pub(super) use organisations::FLAG_MANAGER;
 pub(super) const EQUIPMENT_POOL: Rva = Rva(0x43a4b78);
 pub(super) const EQUIPMENT_VARIANT: Rva = Rva(0x43a4ec0);
 pub(super) const EQUIPMENT_TYPE: Rva = Rva(0x43a3530);
-// The native fog console command toggles this flag before selecting its ON/OFF message.
 pub(super) const FOG_OF_WAR: Rva = Rva(0x45a179a);
 const MODULE: Rva = Rva(0x43a48b8);
 const TOKEN: usize = 8;
 
-// The unit allocator writes the old counter into type 51 handles before
-// incrementing it. The shared registry instead uses the incremented value.
 const REGISTRY_ID: Rva = Rva(0x45be658);
 
 #[derive(Clone, Copy)]
@@ -95,26 +92,20 @@ impl Game {
         &self,
         state: usize,
         sources: &[(u32, usize)],
-        hour: i32,
-        previous: Option<&ResearchHistory>,
+        capture: CaptureHour<'_>,
         snapshot: &mut Snapshot,
     ) {
-        let full = previous.is_none();
+        let CaptureHour { hour, full, .. } = capture;
         snapshot.scheduled(TableId::DesignObserverContext, hour, full, || {
             let fog = self.field(self.site(FOG_OF_WAR)?, 0)?;
             if fog > 1 {
                 return Err("invalid native fog of war switch");
             }
-            Ok(TableRows::DesignObserverContext(vec![DesignObserverContextRow { fog }]))
+            Ok(TableRows::DesignObserverContext(vec![
+                DesignObserverContextRow { fog },
+            ]))
         });
-        designs::capture(
-            self,
-            state,
-            sources,
-            hour,
-            previous.and_then(|history| history.designs.as_ref()),
-            snapshot,
-        );
+        designs::capture(self, state, sources, capture, snapshot);
         organisations::capture(self, sources, hour, full, snapshot);
         snapshot.scheduled(TableId::AvailableEquipmentVariants, hour, full, || {
             self.available_variants(sources)
@@ -181,7 +172,10 @@ impl Game {
     }
 
     pub(super) fn variant(&self, pointer: usize) -> Result<u64> {
-        equipment_variant_identity::identity_header(self.site(EQUIPMENT_VARIANT)?, self.field(pointer, 0)?)
+        equipment_variant_identity::identity_header(
+            self.site(EQUIPMENT_VARIANT)?,
+            self.field(pointer, 0)?,
+        )
     }
 
     pub(super) fn inventory(&self, pool: usize, mut add: impl FnMut(u32, u64, i64)) -> Result<()> {
@@ -220,9 +214,14 @@ impl Game {
         for raid in self.raid_types()? {
             for (equipment, amount) in self.raid_equipment_order(raid, true)? {
                 let archetype = self.pointer(equipment, cequipment_type::ARCHETYPE)?;
-                self.check(archetype, EQUIPMENT_TYPE, "native raid archetype type mismatch")?;
+                self.check(
+                    archetype,
+                    EQUIPMENT_TYPE,
+                    "native raid archetype type mismatch",
+                )?;
                 let token = self.field(archetype, cequipment_type::TOKEN)?;
-                required.entry(archetype)
+                required
+                    .entry(archetype)
                     .and_modify(|(_, cap)| *cap = (*cap).max(amount))
                     .or_insert((token, amount));
             }
@@ -233,18 +232,22 @@ impl Game {
             let pool = status + production::STOCKPILE_POOL;
             self.check(pool, EQUIPMENT_POOL, "native stockpile pool type mismatch")?;
             let allocations = self.array(pool, pool::ALLOCATIONS, allocation::STRIDE)?;
-            visit_entries(self, allocations, |_, item: Block<{ allocation::STRIDE }>| {
-                let pointer = item.pointer(allocation::ARCHETYPE)?;
-                if let Some(&(archetype, cap)) = required.get(&pointer) {
-                    let quantity = item.field::<i64>(allocation::AMOUNT)?;
-                    rows.push(StockpileArchetypeRow {
-                        canonical_slot: country.canonical_slot,
-                        archetype,
-                        units: ((quantity / 100_000) as i32).min(cap),
-                    });
-                }
-                Ok(())
-            })?;
+            visit_entries(
+                self,
+                allocations,
+                |_, item: Block<{ allocation::STRIDE }>| {
+                    let pointer = item.pointer(allocation::ARCHETYPE)?;
+                    if let Some(&(archetype, cap)) = required.get(&pointer) {
+                        let quantity = item.field::<i64>(allocation::AMOUNT)?;
+                        rows.push(StockpileArchetypeRow {
+                            canonical_slot: country.canonical_slot,
+                            archetype,
+                            units: ((quantity / 100_000) as i32).min(cap),
+                        });
+                    }
+                    Ok(())
+                },
+            )?;
         }
         rows.sort_unstable_by_key(|row| (row.canonical_slot, row.archetype));
         Ok(TableRows::StockpileArchetypes(rows))
@@ -269,9 +272,12 @@ impl Game {
         let mut mark = previous.and_then(|history| history.division_mark);
         snapshot.scheduled(TableId::DivisionEquipment, hour, full, || {
             mark = self.division_mark().ok().filter(|mark| {
-                !divisions.iter().any(|source| mark.minted_after(source.division))
+                !divisions
+                    .iter()
+                    .any(|source| mark.minted_after(source.division))
             });
-            self.division_inventory(divisions).map(TableRows::DivisionEquipment)
+            self.division_inventory(divisions)
+                .map(TableRows::DivisionEquipment)
         });
         snapshot.research.division_mark = mark;
         snapshot.scheduled(TableId::NewDivisionEquipment, hour, full, || {
@@ -279,8 +285,11 @@ impl Game {
                 return Ok(TableRows::NewDivisionEquipment(Vec::new()));
             }
             let mark = mark.ok_or("native daily division equipment counters unavailable")?;
-            let new = divisions.iter().filter(|source| mark.minted_after(source.division));
-            self.division_inventory(new).map(TableRows::NewDivisionEquipment)
+            let new = divisions
+                .iter()
+                .filter(|source| mark.minted_after(source.division));
+            self.division_inventory(new)
+                .map(TableRows::NewDivisionEquipment)
         });
     }
 

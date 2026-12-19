@@ -3,14 +3,14 @@ mod game;
 mod journal;
 mod mounts;
 
-use recorder_replay::{game_facts, native::COVERAGE, replay_io};
 use content_reader_layers::{GatherOptions, gather};
+use engine_build::hash_executable;
 use engine_executable::executable_tables;
 use engine_sites::linux::Layout;
 use game::{Clock, Game};
 use journal::Journal;
+use recorder_replay::{game_facts, native::COVERAGE, replay_io};
 use replay_data::identity::{CaptureMode, SampleBoundary, SessionStart, Verification};
-use engine_build::hash_executable;
 use std::{
     collections::BTreeMap,
     env,
@@ -53,7 +53,10 @@ impl Installation {
         engine_sites::production(engine_executable::fixed_tokens::check);
         let hash = tables.identity().sha256;
         let size = tables.identity().size;
-        let version = tables.version.as_ref().cloned()
+        let version = tables
+            .version
+            .as_ref()
+            .cloned()
             .unwrap_or_else(|_| format!("unknown version, SHA-256 {}", replay_io::hex(&hash)));
         if let Some(warning) = tables.build_warning() {
             eprintln!("{warning}");
@@ -74,7 +77,12 @@ impl Installation {
         })
     }
 
-    pub fn launch(self, session: &Path, resume: bool, cancelled: impl Fn() -> bool) -> io::Result<Recorder> {
+    pub fn launch(
+        self,
+        session: &Path,
+        resume: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> io::Result<Recorder> {
         let Self {
             options,
             layout,
@@ -95,12 +103,18 @@ impl Installation {
             collector.sha256,
         )?;
         if let Some(reason) = content.unproven_note() {
-            return Err(io::Error::other(format!("Cannot verify native game content: {reason}")));
+            return Err(io::Error::other(format!(
+                "Cannot verify native game content: {reason}"
+            )));
         }
-        let sharing_roster = recorder_replay::scripted_map_demand::capture(&content)?.sharing_roster;
+        let sharing_roster =
+            recorder_replay::scripted_map_demand::capture(&content)?.sharing_roster;
         let expected_mounts = content.expected_mounts;
         if cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "Stopped before launching the game"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Stopped before launching the game",
+            ));
         }
         let packed = game_facts::pack(
             &content.layers,
@@ -119,7 +133,10 @@ impl Installation {
         );
         drop(content.layers);
         if cancelled() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "Stopped before launching the game"));
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Stopped before launching the game",
+            ));
         }
         let library_path = env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
         let paths = std::iter::once(options.game_dir.clone())
@@ -127,10 +144,10 @@ impl Installation {
         let mut command = game_command(&executable);
         let mut profile = std::ffi::OsString::from("-userdir=");
         profile.push(options.user_dir);
-        command
-            .current_dir(&options.game_dir)
-            .arg(profile)
-            .env("LD_LIBRARY_PATH", env::join_paths(paths).map_err(io::Error::other)?);
+        command.current_dir(&options.game_dir).arg(profile).env(
+            "LD_LIBRARY_PATH",
+            env::join_paths(paths).map_err(io::Error::other)?,
+        );
         if resume {
             command.arg("-continuelastsave");
         }
@@ -142,9 +159,9 @@ impl Installation {
                 "The native game was updated during setup. Start recording again.",
             ));
         }
-        let child = command
-            .spawn()
-            .map_err(|error| io::Error::other(format!("Cannot launch {}: {error}", executable.display())))?;
+        let child = command.spawn().map_err(|error| {
+            io::Error::other(format!("Cannot launch {}: {error}", executable.display()))
+        })?;
         let process = PathBuf::from(format!("/proc/{}", child.id()));
         let image = fs::metadata(process.join("exe"))?;
         if (image.dev(), image.ino()) != (metadata.dev(), metadata.ino()) {
@@ -172,8 +189,9 @@ impl Installation {
             image: layout
                 .locate(base)
                 .ok_or_else(|| io::Error::other("Native game image address overflow"))?,
-            memory: File::open(process.join("mem"))
-                .map_err(|error| io::Error::other(format!("Cannot read the launched HOI4 campaign: {error}")))?,
+            memory: File::open(process.join("mem")).map_err(|error| {
+                io::Error::other(format!("Cannot read the launched HOI4 campaign: {error}"))
+            })?,
         };
         let stat = fs::read_to_string(process.join("stat"))?;
         let process_start_time = stat
@@ -249,12 +267,14 @@ impl Recorder {
             return Ok(false);
         };
         if !status.success() {
-            return Err(io::Error::other(format!("Native HOI4 exited unexpectedly ({status})")));
+            return Err(io::Error::other(format!(
+                "Native HOI4 exited unexpectedly ({status})"
+            )));
         }
         Ok(true)
     }
 
-    pub fn sample(&mut self) -> io::Result<Sample> {
+    pub fn sample(&mut self, refresh: bool) -> io::Result<Sample> {
         let boundary = self.observer.hour_boundary();
         let unstable = |reason| io::Error::new(io::ErrorKind::WouldBlock, reason);
         let Some(clock) = self.game.clock().map_err(unstable)? else {
@@ -262,9 +282,11 @@ impl Recorder {
             self.drain_commands();
             return Ok(Sample::Pending);
         };
-        let new_session = self.observer.campaign_ended() || self.previous.as_ref().is_none_or(|last| {
-            !clock.same_session(last) || clock.row.hour < last.row.hour
-        });
+        let new_session = self.observer.campaign_ended()
+            || self
+                .previous
+                .as_ref()
+                .is_none_or(|last| !clock.same_session(last) || clock.row.hour < last.row.hour);
         if new_session {
             self.observer.stop();
         } else if self.observer.tracing()
@@ -272,7 +294,6 @@ impl Recorder {
             && let Some(last) = &self.previous
             && !clock.same_hour(last)
         {
-            // TICK_BUSY clears before the end-of-hour observation is delivered.
             let since = self.waiting_since.get_or_insert_with(Instant::now);
             if clock.follows(last) && since.elapsed() < Duration::from_secs(3) {
                 return Ok(Sample::Pending);
@@ -283,7 +304,12 @@ impl Recorder {
         }
         self.waiting_since = None;
         let observed = self.drain_commands();
-        if !new_session && self.previous.as_ref().is_some_and(|last| clock.same_hour(last)) {
+        if !new_session
+            && self
+                .previous
+                .as_ref()
+                .is_some_and(|last| clock.same_hour(last))
+        {
             if let Some(journal) = self.journals.get_mut(&clock.campaign) {
                 journal.observe(&clock, observed);
             }
@@ -300,8 +326,13 @@ impl Recorder {
             };
         }
         let began = Instant::now();
-        let previous = self.previous.as_ref().filter(|last| !new_session && clock.follows(last));
-        let snapshot = self.game.snapshot(&clock, previous.map(|_| &self.research));
+        let previous = self
+            .previous
+            .as_ref()
+            .filter(|last| !new_session && clock.follows(last));
+        let snapshot = self
+            .game
+            .snapshot(&clock, previous.map(|_| &self.research), refresh);
         if self.game.clock().map_err(unstable)?.as_ref() != Some(&clock) {
             return Ok(Sample::Pending);
         }
@@ -319,9 +350,11 @@ impl Recorder {
         };
         let journal = match self.journals.entry(clock.campaign.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(Journal::create(&self.session, &self.start, &clock.campaign)?)
-            }
+            std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Journal::create(
+                &self.session,
+                &self.start,
+                &clock.campaign,
+            )?),
         };
         if new_session {
             println!(
@@ -329,12 +362,22 @@ impl Recorder {
                 self.expected_mounts.len()
             );
         }
-        self.missed_hours += journal.append(&clock, snapshot, observed, elapsed, new_session, &self.observer)?;
+        self.missed_hours += journal.append(
+            &clock,
+            snapshot,
+            observed,
+            elapsed,
+            new_session,
+            &self.observer,
+        )?;
         let hour = clock.row.hour;
         self.hours += 1;
         self.research = research;
         self.previous = Some(clock);
-        println!("Native HOI4 hour {hour} written in {:.1} ms", elapsed as f64 / 1e6);
+        println!(
+            "Native HOI4 hour {hour} written in {:.1} ms",
+            elapsed as f64 / 1e6
+        );
         Ok(Sample::Written(hour))
     }
 

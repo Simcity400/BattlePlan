@@ -1,7 +1,8 @@
 use super::{
-    Block, Bonuses, CREATOR, EQUIPMENT_TOKEN, EQUIPMENT_TYPE, Game, MODULE, MODULE_ENTRIES, ORIGIN, Owners, Result,
-    UPGRADE, UPGRADE_ENTRIES, UPGRADE_INSTANCE, Variant, after_strength, array, creference_registry, equipment_token,
-    module, tokens, upgrade, variant, visit_entries,
+    Block, Bonuses, CREATOR, EQUIPMENT_TOKEN, EQUIPMENT_TYPE, Game, MODULE, MODULE_ENTRIES, ORIGIN,
+    Owners, Result, UPGRADE, UPGRADE_ENTRIES, UPGRADE_INSTANCE, Variant, VariantStatsRow,
+    after_strength, array, creference_registry, equipment_token, module, tokens, upgrade, variant,
+    visit_entries,
 };
 use crate::native::game::lexical::Dictionary;
 use engine_native::cequipment_type as equipment;
@@ -12,9 +13,6 @@ use game_base::fixed5::SCALE;
 const TYPE_STATS: usize = 0x140;
 const UPGRADE_ADD: usize = 0x48;
 const MODULE_ADD: usize = 0x130;
-const MAXIMUM_SPEED: u32 = 62;
-const RELIABILITY: u32 = 65;
-const RELIABILITY_TOKEN: u32 = 0x317c;
 
 struct Design<'a> {
     game: &'a Game,
@@ -26,9 +24,11 @@ struct Design<'a> {
 }
 
 impl Game {
-    // The railway movement calculation rebuilds the variant stat from the current
-    // equipment graph, including bonus sources that can change after construction.
-    pub(in crate::native::game) fn railway_maximum_speed(&self, state: usize, handle: u64) -> Result<i64> {
+    pub(in crate::native::game) fn railway_maximum_speed(
+        &self,
+        state: usize,
+        handle: u64,
+    ) -> Result<i64> {
         let Some(pointer) = creference_registry::resolve_linux(self, &self.image, handle)? else {
             return Ok(0);
         };
@@ -70,17 +70,29 @@ impl Game {
             sources,
             pointer,
         };
-        let mut speed = design.stat(MAXIMUM_SPEED, engine_sites::proven(FixedToken::MaximumSpeed)?)?;
+        let maximum_speed = variant::STAT_LANES[VariantStatsRow::MAXIMUM_SPEED].stat_index;
+        let mut speed = design.stat(
+            maximum_speed as u32,
+            engine_sites::proven(FixedToken::MaximumSpeed)?,
+        )?;
         let reliability = design.entry(
             definition,
             equipment::RELIABILITY_BONUSES,
-            native_stat_index(MAXIMUM_SPEED as usize) as u32,
+            native_stat_index(maximum_speed) as u32,
         )?;
         if let Some(weight) = reliability.filter(|&weight| weight != 0) {
-            if Dictionary::read(self)?.literal(self, RELIABILITY_TOKEN)? != b"reliability" {
+            let lane = variant::STAT_LANES[VariantStatsRow::RELIABILITY];
+            let token = engine_executable::executable_tables::keywords()
+                .map_err(|_| "native railway equipment keywords unavailable")?
+                .id(lane.name.as_bytes())
+                .ok_or("native railway reliability token missing")?;
+            if Dictionary::read(self)?.literal(self, token)? != lane.name.as_bytes() {
                 return Err("native railway reliability token mismatch");
             }
-            let value = design.stat(RELIABILITY, RELIABILITY_TOKEN)?.speed()?.clamp(0, SCALE);
+            let value = design
+                .stat(lane.stat_index as u32, token)?
+                .speed()?
+                .clamp(0, SCALE);
             speed.group(value.wrapping_mul(weight) / SCALE, None, 0);
         }
         speed.speed()
@@ -103,8 +115,14 @@ impl Design<'_> {
 
     fn stat(&self, selector: u32, token: u32) -> Result<Accumulator> {
         let index = native_stat_index(selector as usize) as u32;
-        let base = self.game.field(self.definition, TYPE_STATS + index as usize * 8)?;
-        let team = self.entry(self.pointer, after_strength(variant::DESIGN_TEAM_BONUS), token)?;
+        let base = self
+            .game
+            .field(self.definition, TYPE_STATS + index as usize * 8)?;
+        let team = self.entry(
+            self.pointer,
+            after_strength(variant::DESIGN_TEAM_BONUS),
+            token,
+        )?;
         let factor = self
             .bonuses
             .factor(&self.sources, selector)?
@@ -123,13 +141,20 @@ impl Design<'_> {
             Ok::<_, &'static str>(())
         };
         let upgrades = array(&self.body, UPGRADE_ENTRIES, upgrade::STRIDE)?;
-        visit_entries(self.game, upgrades, |_, entry: Block<{ upgrade::STRIDE }>| {
-            let pointer = entry.pointer(upgrade::DEFINITION)?;
-            self.game
-                .check(pointer, UPGRADE, "native railway upgrade definition mismatch")?;
-            let level = i64::from(entry.field::<u8>(upgrade::LEVEL_STORAGE)?) * SCALE;
-            group(pointer, UPGRADE_ADD, level, level)
-        })?;
+        visit_entries(
+            self.game,
+            upgrades,
+            |_, entry: Block<{ upgrade::STRIDE }>| {
+                let pointer = entry.pointer(upgrade::DEFINITION)?;
+                self.game.check(
+                    pointer,
+                    UPGRADE,
+                    "native railway upgrade definition mismatch",
+                )?;
+                let level = i64::from(entry.field::<u8>(upgrade::LEVEL_STORAGE)?) * SCALE;
+                group(pointer, UPGRADE_ADD, level, level)
+            },
+        )?;
         let modules = array(&self.body, MODULE_ENTRIES, module::STRIDE)?;
         if modules.count > 0 {
             let scale = |offset| {

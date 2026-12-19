@@ -18,7 +18,11 @@ impl Game {
         &self,
         trigger: usize,
     ) -> Result<(u8, Option<ScientistTemplateOrigin>)> {
-        self.check(trigger, AND_TRIGGER, "native visibility conjunction type mismatch")?;
+        self.check(
+            trigger,
+            AND_TRIGGER,
+            "native visibility conjunction type mismatch",
+        )?;
         if self.array(trigger, CHILDREN, 8)?.count == 0 {
             return Ok((UnitLeaderRow::EMPTY_VISIBLE, None));
         }
@@ -39,8 +43,6 @@ impl Game {
         if size < 0 || index >= size as u32 {
             return Err("native visibility filename index out of range");
         }
-        // libstdc++ embeds the list sentinel in the pool. Each block records
-        // the cumulative capacity, while the string index is local to a block.
         let sentinel = pool + BLOCK_LIST;
         let first = self.pointer(sentinel, 0)?;
         let first_capacity = self.field::<i32>(self.pointer(first, BLOCK_DATA)?, 0)?;

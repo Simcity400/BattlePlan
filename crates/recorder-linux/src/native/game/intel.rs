@@ -1,11 +1,12 @@
 mod agencies;
+pub(in crate::native) mod completions;
 mod networks;
 mod operations;
 mod operatives;
 mod sources;
 mod visibility;
 
-use super::{Block, Country, Game, Result, Snapshot};
+use super::{Block, CaptureHour, Country, Game, Result, Snapshot};
 use engine_native::{ccountry_intel as intel, cgame_state, country_intel_row as lane};
 use engine_native_memory::{Memory, cpdx_array::Array};
 use engine_sites::Rva;
@@ -31,15 +32,14 @@ impl Game {
         state: usize,
         countries: &[Country],
         links: Array,
-        hour: i32,
-        previous: Option<&History>,
+        capture: CaptureHour<'_>,
         snapshot: &mut Snapshot,
     ) -> Recorded<Option<ReservedCountryIntelSample>> {
-        let full = previous.is_none();
+        let CaptureHour { hour, full, .. } = capture;
         self.visibility(state, countries, links, hour, full, snapshot);
         self.agencies(state, countries, links, hour, full, snapshot);
         self.operations(state, countries, links, hour, full, snapshot);
-        self.networks(state, countries, links, hour, previous, snapshot);
+        self.networks(state, countries, links, capture, snapshot);
         let mut sample = Recorded::NotRecorded;
         snapshot.scheduled(TableId::CountryIntel, hour, full, || {
             let result = self.country_intel(state, countries, links);

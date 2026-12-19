@@ -1,16 +1,15 @@
-use super::{Block, Game, Result};
-use engine_executable::modifier_keys;
+use super::{Block, Game, Result, equipment::entries};
 use engine_native::{cgame_state, cweather_manager as weather, modifier_accumulator};
 use engine_native_air::air_fuel_inputs;
-use engine_native_memory::{Memory, cpdx_array::Array, modifier_cache::Value};
+use engine_native_memory::{Memory, cpdx_array::Array};
 use engine_sites::Rva;
 use replay_data::{
     day_night::Clock,
     rows::{
         DayNightClock, ProvinceModifierEntry, ProvinceStaticModifier, ProvinceStaticModifiers,
-        ProvinceTemperature, ProvinceWeatherModifiers, Recorded, RegionCombatWeather, TableRows,
-        TemperaturePass, TemperatureWitness, WeatherDaylight, WeatherDisplay, WeatherProvinceRow,
-        WeatherRegionRow, Witnessed,
+        ProvinceTemperature, ProvinceWeatherModifiers, Recorded, TableRows, TemperaturePass,
+        TemperatureWitness, WeatherDaylight, WeatherDisplay, WeatherProvinceRow, WeatherRegionRow,
+        printed_tree,
     },
     temperature,
 };
@@ -44,17 +43,6 @@ const BLIZZARD: usize = 0x110;
 const SANDSTORM: usize = 0x118;
 const ARCTIC_WATER: usize = 0x120;
 const WEATHER_MODIFIER: usize = 0x48;
-const AIR_DETECTION: u32 = 1;
-const REGION_KEYS: [u32; 8] = [
-    AIR_DETECTION,
-    modifier_keys::NAVAL_DETECTION,
-    modifier_keys::ARMY_SPEED_FACTOR,
-    modifier_keys::AIR_ATTACK_FACTOR,
-    modifier_keys::AIR_DEFENCE_FACTOR,
-    modifier_keys::ARMY_ATTACK_FACTOR,
-    modifier_keys::BREAKTHROUGH_FACTOR,
-    modifier_keys::ARMY_ATTACK_SPEED_FACTOR,
-];
 
 pub(super) fn refreshing(reason: &str) -> bool {
     matches!(
@@ -142,12 +130,18 @@ impl Game {
         let manager = self.pointer(state, WEATHER_MANAGER)?;
         self.check(manager, MANAGER, "native weather manager type mismatch")?;
         let provinces = self.array(manager, weather::PROVINCES, PROVINCE_STRIDE)?;
-        let address = provinces.element(province, PROVINCE_STRIDE).ok_or("native province weather missing")?;
+        let address = provinces
+            .element(province, PROVINCE_STRIDE)
+            .ok_or("native province weather missing")?;
         self.check(address, PROVINCE, "native province weather type mismatch")?;
         if self.field::<u32>(address, weather::province_weather::ID)? != province {
             return Err("native province weather identity mismatch");
         }
-        self.check(address + WEATHER_MODIFIER, MODIFIER, "native province weather modifier type mismatch")?;
+        self.check(
+            address + WEATHER_MODIFIER,
+            MODIFIER,
+            "native province weather modifier type mismatch",
+        )?;
         Ok(address + weather::province_weather::MODIFIERS)
     }
 
@@ -213,17 +207,10 @@ impl Game {
                 .ok_or("native weather region outside roster")?;
             let region = Block::<REGION_STRIDE>(self.field(address, 0)?);
             let accumulator = self.weather_modifiers(regions, id)?;
-            let mut values = [Value::default(); REGION_KEYS.len()];
-            let modifiers =
-                modifier_accumulator::lookup_many_at(self, accumulator, &REGION_KEYS, &mut values)
-                    .ok()
-                    .map(|()| values.map(|value| value.present.then_some(value.raw)));
-            let sea = Array::from_header(region.field(weather::region_weather::CUSTOM_SEA)?, 2)
-                .ok_or("invalid native custom sea weather")?;
-            let mut custom = Vec::new();
-            for slot in 0..sea.count {
-                custom.push(self.field(sea.data, slot as usize * 2)?);
-            }
+            let modifiers = weather::region_weather::combat_modifiers(self, accumulator);
+            let sea = region.field(weather::region_weather::CUSTOM_SEA)?;
+            let custom_sea = Array::from_header(sea, 2)
+                .and_then(|array| entries::<2, i16>(self, array, |item| item.field(0)).ok());
             flags.push(WeatherRegionRow {
                 id,
                 max_snow,
@@ -233,27 +220,17 @@ impl Game {
                 blizzard: region.field(BLIZZARD)?,
                 sandstorm: region.field(SANDSTORM)?,
                 arctic_water: region.field(ARCTIC_WATER)?,
-                custom_sea: Recorded::Value(Some(custom)),
-                attack: Recorded::Value(Witnessed(None)),
-                combat: Recorded::Value(modifiers.map(|terms| RegionCombatWeather {
-                    army_attack_factor: terms[5],
-                    breakthrough_factor: terms[6],
-                    army_speed_factor: terms[2],
-                    army_attack_speed_factor: terms[7],
-                })),
-                air_detection: Recorded::Value(modifiers.map(|terms| terms[0])),
-                map_modifiers_known: Recorded::Value(modifiers.is_some()),
-                naval_detection: Recorded::Value(modifiers.and_then(|terms| terms[1])),
-                air_attack: Recorded::Value(modifiers.and_then(|terms| terms[3])),
-                air_defence: Recorded::Value(modifiers.and_then(|terms| terms[4])),
+                custom_sea: Recorded::Value(custom_sea),
                 air_efficiency: Recorded::Value(
                     self.modifier_trees(
                         accumulator,
-                        [engine_map_air::map_air_sortie_inputs::SORTIE_MODIFIER_KEY],
+                        [weather::region_weather::SORTIE_MODIFIER_KEY],
                     )
                     .ok()
-                    .map(|[tree]| std::sync::Arc::new(tree)),
+                    .and_then(|[tree]| printed_tree(&tree).ok())
+                    .map(std::sync::Arc::new),
                 ),
+                ..WeatherRegionRow::from_modifiers(modifiers)
             });
         }
         Ok([
@@ -490,8 +467,6 @@ impl Provinces {
                 });
             }
         }
-        // Every external sample is an independent anchor. Advancing from an earlier
-        // sample would require proving that every intervening weather update ran.
         output[0].temperature_pass = Recorded::Value(Some(TemperaturePass {
             anchor: hour,
             cursor,

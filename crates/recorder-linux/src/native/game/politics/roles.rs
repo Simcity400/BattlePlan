@@ -11,13 +11,13 @@ use super::{
 use engine_native::{cadvisor, cscientist};
 use engine_native_memory::cpdx_array::Array;
 use engine_native_parts::{
-    ccountry_leader_layout as leader, character_advisor_node as advisor_node, character_leader_node as leader_node,
-    modifier_entry,
+    ccountry_leader_layout as leader, character_advisor_node as advisor_node,
+    character_leader_node as leader_node, modifier_entry,
 };
 use engine_sites::Rva;
 use replay_data::rows::{
-    AdvisorModifierCache, AdvisorRoleRow, CachedModifier, CharacterRoleTraitRow, CountryLeaderRoleRow, PartyLeaderRow,
-    TableId,
+    AdvisorModifierCache, AdvisorRoleRow, CachedModifier, CharacterRoleTraitRow,
+    CountryLeaderRoleRow, PartyLeaderRow, TableId,
 };
 use std::collections::HashMap;
 
@@ -116,7 +116,9 @@ impl Game {
 
     fn current_ideology(&self, role: usize) -> Result<Option<u32>> {
         let ideology = self.pointer(role, LEADER_IDEOLOGY)?;
-        (ideology != 0).then(|| self.ideology_id(ideology)).transpose()
+        (ideology != 0)
+            .then(|| self.ideology_id(ideology))
+            .transpose()
     }
 
     fn leader_rows(&self, roles: &[Leader]) -> TableRows {
@@ -146,7 +148,11 @@ impl Game {
             for party in self.pointers(status, status::PARTIES)? {
                 self.check(party, PARTY, "native party leader roster type mismatch")?;
                 let party_id = self.field(party, party::ID)?;
-                for (ordinal, pointer) in self.pointers(party, party::COUNTRY_LEADERS)?.into_iter().enumerate() {
+                for (ordinal, pointer) in self
+                    .pointers(party, party::COUNTRY_LEADERS)?
+                    .into_iter()
+                    .enumerate()
+                {
                     self.check(pointer, LEADER, "native party leader type mismatch")?;
                     let parent = self.pointer(pointer, leader::CHARACTER)?;
                     let role = if parent == 0 {
@@ -201,7 +207,9 @@ impl Game {
                         pointer,
                         character: character.id,
                         country: character.country,
-                        ordinal: ordinal.try_into().map_err(|_| "native advisor ordinal overflow")?,
+                        ordinal: ordinal
+                            .try_into()
+                            .map_err(|_| "native advisor ordinal overflow")?,
                         key: node.text(self, address, advisor_node::KEY)?,
                     });
                     Ok(())
@@ -234,8 +242,8 @@ impl Game {
     }
 
     fn advisor_modifiers(&self, header: [u8; 16]) -> Result<AdvisorModifierCache> {
-        let array =
-            Array::from_header(header, modifier_entry::STRIDE).ok_or("invalid native advisor modifier array")?;
+        let array = Array::from_header(header, modifier_entry::STRIDE)
+            .ok_or("invalid native advisor modifier array")?;
         let entries = entries::<{ modifier_entry::STRIDE }, _>(self, array, |entry| {
             Ok(CachedModifier {
                 definition: entry.field(modifier_entry::KEY)?,
@@ -245,7 +253,12 @@ impl Game {
         Ok(AdvisorModifierCache { entries })
     }
 
-    fn role_traits(&self, characters: &[Character], leaders: &[Leader], advisors: &[Advisor]) -> Result<TableRows> {
+    fn role_traits(
+        &self,
+        characters: &[Character],
+        leaders: &[Leader],
+        advisors: &[Advisor],
+    ) -> Result<TableRows> {
         let mut rows = Vec::new();
         let mut shared = HashMap::new();
         for leader in leaders {
@@ -303,7 +316,11 @@ impl Game {
         let mut definitions = Vec::new();
         for pointer in pointers {
             if kind == CharacterRoleTraitRow::SCIENTIST {
-                self.check(pointer, SCIENTIST_TRAIT, "native scientist trait type mismatch")?;
+                self.check(
+                    pointer,
+                    SCIENTIST_TRAIT,
+                    "native scientist trait type mismatch",
+                )?;
                 tokens.push(self.field(pointer, cscientist::TRAIT_TOKEN)?);
             } else {
                 let (token, ordinal) = if let Some(&pair) = shared.get(&pointer) {

@@ -1,15 +1,17 @@
 use super::{Block, Game, Result, Rva, Snapshot, TableId, TableRows, cadence, status};
 use crate::native::game::land::{DIVISION_TEMPLATE, MANPOWER, NAME_MEMBER};
 use engine_deployment::{
-    cmilitary_deployment as deployment, cmilitary_deployment_conveyor as conveyor, cmilitary_deployment_line as line,
-    manpower_value_entry,
+    cmilitary_deployment as deployment, cmilitary_deployment_conveyor as conveyor,
+    cmilitary_deployment_line as line, manpower_value_entry,
 };
 use engine_native::{
     allocation_equipment_row, cequipment_variant::pool, cname_group_member as member,
     creferenced_division_template as template,
 };
 use engine_native_parts::carmy_manpower_values;
-use replay_data::rows::{DeploymentConveyorRow, DeploymentEquipmentRow, DeploymentLineRow, DeploymentManpowerRow};
+use replay_data::rows::{
+    DeploymentConveyorRow, DeploymentEquipmentRow, DeploymentLineRow, DeploymentManpowerRow,
+};
 
 const CONVEYOR: Rva = Rva(0x43b11a8);
 const DEPLOYMENT_LINE: Rva = Rva(0x43b1140);
@@ -39,7 +41,13 @@ struct Deployments {
 }
 
 impl Game {
-    pub(super) fn deployments(&self, sources: &[(u32, usize)], hour: i32, full: bool, snapshot: &mut Snapshot) {
+    pub(super) fn deployments(
+        &self,
+        sources: &[(u32, usize)],
+        hour: i32,
+        full: bool,
+        snapshot: &mut Snapshot,
+    ) {
         let rows = if cadence::should_walk(TableId::DeploymentConveyors, hour, full) {
             self.deployment_rows(sources)
         } else {
@@ -63,7 +71,11 @@ impl Game {
             for (ordinal, pointer) in self.pointers(manager, CONVEYORS)?.into_iter().enumerate() {
                 let handle = self.reference(pointer, CONVEYOR, conveyor::REFERENCE_TYPE)?;
                 let body = Block::<{ EXILE_COUNTRY + 4 }>::read(self, pointer)?;
-                let template = self.reference(body.pointer(TEMPLATE)?, DIVISION_TEMPLATE, template::REFERENCE_TYPE)?;
+                let template = self.reference(
+                    body.pointer(TEMPLATE)?,
+                    DIVISION_TEMPLATE,
+                    template::REFERENCE_TYPE,
+                )?;
                 if template == 0 {
                     return Err("native deployment conveyor missing division template");
                 }
@@ -91,7 +103,8 @@ impl Game {
         rows.lines.sort_unstable_by_key(|row| row.handle);
         rows.manpower
             .sort_unstable_by_key(|row| (row.line, row.side, row.ordinal));
-        rows.equipment.sort_unstable_by_key(|row| (row.line, row.ordinal));
+        rows.equipment
+            .sort_unstable_by_key(|row| (row.line, row.ordinal));
         Ok([
             TableRows::DeploymentConveyors(rows.conveyors),
             TableRows::DeploymentLines(rows.lines),
@@ -168,16 +181,21 @@ impl Deployments {
                 carmy_manpower_values::DATA,
                 manpower_value_entry::STRIDE,
             )?;
-            manpower_value_entry::visit_array(game, array, array.count as usize, |ordinal, source_country, amount| {
-                self.manpower.push(DeploymentManpowerRow {
-                    line: handle,
-                    side,
-                    ordinal,
-                    source_country,
-                    amount,
-                });
-                Ok(())
-            })?;
+            manpower_value_entry::visit_array(
+                game,
+                array,
+                array.count as usize,
+                |ordinal, source_country, amount| {
+                    self.manpower.push(DeploymentManpowerRow {
+                        line: handle,
+                        side,
+                        ordinal,
+                        source_country,
+                        amount,
+                    });
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }

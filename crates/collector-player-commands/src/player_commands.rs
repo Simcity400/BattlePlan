@@ -9,7 +9,8 @@ use engine_native_memory::{Memory, cpdx_array::Array, memory::LiveMemory, read};
 use engine_native::cgame_state;
 use engine_native_air::command_inputs as native;
 use replay_recording::command_packet::{
-    Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, SPEEDS, Span, classes,
+    Actor, Batch, Category, ClockAction, Control, Event, Kind, Origin, SPEEDS, Span,
+    classes::{self, Clock, Shift},
 };
 use std::{
     borrow::Cow,
@@ -114,33 +115,12 @@ struct Descriptor {
 }
 
 #[derive(Clone, Copy)]
-struct Clock {
-    control: Control,
-    step: classes::Step,
-}
-
-#[derive(Clone, Copy)]
 struct Claim {
     order: u64,
     actor: u64,
     player: i32,
     kind: u32,
     clock: Clock,
-}
-
-#[derive(Clone, Copy, Default)]
-struct Shift {
-    paused: bool,
-    speed: Option<classes::Step>,
-}
-
-impl Descriptor {
-    fn captured(&self) -> bool {
-        !matches!(
-            self.category,
-            Category::System | Category::Session | Category::Automatic
-        )
-    }
 }
 
 struct Producer {
@@ -251,10 +231,7 @@ impl Live {
                 target: native.target,
                 roster: classes::ROSTER.contains(&name),
                 remove_player: name == classes::REMOVE_PLAYER,
-                clock: classes::CLOCK
-                    .iter()
-                    .find(|&&(class, ..)| class == name)
-                    .map(|&(_, control, step)| Clock { control, step }),
+                clock: Clock::for_class(name),
             });
             let token = match native.token {
                 Token::Constant(value) => value,
@@ -667,15 +644,8 @@ impl Live {
                 let hour = read(memory, producer.state + cgame_state::CURRENT_HOUR)
                     .ok_or("command hour unreadable")?;
                 let speed = speed(memory, producer.state)?;
-                let shift = Shift {
-                    paused: paused != producer.paused,
-                    speed: (speed != producer.speed).then_some(if speed > producer.speed {
-                        classes::Step::Up
-                    } else {
-                        classes::Step::Down
-                    }),
-                };
-                if hour != producer.hour || shift.paused || shift.speed.is_some() {
+                let shift = Shift::between(producer.paused, producer.speed, paused, speed);
+                if hour != producer.hour || shift != Shift::default() {
                     self.publish(Entry {
                         order,
                         world,
@@ -757,16 +727,10 @@ impl Live {
             .take()
             .filter(|claim| claim.order.checked_add(1) == Some(order));
         let mut spent = false;
-        for (control, change) in [
-            (Control::Pause, shift.paused.then_some(classes::Step::Any)),
-            (Control::Speed, shift.speed),
-        ] {
-            let Some(change) = change else {
-                continue;
-            };
+        for control in [Control::Pause, Control::Speed] {
             let fits = |claim: Option<Claim>| {
                 claim.filter(|claim| {
-                    claim.clock.control == control && claim.clock.step.fits(change)
+                    claim.clock.control == control && shift.fits(control, claim.clock.step)
                 })
             };
             spent |= fits(command).is_some();
@@ -842,7 +806,7 @@ impl Live {
         {
             let vtable = read::<u64>(memory, command).ok_or("command envelope unreadable")?;
             let vtable = usize::try_from(vtable).map_err(|_| "command vtable overflow")?;
-            if self.kind(vtable).is_none_or(Descriptor::captured) {
+            if self.kind(vtable).is_none_or(|kind| kind.category.captured()) {
                 return Err("command accepted before the game is in play");
             }
         }
@@ -893,7 +857,7 @@ impl Live {
                         clock: control,
                     });
                 }
-                if kind.is_none_or(Descriptor::captured) {
+                if kind.is_none_or(|kind| kind.category.captured()) {
                     let roster_ready = match self.roster(memory, producer, order, time) {
                         Ok(()) => true,
                         Err(reason) => {
@@ -913,34 +877,16 @@ impl Live {
                         found.country,
                     )
                     .unwrap_or(native::Resolution::Unknown);
-                    let target = if let native::Resolution::Country(country) = resolution {
-                        Some(country)
-                    } else {
-                        None
-                    };
-                    let origin = match resolution {
-                        native::Resolution::Country(country) => {
-                            match native::autonomous(memory, self.base, producer.state, country) {
-                                Ok(true) => Origin::AutonomousCountry,
-                                Ok(false)
-                                    if found.actor != 0
-                                        && native::manual_country(
-                                            memory,
-                                            self.base,
-                                            producer.state,
-                                            country,
-                                            found.country,
-                                        )
-                                        .unwrap_or(false) =>
-                                {
-                                    Origin::PlayerOrder
-                                }
-                                _ => Origin::Unresolved,
+                    let (origin, target) = Origin::classify(
+                        resolution,
+                        |country| native::autonomous(memory, self.base, producer.state, country),
+                        |country| {
+                            if found.actor == 0 {
+                                return Ok(false);
                             }
-                        }
-                        native::Resolution::Automatic => Origin::AutonomousCountry,
-                        native::Resolution::Unknown => Origin::Unresolved,
-                    };
+                            native::manual_country(memory, self.base, producer.state, country, found.country)
+                        },
+                    );
                     if origin != Origin::AutonomousCountry {
                         self.publish(Entry {
                             order,
@@ -1489,9 +1435,7 @@ impl Drain {
                 }
             }
             if incomplete {
-                for span in &mut group.batch.spans {
-                    span.complete = false;
-                }
+                group.batch.mark_incomplete();
             }
         }
         if let Some(latest) = groups.last_mut() {
@@ -2023,6 +1967,20 @@ pub mod tests {
         assert!(verified_span(pause, &r15), "1.20.2.1 keeps the idler in r15");
         assert!(!verified_span(&native::SITES[6], &r15));
         assert!(!verified_span(pause, &code(&[0x49, 0x8b, 0x07, 0x90, 0x90])));
+    }
+
+    #[test]
+    fn a_known_command_country_survives_unreadable_control() {
+        let owner = native::Resolution::Country(7);
+        let unresolved = (Origin::Unresolved, Some(7));
+        assert_eq!(
+            Origin::classify(owner, |_| Err("missing control flags"), |_| Ok(true)),
+            unresolved
+        );
+        assert_eq!(
+            Origin::classify(owner, |_| Ok(false), |_| Err("unreadable automation mode")),
+            unresolved
+        );
     }
 
     #[test]
