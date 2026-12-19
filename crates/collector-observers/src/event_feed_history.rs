@@ -1053,33 +1053,16 @@ impl Store {
                     .iter_mut()
                     .zip(&self.scope_nodes[..graph_len])
                 {
-                    let value = node.operands;
-                    let country = if value.country as i32 > 0 {
-                        world
+                    *output = EventFeedScope::capture(node.operands, |reference| {
+                        let (identity, object) = world
                             .get_or_insert_with(|| {
                                 native::provenance::World::new(memory, base).ok()
                             })
-                            .as_ref()
-                            .and_then(|world| world.country_and_object(value.country).ok())
-                    } else {
-                        None
-                    };
-                    *output = EventFeedScope {
-                        country_attempted: true,
-                        country_id: country.map(|(identity, _)| identity.id),
-                        country_names: quiet
-                            .and(country)
-                            .and_then(|(_, object)| country_names(memory, object)),
-                        country: value.country,
-                        random: value.random,
-                        bindings: value.bindings,
-                        state: value.state,
-                        references: value.references,
-                        strategic_region: value.strategic_region,
-                        combat_context_unrecorded: value.combat_context_unrecorded,
-                        target_storage_unrecorded: value.target_storage_unrecorded,
-                        tooltip_storage_unrecorded: value.tooltip_storage_unrecorded,
-                    };
+                            .as_ref()?
+                            .country_and_object(reference)
+                            .ok()?;
+                        Some((identity.id, quiet.and_then(|_| country_names(memory, object))))
+                    });
                 }
                 if quiet.is_none() || crate::country_input_changes::names_quiet() != quiet {
                     for output in &mut self.script_scopes[self.scopes_used..scope_end] {

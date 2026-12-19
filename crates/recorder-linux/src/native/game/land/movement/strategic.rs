@@ -1,6 +1,6 @@
 use super::{Army, Array, Game, Result, cunit};
 use crate::native::game::{
-    COUNTRY, PROVINCE, STATE,
+    PROVINCE, STATE,
     diplomacy::{
         COUNTRY_FACTION, FIRST_COUNTRY, RELATION_STATUS, SECOND_COUNTRY, STATUS_OWNER, STATUS_WAR,
         WAR,
@@ -12,7 +12,7 @@ use crate::native::game::{
 use engine_executable::modifier_keys as keys;
 use engine_native::{
     carmy::{StrategicActionFailure as Failure, StrategicRedeploymentInputs as Inputs},
-    ccountry::{self, MovementRelation},
+    ccountry::MovementRelation,
     cgame_state, crelation, cstate, modifier_accumulator,
 };
 use engine_native_parts::cdiplomacy_status_layout as diplomacy;
@@ -38,16 +38,13 @@ pub(in crate::native::game::land) fn country(
     raw: u32,
 ) -> Result<usize> {
     let countries = game.array(state, cgame_state::COUNTRIES, 8)?;
-    let index = slot(game, links, raw)?;
-    let address = countries
-        .element(index, 8)
-        .ok_or("native movement country missing")?;
-    let country = game.pointer(address, 0)?;
-    game.check(country, COUNTRY, "native movement country type mismatch")?;
-    if slot(game, links, game.field(country, ccountry::ID)?)? != index {
-        return Err("native movement country identity mismatch");
-    }
-    Ok(country)
+    let reader = game.country_reader(countries, links)?;
+    let country = if raw == 0 {
+        reader.reserved()?
+    } else {
+        reader.resolve(raw)?
+    };
+    Ok(country.pointer)
 }
 
 impl Game {
