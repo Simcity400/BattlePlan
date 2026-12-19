@@ -1,6 +1,5 @@
 use super::{LandResults, Result, combat};
 use engine_land_inputs::{land_edges::DamagePool, land_events::UNKNOWN_INTERVAL};
-use engine_native::cship;
 use replay_data::rows::{
     DestroyedDivisionsRow, DivisionEquipmentDeletionRow, EquipmentDestructionCause,
     LandEventCoverageRow, TableId, TableRows,
@@ -25,52 +24,13 @@ pub(super) struct Census {
     pub(super) battles: HashSet<u64>,
     pub(super) participants: HashSet<(u64, u64, u8)>,
     land_counter: u32,
-    unit_counter: Option<i32>,
-    divisions: Option<Vec<Division>>,
+    divisions: Option<Vec<u64>>,
 }
 
 struct Interval {
     rows: [TableRows; 2],
     edges: Result<TableRows>,
     damage: Result<TableRows>,
-}
-
-#[derive(PartialEq)]
-struct Division {
-    id: u64,
-    roster_owner: u32,
-    logical_owner: u32,
-    expeditionary_owner: u32,
-}
-
-fn new_units(frame: &FrameInput, previous: i32, current: i32) -> Option<HashSet<u64>> {
-    let first = u32::try_from(previous).ok()?;
-    let end = u32::try_from(current).ok()?;
-    let issued = end.checked_sub(first)?;
-    let mut seen = HashSet::new();
-    if issued == 0 {
-        return Some(seen);
-    }
-    let mut observe = |id: u64| {
-        if id as u32 == cship::HANDLE_TYPE && (first..end).contains(&((id >> 32) as u32)) {
-            seen.insert(id);
-        }
-    };
-    if let Some(TableRows::Divisions(rows)) = frame.sampled_rows(TableId::Divisions) {
-        rows.iter().for_each(|row| observe(row.id));
-    }
-    if let Some(TableRows::Ships(rows)) = frame.sampled_rows(TableId::Ships) {
-        rows.iter().for_each(|row| observe(row.id));
-    }
-    if let Some(TableRows::TaskForces(rows)) = frame.sampled_rows(TableId::TaskForces) {
-        rows.iter().for_each(|row| observe(row.id));
-    }
-    if let Some(TableRows::RailwayGunCounterInputs(rows)) =
-        frame.sampled_rows(TableId::RailwayGunCounterInputs)
-    {
-        rows.iter().for_each(|row| observe(row.gun));
-    }
-    (seen.len() == issued as usize).then_some(seen)
 }
 
 impl Census {
@@ -85,12 +45,8 @@ impl Census {
         let divisions = match frame.sampled_rows(TableId::Divisions) {
             Some(TableRows::Divisions(rows)) => Some(
                 rows.iter()
-                    .map(|row| Division {
-                        id: row.id,
-                        roster_owner: row.roster_owner,
-                        logical_owner: row.logical_owner,
-                        expeditionary_owner: row.expeditionary_owner,
-                    })
+                    .filter(|row| row.reveal_skip == 0)
+                    .map(|row| row.id)
                     .collect(),
             ),
             _ => None,
@@ -104,59 +60,56 @@ impl Census {
             battles: battles.iter().map(|row| row.id).collect(),
             participants,
             land_counter: clock.land_combat_id? as u32,
-            unit_counter: clock.unit,
             divisions,
         })
     }
 
-    fn accounted_divisions(
+    fn validate_divisions(
         &self,
         previous: &Self,
-        frame: &FrameInput,
         retirements: &[DivisionEquipmentDeletionRow],
         destroyed: &[DestroyedDivisionsRow],
-    ) -> bool {
+    ) -> Result<()> {
         let (Some(old), Some(new)) = (&previous.divisions, &self.divisions) else {
-            return false;
+            return Err("native division census unavailable");
         };
-        let Some(minted) = previous
-            .unit_counter
-            .zip(self.unit_counter)
-            .and_then(|(first, end)| new_units(frame, first, end))
-        else {
-            return false;
-        };
-        let mut deaths: HashSet<_> = destroyed
-            .iter()
-            .map(|row| (row.division, row.owner, row.destination.is_some()))
-            .collect();
-        let mut survivors = new.iter().filter(|division| !minted.contains(&division.id));
-        let mut retired = retirements.iter().peekable();
-        for division in old {
-            if let Some(row) = retired.next_if(|row| row.division_handle == division.id) {
-                let owner = if division.expeditionary_owner as i32 > 0 {
-                    division.expeditionary_owner
-                } else {
-                    division.roster_owner
-                };
-                if row.country != owner || row.expeditionary_owner != division.expeditionary_owner {
-                    return false;
-                }
-                if let Some(
-                    cause @ (EquipmentDestructionCause::DivisionDestroyed
-                    | EquipmentDestructionCause::DivisionOverrun),
-                ) = row.cause
-                {
-                    let overrun = cause == EquipmentDestructionCause::DivisionOverrun;
-                    if !deaths.remove(&(division.id, division.logical_owner, overrun)) {
-                        return false;
-                    }
-                }
-            } else if survivors.next() != Some(division) {
-                return false;
+        let mut survivors = new.iter().copied().peekable();
+        for &id in old {
+            while survivors.next_if(|&current| current < id).is_some() {}
+            if survivors.next_if_eq(&id).is_none()
+                && retirements
+                    .binary_search_by_key(&id, |row| row.division_handle)
+                    .is_err()
+            {
+                return Err("native division disappeared without a retirement witness");
             }
         }
-        survivors.next().is_none() && retired.next().is_none() && deaths.is_empty()
+        let mut deaths: HashSet<_> = destroyed
+            .iter()
+            .map(|row| (row.division, row.destination.is_some()))
+            .collect();
+        if deaths.len() != destroyed.len() {
+            return Err("duplicate native division destruction");
+        }
+        for row in retirements {
+            if !row.disposition.is_temporary_transfer()
+                && new.binary_search(&row.division_handle).is_ok()
+            {
+                return Err("retired native division still in the roster");
+            }
+            let overrun = match row.cause {
+                Some(EquipmentDestructionCause::DivisionDestroyed) => false,
+                Some(EquipmentDestructionCause::DivisionOverrun) => true,
+                _ => continue,
+            };
+            if !deaths.remove(&(row.division_handle, overrun)) {
+                return Err("native combat retirement without a matching destruction");
+            }
+        }
+        if !deaths.is_empty() {
+            return Err("native division destruction without a matching retirement");
+        }
+        Ok(())
     }
 
     fn validate(&self, previous: &Self, batch: &LandResults, hour: i32) -> Result<()> {
@@ -204,7 +157,6 @@ impl Output {
         &mut self,
         frame: &FrameInput,
         observed: Option<(&Census, &Census)>,
-        retirements: &[DivisionEquipmentDeletionRow],
     ) -> Result<TableRows> {
         let (previous, current) = observed.ok_or(UNKNOWN_INTERVAL)?;
         let batch = self
@@ -214,9 +166,12 @@ impl Output {
         if let Some(reason) = batch.wipe_failure {
             return Err(reason);
         }
-        if !current.accounted_divisions(previous, frame, retirements, &batch.destroyed) {
-            return Err("native division destruction roster differs from observed retirements");
-        }
+        let Some(TableRows::DivisionEquipmentDeletions(retirements)) =
+            frame.sampled_rows(TableId::DivisionEquipmentDeletions)
+        else {
+            return Err("native division retirement observation unavailable");
+        };
+        current.validate_divisions(previous, retirements, &batch.destroyed)?;
         let mut sequence = self.destruction_sequence;
         for row in &mut batch.destroyed {
             if row.hour != frame.hour {
@@ -294,15 +249,14 @@ impl Output {
         frame: &mut FrameInput,
         active: bool,
         follows: bool,
-        retirements: &[DivisionEquipmentDeletionRow],
-    ) -> bool {
+    ) {
         let current = Census::read(frame);
         let previous = self.previous.take();
         let observed = previous
             .as_ref()
             .zip(current.as_ref())
             .filter(|_| active && follows);
-        let destroyed = self.destructions(frame, observed, retirements);
+        let destroyed = self.destructions(frame, observed);
         let accounted = destroyed.is_ok();
         let interval = match observed {
             Some((old, new)) => self.interval(frame.hour, old, new),
@@ -359,6 +313,5 @@ impl Output {
         ] {
             frame.record_read(id, result);
         }
-        accounted
     }
 }

@@ -131,6 +131,20 @@ pub(super) fn carrier_names(naval: &[TableRows], air: &mut [TableRows]) {
 }
 
 impl Game {
+    fn verify_air_owner(&self, state: usize, air: usize, country: Country) -> Result<()> {
+        let owner = self.field(air, cstrategic_air::COUNTRY)?;
+        if owner == country.id {
+            return Ok(());
+        }
+        let slots = self.array(state, cgame_state::COUNTRIES, 8)?;
+        let links = self.array(state, cgame_state::COUNTRY_LINKS, 4)?;
+        let reader = self.country_reader(slots, links)?;
+        if cstrategic_air::resolve_owner(&reader, country.canonical_slot, owner)? != country {
+            return Err("native strategic air country changed during capture");
+        }
+        Ok(())
+    }
+
     pub(super) fn wing_country(&self, wing: usize) -> Result<u32> {
         let override_country: i32 = self.field(wing, COUNTRY_OVERRIDE)?;
         if override_country > 0 {
@@ -199,6 +213,7 @@ impl Game {
             return Err("native air roster differs from the country roster");
         }
         let country_slots = self.read_slots(countries)?;
+        let reader = self.country_reader(countries, links)?;
         let regions = self.array(state, cgame_state::STRATEGIC_REGIONS, 8)?;
         let mut wings = Vec::new();
         let mut equipment = Ok(Vec::new());
@@ -209,22 +224,23 @@ impl Game {
         let mut roots = Vec::new();
         let mut roster = Vec::new();
         let mut missions = std::collections::HashMap::new();
-        for (slot, (&air, &country)) in owners.iter().zip(&country_slots).enumerate() {
+        for (slot, (&air, &pointer)) in owners.iter().zip(&country_slots).enumerate() {
             if air == 0 {
                 continue;
             }
             let slot = slot as u32;
             self.check(air, COUNTRY_AIR, "native country air type mismatch")?;
             let owner = self.field(air, cstrategic_air::COUNTRY)?;
-            if self.field::<u32>(country, engine_native::ccountry::ID)? != owner {
-                return Err("native air owner differs from the country roster");
+            let country = if slot == 0 && owner == 0 {
+                reader.reserved()?
+            } else {
+                cstrategic_air::resolve_owner(&reader, slot, owner)?
+            };
+            if country.pointer != pointer {
+                return Err("native strategic air country changed during capture");
             }
             if slot != 0 {
-                roster.push(Country {
-                    id: owner,
-                    canonical_slot: slot,
-                    pointer: country,
-                });
+                roster.push(country);
             }
             roots.push((owner, air));
             let mut ordinal = 0;

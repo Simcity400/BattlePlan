@@ -193,26 +193,7 @@ fn deletion_rows(
             },
         ));
     }
-    rows.sort_unstable_by_key(|(index, row)| (row.division_handle, *index));
-    let mut write = 0;
-    for read in 0..rows.len() {
-        if write > 0 && rows[write - 1].1.division_handle == rows[read].1.division_handle {
-            if !matches!(
-                rows[write - 1].1.disposition,
-                DivisionDeletionDisposition::VolunteerTransferred
-                    | DivisionDeletionDisposition::ExileTransferred
-            ) {
-                return Err("equipment deletion division recorded twice in one hour");
-            }
-            rows[write - 1] = rows[read].clone();
-        } else {
-            rows[write] = rows[read].clone();
-            write += 1;
-        }
-    }
-    rows.truncate(write);
-    allocation::collect_vec(rows.into_iter().map(|(_, row)| row))
-        .map_err(|_| "collector allocation failed")
+    DivisionEquipmentDeletionRow::aggregate(rows)
 }
 
 #[cfg(test)]

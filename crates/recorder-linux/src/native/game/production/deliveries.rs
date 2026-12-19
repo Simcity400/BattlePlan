@@ -391,9 +391,9 @@ pub(in crate::native) struct Output {
 }
 
 impl Output {
-    pub(in crate::native) fn begin(&mut self, armed: bool) {
+    pub(in crate::native) fn begin(&mut self) {
         *self = Self {
-            armed,
+            armed: true,
             ..Self::default()
         };
     }

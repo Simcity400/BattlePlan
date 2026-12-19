@@ -1,100 +1,54 @@
-use super::{
-    Event, Game, OPTIONS, Recorded, Result, Scope, Script, Snapshot, Source, TableRows, World,
-    store,
+use super::{Event, Recorded, Result, Scope, Snapshot, Source, TableRows, store};
+#[cfg(target_arch = "x86_64")]
+use super::{OPTIONS, Script, World};
+use replay_data::event_feed_rows::{
+    EventFeedCounts, EventPresentation, VerdictEntry, WindowVerdict,
 };
-use engine_native::creference_registry::resolve_linux;
-use replay_data::event_feed_rows::random::{scope_counter, scope_seed, scoped_draw};
-use replay_data::event_feed_rows::{EventPresentation, VerdictEntry, WindowVerdict};
 use std::io;
-
-const DECISION_ACTOR: usize = 0x24;
-const DECISION_DEFINITION: usize = 0x28;
-const TARGET_COUNTRY: usize = 0x28;
-const NUMERIC_TARGET: usize = 0x2c;
-const TARGETED_DEFINITION: usize = 0x30;
-const OPTION_INSTANCE: usize = 0x24;
-const OPTION_DEFINITION: usize = 0x28;
-const OPTION_ACTOR: usize = 0x30;
-const OPTION_SCOPE: usize = 0x38;
-const OPTION_ORDINAL: usize = 0xe8;
 
 pub(in crate::native::game) struct Choice {
     pub(super) event: Event,
     pub(super) token: Vec<u8>,
     pub(super) scopes: Vec<Scope>,
-    pub(super) verdict: Option<Result<WindowVerdict>>,
-    pub(super) presentation: Option<Result<Box<EventPresentation>>>,
+    pub(super) verdict: Option<WindowVerdict>,
 }
 
 impl Choice {
-    pub(in crate::native::game) fn read(
-        game: &Game,
-        state: usize,
-        command: usize,
-        class: &str,
-        hour: i32,
-    ) -> Option<Result<Self>> {
-        let world = || World::read(game, state);
-        Some(match class {
-            "CSelectDecisionCommand" => {
-                world().and_then(|world| world.decision(command, hour, false))
-            }
-            "CSelectTargetedDecisionCommand" => {
-                world().and_then(|world| world.decision(command, hour, true))
-            }
-            "CSelectEventOptionCommand" => {
-                world().and_then(|world| world.event_option(command, hour))
-            }
-            _ => return None,
-        })
+    pub(super) fn plain(event: Event) -> Self {
+        Self {
+            event,
+            token: Vec::new(),
+            scopes: Vec::new(),
+            verdict: None,
+        }
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 impl World<'_> {
-    fn decision(&self, command: usize, hour: i32, targeted: bool) -> Result<Choice> {
-        let game = self.game;
-        let actor = self.country(game.field(command, DECISION_ACTOR)?)?.0;
-        let offset = if targeted {
-            TARGETED_DEFINITION
-        } else {
-            DECISION_DEFINITION
-        };
-        let definition = game.pointer(command, offset)?;
-        let token = game.decision_token(definition)?;
-        let mut script = Script::default();
-        let mut target = self.country(0)?.0;
-        if targeted {
-            let reference: u32 = game.field(command, TARGET_COUNTRY)?;
-            script.country_target = Some(reference);
-            if reference as i32 > 0 {
-                target = self.country(reference)?.0;
-            } else {
-                script.numeric_target = Some(game.field(command, NUMERIC_TARGET)?);
-            }
+    pub(super) fn executing_option(
+        &self,
+        regs: &libc::user_regs_struct,
+        hour: i32,
+    ) -> Result<Choice> {
+        const OPTION_INSTANCE: usize = 0x24;
+        const OPTION_DEFINITION: usize = 0x28;
+        const OPTION_ACTOR: usize = 0x30;
+        const OPTION_SCOPE: usize = 0x38;
+        const OPTION_ORDINAL: usize = 0xe8;
+        const OPTION_COMMAND: engine_sites::Rva = engine_sites::Rva(0x44d4ba0);
+        let command = regs.r15 as usize;
+        self.game.check(
+            command,
+            OPTION_COMMAND,
+            "native event option command type mismatch",
+        )?;
+        if command.checked_add(OPTION_SCOPE) != Some(regs.rbx as usize) {
+            return Err("native event option scope mismatch");
         }
-        Ok(Choice {
-            event: Event {
-                sequence: 0,
-                generation: 0,
-                hour,
-                source: Source::DecisionSelected,
-                actor,
-                target,
-                cause: Recorded::NotRecorded,
-                script: Some(script),
-            },
-            token,
-            scopes: Vec::new(),
-            verdict: None,
-            presentation: None,
-        })
-    }
-
-    fn event_option(&self, command: usize, hour: i32) -> Result<Choice> {
         let game = self.game;
         let handle: u64 = game.field(command, OPTION_DEFINITION)?;
-        let object =
-            resolve_linux(game, &game.image, handle)?.ok_or("native option event missing")?;
+        let object = regs.r14 as usize;
         let (definition, token) = self.definition(object)?;
         if definition.kind != handle as u32 || definition.id != (handle >> 32) as u32 {
             return Err("native option event handle mismatch");
@@ -105,11 +59,8 @@ impl World<'_> {
             return Err("native option outside event roster");
         }
         let actor = self.country(game.field(command, OPTION_ACTOR)?)?.0;
-        let mut scopes = self.scopes(command + OPTION_SCOPE)?;
+        let scopes = self.scopes(command + OPTION_SCOPE)?;
         let target = self.country(scopes[0].country)?.0;
-        let [seed, counter] = scopes[0].random;
-        let draw = scoped_draw(seed, counter) as u32;
-        scopes[0].random = [scope_seed(draw), scope_counter(draw)];
         Ok(Choice {
             event: Event {
                 sequence: 0,
@@ -129,21 +80,80 @@ impl World<'_> {
             token,
             scopes,
             verdict: None,
-            presentation: None,
         })
+    }
+}
+
+struct Boundary {
+    hour: i32,
+    through: usize,
+    status: Result<()>,
+    presentations: Vec<EventPresentation>,
+}
+
+impl Boundary {
+    fn verify(&self, hour: i32, ready: usize) -> Result<()> {
+        self.status?;
+        if self.hour != hour || self.through != ready {
+            return Err("native event boundary differs from the sampled hour");
+        }
+        if self
+            .presentations
+            .iter()
+            .any(|window| window.native_hour.is_some_and(|at| at > hour))
+        {
+            return Err("native event presentation is later than its supplying hour");
+        }
+        Ok(())
     }
 }
 
 #[derive(Default)]
 pub(in crate::native) struct Choices {
-    pub(in crate::native::game) watched_hour: Option<i32>,
     pending: Vec<Result<Choice>>,
-    sequence: u64,
+    boundary: Option<Boundary>,
+    counts: EventFeedCounts,
+}
+
+fn count(total: &mut u64, amount: usize) -> io::Result<()> {
+    *total = total
+        .checked_add(amount as u64)
+        .ok_or_else(|| io::Error::other("native event count overflow"))?;
+    Ok(())
 }
 
 impl Choices {
     pub(in crate::native::game) fn observe(&mut self, choice: Result<Choice>) {
         self.pending.push(choice);
+    }
+
+    pub(in crate::native::game) fn boundary(
+        &mut self,
+        hour: i32,
+        produced: u64,
+        status: Result<()>,
+        presentations: Vec<EventPresentation>,
+    ) {
+        let boundary = self.boundary.get_or_insert_with(|| Boundary {
+            hour,
+            through: 0,
+            status: Ok(()),
+            presentations: Vec::new(),
+        });
+        let delivered = self.pending[boundary.through..]
+            .iter()
+            .filter(|choice| choice.is_ok())
+            .count();
+        let delivery = if boundary.hour != hour {
+            Err("native event observation crossed an unsampled hour")
+        } else if produced != delivered as u64 {
+            Err("native event delivery count differs from collector")
+        } else {
+            Ok(())
+        };
+        boundary.status = boundary.status.and(status).and(delivery);
+        boundary.through = self.pending.len();
+        boundary.presentations.extend(presentations);
     }
 
     pub(in crate::native) fn assemble(
@@ -162,75 +172,74 @@ impl Choices {
             .ok_or_else(|| io::Error::other("native event baseline missing"))?;
         let baseline = row.events.len();
         let mut verdicts = Vec::new();
-        let mut withheld = None;
-        let mut presentations = Vec::new();
-        let mut presentation_failure = None;
         let ready = self
             .pending
             .iter()
             .take_while(|choice| !matches!(choice, Ok(value) if value.event.hour > row.read_hour))
             .count();
+        let collected = self.boundary.is_some();
+        let mut presentations = Vec::new();
+        if let Some(boundary) = self.boundary.take() {
+            if let Err(reason) = boundary.verify(row.read_hour, ready) {
+                row.failure
+                    .get_or_insert_with(|| reason.as_bytes().to_vec());
+            }
+            presentations = boundary.presentations;
+        }
+        let mut rejected = 0;
         for choice in self.pending.drain(..ready) {
             match choice {
                 Ok(choice) => {
                     let event = choice.event;
-                    match choice.presentation {
-                        Some(Ok(presentation)) => presentations.push(*presentation),
-                        Some(Err(reason)) => {
-                            presentation_failure.get_or_insert(reason);
-                        }
-                        None => {}
-                    }
                     if let Some(verdict) = choice.verdict {
-                        match verdict {
-                            Ok(value) => verdicts.push((row.events.len() - baseline, value)),
-                            Err(reason) => {
-                                withheld.get_or_insert(reason);
-                            }
-                        }
+                        verdicts.push((row.events.len() - baseline, verdict));
+                    } else if matches!(event.source, Source::ScriptEvent | Source::NewsEvent) {
+                        row.failure.get_or_insert_with(|| {
+                            b"native event window decision missing".to_vec()
+                        });
                     }
-                    store(
-                        row,
-                        event,
-                        event.script.unwrap(),
-                        &choice.token,
-                        &choice.scopes,
-                    )
-                    .map_err(io::Error::other)?;
+                    if let Some(script) = event.script {
+                        store(row, event, script, &choice.token, &choice.scopes)
+                            .map_err(io::Error::other)?;
+                    } else {
+                        row.events.push(event);
+                    }
                 }
                 Err(reason) => {
+                    rejected += 1;
                     row.failure
                         .get_or_insert_with(|| reason.as_bytes().to_vec());
                 }
             }
         }
+        count(&mut self.counts.rejected, rejected)?;
+        count(&mut self.counts.acquired, baseline)?;
+        count(&mut self.counts.acquired, ready - rejected)?;
         row.events.rotate_left(baseline);
         row.generation = branch;
         for event in &mut row.events {
-            self.sequence = self
-                .sequence
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("native event sequence overflow"))?;
+            count(&mut self.counts.settled, 1)?;
             event.generation = branch;
-            event.sequence = self.sequence;
+            event.sequence = self.counts.settled;
         }
-        let watched = self.watched_hour.take() == Some(row.read_hour) && continuous;
-        let observed_pass = watched && row.failure.is_none() && withheld.is_none();
+        row.counts = Some(self.counts);
+        if self.counts.settled != self.counts.acquired {
+            return Err(io::Error::other("native event publication count differs"));
+        }
+        let complete = collected && continuous && row.failure.is_none();
+        if complete {
+            row.coverage = super::EventFeedCoverage::Complete;
+        }
         if let Recorded::Value(windows) = &mut row.windows {
-            if watched || !presentations.is_empty() || presentation_failure.is_some() {
-                let reason = presentation_failure.unwrap_or(
-                    "Native window capture covers synchronous requests during observed script passes only",
-                );
+            if collected {
                 windows.presentations = presentations;
-                windows.presentations_unrecorded = Some(reason.as_bytes().to_vec());
+                let reason = row
+                    .failure
+                    .as_deref()
+                    .unwrap_or(b"native event observation interrupted");
+                windows.presentations_unrecorded = (!complete).then(|| reason.to_vec());
             }
-            if !verdicts.is_empty() || observed_pass {
-                if let Some(reason) = withheld {
-                    eprintln!(
-                        "Native event window decision unavailable at hour {}: {reason}",
-                        row.read_hour
-                    );
-                }
+            if !verdicts.is_empty() || complete {
                 windows.verdicts = Ok(verdicts
                     .into_iter()
                     .map(|(index, verdict)| VerdictEntry {
@@ -238,8 +247,8 @@ impl Choices {
                         verdict,
                     })
                     .collect());
-            } else if let Some(reason) = withheld {
-                windows.verdicts = Err(reason.as_bytes().to_vec());
+            } else if collected && let Some(reason) = &windows.presentations_unrecorded {
+                windows.verdicts = Err(reason.clone());
             }
         }
         row.intern_tokens()

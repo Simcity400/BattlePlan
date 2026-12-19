@@ -1,6 +1,6 @@
 
 use engine_sites::Rva;
-use engine_native_memory::Memory;
+use engine_native_memory::{Memory, read};
 
 pub const VTABLE_RVA: Rva = Rva(0x0286_86a8);
 pub const DEFINITION: usize = 0x10;
@@ -31,6 +31,78 @@ impl TargetKind {
             Self::Numeric
         }
     }
+}
+
+pub struct SelectorLayout {
+    pub instance: Rva,
+    pub target: Rva,
+}
+
+pub struct Selector {
+    address: usize,
+    pub instance: Option<usize>,
+}
+
+impl Selector {
+    pub fn read(
+        memory: &impl Memory,
+        address: usize,
+        definition: usize,
+        layout: SelectorLayout,
+        locate: impl Fn(Rva) -> Option<usize>,
+    ) -> Result<Self, &'static str> {
+        let vtable = |key| locate(key).ok_or("targeted decision vtable withheld");
+        if let Some(pointer) = address.checked_sub(SELECTOR_VIEW)
+            && read::<u64>(memory, pointer) == Some(vtable(layout.instance)? as u64)
+        {
+            if field::<u64>(memory, pointer, DEFINITION)? as usize != definition {
+                return Err("targeted decision selector instance definition differs");
+            }
+            return Ok(Self {
+                address,
+                instance: Some(pointer),
+            });
+        }
+        if read::<u64>(memory, address) != Some(vtable(layout.target)? as u64) {
+            return Err("targeted decision selector is neither an instance view nor a target");
+        }
+        Ok(Self {
+            address,
+            instance: None,
+        })
+    }
+
+    pub fn is_completion(&self, memory: &impl Memory) -> Result<bool, &'static str> {
+        let Some(instance) = self.instance else {
+            return Ok(false);
+        };
+        match field::<i32>(memory, instance, STATE)? {
+            0 => Ok(false),
+            1 | 3 => Ok(true),
+            _ => Err("targeted execution lifecycle result is unsupported"),
+        }
+    }
+
+    pub fn target(&self, memory: &impl Memory) -> Result<(u32, Option<i32>), &'static str> {
+        let country = field(memory, self.address, SELECTOR_COUNTRY)?;
+        let numeric = if TargetKind::from_country_reference(country) == TargetKind::Numeric {
+            Some(field(memory, self.address, SELECTOR_NUMERIC)?)
+        } else {
+            None
+        };
+        Ok((country, numeric))
+    }
+}
+
+fn field<T: engine_native_memory::memory::Raw>(
+    memory: &impl Memory,
+    object: usize,
+    offset: usize,
+) -> Result<T, &'static str> {
+    object
+        .checked_add(offset)
+        .and_then(|at| read(memory, at))
+        .ok_or("script event field unreadable or overflowed")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

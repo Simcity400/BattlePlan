@@ -364,7 +364,7 @@ jobs:
           retention-days: 1
 
   linux-build:
-    name: Linux x64 app, CLI and recorder
+    name: Linux x64 app, CLI, recorder and collector
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -412,7 +412,7 @@ jobs:
       - name: Set cached file times
         run: python tools/ci.py times --target target
 
-      - name: Build the replay and recorder once for both packages
+      - name: Build the replay, recorder and collector once for both packages
         run: |
           [[ "$FEED" == none ]] || export BATTLEPLAN_RELEASES="$FEED"
           export BATTLEPLAN_VERSION="$VERSION"
@@ -424,11 +424,12 @@ jobs:
             flags+=("-Cllvm-args=-import-instr-limit=10")
           fi
           export CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")"
-          cargo build --locked --profile "$PROFILE" -p app-shell -p recorder-linux --bins --timings \
+          cargo build --locked --profile "$PROFILE" -p app-shell -p recorder-linux -p collector-linux --timings \
             --message-format=json-render-diagnostics > "$RUNNER_TEMP/cargo.jsonl"
           python tools/release_cache.py timings --target target
           mkdir -p "$RUNNER_TEMP/bin"
-          cp "target/$PROFILE/battleplan" "target/$PROFILE/battleplan-linux-recorder" "$RUNNER_TEMP/bin/"
+          cp "target/$PROFILE/battleplan" "target/$PROFILE/battleplan-linux-recorder" \
+             "target/$PROFILE/libbattleplan_collector.so" "$RUNNER_TEMP/bin/"
           ls -lh "$RUNNER_TEMP/bin"
 
       - name: Prune Cargo cache
@@ -446,13 +447,14 @@ jobs:
             target
           key: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
 
-      - name: Keep the Linux executables
+      - name: Keep the Linux binaries
         uses: actions/upload-artifact@v7
         with:
           name: linux-bin-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/bin/battleplan
             ${{ runner.temp }}/bin/battleplan-linux-recorder
+            ${{ runner.temp }}/bin/libbattleplan_collector.so
           if-no-files-found: error
           retention-days: 1
           compression-level: 1
@@ -493,7 +495,7 @@ jobs:
             "https://github.com/AppImage/type2-runtime/releases/download/$release/runtime-x86_64"
           wait "$pid_setup"
 
-      - name: Take the Linux executables
+      - name: Take the Linux binaries
         uses: actions/download-artifact@v8
         with:
           name: linux-bin-${{ github.run_id }}

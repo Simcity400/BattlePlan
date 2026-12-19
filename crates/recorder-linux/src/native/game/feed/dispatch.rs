@@ -1,20 +1,18 @@
 mod presentation;
 
-use super::{Choice, Event, Game, Identity, OPTIONS, Recorded, Result, Rva, Script, Source, World};
+use super::{Choice, Event, Game, OPTIONS, Recorded, Result, Rva, Script, Source, World};
 use crate::native::game::CURRENT_DATE;
 use engine_sites::linux::{
-    SCRIPT_ACCEPTED, SCRIPT_BEFORE, SCRIPT_OPEN, SCRIPT_PLAYER, SCRIPT_REQUEST_RETURN,
-    SCRIPT_VIEWER,
+    SCRIPT_ACCEPTED, SCRIPT_BEFORE, SCRIPT_OPEN, SCRIPT_PLAYER,
+    windows::{OPTION_EXECUTING, VIEWER_MATCHED, WINDOW_DECIDED},
 };
-use replay_data::event_feed_rows::WindowVerdict;
-use std::io;
+use replay_data::event_feed_rows::{EventFeedCause, EventPresentation, WindowVerdict};
 
 const OPTION: Rva = Rva(0x446ef90);
 const OPTION_TRIGGER_COUNT: usize = 0x12c;
 const MAJOR: usize = 0x410;
 const HIDDEN: usize = 0x413;
 const NEWS_CHROME: usize = 0x414;
-const FIRE_FOR_SENDER: usize = 0x415;
 const PLAYER_RIGHTS: usize = 0x94;
 const STATE_LOCAL: usize = 0x90;
 const EVENT_LOCAL: usize = 0x40;
@@ -33,10 +31,24 @@ struct Frame {
     definition: usize,
     scope: usize,
     index: usize,
-    resume: Rva,
 }
 
 impl Frame {
+    fn new(regs: &libc::user_regs_struct, index: usize) -> Self {
+        Self {
+            address: regs.rbp as usize,
+            definition: regs.r15 as usize,
+            scope: regs.r13 as usize,
+            index,
+        }
+    }
+
+    fn matches(&self, regs: &libc::user_regs_struct) -> bool {
+        self.address == regs.rbp as usize
+            && self.definition == regs.r15 as usize
+            && self.scope == regs.r13 as usize
+    }
+
     fn local(&self, distance: usize) -> Result<usize> {
         self.address
             .checked_sub(distance)
@@ -76,116 +88,29 @@ impl Frame {
             token,
             scopes: world.scopes(self.scope)?,
             verdict: None,
-            presentation: None,
         })
     }
 
     fn gate(
         &self,
         game: &Game,
-        state: usize,
         regs: &libc::user_regs_struct,
         site: Rva,
         choice: &mut Choice,
     ) -> Result<Window> {
-        if site == SCRIPT_ACCEPTED && game.array(self.definition, OPTIONS, 8)?.count != 0 {
-            let instance = game.field(self.local(INSTANCE_LOCAL)?, 0)?;
-            choice.event.script.as_mut().unwrap().instance = Some(instance);
-        }
-        let world = World::read(game, state)?;
-        world.window(regs, site, self)
-    }
-}
-
-#[derive(Default)]
-pub(in crate::native::game) struct Dispatch {
-    frames: Vec<Frame>,
-    choices: Vec<Result<Choice>>,
-    assembly: Option<presentation::Assembly>,
-}
-
-impl Dispatch {
-    pub(in crate::native::game) fn hit(
-        &mut self,
-        game: &Game,
-        state: usize,
-        regs: &libc::user_regs_struct,
-        site: Rva,
-        previous: Rva,
-    ) -> io::Result<(Rva, Vec<Result<Choice>>)> {
-        if site == SCRIPT_BEFORE {
-            let frame = Frame {
-                address: regs.rbp as usize,
-                definition: regs.r15 as usize,
-                scope: regs.r13 as usize,
-                index: self.choices.len(),
-                resume: previous,
-            };
-            self.choices.push(frame.read(game, state));
-            self.frames.push(frame);
-            return Ok((SCRIPT_ACCEPTED, Vec::new()));
-        }
-
-        let frame = self
-            .frames
-            .last()
-            .filter(|frame| {
-                frame.address == regs.rbp as usize
-                    && frame.definition == regs.r15 as usize
-                    && frame.scope == regs.r13 as usize
-            })
-            .ok_or_else(|| io::Error::other("unpaired native event dispatch"))?;
-        let entry = &mut self.choices[frame.index];
-        if site == SCRIPT_REQUEST_RETURN {
-            self.assembly = None;
-        } else if let Ok(choice) = entry {
-            match frame.gate(game, state, regs, site, choice) {
-                Ok(Window::Watch(next)) => return Ok((next, Vec::new())),
-                Ok(Window::Decided(verdict)) => {
-                    choice.verdict = Some(Ok(verdict));
-                    if verdict == WindowVerdict::Requested {
-                        choice.presentation = Some(Err(
-                            "native event window request returned without an observed presentation",
-                        ));
-                        return Ok((SCRIPT_REQUEST_RETURN, Vec::new()));
-                    }
-                }
-                Err(reason) => choice.verdict = Some(Err(reason)),
-            }
-        }
-        let resume = frame.resume;
-        self.frames.pop();
-        if self.frames.is_empty() {
-            Ok((resume, std::mem::take(&mut self.choices)))
-        } else {
-            Ok((resume, Vec::new()))
-        }
-    }
-}
-
-impl World<'_> {
-    fn window(&self, regs: &libc::user_regs_struct, site: Rva, frame: &Frame) -> Result<Window> {
         use Window::{Decided, Watch};
-        let game = self.game;
-        let event = regs.r15 as usize;
+        let event = self.definition;
         Ok(match site {
             SCRIPT_ACCEPTED => {
+                if game.array(event, OPTIONS, 8)?.count != 0 {
+                    let instance = game.field(self.local(INSTANCE_LOCAL)?, 0)?;
+                    choice.event.script.as_mut().unwrap().instance = Some(instance);
+                }
                 let hidden = game.field::<u8>(event, HIDDEN)? != 0;
                 let past_ai = regs.rax as u8 == 0 && !hidden;
-                WindowVerdict::control(past_ai, hidden).map_or(Watch(SCRIPT_VIEWER), Decided)
+                WindowVerdict::control(past_ai, hidden).map_or(Watch(VIEWER_MATCHED), Decided)
             }
-            SCRIPT_VIEWER => {
-                let target = self.operand(regs.rcx as u32)?;
-                let sender = game.pointer(frame.local(ACTOR_LOCAL)?, 0)?;
-                let actor = self.operand(game.field(sender, 0)?)?;
-                let same = |other: Identity| {
-                    target.reference == other.reference || (target.id != 0 && target.id == other.id)
-                };
-                let viewing = same(self.operand(regs.rsi as u32)?);
-                let excluded =
-                    viewing && same(actor) && game.field::<u8>(event, FIRE_FOR_SENDER)? == 0;
-                WindowVerdict::viewer(viewing, excluded).map_or(Watch(SCRIPT_PLAYER), Decided)
-            }
+            VIEWER_MATCHED => Watch(SCRIPT_PLAYER),
             SCRIPT_PLAYER => {
                 let restriction = if game.field::<u8>(regs.rax as usize, PLAYER_RIGHTS)? & 1 == 0 {
                     let major = game.field::<u8>(event, MAJOR)? != 0;
@@ -207,5 +132,88 @@ impl World<'_> {
             SCRIPT_OPEN => Decided(WindowVerdict::open(regs.rax as u8 == 0)),
             _ => return Err("unknown native event window gate"),
         })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Observer {
+    frames: Vec<(Frame, Window)>,
+    choices: Vec<Choice>,
+    builds: Vec<(presentation::Assembly, Rva)>,
+    presentations: Vec<EventPresentation>,
+}
+
+impl Observer {
+    pub(super) fn settled(&self) -> bool {
+        self.frames.is_empty() && self.builds.is_empty()
+    }
+
+    pub(super) fn take_presentations(&mut self) -> Vec<EventPresentation> {
+        std::mem::take(&mut self.presentations)
+    }
+
+    pub(super) fn interleave(&mut self, events: &mut Vec<Choice>) {
+        if !self.frames.is_empty() {
+            self.choices.append(events);
+        }
+    }
+
+    pub(super) fn hit(
+        &mut self,
+        game: &Game,
+        state: usize,
+        regs: &libc::user_regs_struct,
+        site: Rva,
+        cause: EventFeedCause,
+    ) -> Result<Vec<Choice>> {
+        if site == SCRIPT_BEFORE {
+            let frame = Frame::new(regs, self.choices.len());
+            let mut choice = frame.read(game, state)?;
+            choice.event.cause = Recorded::Value(cause);
+            self.choices.push(choice);
+            self.frames.push((frame, Window::Watch(SCRIPT_ACCEPTED)));
+            return Ok(Vec::new());
+        }
+        if site == OPTION_EXECUTING {
+            let world = World::read(game, state)?;
+            let mut option = world.executing_option(regs, game.field(state, CURRENT_DATE + 8)?)?;
+            option.event.cause = Recorded::Value(cause);
+            return Ok(vec![option]);
+        }
+        if !matches!(
+            site,
+            SCRIPT_ACCEPTED | VIEWER_MATCHED | SCRIPT_PLAYER | SCRIPT_OPEN | WINDOW_DECIDED
+        ) {
+            self.presentation(game, state, regs, site)?;
+            return Ok(Vec::new());
+        }
+
+        let (frame, window) = self
+            .frames
+            .last_mut()
+            .filter(|(frame, _)| frame.matches(regs))
+            .ok_or("unpaired native event window decision")?;
+        let choice = &mut self.choices[frame.index];
+        if site == WINDOW_DECIDED {
+            let verdict = match *window {
+                Window::Decided(verdict) => verdict,
+                Window::Watch(VIEWER_MATCHED) => WindowVerdict::NotViewingCountry,
+                Window::Watch(SCRIPT_PLAYER) => WindowVerdict::SenderExcluded,
+                _ => return Err("native event window decision ended before its expected gate"),
+            };
+            choice.verdict = Some(verdict);
+            self.frames.pop();
+            if self.frames.is_empty() {
+                return Ok(std::mem::take(&mut self.choices));
+            }
+        } else {
+            *window = match *window {
+                Window::Watch(expected) if site == expected => {
+                    frame.gate(game, regs, site, choice)?
+                }
+                _ => return Err("native event window decision gate out of order"),
+            };
+        }
+        Ok(Vec::new())
     }
 }

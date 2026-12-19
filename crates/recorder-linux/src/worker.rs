@@ -21,7 +21,7 @@ impl Progress {
     fn coverage(&self) -> String {
         if let Some(reason) = &self.command_failure {
             let reason = reason.trim_end_matches('.');
-            format!("Native Linux preview. {reason}. Orders, eAPM, peace settlements, production and combat data may be missing. Event history, power changes and equipment losses can be partial.")
+            format!("Native Linux recording. {reason}. Orders, eAPM, peace settlements, production and combat data may be missing. Event history, power changes and equipment losses can be partial.")
         } else {
             COVERAGE.to_owned()
         }

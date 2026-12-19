@@ -10,7 +10,7 @@ const SINGLE_INHERITANCE: u32 = 42;
 const MULTIPLE_INHERITANCE: u32 = 87;
 const TYPE_SLOT: u32 = 12;
 const PERMISSION_SLOT: u32 = 21;
-const COMMAND_DIGEST: &str = "d9fbb2b6eccb7c54ed1444144a1484df317bc67020e67a770da3a46a20b7a7f6";
+const COMMAND_DIGEST: &str = "1a687c1c03ae5f8872a2bda7f85597b4cdfbb9a07960c689e8a2e3b13973abf5";
 
 fn primary_bases(file: &[u8]) -> io::Result<HashMap<u32, u32>> {
     let mut bases = HashMap::new();
@@ -207,6 +207,23 @@ pub(in crate::executable_tables) fn decode(file: &[u8]) -> io::Result<CommandTab
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consolidation_without_a_lead_division_uses_the_selected_units() {
+        let class = class_hash("CMergeArmiesCommand");
+        for (target, lead) in [
+            (owners::target(class), 0x28),
+            (translated_target(class, &[0x24, 0x30, 0x3c]), 0x24),
+        ] {
+            assert!(matches!(
+                target,
+                Target::Sources([
+                    Source::Reference(field, Object::Unit),
+                    Source::References(0x30, Object::Unit),
+                ]) if *field == lead
+            ));
+        }
+    }
 
     #[test]
     fn move_orders_start_at_the_first_word_of_the_unit_handle() {

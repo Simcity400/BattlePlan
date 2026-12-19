@@ -584,7 +584,7 @@ class Routing(unittest.TestCase):
         build = list(ci.RECORDER_BUILD[1:])
         target = {"CARGO_TARGET_DIR": "somewhere"}
         debug, release = (Path("somewhere") / "debug").resolve(), (Path("somewhere") / "release").resolve()
-        linux = ["build", "-p", "recorder-linux", "--bin", "battleplan-linux-recorder"]
+        linux = ["build", "-p", "recorder-linux", "-p", "collector-linux"]
         for platform, expected in (("win32", build), ("linux", linux)):
             with self.subTest(platform=platform):
                 def run(args, env=target):

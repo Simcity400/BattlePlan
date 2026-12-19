@@ -1,3 +1,5 @@
+#[cfg(target_arch = "x86_64")]
+mod collector;
 mod factories;
 mod game;
 mod journal;
@@ -95,6 +97,11 @@ impl Installation {
         println!("{COVERAGE}");
         println!("Reading the enabled game content for {version}...");
         let content = gather(&options)?;
+        #[cfg(target_arch = "x86_64")]
+        let library = collector::library()?;
+        #[cfg(target_arch = "x86_64")]
+        let collector = hash_executable(&library)?;
+        #[cfg(not(target_arch = "x86_64"))]
         let collector = hash_executable(File::open("/proc/self/exe")?)?;
         let identity = content.identity(
             version,
@@ -160,6 +167,11 @@ impl Installation {
                 "The native game was updated during setup. Start recording again.",
             ));
         }
+        #[cfg(target_arch = "x86_64")]
+        let (child, observer) = collector::launch(&mut command, library).map_err(|error| {
+            io::Error::other(format!("Cannot launch {}: {error}", executable.display()))
+        })?;
+        #[cfg(not(target_arch = "x86_64"))]
         let child = command.spawn().map_err(|error| {
             io::Error::other(format!("Cannot launch {}: {error}", executable.display()))
         })?;
@@ -185,6 +197,10 @@ impl Installation {
             })
             .ok_or_else(|| io::Error::other("Cannot locate the native HOI4 image"))?;
         let game = Game {
+            timers: Default::default(),
+            labels: Default::default(),
+            #[cfg(target_arch = "x86_64")]
+            collector: observer,
             sharing_roster,
             pid: child.id() as libc::pid_t,
             image: layout
@@ -277,9 +293,6 @@ pub enum Sample {
 
 impl Recorder {
     pub fn exited(&mut self) -> io::Result<bool> {
-        if self.observer.tracing() {
-            return Ok(false);
-        }
         let Some(status) = self.child.try_wait()? else {
             return Ok(false);
         };

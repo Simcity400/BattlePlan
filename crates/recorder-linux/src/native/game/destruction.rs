@@ -1,18 +1,20 @@
 mod air;
 mod combat;
-mod disband;
 mod garrison;
+#[cfg(target_arch = "x86_64")]
+mod observe;
 pub(super) use air::WingInventory;
 pub(super) use combat::Inventory;
-pub(super) use disband::Disband;
+#[cfg(target_arch = "x86_64")]
+pub(super) use observe::Observer;
 
 use super::{CURRENT_GAME, Game, Result};
 use engine_events::equipment_destruction::army_owner;
 use engine_native::{carmy, equipment_entry::FIXED_POINT_SCALE};
 use replay_data::rows::{
-    DivisionEquipmentDeletionRow, DivisionStatusRow, EQUIPMENT_DESTRUCTION_PARTIAL_REASON,
+    DivisionEquipmentDeletionRow, EQUIPMENT_DESTRUCTION_PARTIAL_REASON,
     EquipmentDestructionCause as Cause, EquipmentDestructionCoverage as Coverage,
-    EquipmentDestructionRow as Loss, NuclearStrikePart, Recorded, TableId, TableRows,
+    EquipmentDestructionRow as Loss, NuclearStrikePart, TableId, TableRows,
 };
 use replay_frame::frame::FrameInput;
 
@@ -39,7 +41,6 @@ pub(in crate::native) struct Combat {
     army: Batch,
     air: Measurements<air::Removal>,
     garrison: Measurements<garrison::Removal>,
-    deletions: disband::Deaths,
 }
 
 impl Combat {
@@ -53,10 +54,6 @@ impl Combat {
 
     pub(in crate::native) fn fail_garrison(&mut self, reason: &'static str) {
         self.garrison.fail(reason);
-    }
-
-    pub(in crate::native) fn fail_death(&mut self, reason: &'static str) {
-        self.deletions.failure.get_or_insert(reason);
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -267,76 +264,79 @@ impl Batch {
     fn rows(
         self,
         frame: &FrameInput,
-        disbanded: Vec<Loss>,
+        supplemental: Result<Vec<Loss>>,
         combat: Option<Combat>,
     ) -> Result<Vec<Loss>> {
         let mut losses = self.finish()?;
-        losses.extend(disbanded);
-        let mut reason = String::from(
-            "Native equipment losses are partial. Some scripted effects and transfers are unobserved.",
-        );
+        let mut missing = Vec::new();
+        match supplemental {
+            Ok(removed) => losses.extend(removed),
+            Err(reason) => missing.push(reason),
+        }
         if let Some(combat) = combat {
-            for (source, measured) in [
-                ("Army", combat.army.finish()),
-                ("Aircraft", combat.air.finish()),
-                ("Garrison", combat.garrison.finish()),
+            for measured in [
+                combat.army.finish(),
+                combat.air.finish(),
+                combat.garrison.finish(),
             ] {
                 match measured {
                     Ok(removed) => losses.extend(removed),
-                    Err(error) => {
-                        reason.push_str(&format!(" {source} losses unavailable ({error})."));
-                    }
+                    Err(reason) => missing.push(reason),
                 }
             }
         } else {
-            reason.push_str(" Combat loss observation was interrupted.");
+            missing.push("native combat loss observation interrupted");
         }
         if let Some(TableRows::NuclearStrikes(strikes)) =
             frame.sampled_rows(TableId::NuclearStrikes)
         {
             for strike in strikes {
-                if strike.complete(NuclearStrikePart::Equipment) {
-                    for loss in &strike.equipment {
-                        let cause = if loss.wing {
-                            Cause::AirNuclear
-                        } else {
-                            Cause::Immediate
-                        };
-                        losses.push(Loss::removal(
-                            loss.country,
-                            cause,
-                            loss.variant,
-                            loss.amount_raw,
-                        ));
-                    }
+                if !strike.complete(NuclearStrikePart::Equipment) {
+                    missing.push("native nuclear strike equipment incomplete");
+                    continue;
+                }
+                for loss in strike.equipment.iter().filter(|loss| loss.wing) {
+                    losses.push(Loss::removal(
+                        loss.country,
+                        Cause::AirNuclear,
+                        loss.variant,
+                        loss.amount_raw,
+                    ));
                 }
             }
+        } else {
+            missing.push("native nuclear strikes unavailable");
         }
         let mut rows = Loss::aggregate(losses)?;
-        Loss::mark_incomplete(&mut rows, Coverage::SupplementalUnavailable, &reason)?;
+        if !missing.is_empty() {
+            let reason = format!(
+                "Native equipment losses are partial. {}.",
+                missing.join(". ")
+            );
+            Loss::mark_incomplete(&mut rows, Coverage::SupplementalUnavailable, &reason)?;
+        }
         Ok(rows)
     }
 }
 
-fn no_transfers(frame: &FrameInput) -> bool {
-    matches!(frame.sampled_rows(TableId::SentVolunteers), Some(TableRows::SentVolunteers(rows)) if rows.is_empty())
-        && matches!(frame.sampled_rows(TableId::VolunteerHosts), Some(TableRows::VolunteerHosts(rows)) if rows.is_empty())
-        && matches!(frame.sampled_rows(TableId::CountryStabilityInputs), Some(TableRows::CountryStabilityInputs(rows))
-            if rows.iter().all(|row| row.exile_host == Recorded::Value(Some(0))))
-        && matches!(frame.sampled_rows(TableId::Capitulation), Some(TableRows::Capitulation(rows))
-            if rows.iter().all(|row| row.capitulated == 0 && row.capitulated_hour < frame.hour))
-        && matches!(frame.sampled_rows(TableId::DivisionStatus), Some(TableRows::DivisionStatus(rows))
-            if rows.iter().all(|row| row.move_flags & DivisionStatusRow::MOVE_EXILED == 0))
+#[derive(Default)]
+pub(in crate::native) struct Supplemental {
+    deletions: Vec<DivisionEquipmentDeletionRow>,
+    losses: Vec<Loss>,
+    failure: Option<&'static str>,
+}
+
+impl Supplemental {
+    pub(in crate::native) fn fail(&mut self, reason: &'static str) {
+        self.failure.get_or_insert(reason);
+    }
 }
 
 #[derive(Default)]
 pub(in crate::native) struct Output {
     batch: Option<Batch>,
     combat: Option<Combat>,
-    previously_clear: bool,
-    disbands: Vec<DivisionEquipmentDeletionRow>,
-    disband_losses: Vec<Loss>,
-    disband_failure: Option<&'static str>,
+    supplemental: Option<Supplemental>,
 }
 
 impl Output {
@@ -353,22 +353,36 @@ impl Output {
             batch.fail(reason);
             batch.fail_air(reason);
             batch.fail_garrison(reason);
-            batch.fail_death(reason);
         }
-        std::mem::take(&mut batch.deletions).publish(self);
         self.combat = Some(batch);
+    }
+
+    pub(in crate::native) fn supplemental(&mut self, batch: Supplemental) {
+        let current = self.supplemental.get_or_insert_default();
+        if let Some(reason) = batch.failure {
+            current.fail(reason);
+        }
+        current.losses.extend(batch.losses);
+        if !batch.deletions.is_empty() {
+            let rows = std::mem::take(&mut current.deletions)
+                .into_iter()
+                .chain(batch.deletions)
+                .enumerate()
+                .collect();
+            match DivisionEquipmentDeletionRow::aggregate(rows) {
+                Ok(rows) => current.deletions = rows,
+                Err(reason) => current.fail(reason),
+            }
+        }
     }
 
     pub(in crate::native) fn interrupt(&mut self) {
         self.batch
             .get_or_insert_default()
             .fail("native attrition pass interrupted");
-        self.previously_clear = false;
-        self.disband_failure = Some("native disband observation interrupted");
-    }
-
-    pub(in crate::native) fn disbands(&self) -> &[DivisionEquipmentDeletionRow] {
-        &self.disbands
+        self.supplemental
+            .get_or_insert_default()
+            .fail("native equipment observation interrupted");
     }
 
     pub(in crate::native) fn assemble(
@@ -376,25 +390,22 @@ impl Output {
         frame: &mut FrameInput,
         active: bool,
         follows: bool,
-        accounted: bool,
     ) {
-        let clear = active && no_transfers(frame);
-        let disbands = std::mem::take(&mut self.disbands);
-        let mut disband_losses = std::mem::take(&mut self.disband_losses);
-        let failure = self.disband_failure.take();
-        if !accounted || failure.is_some() {
-            disband_losses.clear();
-        }
-        let deletions = if !follows {
-            Err(EQUIPMENT_DESTRUCTION_PARTIAL_REASON)
-        } else if let Some(reason) = failure {
-            Err(reason)
-        } else if accounted && self.previously_clear && clear {
-            Ok(TableRows::DivisionEquipmentDeletions(disbands))
-        } else {
-            Err("native division deletion or transfer could not be verified")
+        let supplemental = self.supplemental.take();
+        let (deletions, extra) = match supplemental {
+            _ if !follows => (Err(EQUIPMENT_DESTRUCTION_PARTIAL_REASON), Ok(Vec::new())),
+            Some(batch) if active => {
+                let status = batch.failure.map_or(Ok(()), Err);
+                (
+                    status.map(|()| TableRows::DivisionEquipmentDeletions(batch.deletions)),
+                    status.map(|()| batch.losses),
+                )
+            }
+            _ => {
+                let reason = "native equipment observation unavailable";
+                (Err(reason), Err(reason))
+            }
         };
-        self.previously_clear = clear;
         let batch = self.batch.take();
         let combat = self.combat.take();
         let losses = if !follows {
@@ -409,7 +420,7 @@ impl Output {
             batch
                 .filter(|_| active)
                 .ok_or("native attrition pass unavailable")
-                .and_then(|batch| batch.rows(frame, disband_losses, combat))
+                .and_then(|batch| batch.rows(frame, extra, combat))
         };
         for (id, result) in [
             (

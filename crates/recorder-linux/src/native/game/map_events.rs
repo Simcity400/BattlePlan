@@ -12,47 +12,50 @@ use replay_data::rows::{
 };
 use replay_frame::frame::FrameInput;
 
+const _: () = assert!(engine_sites::linux::map::SITES.len() == Family::COUNT);
+
 #[derive(Default)]
 pub(in crate::native) struct Batch {
     events: Vec<MapEvent>,
     missed: [u64; Family::COUNT],
-    pub(super) air_observed: bool,
-    pub(super) combat_observed: bool,
-    pub(super) occupation_observed: bool,
-    pub(super) weekly_observed: bool,
-    no_scripted_modes: bool,
-}
-
-#[cfg(target_arch = "x86_64")]
-impl Game {
-    fn scripted_modes_empty(&self) -> Result<bool> {
-        use engine_sites::Rva;
-
-        const DATABASE: Rva = Rva(0x454ede0);
-        const DATABASE_TYPE: Rva = Rva(0x4490418);
-        const MODES: usize = 0x28;
-
-        let database = self.pointer(self.site(DATABASE)?, 0)?;
-        self.check(
-            database,
-            DATABASE_TYPE,
-            "native scripted map mode database type mismatch",
-        )?;
-        Ok(self.array(database, MODES, 8)?.count == 0)
-    }
 }
 
 #[cfg(target_arch = "x86_64")]
 impl Batch {
-    pub(super) fn begin(&mut self, game: &Game) {
-        self.no_scripted_modes = game.scripted_modes_empty() == Ok(true);
+    pub(super) fn hit(
+        &mut self,
+        game: &Game,
+        state: usize,
+        regs: &libc::user_regs_struct,
+        site: engine_sites::Rva,
+    ) {
+        use engine_sites::linux::{
+            BUILDING_LEVEL_NOTIFICATION, FAKE_DIVISION_REVEAL, GENERAL_CAPTURE, PARADROP_LANDING,
+            RAILWAY_GUN_OVERRUN, RESISTANCE_ACTIVITY,
+            map::{CRITICAL_BOMBARDMENT, SCRIPTED_REFRESH},
+        };
+
+        match site {
+            FAKE_DIVISION_REVEAL | RAILWAY_GUN_OVERRUN => self.unit(game, regs, state, site),
+            GENERAL_CAPTURE => self.capture(game, regs, state),
+            PARADROP_LANDING => self.landing(game, regs, state),
+            RESISTANCE_ACTIVITY => self.resistance(game, regs, state),
+            BUILDING_LEVEL_NOTIFICATION => {
+                self.record(game, state, Family::BuildingDamage, || {
+                    building(game, regs, state)
+                });
+            }
+            CRITICAL_BOMBARDMENT => self.bombardment(game, regs, state),
+            SCRIPTED_REFRESH => self.record(game, state, Family::ScriptedMapRefresh, || {
+                let mode =
+                    engine_events::map_event_sites::scripted_map_mode_id(game, regs.rax as usize)?;
+                Ok(Some(MapEventPayload::ScriptedMapRefresh(mode)))
+            }),
+            _ => unreachable!("unexpected native map event site"),
+        }
     }
 
-    pub(super) fn finish(&mut self, game: &Game) {
-        self.no_scripted_modes &= game.scripted_modes_empty() == Ok(true);
-    }
-
-    pub(super) fn resistance(&mut self, game: &Game, regs: &libc::user_regs_struct, state: usize) {
+    fn resistance(&mut self, game: &Game, regs: &libc::user_regs_struct, state: usize) {
         use super::{STATE, cores::STATE_PROVINCES, feed::World};
         use engine_events::map_event_sites::RESISTANCE_STATE;
         use engine_native::{cgame_state, cstate};
@@ -97,7 +100,7 @@ impl Batch {
         });
     }
 
-    pub(super) fn landing(&mut self, game: &Game, regs: &libc::user_regs_struct, state: usize) {
+    fn landing(&mut self, game: &Game, regs: &libc::user_regs_struct, state: usize) {
         use replay_data::rows::MapEventParadrop;
         self.record(game, state, Family::ParadropLanding, || {
             let provinces = game.array(state, engine_native::cgame_state::PROVINCES, 8)?;
@@ -111,37 +114,15 @@ impl Batch {
         });
     }
 
-    pub(super) fn interrupted(&mut self) {
-        self.missed[Family::BuildingDamage.index()] += 1;
-    }
-
-    pub(super) fn bombardment(&mut self, game: &Game, regs: &libc::user_regs_struct, state: usize) {
-        use engine_sites::linux::{BUILDING_DAMAGE_RETURNS, CRITICAL_BOMBARDMENT_RETURN};
+    fn bombardment(&mut self, game: &Game, regs: &libc::user_regs_struct, state: usize) {
         use replay_data::rows::MapEventCriticalBombardment;
 
         self.record(game, state, Family::CriticalShoreBombardment, || {
-            let caller = game.pointer(regs.rsp as usize, 0)?;
-            match game.image.which(caller) {
-                Some(CRITICAL_BOMBARDMENT_RETURN) => {}
-                Some(site) if BUILDING_DAMAGE_RETURNS.contains(&site) => return Ok(None),
-                _ => return Err("unknown native bombardment caller"),
-            }
             let provinces = game.array(state, engine_native::cgame_state::PROVINCES, 8)?;
             let province = game.province_id(regs.r15 as usize, provinces)?;
             Ok(Some(MapEventPayload::CriticalShoreBombardment(
                 MapEventCriticalBombardment { province },
             )))
-        });
-    }
-
-    pub(super) fn notification(
-        &mut self,
-        game: &Game,
-        regs: &libc::user_regs_struct,
-        state: usize,
-    ) {
-        self.record(game, state, Family::BuildingDamage, || {
-            building(game, regs, state)
         });
     }
 
@@ -235,20 +216,12 @@ fn building(
     Ok(Some(MapEventPayload::BuildingDamage(damage)))
 }
 
-#[derive(Default, Clone, Copy)]
-struct Eligibility {
-    no_fakes: bool,
-    no_guns: bool,
-    captures_unallocated: bool,
-}
-
 #[derive(Default)]
 pub(in crate::native) struct Ledger {
     epoch: u64,
     sequence: u64,
     missed: [u64; Family::COUNT],
     previous: Option<i32>,
-    eligibility: Eligibility,
 }
 
 impl Ledger {
@@ -258,23 +231,8 @@ impl Ledger {
         continuous: bool,
         opening: bool,
         received: Option<Result<Batch>>,
-        units_accounted: bool,
-        captures_unallocated: bool,
     ) {
-        let current = Eligibility {
-            no_fakes: matches!(frame.sampled_rows(TableId::Divisions),
-                Some(TableRows::Divisions(rows)) if rows.iter().all(|row| row.reveal_skip == 0)),
-            no_guns: matches!(frame.sampled_rows(TableId::RailwayGunCounterInputs),
-                Some(TableRows::RailwayGunCounterInputs(rows)) if rows.is_empty()),
-            captures_unallocated,
-        };
-        let old = std::mem::replace(&mut self.eligibility, current);
-        let absent = Eligibility {
-            no_fakes: units_accounted && old.no_fakes && current.no_fakes,
-            no_guns: units_accounted && old.no_guns && current.no_guns,
-            captures_unallocated: old.captures_unallocated && current.captures_unallocated,
-        };
-        let previous = self.previous.take();
+        let previous = self.previous.take().filter(|_| !opening);
         let batch = if opening {
             received.unwrap_or_else(|| Ok(Batch::default()))
         } else if continuous {
@@ -282,19 +240,16 @@ impl Ledger {
         } else {
             Err("native map notifications require a continuous observed hour")
         };
-        let previous = previous.filter(|_| !opening);
-        let result = batch.and_then(|batch| self.interval(frame, previous, batch, absent));
+        let result = batch.and_then(|batch| self.interval(frame.hour, previous, batch));
         frame.record_read(TableId::MapEvents, result);
     }
 
     fn interval(
         &mut self,
-        frame: &FrameInput,
+        hour: i32,
         previous: Option<i32>,
         mut batch: Batch,
-        absent: Eligibility,
     ) -> Result<TableRows> {
-        let hour = frame.hour;
         let start = previous.and_then(|last| last.checked_add(1)) != Some(hour);
         if start {
             self.epoch = self
@@ -303,8 +258,13 @@ impl Ledger {
                 .ok_or("native map event epoch overflow")?;
             self.missed = [0; Family::COUNT];
         }
-        if batch.events.iter().any(|event| event.hour != hour) {
-            return Err("native map notification belongs to another hour");
+        let from_hour = hour.saturating_sub(1);
+        if batch
+            .events
+            .iter()
+            .any(|event| !(from_hour..=hour).contains(&event.hour))
+        {
+            return Err("native map notification belongs to another interval");
         }
         let first_sequence = self
             .sequence
@@ -320,54 +280,16 @@ impl Ledger {
         self.previous = Some(hour);
         let health = Family::ALL.map(|family| {
             let mut faults = MapEventFaults::default();
-            let empty = || {
-                !batch
-                    .events
-                    .iter()
-                    .any(|event| event.payload.family() == family)
-            };
-            let observed = match family {
-                Family::CriticalShoreBombardment => batch.combat_observed,
-                Family::ParadropLanding => batch.air_observed,
-                Family::ResistanceActivity => hour.rem_euclid(24) != 0 || batch.occupation_observed,
-                Family::BuildingDamage => {
-                    batch.air_observed
-                        && batch.combat_observed
-                        && (hour.rem_euclid(24) != 0 || batch.weekly_observed)
-                        && frame.sampled_rows(TableId::BuildingBombingDamage).is_some()
-                }
-                Family::ScriptedMapRefresh => batch.no_scripted_modes,
-                Family::FakeDivisionRevealed => absent.no_fakes && empty(),
-                Family::RailwayGunOverrun => absent.no_guns && empty(),
-                Family::GeneralCaptured => absent.captures_unallocated && empty(),
-            };
-            if !observed {
-                faults.insert(Fault::Unavailable);
-            }
-            let installed = observed
-                || matches!(
-                    family,
-                    Family::BuildingDamage
-                        | Family::GeneralCaptured
-                        | Family::RailwayGunOverrun
-                        | Family::FakeDivisionRevealed
-                );
             let index = family.index();
             self.missed[index] = self.missed[index].saturating_add(batch.missed[index]);
             if batch.missed[index] != 0 {
                 faults.insert(Fault::Read);
             }
-            MapEventFamilyHealth::for_interval(
-                installed,
-                installed,
-                start,
-                faults,
-                self.missed[index],
-            )
+            MapEventFamilyHealth::for_interval(true, true, start, faults, self.missed[index])
         });
         Ok(TableRows::MapEvents(vec![MapEventsRow {
             epoch: self.epoch,
-            from_hour: hour.saturating_sub(1),
+            from_hour,
             to_hour: hour,
             first_sequence,
             next_sequence,

@@ -1,0 +1,38 @@
+use super::{EXECUTE_BATCHED_COMMAND, EXECUTE_IMMEDIATE_COMMAND, PEACE_FINALIZER, Rva};
+
+pub const BATCHED_RETURN: Rva = Rva(0x2f3384f);
+pub const IMMEDIATE_RETURN: Rva = Rva(0x2f33f7b);
+pub const SPEED_SET: Rva = Rva(0x20f7920);
+pub const PAUSE_SET: Rva = Rva(0x219853b);
+pub const PAUSE_MESSAGE: Rva = Rva(0x21985ca);
+pub const PAUSE_BEFORE_SPEED: Rva = Rva(0x219a648);
+pub const PAUSE_AFTER_SPEED: Rva = Rva(0x219a652);
+pub const PAUSE_TOGGLE: Rva = Rva(0x219d83f);
+pub const PAUSE_FORCED: Rva = Rva(0x219d897);
+pub const PAUSE_RELEASED: Rva = Rva(0x219d8d1);
+pub const PAUSE_LOCAL_TOGGLE: Rva = Rva(0x219e817);
+pub const PAUSE_UPDATE: Rva = Rva(0x21b08a2);
+pub const PAUSE_BEFORE_WINDOW: Rva = Rva(0x21b1004);
+pub const PAUSE_KIND_TOGGLE: Rva = Rva(0x21b4173);
+pub const PAUSE_REFRESH: Rva = Rva(0x21b434c);
+
+pub const SITES: &[Rva] = &[
+    EXECUTE_BATCHED_COMMAND,
+    BATCHED_RETURN,
+    EXECUTE_IMMEDIATE_COMMAND,
+    IMMEDIATE_RETURN,
+    PEACE_FINALIZER,
+    SPEED_SET,
+    PAUSE_SET,
+    PAUSE_MESSAGE,
+    PAUSE_BEFORE_SPEED,
+    PAUSE_AFTER_SPEED,
+    PAUSE_TOGGLE,
+    PAUSE_FORCED,
+    PAUSE_RELEASED,
+    PAUSE_LOCAL_TOGGLE,
+    PAUSE_UPDATE,
+    PAUSE_BEFORE_WINDOW,
+    PAUSE_KIND_TOGGLE,
+    PAUSE_REFRESH,
+];

@@ -11,7 +11,7 @@ mod diplomacy;
 mod equipment;
 pub(super) mod experience;
 mod features;
-mod feed;
+pub(super) mod feed;
 pub(super) mod intel;
 mod land;
 mod lexical;
@@ -79,7 +79,6 @@ const MAX_BUILDING_LEVELS_TYPE: Rva = Rva(0x4445ce8);
 const CURRENT_DATE: usize = 0x458;
 const PLAY_TIME: usize = 0x488;
 const START_DATE: usize = 0x498;
-const TICK_PROGRESS: usize = 0x4b0;
 const SPEED: usize = 0x4b4;
 const TICK_BUSY: usize = 0x4b8;
 const CAMPAIGN_SEED: usize = 0x710;
@@ -214,6 +213,10 @@ fn complete<T>(outcome: engine_native_memory::walk::Outcome, mut rows: Vec<T>) -
 }
 
 pub(super) struct Game {
+    pub timers: Arc<std::sync::Mutex<feed::Timers>>,
+    pub labels: Arc<std::sync::Mutex<feed::decisions::Labels>>,
+    #[cfg(target_arch = "x86_64")]
+    pub collector: Arc<super::collector::Collector>,
     pub sharing_roster: bool,
     pub pid: libc::pid_t,
     pub image: Located,
@@ -231,7 +234,6 @@ pub(super) struct CaptureHistory {
     division_mark: Option<equipment::DivisionMark>,
     intel_sample: Recorded<Option<ReservedCountryIntelSample>>,
     intel: intel::History,
-    feed: feed::History,
 }
 
 #[derive(Clone, Copy)]
@@ -258,7 +260,6 @@ impl<'a> CaptureHour<'a> {
 #[derive(Default)]
 pub(super) struct Snapshot {
     pub(super) balances: Vec<engine_events::politics_sites::BalanceSnapshot>,
-    pub(super) captures_unallocated: bool,
     pub tables: Vec<TableRows>,
     pub(super) shared_tables: Vec<Arc<TableRows>>,
     pub unavailable: Vec<(TableId, &'static str)>,
@@ -753,7 +754,6 @@ impl Game {
         if countries.is_empty() {
             return Err("empty native country roster");
         }
-        snapshot.captures_unallocated = self.captures_unallocated(slots, &diplomatic_statuses);
         let mut military = capture.part();
         let mut battles = capture.part();
         let mut production = capture.part();
@@ -859,7 +859,6 @@ impl Game {
         snapshot.history.projects = std::mem::take(&mut battles.history.projects);
         snapshot.history.designs = equipment.history.designs.take();
         snapshot.history.division_mark = military.history.division_mark;
-        snapshot.history.feed = std::mem::take(&mut government.history.feed);
         snapshot.market = production.market.take();
         snapshot.extend(intelligence);
         snapshot.extend(scripts);

@@ -1,15 +1,13 @@
-use super::{Choice, Dispatch, Frame, Game, NEWS_CHROME, OPTIONS, Recorded, Result, Rva};
+use super::{CURRENT_DATE, Game, NEWS_CHROME, OPTIONS, Observer, Recorded, Result, Rva, World};
 use engine_sites::linux::{
-    WINDOW_BUILD, WINDOW_COMMIT, WINDOW_CREATED, WINDOW_FALLBACK, WINDOW_FALLBACK_TEST,
-    WINDOW_OPTION, WINDOW_OPTION_TEST, WINDOW_PICTURE, WINDOW_REBUILT,
+    WINDOW_BUILD, WINDOW_CREATED, WINDOW_FALLBACK, WINDOW_FALLBACK_TEST, WINDOW_OPTION,
+    WINDOW_OPTION_TEST, WINDOW_PICTURE, WINDOW_REBUILT, windows::WINDOW_VISIBILITY,
 };
 use replay_data::event_feed_rows::{
     EventPresentation, OfferedOption, WindowKind, resolved_picture,
 };
-use std::io;
 
 const WINDOW: Rva = Rva(0x44a6228);
-const WIDGET: usize = 0x50;
 const INSTANCE: usize = 0x60;
 const DEFINITION: usize = 0x68;
 const ACTOR: usize = 0x70;
@@ -20,8 +18,7 @@ const TITLE_LOCAL: usize = 0x150;
 const DESCRIPTION_LOCAL: usize = 0x2e0;
 const PICTURE_PROCESSED_LOCAL: usize = 0xf0;
 const PICTURE_KEY_LOCAL: usize = 0xb0;
-const SHOW: usize = 0x48;
-const HIDE: usize = 0x50;
+const EVENT_DISPLAY_SETTINGS: usize = 0x27a;
 const ZERO_FLAG: u64 = 1 << 6;
 
 pub(super) struct Assembly {
@@ -29,7 +26,7 @@ pub(super) struct Assembly {
     frame: usize,
     ordinal: u32,
     options: Vec<OfferedOption>,
-    row: Box<EventPresentation>,
+    row: EventPresentation,
 }
 
 fn local_text(game: &Game, frame: usize, offset: usize) -> Recorded<Vec<u8>> {
@@ -40,12 +37,7 @@ fn local_text(game: &Game, frame: usize, offset: usize) -> Recorded<Vec<u8>> {
 }
 
 impl Assembly {
-    fn begin(
-        game: &Game,
-        regs: &libc::user_regs_struct,
-        dispatch: &Frame,
-        choice: &Choice,
-    ) -> Result<(Self, Rva)> {
+    fn begin(game: &Game, regs: &libc::user_regs_struct, state: usize) -> Result<(Self, Rva)> {
         let window = regs.rbx as usize;
         game.check(window, WINDOW, "native event window type mismatch")?;
         let frame = regs.rbp as usize;
@@ -57,19 +49,7 @@ impl Assembly {
         let event = game.pointer(window, DEFINITION)?;
         let actor = game.field(window, ACTOR)?;
         let instance = game.field(window, INSTANCE)?;
-        let script = choice
-            .event
-            .script
-            .ok_or("native event window script missing")?;
-        if event != dispatch.definition
-            || actor != choice.event.actor.reference
-            || script.instance.is_some_and(|expected| expected != instance)
-        {
-            return Err("native event window belongs to another firing");
-        }
-        let identity = script
-            .native_event
-            .ok_or("native window definition missing")?;
+        let (identity, token) = World::read(game, state)?.definition(event)?;
         let leader = game.field::<u8>(event, LEADER_CHROME)? != 0;
         let operative = game.field::<u8>(event, OPERATIVE_CHROME)? != 0;
         let news = game.field::<u8>(event, NEWS_CHROME)? != 0;
@@ -79,8 +59,8 @@ impl Assembly {
             frame,
             ordinal: 0,
             options: Vec::new(),
-            row: Box::new(EventPresentation {
-                native_hour: Some(choice.event.hour),
+            row: EventPresentation {
+                native_hour: game.field(state, CURRENT_DATE + 8).ok(),
                 instance,
                 event_kind: identity.kind,
                 event_id: identity.id,
@@ -88,10 +68,10 @@ impl Assembly {
                 rebuild,
                 kind,
                 option_count: game.array(event, OPTIONS, 8)?.count,
-                token: Recorded::Value(choice.token.clone()),
+                token: Recorded::Value(token),
                 picture: kind.picture(None),
                 ..EventPresentation::default()
-            }),
+            },
         };
         let next = if !leader && !operative && !game.text(event + PICTURE_KEY)?.is_empty() {
             WINDOW_PICTURE
@@ -107,6 +87,17 @@ impl Assembly {
         } else {
             WINDOW_OPTION_TEST
         }
+    }
+
+    fn shown(&self, game: &Game, regs: &libc::user_regs_struct) -> Result<bool> {
+        if regs.rdx as usize != self.window {
+            return Err("native event window changed before display");
+        }
+        if self.row.kind == WindowKind::News {
+            return Ok(regs.rbx as u8 != 0);
+        }
+        let setting = EVENT_DISPLAY_SETTINGS + usize::from(regs.r14 as u8 != 0);
+        Ok(game.field::<u8>(regs.rax as usize, setting)? != 0)
     }
 
     fn hit(&mut self, game: &Game, regs: &libc::user_regs_struct, site: Rva) -> Result<Rva> {
@@ -137,7 +128,7 @@ impl Assembly {
             WINDOW_FALLBACK_TEST => Ok(if regs.eflags & ZERO_FLAG != 0 {
                 WINDOW_FALLBACK
             } else {
-                WINDOW_COMMIT
+                WINDOW_VISIBILITY
             }),
             WINDOW_OPTION | WINDOW_FALLBACK => {
                 if regs.rcx as usize != self.window {
@@ -149,22 +140,13 @@ impl Assembly {
                     label: game.text(regs.r9 as usize).ok(),
                 });
                 if ordinal.is_none() {
-                    return Ok(WINDOW_COMMIT);
+                    return Ok(WINDOW_VISIBILITY);
                 }
                 self.ordinal += 1;
                 Ok(self.next_option())
             }
-            WINDOW_COMMIT => {
-                let widget = game.pointer(self.window, WIDGET)?;
-                if regs.rdx as usize != self.window || regs.rdi as usize != widget {
-                    return Err("native event window changed before display");
-                }
-                let methods = game.pointer(widget, 0)?;
-                self.row.shown = match (regs.rax as usize).checked_sub(methods) {
-                    Some(SHOW) => Some(true),
-                    Some(HIDE) => Some(false),
-                    _ => return Err("native event window visibility call differs"),
-                };
+            WINDOW_VISIBILITY => {
+                self.row.shown = Some(self.shown(game, regs)?);
                 self.row.title = local_text(game, frame, TITLE_LOCAL);
                 self.row.description = local_text(game, frame, DESCRIPTION_LOCAL);
                 self.row.options = Recorded::Value(std::mem::take(&mut self.options));
@@ -175,49 +157,32 @@ impl Assembly {
     }
 }
 
-impl Dispatch {
-    pub(in crate::native::game) fn presentation(
+impl Observer {
+    pub(super) fn presentation(
         &mut self,
         game: &Game,
+        state: usize,
         regs: &libc::user_regs_struct,
         site: Rva,
-    ) -> io::Result<Rva> {
-        let frame = self
-            .frames
-            .last()
-            .ok_or_else(|| io::Error::other("native event window outside dispatch"))?;
-        let choice = self.choices[frame.index]
-            .as_mut()
-            .map_err(|reason| io::Error::other(*reason))?;
-        if matches!(choice.presentation, Some(Ok(_))) {
-            return Ok(WINDOW_BUILD);
+    ) -> Result<()> {
+        if site == WINDOW_BUILD {
+            let build = Assembly::begin(game, regs, state)?;
+            self.builds.push(build);
+            return Ok(());
         }
-        let next = if site == WINDOW_BUILD {
-            Assembly::begin(game, regs, frame, choice).map(|(assembly, next)| {
-                self.assembly = Some(assembly);
-                next
-            })
+        let (mut assembly, expected) = self
+            .builds
+            .pop()
+            .ok_or("native event presentation outside a window build")?;
+        if site != expected {
+            return Err("native event window build out of order");
+        }
+        let next = assembly.hit(game, regs, site)?;
+        if next == WINDOW_BUILD {
+            self.presentations.push(assembly.row);
         } else {
-            self.assembly
-                .as_mut()
-                .ok_or("native window build was not observed")
-                .and_then(|assembly| assembly.hit(game, regs, site))
-        };
-        match next {
-            Ok(WINDOW_BUILD) => {
-                choice.presentation = Some(
-                    self.assembly
-                        .take()
-                        .map(|assembly| assembly.row)
-                        .ok_or("native event window commit without a build"),
-                );
-            }
-            Ok(next) => return Ok(next),
-            Err(reason) => {
-                self.assembly = None;
-                choice.presentation = Some(Err(reason));
-            }
+            self.builds.push((assembly, next));
         }
-        Ok(WINDOW_BUILD)
+        Ok(())
     }
 }

@@ -169,6 +169,25 @@ impl Default for DivisionEquipmentDeletionRow {
 }
 
 impl DivisionEquipmentDeletionRow {
+    pub fn aggregate(mut rows: Vec<(usize, Self)>) -> Result<Vec<Self>, &'static str> {
+        rows.sort_unstable_by_key(|(index, row)| (row.division_handle, *index));
+        let mut write = 0;
+        for read in 0..rows.len() {
+            if write > 0 && rows[write - 1].1.division_handle == rows[read].1.division_handle {
+                if !rows[write - 1].1.disposition.is_temporary_transfer() {
+                    return Err("equipment deletion division recorded twice in one hour");
+                }
+                rows.swap(write - 1, read);
+            } else {
+                rows.swap(write, read);
+                write += 1;
+            }
+        }
+        rows.truncate(write);
+        allocation::collect_vec(rows.into_iter().map(|(_, row)| row))
+            .map_err(|_| "collector allocation failed")
+    }
+
     pub const fn valid_disposition(&self) -> bool {
         match (self.disposition, self.cause) {
             (DivisionDeletionDisposition::Loss, Some(cause)) => cause.is_division_deletion(),

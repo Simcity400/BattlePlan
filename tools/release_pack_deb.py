@@ -8,7 +8,7 @@ Places exactly the approved entries of packaging/linux/deb/shipped.json and writ
 `battleplan_<debian-version>_amd64.deb` with its inventory, `<deb>.inventory.json`, into a new
 folder. The package is written directly (an ar archive of `debian-binary`, `control.tar.xz` and
 `data.tar.xz`, every member owned by root and dated at the source commit), so the same inputs
-give the same bytes on any host. The runtime libraries the executables and DXC link against
+give the same bytes on any host. The runtime libraries the packaged ELF files link against
 come from `dpkg-shlibdeps` on an Ubuntu 24.04 host unless `--depends` gives them; the
 libraries the program loads at run time are the manifest's `depends`. The finished package is
 then read back by tools/release_smoke_deb.py and refused by name if anything differs.
@@ -196,7 +196,7 @@ def write_deb(path, control_files, placed, epoch, work):
 def pack(args):
     manifest = rl.load_manifest(args.manifest)
     rl.semver(args.version)
-    executables = rl.native_executables(args.app)
+    native = rl.native_files(args.app)
     if (args.commit is None) != (args.source_date is None):
         raise rl.PackError("--commit and --source-date go together: the commit and its time in seconds since 1970")
     commit, epoch = (args.commit, args.source_date) if args.commit else rl.source_commit()
@@ -206,7 +206,7 @@ def pack(args):
         licence = rl.text_input(rl.ROOT / "LICENSE")
         inputs = {
             **rl.proton_files(args.prebuilt_dir),
-            **executables,
+            **native,
             "dxc": dxc,
             "icon": rl.PACKAGING / "battleplan.png",
             "desktop": rl.stage_generated(work, "battleplan.desktop", rl.desktop_entry("/usr/bin/battleplan")),
@@ -220,7 +220,7 @@ def pack(args):
         problems = rl.approval_problems(manifest, entries)
         if problems:
             raise rl.PackError("the staged entries are not the approved ones:\n" + "\n".join(problems))
-        linked = args.depends if args.depends is not None else shlibdeps([*executables.values(), dxc])
+        linked = args.depends if args.depends is not None else shlibdeps([*native.values(), dxc])
         depends = merged_depends(linked, manifest["depends"])
         text = control(manifest, args.version, depends, installed_kib(entries, directories_of(entries)), args.maintainer, args.homepage)
         deb = out / f"{manifest['package']}_{rl.debian_version(args.version)}_{manifest['architecture']}.deb"

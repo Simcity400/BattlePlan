@@ -4,14 +4,12 @@ use crate::native::game::{
 };
 use collector_politics::events::{Event, Identity, Kind, component_cause};
 use engine_native::{ccountry, crelation};
-use engine_native_parts::cpolitical_status_layout::POLITICAL_POWER;
 use engine_production::nindustrial_organisation_corganisation as mio;
 use engine_sites::{
     Rva,
     linux::{
-        DAILY_CP_ADD, DAILY_CP_RESULT, DAILY_PP_ADD, DAILY_PP_MIO_PRODUCTION,
-        DAILY_PP_MIO_RESEARCH, DAILY_PP_MODIFIER, DAILY_PP_RATE, DAILY_PP_RELATION,
-        DAILY_PP_RESULT,
+        DAILY_PP_MIO_PRODUCTION, DAILY_PP_MIO_RESEARCH, DAILY_PP_MODIFIER, DAILY_PP_RATE,
+        DAILY_PP_RELATION,
     },
 };
 use libc::user_regs_struct;
@@ -44,13 +42,13 @@ impl PowerBatch {
                 let country = Block::<16>::read(game, self.owner)?;
                 self.day.country = country.field(ccountry::ID)?;
                 self.day.instance = country.field(ccountry::SURRENDER_TARGET)?;
-                self.status = game.political_status(self.owner)?;
+                let status = game.political_status(self.owner)?;
                 let local = (regs.rbp as usize)
                     .checked_sub(RATE_STATUS_LOCAL)
                     .ok_or("invalid native PP rate local")?;
                 if country.pointer(0)? != game.site(COUNTRY)?
                     || self.day.country == 0
-                    || game.pointer(local, 0)? != self.status
+                    || game.pointer(local, 0)? != status
                     || regs.r15 != 0
                 {
                     return Err("native political power rate owner mismatch");
@@ -102,31 +100,6 @@ impl PowerBatch {
                 self.day.gross = regs.r12 as i64;
                 self.day.cost = regs.r13 as i64;
                 self.day.net = self.day.gross.wrapping_sub(self.day.cost);
-            }
-            DAILY_PP_ADD => {
-                self.pp.requested = Some(regs.rsi as i64);
-                if regs.rdi as usize != self.status {
-                    return Err("native daily political power addition owner mismatch");
-                }
-                self.pp.before = game.field(self.status, POLITICAL_POWER)?;
-            }
-            DAILY_PP_RESULT => {
-                if regs.r13 as usize != self.status {
-                    return Err("native daily political power owner changed");
-                }
-                self.pp.after = game.field(self.status, POLITICAL_POWER)?;
-            }
-            DAILY_CP_ADD | DAILY_CP_RESULT => {
-                if regs.r15 as usize != self.owner {
-                    return Err("native daily command power owner changed");
-                }
-                let balance = game.field(self.owner, ccountry::COMMAND_POWER)?;
-                if site == DAILY_CP_ADD {
-                    self.cp.before = balance;
-                    self.cp.requested = Some(regs.rdx as i64);
-                } else {
-                    self.cp.after = balance;
-                }
             }
             _ => return Err("unexpected native daily power phase"),
         }

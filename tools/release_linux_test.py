@@ -22,8 +22,8 @@ MAINTAINER = "Invented Maintainers <maintainers@example.invalid>"
 HOMEPAGE = "https://example.invalid/battleplan"
 
 
-def stand_in_elf(path, machine=0x3E, width=2):
-    path.write_bytes(b"\x7fELF" + bytes([width, 1, 1]) + bytes(9) + (3).to_bytes(2, "little") + machine.to_bytes(2, "little") + b"stand-in" * 64)
+def stand_in_elf(path, machine=0x3E, width=2, elf_type=3, filler=b"stand-in"):
+    path.write_bytes(b"\x7fELF" + bytes([width, 1, 1]) + bytes(9) + elf_type.to_bytes(2, "little") + machine.to_bytes(2, "little") + filler * 64)
     return path
 
 
@@ -32,8 +32,8 @@ class Fixture(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.app = stand_in_elf(self.root / "battleplan")
-        self.recorder = stand_in_elf(self.root / "battleplan-linux-recorder")
-        self.recorder.write_bytes(self.recorder.read_bytes() + b"recorder")
+        self.recorder = stand_in_elf(self.root / "battleplan-linux-recorder", filler=b"native-recorder")
+        self.collector = stand_in_elf(self.root / "libbattleplan_collector.so", filler=b"native-collector")
         self.prebuilt = create_synthetic_prebuilt(self.root / "prebuilt", "0.2.0", "Nightly")
         self.dxc = stand_in_elf(self.root / "libdxcompiler.so")
         digest = rl.sha256_file(self.dxc)
@@ -151,13 +151,19 @@ class Inputs(Fixture):
 
 
 class Debian(Fixture):
-    def test_a_missing_or_foreign_native_recorder_stops_the_pack(self):
-        self.recorder.unlink()
-        with self.assertRaisesRegex(rl.PackError, "battleplan-linux-recorder"):
-            self.pack_deb("missing")
-        stand_in_elf(self.recorder, machine=0xB7)
-        with self.assertRaisesRegex(rl.PackError, "battleplan-linux-recorder.*x86-64"):
-            self.pack_deb("foreign")
+    def test_a_missing_or_foreign_native_helper_stops_the_pack(self):
+        for helper in (self.recorder, self.collector):
+            with self.subTest(helper=helper.name):
+                helper.unlink()
+                with self.assertRaisesRegex(rl.PackError, helper.name):
+                    self.pack_deb("missing")
+                stand_in_elf(helper, machine=0xB7)
+                with self.assertRaisesRegex(rl.PackError, f"{helper.name}.*x86-64"):
+                    self.pack_deb("foreign")
+                stand_in_elf(helper)
+        stand_in_elf(self.collector, elf_type=2)
+        with self.assertRaisesRegex(rl.PackError, "libbattleplan_collector.so.*ET_DYN"):
+            self.pack_deb("executable")
 
     def test_a_missing_or_mislabelled_proton_collector_stops_the_pack(self):
         collector = self.prebuilt / "collector.dll"
@@ -173,8 +179,10 @@ class Debian(Fixture):
         self.assertEqual(deb.name, "battleplan_0.2.0~nightly.20261202.5_amd64.deb")
         self.assertEqual(sorted(path.name for path in deb.parent.iterdir()), sorted([deb.name, inventory.name]))
         document, entries = rl.read_inventory(inventory)
-        recorder = next(entry for entry in entries if entry.path == "usr/lib/battleplan/battleplan-linux-recorder")
-        self.assertEqual((recorder.mode, recorder.origin, recorder.sha256), ("0755", "build", rl.sha256_file(self.recorder)))
+        for helper, mode in ((self.recorder, "0755"), (self.collector, "0644")):
+            entry = next(entry for entry in entries if entry.path == f"usr/lib/battleplan/{helper.name}")
+            self.assertEqual((entry.mode, entry.origin, entry.sha256), (mode, "build", rl.sha256_file(helper)))
+            self.assertIn(entry.path, rl.PACKAGED_ELFS)
         for name in ("battleplan.exe", "battleplan-recorder.exe", "collector.dll"):
             helper = next(entry for entry in entries if entry.path == f"usr/lib/battleplan/proton/{name}")
             self.assertEqual((helper.origin, helper.sha256), ("build", rl.sha256_file(self.prebuilt / name)))
@@ -251,11 +259,12 @@ class AppImage(Fixture):
     def test_the_appdir_manifest_matches_the_debian_bytes_it_shares(self):
         deb = {entry["from"]: entry for entry in rl.load_manifest(pack_deb.MANIFEST)["entries"] if "from" in entry}
         image = rl.load_manifest(pack_appimage.MANIFEST)
-        self.assertEqual(len(image["entries"]), 12)
-        self.assertEqual(next(entry["path"] for entry in image["entries"] if entry.get("from") == "recorder"),
-                         "usr/lib/battleplan/battleplan-linux-recorder")
+        self.assertEqual(len(image["entries"]), 13)
+        for role, helper in (("recorder", self.recorder), ("collector", self.collector)):
+            self.assertEqual(next(entry["path"] for entry in image["entries"] if entry.get("from") == role),
+                             f"usr/lib/battleplan/{helper.name}")
         for entry in image["entries"]:
-            if entry.get("from") in ("dxc", "icon", "app", "recorder", *rl.PROTON_FILES):
+            if entry.get("from") in ("dxc", "icon", "app", *rl.NATIVE_HELPERS, *rl.PROTON_FILES):
                 self.assertEqual({key: entry.get(key) for key in ("mode", "size", "sha256")},
                                  {key: deb[entry["from"]].get(key) for key in ("mode", "size", "sha256")})
         run = next(entry for entry in image["entries"] if entry["path"] == "AppRun")

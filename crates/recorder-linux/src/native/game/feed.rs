@@ -1,15 +1,25 @@
+#[cfg(target_arch = "x86_64")]
+mod candidates;
 mod choices;
-mod decisions;
+pub(in crate::native) mod decisions;
 #[cfg(target_arch = "x86_64")]
 mod dispatch;
+#[cfg(target_arch = "x86_64")]
+mod effects;
+#[cfg(target_arch = "x86_64")]
+mod lifecycle;
+pub(super) mod registries;
+#[cfg(target_arch = "x86_64")]
+mod territory;
+#[cfg(target_arch = "x86_64")]
+mod war;
 pub(super) use choices::Choice;
 pub(in crate::native) use choices::Choices;
-#[cfg(target_arch = "x86_64")]
-pub(super) use dispatch::Dispatch;
+pub(in crate::native) use registries::Timers;
 
 use super::politics::decisions::Decisions;
 use super::{Array, COUNTRY, CaptureHour, Country, Game, Result, Rva, Snapshot};
-use engine_events::{cevent_scope as scope, script_event_registry as registry};
+use engine_events::cevent_scope as scope;
 use engine_native::{ccountry, cgame_state};
 use replay_data::{
     event_feed_rows::{
@@ -20,12 +30,7 @@ use replay_data::{
     },
     rows::{Recorded, TableRows},
 };
-use std::collections::HashMap;
 
-const PENDING: usize = 0x558;
-const FIRED: usize = 0x530;
-const DELAYED: usize = 0x1258;
-const DELAYED_EVENT: Rva = Rva(0x446eda0);
 const EVENT: Rva = Rva(0x446ee00);
 const EVENT_TOKEN: usize = 0x18;
 const OPTIONS: usize = 0x360;
@@ -33,11 +38,72 @@ const SCOPE: Rva = Rva(0x446f0e0);
 const REGION: Rva = Rva(0x43a6f80);
 const REGION_ID: usize = 0x48;
 
+#[cfg(target_arch = "x86_64")]
 #[derive(Default)]
-pub(super) struct History {
-    timers: HashMap<usize, (u32, Definition, u32)>,
-    decisions: decisions::Labels,
-    last: u32,
+pub(super) struct Observer {
+    candidates: candidates::Observer,
+    dispatch: dispatch::Observer,
+    effects: effects::Observer,
+    lifecycle: lifecycle::Observer,
+    registries: registries::Observer,
+    territory: territory::Observer,
+    war: war::Observer,
+    produced: u64,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Observer {
+    pub(super) fn hit(
+        &mut self,
+        game: &Game,
+        state: usize,
+        regs: &libc::user_regs_struct,
+        site: Rva,
+    ) -> Result<Vec<Choice>> {
+        use engine_sites::linux as sites;
+        let mut choices = if sites::windows::SITES.contains(&site) {
+            self.dispatch.hit(game, state, regs, site, self.war.inside())?
+        } else if sites::war::SITES.contains(&site) {
+            self.war.hit(game, state, regs, site)?
+        } else if sites::territory::SITES.contains(&site) {
+            self.territory.hit(game, state, regs, site, &mut self.war)?
+        } else if sites::registries::SITES.contains(&site) {
+            self.registries.hit(game, state, regs, site)?
+        } else if sites::candidates::SITES.contains(&site) {
+            self.candidates.hit(game, state, regs, site)?
+        } else {
+            let mut decisions = if sites::effects::SITES.contains(&site) {
+                self.effects.hit(game, state, regs, site)?
+            } else {
+                self.lifecycle.hit(game, state, regs, site)?
+            };
+            self.war.attribute(site, &mut decisions);
+            decisions
+        };
+        self.dispatch.interleave(&mut choices);
+        self.produced = self.produced.checked_add(choices.len() as u64)
+            .ok_or("native event observation count overflow")?;
+        Ok(choices)
+    }
+
+    pub(super) fn finish(&mut self) -> (u64, Result<()>, Vec<replay_data::event_feed_rows::EventPresentation>) {
+        let produced = std::mem::take(&mut self.produced);
+        let presentations = self.dispatch.take_presentations();
+        let status = if self.dispatch.settled()
+            && self.candidates.settled()
+            && self.effects.settled()
+            && self.lifecycle.settled()
+            && self.registries.settled()
+            && self.war.settled()
+            && self.territory.settled()
+        {
+            Ok(())
+        } else {
+            *self = Self::default();
+            Err("native event observation did not settle before the hour ended")
+        };
+        (produced, status, presentations)
+    }
 }
 
 pub(super) struct World<'a> {
@@ -65,7 +131,12 @@ impl Game {
             .iter()
             .map(|&country| Decisions::read(self, country))
             .collect::<Vec<_>>();
-        let history = &mut snapshot.history.feed;
+        let mut timers = self.timer_ids();
+        let mut current = self.decision_ids();
+        if capture.previous.is_none() {
+            *timers = Timers::default();
+            *current = Default::default();
+        }
         let result = self
             .array(state, cgame_state::COUNTRIES, 8)
             .and_then(|slots| {
@@ -74,13 +145,14 @@ impl Game {
                     countries: self.country_reader(slots, links)?,
                 };
                 world.registries(state, &mut row)?;
-                let old = capture.previous.map(|sample| &sample.feed);
-                history.last = old.map_or(0, |old| old.last);
-                history.decisions.resume(old);
+                let mut baseline = timers.baseline();
+                let mut labels = current.baseline();
                 for (&country, status) in countries.iter().zip(&decisions) {
                     let target = world.owner(country.pointer, country.id)?;
                     let begin = Position::of(&row);
-                    if let Err(reason) = world.timers(country, target, old, history, &mut row) {
+                    if let Err(reason) =
+                        world.timers(country, target, &timers, &mut baseline, &mut row)
+                    {
                         begin.restore(&mut row);
                         let event = state_event(&row, target, Change::DelayedRefused);
                         store(
@@ -100,8 +172,8 @@ impl Game {
                                 country,
                                 target,
                                 status,
-                                old,
-                                &mut history.decisions,
+                                &current,
+                                &mut labels,
                                 &mut row,
                             )
                         });
@@ -110,8 +182,12 @@ impl Game {
                         decisions::refuse(&mut row, target, reason)?;
                     }
                 }
+                *timers = baseline;
+                *current = labels;
                 Ok(())
             });
+        drop(timers);
+        drop(current);
         if let Err(reason) = result {
             row.events.clear();
             row.script_scopes.clear();
@@ -178,6 +254,15 @@ impl<'a> World<'a> {
             return Err("native event country changed during capture");
         }
         Ok((identity, country.pointer))
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn country_object(&self, object: usize) -> Result<Identity> {
+        let (identity, canonical) = self.country(self.game.field(object, ccountry::ID)?)?;
+        if canonical != object {
+            return Err("native event country differs from its canonical object");
+        }
+        Ok(identity)
     }
 
     fn operand(&self, reference: u32) -> Result<Identity> {
@@ -248,97 +333,17 @@ impl<'a> World<'a> {
         };
         Ok((id, self.game.text(pointer + EVENT_TOKEN)?))
     }
-
-    fn registries(&self, state: usize, row: &mut Row) -> Result<()> {
-        let absent = Identity::default();
-        marker(row, absent, Change::PendingBaseline);
-        registry::walk_pending_array(self.game, state + PENDING, |pending| {
-            let (definition, token) = self.definition(pending.definition)?;
-            let scopes = self.scopes(pending.scope)?;
-            let target = self.operand(scopes[0].country)?;
-            let actor = self.operand(pending.originator)?;
-            let change = Change::PendingStored {
-                due_hour: pending.due_hour,
-            };
-            let mut event = state_event(row, target, change);
-            event.actor = actor;
-            let mut script = event.script.unwrap();
-            script.native_event = Some(definition);
-            script.instance = Some(pending.instance);
-            store(row, event, script, &token, &scopes)
-        })?;
-        marker(row, absent, Change::PendingReady);
-        marker(row, absent, Change::FiredBaseline);
-        registry::walk_fired_set(self.game, state + FIRED, |pointer| {
-            let (definition, token) = self.definition(pointer)?;
-            let event = state_event(row, absent, Change::FiredMember);
-            let mut script = event.script.unwrap();
-            script.native_event = Some(definition);
-            store(row, event, script, &token, &[])
-        })?;
-        marker(row, absent, Change::FiredReady);
-        Ok(())
-    }
-
-    fn timers(
-        &self,
-        country: Country,
-        target: Identity,
-        previous: Option<&History>,
-        history: &mut History,
-        row: &mut Row,
-    ) -> Result<()> {
-        let array = self.game.array(country.pointer, DELAYED, 8)?;
-        if array.count == 0 {
-            marker(row, target, Change::DelayedEmpty);
-            return Ok(());
-        }
-        marker(row, target, Change::DelayedBaseline);
-        let vtable = self.game.site(DELAYED_EVENT)?;
-        for ordinal in 0..array.count {
-            let timer = registry::delayed_entry(self.game, array, ordinal, vtable)?;
-            let (definition, token) = self.definition(timer.definition)?;
-            let instance = match previous.and_then(|old| old.timers.get(&timer.pointer)) {
-                Some(&(owner, old, id)) if owner == country.id && old == definition => id,
-                _ => {
-                    history.last = history
-                        .last
-                        .checked_add(1)
-                        .ok_or("native timer identity overflow")?;
-                    history.last
-                }
-            };
-            if history
-                .timers
-                .insert(timer.pointer, (country.id, definition, instance))
-                .is_some()
-            {
-                return Err("duplicate native event timer");
-            }
-            let scopes = self.scopes(timer.scope)?;
-            let change = Change::DelayedStored {
-                remaining: timer.remaining,
-            };
-            let mut event = state_event(row, target, change);
-            event.actor = self.operand(timer.originator)?;
-            let mut script = event.script.unwrap();
-            script.native_event = Some(definition);
-            script.instance = Some(instance);
-            store(row, event, script, &token, &scopes)?;
-        }
-        if self.game.array(country.pointer, DELAYED, 8)? != array {
-            return Err("native delayed event roster changed");
-        }
-        marker(row, target, Change::DelayedReady);
-        Ok(())
-    }
 }
 
 fn state_event(row: &Row, target: Identity, change: Change) -> Event {
+    state_change(row.read_hour, target, change)
+}
+
+fn state_change(hour: i32, target: Identity, change: Change) -> Event {
     Event {
         sequence: 0,
         generation: 0,
-        hour: row.read_hour,
+        hour,
         source: Source::ScriptState,
         actor: Identity::default(),
         target,

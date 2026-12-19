@@ -52,6 +52,16 @@ pub struct Counts {
     pub targeted: u32,
 }
 
+pub fn removal_edges(before: [u32; 3], after: [u32; 3]) -> Result<(u32, u32), &'static str> {
+    let mut removed = [0; 3];
+    for ((result, before), after) in removed.iter_mut().zip(before).zip(after) {
+        *result = before
+            .checked_sub(after)
+            .ok_or("decision removal container grew during its writer")?;
+    }
+    Ok((removed[0].max(removed[1]), removed[2]))
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
     pub container: Container,

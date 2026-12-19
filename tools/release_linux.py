@@ -2,7 +2,7 @@
 desktop, MIME, licence and notice files, and the inventory every package is checked against.
 
 The `.deb` (tools/release_pack_deb.py) and the AppImage (tools/release_pack_appimage.py) carry
-the same replay, native and Proton recorders and DXC bytes. Each pack writes an inventory of what it meant to place,
+the same replay, native and Proton recorders, collectors and DXC bytes. Each pack writes an inventory
 from its inputs; each check (tools/release_smoke_deb.py, tools/release_smoke_appimage.py) reads
 the finished package back and compares every path, type, mode, size, SHA-256 and link target
 with that inventory, and the inventory with the approved manifest in packaging/linux.
@@ -28,9 +28,9 @@ SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.]+
 MIME_TYPE = "application/x-battleplan-recording"
 SUMMARY = "Campaign replays and analytics"
 PROTON_FILES = ("battleplan.exe", "battleplan-recorder.exe", "collector.dll")
-NATIVE_RECORDER = "battleplan-linux-recorder"
-APP_HELP = f"the x86-64 Linux battleplan executable with {NATIVE_RECORDER} beside it"
-PACKAGED_ELFS = ("usr/lib/battleplan/battleplan", f"usr/lib/battleplan/{NATIVE_RECORDER}", "usr/lib/battleplan/libdxcompiler.so")
+NATIVE_HELPERS = {"recorder": "battleplan-linux-recorder", "collector": "libbattleplan_collector.so"}
+APP_HELP = f"the x86-64 Linux battleplan executable with {' and '.join(NATIVE_HELPERS.values())} beside it"
+PACKAGED_ELFS = tuple(f"usr/lib/battleplan/{name}" for name in ("battleplan", *NATIVE_HELPERS.values(), "libdxcompiler.so"))
 
 
 class PackError(Exception):
@@ -89,7 +89,7 @@ def debian_version(version):
     return f"{version.split('-', 1)[0]}~{prerelease}"
 
 
-def elf_x86_64(path, what):
+def elf_x86_64(path, what, *, shared_object=False):
     """Refuses `path` by name unless it is a 64-bit little-endian x86-64 ELF executable or library."""
     with open(path, "rb") as file:
         header = file.read(20)
@@ -99,16 +99,21 @@ def elf_x86_64(path, what):
         raise PackError(f"{what} {path} is not a 64-bit little-endian ELF file")
     if int.from_bytes(header[18:20], "little") != 0x3E:
         raise PackError(f"{what} {path} is not built for x86-64")
+    if shared_object and int.from_bytes(header[16:18], "little") != 3:
+        raise PackError(f"{what} {path} must be an ELF shared object (ET_DYN)")
 
 
-def native_executables(app):
+def native_files(app):
     app = Path(app)
-    recorder = app.with_name(NATIVE_RECORDER)
     elf_x86_64(app, "--app")
-    if not recorder.is_file():
-        raise PackError(f"Missing {recorder}. Build the Linux recorder alongside the desktop app.")
-    elf_x86_64(recorder, "Linux recorder")
-    return {"app": app, "recorder": recorder}
+    inputs = {"app": app}
+    for role, name in NATIVE_HELPERS.items():
+        path = app.with_name(name)
+        if not path.is_file():
+            raise PackError(f"Missing {path}. Build the Linux {role} alongside the desktop app.")
+        elf_x86_64(path, f"Linux {role}", shared_object=role == "collector")
+        inputs[role] = path
+    return inputs
 
 
 def proton_files(prebuilt):
@@ -210,7 +215,7 @@ def recorder_problems(program, scratch, environment, recording=None):
 
 
 def input_origin(name):
-    if name in ("app", "recorder") or name in PROTON_FILES:
+    if name == "app" or name in NATIVE_HELPERS or name in PROTON_FILES:
         return "build"
     return {"dxc": "pin", "icon": "repository", "licence": "repository"}.get(name, "generated")
 

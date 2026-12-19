@@ -23,7 +23,7 @@ const NAVY_LEADER: Rva = Rva(0x43ebad0);
 const OPERATIVE: Rva = Rva(0x43ebc48);
 pub(in crate::native::game) const CHARACTER: usize = 0xe48;
 const ACTIVE_ABILITIES: usize = 0x1558;
-const ABILITY: Rva = Rva(0x4423308);
+pub(super) const ABILITY: Rva = Rva(0x4423308);
 const DIVISION_COUNT: usize = 0x18;
 const COOLDOWN_HOURS: usize = 0xac;
 

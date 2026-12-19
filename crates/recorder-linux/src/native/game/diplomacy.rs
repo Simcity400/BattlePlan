@@ -46,7 +46,6 @@ const THREAT_SOURCE: Rva = Rva(0x4375a30);
 const CAN_OCCUPY_NON_WAR: usize = 0x6a0;
 const CIVIL_WAR_TARGETS: usize = 0x12b8;
 const CIVIL_WAR_LINK: usize = 0x12d0;
-const CAPTURED_GENERALS: usize = 0x438;
 type War = Block<{ FIRST_WAS_INSTIGATOR + 1 }>;
 
 const RECIPROCAL_DONORS: usize = 0x13d0;
@@ -161,19 +160,12 @@ fn air_relations(
 }
 
 impl Game {
-    pub(super) fn captures_unallocated(
+    pub(super) fn relation_cell(
         &self,
-        slots: Array,
-        countries: &[(Country, usize)],
-    ) -> bool {
-        let unallocated = |status| self.field::<[u8; 16]>(status, CAPTURED_GENERALS) == Ok([0; 16]);
-        self.pointer(slots.data, 0)
-            .and_then(|reserved| self.diplomacy(reserved))
-            .is_ok_and(unallocated)
-            && countries.iter().all(|&(_, status)| unallocated(status))
-    }
-
-    fn relation_cell(&self, diplomacy: usize, matrix: Array, slot: u32) -> Result<usize> {
+        diplomacy: usize,
+        matrix: Array,
+        slot: u32,
+    ) -> Result<usize> {
         let cell = matrix
             .element(slot, 8)
             .ok_or("native diplomatic target missing from matrix")?;

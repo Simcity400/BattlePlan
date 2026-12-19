@@ -2457,6 +2457,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "collector-linux"
+version = "0.1.0"
+dependencies = [
+ "engine-sites",
+ "iced-x86",
+ "libc",
+]
+
+[[package]]
 name = "collector-logistics"
 version = "0.1.0"
 dependencies = [
@@ -5647,6 +5656,7 @@ dependencies = [
  "engine-executable",
  "engine-reference-values",
  "engine-rva",
+ "libc",
  "test-unify",
 ]
 

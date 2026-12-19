@@ -4,7 +4,7 @@ Guarded foreign copies, scalar and array reads, lexer witnesses, certified reads
 
 ## Share recording rules across game builds
 
-The game executable determines how the collector reads memory. Steam Proton runs the Windows game and uses the Windows collector. For the native Linux game the recorder starts its own child, reads through the same `Memory` interface, and watches verified sites in the Linux image. The two builds can have different field offsets, string layouts, calling conventions and observation points.
+The game executable determines how the collector reads memory. Steam Proton runs the Windows game and uses the Windows collector. For the native Linux game the recorder starts its own child, loads the Linux collector and reads through the same `Memory` interface. The two builds can have different field offsets, string layouts, calling conventions and observation points.
 
 Keep those differences at the read boundary. Once a reader has the operands, both collectors use the same calculation, row projection and recording format. A field added to the factory overview has one projection into the recording. A change to air fuel arithmetic applies to both games, the replay and the map tooltip. A failed score operand leaves the other fields readable on either platform.
 
@@ -13,6 +13,14 @@ Both collectors use the same [sampling schedule](../../crates/replay-data/src/ca
 A snapshot cannot certify events between samples. Each observer accounts for the intervals it witnessed and publishes missing observations using the shared table contract. Playback and the save comparison consume that evidence on either host. The [recording comparison](../../tools/compare_recordings.py) checks the data rows and their coverage separately so an extra marker for an unobserved source cannot look like an extra equipment loss.
 
 [Factory projection](../../crates/collector-output/src/country_factories.rs) · [Fuel calculations](../../crates/game-base/src/fuel_demand.rs) · [Score projection](../../crates/collector-air-records/src/game_score.rs) · [Refresh requests](../../crates/replay-capture-spool/src/refresh.rs) · [Linux capture](../../crates/recorder-linux/src/native.rs)
+
+## Observe events in the native Linux game
+
+A decision can start and finish between hourly reads. Rotating through four hardware breakpoints also left gaps, and some distributions restrict access to performance events. The native recorder loads `libbattleplan_collector.so` into the game it launches. The child inherits descriptors for the library and a shared control block. The collector restores the previous `LD_PRELOAD` setting before the game starts. [Launch](../../crates/recorder-linux/src/native/collector.rs) · [Collector](../../crates/collector-linux/src/lib.rs)
+
+The recorder and collector verify the x86-64 ELF code and object tables against the same 1.20.2.0 or 1.20.2.1 layout. An unknown whole-file digest can still pass those checks. The collector checks the observation sites against private executable mappings before installing hooks in memory at startup. Pages are writable only while execution there is disabled. Stopping capture disables callbacks and releases any waiting game thread. The hooks and their continuations stay mapped until process exit so the game can keep running. [Layout checks](../../crates/engine-build/src/linux.rs) · [Hook installation](../../crates/collector-linux/src/sites.rs)
+
+At an observed site the game thread waits while the recorder copies the saved registers and event data through the child's read-only memory handle. A timeout without a recorder heartbeat releases the thread and marks observation interrupted. Each branch starts with a partial event history. Later intervals require continuous observation, matching callback and event counts, and successful reads. [Control block](../../crates/engine-sites/src/linux/observation.rs) · [Observer](../../crates/recorder-linux/src/native/game/commands/observe.rs) · [Event accounting](../../crates/recorder-linux/src/native/game/feed/choices.rs)
 
 ## Compile and retry guarded native reads
 

@@ -101,7 +101,7 @@ impl Source {
 pub(super) const fn bindings() -> &'static [(Target, &'static [u64])] {
     use Object::*;
     use Source::{Country, Reference as R, References as A};
-    const OWNERS: [(Target, &[u64]); 70] = [
+    const OWNERS: [(Target, &[u64]); 71] = [
         (
             Target::Country(0x28),
             &[
@@ -525,7 +525,6 @@ pub(super) const fn bindings() -> &'static [(Target, &'static [u64])] {
                 0x103f_8929_34b6_771f,
                 0x2688_137f_768b_4dac,
                 0x44d5_6a2c_3d10_1e41,
-                0x6bab_ea00_eb27_8bb4,
                 0x707f_9be6_9501_e726,
                 0x80ed_da20_a457_df29,
                 0x830b_7a47_07de_c504,
@@ -537,6 +536,10 @@ pub(super) const fn bindings() -> &'static [(Target, &'static [u64])] {
                 0xf2de_c0bf_cf48_5636,
                 0xf3fa_dc61_2614_4fbc,
             ],
+        ),
+        (
+            Target::Sources(&[R(0x28, Unit), A(0x30, Unit)]),
+            &[0x6bab_ea00_eb27_8bb4],
         ),
         (
             Target::Sources(&[A(0x28, Unit)]),

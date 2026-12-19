@@ -356,6 +356,26 @@ impl<'a> Fuel<'a> {
         Some(amount)
     }
 
+    pub(in crate::native::game) fn registered_wing<'w>(
+        &self,
+        wings: &'w [AirWingRow],
+        reference: u64,
+        base: u64,
+        slot: u32,
+        country: u32,
+    ) -> Result<&'w AirWingRow> {
+        let index = wings
+            .binary_search_by_key(&reference, |wing| wing.id)
+            .map_err(|_| "native fuel wing missing")?;
+        let wing = &wings[index];
+        if wing.air_base != base
+            || (wing.owner != country && self.game.air_slot(self.links?, wing.owner)? != slot)
+        {
+            return Err("native fuel wing registration mismatch");
+        }
+        Ok(wing)
+    }
+
     pub(super) fn capture(&self, wings: &[AirWingRow], tables: &mut [TableRows]) {
         let Some(TableRows::AirBaseRegistrations(rows)) = tables
             .iter_mut()
@@ -380,13 +400,10 @@ impl<'a> Fuel<'a> {
                 };
                 let mut maximum = Some(0_i64);
                 let mut current = Some(0_i64);
-                for id in ids {
-                    let wing = wings
-                        .binary_search_by_key(id, |wing| wing.id)
-                        .ok()
-                        .map(|index| &wings[index])
-                        .filter(|wing| wing.air_base == row.base && wing.owner == inputs.country);
-                    let Some(wing) = wing else {
+                for &id in ids {
+                    let Ok(wing) =
+                        self.registered_wing(wings, id, row.base, row.slot, inputs.country)
+                    else {
                         current = None;
                         maximum = None;
                         break;

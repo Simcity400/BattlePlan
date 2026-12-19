@@ -1,6 +1,20 @@
 use super::Rva;
 use engine_build::linux::CodeLayout;
 
+pub mod candidates;
+pub mod clock;
+pub mod destruction;
+pub mod effects;
+pub mod lifecycle;
+pub mod map;
+pub mod observation;
+pub mod power;
+pub mod registries;
+pub mod scheduled;
+pub mod territory;
+pub mod war;
+pub mod windows;
+
 pub struct Layout(CodeLayout);
 
 #[derive(Clone)]
@@ -26,7 +40,6 @@ pub const MOVE_ORGANISATION_THRESHOLD: Rva = Rva(0x376f2d8);
 pub const EXECUTE_BATCHED_COMMAND: Rva = Rva(0x2f3382b);
 pub const EXECUTE_IMMEDIATE_COMMAND: Rva = Rva(0x2f33f57);
 pub const PEACE_FINALIZER: Rva = Rva(0xe8820f);
-pub const HOURLY_PROGRESS_RESET: Rva = Rva(0x20f94cd);
 pub const HOURLY_TICK_COMMAND: Rva = Rva(0x448cc08);
 pub const HOURLY_SESSION_MODE: Rva = Rva(0x2536193);
 pub const HOURLY_AIR_START: Rva = Rva(0x20fa1d7);
@@ -67,7 +80,6 @@ pub const COMBAT_JOIN_BEGIN: Rva = Rva(0x1c1c206);
 pub const COMBAT_JOIN_PREVIOUS: Rva = Rva(0x1c1c33b);
 pub const COMBAT_JOIN_END: Rva = Rva(0x1c1c352);
 pub const FAKE_DIVISION_REVEAL: Rva = Rva(0x1c025ef);
-pub const COMBAT_OVERRUN_START: Rva = Rva(0x1c1c4a7);
 pub const COMBAT_REENTRY_END: Rva = Rva(0x1c1c62a);
 pub const RAILWAY_GUN_OVERRUN: Rva = Rva(0x14172e0);
 pub const GENERAL_CAPTURE: Rva = Rva(0x145bf7e);
@@ -101,10 +113,8 @@ pub const SCRIPT_RETURN: Rva = Rva(0x2104676);
 pub const SCRIPT_END: Rva = Rva(0x2104709);
 pub const SCRIPT_BEFORE: Rva = Rva(0x1ff5893);
 pub const SCRIPT_ACCEPTED: Rva = Rva(0x1ff5c6a);
-pub const SCRIPT_VIEWER: Rva = Rva(0x1ff5f7b);
 pub const SCRIPT_PLAYER: Rva = Rva(0x1ff67b2);
 pub const SCRIPT_OPEN: Rva = Rva(0x1ff688b);
-pub const SCRIPT_REQUEST_RETURN: Rva = Rva(0x1ff68b0);
 pub const WINDOW_BUILD: Rva = Rva(0x28b45c6);
 pub const WINDOW_CREATED: Rva = Rva(0x28b4165);
 pub const WINDOW_REBUILT: Rva = Rva(0x28b7a18);
@@ -113,7 +123,6 @@ pub const WINDOW_OPTION_TEST: Rva = Rva(0x28b4b8a);
 pub const WINDOW_OPTION: Rva = Rva(0x28b4bd3);
 pub const WINDOW_FALLBACK_TEST: Rva = Rva(0x28b4c0b);
 pub const WINDOW_FALLBACK: Rva = Rva(0x28b4d29);
-pub const WINDOW_COMMIT: Rva = Rva(0x28b5493);
 pub const OPERATION_COUNT: Rva = Rva(0x22ce6bd);
 pub const OPERATION_ENTRY: Rva = Rva(0x22ce7dd);
 pub const OPERATION_TARGET: Rva = Rva(0x22ce7f6);
@@ -126,12 +135,8 @@ pub const ARMY_SIDE_REMOVED: Rva = Rva(0x1beba53);
 pub const COMBAT_SIDE_REFRESH: Rva = Rva(0x1bea860);
 pub const ARMY_WIPE: Rva = Rva(0x1bebd78);
 pub const ARMY_WIPE_RETURN: Rva = Rva(0x1bebd7e);
-pub const ARMY_WIPE_DELETE: Rva = Rva(0x1beb6ca);
 pub const ARMY_WIPE_DELETED: Rva = Rva(0x1beb6cf);
 pub const ARMY_OVERRUN: Rva = Rva(0x1b5e977);
-pub const HOURLY_RETIRE_ENTER: Rva = Rva(0x20f93d4);
-pub const HOURLY_RETIRE_EXIT: Rva = Rva(0x20f93d9);
-pub const DEFERRED_DELETE: Rva = Rva(0x2130b9a);
 pub const DEFERRED_DELETED: Rva = Rva(0x2130b9f);
 pub const ARMY_LOSS_BEFORE: Rva = Rva(0x1b7981d);
 pub const ARMY_LOSS_AFTER: Rva = Rva(0x1b79822);
@@ -205,7 +210,6 @@ pub const DAILY_PP_RELATION: Rva = Rva(0xf3922a);
 pub const DAILY_PP_MIO_RESEARCH: Rva = Rva(0xfeebdc);
 pub const DAILY_PP_MIO_PRODUCTION: Rva = Rva(0xfeebf2);
 pub const DAILY_PP_RATE: Rva = Rva(0xf395ea);
-pub const DAILY_PP_ADD: Rva = Rva(0xf385e3);
 pub const DAILY_PP_RESULT: Rva = Rva(0xf385e8);
 pub const DAILY_CP_ADD: Rva = Rva(0xd5efc7);
 pub const DAILY_CP_RESULT: Rva = Rva(0xd5f0cb);
@@ -233,13 +237,9 @@ pub const WEEKLY_STATES_ENTER: Rva = Rva(0x2101220);
 pub const WEEKLY_STATES_EXIT: Rva = Rva(0x2101260);
 pub const MARKET_DELIVERY: Rva = Rva(0xe0031a);
 pub const MARKET_PAYMENT: Rva = Rva(0xe0066a);
-pub const FOCUS_SPEND: Rva = Rva(0xf21280);
 pub const FOCUS_SPENT: Rva = Rva(0xf21285);
-pub const FOCUS_REFUND: Rva = Rva(0xf20a8c);
 pub const FOCUS_REFUNDED: Rva = Rva(0xf20a91);
-pub const PROMOTION_SPEND: Rva = Rva(0x2552dbe);
 pub const PROMOTION_SPENT: Rva = Rva(0x2552dc3);
-pub const RECRUITMENT_SPEND: Rva = Rva(0x1cffd20);
 pub const RECRUITMENT_SPENT: Rva = Rva(0x1cffd25);
 pub const PRODUCTION_ENTER: Rva = Rva(0xd5edc8);
 pub const PRODUCTION_EXIT: Rva = Rva(0xd5edcd);
@@ -264,164 +264,18 @@ pub const DELIVERY_RETURNS: [Rva; 5] = [
 
 const CODE: &[Rva] = &[
     MODIFIER_FLAGS_GETTER,
-    EXECUTE_BATCHED_COMMAND,
-    EXECUTE_IMMEDIATE_COMMAND,
-    PEACE_FINALIZER,
-    HOURLY_PROGRESS_RESET,
-    HOURLY_SESSION_MODE,
-    HOURLY_AIR_START,
-    AIR_MISSIONS_BEGIN,
-    HOURLY_AIR_END,
-    AIR_MISSION_BRANCH,
-    AIR_MISSION_END,
-    PARADROP_BEGIN,
-    PARADROP_DAMAGE,
-    PARADROP_DAMAGED,
-    PARADROP_LANDING,
-    HOURLY_COMBAT_START,
-    HOURLY_COMBAT_END,
-    COMBAT_ATTACK,
-    COMBAT_ATTACK_RETURN,
-    COMBAT_REFRESH_ALL,
     COMBAT_SIDE_REFRESH_ADD,
     COMBAT_SIDE_REFRESH_REMOVE,
     COMBAT_SIDE_REFRESH_TRANSFER,
     COMBAT_OPEN_ATTACKER_ADDED,
     COMBAT_OPEN_DEFENDER_ADDED,
-    LAND_WITHDRAWALS,
-    LAND_CHECK_UNITS,
-    LAND_ATTACK_BEGIN,
-    LAND_HIT,
-    LAND_ATTACK_END,
-    NAVAL_AA_BEGIN,
-    NAVAL_AA_END,
-    NAVAL_AIR_END,
-    TRANSPORT_DAMAGE_BEFORE,
-    TRANSPORT_DAMAGE_AFTER,
-    COMBAT_UPDATE_END,
-    COMBAT_TERMINATION_CHECK,
-    COMBAT_TERMINATION_RESULT,
-    COMBAT_TERMINATION_END,
-    COMBAT_REENTRY_QUEUE,
-    COMBAT_JOIN_BEGIN,
-    COMBAT_JOIN_PREVIOUS,
-    COMBAT_JOIN_END,
-    FAKE_DIVISION_REVEAL,
-    COMBAT_OVERRUN_START,
-    COMBAT_REENTRY_END,
-    RAILWAY_GUN_OVERRUN,
-    GENERAL_CAPTURE,
-    COMBAT_FINALIZE,
-    BORDER_TERMINATION_RESULT,
-    STRIKE_AA_BEGIN,
-    STRIKE_AA_END,
-    STRIKE_BUILDING_BRANCH,
-    STRIKE_NAVAL_BRANCH,
-    STRIKE_TARGET_BRANCH,
-    STRIKE_RESOLVED,
-    STRIKE_END,
-    BUILDING_DAMAGE_BEFORE,
-    BUILDING_DAMAGE_AFTER,
-    BUILDING_LEVEL_NOTIFICATION,
-    SCORCH_RETURN,
-    SCRIPT_ROSTER,
-    SCRIPT_COUNTRY,
-    SCRIPT_RETURN,
-    SCRIPT_END,
-    SCRIPT_BEFORE,
-    SCRIPT_ACCEPTED,
-    SCRIPT_VIEWER,
-    SCRIPT_PLAYER,
-    SCRIPT_OPEN,
-    SCRIPT_REQUEST_RETURN,
-    WINDOW_BUILD,
     WINDOW_CREATED,
     WINDOW_REBUILT,
-    WINDOW_PICTURE,
-    WINDOW_OPTION_TEST,
-    WINDOW_OPTION,
-    WINDOW_FALLBACK_TEST,
-    WINDOW_FALLBACK,
-    WINDOW_COMMIT,
-    OPERATION_COUNT,
-    OPERATION_ENTRY,
-    OPERATION_TARGET,
-    OPERATION_COMPLETION,
-    LAND_COMBAT_OPENED,
-    ARMY_EXIT_BEFORE,
-    ARMY_EXIT_AFTER,
     ARMY_SIDE_EXIT,
-    ARMY_SIDE_REMOVED,
-    COMBAT_SIDE_REFRESH,
-    ARMY_WIPE,
-    ARMY_WIPE_RETURN,
-    ARMY_WIPE_DELETE,
-    ARMY_WIPE_DELETED,
-    ARMY_OVERRUN,
-    HOURLY_RETIRE_ENTER,
-    HOURLY_RETIRE_EXIT,
-    DEFERRED_DELETE,
-    DEFERRED_DELETED,
-    ARMY_LOSS_BEFORE,
-    ARMY_LOSS_AFTER,
-    ATTRITION_POSITIVE,
-    ATTRITION_RETURN,
-    ATTRITION_REMOVE,
-    ATTRITION_REMOVED,
-    NUCLEAR_BEGIN,
-    NUCLEAR_END,
-    NUCLEAR_IMPACT,
-    NUCLEAR_NOTIFY,
-    NUCLEAR_SUPPORT,
-    NUCLEAR_SUPPORT_END,
-    NUCLEAR_UNITS,
-    NUCLEAR_UNITS_END,
-    NUCLEAR_WINGS_END,
-    NUCLEAR_WING,
-    NUCLEAR_BUILDING,
-    NUCLEAR_BUILDING_END,
-    FUEL_ROSTER,
-    FUEL_COUNTRY,
-    FUEL_ENTER,
-    FUEL_BEGIN,
-    LEASE_FUEL,
-    LEASE_FUEL_END,
-    FUEL_DISTRIBUTE,
-    FUEL_SETTLED,
-    FUEL_EXIT,
-    AIR_LOSS_BEFORE,
-    AIR_LOSS_AFTER,
     AIR_LOSS_OWN_RETURN,
     AIR_LOSS_CREDIT_RETURN,
     CAS_HISTORY_RETURN,
-    WING_REMOVAL_BEFORE,
-    WING_REMOVAL_AFTER,
-    NAVAL_RESULT_SELECT,
-    NAVAL_RESULT_FINISH,
-    NAVAL_STRIKE_ROSTER,
-    NAVAL_STRIKE_FINALIZE,
     NAVAL_RESULT_RETURN,
-    NAVAL_COMBAT_RETURN,
-    DAILY_RESISTANCE_ENTER,
-    DAILY_RESISTANCE_EXIT,
-    RESISTANCE_ACTIVITY,
-    RESISTANCE_ACTIVITY_RETURN,
-    GARRISON_DAMAGE_BEFORE,
-    GARRISON_DAMAGE_AFTER,
-    DAILY_COUNTRY_DISPATCH,
-    DAILY_PRODUCTION_ROSTER,
-    DAILY_PRODUCTION_COUNTRY,
-    DAILY_PP_CALCULATE,
-    DAILY_PP_MODIFIER,
-    DAILY_PP_RELATION,
-    DAILY_PP_MIO_RESEARCH,
-    DAILY_PP_MIO_PRODUCTION,
-    DAILY_PP_RATE,
-    DAILY_PP_ADD,
-    DAILY_PP_RESULT,
-    DAILY_CP_ADD,
-    DAILY_CP_RESULT,
-    GOVERNMENT_CHANGED,
     FORCE_GOVERNMENT_RETURN,
     SET_POLITICS_RETURN,
     GOVERNMENT_SUBJECT,
@@ -437,36 +291,27 @@ const CODE: &[Rva] = &[
     GOVERNMENT_CONSOLE_SUBJECT,
     GOVERNMENT_CONSOLE_PARTY,
     GOVERNMENT_PEACE,
-    DAILY_XP_RESET,
-    DAILY_MARKET_ENTER,
-    DAILY_MARKET_EXIT,
-    WEEKLY_BRANCH,
-    WEEKLY_STATES_ENTER,
-    WEEKLY_STATES_EXIT,
-    MARKET_DELIVERY,
-    MARKET_PAYMENT,
-    FOCUS_SPEND,
-    FOCUS_SPENT,
-    FOCUS_REFUND,
-    FOCUS_REFUNDED,
-    PROMOTION_SPEND,
-    PROMOTION_SPENT,
-    RECRUITMENT_SPEND,
-    RECRUITMENT_SPENT,
-    PRODUCTION_ENTER,
-    PRODUCTION_EXIT,
-    PRODUCTION_CREDIT,
-    PRODUCTION_DELIVERY,
-    PRODUCTION_ROCKET,
-    CONSTRUCTION_START,
-    CONSTRUCTION_LINE,
-    CONSTRUCTION_RESULT,
-    CONSTRUCTION_END,
-    RAIL_PROGRESS,
-    BUILDING_SPEND,
-    LINKED_COMPLETION,
-    BUILDING_RESET,
 ];
+
+pub fn event_sites() -> impl Iterator<Item = Rva> {
+    [
+        candidates::SITES,
+        clock::SITES,
+        destruction::SITES,
+        effects::SITES,
+        lifecycle::SITES,
+        map::SITES,
+        power::SITES,
+        registries::SITES,
+        territory::SITES,
+        war::SITES,
+        windows::SITES,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .chain(scheduled::exclusive())
+}
 
 fn code_sites() -> impl Iterator<Item = Rva> {
     CODE.iter()
@@ -474,7 +319,13 @@ fn code_sites() -> impl Iterator<Item = Rva> {
         .chain(&NAVAL_STRIKE_RETURNS)
         .chain(&BUILDING_DAMAGE_RETURNS)
         .chain(&AIR_EQUIPMENT_RETURNS)
+        .chain(destruction::CALLERS)
+        .chain(power::CALLERS)
+        .chain(territory::CALLERS)
+        .chain(war::CALLERS)
         .copied()
+        .chain(scheduled::locations())
+        .chain(event_sites())
 }
 
 impl Layout {
@@ -490,6 +341,10 @@ impl Layout {
 }
 
 impl Located {
+    pub fn file_offset(&self, site: Rva) -> Option<usize> {
+        self.at(site)?.checked_sub(self.base)
+    }
+
     fn data(site: Rva) -> bool {
         matches!(site.0, 0x43581b0..0x451b9f8 | 0x454c700..0x481c530)
             || [

@@ -6,13 +6,8 @@ use crate::native::game::COUNTRY;
 use engine_native::{ccountry, cgame_state};
 use engine_native_memory::country_identity::Country;
 
-struct Roster {
-    leases: Agreements,
-    book: Book,
-}
-
-impl Roster {
-    fn read(game: &Game, state: usize) -> Result<Self> {
+impl Census {
+    fn at_command(game: &Game, state: usize) -> Result<Self> {
         let links = game.array(state, cgame_state::COUNTRY_LINKS, 4)?;
         let slots = game.slots(state, cgame_state::COUNTRIES)?;
         let mut countries = Vec::new();
@@ -39,15 +34,37 @@ impl Roster {
             }
         }
         let book = Book::read(game, state, game.pointer(state, MANAGER)?)?;
-        Ok(Self { leases, book })
+        Ok(Self {
+            leases,
+            book,
+            shared: None,
+        })
     }
+
+    pub(super) fn between_commands(
+        &self,
+        next: &Self,
+        hour: i32,
+        rows: &mut Vec<MarketEventRow>,
+    ) -> Result<()> {
+        if self.leases != next.leases {
+            return Err("native lend-lease changes outside diplomatic command");
+        }
+        self.book.changes(&next.book, hour, rows)
+    }
+}
+
+pub(super) struct PostTick {
+    pub(super) before: Census,
+    pub(super) after: Census,
+    pub(super) rows: Vec<MarketEventRow>,
 }
 
 pub(in crate::native) struct LeaseAction {
     state: usize,
     hour: i32,
-    before: Roster,
-    after: Option<Roster>,
+    before: Census,
+    after: Option<Census>,
 }
 
 impl LeaseAction {
@@ -65,7 +82,7 @@ impl LeaseAction {
         ) {
             return None;
         }
-        Some(Roster::read(game, state).map(|before| {
+        Some(Census::at_command(game, state).map(|before| {
             Box::new(Self {
                 state,
                 hour,
@@ -76,20 +93,24 @@ impl LeaseAction {
     }
 
     pub(in crate::native) fn finish(mut self: Box<Self>, game: &Game) -> Result<Box<Self>> {
-        self.after = Some(Roster::read(game, self.state)?);
+        self.after = Some(Census::at_command(game, self.state)?);
         Ok(self)
     }
 
     fn apply(self, previous: &mut Census, rows: &mut Vec<MarketEventRow>) -> Result<()> {
+        previous.between_commands(&self.before, self.hour, rows)?;
+        let (_, after) = self.changes(rows)?;
+        previous.leases = after.leases;
+        previous.book = after.book;
+        Ok(())
+    }
+
+    fn changes(self, rows: &mut Vec<MarketEventRow>) -> Result<(Census, Census)> {
         let after = self.after.ok_or("missing native market command return")?;
-        if self.before.leases != previous.leases {
-            return Err("native lend-lease changes before diplomatic command");
-        }
-        previous.book.changes(&self.before.book, self.hour, rows)?;
         self.before.book.changes(&after.book, self.hour, rows)?;
         let mut change = None;
         for (&id, lease) in &after.leases {
-            if let Some(old) = previous.leases.get(&id) {
+            if let Some(old) = self.before.leases.get(&id) {
                 if old == lease {
                     if old.active_since == self.hour {
                         return Err("indistinguishable same-hour native lease amendment");
@@ -104,7 +125,7 @@ impl LeaseAction {
                 return Err("multiple native lease updates in one command");
             }
         }
-        for (&id, lease) in &previous.leases {
+        for (&id, lease) in &self.before.leases {
             if !after.leases.contains_key(&id) && change.replace((lease, REMOVED)).is_some() {
                 return Err("ambiguous native lease termination");
             }
@@ -116,9 +137,7 @@ impl LeaseAction {
                 amendment(lease, self.hour, rows)?;
             }
         }
-        previous.leases = after.leases;
-        previous.book = after.book;
-        Ok(())
+        Ok((self.before, after))
     }
 }
 
@@ -173,12 +192,27 @@ impl Output {
         let Some(previous) = self.previous.as_mut() else {
             return;
         };
-        if self.tick.is_some() {
-            self.failure = Some("native diplomatic command overlapped the hourly update");
-        } else if let Err(reason) =
-            action.and_then(|action| action.apply(previous, &mut self.actions))
-        {
-            self.failure = Some(reason);
-        }
+        self.failure = action
+            .and_then(|action| {
+                let Some(tick) = &mut self.tick else {
+                    return action.apply(previous, &mut self.actions);
+                };
+                let tick = tick.as_mut().map_err(|reason| *reason)?;
+                if !tick.returned || tick.hour.checked_add(1) != Some(action.hour) {
+                    return Err("native diplomatic command overlapped the hourly update");
+                }
+                if let Some(post) = &mut tick.post {
+                    return action.apply(&mut post.after, &mut post.rows);
+                }
+                let mut rows = Vec::new();
+                let (before, after) = action.changes(&mut rows)?;
+                tick.post = Some(PostTick {
+                    before,
+                    after,
+                    rows,
+                });
+                Ok(())
+            })
+            .err();
     }
 }

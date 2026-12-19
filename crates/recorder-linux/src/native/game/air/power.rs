@@ -37,9 +37,7 @@ impl Game {
             .ok_or("native reserve air owner missing")?;
         let air = self.pointer(slot, 0)?;
         self.check(air, super::COUNTRY_AIR, "native reserve air class mismatch")?;
-        if self.field::<u32>(air, super::cstrategic_air::COUNTRY)? != owner.id {
-            return Err("native reserve air owner mismatch");
-        }
+        self.verify_air_owner(state, air, owner)?;
         let index = self.field(region, cstrategic_region::RUNTIME_SLOT)?;
         let regions = self.array(state, super::cgame_state::STRATEGIC_REGIONS, 8)?;
         let slot = regions

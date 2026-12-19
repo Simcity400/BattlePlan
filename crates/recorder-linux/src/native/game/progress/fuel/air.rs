@@ -134,14 +134,13 @@ impl Demand<'_> {
                 .get(first..first + pool.wing_count as usize)
                 .ok_or("native fuel wing pool outside registration")?;
             for (wing_ordinal, &reference) in ids.iter().enumerate() {
-                let index = self
-                    .wings
-                    .binary_search_by_key(&reference, |row| row.id)
-                    .map_err(|_| "native fuel wing missing")?;
-                let wing = &self.wings[index];
-                if wing.air_base != site.base || wing.owner != container.country {
-                    return Err("native fuel wing registration mismatch");
-                }
+                let wing = self.fuel.registered_wing(
+                    self.wings,
+                    reference,
+                    registration.base,
+                    registration.slot,
+                    container.country,
+                )?;
                 let (name, name_reason) = operand(match &wing.name {
                     Recorded::Value(Some(name)) => Ok(name.clone()),
                     _ => Err("native fuel wing name unavailable"),

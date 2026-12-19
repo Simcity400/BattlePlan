@@ -10,9 +10,8 @@ use engine_sites::{
         LEASE_FUEL_END, NUCLEAR_BEGIN, NUCLEAR_BUILDING, NUCLEAR_BUILDING_END, NUCLEAR_END,
         NUCLEAR_IMPACT, NUCLEAR_NOTIFY, NUCLEAR_SUPPORT, NUCLEAR_SUPPORT_END, NUCLEAR_UNITS,
         NUCLEAR_UNITS_END, NUCLEAR_WING, NUCLEAR_WING_END, NUCLEAR_WINGS_END, OPERATION_COMPLETION,
-        OPERATION_COUNT, OPERATION_ENTRY, OPERATION_TARGET, SCRIPT_ACCEPTED, SCRIPT_BEFORE,
-        SCRIPT_COUNTRY, SCRIPT_END, SCRIPT_OPEN, SCRIPT_PLAYER, SCRIPT_REQUEST_RETURN,
-        SCRIPT_RETURN, SCRIPT_ROSTER, SCRIPT_VIEWER, WINDOW_BUILD,
+        OPERATION_COUNT, OPERATION_ENTRY, OPERATION_TARGET, SCRIPT_COUNTRY, SCRIPT_END,
+        SCRIPT_RETURN, SCRIPT_ROSTER,
     },
 };
 use std::io;
@@ -119,60 +118,15 @@ impl Schedule {
                     }
                 }
             }
-            SCRIPT_RETURN => {
-                if game.image.which(events[2].watch.address) != Some(SCRIPT_BEFORE) {
-                    return Err(io::Error::other("native event dispatch did not finish"));
-                }
-                self.next_script()
-            }
-            SCRIPT_BEFORE
-            | SCRIPT_ACCEPTED
-            | SCRIPT_VIEWER
-            | SCRIPT_PLAYER
-            | SCRIPT_OPEN
-            | SCRIPT_REQUEST_RETURN => {
-                let previous = game
-                    .image
-                    .which(events[0].watch.address)
-                    .ok_or_else(|| io::Error::other("unknown native event continuation"))?;
-                let (next, choices) =
-                    self.dispatch
-                        .hit(game, context.state, regs, site, previous)?;
-                if next == SCRIPT_REQUEST_RETURN {
-                    let slot = events
-                        .iter()
-                        .position(|slot| {
-                            game.image.which(slot.watch.address) == Some(SCRIPT_BEFORE)
-                        })
-                        .ok_or_else(|| io::Error::other("native event dispatch watch missing"))?;
-                    events[slot].execute(game, WINDOW_BUILD)?;
-                    self.window_slot = Some(slot);
-                } else if site == SCRIPT_REQUEST_RETURN {
-                    let slot = self
-                        .window_slot
-                        .take()
-                        .ok_or_else(|| io::Error::other("unpaired native event window request"))?;
-                    events[slot].execute(game, SCRIPT_BEFORE)?;
-                }
-                events[0].execute(game, next)?;
-                for choice in choices {
-                    context.publish(Ok(Update::Choice(choice)));
-                }
-                return Ok(());
-            }
+            SCRIPT_RETURN => self.next_script(),
             SCRIPT_END => {
-                if regs.r13 != context.state as u64
-                    || !self.countries.is_empty()
-                    || game.image.which(events[2].watch.address) != Some(SCRIPT_BEFORE)
-                {
+                if regs.r13 != context.state as u64 || !self.countries.is_empty() {
                     return Err(io::Error::other("native script roster incomplete"));
                 }
-                let hour = context.mode().map_err(io::Error::other)?.hour;
                 self.resume(context, events, Some(FUEL_ROSTER))?;
-                context.publish(Ok(Update::ScriptPass {
-                    hour,
-                    operations: Box::new(std::mem::take(&mut self.operations)),
-                }));
+                context.publish(Ok(Update::Operations(Box::new(std::mem::take(
+                    &mut self.operations,
+                )))));
                 return Ok(());
             }
             _ => return Err(io::Error::other("unexpected native script site")),
@@ -259,7 +213,6 @@ impl Schedule {
             }
             ARMY_OVERRUN => {
                 self.combat.land.overrun(game, regs, context.state);
-                self.combat.losses.overrun(game, regs, context.state);
             }
             ATTRITION_POSITIVE => {
                 if self.attrition_targets.as_slice().first() != Some(&(regs.rdi as usize)) {
@@ -270,7 +223,7 @@ impl Schedule {
             }
             ATTRITION_RETURN => {
                 if self.attrition_targets.next() != Some(regs.r12 as usize)
-                    || game.image.which(events[2].watch.address) != Some(ATTRITION_REMOVE)
+                    || events[2].site != Some(ATTRITION_REMOVE)
                 {
                     self.attrition
                         .fail("native attrition changed division or did not finish");
@@ -287,7 +240,7 @@ impl Schedule {
                 events[2].execute(game, ATTRITION_REMOVE)?;
             }
             FUEL_ENTER => {
-                if game.image.which(events[1].watch.address) != Some(ARMY_OVERRUN) {
+                if events[1].site != Some(ARMY_OVERRUN) {
                     self.combat
                         .land
                         .edge_failure("native combat opening did not finish");
@@ -296,14 +249,14 @@ impl Schedule {
                         .fail("native movement refresh observation incomplete");
                 }
                 if !matches!(
-                    game.image.which(events[2].watch.address),
+                    events[2].site,
                     Some(ATTRITION_REMOVE | COMBAT_SIDE_REFRESH)
                 ) {
                     self.attrition
                         .fail("native attrition removal did not finish");
                 }
-                events[1].retarget(self.normal[1])?;
-                events[2].retarget(self.normal[2])?;
+                events[1].clear();
+                events[2].clear();
                 events[0].execute(game, FUEL_BEGIN)?;
             }
             FUEL_BEGIN => {
@@ -320,7 +273,7 @@ impl Schedule {
             }
             FUEL_DISTRIBUTE => {}
             FUEL_SETTLED => {
-                events[2].retarget(self.normal[2])?;
+                events[2].clear();
                 events[0].execute(game, self.next_fuel())?;
             }
             FUEL_EXIT => {
@@ -351,7 +304,7 @@ impl Schedule {
                 }
                 events[0].execute(game, NUCLEAR_END)?;
                 events[2].execute(game, NUCLEAR_IMPACT)?;
-                events[1].execute(game, SCRIPT_BEFORE)?;
+                events[1].clear();
             }
             NUCLEAR_END => {
                 if regs.r13 != context.state as u64 || self.strike_stack.take() != Some(regs.rsp) {
@@ -365,7 +318,7 @@ impl Schedule {
             NUCLEAR_NOTIFY => {
                 self.strikes.notify(game, regs);
                 events[0].execute(game, NUCLEAR_END)?;
-                events[1].execute(game, SCRIPT_BEFORE)?;
+                events[1].clear();
                 events[2].execute(game, NUCLEAR_IMPACT)?;
             }
             NUCLEAR_IMPACT | NUCLEAR_SUPPORT | NUCLEAR_SUPPORT_END | NUCLEAR_UNITS
@@ -393,12 +346,6 @@ impl Schedule {
             | SCRIPT_COUNTRY
             | SCRIPT_RETURN
             | SCRIPT_END
-            | SCRIPT_BEFORE
-            | SCRIPT_ACCEPTED
-            | SCRIPT_VIEWER
-            | SCRIPT_PLAYER
-            | SCRIPT_OPEN
-            | SCRIPT_REQUEST_RETURN
             | OPERATION_COUNT
             | OPERATION_ENTRY
             | OPERATION_TARGET
