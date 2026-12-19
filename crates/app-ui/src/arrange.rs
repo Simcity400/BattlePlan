@@ -66,6 +66,13 @@ pub use app_base::ui_types::Listed;
 pub use app_base::ui_types::RowChoices;
 
 impl CountryChooser<'_> {
+    pub(crate) fn unavailable(&self, chosen: &[&str]) -> Vec<String> {
+        if self.list.is_empty() {
+            return Vec::new();
+        }
+        chosen.iter().filter(|&&tag| !self.list.iter().any(|country| country.tag == tag)).map(|tag| (*tag).to_owned()).collect()
+    }
+
     pub(crate) fn listed(&self, placement: PlacementId, option: &str) -> Option<&Listed> {
         self.rows.filter(|rows| rows.placement == placement).and_then(|rows| rows.options.get(option))
     }

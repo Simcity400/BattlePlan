@@ -378,9 +378,14 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
     let pop_id = Id::new(("widget popover", id.0, popover as u8));
     let base = PopoverConfig::new(pop_id, anchor, &accessible_label).align(PopoverAlign::End).padding(Vec2::splat(c.widget_menu_pad));
     let config = match popover {
-        Popover::Settings => base.min_width(c.widget_settings_width).expand_in_place(),
+        Popover::Settings => base.min_width(c.widget_settings_width),
         Popover::View => base.min_width(c.widget_menu_min_width),
-        Popover::Countries => base.width(c.country_menu_width),
+        Popover::Countries => {
+            // The country chip can shrink or fold into Settings when the selection changes.
+            let mut config = base.width(c.country_menu_width);
+            config.anchor_origin = spot.rect.right_top();
+            config
+        }
         Popover::Time => match (placement.time, shown) {
             (TimeMode::Range { .. }, Some(entry)) if entry.times_for(&placement.options).contains(&TimeKind::Range) => base.width(c.time_popover_width),
             _ => base.min_width(c.widget_menu_min_width),
@@ -392,6 +397,7 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         Popover::Measure => base.min_width(c.widget_menu_min_width),
     };
     let out = crate::menu::popover(ctx, kit, config, |m| {
+        m.scope.expand_in_place = popover == Popover::Settings;
         let Some(entry) = shown else {
             let head = m.heading(popover_name(popover), PopoverHeadingActions { delete: editing(app).is_some().then_some(REMOVE), close: CLOSE, ..Default::default() });
             if head.delete {
@@ -1757,7 +1763,8 @@ fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, p
         MultiMode::Choose
     };
     let mut mode = if m.scope.just_opened || from_settings { opening } else { ctx.data(|data| data.get_temp::<MultiMode>(mode_key)).unwrap_or(opening) };
-    if let Some(switched) = multi_mode_bar(m, placement, mode) {
+    let switched = multi_mode_bar(m, placement, mode);
+    if let Some(switched) = switched {
         mode = switched;
         if switched == MultiMode::Top && !chosen.is_empty() {
             acts.push(set(Change::Option(option.name.clone(), OptionValue::Countries(Vec::new()))));
@@ -1768,17 +1775,24 @@ fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, p
     }
     ctx.data_mut(|data| data.insert_temp(mode_key, mode));
     match mode {
-        MultiMode::Groups => return group_choice(m, placement, chooser, max_height, acts, set),
+        MultiMode::Groups => {
+            group_choice(m, placement, chooser, max_height, acts, set);
+            m.scope.expand_in_place &= switched.is_none();
+            return;
+        }
         MultiMode::Top => return top_countries(m, catalogue, placement, entry, chooser, drawn, acts, set),
         MultiMode::Choose => {}
     }
     let adding = ctx.data(|data| data.get_temp::<bool>(adding_key)).unwrap_or(false);
     if adding {
+        // Anchor the expanded results, after the smaller mode selector has given way to search.
+        m.scope.expand_in_place = switched.is_none() && !chooser.list.is_empty();
         m.space(m.kit.c.menu_item_gap);
         let (pending, error) = picker::countries_status(&ctx);
         let entries: Vec<_> = chooser.list.iter().filter_map(|country| picker::country_entry(country, chosen.contains(&country.tag.as_str()))).collect();
         let id = Id::new(("widget country picker", placement.id.0, option.name.as_str()));
-        let config = country_picker_config(id, max_height, true, pending && chooser.list.is_empty(), error.as_deref(), &[], true, true);
+        let gone = chooser.unavailable(&chosen);
+        let config = country_picker_config(id, max_height, true, pending && chooser.list.is_empty(), error.as_deref(), &gone, true, true);
         if let Some(action) = picker::picker(m, config, &entries).filter(|action| !retried(action, acts)) {
             if grouped {
                 acts.push(set(Change::Countries(Countries::Follow)));
@@ -1829,20 +1843,6 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
     let hour = chooser.rows.map_or(0, |rows| rows.hour);
     let current = placement.countries.group();
     let ever = matches!(placement.countries, Countries::Ever(_));
-    if let Some(group) = current.filter(|group| !matches!(group, Group::Top(_))) {
-        let id = Id::new(("group members", placement.id.0));
-        let tabs = [(false, crate::groups::AT_HOUR, crate::groups::AT_HOUR_HINT), (true, crate::groups::EVER, crate::groups::EVER_HINT)];
-        let labels: Vec<&str> = tabs.iter().map(|(_, label, _)| *label).collect();
-        let tips: Vec<&str> = tabs.iter().map(|(_, _, tip)| *tip).collect();
-        m.caption(MEMBERS);
-        let picked = padded(m, |m| m.segments(id, &Segments::new(MEMBERS, &labels, Some(usize::from(ever))).tips(&tips).full()));
-        if let Some(at) = picked {
-            let counts_ever = tabs[at].0;
-            if counts_ever != ever {
-                acts.push(set(Change::Countries(grouped(counts_ever, group.clone()))));
-            }
-        }
-    }
     match held {
         Some(Err(why)) => {
             let shown = chrome_controls::status::failure(GROUPS_UNAVAILABLE, "", why);
@@ -1908,20 +1908,31 @@ fn group_choice(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryChoose
     if ctx.memory(|memory| memory.focused().is_none_or(|id| rows.contains(&id))) {
         kit_ui::menu_keys(&ctx, &rows);
     }
-    if war.is_none() && !choosing {
-        return;
+    if war.is_some() || choosing {
+        m.space(c.menu_item_gap);
+        let (pending, error) = picker::countries_status(&ctx);
+        let entries: Vec<_> = chooser.list.iter().filter_map(|country| picker::country_entry(country, war == Some(country.tag.as_str()))).collect();
+        let config = country_picker_config(war_id.with("countries"), c.picker_follow_list_max_height, false, pending && chooser.list.is_empty(), error.as_deref(), &[], true, error.is_some());
+        let action = picker::picker(m, config, &entries);
+        if let Some(action) = action.filter(|action| !retried(action, acts))
+            && let picker::PickerAction::Choose(chosen) = action
+            && war != Some(chosen.as_str())
+        {
+            ctx.data_mut(|data| data.remove::<bool>(war_id));
+            acts.push(set(Change::Countries(grouped(ever, Group::War(chosen)))));
+        }
+    } else {
+        m.scope.expand_in_place = held.is_some();
     }
-    m.space(c.menu_item_gap);
-    let (pending, error) = picker::countries_status(&ctx);
-    let entries: Vec<_> = chooser.list.iter().filter_map(|country| picker::country_entry(country, war == Some(country.tag.as_str()))).collect();
-    let config = country_picker_config(war_id.with("countries"), c.picker_follow_list_max_height, false, pending && chooser.list.is_empty(), error.as_deref(), &[], true, error.is_some());
-    let action = picker::picker(m, config, &entries);
-    if let Some(action) = action.filter(|action| !retried(action, acts))
-        && let picker::PickerAction::Choose(chosen) = action
-        && war != Some(chosen.as_str())
-    {
-        ctx.data_mut(|data| data.remove::<bool>(war_id));
-        acts.push(set(Change::Countries(grouped(ever, Group::War(chosen)))));
+    if let Some(group) = current.filter(|group| !matches!(group, Group::Top(_))) {
+        let id = Id::new(("group members", placement.id.0));
+        let labels = [crate::groups::AT_HOUR, crate::groups::EVER];
+        let tips = [crate::groups::AT_HOUR_HINT, crate::groups::EVER_HINT];
+        m.caption(MEMBERS);
+        let picked = padded(m, |m| m.segments(id, &Segments::new(MEMBERS, &labels, Some(usize::from(ever))).tips(&tips).full()));
+        if let Some(at) = picked.filter(|&at| at != usize::from(ever)) {
+            acts.push(set(Change::Countries(grouped(at == 1, group.clone()))));
+        }
     }
 }
 
@@ -1963,7 +1974,7 @@ fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placeme
                 for country in chooser.list {
                     entries.extend(picker::country_entry(country, chosen.contains(&country.tag.as_str())));
                 }
-                let gone: Vec<String> = if chooser.list.is_empty() { Vec::new() } else { chosen.iter().filter(|&&tag| !chooser.list.iter().any(|country| country.tag == tag)).map(|tag| (*tag).to_owned()).collect() };
+                let gone = chooser.unavailable(&chosen);
                 let config = country_picker_config(Id::new(("widget country picker", placement.id.0, option.name.as_str())), per_height, false, pending && chooser.list.is_empty(), error.as_deref(), &gone, index == 0, error.is_some());
                 let action = picker::picker(m, config, &entries);
                 if let Some(action) = action.filter(|action| !retried(action, acts)) {
@@ -2001,6 +2012,7 @@ fn countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, placeme
                 let id = Id::new(("widget row picker", placement.id.0, option.name.as_str()));
                 let mut config = rows.config(id, choices, per_height, multi);
                 config.autofocus_search = index == 0;
+                m.scope.expand_in_place |= multi && !rows.loading;
                 let action = picker::picker(m, config, &entries);
                 if let Some(action) = action.filter(|action| !retried(action, acts)) {
                     let next = apply_picker_action(action, multi, &chosen, OptionValue::Row, OptionValue::Rows);

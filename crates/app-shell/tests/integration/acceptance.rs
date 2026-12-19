@@ -5309,10 +5309,14 @@ fn adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus() {
 #[test]
 fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_open() {
     app_shell::install();
-    use app_state::layout::Cell;
+    use app_state::layout::{Cell, OptionValue, Share};
     let run = Run::new("multi-country-picker");
     let recording = run.recording("campaign");
-    pages_file(&run, &custom_page(vec![place_view("factories", "lines", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(2, 3), h: 10 })]));
+    let upper = Cell { x: Share::ZERO, y: 0, w: Share::new(2, 3), h: 10 };
+    let mut saved = place_view("factories", "lines", 2, upper);
+    saved.options.insert("countries".into(), OptionValue::Countries(vec!["ZZX".into()]));
+    let lower = place_view("factories", "lines", 1, Cell { y: upper.h, ..upper });
+    pages_file(&run, &custom_page(vec![saved, lower]));
 
     let chip_value = |snap: &Value| -> Option<String> {
         widget(snap, 1)["semantics"]
@@ -5326,7 +5330,7 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
     let steps = script([
         opened(&recording),
         vec![
-            frames(2), json!("settle"), frames(2),
+            json!({ "resize": [1280, 600] }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("initial.json") }),
             app(json!({ "Frames": { "Open": [1, "Countries"] } })), frames(2),
             json!({ "snapshot": run.path("opened.json") }),
@@ -5335,7 +5339,8 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
             json!({ "press": "Add Country…" }), frames(2), json!("settle"), frames(2),
             json!({ "text": "ZZA Zed" }), frames(2),
             json!({ "snapshot": run.path("filtered.json") }),
-            json!({ "press": "Clear Search" }), frames(2),
+            json!({ "press": "Clear Search" }), frames(20),
+            json!({ "snapshot": run.path("results.json") }),
             json!({ "press": "Zedland (ZZA)" }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("one.json") }),
             json!({ "press": "Bexmark (ZZB)" }), frames(2), json!("settle"), frames(2),
@@ -5343,6 +5348,13 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
             json!({ "press": "Remove Zedland" }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("removed.json") }),
             json!({ "press": "Top" }), frames(2), json!("settle"), frames(2),
+            app(json!({ "Frames": "Close" })), frames(2),
+            app(json!({ "Frames": { "Open": [2, "Countries"] } })), frames(2),
+            json!({ "press": "Add Country…" }), frames(20), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("unavailable.json") }),
+            json!({ "press": "Groups" }), frames(20), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("groups.json") }),
+            json!({ "press": "Human Players" }), frames(20), json!("settle"), frames(2),
         ],
     ]);
     let end = run.play(steps, &[]);
@@ -5372,6 +5384,16 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
     assert_eq!(chip_value(&removed).as_deref(), Some("Bexmark"));
 
     assert_eq!(chip_value(&end).as_deref(), Some("Top 10"), "switching to Top clears the chosen countries");
+    let results = run.snapshot("results.json");
+    let bounds = |snap: &Value, name: &str| find(snap, name).unwrap()["bounds"].clone();
+    let row = bounds(&results, "Bexmark (ZZB)");
+    assert!(row[1].as_f64().unwrap() < widget(&results, 1)["rect"][1].as_f64().unwrap(), "the lower widget opens the picker above its header");
+    for snapshot in [&one, &two, &removed] {
+        assert_eq!(bounds(snapshot, "Bexmark (ZZB)"), row, "adding or removing a country keeps the results under the pointer");
+    }
+    let unavailable = run.snapshot("unavailable.json");
+    assert_eq!(find(&unavailable, "Not At This Date, 1 Chosen").unwrap()["role"], "Status", "a saved country missing at this date is announced");
+    assert_eq!(bounds(&end, "Human Players"), bounds(&run.snapshot("groups.json"), "Human Players"), "showing member options keeps group targets in place");
 }
 
 #[test]
