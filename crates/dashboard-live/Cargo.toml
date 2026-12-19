@@ -18,6 +18,7 @@ recording-line.workspace = true
 recorder-forms.workspace = true
 recording.workspace = true
 recording-facts.workspace = true
+recording-identities.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
 timeline.workspace = true
