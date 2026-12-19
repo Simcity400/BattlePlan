@@ -20,6 +20,7 @@ pub mod map;
 pub mod map_settings;
 pub mod notices;
 pub mod popout;
+pub mod recorder;
 pub mod shield_flag;
 pub mod stack;
 pub mod style;

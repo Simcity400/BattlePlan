@@ -47,6 +47,7 @@ recorder-metrics.workspace = true
 recorder-replay.workspace = true
 recorder-sizes.workspace = true
 replay-journal.workspace = true
+app-details.workspace = true
 
 [dev-dependencies]
 platform.workspace = true
