@@ -203,6 +203,7 @@ fn build_chrome(gpu: &app_shell::shell::Gpu, text: &TextSystem, size: [u32; 2], 
     let game = app_shell::map_settings::GameSettings::default();
     let mods = app_shell::map_mods::Mods::default();
     let shown = Shown {
+        open_failure: app_shell::io::open_failure,
         app: &app,
         map: None,
         map_refused: None,

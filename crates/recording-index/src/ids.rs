@@ -33,23 +33,6 @@ impl TableId {
             TableId::Form(_) | TableId::Carry(_) => None,
         }
     }
-
-    pub(crate) fn tag(self) -> (u8, u16) {
-        match self {
-            TableId::Recorded(id) => (0, id),
-            TableId::Form(form) => (1, form.0),
-            TableId::Carry(form) => (2, form.0),
-        }
-    }
-
-    pub(crate) fn from_tag(tag: u8, id: u16) -> Option<Self> {
-        match tag {
-            0 => Some(TableId::Recorded(id)),
-            1 => Some(TableId::Form(FormId(id))),
-            2 => Some(TableId::Carry(FormId(id))),
-            _ => None,
-        }
-    }
 }
 
 impl From<replay_data::rows::TableId> for TableId {

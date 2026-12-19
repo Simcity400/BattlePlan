@@ -2907,7 +2907,7 @@ impl Viewer {
         true
     }
 
-    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording::Revision, Option<recording::LineId>)> {
+    pub(crate) fn export_line(&self, branch: replay_data::BranchId) -> Option<(recording_line::Revision, Option<recording_line::LineId>)> {
         let document = self.document.as_ref()?;
         let on = document.playback.recording();
         Some((on.reader().revision(), on.line(branch).map(|line| line.id)))
@@ -3379,10 +3379,9 @@ impl Viewer {
                                     prebuild_gpu,
                                 )
                             }
-                            None => Document::load_with_gpu(
+                            None => options.load_with_gpu(
                                 &path,
                                 &resolve,
-                                options.allow_unverified,
                                 &initial,
                                 (!options.visual_mods.is_empty())
                                     .then_some(options.visual_mods.as_slice()),

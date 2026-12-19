@@ -13,7 +13,7 @@ bench = false
 
 [dependencies]
 playback-clock.workspace = true
-recording.workspace = true
+recording = { package = "recording-query", path = "../recording-query" }
 serde = { workspace = true, features = ["derive"] }
 video-export.workspace = true
 

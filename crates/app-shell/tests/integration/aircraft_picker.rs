@@ -124,6 +124,7 @@ fn run_chrome(
     let mods = app_shell::map_mods::Mods::default();
     let text = bundled_text();
     let shown = Shown {
+        open_failure: app_shell::io::open_failure,
         app,
         map: map.as_ref(),
         map_refused: None,
@@ -602,7 +603,7 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
     let cancelled = AtomicBool::new(true);
     let cancelled_result = std::thread::spawn({
         let (recorded, revision, game_dir, user_dir, cache_dir) = (Arc::clone(&recorded), revision.clone(), game_dir.clone(), user_dir.clone(), cache_dir.clone());
-        move || load_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, None, &cancelled)
+        move || load_catalogue(recorded.as_ref(), &revision, &game_dir, &user_dir, &cache_dir, None, &cancelled)
     })
     .join()
     .unwrap();
@@ -611,7 +612,7 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
     let active = AtomicBool::new(false);
     let loaded = std::thread::spawn({
         let (recorded, revision, game_dir, user_dir, cache_dir) = (Arc::clone(&recorded), revision.clone(), game_dir.clone(), user_dir.clone(), cache_dir.clone());
-        move || load_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, None, &active)
+        move || load_catalogue(recorded.as_ref(), &revision, &game_dir, &user_dir, &cache_dir, None, &active)
     })
     .join()
     .unwrap()
@@ -637,7 +638,7 @@ fn load_catalogue_builds_off_frame_from_synthetic_recording_without_parsing_mesh
     assert!(designs.iter().any(|design| design.model == "zz_phantom_entity"), "a design whose model the installation lacks is still read: {designs:?}");
     let reused = std::thread::spawn(move || {
         let cancel = AtomicBool::new(false);
-        load_catalogue(&recorded, &revision, &game_dir, &user_dir, &cache_dir, Some(Arc::clone(&recording)), &cancel)
+        load_catalogue(recorded.as_ref(), &revision, &game_dir, &user_dir, &cache_dir, Some(Arc::clone(&recording)), &cancel)
     })
     .join()
     .unwrap()

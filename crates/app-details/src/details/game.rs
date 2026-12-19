@@ -1362,7 +1362,7 @@ fn resolve_art(job: &Job, inputs: &Inputs) -> Result<Arc<Art>, GameWindowError> 
     let resolve = content_reader_layers::ResolveOptions { game_dir: inputs.game.clone(), user_dir: inputs.user.clone(), cache_dir: inputs.cache.clone() };
     let on = &inputs.reading;
     let content = on.content(&resolve).map_err(|error| GameWindowError::refused(format!("Could not resolve recorded content: {error}")))?;
-    let identity = &on.recorded().identity;
+    let identity = on.recorded().identity();
     let mods: Vec<content_reader_layers::content::visual::RecordedMod> =
         identity.mods.iter().map(|entry| content_reader_layers::content::visual::RecordedMod { id: entry.id.clone(), name: entry.display_name.clone() }).collect();
     let language = identity.language.strip_prefix("l_").unwrap_or(&identity.language).to_owned();

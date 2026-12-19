@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use recording_format::marks::scheduled;
+use recording_index::scheduled;
 
 use crate::batch::{Ctx, Needs, has_values};
 use crate::cache::KeyMap;

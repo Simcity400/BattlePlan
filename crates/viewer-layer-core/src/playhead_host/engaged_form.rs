@@ -5,8 +5,8 @@ use recording::{Asker, At, Cell, ColumnId, Field, Follow, FormId, Generation, In
 use replay_data::{BranchId, Hour};
 use playback_frames::Unread;
 
-use crate::engagement_history::History;
-use crate::form::{self, AtHour};
+use viewer_engagements::engagement_history::History;
+use viewer_engagements::form::{self, AtHour};
 
 pub struct EngagedForm {
     history: Arc<History>,

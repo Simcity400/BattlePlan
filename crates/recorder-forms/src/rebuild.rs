@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 pub use dataset::Facts;
 use dataset::{Identities, Names, Registration};
 use recording_format::cell::OPTIONAL_NONE;
+use recording_format::codec::Compression;
 use recording_format::writer::cycle;
 use recording_format::{
     Cell as FCell, Codec, ColumnKind, EpochCursor, EpochEntry, EpochSink, Field, FileSink, FileWriter, FormShard, Hour, Lexicon, LexiconWriter, LogBlockEntry, LogRows, RecordingFile, Refused,

@@ -26,7 +26,7 @@ content-reader-parser.workspace = true
 content-reader-script.workspace = true
 replay-capture-spool = { workspace = true, optional = true }
 replay-live = { workspace = true, optional = true }
-recording-facts.workspace = true
+recorded-content.workspace = true
 recorder-derive = { workspace = true, optional = true }
 platform.workspace = true
 synthetic-game = { workspace = true, optional = true }

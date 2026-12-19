@@ -1748,7 +1748,7 @@ impl From<Icon> for dataset::definitions::Picture {
 const MAX_CHOSEN_PICTURES: usize = 16_384;
 
 struct RecordedIcons {
-    stack: Arc<recording_facts::RecordedStack>,
+    stack: Arc<recorded_content::RecordedStack>,
     base: Arc<dataset::definitions::Definitions>,
     warm_started: std::sync::atomic::AtomicBool,
     units: std::sync::OnceLock<Result<Arc<Database>, String>>,
@@ -1916,7 +1916,7 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
         }
         let slot = Arc::clone(&icons_for_choose.read().unwrap_or_else(std::sync::PoisonError::into_inner));
         let resolved = slot.get_or_init(|| {
-            let stack = recording_facts::RecordedStack::of(&base)?;
+            let stack = recorded_content::RecordedStack::of(&base)?;
             Some(Arc::new(RecordedIcons {
                 stack,
                 base: Arc::clone(&base),
@@ -1941,7 +1941,7 @@ pub fn recorded_pictures(facts: dataset::Facts) -> dataset::Facts {
     let warm = move || {
         let slot = Arc::clone(&icons_for_warm.read().unwrap_or_else(std::sync::PoisonError::into_inner));
         let resolved = slot.get_or_init(|| {
-            let stack = recording_facts::RecordedStack::of(&base_for_warm)?;
+            let stack = recorded_content::RecordedStack::of(&base_for_warm)?;
             Some(Arc::new(RecordedIcons {
                 stack,
                 base: Arc::clone(&base_for_warm),

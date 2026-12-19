@@ -295,29 +295,29 @@ impl Plane {
         }
     }
 
-    pub(crate) fn recording_events(&self) -> bool {
+    pub fn recording_events(&self) -> bool {
         self.events.as_ref().is_some_and(|held| held.since.is_some())
     }
 
-    pub(crate) fn record_word(&mut self, hour: Hour, ordinal: u32, word: u64) {
+    pub fn record_word(&mut self, hour: Hour, ordinal: u32, word: u64) {
         if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
             held.changes.push_value(hour, ordinal, word);
         }
     }
 
-    pub(crate) fn record_bytes(&mut self, hour: Hour, ordinal: u32, bytes: &[u8]) {
+    pub fn record_bytes(&mut self, hour: Hour, ordinal: u32, bytes: &[u8]) {
         if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
             held.changes.push_bytes(hour, ordinal, bytes);
         }
     }
 
-    pub(crate) fn record_state(&mut self, hour: Hour, ordinal: u32, state: u8, reason: u32) {
+    pub fn record_state(&mut self, hour: Hour, ordinal: u32, state: u8, reason: u32) {
         if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
             held.changes.push_state(hour, ordinal, state, reason);
         }
     }
 
-    pub(crate) fn record_numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
+    pub fn record_numbers(&mut self, hour: Hour, ordinals: &[u32], states: &[u8], values: &[i64], word: impl Fn(i64) -> u64, missing: impl Fn(u8, i64) -> Option<u32>) {
         if let Some(held) = self.events.as_mut().filter(|held| held.since.is_some()) {
             held.changes.extend_numbers(hour, ordinals, states, values, word, missing);
         }

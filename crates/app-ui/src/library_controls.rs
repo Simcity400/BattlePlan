@@ -56,19 +56,19 @@ pub enum Failure {
 }
 
 impl Failure {
-    pub fn of(app: &App, why: &str, gone: bool) -> Self {
-        use app_base::chrome_host::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING as INVALID, WRONG_FILE_TYPE};
+    pub fn of(app: &App, failure: app_base::chrome_host::OpenFailure, gone: bool) -> Self {
+        use app_base::chrome_host::OpenFailure;
         use app_state::update::{Offer, Updating};
-        match why {
+        match failure {
             _ if gone => Self::Gone,
-            INVALID | WRONG_FILE_TYPE | DEVELOPMENT_BUILD => Self::Choose,
-            NEWER_FORMAT => match app.update().state() {
+            OpenFailure::WrongFile => Self::Choose,
+            OpenFailure::NewerFormat => match app.update().state() {
                 Updating::Idle | Updating::NoStableRelease | Updating::CheckFailed { .. } | Updating::UpToDate { .. } => Self::Check,
                 Updating::Available { offer: Offer::Update, .. } | Updating::DownloadFailed { offer: Offer::Update, .. } => Self::Download,
                 Updating::Downloaded { offer: Offer::Update, .. } | Updating::InstallFailed { offer: Offer::Update, .. } => Self::Reopen,
                 _ => Self::Updates,
             },
-            _ => Self::Unreadable,
+            OpenFailure::Unreadable => Self::Unreadable,
         }
     }
 

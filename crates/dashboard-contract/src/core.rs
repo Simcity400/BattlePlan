@@ -2,12 +2,12 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dataset::{Instance, State};
+use recording_line::Gap;
 use timeline::Quality;
 use views::{Scope, Slice};
 use widget_data::{Body, TimeChip};
 
 use crate::cadence::{Cadence, Clock, cadence};
-use crate::live::Gap;
 
 pub type SourceId = usize;
 

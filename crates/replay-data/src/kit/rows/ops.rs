@@ -147,7 +147,7 @@ where
 macro_rules! row_ops {
     ($($table:ident => $row:ident),+ $(,)?) => {
         $(#[expect(non_upper_case_globals, reason = "a descriptor is named as the table it serves")]
-        pub static $table: $crate::kit::rows::RowOps<$row> = $crate::kit::rows::RowOps::new();)+
+        pub const $table: $crate::kit::rows::RowOps<$row> = $crate::kit::rows::RowOps::new();)+
         #[cfg(feature = "test-support")]
         pub mod fixtures {
             use super::*;

@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use crate::bits::{Bytes, Out};
-use crate::{Codec, Hour, ReadAt, Refused};
+use crate::{Codec, Compression, Hour, ReadAt, Refused};
 
 const MAGIC: &[u8; 8] = b"BPROWS\x00\x02";
 const HEAD: usize = MAGIC.len() + 8;

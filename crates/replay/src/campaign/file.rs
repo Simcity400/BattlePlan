@@ -15,7 +15,7 @@ pub(super) fn invalid(what: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.into())
 }
 
-pub const SESSION_FACTS: &str = "session facts";
+pub use playback_reader::SESSION_FACTS;
 
 pub const SESSION_FACTS_FORMAT: u32 = 1;
 

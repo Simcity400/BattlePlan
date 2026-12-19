@@ -1,0 +1,31 @@
+[package]
+name = "dashboard-widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+dashboard-contract.workspace = true
+dashboard-host.workspace = true
+dataset.workspace = true
+scene-marks.workspace = true
+views.workspace = true
+widget-bars.workspace = true
+widget-card.workspace = true
+widget-core.workspace = true
+widget-flow.workspace = true
+widget-heat.workspace = true
+widget-models.workspace = true
+widget-table.workspace = true
+widget-time-chart.workspace = true
+widget-timeline.workspace = true
+
+[lints]
+workspace = true

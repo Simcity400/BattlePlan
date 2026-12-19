@@ -145,6 +145,68 @@ def profile_folder(args, option="--profile"):
     return {"dev": "debug", "test": "debug", "bench": "release"}.get(chosen, chosen)
 
 
+def option_values(flags, *names):
+    values = {flags[at + 1] for at, flag in enumerate(flags[:-1]) if flag in names}
+    prefixes = tuple(name + "=" for name in names)
+    values.update(flag.split("=", 1)[1] for flag in flags if flag.startswith(prefixes))
+    return values
+
+
+def release_built(flags, environ):
+    """Use Cargo's completed targets as a hint for cache policy and scheduling."""
+    import ci
+
+    target = ci.cargo_target_dir(ci.ROOT, environ)
+    triples = option_values(flags, "--target") or {environ.get("CARGO_BUILD_TARGET", "")}
+    bins = option_values(flags, "--bin")
+    packages = option_values(flags, "-p", "--package")
+    for triple in triples:
+        release = target / (Path(triple).stem if triple.endswith(".json") else triple) / "release"
+        if bins:
+            if not all((release / f"{name}.d").is_file() for name in bins):
+                return False
+            continue
+        if not any(release.glob("*.d")):
+            return False
+        missing = {name for name in packages if not (release / "build" / name).is_dir()}
+        if missing:
+            classic = {entry.name.rpartition("-")[0] for entry in (release / ".fingerprint").glob("*-*")}
+            if not missing.issubset(classic):
+                return False
+    return True
+
+
+def release_defaults(args, environ, *, windows=os.name == "nt"):
+    """Local release builds keep compiler work for the next edit, even through an older installed scheduler."""
+    if not args or args[0] not in {"build", "b", "run", "r"} or profile(args) != "release":
+        return {}
+    if any(environ.get(key) for key in ("CI", "GITHUB_ACTIONS", "BATTLEPLAN_VERSION")):
+        return {}
+    flags = args[:args.index("--")] if "--" in args else args
+    if any(arg.split("=", 1)[0] == "--config" for arg in flags):
+        return {}
+
+    warm = release_built(flags, environ)
+    defaults = {}
+    if warm and "MBX_SCHEDULER_PRIORITY" not in environ:
+        defaults["MBX_SCHEDULER_PRIORITY"] = "normal"
+
+    policies = {"CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL", "CARGO_PROFILE_RELEASE_INCREMENTAL", "MBX_INCREMENTAL",
+                "MBX_SHARED_INCREMENTAL", "MBX_EAGER_INCREMENTAL", "MBX_LEARNED_INCREMENTAL"}
+    if policies.isdisjoint(environ):
+        defaults["CARGO_INCREMENTAL"] = "1"
+        defaults["MBX_EAGER_INCREMENTAL" if warm else "MBX_SHARED_INCREMENTAL"] = "1"
+
+    custom_args = ("RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")
+    if windows and not any(key.endswith(custom_args) for key in environ):
+        if "__CARGO_TEST_FORCE_ARGFILE" not in environ:
+            defaults["__CARGO_TEST_FORCE_ARGFILE"] = "1"
+        if "BATTLEPLAN_LOCAL_RELEASE" not in environ and "CARGO_PROFILE_RELEASE_STRIP" not in environ:
+            defaults["BATTLEPLAN_LOCAL_RELEASE"] = "1"
+
+    return defaults
+
+
 def is_heavy_build(args):
     """Whether a Cargo command builds an optimized or dev-app binary profile (before `--`)."""
     return profile(args) in HEAVY_PROFILES
@@ -187,8 +249,7 @@ def recorder_build(args, environ=None, windows=os.name == "nt"):
     import ci
     base = os.environ if environ is None else environ
     flags = args[:args.index("--")] if "--" in args else args
-    named = {flags[at + 1] for at, flag in enumerate(flags[:-1]) if flag in {"-p", "--package"}}
-    named |= {flag.split("=", 1)[1] for flag in flags if flag.startswith(("-p=", "--package="))}
+    named = option_values(flags, "-p", "--package")
     selects = "app-shell" in named or not named or {"--workspace", "--all"} & set(flags)
     nextest = flags[:1] == ["nextest"] and flags[1:2] in (["run"], ["r"])
     if not windows or not (nextest or flags[:1] in (["test"], ["t"])) or not selects or ci.RECORDER_DIR_ENV in base:
@@ -226,8 +287,7 @@ def linked_test(args, environ=None, windows=os.name == "nt", start=None):
     if not has_test_profile(Path.cwd() if start is None else start):
         return args
     flags = args[:args.index("--")] if "--" in args else args
-    named = {flags[at + 1] for at, flag in enumerate(flags[:-1]) if flag in {"-p", "--package"}}
-    named |= {flag.split("=", 1)[1] for flag in flags if flag.startswith(("-p=", "--package="))}
+    named = option_values(flags, "-p", "--package")
     chosen = {"--release", "-r", "--profile", "--features", "--all-features", "--no-default-features", "--workspace", "--all"}
     if named != {"app-shell"} or any(flag in chosen or flag.startswith(("--profile=", "--features=", "-F")) for flag in flags):
         return args
@@ -434,6 +494,16 @@ def main(args):
         if code != 0:
             return code
         os.environ[ci.RECORDER_DIR_ENV] = str(folder)
+    defaults = release_defaults(args[len(mode):], os.environ)
+    os.environ.update(defaults)
+    try:
+        return schedule(root, args)
+    finally:
+        for name in defaults:
+            os.environ.pop(name, None)
+
+
+def schedule(root, args):
     installed = load_installed(root)
     if installed is not None:
         return installed.main(args)

@@ -118,7 +118,7 @@ pub struct Showing {
 }
 
 fn opened(gpu: &embed::Gpu, format: wgpu::TextureFormat, path: &Path, (held, revision): (Arc<embed::on_reader::OnReader>, String), place: Option<Place>, folders: &Folders, settings: &dashboard_core::protocol::ResolvedMapSettings, wake: &Arc<dyn Fn(Duration) + Send + Sync>) -> Result<embed::Map, String> {
-    let setup = embed::Setup::open(path).map_err(|error| error.to_string())?.settings(settings.clone());
+    let setup = embed::Setup::open(path, replay::campaign::recorded::Recorded::open_for_playback).map_err(|error| error.to_string())?.settings(settings.clone());
     let setup = setup.reading(held, revision);
     let setup = match place {
         Some(place) => setup.camera(place.x, place.z, place.height),

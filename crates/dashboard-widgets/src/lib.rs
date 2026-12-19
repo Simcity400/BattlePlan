@@ -1,9 +1,8 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use dashboard_engine::core::{Content, SourceId};
-use dashboard_engine::hosted::{Carried, Detached, Hosted, PanelControls, Presentation};
-use dashboard_engine::page::Placement;
+use dashboard_contract::core::{Content, SourceId};
+use dashboard_contract::hosted::{Carried, Detached, Hosted, PanelControls, Placement, Presentation};
 use dashboard_host::hosted::{At as PerHour, Model, NOT_A_WINDOW, NOT_RESTAMPED, Projection, Stamped as StampedProj, Steps, Widget, gain_rows, table};
 use dataset::State;
 use dataset::log_read::Page;
@@ -19,10 +18,10 @@ use widget_time_chart::{ChartState, TimeChart, Zoom};
 use widget_timeline::Timeline;
 
 pub fn install() {
-    dashboard_engine::hosted::register_host(host, &Controls);
+    dashboard_contract::hosted::register_host(host, &Controls);
 }
 
-pub fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
+fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
     match placement.view.program {
         Program::Bars(bind) => Widget::boxed(BuiltProgram::of(bind, &placement.options), placement, source),
         Program::BarsAt(program) => Widget::boxed(PerHour::<Bars>(program), placement, source),
@@ -125,7 +124,7 @@ impl PanelControls for Controls {
     }
 }
 
-pub struct Logs {
+struct Logs {
     program: views::log::LogProgram,
     specs: &'static [views::OptionSpec],
     stamped: bool,
@@ -133,11 +132,11 @@ pub struct Logs {
 }
 
 impl Logs {
-    pub fn new(program: views::log::LogProgram, specs: &'static [views::OptionSpec]) -> Self {
+    fn new(program: views::log::LogProgram, specs: &'static [views::OptionSpec]) -> Self {
         Logs { program, specs, stamped: false, page: None }
     }
 
-    pub fn stamped(program: views::log::LogProgram, specs: &'static [views::OptionSpec]) -> Self {
+    fn stamped(program: views::log::LogProgram, specs: &'static [views::OptionSpec]) -> Self {
         Logs { program, specs, stamped: true, page: None }
     }
 
@@ -211,7 +210,7 @@ impl Projection for Logs {
     }
 
     fn rows(&self, state: &widget_table::TableState) -> Option<u32> {
-        state.seen.map(offset_for)
+        state.seen.map(views::log::offset_for)
     }
 
     fn ready(&self, options: &Options, content: &Content, answered: &Beside<'_>) -> bool {
@@ -236,20 +235,18 @@ impl Projection for Logs {
     }
 }
 
-pub(crate) use views::log::offset_for;
-
-pub struct BuiltProgram {
+struct BuiltProgram {
     bind: fn(&Options) -> Bind,
     built: Box<Bind>,
 }
 
 impl BuiltProgram {
-    pub fn of(bind: fn(&Options) -> Bind, options: &Options) -> Self {
+    fn of(bind: fn(&Options) -> Bind, options: &Options) -> Self {
         BuiltProgram { bind, built: Box::new(bind(options)) }
     }
 }
 
-pub(crate) fn projected(bind: &Bind, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
+fn projected(bind: &Bind, options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, Blocked> {
     let Population { refused, unplaced, breakdown } = population.clone();
     let followed = bind.followed.is_some().then(|| views::common::followed(bind.clone(), options, beside));
     widget_bars::project_population(followed.as_ref().unwrap_or(bind), &state.table, &widget_bars::Population { refused, unplaced, breakdown }, hour).map_err(views::not_built)

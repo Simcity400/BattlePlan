@@ -19,11 +19,10 @@ content-reader-map.workspace = true
 content-reader-regions = { workspace = true }
 dashboard-text = { workspace = true }
 egui.workspace = true
-engagement-fold.workspace = true
 engine-executable = { workspace = true }
 job-priority = { workspace = true }
 map-snow = { workspace = true }
-recording.workspace = true
+recording = { package = "recording-query", path = "../recording-query" }
 playhead = { path = "../playhead" }
 replay-data = { workspace = true }
 replay-frame = { workspace = true }
@@ -33,8 +32,6 @@ serde_json = { workspace = true }
 shader-pipeline = { path = "../shader-pipeline" }
 viewer-borders = { workspace = true }
 viewer-counter-products = { path = "../viewer-counter-products" }
-viewer-engagements = { workspace = true }
-viewer-foundation = { workspace = true }
 viewer-gpu = { workspace = true }
 viewer-map-text = { workspace = true }
 viewer-native-gui = { workspace = true }

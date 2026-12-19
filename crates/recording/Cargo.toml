@@ -12,14 +12,10 @@ test = false
 bench = false
 
 [dependencies]
-engine-allocation.workspace = true
-job-priority.workspace = true
-rayon.workspace = true
 recording-format.workspace = true
-recording-line.workspace = true
+recording-query.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
-replay-frame.workspace = true
 replay-recording.workspace = true
 
 [lints]

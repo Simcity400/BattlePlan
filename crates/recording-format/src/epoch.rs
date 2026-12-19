@@ -7,17 +7,9 @@ use crate::envelope::{SectionKind, open_section};
 use crate::ids::{HOURS_A_DAY, Hour, Ordinal};
 use crate::refused::Refused;
 
-pub const CHUNK: usize = 1024;
+pub use recording_index::{ALL_CHUNKS, CHUNK, ChunkRange, chunks_of};
 
 const BATCH: usize = 4 * CHUNK;
-
-pub type ChunkRange = Range<u32>;
-
-pub const ALL_CHUNKS: ChunkRange = 0..u32::MAX;
-
-pub fn chunks_of(keys: usize) -> ChunkRange {
-    0..keys.div_ceil(CHUNK) as u32
-}
 
 const VALUE: u8 = State::Value as u8;
 const ABSENT: u8 = State::Absent as u8;

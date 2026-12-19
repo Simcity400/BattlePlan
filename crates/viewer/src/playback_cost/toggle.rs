@@ -50,7 +50,7 @@ fn choose(installed: &[InstalledMod], wanted: &str) -> io::Result<Choice> {
     }
 }
 
-pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
+pub(crate) fn run(args: &[OsString], open: crate::OpenCampaign) -> io::Result<()> {
     let mut translated = Vec::new();
     let mut wanted: [Vec<String>; 2] = [Vec::new(), Vec::new()];
     let mut toggles = 4u32;
@@ -85,7 +85,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
     if wanted[0] == wanted[1] {
         return Err(invalid("--mod-a and --mod-b name the same set: a toggle changes nothing"));
     }
-    let options = Options::parse(translated.into_iter())?;
+    let options = Options::parse(translated.into_iter(), open)?;
     if options.hour.is_none() {
         return Err(invalid("--visual-toggle needs --hour H, the hour the map holds"));
     }

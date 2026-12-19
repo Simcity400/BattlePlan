@@ -1,8 +1,10 @@
-use crate::bits::{Bytes, Out, check};
-use crate::codec::Codec;
+use crate::bits::{Bytes, check};
+use crate::codec::{Codec, Compression};
 use crate::header::HEADER_BYTES;
 use crate::read_at::ReadAt;
 use crate::refused::Refused;
+
+pub use recording_index::Extent;
 
 pub const FOOTER_MAGIC: &[u8; 8] = b"H4COLEND";
 
@@ -74,47 +76,20 @@ thread_local! {
     static STORED: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Extent {
-    pub offset: u64,
-    pub stored: u32,
-    pub raw: u32,
-    pub codec: Codec,
-    pub check: u64,
+pub trait ReadExtent {
+    fn read_from<R: ReadAt + ?Sized>(&self, file: &R, committed: u64) -> Result<Vec<u8>, Refused>;
+    fn read_into<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, out: &mut Vec<u8>) -> Result<(), Refused>;
+    fn read_stored<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, stored: &mut [u8]) -> Result<(), Refused>;
 }
 
-impl Extent {
-    pub const EMPTY: Extent = Extent { offset: 0, stored: 0, raw: 0, codec: Codec::Packed, check: 0 };
-
-    pub fn end(&self) -> u64 {
-        self.offset + u64::from(self.stored)
-    }
-
-    pub(crate) fn write(&self, out: &mut Out) {
-        out.varint(self.offset);
-        out.varint(u64::from(self.stored));
-        out.varint(u64::from(self.raw));
-        out.u8(self.codec.tag());
-        out.u64(self.check);
-    }
-
-    pub(crate) fn read(bytes: &mut Bytes<'_>) -> Result<Extent, Refused> {
-        Ok(Extent {
-            offset: bytes.varint()?,
-            stored: bytes.varint_u32()?,
-            raw: bytes.varint_u32()?,
-            codec: Codec::from_tag(bytes.u8()?)?,
-            check: bytes.u64()?,
-        })
-    }
-
-    pub fn read_from<R: ReadAt + ?Sized>(&self, file: &R, committed: u64) -> Result<Vec<u8>, Refused> {
+impl ReadExtent for Extent {
+    fn read_from<R: ReadAt + ?Sized>(&self, file: &R, committed: u64) -> Result<Vec<u8>, Refused> {
         let mut stored = vec![0; self.stored as usize];
         self.read_stored(file, committed, &mut stored)?;
         self.codec.decompress(stored, self.raw as usize)
     }
 
-    pub fn read_into<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, out: &mut Vec<u8>) -> Result<(), Refused> {
+    fn read_into<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, out: &mut Vec<u8>) -> Result<(), Refused> {
         if self.codec == Codec::Packed {
             out.clear();
             out.resize(self.stored as usize, 0);
@@ -137,7 +112,7 @@ impl Extent {
         }
     }
 
-    pub(crate) fn read_stored<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, stored: &mut [u8]) -> Result<(), Refused> {
+    fn read_stored<R: ReadAt + ?Sized>(&self, file: &R, committed: u64, stored: &mut [u8]) -> Result<(), Refused> {
         if self.offset < HEADER_BYTES as u64 || self.end() > committed {
             return Err(Refused::damaged("an extent", format!("at {} lies outside the committed file", self.offset)));
         }

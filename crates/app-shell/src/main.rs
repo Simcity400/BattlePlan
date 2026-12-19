@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+#[cfg(not(feature = "link"))]
 #[global_allocator]
 static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
 

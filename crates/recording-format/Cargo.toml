@@ -13,6 +13,7 @@ doctest = false
 blake3.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+recording-index.workspace = true
 replay-data.workspace = true
 
 [dev-dependencies]

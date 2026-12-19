@@ -64,9 +64,6 @@ impl Drop for EngagedIndex {
     }
 }
 
-impl EngagedIndex {
-}
-
 fn record(track: &Track, fold: &mut Folded, hour: Hour) {
     for (kind, (changed, ended)) in track.changed.iter().zip(&track.ended).enumerate() {
         fold.record(kind, hour, changed, ended);

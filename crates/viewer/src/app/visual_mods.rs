@@ -15,7 +15,7 @@ impl Viewer {
         ctx: &egui::Context,
     ) {
         if let Some(source) = self.source.clone() {
-            let id = &source.reader.recorded().campaign_id;
+            let id = source.reader.recorded().campaign_id();
             let preferences =
                 self.follow_map_settings(&map.settings(), dashboard_core::map_settings::campaign_key(id));
             let selection = (
@@ -147,7 +147,7 @@ impl Viewer {
                 .filter(|mods| !mods.is_empty())?;
             Some((
                 selected,
-                recorded_mods(&document.playback.recording().recorded().identity),
+                recorded_mods(document.playback.recording().recorded().identity()),
                 document.visual_revision.clone(),
             ))
         });

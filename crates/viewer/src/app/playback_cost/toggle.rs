@@ -319,10 +319,10 @@ fn open(
     output: &Path,
     name: &str,
 ) -> io::Result<(Value, Viewer, Arc<HarnessMap>, egui::Context, String)> {
-    let map = HarnessMap::new();
+    let map = HarnessMap::new(options)?;
     let revision = dashboard_core::protocol::replay_revision(path)?;
     let source = map.open_map(path, &revision)?;
-    let key = dashboard_core::map_settings::campaign_key(&source.reader.recorded().campaign_id);
+    let key = dashboard_core::map_settings::campaign_key(source.reader.recorded().campaign_id());
     save(&key, set)?;
     map.settings().reload();
     let mut viewer = viewer(config, options, state, &map)?;
