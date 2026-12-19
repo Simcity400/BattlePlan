@@ -1,6 +1,5 @@
 #![recursion_limit = "256"]
 
-use std::time::Instant;
 use viewer_gpu::camera::MapSize;
 use viewer_gpu::camera::Placement;
 use viewer_gpu::camera::{Free, Lens, Pose};
@@ -17,6 +16,7 @@ use viewer_combat as combat;
 mod compare;
 mod controls;
 mod diagnostics_panel;
+#[cfg(feature = "frame-log")]
 mod frame_writer;
 mod open;
 pub use open::OpenCampaign;
@@ -2276,8 +2276,10 @@ fn dump_preferences_error(error: Option<&str>, game_given: bool, user_given: boo
 pub fn cli(open: OpenCampaign) -> std::process::ExitCode {
     engine_heap::return_freed_memory_promptly();
     viewer_runtime::parallel::name_shared_pool();
-    frame_writer::initialize(Instant::now());
+    #[cfg(feature = "frame-log")]
+    frame_writer::initialize(std::time::Instant::now());
     let result = run(open);
+    #[cfg(feature = "frame-log")]
     frame_writer::flush();
     profile_flush();
     perf_log::finish();

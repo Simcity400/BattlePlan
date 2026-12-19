@@ -1,0 +1,31 @@
+[package]
+name = "catalogue-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+dataset.workspace = true
+native-air.workspace = true
+native-diplomacy.workspace = true
+native-economy.workspace = true
+native-intelligence.workspace = true
+native-land.workspace = true
+native-naval.workspace = true
+native-players.workspace = true
+native-politics.workspace = true
+native-production.workspace = true
+native-research.workspace = true
+native-wars.workspace = true
+native-world.workspace = true
+views.workspace = true
+
+[lints]
+workspace = true

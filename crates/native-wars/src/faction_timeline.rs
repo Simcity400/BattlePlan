@@ -15,7 +15,7 @@ use crate::faction_history::FACTION_HISTORY;
 use crate::factions::{FACTION_NAMES, name_runs};
 use views::history::{darkness, data_paint};
 
-pub const DETAIL: &str = "wars:faction";
+pub use dataset::factions::DETAIL;
 
 pub const ENDED: OptionSpec = OptionSpec { name: "ended", label: "Dissolved Factions And Former Members", kind: OptionKind::Toggle { default: true } };
 pub const ORDER: OptionSpec = OptionSpec {

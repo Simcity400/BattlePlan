@@ -8550,8 +8550,8 @@ struct Turn<'a> {
 
 struct TurnHeld {
     pass: replay_frame::cpu::Scope,
-    recording: Option<crate::frame_writer::Pass<'static>>,
-    drawn: bool,
+    #[cfg(feature = "frame-log")]
+    recording: Option<(crate::frame_writer::Pass<'static>, bool)>,
 }
 
 impl viewer_frame::map_frame::Surface for Turn<'_> {
@@ -8561,18 +8561,24 @@ impl viewer_frame::map_frame::Surface for Turn<'_> {
         self.viewer.placed = None;
         let tables = self.viewer.tables();
         let pass = replay_frame::cpu::scope("frame.ui", Some("other"));
+        #[cfg(feature = "frame-log")]
         let recording = crate::frame_writer::recorder().map(crate::frame_writer::Recorder::pass);
         let (viewer, frame) = (&mut *self.viewer, &mut *self.frame);
-        let (drawn, shown) = engine_executable::executable_tables::scope(tables, || viewer.update(ctx, room, lay, frame));
-        self.held = Some(TurnHeld { pass, recording, drawn });
+        let (_drawn, shown) = engine_executable::executable_tables::scope(tables, || viewer.update(ctx, room, lay, frame));
+        self.held = Some(TurnHeld {
+            pass,
+            #[cfg(feature = "frame-log")]
+            recording: recording.map(|start| (start, _drawn)),
+        });
         shown
     }
 
     fn finish(&mut self, _ctx: &egui::Context, ended: Ended) {
         self.viewer.end_turn(ended);
         mark_frame_end();
-        if let Some(TurnHeld { pass, recording, drawn }) = self.held.take() {
-            if let Some(recording) = recording {
+        if let Some(held) = self.held.take() {
+            #[cfg(feature = "frame-log")]
+            if let Some((recording, drawn)) = held.recording {
                 recording.record(
                     self.viewer
                         .document
@@ -8582,7 +8588,7 @@ impl viewer_frame::map_frame::Surface for Turn<'_> {
                     "campaign",
                 );
             }
-            drop(pass);
+            drop(held.pass);
         }
         self.viewer.trace_switch_frame();
         crate::perf_log::frame_end(self.viewer.presented_stamp().filter(|_| self.viewer.drawn_frame == crate::perf_log::frame_number()));

@@ -11,20 +11,12 @@ doctest = false
 test = false
 bench = false
 
+[features]
+test-support = ["dep:catalogue-native"]
+
 [dependencies]
+catalogue-native = { workspace = true, optional = true }
 dataset.workspace = true
-native-air.workspace = true
-native-diplomacy.workspace = true
-native-economy.workspace = true
-native-intelligence.workspace = true
-native-land.workspace = true
-native-naval.workspace = true
-native-players.workspace = true
-native-politics.workspace = true
-native-production.workspace = true
-native-research.workspace = true
-native-wars.workspace = true
-native-world.workspace = true
 views.workspace = true
 
 [lints]

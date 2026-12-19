@@ -328,7 +328,6 @@ dependencies = [
  "native-politics",
  "native-production",
  "native-research",
- "native-wars",
  "native-world",
  "platform",
  "playback-clock",
@@ -390,6 +389,8 @@ dependencies = [
  "app-details-ui",
  "app-runtime",
  "app-ui",
+ "catalogue",
+ "catalogue-native",
  "dashboard-contract",
  "dashboard-host",
  "dataset",
@@ -559,6 +560,7 @@ dependencies = [
  "app-update",
  "blake3",
  "catalogue",
+ "catalogue-native",
  "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
@@ -1138,6 +1140,15 @@ dependencies = [
 
 [[package]]
 name = "catalogue"
+version = "0.1.0"
+dependencies = [
+ "catalogue-native",
+ "dataset",
+ "views",
+]
+
+[[package]]
+name = "catalogue-native"
 version = "0.1.0"
 dependencies = [
  "dataset",
@@ -4786,6 +4797,7 @@ dependencies = [
  "app-content",
  "app-details",
  "catalogue",
+ "catalogue-native",
  "dashboard-base",
  "dashboard-engine",
  "dashboard-live",
@@ -8435,16 +8447,9 @@ dependencies = [
  "engagement-fold",
  "engine-allocation",
  "job-priority",
- "native-air",
- "native-diplomacy",
- "native-economy",
- "native-intelligence",
  "native-land",
- "native-naval",
  "native-politics",
  "native-production",
- "native-research",
- "native-wars",
  "native-world",
  "platform",
  "rayon",

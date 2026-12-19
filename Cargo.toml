@@ -79,6 +79,7 @@ recorder = { path = "crates/recorder" }
 recorder-forms = { path = "crates/recorder-forms" }
 views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
+catalogue-native = { path = "crates/catalogue-native" }
 dashboard-engine = { path = "crates/dashboard-engine" }
 dashboard-live = { path = "crates/dashboard-live" }
 dashboard-contract = { path = "crates/dashboard-contract" }
