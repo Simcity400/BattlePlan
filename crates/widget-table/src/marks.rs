@@ -142,7 +142,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     for &r in pinned.iter().chain(&scrolled).chain(&pinned_beside).chain(&scrolled_beside) {
         out.b.clip(r);
     }
-    out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, &head_clips, cx, out));
+    out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, state.choices.opened, &head_clips, cx, out));
     let active = state.resize_column();
     if let Some(h) = l.head
         && (active.is_some() || matches!(state.list.hover, Some(TableTarget::Head(_) | TableTarget::HeadTool(..))))
@@ -151,7 +151,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         out.group(Key::of(("table", "header controls")), stamp, |out| {
             column_grips(model, l, active, &head_clips, cx, out);
             head_cue(model, l, state, h, &head_clips, cx, out);
-            subject_tools(model, l, state, h, &head_clips, cx, out);
+            subject_tools(model, l, state, &head_clips, cx, out);
         });
     }
     if let Some(more) = &l.more {
@@ -258,7 +258,7 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     }
 }
 
-fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+fn chrome(model: &TableModel, l: &TableLayout, expanded: bool, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     if let Some((r, text, name)) = &l.notice {
         let key = Key::of(("table", "notice"));
@@ -287,7 +287,7 @@ fn chrome(model: &TableModel, l: &TableLayout, head_clips: &[(Rect, Rect)], cx: 
             let parts_h = cx.ty(TypeRole::Micro).line_height;
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
-                subject_head(model, head, h, subject, key, cx, out);
+                subject_head(model, head, expanded, subject, key, cx, out);
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
@@ -415,14 +415,15 @@ fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More,
     });
 }
 
-fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+fn subject_head(model: &TableModel, head: &crate::layout::Head, expanded: bool, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
+    let h = head.rect;
     let (x0, x1) = (head.rect.x0 + st.cell_pad_x, head.rect.x1 - st.cell_pad_x);
     let room = (x1 - x0).max(0.0);
+    let top_room = head.tools.first().map_or(room, |(_, rect)| (rect.x0 - st.action_gap - x0).clamp(0.0, room));
     let top = h.y0 + st.cell_pad_x;
-    let compact = h.height() < st.subject_head_height;
-    if !compact && let Some(a) = &subject.art {
-        let w = st.subject_art_w.min(room);
+    if expanded && top_room > 0.0 && let Some(a) = &subject.art {
+        let w = st.subject_art_w.min(top_room);
         trimmed_art(out, key.child("art"), Rect::from_size(x0.round(), top.round(), w, st.subject_art_h), a, cx);
     }
     let sub_style = cx.ty(st.subject_sub_font);
@@ -445,8 +446,8 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject
         out.b.text(key.child("sub"), Point::new(sub_x.round(), baseline(sub_top, sub_style.line_height, text)), text, cx.ink(st.tertiary_ink));
     }
     let label = model.columns()[head.column].label.to_string();
-    let count = if compact { st.name_lines_count } else { st.subject_lines_count } as usize;
-    let lines = cx.wrap_clamped(&label, st.subject_name_font, room, count);
+    let count = if expanded { st.subject_lines_count } else { st.name_lines_count } as usize;
+    let lines = cx.wrap_clamped(&label, st.subject_name_font, if expanded { room } else { top_room }, count);
     let mut y = sub_top - st.subject_gap - name_style.line_height * lines.len() as f32;
     for (k, line) in lines.iter().enumerate() {
         out.b.text(key.child(("name", k)), Point::new(x0.round(), baseline(y, name_style.line_height, line)), line, cx.ink(st.primary_ink));
@@ -470,34 +471,26 @@ fn trimmed_art(out: &mut Out<TableTarget>, key: Key, rect: Rect, art: &widget_co
     }
 }
 
-fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, h: Rect, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
-    if model.spec().picks.is_none() {
-        return;
-    }
+fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, head_clips: &[(Rect, Rect)], cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let hovered = match &state.list.hover {
         Some(TableTarget::Head(c) | TableTarget::HeadTool(c, _)) => Some(c.clone()),
         _ => None,
     };
     let st = &cx.styles.table;
-    let subjects: Vec<usize> = (0..model.columns().len()).filter(|&c| model.look(c).subject.is_some()).collect();
-    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| model.look(head.column).subject.is_some()) {
+    for (i, head) in l.heads.iter().enumerate().filter(|(_, head)| !head.tools.is_empty()) {
         let column = model.columns()[head.column].key.clone();
         let hot = hovered.as_ref() == Some(&column);
         let pane = i / l.fit.cols.len().max(1);
         let clip = head_clips.get(pane).map_or(ClipId::WIDGET, |&(fixed, moving)| out.b.clip(if head.scrolled { moving } else { fixed }));
         out.b.set_clip(clip);
-        let tools: &[crate::layout::HeadTool] = if subjects.first() == Some(&head.column) { &[crate::layout::HeadTool::Remove] } else { &[crate::layout::HeadTool::Baseline, crate::layout::HeadTool::Remove] };
-        let size = st.head_tool_size;
-        let mut x = head.rect.x0 + f32::midpoint(st.cell_pad_x, 0.0);
-        let y = h.y0 + f32::midpoint(st.cell_pad_x, 0.0);
-        for &tool in tools {
-            let rect = Rect::from_size(x.round(), y.round(), size, size);
+        for &(tool, rect) in &head.tools {
             let key = Key::of(("table", "head-tool", head.column, tool.label()));
             let pressed = state.list.hover.as_ref() == Some(&TableTarget::HeadTool(column.clone(), tool));
             if hot {
                 band(out, key.child("band"), rect, if pressed { st.head_tool_band } else { st.control_band }, cx);
             }
-            let s = st.glyph_size;
+            let size = rect.width();
+            let s = st.glyph_size.min(size);
             let icon = match tool {
                 crate::layout::HeadTool::Baseline => widget_core::icons::Icon::Pin,
                 crate::layout::HeadTool::Remove => widget_core::icons::Icon::Close,
@@ -506,7 +499,6 @@ fn subject_tools(model: &TableModel, l: &TableLayout, state: &TableState, h: Rec
             widget_core::icons::draw(out, key.child("icon"), Rect::from_size((rect.x0 + f32::midpoint(size, -s)).round(), (rect.y0 + f32::midpoint(size, -s)).round(), s, s), icon, ink);
             out.area(TableTarget::HeadTool(column.clone(), tool), rect);
             out.b.node_in(Node::new(key, Role::Button, rect).name(tool.label()), table_key());
-            x += size + st.action_gap;
         }
     }
     out.b.set_clip(ClipId::WIDGET);

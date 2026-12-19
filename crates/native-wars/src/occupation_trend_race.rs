@@ -78,7 +78,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         let _ = filtered.push(RowKey::from(base(&row.key)), cells);
     }
     let measure = if second.is_some() { Bind::stacked_pair(RESISTANCE.key, OTHER) } else { Bind::race(RESISTANCE.key) };
-    let bind = Bind {
+    let mut bind = Bind {
         ranks: true,
         format: Some(format(options)),
         label: Some(Arc::from(label(first))),
@@ -86,6 +86,10 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         sample: Some(&crate::occupation_trend::STATE_COUNT),
         ..views::common::countries(measure, options)
     };
+    if !visible(first) {
+        bind.only = None;
+        bind.followed = None;
+    }
     let mut model = widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, population, hour).map_err(views::not_built)?.into_model();
     model.spec.0.pair_legend = legend;
     Valid::new(model).map_err(views::not_built)

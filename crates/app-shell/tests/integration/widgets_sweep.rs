@@ -278,10 +278,15 @@ fn occupation_race_keeps_both_legend_targets_when_measures_are_hidden() {
     let cx = Ctx::new(&tokens, &styles, &text, 1);
     let body = scene_marks::Rect::from_size(0.0, 0.0, 500.0, 240.0);
     for hidden in [vec![], vec!["resistance"], vec!["compliance"], vec!["resistance", "compliance"]] {
-        let options = catalogue::options(view, &BTreeMap::from([
+        let mut given = BTreeMap::from([
             ("measure".into(), OptionValue::Choice("both".into())),
             (views::chart::HIDDEN.name.into(), OptionValue::Rows(hidden.iter().map(|s| s.to_string()).collect())),
-        ])).unwrap();
+        ]);
+        if hidden.len() == 2 {
+            given.insert("countries".into(), OptionValue::Countries(vec!["AAA".into()]));
+            given.insert("follow".into(), OptionValue::Country(Some("BBB".into())));
+        }
+        let options = catalogue::options(view, &given).unwrap();
         let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
         let layout = Bars::layout(&model, None, &Default::default(), body, &cx, None);
         assert_eq!(model.spec.0.form, if hidden.is_empty() { Form::StackedPair } else { Form::Race });
@@ -563,7 +568,24 @@ fn compact_hovers_keep_skill_art_and_colour_only_directional_figures() {
     let choices = ["coord", "won", "lost", "net", "other"].into_iter().fold(Choices::default(), |choices, key| choices.shown_as(&key.into(), false, false));
     let state = TableState { choices: choices.into(), ..Default::default() };
     let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+    let wide = TableFamily::layout(&model, None, &TableState::default(), scene_marks::Rect::from_size(0.0, 0.0, 960.0, 300.0), &cx, None);
     for (key, expected) in [("a", Tone::Negative), ("b", Tone::Positive), ("c", Tone::Muted)] {
+        let row = wide.placed(&key.into()).unwrap();
+        let ink = |name| {
+            let column = model.column(name).unwrap();
+            let cell = row.outs.iter().find(|cell| cell.column == column).unwrap();
+            cell.marks.iter().find_map(|mark| match mark {
+                widget_table::Mark::Text { ink, .. } => Some(*ink),
+                _ => None,
+            }).unwrap()
+        };
+        let role = match expected {
+            Tone::Positive => styles.table.positive_ink,
+            Tone::Negative => styles.table.negative_ink,
+            _ => styles.table.primary_ink,
+        };
+        assert_eq!(ink("net"), cx.ink(role));
+        assert_eq!(ink("other"), cx.ink(styles.table.primary_ink));
         let rows = widget_table::tooltip(&model, &layout, &TableTarget::Row(key.into())).unwrap().lines();
         let line = |label: &str| rows.iter().find(|r| r.label == label).unwrap();
         assert_eq!(line("Coordination").label_icon.as_ref(), Some(&icon));
@@ -572,6 +594,43 @@ fn compact_hovers_keep_skill_art_and_colour_only_directional_figures() {
         assert_eq!(line("Lost").tone, Tone::Negative);
         assert_eq!(line("Balance").tone, expected);
         assert_eq!(line("Reading").tone, if key == "c" { Tone::Muted } else { Tone::Default });
+    }
+}
+
+#[test]
+fn comparison_headers_keep_tools_at_the_trailing_edge() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, Value};
+    use widget_table::{Subject, TableBuilder, TableFamily, TableState, Who};
+
+    let mut table = TableBuilder::new(0);
+    table.picks("designs");
+    let name = table.who("stat", "Stat").pinned().id();
+    let subject = Subject { art: Some(Art::new("mod/tank", "Tank")), flag: None, sub: None, short: None, mark: None };
+    let left = table.figure("a", "First Design", Format::Integer).subject(subject.clone()).unsortable().grow().id();
+    let right = table.figure("b", "Second Design", Format::Integer).subject(subject).unsortable().grow().id();
+    table.row("attack").who(name, Who::named("Attack")).value(left, Value::known(Fixed::from(5))).value(right, Value::known(Fixed::from(9)));
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for (width, expanded) in [(330.0, false), (850.0, true)] {
+        let mut state = TableState::default();
+        TableFamily::expanded(&mut state, expanded);
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 240.0);
+        let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+        for (key, count) in [("a", 1), ("b", 2)] {
+            let head = layout.heads.iter().find(|h| h.column == model.column(key).unwrap()).unwrap();
+            assert_eq!(head.tools.len(), count);
+            let first = head.tools[0].1;
+            assert!(first.x0 > head.x);
+            if expanded {
+                assert!(first.x0 >= head.x + styles.table.subject_art_w);
+            }
+            let last = head.tools.last().unwrap().1;
+            assert!(last.x1 <= head.rect.x1 && last.x1 >= head.rect.x1 - styles.table.cell_pad_x);
+        }
     }
 }
 

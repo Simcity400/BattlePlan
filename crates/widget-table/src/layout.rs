@@ -328,6 +328,7 @@ pub struct Head {
     pub sortable: bool,
     pub cue: Option<Direction>,
     pub parts: Vec<(f32, ShapedText)>,
+    pub tools: Vec<(HeadTool, Rect)>,
     pub scrolled: bool,
     pub whole: bool,
 }
@@ -1425,6 +1426,25 @@ pub(crate) fn head_unit<'a>(label: &str, unit: Option<&'a str>) -> Option<&'a st
     if u.is_empty() || unit_in_label(label, u) { None } else { Some(u) }
 }
 
+fn head_tools(model: &TableModel, column: usize, rect: Rect, st: &TableStyle) -> Vec<(HeadTool, Rect)> {
+    if model.spec().picks.is_none() || model.look(column).subject.is_none() {
+        return Vec::new();
+    }
+    let tools: &[HeadTool] = if (0..column).any(|c| model.look(c).subject.is_some()) {
+        &[HeadTool::Baseline, HeadTool::Remove]
+    } else {
+        &[HeadTool::Remove]
+    };
+    let inset = f32::midpoint(st.cell_pad_x, 0.0);
+    let count = tools.len() as f32;
+    let size = st.head_tool_size.min(((rect.width() - st.cell_pad_x + st.action_gap) / count - st.action_gap).floor().max(0.0));
+    let start = rect.x1 - inset - count * (size + st.action_gap) + st.action_gap;
+    tools.iter().enumerate().map(|(i, &tool)| {
+        let x = start + i as f32 * (size + st.action_gap);
+        (tool, Rect::from_size(x.round(), (rect.y0 + inset).round(), size, size))
+    }).collect()
+}
+
 fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u16, Direction)>, scroll_x: f32, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.table;
     let look = model.look(c.column);
@@ -1474,7 +1494,8 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let rect = Rect::new(pane_x + c.x - shift, h.y0, pane_x + c.x + c.width - shift, h.y1);
     let full = head_unit(&col.label, look.unit.as_deref()).map_or_else(|| col.label.to_string(), |unit| format!("{} ({unit})", col.label));
     let whole = *drawn == *full && !text.truncated && !text.glyphs.is_empty();
-    Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, cue, parts, scrolled: !c.pinned, whole }
+    let tools = head_tools(model, c.column, rect, st);
+    Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, cue, parts, tools, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";

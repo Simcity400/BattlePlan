@@ -344,7 +344,17 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
         (label, text, facts::shown(of.text()))
     });
     let reserve = suffix.as_ref().map_or(0.0, |(_, text, _)| text.width);
-    let ink = if v.look == Look::Zero && kind == Kind::Shaded { cc.ink(st.tertiary_ink) } else { cc.primary() };
+    let ink = if cc.model.look(cc.column).balance && let Some(value) = f.value.value() {
+        match widget_core::Tone::balance(value) {
+            widget_core::Tone::Negative => cc.ink(st.negative_ink),
+            widget_core::Tone::Positive => cc.ink(st.positive_ink),
+            _ => cc.primary(),
+        }
+    } else if v.look == Look::Zero && kind == Kind::Shaded {
+        cc.ink(st.tertiary_ink)
+    } else {
+        cc.primary()
+    };
     cursor = cc.value_in(Field::Value, v, f.value.value(), cursor, (right - cursor - reserve).max(0.0), ink);
     printed.push_str(&cc.drawn_value.take().unwrap_or_else(|| v.drawn.clone()));
     if let Some((label, text, shown)) = suffix {
