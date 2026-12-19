@@ -17,7 +17,7 @@ pub const PROMPT: &str = "Choose a country to see its fuel.";
 pub const CAPACITY: OptionSpec = OptionSpec { name: "capacity", label: "Capacity", kind: OptionKind::Toggle { default: true } };
 pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind: OptionKind::Toggle { default: true } };
 pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Fuel Decimals", kind: OptionKind::decimals(0) };
-pub const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, CAPACITY, AREA, DECIMALS];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, CAPACITY, AREA, DECIMALS, views::chart::LEGEND, views::chart::HIDDEN];
 
 const PARTS_BOTH_AREA: Parts = Parts { area: true, drawn: &[(FUEL_PART, Role::Primary), (CAPACITY_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&FUEL)) };
 const PARTS_BOTH_LINE: Parts = Parts { area: false, drawn: &[(FUEL_PART, Role::Primary), (CAPACITY_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&FUEL)) };

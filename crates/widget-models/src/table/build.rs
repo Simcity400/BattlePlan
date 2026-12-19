@@ -151,12 +151,17 @@ impl<K> ColumnMut<'_, K> {
     }
 
     pub fn hidden(mut self) -> Self {
-        self.look().hidden = true;
+        self.look().visibility = Visibility::Hidden;
         self
     }
 
     pub fn optional(mut self) -> Self {
-        self.look().optional = true;
+        self.look().visibility = Visibility::Expanded;
+        self
+    }
+
+    pub fn manual(mut self) -> Self {
+        self.look().visibility = Visibility::Manual;
         self
     }
 
@@ -187,6 +192,11 @@ impl<K> ColumnMut<'_, K> {
 
     pub fn tone(mut self, tone: Tone) -> Self {
         self.look().tone = tone;
+        self
+    }
+
+    pub fn balance(mut self) -> Self {
+        self.look().balance = true;
         self
     }
 
@@ -490,7 +500,7 @@ fn name_from(cell: &TableCell) -> Option<TextValue> {
 
 impl TableBuilder {
     pub fn new(hour: i32) -> Self {
-        let info = Look { hidden: true, hideable: false, sortable: false, grow: false, ..Look::of(Kind::Mark) };
+        let info = Look { visibility: Visibility::Hidden, hideable: false, sortable: false, grow: false, ..Look::of(Kind::Mark) };
         Self {
             hour,
             spec: TableSpec::default(),

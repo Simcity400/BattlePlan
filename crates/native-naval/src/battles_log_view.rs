@@ -7,7 +7,7 @@ use views::series::{HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_data::model::{Cell, Paint, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, TipTone, Tone, Who};
 
 use crate::battles_log::{
     BATTLES_LOG, COL_ATTACKER, COL_ATTACKER_CONVOYS, COL_ATTACKER_CONVOYS_SUNK, COL_ATTACKER_IC, COL_ATTACKER_SHIPS, COL_ATTACKER_SUNK, COL_BATTLE, COL_DATE, COL_DEFENDER,
@@ -31,7 +31,7 @@ fn convoy_tips(side: &str, convoys: &Cell, sunk: &Cell) -> Vec<TipLine> {
     if none(&convoys) && none(&sunk) {
         return Vec::new();
     }
-    vec![TipLine::value(format!("Convoys ({side})"), convoys, Format::Integer), TipLine::value(format!("Convoys Sunk ({side})"), sunk, Format::Integer)]
+    vec![TipLine::value(format!("Convoys ({side})"), convoys, Format::Integer), TipLine::value(format!("Convoys Sunk ({side})"), sunk, Format::Integer).tone(TipTone::Negative)]
 }
 const MISSING_CELL: &str = "The naval battles log holds no reading here";
 
@@ -111,8 +111,8 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let date = t.date("date", "Date").id();
     let countries = t.flags("countries", "Attacker And Defender").led().id();
     let battle = t.text("battle", "Battle").id();
-    let ships_sunk = t.pair("ships_sunk", "Ships Sunk", Format::Integer, ("Atk", "Def")).id();
-    let ic_lost = t.pair("ic_lost", "IC Lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).id();
+    let ships_sunk = t.pair("ships_sunk", "Ships Sunk", Format::Integer, ("Atk", "Def")).tone(Tone::Negative).id();
+    let ic_lost = t.pair("ic_lost", "IC Lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).tone(Tone::Negative).id();
     let ships = t.pair("ships", "Ships", Format::Integer, ("Atk", "Def")).id();
     let result = t.status("result", "Result").keep().widest(&[WON, LOST]).id();
     t.title(BATTLES_LOG.title);

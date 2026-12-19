@@ -340,7 +340,7 @@ fn alpha(c: Color, opacity: f32) -> Color {
 
 fn lens(state: &FlowState) -> Option<&FlowTarget> {
     let l = &state.list;
-    l.hover.as_ref().or(if l.keyboard { l.focus.as_ref() } else { None })
+    l.hover.as_ref().filter(|target| !matches!(target, FlowTarget::Legend(_))).or_else(|| focused(state))
 }
 
 fn focused<'a>(state: &'a FlowState) -> Option<&'a FlowTarget> {
@@ -717,7 +717,18 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let lit = lens(c.state).is_some_and(|t| t == &target || matches!(t, FlowTarget::Node(e) if target.touches(e)));
     let others = matches!(link.from, End::Others(_)) || matches!(link.to, End::Others(_));
     let unfollowed = lens(c.state).is_none() && !c.followed.is_empty() && !c.followed.iter().any(|f| *f == &link.from || *f == &link.to);
-    let opacity = if lit { st.ribbon_hover_opacity } else { st.ribbon_opacity } * if others { st.others_opacity } else { 1.0 } * if unfollowed { st.unfollowed_opacity } else { 1.0 };
+    let opacity = if lit {
+        st.ribbon_hover_opacity
+    } else if lens(c.state).is_some() {
+        st.ribbon_opacity * st.unfollowed_opacity
+    } else if unfollowed {
+        st.ribbon_opacity
+    } else if others {
+        st.ribbon_opacity * st.others_opacity
+    } else {
+        let weight = (1.0 - g.band / st.flag_h).clamp(0.0, 1.0);
+        st.ribbon_opacity + (st.ribbon_hover_opacity - st.ribbon_opacity) * weight
+    };
     let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let now = Ends { a: g.a, b: g.b, width: g.band };
     let then = c.then.filter(|(_, r)| glides(value, &r.links[l])).map(|(t, _)| t.links[l]).map(|t| Ends { a: t.a, b: t.b, width: t.band });
@@ -883,7 +894,7 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], al
         entries.push(LegendEntry::new(crate::facts::UNACCOUNTED, ground));
     }
     let keyed = |e: &LegendEntry| e.label != crate::facts::UNACCOUNTED && (e.hidden || e.size != Some(0.0));
-    if entries.iter().filter(|e| keyed(e)).count() == 1 {
+    if spec.hidden.is_empty() && entries.iter().filter(|e| keyed(e)).count() == 1 {
         entries.retain(|e| !keyed(e));
     }
     entries
@@ -1074,11 +1085,16 @@ pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, bo
     let unsure = |t: &widget_core::model::Table| t.rows().iter().any(|r| r.cells.iter().any(|c| c.value().is_some_and(|v| shown_of(v) != Shown::Exact)));
     let (head_l, head_r, head_u) = heads(model, size);
     let header_h = if !head_l.is_empty() || !head_r.is_empty() || head_u.is_some() { st.header_height } else { 0.0 };
-    let sizes = Sizes::of(cx, centred);
-    let top = match (size, model.spec.0.top) {
-        (Size::Tiny, Some(top)) => Some(top.min(st.tiny_top_count)),
-        (Size::Tiny, None) => Some(st.tiny_top_count),
-        (_, top) => top,
+    let compact_routes = !centred && body.width() < cx.styles.frame.compact_width;
+    let mut sizes = Sizes::of(cx, centred);
+    if compact_routes {
+        sizes.node_max = st.label_min + st.node_gap;
+        sizes.min = st.ribbon_min.max(st.node_bar_width);
+    }
+    let top = if size == Size::Tiny || (parts && !centred && body.width() < cx.styles.frame.compact_width) {
+        Some(model.spec.0.top.unwrap_or(st.tiny_top_count).min(st.tiny_top_count))
+    } else {
+        model.spec.0.top
     };
     let wide = widget_core::paint::wide(body, cx);
     let at = model.spec.0.legend.unwrap_or_default().shown(wide);
@@ -1102,13 +1118,20 @@ pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, bo
             None => natural,
         };
         let now = read(&plan, model, &cols, &reads);
-        let geo = geometry(&plan, &now, viewport, &sizes);
+        let fit_routes = |plan: &Plan, reading: &Reading| {
+            let geo = geometry(plan, reading, viewport, &sizes);
+            if compact_routes && geo.extent > viewport + cx.styles.frame.fit_slack {
+                return geometry(plan, reading, viewport, &Sizes { min: st.ribbon_min, ..sizes });
+            }
+            geo
+        };
+        let geo = fit_routes(&plan, &now);
         let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
         let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, sparse, cx);
         let next_geo = folded_next.map(|(n, nc, nreads, nplan)| {
             let nplan = in_order(nplan, &ends_of(&plan), n, &nc);
             let nread = read(&nplan, n, &nc, &nreads);
-            let ngeo = geometry(&nplan, &nread, viewport, &sizes);
+            let ngeo = fit_routes(&nplan, &nread);
             let (g, r) = aligned(&plan, &geo, &nplan, &ngeo, &nread);
             (g, nc, r)
         });
@@ -1120,7 +1143,7 @@ pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, bo
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
         let side_w = cx.styles.legend.side_width;
-        let senders = if model.spec.0.tint == Tint::Sender { sender_keys(&c) } else { Vec::new() };
+        let senders = if model.spec.0.tint == Tint::Sender && !compact_routes { sender_keys(&c) } else { Vec::new() };
         let entries = legend_fit(legend(model, &cols, &nodes, &links, &alike, senders, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
         let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
         let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };

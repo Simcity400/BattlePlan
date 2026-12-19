@@ -15,12 +15,11 @@ pub struct Col {
     pub width: f32,
     pub lead: f32,
     pub trail: f32,
-    pub end: bool,
     pub bars: bool,
     pub pinned: bool,
     pub country_who: bool,
     pub names: bool,
-    pub pictures: bool,
+    pub pad: f32,
     pub set: bool,
     pub compact: bool,
     pub form: Shared,
@@ -32,14 +31,21 @@ pub struct Col {
 }
 
 impl Col {
-    pub fn inner(&self, pad: f32) -> (f32, f32) {
-        (self.x + self.lead + pad, self.x + self.width - self.trail - pad)
+    pub fn artwork(&self, model: &TableModel, st: &TableStyle) -> (f32, f32, f32) {
+        let height = if model.spec().media { st.media_art_h } else { st.flag_h };
+        let width = if model.spec().media && self.pad < st.cell_pad_x { height } else { who_art(model, st) };
+        (width, height, st.flag_gap.min(self.pad))
+    }
+
+    pub fn inner(&self) -> (f32, f32) {
+        (self.x + self.lead + self.pad, self.x + self.width - self.trail - self.pad)
     }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Fit {
     pub cols: Vec<Col>,
+    pub stacked_log: bool,
     pub rank_w: f32,
     pub rank_folded: bool,
     pub markers: bool,
@@ -424,6 +430,12 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
     };
     let fitting = |margin: f32, upto: usize| (first..upto).find(|&k| widest(&forms[k]) + margin <= room);
     let fits = fitting(0.0, forms.len()).unwrap_or(forms.len() - 1);
+    if fits > first && forms[fits].compacted() && compared(model, column).len() == 1 {
+        let adaptive = column_form(model, column, true);
+        if widest(&adaptive) <= room {
+            return adaptive;
+        }
+    }
     let held = was.and_then(|w| forms.iter().position(|f| *f == w)).filter(|&k| k > fits && k >= first);
     let digit = cx.text.width("0", &figure);
     forms[held.map_or(fits, |k| fitting(digit, k).unwrap_or(k))]
@@ -442,7 +454,7 @@ fn one_form_per_comparison(model: &TableModel, placed: &[usize], sorted: Option<
         if col.form != shared {
             col.form = shared;
             col.compact |= shared.compacted();
-            if col.bars {
+            if col.bars || model.look(col.column).kind == Kind::TwoWay {
                 col.slot = figure_slot(model, col.column, placed, &shared, sorted == Some(col.column), cx);
             }
         }
@@ -456,6 +468,20 @@ fn figure_slot(model: &TableModel, column: usize, placed: &[usize], form: &Share
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&drawn(model, (row, column), item.text(), item.value(), form), &figure)))
         .fold(0.0, f32::max)
         .ceil()
+}
+
+fn fraction_slot(model: &TableModel, column: usize, placed: &[usize], sorted: bool, cx: &Ctx<'_>) -> f32 {
+    use crate::facts::Field;
+    let font = cx.ty(if sorted { TypeRole::FigureStrong } else { cx.styles.table.figure_font });
+    let width = |text: &str| cx.text.width(text, &font);
+    let form = whole_form(model, column);
+    placed.iter().filter_map(|&row| {
+        let facts = crate::facts::compose(model, row, column, None);
+        let item = facts.item(Field::Value)?;
+        let value = width(&drawn(model, (row, column), item.text(), item.value(), &form));
+        let tail = facts.item(Field::Of).map_or(0.0, |of| width("/") + width(&of.text().drawn));
+        Some(value + tail)
+    }).fold(0.0, f32::max).ceil()
 }
 
 fn widest_note(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
@@ -666,25 +692,21 @@ pub(crate) fn treed(model: &TableModel, placed: &[usize]) -> bool {
     placed.iter().any(|&row| model.rows.info(row).branch || model.rows.info(row).parent.is_some())
 }
 
-pub(crate) fn tree_offset(model: &TableModel, row: usize, column: usize, cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.table;
+pub(crate) fn tree_offset(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
     let rows = model.rows();
-    let pictured = |at: usize| matches!(rows.cell(at, column), TableCell::Who(w) if w.art.is_some());
-    let mut offset = 0.0;
     let mut parent = rows.info(row).parent.as_ref().and_then(|key| rows.position(key));
     let mut depth = 0;
     while let Some(at) = parent.filter(|_| depth < rows.len()) {
-        offset += st.tree_indent + if pictured(at) { who_art(model, st) + st.flag_gap } else { 0.0 };
         parent = rows.info(at).parent.as_ref().and_then(|key| rows.position(key));
         depth += 1;
     }
-    offset
+    depth as f32 * cx.styles.table.tree_indent
 }
 
 fn tree_lanes(model: &TableModel, (placed, shown): (&[usize], &[usize]), column: Option<usize>, cx: &Ctx<'_>) -> f32 {
-    let Some(column) = column.filter(|_| treed(model, placed)) else { return 0.0 };
+    let Some(_) = column.filter(|_| treed(model, placed)) else { return 0.0 };
     let lane = cx.styles.table.tree_indent;
-    shown.iter().map(|&row| tree_offset(model, row, column, cx) + lane).fold(lane, f32::max)
+    shown.iter().map(|&row| tree_offset(model, row, cx) + lane).fold(lane, f32::max)
 }
 
 fn give_way(sized: &mut [(usize, f32)], least: &[Option<f32>], over: f32) -> bool {
@@ -772,7 +794,7 @@ pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, (
     let mut hide = Vec::new();
     loop {
         let fit = fit_with(model, room, sorted, (placed, shown), (choices, held), &hide, &mut cache, cx);
-        if fit.content <= fit.room + cx.styles.frame.fit_slack || model.spec().narrow != NarrowMode::Hide {
+        if fit.stacked_log || fit.content <= fit.room + cx.styles.frame.fit_slack || model.spec().narrow != NarrowMode::Hide {
             return fit;
         }
         let candidates = &cache.kept.0;
@@ -800,16 +822,29 @@ fn happened(model: &TableModel, column: usize) -> bool {
 }
 
 fn worded(model: &TableModel, column: usize) -> bool {
-    model.spec().log.is_some() && model.look(column).kind == Kind::Status
+    model.look(column).kind == Kind::Status
 }
 
 fn hides_before(model: &TableModel, (a, ia): (usize, usize), (b, ib): (usize, usize)) -> std::cmp::Ordering {
     let (la, lb) = (model.look(a), model.look(b));
-    (!happened(model, a)).cmp(&!happened(model, b)).then(la.optional.cmp(&lb.optional)).then((la.narrow == Narrow::Hide).cmp(&(lb.narrow == Narrow::Hide))).then(la.priority.cmp(&lb.priority)).then(ia.cmp(&ib))
+    (!happened(model, a)).cmp(&!happened(model, b)).then(la.visibility.optional().cmp(&lb.visibility.optional())).then((la.narrow == Narrow::Hide).cmp(&(lb.narrow == Narrow::Hide))).then(la.priority.cmp(&lb.priority)).then(ia.cmp(&ib))
 }
 
 fn logged_name(model: &TableModel, candidates: &[usize]) -> Option<usize> {
     model.spec().log.and_then(|_| candidates.iter().skip(1).copied().find(|&c| matches!(model.look(c).kind, Kind::Who | Kind::Text)))
+}
+
+fn summary_columns(model: &TableModel, candidates: &[usize], sorted: Option<usize>, choices: &Choices) -> Option<[usize; 3]> {
+    model.spec().log?;
+    let date = *candidates.first()?;
+    let name = logged_name(model, candidates)?;
+    if model.look(date).kind != Kind::Date || choices.order_changed(model) {
+        return None;
+    }
+    let outcome = candidates.iter().copied().find(|&c| c != name && !model.look(c).hideable && (happened(model, c) || model.look(c).kind == Kind::Flags))?;
+    let cols = [date, name, outcome];
+    let customized = candidates.iter().any(|&c| choices.width(&model.columns()[c].key).is_some() || (!cols.contains(&c) && (!model.look(c).hideable || choices.kept(model, c) || Some(c) == sorted)));
+    (!customized).then_some(cols)
 }
 
 fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorted: Option<usize>, rows: (&[usize], &[usize]), (choices, held): (&Choices, &Held), hide: &[usize], cache: &mut FitCache, cx: &Ctx<'_>) -> Fit {
@@ -821,7 +856,7 @@ fn fit_with(model: &TableModel, (width, (full, terse)): (f32, (f32, f32)), sorte
     let beside_head = base.cols.last().filter(|c| !model.look(c.column).kind.numeric()).map_or(0.0, |c| {
         let arrow = if sorted == Some(c.column) { st.sort_arrow_width } else { 0.0 };
         let head = cx.text.width(&model.columns()[c.column].label, &cx.ty(st.head_font)) + arrow;
-        c.width - c.lead - c.trail - st.cell_pad_x - head - st.cell_pad_x
+        c.width - c.lead - c.trail - c.pad - head - c.pad
     });
     let free = beside_head.max(0.0) + (base.room - base.content).max(0.0);
     if base.content <= base.room + cx.styles.frame.fit_slack && free + st.row_margin_x >= terse {
@@ -932,6 +967,26 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         }
     }).sum::<f32>();
     let mut shown = widths;
+    let summary = (width < cx.styles.frame.compact_width && !choices.opened).then(|| summary_columns(model, &candidates, sorted, choices)).flatten();
+    if !choices.opened && total(&shown) > width && model.spec().looks.iter().any(|l| l.subject.is_some()) {
+        let (minimum, with_bars): (Vec<_>, Vec<_>) = shown.iter().map(|&(c, _)| {
+            let Some(subject) = model.look(c).subject.as_ref().filter(|_| set(c).is_none()) else { return (None, None) };
+            let mark = subject.mark.as_ref().map_or(0.0, |s| cx.text.width(s, &cx.ty(st.subject_mark_font)) + st.flag_gap);
+            let flag = subject.flag.as_ref().map_or(0.0, |_| st.flag_w);
+            let value = widest_placed(model, c, placed, cx);
+            let least = value.max(st.subject_art_w).max((mark + flag + pad2).ceil());
+            let bar = value + st.bar_gap + st.track_min_width + widest_note(model, c, placed, cx);
+            (Some(least), Some(least.max(bar)))
+        }).unzip();
+        let over = total(&shown) - width;
+        give_way(&mut shown, &with_bars, over);
+        let over = total(&shown) - width;
+        give_way(&mut shown, &minimum, over);
+        let over = total(&shown) - width;
+        if over > 0.0 && let Some((c, w)) = shown.first_mut() && model.look(*c).kind.text_like() && set(*c).is_none() {
+            *w = (*w - over).max(st.slim_width.max(cache.least_name_width(model, *c, placed, cx)));
+        }
+    }
     let shrinks = |c: usize| model.look(c).kind.text_like() && set(c).is_none();
     if total(&shown) > width && model.spec().narrow == NarrowMode::Hide {
         let whole: Vec<Option<f32>> = shown.iter().map(|&(c, _)| shrinks(c).then(|| cache.whole_names_width(model, c, placed, names(c), lane(c), cx))).collect();
@@ -971,9 +1026,58 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             }
         }
     }
+    let mut flags_only = Vec::new();
+    let mut dated = Vec::new();
+    let tight = model.spec().narrow == NarrowMode::Hide && model.spec().log.is_none()
+        && !choices.opened && !choices.widths_set() && shown.len() + hide.len() >= st.compact_min_columns_count as usize && total(&shown) > width
+        && !shown.iter().any(|&(c, _)| model.look(c).subject.is_some());
+    if tight {
+        for (c, w) in &mut shown {
+            let look = model.look(*c);
+            if choices.column(&model.columns()[*c].key).names == Some(true) {
+                continue;
+            }
+            let head = least_head(model, *c, sorted, cx);
+            let minimum = match look.kind {
+                Kind::Who if crate::layout::flagged_column(model, *c, placed) => {
+                    flags_only.push(*c);
+                    who_art(model, st) + pad2 + lane(*c)
+                }
+                Kind::Who => {
+                    let label = if Some(*c) == identity && lanes == 0.0 { st.slim_width + st.flag_gap } else { st.column_min_width };
+                    who_lead(model, *c, st) + label + pad2 + lane(*c)
+                }
+                Kind::Flags => {
+                    flags_only.push(*c);
+                    flags_width(model, *c, cx) + pad2 + lane(*c)
+                }
+                Kind::Text if Some(*c) == identity => st.slim_width + pad2 + lane(*c),
+                Kind::Text => least_name(model, *c, placed, |_, name| first_word(name), cx).max(st.slim_width) + lane(*c),
+                Kind::Mark => {
+                    let label = look.short.as_deref().unwrap_or(&model.columns()[*c].label);
+                    st.mark_width.max(cx.text.width(label, &cx.ty(st.head_font)) + pad2)
+                }
+                Kind::OutOf => fraction_slot(model, *c, placed, sorted == Some(*c), cx) + pad2,
+                Kind::TwoWay => {
+                    compacted.push(*c);
+                    cache.compact_width(model, *c, sorted, placed, Measure::Drawn, cx)
+                }
+                Kind::Track => figure_slot(model, *c, placed, &whole_form(model, *c), sorted == Some(*c), cx) + pad2,
+                Kind::Date => {
+                    dated.push(*c);
+                    dates_width(model, *c, true, cx) + pad2
+                }
+                _ => continue,
+            };
+            *w = w.min(minimum.max(head).ceil());
+        }
+    }
+    let pad = if tight { f32::midpoint(st.cell_pad_x, 0.0) } else { st.cell_pad_x };
+    let inset = st.cell_pad_x - pad;
+    let capacity = |n: usize| width + n.saturating_sub(1) as f32 * (inset + inset);
     let mut hidden = Vec::new();
     if model.spec().narrow == NarrowMode::Hide {
-        while total(&shown) > width {
+        while total(&shown) > capacity(shown.len()) {
             let victim = shown
                 .iter()
                 .enumerate()
@@ -988,19 +1092,33 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         }
     }
     hidden.extend(hide);
+    if hidden.is_empty() {
+        flags_only.retain(|&c| model.look(c).kind == Kind::Who);
+    }
+    let room = width;
+    let mut width = capacity(shown.len());
     for c in compacted.clone().into_iter().rev() {
         let Some(i) = shown.iter().position(|&(k, _)| k == c) else { continue };
-        let whole = cache.natural_with(model, c, sorted, names(c), Measure::Drawn, lane(c), cx);
+        let whole = if model.look(c).kind == Kind::TwoWay {
+            let value = figure_slot(model, c, placed, &whole_form(model, c), sorted == Some(c), cx);
+            (value + pad2).max(least_head(model, c, sorted, cx))
+        } else {
+            cache.natural_with(model, c, sorted, names(c), Measure::Drawn, lane(c), cx)
+        };
         if total(&shown) - shown[i].1 + whole <= width {
             shown[i].1 = whole;
             compacted.retain(|&k| k != c);
         }
     }
     let mut sized: Vec<(usize, f32)> = shown;
-    let mut flags_only = Vec::new();
-    let mut bare = Vec::new();
-    let mut dated = Vec::new();
-    if model.spec().narrow == NarrowMode::Hide {
+    if let Some([date, name, outcome]) = summary {
+        hidden = candidates.iter().copied().filter(|c| ![date, name, outcome].contains(c)).collect();
+        let date_w = least_head(model, date, sorted, cx);
+        let outcome_w = least_head(model, outcome, sorted, cx) + if model.look(outcome).kind == Kind::Flags { 0.0 } else { crate::layout::more_room(model, choices, cx).1 };
+        let name_w = (width - edges - date_w - outcome_w).max(least_head(model, name, sorted, cx));
+        sized = vec![(date, date_w), (name, name_w), (outcome, outcome_w)];
+    }
+    if model.spec().narrow == NarrowMode::Hide && summary.is_none() {
         let country = crate::choices::country_column(model);
         let names_least: Vec<Option<f32>> = sized
             .iter()
@@ -1021,7 +1139,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let heads_least: Vec<Option<f32>> = sized
             .iter()
             .map(|&(c, _)| {
-                if shrinks(c) || set(c).is_some() {
+                if shrinks(c) || set(c).is_some() || Some(c) == sorted && model.look(c).kind == Kind::Figure {
                     None
                 } else if compacted.contains(&c) {
                     Some(cache.compact_width(model, c, sorted, placed, Measure::Least, cx))
@@ -1038,6 +1156,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         while total(&sized) > width {
             let Some(at) = sized.iter().position(|&(c, _)| model.look(c).kind == Kind::Icons && set(c).is_none() && Some(c) != sorted) else { break };
             hidden.push(sized.remove(at).0);
+            width = capacity(sized.len());
         }
         if model.spec().log.is_some() && total(&sized) > width {
             for (c, w) in sized.iter_mut().filter(|(c, _)| model.look(*c).kind == Kind::Date && set(*c).is_none()) {
@@ -1046,13 +1165,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
                     *w = short;
                     dated.push(*c);
                 }
-            }
-        }
-        if total(&sized) > width {
-            let lead = who_art(model, st) + st.flag_gap;
-            for (c, w) in sized.iter_mut().filter(|(c, _)| Some(*c) != country && Some(*c) != logged && set(*c).is_none() && pictured(model, *c, placed)) {
-                *w = (*w - lead).max(st.slim_width.max(least_head(model, *c, sorted, cx)).min(*w)).ceil();
-                bare.push(*c);
             }
         }
         if total(&sized) > width {
@@ -1070,7 +1182,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
                 }
             }
         }
-        if total(&sized) > width {
+        if !tight && total(&sized) > width {
             for (c, w) in sized.iter_mut().filter(|(c, _)| flags_only.contains(c)) {
                 let art = (who_art(model, st) + st.cell_pad_x + st.cell_pad_x + lane(*c)).ceil();
                 *w = w.min(art);
@@ -1088,14 +1200,66 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             let over = total(&sized) - width;
             squeezed |= give_way(&mut sized, &words, over);
         }
-        for c in flags_only.clone().into_iter().filter(|&c| cx.names && names(c)) {
+        for c in flags_only.clone().into_iter().filter(|&c| cx.names && names(c) && hidden.is_empty()) {
             let Some(i) = sized.iter().position(|&(k, _)| k == c) else { continue };
             let named = shortest_named_width(model, c, placed, cx) + lane(c);
-            if named > sized[i].1 && total(&sized) - sized[i].1 + named <= width {
-                sized[i].1 = named;
+            if total(&sized) - sized[i].1 + named <= width {
+                sized[i].1 = sized[i].1.max(named);
                 flags_only.retain(|&k| k != c);
             }
         }
+    }
+    if let [(name, _), (number, _)] = sized.as_slice()
+        && matches!(model.look(*name).kind, Kind::Who | Kind::Text)
+        && (model.look(*number).kind == Kind::TwoWay || (model.look(*number).kind == Kind::Figure && (!model.look(*number).bars || total(&sized) > width || treed(model, placed))))
+        && !flags_only.contains(name) && set(*name).is_none() && set(*number).is_none()
+    {
+        let value = figure_slot(model, *number, placed, &whole_form(model, *number), sorted == Some(*number), cx);
+        let head = if tight { least_head(model, *number, sorted, cx) } else { whole_head(model, *number, cx) };
+        let number_w = (value + pad2).max(head).ceil();
+        let name_w = (width - edges - rank.get() - number_w).max(st.slim_width + lane(*name));
+        sized[0].1 = name_w;
+        sized[1].1 = number_w;
+    }
+    let automatic = sized.iter().all(|&(c, _)| set(c).is_none());
+    if let [(name, name_width), (owner, owner_width), (value, value_width)] = sized.as_mut_slice()
+        && automatic
+        && !flags_only.contains(owner) && model.look(*name).kind.text_like() && model.look(*owner).kind == Kind::Who && !model.look(*owner).hideable
+        && model.look(*value).kind == Kind::Figure
+        && placed.iter().any(|&row| matches!(model.rows.cell(row, *owner), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| a.is_flag())))
+    {
+        let minimum = least_head(model, *owner, sorted, cx).max(st.flag_w + pad2);
+        let reading = widest_placed(model, *value, placed, cx).max(least_head(model, *value, sorted, cx));
+        let labels = width - rank.get() - edges - reading;
+        let named_w = cache.whole_names_width(model, *owner, placed, true, lane(*owner), cx);
+        let balanced = f32::midpoint(labels, st.flag_w + st.flag_gap);
+        let owner_w = if balanced >= minimum + st.slim_width { named_w.min(balanced).max(minimum) } else { minimum };
+        let left = labels - owner_w;
+        if left >= least_head(model, *name, sorted, cx) {
+            *name_width = left;
+            *owner_width = owner_w;
+            *value_width = reading;
+        }
+    }
+    if let [(country, country_width), (amount, amount_width), (date, date_width)] = sized.as_mut_slice()
+        && automatic
+        && !flags_only.contains(country) && model.look(*country).kind == Kind::Who && model.look(*amount).kind == Kind::Figure
+        && model.look(*date).kind == Kind::Date
+    {
+        let reading = widest_placed(model, *amount, placed, cx).max(least_head(model, *amount, sorted, cx));
+        let date_w = (dates_width(model, *date, true, cx) + pad2).ceil().max(least_head(model, *date, sorted, cx));
+        let left = width - rank.get() - edges - reading - date_w;
+        if left > *country_width {
+            dated.push(*date);
+            *country_width = left;
+            *amount_width = reading;
+            *date_width = date_w;
+        }
+    }
+    if let [(label, _)] = sized.as_slice()
+        && shrinks(*label) && matches!(model.look(*label).kind, Kind::Who | Kind::Text)
+    {
+        sized[0].1 = (width - edges - rank.get()).max(st.slim_width);
     }
     let grows = |c: usize| model.look(c).grow && set(c).is_none() && !flags_only.contains(&c);
     let raw = total(&sized);
@@ -1110,7 +1274,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
                 if grows(c) && l.kind.text_like() {
                     let want = cache.desired_content(model, c, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
-                } else if l.kind == Kind::Flags && named(c) && set(c).is_none() {
+                } else if l.kind == Kind::Flags && named(c) && !flags_only.contains(&c) && set(c).is_none() {
                     let want = cache.flag_names_width(model, c, choices.opened, cx);
                     if want > 0.0 { ((want + pad2).ceil() - w).max(0.0) } else { 0.0 }
                 } else if l.kind == Kind::Who && names(c) && set(c).is_none() && !flags_only.contains(&c) {
@@ -1180,7 +1344,6 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     }
     let n = sized.len();
     let scrolls = total(&sized) > width;
-    let room = width;
     let rank_w = rank.get();
     let markers = markers && rank_w > 0.0;
     let mut x = rank_w;
@@ -1189,12 +1352,12 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     let shown_who = sized.iter().filter(|&&(c, _)| model.look(c).kind == Kind::Who).map(|&(c, _)| c).min();
     let mut cols = Vec::with_capacity(n);
     for (i, (c, w)) in sized.into_iter().enumerate() {
-        let lead = if i == 0 { st.row_margin_x } else { 0.0 };
-        let trail = if i + 1 == n { st.row_margin_x } else { 0.0 };
+        let lead = if i == 0 { st.row_margin_x + inset } else { 0.0 };
+        let trail = if i + 1 == n { st.row_margin_x + inset } else { 0.0 };
         let look = model.look(c);
-        let width = w + lead + trail;
+        let width = w - inset - inset + lead + trail;
         let reach = !scrolls || x + width + st.slim_width <= room;
-        let pinned = pinning && (look.pinned || i == 0) && reach;
+        let pinned = summary.is_none() && pinning && (look.pinned || i == 0) && reach;
         if (!look.pinned && i > 0) || !reach {
             pinning = false;
         }
@@ -1203,27 +1366,40 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         }
         let country_who = shown_who == Some(c);
         let was = held.get(&model.columns()[c].key).copied();
-        let form = if look.kind == Kind::Figure { fitted_form(model, c, placed, ((width - lead - trail - st.cell_pad_x - st.cell_pad_x).max(0.0), compacted.contains(&c), sorted == Some(c)), was, cx) } else if look.kind.numeric() { set_form(model, c, compacted.contains(&c)) } else { column_form(model, c, compacted.contains(&c)) };
+        let form = match look.kind {
+            Kind::Figure | Kind::TwoWay => {
+                let room = (width - lead - trail - pad - pad).max(0.0);
+                fitted_form(model, c, placed, (room, compacted.contains(&c), sorted == Some(c)), was, cx)
+            }
+            kind if kind.numeric() => set_form(model, c, compacted.contains(&c)),
+            _ => column_form(model, c, compacted.contains(&c)),
+        };
         let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
-        let slot = if bars || (choices.opened && progress(model, c)) { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
+        let slot = if look.kind == Kind::Share {
+            st.share_figure_slot
+        } else if bars || matches!(look.kind, Kind::TwoWay | Kind::Track | Kind::Skill) || progress(model, c) {
+            figure_slot(model, c, placed, &form, sorted == Some(c), cx)
+        } else {
+            0.0
+        };
         let reach = if choices.opened { f32::INFINITY } else { st.behind_bar_max_width };
         let notes = if bars && choices.opened { widest_note(model, c, placed, cx) } else { 0.0 };
-        cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pictures: !bare.contains(&c), set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, notes, span: f32::INFINITY, least: Default::default() });
+        cols.push(Col { column: c, x, width, lead, trail, bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pad, set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, notes, span: f32::INFINITY, least: Default::default() });
         x += width;
     }
     one_form_per_comparison(model, placed, sorted, &mut cols, cx);
     let usable = |c: &Col| {
-        let (x0, x1) = c.inner(st.cell_pad_x);
+        let (x0, x1) = c.inner();
         x1 - x0 - c.slot - c.notes - st.bar_gap
     };
     let common = cols.iter().filter(|c| c.bars && c.reach.is_infinite()).map(usable).fold(f32::INFINITY, f32::min).floor();
     for col in cols.iter_mut().filter(|c| c.bars && c.reach.is_infinite()) {
         col.span = common;
     }
-    let resting: Vec<(usize, f32)> = cols.iter().filter(|c| c.bars && c.reach.is_finite()).map(|c| (c.column, usable(c) - widest_note(model, c.column, placed, cx))).filter(|&(_, room)| room >= st.track_min_width).collect();
+    let resting: Vec<(usize, f32)> = cols.iter().filter(|c| c.bars && c.reach.is_finite()).map(|c| (c.column, usable(c) - widest_note(model, c.column, placed, cx))).filter(|&(c, room)| room >= st.track_min_width || model.look(c).subject.is_some()).collect();
     let common = resting.iter().map(|&(_, room)| room).fold(f32::INFINITY, f32::min).min(st.behind_bar_max_width).floor();
     for col in cols.iter_mut().filter(|c| resting.iter().any(|&(at, _)| at == c.column)) {
         col.span = common;
     }
-    Fit { cols, rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, more_folded: false, buttons_over, natural: wish, room: width }
+    Fit { cols, stacked_log: summary.is_some(), rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, more_folded: false, buttons_over, natural: wish, room }
 }

@@ -369,7 +369,6 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let note_x0 = x1 - columns.note;
     let figure_x1 = if columns.note > 0.0 { note_x0 - st.note_gap } else { x1 };
     let figure_x0 = figure_x1 - columns.figure;
-    let text_x1 = figure_x1;
     let track_x0 = x + columns.name + st.name_gap;
     let track_x1 = (figure_x0 - st.figure_gap).max(track_x0);
     let thick = if columns.open { st.track_open_height } else { st.track_height };
@@ -384,7 +383,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
     let note_only = facts.standalone_note().is_some();
     if !note_only && value_look.is_missing() {
         let slot = Rect::new(figure_x0, 0.0, figure_x1, height);
-        let stub = missing_stub(slot, facts.value.text(), true, cx);
+        let stub = missing_stub(slot, facts.value.text(), false, cx);
         if let Some((sx, text, ink)) = stub.words {
             pen.text(sx, 0.0, text, ink);
         }
@@ -394,21 +393,17 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
             pen.shows(Field::Fill, Shown::Missing);
         }
     } else if !note_only {
-        let tail = facts.note.zip(facts.short_note).filter(|_| columns.joined).map(|((label, _), s)| (text_of(s, label), cx.shape(&format!("{JOIN}{}", text_of(s, label).drawn), st.note_font, None)));
-        let end = match tail {
-            Some((f, t)) => {
-                pen.said.shows(Field::Note.of(), f.drawn.clone());
-                let x = text_x1 - t.width;
-                pen.text(x, 0.0, t, cx.ink(st.note_ink));
-                pen.shows(Field::Note, Shown::of(f.look));
-                x
-            }
-            None => text_x1,
-        };
         let text = cx.shape(&printed.drawn, st.figure_font, None);
+        let end = figure_x0 + text.width;
         pen.said.shows(Field::Value.of(), printed.drawn.clone());
-        let left = end - text.width;
-        pen.text(left, 0.0, text, cx.ink(st.figure_ink));
+        pen.text(figure_x0, 0.0, text, cx.ink(st.figure_ink));
+        if let Some(((label, _), s)) = facts.note.zip(facts.short_note).filter(|_| columns.joined) {
+            let note = text_of(s, label);
+            let text = cx.shape(&format!("{JOIN}{}", note.drawn), st.note_font, None);
+            pen.said.shows(Field::Note.of(), note.drawn);
+            pen.text(end, 0.0, text, cx.ink(st.note_ink));
+            pen.shows(Field::Note, Shown::of(note.look));
+        }
         match fraction(&facts.fill) {
             _ if width <= 0.0 => {}
             Some(now) => {
@@ -460,7 +455,7 @@ pub fn place(facts: &mut Facts<'_>, next: Option<&Facts<'_>>, span: (f32, f32), 
         if let Some((said, shaped)) = fitted {
             pen.said.shows(Field::Note.of(), said);
             let ink = if f.look.is_missing() { cx.ink(st.missing_ink) } else { cx.ink(st.note_ink) };
-            let left = x1 - shaped.width;
+            let left = x1 - room;
             pen.text(left, 0.0, shaped, ink);
             pen.shows(Field::Note, Shown::of(f.look));
         }

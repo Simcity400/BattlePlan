@@ -19,7 +19,7 @@ pub const LINK: Link = Link { detail: DETAIL, name: "Military Industrial Organis
 const LOOK: TableLook = TableLook {
     who: "Organisation",
     countries: false,
-    shown: &[Shown::Figure(SIZE.key), Shown::Figure(FUNDS.key), Shown::Figure(POINTS.key), Shown::Figure(TRAITS.key), Shown::Text(POLICY.key), Shown::Figure(COOLDOWN.key)],
+    shown: &[Shown::Figure(SIZE.key), Shown::Figure(FUNDS.key), Shown::Measured { key: POINTS.key, unit: None, short: Some("Points") }, Shown::Figure(TRAITS.key), Shown::Text(POLICY.key), Shown::Figure(COOLDOWN.key)],
     sort: Some((SIZE.key, Direction::Descending)),
     ranked: false,
     absent: "The recording holds no reading for this organisation at this hour.",
@@ -31,7 +31,7 @@ const LOOK: TableLook = TableLook {
     every_bar: false,
 };
 
-const UNSET: TableLook = TableLook { shown: &[Shown::Figure(SIZE.key), Shown::Figure(FUNDS.key), Shown::Figure(POINTS.key), Shown::Figure(TRAITS.key), Shown::Figure(COOLDOWN.key)], ..LOOK };
+const UNSET: TableLook = TableLook { shown: &[Shown::Figure(SIZE.key), Shown::Figure(FUNDS.key), Shown::Measured { key: POINTS.key, unit: None, short: Some("Points") }, Shown::Figure(TRAITS.key), Shown::Figure(COOLDOWN.key)], ..LOOK };
 const NO_POLICY: &str = "None";
 
 fn none_set(state: &State) -> bool {

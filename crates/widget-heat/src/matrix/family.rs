@@ -169,10 +169,7 @@ impl Family for HeatMatrix {
                     s.list = widget_core::ListState::default();
                 }
                 ListEvent::Activate(MatrixTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => s.legend_open = !s.legend_open,
-                ListEvent::Activate(MatrixTarget::Legend(id)) => {
-                    let ids: Vec<Arc<str>> = shown.spec.0.categories.iter().map(|c| c.key.clone()).collect();
-                    intents.extend(widget_core::legend_toggle::intent(&shown.spec.0.hidden, &ids, &id));
-                }
+                ListEvent::Activate(MatrixTarget::Legend(id)) => intents.push(widget_core::legend_toggle::intent(&shown.spec.0.hidden, &id)),
                 ListEvent::Activate(_) => {}
             }
         }

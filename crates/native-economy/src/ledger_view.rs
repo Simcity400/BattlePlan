@@ -12,7 +12,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View
 use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Valid};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
-use widget_models::table::{Figure, Status, StatusMark, TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_models::table::{Figure, Status, StatusMark, TableBuilder, TableModel, TipLine, TipTone, Tone, Who};
 
 use crate::ledger::{self, LEDGER};
 use crate::market::FIXED5;
@@ -126,23 +126,22 @@ fn item_name(child: &Child) -> String {
 
 fn lifecycle(o: &Occurrence, hour: i32) -> Vec<TipLine> {
     let first = |word: &str| o.children.iter().find(|child| written(&child.cells[ledger::STATUS]) == Some(word)).map(|child| child.hour);
-    let amount = Format::Number(NumberFormat::new(FIXED5));
-    let mut tips = Vec::new();
-    if let Some(id) = value(&o.cells[ledger::CONTRACT_ID]).exact() {
-        tips.push(TipLine::text("Contract ID", Text::new(id.to_string()).map_or_else(|_| TextValue::NotApplicable(reason(NOT_A_FIGURE)), TextValue::Known)));
-    }
-    tips.push(TipLine::text("Totals At", when_text(hour)));
+    let mut tips = terms(o);
     if let Some(events) = value(&o.cells[ledger::EVENTS]).exact() {
         tips.push(TipLine::value("Events In Range", Value::known(events), Format::Integer));
     }
-    if first(ledger::REQUEST_POSTED).is_none() && first(ledger::CONTRACT_STARTED).is_none() {
-        tips.push(TipLine::text("First Seen", when_text(started(o))));
-    }
+    tips.push(TipLine::text("Totals At", when_text(hour)).divider().tone(TipTone::Muted));
     for (label, words) in [("Requested", &[ledger::REQUEST_POSTED][..]), ("Started", &[ledger::CONTRACT_STARTED][..]), ("Ended", &[ledger::CONTRACT_ENDED, ledger::REQUEST_ENDED][..])] {
-        if let Some(hour) = words.iter().find_map(|word| first(word)) {
-            tips.push(TipLine::text(label, when_text(hour)));
+        if let Some(at) = words.iter().find_map(|word| first(word)) && at != started(o) {
+            tips.push(TipLine::text(label, when_text(at)).tone(TipTone::Muted));
         }
     }
+    tips
+}
+
+fn terms(o: &Occurrence) -> Vec<TipLine> {
+    let amount = Format::Number(NumberFormat::new(FIXED5));
+    let mut tips = Vec::new();
     let items: Vec<&Child> = o.children.iter().filter(|child| is_terms(child)).collect();
     let price = Format::Number(NumberFormat::new(FIXED5).unit("CIC"));
     if let [item] = items.as_slice() {
@@ -280,10 +279,6 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
             None => o.cells.clone(),
         };
         let cells = &terms;
-        let when = |cell: &Cell| match cell {
-            Cell::Int(at) => i32::try_from(*at).unwrap_or(o.born),
-            _ => o.born,
-        };
         let buyer_chosen = chosen.as_ref().is_some_and(|f| matches!(cells[ledger::BUYER], Cell::Int(at) if u64::try_from(at).ok().is_some_and(|slot| f.contains(slot))));
         let seller_chosen = chosen.as_ref().is_some_and(|f| matches!(cells[ledger::SELLER], Cell::Int(at) if u64::try_from(at).ok().is_some_and(|slot| f.contains(slot))));
         let bought = buyer_chosen && !seller_chosen;
@@ -293,8 +288,8 @@ pub fn ledger_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: i
         let item = equipment_who(cells);
         let r = t
             .row(&key)
-            .hour(when(&cells[ledger::DATE]))
-            .at(date, when(&cells[ledger::DATE]))
+            .hour(started(o))
+            .at(date, started(o))
             .who(equipment, item)
             .flags(parties, party)
             .figure(delivered, Figure::of(none_yet(value(&cells[ledger::DELIVERED]))).out_of(value(&cells[ledger::CONTRACTED])))

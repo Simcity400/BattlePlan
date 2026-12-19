@@ -207,10 +207,6 @@ fn toggle_id(piece: &Piece) -> Option<std::sync::Arc<str>> {
     }
 }
 
-pub fn toggled_ids(level: &crate::breakdown::level::Level) -> Vec<std::sync::Arc<str>> {
-    level.parts.iter().filter_map(|s| toggle_id(&s.piece)).collect()
-}
-
 pub(crate) fn hidden(model: &crate::breakdown::model::BreakdownModel, s: &Shown) -> bool {
     toggle_id(&s.piece).is_some_and(|id| widget_core::legend_toggle::is_hidden(&model.spec.0.hidden, &id))
 }

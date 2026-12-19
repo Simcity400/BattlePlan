@@ -7,7 +7,7 @@ use widget_data::{Direction, Format, TextValue, Value};
 use widget_models::table::{TableBuilder, TableModel, TipLine};
 
 use crate::repairs::{ON_PORT, REPAIRS};
-use crate::yards_view::{SHIP_KEYS, absent, bar_figure, chosen, columns, number, plural, ship_tips, text, tree, value, who, withheld};
+use crate::yards_view::{SHIP_KEYS, absent, bar_figure, chosen, columns, number, ship_tips, text, tree, value, who, withheld};
 
 pub const CHOOSE: &str = "Choose a country to see its dockyards.";
 const MISSING: &str = "Repair ports were not recorded";
@@ -15,10 +15,10 @@ const MISSING: &str = "Repair ports were not recorded";
 fn summary(waiting: Option<i128>, used: Option<i128>, limit: Option<i128>) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(waiting) = waiting {
-        parts.push(format!("{} waiting", plural(waiting, "ship", "ships")));
+        parts.push(format!("{waiting} waiting"));
     }
     if let (Some(used), Some(limit)) = (used, limit) {
-        parts.push(format!("{used} / {limit} repair dockyards in use"));
+        parts.push(format!("{used}/{limit} yards in use"));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
@@ -47,6 +47,7 @@ pub fn table(options: &Options, state: &State, population: &Population, hour: i3
         && let Some(title) = summary(number(t, country, c[8]), number(t, country, c[6]), number(t, country, c[7]))
     {
         b.title(&title);
+        b.pane("queue", TextValue::Known(widget_data::Text::new(title).expect("a repair summary")), None);
     }
     if rows.is_empty() {
         b.empty("No Repair Ports");

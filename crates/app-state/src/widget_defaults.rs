@@ -184,7 +184,7 @@ static KEYS: [Info; 17] = [
     Info { id: "rank_changes", label: "Rank Changes", values: &[(BARS_AND_TABLES, "Bars And Tables"), (BARS_ONLY, "Bars Only"), (OFF, "Off")], default: BARS_ONLY, search: "widgets.rank_changes", reaches: "Race, and Tables with Bars And Tables" },
     Info { id: "row_height", label: "Row Height", values: &[("compact", "Compact"), ("default", "Default"), ("comfortable", "Comfortable")], default: "default", search: "widgets.row_height", reaches: "Tables" },
     Info { id: "bars", label: "Bars Behind Figures", values: &[("every", "Every Column"), ("sorted", "Sorted Column"), (OFF, "Off")], default: "sorted", search: "widgets.bars", reaches: "Tables" },
-    Info { id: "legend", label: "Legend", values: &[("top", "Top"), ("bottom", "Bottom"), ("side", "Side")], default: "top", search: "widgets.legend", reaches: "Mix, Race splits, Lines, Breakdowns" },
+    Info { id: "legend", label: "Legend Position", values: &[("top", "Top"), ("bottom", "Bottom"), ("side", "Side")], default: "top", search: "widgets.legend", reaches: "Side moves the legend to the right in wide widgets and to the top in narrow ones." },
     Info { id: "end_labels", label: "End Labels", values: SWITCH, default: ON, search: "widgets.end_labels", reaches: "Lines" },
     Info { id: "bar_labels", label: "Labels On Bars And Rings", values: SWITCH, default: ON, search: "widgets.bar_labels", reaches: "Bars, Parts, Rings" },
     Info { id: "area", label: "Area Fill", values: SWITCH, default: ON, search: "widgets.area", reaches: "Fuel, Command Power, Lines with area" },

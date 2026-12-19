@@ -65,7 +65,7 @@ pub fn draw<T: Hash + Clone>(out: &mut Out<T>, key: Key, marks: &[Mark], within:
 }
 
 pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>, out: &mut Out<FlowTarget>) {
-    if l.fixed.none.is_some() {
+    if l.fixed.none.is_some() && (l.fixed.legend.is_none() || model.spec.0.hidden.is_empty()) {
         let said = Nothing { said: Some(&model.spec.0.none), pick: None, ranked: false };
         nothing("flow", model.hour, &said, l.body, cx, out);
         return;
@@ -76,6 +76,9 @@ pub fn marks(model: &FlowModel, l: &FlowLayout, _state: &FlowState, cx: &Ctx<'_>
         out.group(key, *stamp, |out| legend_at(out, key.child("entries"), *rect, entries, note.as_deref(), at, cx));
         let places = legend_places(entries, *rect, note.as_deref(), at, cx);
         widget_core::legend_toggle::targets(out, Key::of(("flow", "legend-entry")), entries, &places, FlowTarget::Legend);
+    }
+    if l.fixed.none.is_some() {
+        return;
     }
     if let Some((marks, stamp)) = &l.fixed.headers {
         let key = Key::of(("flow", "headers"));

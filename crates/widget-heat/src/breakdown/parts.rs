@@ -66,17 +66,12 @@ pub fn bar(c: &Cx<'_, '_>, rect: Rect, marks: &mut Vec<Mark>, anchors: &mut Hash
         let r = Rect::new(first.x0, rect.y1 + st.bracket_gap, last.x1, rect.y1 + st.bracket_gap + st.bracket_height);
         marks.push(Mark::Fill { key: key("bracket", &p.piece), rect: r, colour: colour_of(p, cx), radius: 1.0, corners: Corners::ROUND });
         anchors.insert(p.piece.clone(), Rect::new(first.x0, rect.y0, last.x1, rect.y1));
-        let said = [Some(p.name.clone()), layout::share_drawn(p)].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        let line = Rect::new(rect.x0, r.y1 + st.bracket_gap, rect.x1, r.y1 + st.bracket_gap + cx.ty(st.share_font).line_height);
-        let t = cx.fit_label(&said, st.share_font, (rect.x1 - r.x0).max(r.x1 - rect.x0));
-        let x = if r.x0 + t.width <= rect.x1 { r.x0 } else { r.x1 - t.width };
-        marks.push(text_mark(key("bracket label", &p.piece), x, line.y0, line.height(), t, Ink::of(cx).secondary));
     }
 }
 
 pub fn bracket_room(c: &Cx<'_, '_>) -> f32 {
     let st = &c.cx.styles.breakdown;
-    if c.level.parts.iter().any(|p| p.open && !p.own.is_empty()) { st.bracket_height + st.bracket_gap + st.bracket_gap + c.cx.ty(st.share_font).line_height } else { 0.0 }
+    if c.level.parts.iter().any(|p| p.open && !p.own.is_empty()) { st.bracket_height + st.bracket_gap } else { 0.0 }
 }
 
 pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
@@ -97,6 +92,22 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     }
     let details = layout::details_of(c);
     let mut top = content.y0;
+    if c.state.path.is_empty() && let Some(&row) = c.level.skipped.first() {
+        let context = crate::breakdown::level::plain_name(&c.model.rows, row);
+        if context != "All" && !context.is_empty() {
+            let h = cx.ty(st.name_font).line_height;
+            let room = (content.height() - st.bar_height - st.bar_gap).max(0.0);
+            let lines = ((room / h).floor() as usize).min(st.context_line_count as usize);
+            for (index, line) in cx.wrap_clamped(&context, st.name_font, content.width(), lines).into_iter().enumerate() {
+                marks.push(text_mark(Key::of(("breakdown context", index)), content.x0, top, h, line, Ink::of(cx).secondary));
+                top += h;
+            }
+            if top > content.y0 {
+                l.context = Some((Rect::new(content.x0, content.y0, content.x1, top), context));
+                top += st.bar_gap;
+            }
+        }
+    }
     let has_bar = !c.level.parts.is_empty();
     let cols = layout::columns(c.size, c.form);
     let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };

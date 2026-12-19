@@ -56,7 +56,7 @@ pub static DATASET: Dataset = Dataset {
     open: |_, facts| fold::lent(NuclearTypes::new(facts), facts, DATASET.inputs),
 };
 
-const MIX_OPTIONS: &[views::OptionSpec] = &[views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1]];
+const MIX_OPTIONS: &[views::OptionSpec] = &[views::common::TOP, views::common::FOLLOW, views::common::COUNTRIES, views::chart::MIX_CHART[0], views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 
 pub static MIX: View = View {
     kind: "nuclear-arsenal",

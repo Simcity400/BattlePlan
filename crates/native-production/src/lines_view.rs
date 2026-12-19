@@ -44,7 +44,7 @@ fn lines_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>,
     let out = b.figure(OUTPUT.key, OUTPUT_HEAD, format(output)).unit("Units").short("Output").priority(3).bars().absent(absent.clone()).id();
     let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(2).bars().absent(absent.clone()).id();
     let ic = b.figure(COST.key, COST.label, format(cost)).unit("IC").optional().bars().absent(absent.clone()).id();
-    let org = b.who(MIO.key, "Industrial Organisation").optional().id();
+    let org = b.who(MIO.key, MIO.label).optional().id();
     let rank = b.figure(PRIORITY.key, PRIORITY.label, format(priority)).optional().absent(absent.clone()).id();
     b.sort(factories, Direction::Descending).media_rows().noun("Line", "Lines");
     for i in 0..t.len() {

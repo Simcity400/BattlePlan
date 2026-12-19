@@ -98,6 +98,10 @@ pub trait Family {
         None
     }
 
+    fn body_heading(_model: &Self::Model) -> Option<&str> {
+        None
+    }
+
     fn foot(model: &Self::Model, state: &Self::State, cx: &Ctx<'_>) -> crate::frame::Foot {
         let _ = (model, state, cx);
         crate::frame::Foot::default()

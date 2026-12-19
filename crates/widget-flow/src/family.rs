@@ -49,10 +49,7 @@ impl Family for Flow {
         for e in events {
             match e {
                 ListEvent::Activate(FlowTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
-                ListEvent::Activate(FlowTarget::Legend(id)) => {
-                    let ids = layout.fixed.legend.as_ref().map(|(_, entries, ..)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
-                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
-                }
+                ListEvent::Activate(FlowTarget::Legend(id)) => intents.push(widget_core::legend_toggle::intent(&model.spec.0.hidden, &id)),
                 ListEvent::Activate(FlowTarget::Node(End::Node(k))) => {
                     if let Some(into) = model.spec.0.drill.as_ref().and_then(|d| d.part(k.as_str())) {
                         intents.push(Intent::Drill(into.clone()));
@@ -165,13 +162,11 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
         FlowTarget::Ribbon(a, b) => {
             let link = plan.links.iter().find(|x| &x.from == a && &x.to == b)?;
             let others = matches!(a, End::Others(_)) || matches!(b, End::Others(_));
-            let (title_text, rows) = match (link.edges.as_slice(), others) {
+            let rows = match (link.edges.as_slice(), others) {
                 ([one], false) => {
                     let e = model.edges.position(one)?;
                     let f = compose_edge(model, cols, e);
-                    let (from, to) = ends_named(model, cols, &f);
-                    let rows = f.tip_rows(model.spec.0.unit.as_deref(), &l.striped_parts);
-                    (title(model, &from.drawn, &to.drawn), rows)
+                    f.tip_rows(model.spec.0.unit.as_deref(), &l.striped_parts)
                 }
                 (edges, _) => {
                     let amounts: Vec<widget_core::Value> = edges.iter().filter_map(|k| model.edges.position(k)).map(|e| crate::facts::amount_of(model, cols, e).clone()).collect();
@@ -183,16 +178,16 @@ pub fn tooltip(model: &FlowModel, l: &FlowLayout, target: &FlowTarget) -> Option
                         let (from, to) = ends_named(model, cols, &f);
                         rows.push(tip(&title(model, &from.drawn, &to.drawn), f.amount.text()));
                     }
-                    let titled = if others { format!("{} {}", edges.len(), crate::facts::PAIRS) } else { title(model, &end_name(model, cols, plan, a), &end_name(model, cols, plan, b)) };
-                    (titled, rows)
+                    rows
                 }
             };
-            let mut tip = card(title_text, rows);
-            if let (End::Node(from), End::Node(to)) = (a, b) {
-                let art = |key| model.nodes.position(key).and_then(|i| model.nodes.cell(i, cols.art).art());
-                tip = tip.pictures(art(from), art(to));
-            }
-            Some(tip)
+            let (End::Node(from), End::Node(to)) = (a, b) else {
+                return Some(card(format!("{} {}", link.edges.len(), crate::facts::PAIRS), rows));
+            };
+            let names = widget_core::tooltip::Pair::new(end_name(model, cols, plan, a), end_name(model, cols, plan, b));
+            let art = |key| model.nodes.position(key).and_then(|i| model.nodes.cell(i, cols.art).art());
+            let tip = card(title(model, &names.from, &names.to), rows).pictures(art(from), art(to));
+            Some(if model.spec.0.joiner.as_ref() == widget_core::tooltip::PAIR { tip.paired(names) } else { tip })
         }
     }
 }

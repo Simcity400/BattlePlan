@@ -110,9 +110,9 @@ pub fn aces_table(options: &Options, state: &State, population: &Population, _: 
     let mut b = TableBuilder::new(hour);
     b.noun("Ace", "Aces").media_rows();
     let ace_col = b.who("ace", "Ace").pinned().id();
-    let country_col = b.flags("country", "Country").id();
-    let wing_col = b.who("wing", "Air Wing").id();
-    let since_col = b.date("since", "Ace Since").id();
+    let country_col = b.flags("country", "Country").short("Flag").id();
+    let wing_col = b.who("wing", "Air Wing").short("Wing").id();
+    let since_col = b.date("since", "Ace Since").short("Since").id();
     b.sort(since_col, Direction::Descending);
 
     if let Some(why) = withheld(population) {

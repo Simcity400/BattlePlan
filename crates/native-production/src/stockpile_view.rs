@@ -47,10 +47,10 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, beside: &Be
     let mut b = TableBuilder::new(hour);
     b.noun("Equipment Type", "Equipment Types");
     let first = b.who("item", "Equipment").pinned().id();
-    let held = b.figure(STORED.key, STORED.label, format(stored)).unit("Units").priority(1).keep().absent(absent.clone()).id();
-    let made = b.figure(PRODUCED.key, PRODUCED.label, format(produced)).unit("Units").priority(3).absent(absent.clone()).id();
+    let made = b.figure(PRODUCED.key, "Output Per Day", format(produced)).short("Output/Day").unit("Units").priority(3).absent(absent.clone()).id();
+    let held = b.figure(STORED.key, STORED.label, format(stored)).short("Held").unit("Units").priority(1).keep().absent(absent.clone()).id();
     let needed = b.figure(NEED.key, NEED.label, format(need)).unit("Units").priority(2).absent(absent.clone()).inapplicable("").id();
-    let left = b.figure_as(BALANCE.key, BALANCE.label, format(balance), Kind::TwoWay).unit("Units").priority(1).keep().absent(absent.clone()).inapplicable("").id();
+    let left = b.figure_as(BALANCE.key, BALANCE.label, format(balance), Kind::TwoWay).short("Net").unit("Units").priority(1).keep().absent(absent.clone()).inapplicable("").id();
     b.sort(left, Direction::Ascending);
     let read = |row: usize, at: usize| t.cell(row, at).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
     for row in 0..t.len() {
@@ -74,7 +74,10 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, beside: &Be
                     (true, None) => who.sub(TextValue::from_option(Some(&id()), Reason::new(NO_NAME).expect("fixed reason"))),
                     (false, _) => who,
                 };
-                let tips = slot.map(|slot| TipLine::text(ORIGIN.label, labels.who(slot).0)).into_iter().collect();
+                let tips = slot.map(|slot| {
+                    let (name, _, art) = labels.who(slot);
+                    TipLine { art, ..TipLine::text(ORIGIN.label, name) }
+                }).into_iter().collect();
                 b.row(key).who(first, who).value(held, read(row, stored)).value(made, read(row, produced)).value(needed, by_type()).value(left, by_type()).parent(parent).tips(tips);
             }
             None => {
@@ -106,7 +109,7 @@ pub static BARS: View = View {
 const STOCK: &str = "stock";
 const SHARE_OF_NEED: &str = "share";
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[(STOCK, STORED.label), (SHARE_OF_NEED, "Surplus Or Shortage, Share Of Need")], default: STOCK } };
-const TIME_OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, views::chart::END_LABELS, views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const TIME_OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, views::chart::END_LABELS, views::chart::LEGEND, views::chart::HIDDEN];
 const STOCK_LOOK: Look = Look { measure: STORED.label, format: Format::Integer, decimals: STORED.decimals, step: true, absent: ABSENT };
 const SHARE_LOOK: Look = Look { measure: "Surplus Or Shortage, Share Of Need", format: Format::Number(NumberFormat { decimals: 1, fixed: false, signed: true, percent: Percent::Points, unit: None }), decimals: SHARE_DECIMALS, step: true, absent: ABSENT };
 const PARTS: Parts = Parts::lines(Names::LabelsOr(&STOCKPILE, &TYPE_NAMES));
@@ -114,7 +117,7 @@ const PARTS: Parts = Parts::lines(Names::LabelsOr(&STOCKPILE, &TYPE_NAMES));
 fn measured(options: &Options, beside: &Beside<'_>) -> (&'static Look, Lines) {
     let lines = Lines::parts(options, beside, &PARTS);
     match options.choice(MEASURE.name) {
-        SHARE_OF_NEED => (&SHARE_LOOK, lines.banded(PartBand { mask: SHARE, value: SHARE })),
+        SHARE_OF_NEED => (&SHARE_LOOK, lines.balance().banded(PartBand { mask: SHARE, value: SHARE })),
         _ => (&STOCK_LOOK, lines.banded(PartBand { mask: SHARE, value: 0 })),
     }
 }

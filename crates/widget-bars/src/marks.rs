@@ -49,6 +49,10 @@ pub fn axis_key(i: usize) -> AxisKey {
 pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
     let spec = &model.spec.0;
     if l.visible.is_empty() {
+        if !spec.hidden.is_empty() && l.legend.is_some() {
+            legend_marks(model, l, cx, out);
+            return;
+        }
         let said = Nothing::of(spec.empty.as_ref(), spec.top.is_some());
         nothing("bars", model.hour, &said, l.body, cx, out);
         return;
@@ -140,6 +144,11 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>,
     out.b.set_clip(ClipId::WIDGET);
     widget_core::frame::row_rail(Key::of(("bars", "rail")), l.body.with_y(l.rows_top, l.rows_top + l.viewport), l.scroll, &l.rows(model), cx, out);
 
+    legend_marks(model, l, cx, out);
+}
+
+fn legend_marks(model: &BarsModel, l: &BarsLayout, cx: &Ctx<'_>, out: &mut Out<BarTarget>) {
+    let spec = &model.spec.0;
     let note = spec.readout_header.as_deref().filter(|_| matches!(spec.form, Form::Race | Form::Shares) && l.geo.show_readout);
     if let Some(band) = l.legend_note {
         out.group(Key::of(("bars", "legend-note-group")), l.chrome, |out| legend(out, Key::of(("bars", "legend-note")), band, &[], note, cx));

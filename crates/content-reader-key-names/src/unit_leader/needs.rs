@@ -12,7 +12,31 @@ pub struct SubUnitNeeds {
     pub dropped: Vec<String>,
 }
 
-impl SubUnitNeeds {
+#[derive(Clone, Debug)]
+pub struct Counter {
+    pub unit: String,
+    pub sprite: String,
+}
+
+pub fn counter_sprites<'a>(unit: &'a str, sprite: &'a str) -> impl Iterator<Item = String> + 'a {
+    let fallback = (!sprite.is_empty() && !sprite.eq_ignore_ascii_case(unit)).then_some(sprite);
+    std::iter::once(unit).chain(fallback).map(|name| format!("GFX_unit_{name}_icon_medium"))
+}
+
+#[derive(Default)]
+pub struct DesignerNeeds {
+    pub requirements: SubUnitNeeds,
+    counters: BTreeMap<String, Vec<Counter>>,
+}
+
+struct Authored {
+    key: String,
+    need: Vec<(String, i64)>,
+    sprite: String,
+    transport: Option<String>,
+}
+
+impl DesignerNeeds {
     pub fn read(layers: &ResolvedLayers, database: &Database) -> io::Result<Self> {
         if let Some(why) = crate::equipment_facts::unproven_unit_definitions(layers) {
             return Err(invalid(why));
@@ -29,7 +53,7 @@ impl SubUnitNeeds {
     }
 
     pub fn from_documents(documents: &[(String, Document)], archetype: impl Fn(&str) -> Option<io::Result<String>>) -> io::Result<Self> {
-        let mut authored: BTreeMap<String, (String, Vec<(String, i64)>)> = BTreeMap::new();
+        let mut authored = BTreeMap::<String, Authored>::new();
         for (shown, document) in documents {
             for root in document.items.iter().filter(|root| root.keyword_is("sub_units")) {
                 for item in root.value.items().unwrap_or_default() {
@@ -42,17 +66,45 @@ impl SubUnitNeeds {
                         need.extend(entries(&field.value).map_err(|error| invalid(format!("{shown}: {error}")))?);
                     }
                     let identity = fold_token(spelling);
-                    let key = authored.get(&identity).map_or_else(|| spelling.to_owned(), |(key, _)| key.clone());
-                    authored.insert(identity, (key, need));
+                    let key = authored.get(&identity).map_or_else(|| spelling.to_owned(), |previous| previous.key.clone());
+                    let scalar = |name: &str| fields.iter().rev().find(|field| field.keyword_is(name)).and_then(|field| field.value.scalar_str()).map(str::to_owned);
+                    authored.insert(identity, Authored {
+                        key,
+                        need,
+                        sprite: scalar("sprite").unwrap_or_default(),
+                        transport: scalar("transport"),
+                    });
                 }
             }
         }
         let mut out = Self::default();
-        for (identity, (key, need)) in authored {
-            let canonical = canonical(&key, &need, &archetype, &mut out.dropped)?;
-            out.needs.insert(identity, canonical);
+        for (identity, unit) in authored {
+            let needs = canonical(&unit.key, &unit.need, &archetype, &mut out.requirements.dropped)?;
+            let kind = match needs.as_slice() {
+                [(name, amount)] if *amount > 0 && unit.need.len() == 1 => Some(name.as_str()),
+                _ => unit.transport.as_deref().filter(|key| needs.iter().any(|(name, n)| name.eq_ignore_ascii_case(key) && *n > 0)),
+            };
+            if let Some(kind) = kind {
+                let counter = Counter { unit: unit.key, sprite: unit.sprite };
+                out.counters.entry(fold_token(kind)).or_default().push(counter);
+            }
+            out.requirements.needs.insert(identity, needs);
         }
         Ok(out)
+    }
+
+    pub fn counters_for(&self, key: &str) -> &[Counter] {
+        self.counters.get(&fold_token(key)).map_or(&[], Vec::as_slice)
+    }
+}
+
+impl SubUnitNeeds {
+    pub fn read(layers: &ResolvedLayers, database: &Database) -> io::Result<Self> {
+        DesignerNeeds::read(layers, database).map(|read| read.requirements)
+    }
+
+    pub fn from_documents(documents: &[(String, Document)], archetype: impl Fn(&str) -> Option<io::Result<String>>) -> io::Result<Self> {
+        DesignerNeeds::from_documents(documents, archetype).map(|read| read.requirements)
     }
 
     pub fn get(&self, key: &str) -> Option<&[(String, i64)]> {

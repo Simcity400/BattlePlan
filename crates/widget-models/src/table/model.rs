@@ -97,6 +97,20 @@ pub enum HeadGroup {
     Parts(Arc<[Part]>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Visibility {
+    Default,
+    Expanded,
+    Manual,
+    Hidden,
+}
+
+impl Visibility {
+    pub fn optional(self) -> bool {
+        matches!(self, Self::Expanded | Self::Manual)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Look {
     pub kind: Kind,
@@ -105,13 +119,13 @@ pub struct Look {
     pub hideable: bool,
     pub sortable: bool,
     pub bars: bool,
-    pub hidden: bool,
-    pub optional: bool,
+    pub visibility: Visibility,
     pub led: bool,
     pub short: Option<Arc<str>>,
     pub widest: Arc<[Arc<str>]>,
     pub unit: Option<Arc<str>>,
     pub tone: Tone,
+    pub balance: bool,
     pub head: Option<HeadGroup>,
     pub narrow: Narrow,
     pub width: Width,
@@ -143,13 +157,13 @@ impl Look {
             hideable: true,
             sortable: kind.sortable(),
             bars: false,
-            hidden: false,
-            optional: false,
+            visibility: Visibility::Default,
             led: false,
             short: None,
             widest: Arc::from([]),
             unit: None,
             tone: Tone::Plain,
+            balance: kind == Kind::TwoWay,
             head: None,
             narrow: Narrow::Keep,
             width: Width::Auto,
@@ -335,13 +349,7 @@ impl Default for TableSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TipTone {
-    Default,
-    Positive,
-    Negative,
-    Muted,
-}
+pub use widget_data::tooltip::Tone as TipTone;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TipFigure {
@@ -530,6 +538,7 @@ pub struct Figure {
     pub art: Option<Art>,
     pub split: Arc<[Segment]>,
     pub tips: Arc<[TipLine]>,
+    pub tip_label: Option<Arc<str>>,
     pub alert: bool,
     pub strong: bool,
     pub note_tone: Tone,
@@ -582,6 +591,7 @@ impl Figure {
             art: None,
             split: Arc::from([]),
             tips: Arc::from([]),
+            tip_label: None,
             alert: false,
             strong: false,
             note_tone: Tone::Plain,
@@ -709,6 +719,7 @@ pub struct Icon {
     pub art: Art,
     pub name: Text,
     pub count: Option<u32>,
+    pub detail: Option<TextValue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1084,9 +1095,12 @@ impl TableModel {
 
     pub fn constant(&self, column: usize) -> Option<usize> {
         let look = self.look(column);
+        if look.visibility == Visibility::Manual {
+            return None;
+        }
         let worded = matches!(look.kind, Kind::Text | Kind::Who | Kind::Date | Kind::Status | Kind::Pair | Kind::Flags);
         let counted = matches!(look.kind, Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share);
-        if column == INFO + 1 || look.pinned || !(worded || counted) {
+        if column == INFO + 1 || look.pinned || (look.kind == Kind::Flags && look.led && !look.hideable) || !(worded || counted) {
             return None;
         }
         let zero = |cell: &TableCell| cell.value().is_some_and(Value::is_zero);

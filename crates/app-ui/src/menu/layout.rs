@@ -108,14 +108,20 @@ impl Text<'_> {
         self.measure.width(text, &self.tokens.type_scale.get(role)).ceil()
     }
 
-    pub fn wrap(&self, text: &str, role: TypeRole, max_width: f32, most: usize) -> Vec<String> {
+    pub fn wrap(&self, text: &str, role: TypeRole, max_width: f32, most: usize, counts: bool) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         for paragraph in text.split('\n') {
             let mut line = String::new();
-            for word in paragraph.split_whitespace() {
-                let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            let mut words = paragraph.split_whitespace().peekable();
+            while let Some(word) = words.next() {
+                let mut candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+                if counts && let Some(count) = words.next_if(|part| part.starts_with('×')) {
+                    candidate.push(' ');
+                    candidate.push_str(count);
+                }
                 if !line.is_empty() && self.width(&candidate, role) > max_width {
-                    lines.push(std::mem::replace(&mut line, word.to_owned()));
+                    let next = candidate.split_off(line.len() + 1);
+                    lines.push(std::mem::replace(&mut line, next));
                 } else {
                     line = candidate;
                 }
@@ -171,18 +177,19 @@ impl Text<'_> {
     fn size(&self, text: &str, role: TypeRole, lines: Lines, known: Size<Option<f32>>, available: Size<AvailableSpace>, wrap_at: f32) -> Size<f32> {
         let full = self.width(text, role);
         let line = self.line_height(role);
+        let wraps = matches!(lines, Lines::Wrap(_)) || matches!(lines, Lines::Counts(n, _) if n > 1);
         let room = match available.width {
             AvailableSpace::Definite(w) => w,
             AvailableSpace::MinContent if lines == Lines::Path => 0.0,
-            AvailableSpace::MinContent if matches!(lines, Lines::Wrap(_)) => text.split_whitespace().map(|word| self.width(word, role)).fold(0.0, f32::max),
-            AvailableSpace::MaxContent if matches!(lines, Lines::Wrap(_)) && wrap_at > 0.0 => full.min(wrap_at),
+            AvailableSpace::MinContent if wraps => text.split_whitespace().map(|word| self.width(word, role)).fold(0.0, f32::max),
+            AvailableSpace::MaxContent if wraps && wrap_at > 0.0 => full.min(wrap_at),
             AvailableSpace::MinContent | AvailableSpace::MaxContent => full,
         };
         let width = known.width.unwrap_or_else(|| full.min(room.max(0.0)));
         let height = match lines {
             Lines::One => line,
             Lines::Path => self.path_lines(text, role, width.max(1.0)).len() as f32 * line,
-            Lines::Wrap(most) => self.wrap(text, role, width.max(1.0), most.max(1)).len().max(1) as f32 * line,
+            Lines::Wrap(most) | Lines::Counts(most, _) => self.wrap(text, role, width.max(1.0), most.max(1), matches!(lines, Lines::Counts(..))).len().max(1) as f32 * line,
         };
         Size { width, height: known.height.unwrap_or(height) }
     }

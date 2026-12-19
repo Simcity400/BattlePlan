@@ -494,7 +494,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
             |&i| {
                 cell(t, i, cols.figure).text().map_or(0.0, |_| {
                     let Some(f) = crate::facts::figure_shown(t, &cols, i, heads.get(i).cloned().flatten().is_some()) else { return 0.0 };
-                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) }
+                    if f.look.is_missing() { 0.0 } else { cx.text.width(&f.drawn, &fig_style) }
                 })
             },
         )
@@ -741,10 +741,26 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
     let before = prior.map(|p| &p.head);
     let parts = if profiled.is_some() {
         profile_parts(model, body, cx)
-    } else if !spec.heroes.is_empty() && spec.heroes.iter().all(|h| matches!(h.look, HeroLook::Reading(_))) {
-        let row_h = cx.styles.table.row_height.comfortable;
-        let height = row_h * spec.heroes.len() as f32;
-        let heroes = (0..spec.heroes.len()).map(|i| Rect::from_size(left, i as f32 * row_h, right - left, row_h)).collect();
+    } else if let Some((first, readings)) = spec.heroes.split_first()
+        && matches!(first.look, HeroLook::Figure) && !readings.is_empty() && readings.iter().all(|h| matches!(h.look, HeroLook::Reading(_)))
+    {
+        let count = readings.len();
+        let width = right - left;
+        let primary = st.hero_figure_y + f32::midpoint(cx.ty(st.hero_font).line_height, 0.0) + st.hero_gap;
+        let minimum = readings.iter().map(|h| {
+            let value = hero(spec, &model.head, h);
+            let label = cx.text.width(value.label, &cx.ty(st.label_font));
+            let number = cx.text.width(&value.value.text().drawn, &cx.ty(cx.styles.table.figure_font));
+            label.max(number) + st.gap
+        }).fold(1.0, f32::max);
+        let columns = ((width / minimum).floor() as usize).clamp(1, count);
+        let row = cx.ty(st.label_font).line_height + cx.ty(cx.styles.table.figure_font).line_height + st.gap;
+        let height = primary + row * count.div_ceil(columns) as f32;
+        let mut heroes = vec![Rect::from_size(left, 0.0, width, primary)];
+        for i in 0..count {
+            let w = width / columns as f32;
+            heroes.push(Rect::from_size(left + (i % columns) as f32 * w, primary + (i / columns) as f32 * row, w, row));
+        }
         HeadParts { height, profile: None, meter: None, heroes, narrow: false, portrait: (0.0, 0.0) }
     } else {
         let flag = crate::facts::flag_of(&model.head).filter(|_| right - left >= st.flag_column);

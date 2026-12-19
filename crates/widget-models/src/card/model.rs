@@ -61,7 +61,7 @@ pub mod tip {
     pub const VALUE: &str = "value";
     pub const TONE: &str = "tone";
     pub const HERO: &str = "hero:";
-    pub const TONES: &[widget_data::Tone] = &[widget_data::Tone::Default, widget_data::Tone::Positive, widget_data::Tone::Negative, widget_data::Tone::Muted];
+    pub const TONES: &[widget_data::Tone] = &[widget_data::Tone::Default, widget_data::Tone::Positive, widget_data::Tone::Negative, widget_data::Tone::Muted, widget_data::Tone::Accent, widget_data::Tone::Warning];
 
     pub fn hero(key: &str) -> String {
         format!("{HERO}{key}")

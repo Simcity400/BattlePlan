@@ -166,7 +166,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "widgets.rank_changes", section: Section::Widgets, title: "Rank Changes", keywords: "triangles rankings race tables widgets" },
     SettingEntry { id: "widgets.row_height", section: Section::Widgets, title: "Row Height", keywords: "tables compact comfortable density widgets" },
     SettingEntry { id: "widgets.bars", section: Section::Widgets, title: "Bars Behind Figures", keywords: "tables columns sorted widgets" },
-    SettingEntry { id: "widgets.legend", section: Section::Widgets, title: "Legend", keywords: "charts key top bottom side widgets" },
+    SettingEntry { id: "widgets.legend", section: Section::Widgets, title: "Legend Position", keywords: "charts key top bottom side right widgets" },
     SettingEntry { id: "widgets.end_labels", section: Section::Widgets, title: "End Labels", keywords: "charts lines names widgets" },
     SettingEntry { id: "widgets.bar_labels", section: Section::Widgets, title: "Labels On Bars And Rings", keywords: "charts bars rings parts values widgets" },
     SettingEntry { id: "widgets.area", section: Section::Widgets, title: "Area Fill", keywords: "charts lines shading widgets" },

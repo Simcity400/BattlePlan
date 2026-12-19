@@ -121,7 +121,7 @@ const MIX_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRI
 const MIX_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES, MIX_SHOWN, views::chart::MIX_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 const TABLE_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, PERIOD, TOP, FOLLOW, COUNTRIES];
 const TABLE_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, PERIOD, TOP, FOLLOW, COUNTRIES];
-const LINES_CHART: [OptionSpec; 8] = [views::chart::WINDOW, views::chart::END_LABELS, views::chart::LOG, views::chart::AXIS, views::chart::AXIS_FROM, views::chart::AXIS_TO, views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const LINES_CHART: [OptionSpec; 8] = [views::chart::WINDOW, views::chart::END_LABELS, views::chart::LOG, views::chart::AXIS, views::chart::AXIS_FROM, views::chart::AXIS_TO, views::chart::LEGEND, views::chart::HIDDEN];
 pub static TYPE_CHOICES: Choices = Choices { dataset: &TYPES, key: crate::produced_types::TOKEN.key, label: dataset::NAME.key, art: Some(dataset::ART.key), group: Some(dataset::categories::CATEGORY.key), choose: "Choose An Equipment Type", find: "Find An Equipment Type", every: None, unset: Unset::Choose };
 pub static SHIP_TYPE_CHOICES: Choices = Choices { choose: "Choose A Ship Type", find: "Find A Ship Type", ..TYPE_CHOICES };
 pub const TYPE_OPTION: OptionSpec = OptionSpec { name: "type", label: "Equipment Type", kind: OptionKind::Row(&TYPE_CHOICES) };
@@ -446,7 +446,7 @@ fn bars(w: &'static Widget, mix: bool, options: &Options, state: &State, populat
     with_drill(model, &r, &keys)
 }
 
-const WORLD_SHARE: &str = "Share Of The World";
+const WORLD_SHARE: &str = "World Share";
 const AVERAGE_COST: &str = "Average Production Cost";
 const HOVER_FACTS: [&str; 4] = ["share", "other", "per-unit", "main"];
 const SAID: &str = "said";

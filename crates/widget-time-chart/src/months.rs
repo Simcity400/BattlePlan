@@ -300,7 +300,7 @@ pub const TOO_LARGE: &str = "The months' figures are too large to add together";
 pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> Option<widget_core::frame::Total> {
     model.spec().months?;
     let (a, z) = shown_for(Columns::of(model, drill), months_shown(model, window));
-    let keys: Vec<RowKey> = model.keys().filter(|key| !model.hidden(key)).cloned().collect();
+    let keys: Vec<RowKey> = model.visible_keys().cloned().collect();
     let colours = vec![(Color::TRANSPARENT, 1.0); keys.len()];
     let mut sum = Value::Zero;
     let mut short = false;
@@ -333,7 +333,7 @@ pub fn total(model: &TimeChartModel, drill: Option<i32>, window: (f32, f32)) -> 
 }
 
 pub fn columns(model: &TimeChartModel, (a, z): (i32, i32), colours: &[(Color, f32)], kept: Option<(Vec<MonthCol>, i32)>) -> Vec<MonthCol> {
-    let keys: Vec<RowKey> = model.keys().cloned().collect();
+    let keys: Vec<RowKey> = model.visible_keys().cloned().collect();
     let (mut kept, through) = kept.unwrap_or_default();
     kept.retain(|c| (a..=z).contains(&c.month));
     let mut kept = kept.into_iter().peekable();
@@ -384,7 +384,7 @@ fn year_of(months: &[MonthCol], keys: &[RowKey], colours: &[(Color, f32)], head:
 }
 
 pub fn years(model: &TimeChartModel, months: &[MonthCol], colours: &[(Color, f32)], before: &[MonthCol]) -> Vec<MonthCol> {
-    let keys: Vec<RowKey> = model.keys().cloned().collect();
+    let keys: Vec<RowKey> = model.visible_keys().cloned().collect();
     months
         .chunk_by(|a, b| a.year() == b.year())
         .map(|group| {

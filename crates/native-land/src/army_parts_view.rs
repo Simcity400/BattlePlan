@@ -9,7 +9,7 @@ pub const MEASURE: OptionSpec = OptionSpec { kind: OptionKind::Measure { choices
 
 const CHART: [OptionSpec; 6] = views::chart::area_counts(views::chart::COUNT);
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, COUNT_FOR, CHART[0], CHART[1], CHART[2], CHART[3], CHART[4], CHART[5], views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, MEASURE, COUNT_FOR, CHART[0], CHART[1], CHART[2], CHART[3], CHART[4], CHART[5], views::chart::LEGEND, views::chart::HIDDEN];
 
 const READS: &[Read] = &[READ, HOLDERS, READ];
 

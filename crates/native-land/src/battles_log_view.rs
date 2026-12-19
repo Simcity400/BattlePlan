@@ -138,8 +138,8 @@ pub fn battles_log_table(options: &Options, page: &Page, beside: &Beside<'_>, ho
     let province = t.text("province", "Province").id();
     let attackers = t.flags("attackers", ATTACKERS).id();
     let defenders = t.flags("defenders", DEFENDERS).id();
-    let casualties = t.pair("casualties", "Casualties", Format::Integer, ("Attacker", "Defender")).id();
-    let ic = t.pair("ic", "IC Lost", Format::Decimal1, ("Attacker", "Defender")).id();
+    let casualties = t.pair("casualties", "Casualties", Format::Integer, ("Attacker", "Defender")).tone(Tone::Negative).id();
+    let ic = t.pair("ic", "IC Lost", Format::Decimal1, ("Attacker", "Defender")).tone(Tone::Negative).id();
     let divisions = t.pair("divisions", "Divisions", Format::Integer, ("Attacker", "Defender")).id();
     let result = t.status("result", "Result").keep().widest(&[WON, LOST]).id();
     t.title(BATTLES_LOG.title);

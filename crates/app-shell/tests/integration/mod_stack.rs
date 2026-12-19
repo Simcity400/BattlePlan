@@ -49,4 +49,13 @@ fn a_recording_made_through_a_mod_names_what_only_the_mod_defines_lists_the_mod_
 
     std::fs::remove_dir_all(root.0.join("game")).expect("the synthetic installation and its mod are removed");
     assert_eq!(names(&root.0, &recording), named, "the recording names its countries from the facts it carries, not from the installation");
+
+    let opened = app_shell::native::Native::open(&recording, app_shell::native::campaign(&recording).unwrap(), &Default::default()).unwrap();
+    let facts = opened.native.facts(opened.recording.branches[0].id).unwrap();
+    let icon = |key, tag| facts.definitions.equipment_type_icon(key, Some(tag)).unwrap();
+    assert_eq!(icon("zz_walker_chassis", "ZZB").as_deref(), Some("GFX_unit_zz_assault_icon_medium"));
+    assert_eq!(icon("zz_tender_kit", "ZZB").as_deref(), Some("GFX_unit_zz_supplies_icon_medium"));
+    assert_eq!(icon("zz_wing", "ZZB"), None, "a category never borrows the picture of an individual design");
+    assert_eq!(icon("zz_kit", "ZZB").as_deref(), Some("GFX_archetype_zz_kit_medium"));
+    assert_eq!(icon("zz_kit", "ZZA").as_deref(), Some("GFX_ZZA_zz_kit_medium"));
 }

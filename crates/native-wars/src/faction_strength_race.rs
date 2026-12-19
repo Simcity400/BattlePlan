@@ -46,7 +46,7 @@ pub static FACTION_CHOICES: Choices = Choices { dataset: &FACTION_NAMES, key: cr
 
 pub const FACTIONS: OptionSpec = OptionSpec { name: "factions", label: "Factions", kind: OptionKind::Rows(&FACTION_CHOICES) };
 
-pub const OPTIONS: &[OptionSpec] = &[FACTIONS, MEASURE, COUNT, TERRITORY_MEASURE, RULE];
+pub const OPTIONS: &[OptionSpec] = &[FACTIONS, MEASURE, COUNT, TERRITORY_MEASURE, RULE, views::chart::HIDDEN];
 
 pub fn chosen_factions(options: &Options) -> Option<std::collections::BTreeSet<u64>> {
     let keys = options.rows(FACTIONS.name);

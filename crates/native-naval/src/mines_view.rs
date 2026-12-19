@@ -6,7 +6,7 @@ use dataset::rows::reason;
 use views::common::COUNTRIES;
 use views::series::{LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, View};
-use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Readout, Who};
+use widget_models::bars::{BarsBuilder, BarsModel, PartSpec, Who, col};
 use widget_data::model::{Cell, Paint, Valid};
 use widget_data::{Fixed, Text, TextValue, Value};
 
@@ -23,7 +23,7 @@ pub const ORDER: OptionSpec = OptionSpec {
 };
 
 pub const READS: &[Read] = &[Read { dataset: &MINES, params: &[] }, LABELS, Read { dataset: &SEA_REGIONS, params: &[] }];
-pub const OPTIONS: &[OptionSpec] = &[ORDER, COUNTRIES, PICKED_SEA_REGIONS];
+pub const OPTIONS: &[OptionSpec] = &[ORDER, COUNTRIES, PICKED_SEA_REGIONS, views::chart::LEGEND, views::chart::HIDDEN];
 const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so mine owners cannot be named.";
 const UNRANKED_WHY: &str = "One or more sea regions have unrecorded mine totals at this hour.";
 const TOTAL_MISSING: &str = "Mine total was not recorded for this sea region";
@@ -61,10 +61,8 @@ struct MineEntry {
     region: u32,
     name: TextValue,
     sort_name: String,
-    sort_total: Option<Fixed>,
     whole: Value,
     parts: Vec<(Arc<str>, Value)>,
-    readout: TextValue,
 }
 
 pub fn project(options: &Options, state: &State, _population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
@@ -121,7 +119,6 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     }
 
     let mut entries: Vec<MineEntry> = Vec::with_capacity(state.table.len());
-    let mut unranked = false;
     let filtered = wanted_slots.is_some();
 
     for row_idx in 0..state.table.len() {
@@ -189,12 +186,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
             }
         };
 
-        let sort_total = whole.measured();
-        if sort_total.is_none() {
-            unranked = true;
-        }
-        let readout = mines_readout(&whole);
-        entries.push(MineEntry { region, name, sort_name, sort_total, whole, parts: row_parts, readout });
+        entries.push(MineEntry { region, name, sort_name, whole, parts: row_parts });
     }
 
     let by_name = options.choice(ORDER.name) == "name";
@@ -206,41 +198,50 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
                 .then_with(|| a.sort_name.cmp(&b.sort_name))
                 .then_with(|| a.region.cmp(&b.region))
         });
-    } else {
-        entries.sort_by(|a, b| {
-            a.sort_total
-                .is_none()
-                .cmp(&b.sort_total.is_none())
-                .then_with(|| b.sort_total.cmp(&a.sort_total))
-                .then_with(|| a.region.cmp(&b.region))
-        });
     }
 
     let zero_parts: Vec<(Arc<str>, Value)> = part_cols.iter().map(|(_, _, key)| (Arc::clone(key), Value::Zero)).collect();
-    pin_first(&mut entries, &picked(options), None, |entry| entry.region, |region| {
+    let pinned = picked(options);
+    pin_first(&mut entries, &pinned, None, |entry| entry.region, |region| {
         let name = sea_region_label(beside, region).unwrap_or_else(|| partial_region_name(region, PICKED_NAME_ABSENT));
-        MineEntry { region, sort_name: String::new(), name, sort_total: Some(Fixed::ZERO), whole: Value::Zero, parts: zero_parts.clone(), readout: mines_readout(&Value::Zero) }
+        MineEntry { region, sort_name: String::new(), name, whole: Value::Zero, parts: zero_parts.clone() }
     });
 
     let mut b = BarsBuilder::shares(hour, "Mines", mines_format(), &part_specs);
-    b.unit("Mines");
+    b.unit("Mines").legend(views::chart::legend_at(options)).hidden(options.rows(views::chart::HIDDEN.name));
     if entries.is_empty() {
         b.empty(NO_MINEFIELDS);
     }
-    if unranked && !by_name {
-        b.unranked(UNRANKED_WHY);
-    }
-
-    let mut seen_keys = BTreeMap::new();
+    let mut regions = BTreeMap::new();
     for entry in entries {
         let key = entry.region.to_string();
-        if seen_keys.insert(entry.region, ()).is_some() {
-            continue;
+        let pin = pinned.iter().position(|&id| id == entry.region).unwrap_or(usize::MAX);
+        if regions.insert(key.clone(), (pin, entry.region)).is_none() {
+            b.share_row(&key, Who::unpainted(entry.name), entry.whole, entry.parts);
         }
-        b.share_row(&key, Who::unpainted(entry.name), entry.whole, entry.parts)
-            .readout(Readout::of(entry.readout));
     }
-    b.build().map_err(views::not_built)
+    let mut model = b.finish().map_err(views::not_built)?;
+    let rows = &mut model.rows;
+    let whole = rows.column(col::WHOLE).expect("shares have totals");
+    let readout = rows.column(col::READOUT).expect("shares have readouts");
+    let mut unranked = false;
+    for i in 0..rows.len() {
+        let total = value_cell(rows.cell(i, whole), TOTAL_MISSING);
+        unranked |= total.measured().is_none();
+        rows.set(i, readout, Cell::Text(mines_readout(&total)));
+    }
+    if !by_name {
+        let rank = |row: &widget_data::model::Row| {
+            let (pin, region) = regions[row.key.as_str()];
+            let total = row.cells[whole].value().and_then(Value::measured);
+            (pin, std::cmp::Reverse(total), region)
+        };
+        rows.sort_by(|a, b| rank(a).cmp(&rank(b)));
+        if unranked {
+            model.spec.0.unranked = Some(UNRANKED_WHY.into());
+        }
+    }
+    Valid::new(model).map_err(views::not_built)
 }
 
 pub static MINEFIELDS: View = View {

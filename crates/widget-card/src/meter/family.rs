@@ -107,13 +107,13 @@ pub fn tooltip(model: &MeterModel, l: &MeterLayout, target: &MeterTarget) -> Opt
             rows.insert(0, TipRow::of(label, f));
         }
     }
-    let title = match (name, pair) {
-        (Some(n), Some(p)) => format!("{} \u{2192} {}", n.drawn, p.drawn),
-        (n, p) => n.or(p).map(|f| f.drawn).unwrap_or_default(),
+    let tip = |title| Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture);
+    let tip = match (name, pair) {
+        (Some(n), Some(p)) => tip(String::new()).paired(widget_core::tooltip::Pair::new(n.drawn, p.drawn)),
+        (n, p) => tip(n.or(p).map(|f| f.drawn).unwrap_or_default()),
     };
-    let sub = facts.sub.map(|s| text_of(s, "Detail").spoken);
+    let tip = tip.sub(facts.sub.map(|s| text_of(s, "Detail").spoken));
     let seen = l.placed(target.row()).map(|p| p.row.said.clone().at(model.hour));
-    let tip = Tooltip::new(title, Some(model.hour), rows, l.row_rect(i)).pictures(facts.picture, facts.pair_picture).sub(sub);
     Some(match seen {
         Some(seen) => tip.beyond(&seen),
         None => tip,

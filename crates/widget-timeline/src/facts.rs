@@ -322,6 +322,9 @@ impl RunFacts<'_> {
     }
 
     pub fn span(&self) -> String {
+        if self.since == Since::By && self.shape == Shape::Bar && self.ongoing() {
+            return format!("Started by {}", format_day(self.start));
+        }
         span_said(self.start, match self.shape {
             Shape::Event => Some(self.start),
             Shape::Bar => self.end,
@@ -381,7 +384,7 @@ impl RunFacts<'_> {
                 rows.push(TipRow::new(DURATION, TipValue::Text(widget_core::date::lasted(end.saturating_sub(self.start)))));
             }
             Shape::Bar => {
-                if !exact(&began_value, &began) {
+                if !exact(&began_value, &began) && !(self.ongoing() && self.since == Since::By) {
                     rows.push(TipRow::of(STARTED, &began));
                 }
                 if !self.ongoing() && !exact(&ended_value, &ended) {

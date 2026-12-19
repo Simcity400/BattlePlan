@@ -105,7 +105,7 @@ fn date_label(hour: i32, yearly: bool) -> String {
 pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'_>, before: Option<ChartLayout>, jump: bool) -> ChartLayout {
     let st = &cx.styles.time_chart;
     let spec = model.spec();
-    let totals: Vec<RowKey> = model.keys().filter(|k| model.role(k) != Role::Part && model.role(k) != Role::Tail).cloned().collect();
+    let totals: Vec<RowKey> = model.visible_keys().filter(|k| model.role(k) != Role::Part && model.role(k) != Role::Tail).cloned().collect();
     let paints = Paints::of(model, cx);
     let layers = layers_of(model, &paints, &totals, usize::try_from(st.part_count).unwrap_or(usize::MAX), cx);
     let entries: Vec<LegendEntry> = layers.iter().map(|(l, _)| LegendEntry::new(l.name.clone(), l.colour).toggles(Arc::from(l.name.as_str()), &spec.hidden)).collect();
@@ -253,6 +253,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
     let target = (0.0, top);
     let domain = Domain { key: axis_key(), target, data: Tween::from((0.0, most.max(0.0))) };
     ChartLayout {
+        headline: None,
         body,
         plot,
         small: true,

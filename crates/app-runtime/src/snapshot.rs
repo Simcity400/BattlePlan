@@ -117,7 +117,7 @@ pub fn snapshot(shell: &Shell) -> Value {
         "dashboard": { "sources": sources, "area": [area.x0, area.y0, area.x1, area.y1], "arranged": shell.dashboard.arranged, "placed": shell.dashboard.placed, "generation": shell.dashboard.generation(), "turning": shell.dashboard.turn_counts(), "dropped": shell.dashboard.dropped, "delivered": shell.dashboard.delivered, "visible": shell.visible_widgets(), "widgets": widgets, "stats": { "requests": shell.dashboard.stats.requests, "models": shell.dashboard.stats.models, "rebuilt": shell.dashboard.stats.rebuilt, "patchBytes": shell.dashboard.stats.patch_bytes } },
         "failedSeen": shell.dashboard.failed,
         "flags": { "loaded": shell.art.loaded, "held": shell.art.held(), "released": shell.art.released, "placeholders": shell.art.placeholders, "cpuNs": shell.art.cpu_ns, "reasons": shell.art.reasons, "fallbacks": shell.art.fallbacks, "headerShield": shell.header_shield.snapshot() },
-        "tooltips": shell.dashboard.tooltips().iter().map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
+        "tooltips": shell.dashboard.tooltips().iter().filter(|(_, tip)| tip.adds()).map(|(at, tip)| json!({ "widget": at, "title": tip.title, "rows": tip.rows.iter().map(|row| json!({ "label": row.label, "value": format!("{:?}", row.value) })).collect::<Vec<_>>() })).collect::<Vec<_>>(),
         "intents": shell.intents,
         "keysGiven": shell.keys_given(),
         "focus": format!("{:?}", app.input().focus()),

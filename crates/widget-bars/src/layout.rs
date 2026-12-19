@@ -523,6 +523,7 @@ fn axes_of(marks: &[Mark]) -> u32 {
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Geo {
+    pub share_detail: bool,
     pub left: f32,
     pub right: f32,
     pub rank_x: f32,
@@ -1133,7 +1134,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let mut drawn = drawn_rows(t, &cols, spec.top, followed);
     let keyed_race = form == Form::Race && !cols.every.is_empty() && spec.unsplit.is_none() && !spec.own_parts;
     let keyed_parts = matches!(form, Form::Shares | Form::Stacked) && !spec.own_parts || keyed_race;
-    let keyed = keyed_parts || form == Form::StackedPair;
+    let keyed = keyed_parts || form == Form::StackedPair || spec.pair_legend.is_some();
     let legend_at = if keyed { spec.legend.shown(widget_core::paint::wide(body, cx)) } else { LegendAt::Top };
     let side = keyed && legend_at == LegendAt::Side;
     let on_top = keyed && legend_at != LegendAt::Bottom;
@@ -1166,7 +1167,13 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let caption_text = has_caption.then(|| prior.as_mut().and_then(|p| p.caption_text.take()).unwrap_or_else(|| caption_text(spec, caption_width, cx)));
     let caption_lines = caption_text.as_ref().map_or(1, CaptionText::lines) as f32;
     let caption_h = if headed { st.head_height } else if has_caption { st.caption_height * caption_lines } else { 0.0 };
-    let legend_entries: Vec<LegendEntry> = if form == Form::StackedPair {
+    let legend_entries: Vec<LegendEntry> = if let Some(pair) = spec.pair_legend {
+        pair.into_iter().zip([Pattern::Solid, Pattern::Outlined]).map(|((id, label), pattern)| {
+            let entry = LegendEntry::new(label, cx.ink(st.primary_ink)).toggles(Arc::from(id), &spec.hidden);
+            let pattern = if form == Form::Race && !entry.hidden { Pattern::Solid } else { pattern };
+            LegendEntry { pattern, ..entry }
+        }).collect()
+    } else if form == Form::StackedPair {
         [(&spec.right_header, Pattern::Solid), (&spec.left_header, Pattern::Outlined)]
             .into_iter()
             .filter_map(|(label, pattern)| Some(LegendEntry { pattern, ..LegendEntry::new(label.as_deref()?, cx.ink(st.primary_ink)) }))
@@ -1189,8 +1196,15 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     } else {
         Vec::new()
     };
-    let note = spec.readout_header.as_deref().filter(|_| (keyed_race || keyed_parts && form == Form::Shares) && w >= st.readout_narrow_below);
+    let note = spec.readout_header.as_deref().filter(|_| !geo.share_detail && (keyed_race || keyed_parts && form == Form::Shares) && w >= st.readout_narrow_below);
     let fold_lines = widget_core::paint::legend_lines(if side { LegendAt::Side } else { LegendAt::Top }, if side { h - st.pad_top - st.pad_bottom } else { h }, cx);
+    let fold_lines = if keyed_race && !side && h >= cx.styles.legend.wrap_min_height {
+        let rows = drawn.len().min(st.axis_min_rows_count as usize);
+        let remaining = h - rows as f32 * st.row_height - st.pad_top - st.pad_bottom - caption_h;
+        fold_lines.max((remaining / cx.styles.legend.row_height).floor() as usize)
+    } else {
+        fold_lines
+    };
     let band_w = caption_width;
     let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, widget_core::paint::Fold { lines: fold_lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, if side { None } else { note }, legend_at, cx);
     let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
@@ -1206,7 +1220,13 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
         let width = |text: &str| cx.text.width(text, &name_style);
         drawn.is_some_and(|name| width(&name) > geo.name_w && name.split_whitespace().next().is_some_and(|word| width(word) <= geo.name_w))
     };
-    let height_of = |geo: &Geo, i: usize, row_h: f32| if is_section(t, &cols, i) { st.section_height } else if wraps(geo, i) { wrapped - st.row_height + row_h } else { row_h };
+    let height_of = |geo: &Geo, i: usize, row_h: f32| {
+        if is_section(t, &cols, i) {
+            return st.section_height;
+        }
+        let title = if wraps(geo, i) { wrapped - st.row_height + row_h } else { row_h };
+        if geo.share_detail { title + st.row_height } else { title }
+    };
     let rows_h: f32 = drawn.iter().map(|&i| height_of(&geo, i, st.row_height)).sum();
     let room_beside = |axis_h: f32| h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_h;
     let unit_h = if form == Form::Race && spec.unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
@@ -1214,7 +1234,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let want_axis = match spec.axis {
         AxisChoice::On => true,
         AxisChoice::Off => false,
-        AxisChoice::Auto => form == Form::Race,
+        AxisChoice::Auto => form == Form::Race && (!keyed_race || rows_h <= room_beside(axis_full)),
     } && w >= st.axis_min_width
         && (rows_h <= room_beside(axis_full) || room_beside(axis_full) >= st.row_height * st.axis_min_rows_count as f32);
     let axis_h = if want_axis { axis_full } else { 0.0 };
@@ -1652,7 +1672,7 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
                 let room = g.readout_w - cx.styles.table.sort_arrow_width;
                 let fits = |label: &str| cx.text.width(label, &cx.ty(cx.styles.bars.head_font)) <= room;
                 let said = [named.as_str(), crate::ratio::RATIO].into_iter().find(|label| fits(label));
-                row.place(Some(Head::Ratio), said, &named, span, true, None, false);
+                row.place(Some(Head::Ratio), said, &named, span, false, None, false);
             }
         }
         Form::Net => {
@@ -1664,22 +1684,22 @@ fn heads(model: &BarsModel, cols: &Cols, state: &BarsState, rect: Rect, g: &Geo,
                 let style = cx.ty(cx.styles.bars.head_font);
                 let gap = cx.styles.bars.name_gap;
                 let after = row.out.last().and_then(|h| h.text.as_ref().map(|t| h.x + t.width + gap)).unwrap_or(g.plot_left);
-                let before = net.as_deref().map_or(g.plot_right, |n| g.readout_x + g.readout_w - cx.text.width(n, &style) - gap);
+                let before = g.readout_x - gap;
                 let (from, to) = (after.min(g.plot_left), before.max(g.plot_right));
                 let tried: &[&str] = if g.short { &[short] } else { &[full, short] };
                 let said = tried.iter().copied().find(|s| cx.text.width(s, &style) <= to - from);
                 let shaped = said.map_or_else(|| cx.shape("", cx.styles.bars.head_font, Some(0.0)), |s| cx.shape(s, cx.styles.bars.head_font, None));
-                let x = (f32::midpoint(g.plot_left, g.plot_right) - f32::midpoint(shaped.width, 0.0)).clamp(from, (to - shaped.width).max(from)).round();
+                let x = g.plot_left.min(to - shaped.width).max(from).round();
                 row.out.push(HeadPlace { head: None, text: Some(shaped), x, swatch: None, arrow: None, cue: None, ink: row.ink(None), rect: Rect::new(g.plot_left, rect.y0, g.plot_right, rect.y1), name: full.to_string(), whole: said == Some(&**full) });
             }
             if let Some(net) = net {
-                row.place(None, Some(&net), &net, (g.readout_x, g.readout_x + g.readout_w), true, None, false);
+                row.place(None, Some(&net), &net, (g.readout_x, g.readout_x + g.readout_w), false, None, false);
             }
             if g.show_pair {
                 let col_w = f32::midpoint(g.pair_w - cx.styles.bars.net_gap, 0.0);
                 for (c, x0) in [(cols.inflow, g.pair_x), (cols.outflow, g.pair_x + g.pair_w - col_w)] {
                     if let Some(l) = label(c) {
-                        row.place(None, Some(&l), &l, (x0, x0 + col_w), true, None, false);
+                        row.place(None, Some(&l), &l, (x0, x0 + col_w), false, None, false);
                     }
                 }
             }
@@ -1820,7 +1840,8 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let paired = spec.form == Form::Race && rows.iter().copied().any(|i| cell(t, i, cols.opp_art).art().is_some());
     let media_w = if paired { media_w + st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + st.flag_w } else { media_w };
     let media_gap = if media { st.flag_gap } else { 0.0 };
-    let media_x = left + rank_w;
+    let media_inset = if media { st.selected_edge + cx.space(scene_style::SpaceRole::Xs) } else { 0.0 };
+    let media_x = left + rank_w.max(media_inset);
     let name_x = media_x + media_w + media_gap;
     let after_name = |width: f32, gap: f32| if width > 0.0 { name_x + width + gap } else { name_x };
     let any_readout = cols.readout.is_some_and(|c| rows.iter().copied().any(|i| !matches!(t.cell(i, c), Cell::Empty)));
@@ -1910,9 +1931,11 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             let narrow = w < st.share_narrow_below;
             g.short = narrow;
             let readout_room = (right - name_x - st.name_gap - st.name_gap - keep).min(st.readout_max).min(ratio(st.readout_max_ratio)).floor();
-            let readout_w = match any_readout {
-                true => Some(said_width(t, cols, rows, cx).ceil().min(readout_room)),
-                false => Some(sample_total_width(t, cols.whole, rows, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout)),
+            g.share_detail = cols.note.is_some() && any_readout && body.width() < cx.styles.frame.compact_width;
+            let readout_w = match (g.share_detail, any_readout) {
+                (true, _) => None,
+                (_, true) => Some(said_width(t, cols, rows, cx).ceil().min(readout_room)),
+                (_, false) => Some(sample_total_width(t, cols.whole, rows, sample, narrow, cx).ceil().clamp(st.share_total_min, st.share_readout)),
             };
             let fit = |readout_w: Option<f32>| {
                 let plot_end = readout_w.map_or(right, |w| right - w - st.name_gap);
@@ -2008,8 +2031,12 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             } else {
                 st.paired_value
             };
-            g.gutter_left = column.max(sample_value_width(t, cols.left, rows, sample, g.short, st.value_font, cx).ceil());
-            g.gutter_right = column.max(sample_value_width(t, cols.right, rows, sample, g.short, st.value_font, cx).ceil());
+            let value_slot = |col| {
+                let measured = sample_value_width(t, col, rows, sample, g.short, st.value_font, cx).ceil();
+                if w < cx.styles.frame.compact_width { measured.max(cx.text.width("–", &cx.ty(st.value_font)).ceil()) + st.readout_pad } else { measured.max(column) }
+            };
+            g.gutter_left = value_slot(cols.left);
+            g.gutter_right = value_slot(cols.right);
             let least_plot = st.min_bar + st.min_bar + g.gap + g.gap;
             let room = |ratio_w: f32, pair: bool| {
                 let end = if ratio_w > 0.0 { right - ratio_w - g.gap } else { right };
@@ -2022,7 +2049,9 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
                 [head(&named), head(crate::ratio::RATIO)].map(|w| drawn.max(w).ceil())
             });
             let names_at = |w: f32| label_beside(room(w, true), wanted(room(w, true)), least_plot.max(keep));
-            let ratio = widths.and_then(|[one, word]| [one, word].into_iter().find(|&w| room(w, false) >= least_plot && (w <= word || names_at(w) >= names_at(word))));
+            let ratio = widths.and_then(|[one, word]| {
+                [one, word].into_iter().find(|&w| room(w, true) >= st.paired_plot_least.max(keep) && (w <= word || names_at(w) >= names_at(word)))
+            });
             g.show_readout = ratio.is_some();
             g.readout_w = ratio.unwrap_or(0.0);
             let named_beside = |ratio_w: f32, pair: bool| {
@@ -2031,7 +2060,8 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
                 (name_w, room - name_w)
             };
             let ((paired_names, paired_plot), (names, _)) = (named_beside(g.readout_w, true), named_beside(g.readout_w, false));
-            g.show_pair = paired_plot >= st.paired_plot_least && (flag_names || paired_names >= names);
+            let enough_names = paired_names >= cx.styles.table.slim_width;
+            g.show_pair = (flag_names && paired_plot >= least_plot) || (paired_plot >= st.paired_plot_least && (flag_names || paired_names >= names)) || (paired_plot >= keep && enough_names);
             g.readout_x = right - g.readout_w;
             let end = if g.show_readout { g.readout_x - g.gap } else { right };
             if !g.show_pair {
@@ -2198,7 +2228,7 @@ impl Row<'_, '_> {
         let cx = self.cx;
         let st = &cx.styles.bars;
         let shaped = cx.shape(&p.drawn, role, Some(g.readout_w.max(0.0)));
-        let x = g.readout_x + g.readout_w - shaped.width;
+        let x = g.readout_x;
         let w = shaped.width;
         let ink = if p.look.is_missing() { cx.ink(st.missing_ink) } else { own };
         self.text(None, Tween::from(x.round()), shaped, ink, (x, x + w));
@@ -2232,8 +2262,9 @@ fn place(
     let spec = &model.spec.0;
     let t = &model.rows;
     let key = t.rows()[i].key.clone();
-    let mid = f32::midpoint(height, 0.0);
-    let mut r = Row { cx, height, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: widget_core::tooltip::Seen::new() };
+    let main_h = if g.share_detail { (height - st.row_height).max(0.0) } else { height };
+    let mid = f32::midpoint(main_h, 0.0);
+    let mut r = Row { cx, height: main_h, mid, marks: Vec::new(), labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let band = Rect::new(body.x0, 0.0, body.x1, height);
 
     if is_section(t, cols, i) {
@@ -2276,12 +2307,12 @@ fn place(
             let name_missing = who_name.as_ref().is_some_and(|n| n.look.is_missing());
             if let Some(said) = crate::facts::ranked(t, cols, i) {
                 let text = cx.shape(&said, st.rank_font, None);
-                r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
+                r.plain(g.rank_x, text, cx.ink(st.rank_ink));
                 r.shows_as(Field::Rank, Shown::Exact);
             } else if spec.ranks && spec.unranked.is_some() {
                 if g.ranked {
                     let text = cx.shape(widget_core::missing::BLANK_VALUE, st.rank_font, None);
-                    r.plain(g.rank_x + cx.styles.ranked_row.rank_width - text.width, text, cx.ink(st.rank_ink));
+                    r.plain(g.rank_x, text, cx.ink(st.rank_ink));
                 }
                 r.shows_as(Field::Rank, Shown::Withheld);
             }
@@ -2308,7 +2339,7 @@ fn place(
                 Some(f) => {
                     let flag = !spec.require_names && cell(t, i, cols.art).art().is_some_and(Art::is_flag);
                     let line = cx.ty(st.name_font).line_height;
-                    let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (height / line).floor() as usize, flag, g.names) } else { Vec::new() };
+                    let lines = if g.name_w > 0.0 { cx.wrap_beside(&f.drawn, st.name_font, g.name_w, (main_h / line).floor() as usize, flag, g.names) } else { Vec::new() };
                     if !lines.is_empty() {
                         r.stacked(|_| g.name_x, lines, line, if name_missing { muted } else { ink });
                         r.shows(Field::Name, f.look);
@@ -2472,6 +2503,19 @@ fn place(
         }
         Shape::Shares { whole, parts } => {
             let wf = whole.text();
+            let percents = whole_percents(parts);
+            if g.share_detail {
+                let leaders = if facts.withheld.is_none() && facts.unsplit.is_none() {
+                    leading_shares(parts, percents.as_deref(), g.right - g.name_x, cx)
+                } else {
+                    None
+                };
+                let summary = leaders.or_else(|| facts.readout.primary.map(|s| text_of(s).drawn));
+                if let Some(summary) = summary {
+                    let text = cx.fit_label(&summary, TypeRole::Label, (g.right - g.name_x).max(0.0));
+                    r.label(None, Tween::from(g.name_x), f32::midpoint(height, 0.0), text, muted, (g.name_x, g.right));
+                }
+            }
             let by = r.bar_y(bar_h);
             let plot = Rect::new(g.plot_left, by, g.plot_right, by + bar_h);
             let full = axes[0].target;
@@ -2507,7 +2551,6 @@ fn place(
             } else {
                 let a = axes[0];
                 let pieces: Vec<Piece> = parts.iter().map(|p| piece(p, p.share.as_ref().and_then(Share::fraction))).collect();
-                let percents = whole_percents(parts);
                 let (next_parts, next_whole) = later.as_ref().filter(|_| split_next).and_then(|n| match &n.shape {
                     Shape::Shares { parts, whole } => Some((Some(parts), whole.amount())),
                     _ => None,
@@ -2526,6 +2569,11 @@ fn place(
                 for (k, s) in spans.iter().enumerate() {
                     let (first, last) = (k == 0, k + 1 == count && !rest);
                     let pc = s.paint.map_or(colour, |p| p.resolve(cx.tokens));
+                    let pc = if !spec.counts && spec.readout_header.is_some() && count == 1 && !rest {
+                        widget_core::ctx::mix(pc, cx.ink(st.track_ground), st.single_share_track_opacity)
+                    } else {
+                        pc
+                    };
                     let corners = match (first, last) {
                         (true, true) => Corners::ROUND,
                         (true, false) => Corners::ROUND_LEFT,
@@ -2555,7 +2603,7 @@ fn place(
                     }
                     let (x0, x1) = (s.from.0 as f32, s.from.1 as f32);
                     let px = a.px(x1) - a.px(x0) - st.segment_gap;
-                    let label = p.share.as_ref().filter(|_| spec.segment_labels && px >= st.segment_label_min).and_then(|share| {
+                    let label = p.share.as_ref().filter(|_| !g.share_detail && spec.segment_labels && px >= st.segment_label_min).and_then(|share| {
                         let said = percents.as_ref().and_then(|whole| s.index.and_then(|k| whole.get(k))).map_or_else(|| share.text().drawn.clone(), widget_core::format::percent_text);
                         let shaped = cx.shape(&said, st.segment_label_font, None);
                         (shaped.width <= px - st.segment_label_pad - st.segment_label_pad).then_some(shaped)
@@ -2610,8 +2658,9 @@ fn place(
                             r.text(Some(0), end, widget_core::ctx::shifted(shaped, st.name_gap), total_ink, (x0, x0 + w));
                         }
                         None => {
-                            let (w, x1) = (shaped.width, g.readout_x + g.readout_w);
-                            r.text(None, Tween::from((x1 - w).round()), shaped, total_ink, (x1 - w, x1));
+                            let x = g.readout_x;
+                            let end = x + shaped.width;
+                            r.text(None, Tween::from(x.round()), shaped, total_ink, (x, end));
                         }
                     }
                 }
@@ -2645,7 +2694,8 @@ fn place(
                     if !g.show_pair {
                         continue;
                     }
-                    let text = cx.shape(&f.drawn, value_style, None);
+                    let reading = if f.drawn.is_empty() { "–" } else { &f.drawn };
+                    let text = cx.shape(reading, value_style, None);
                     let w = text.width;
                     let lead = if f.look.is_missing() { cx.ink(st.missing_ink) } else if f.look == Look::Zero { muted } else { value_ink };
                     let end = if drawn { Tween::new(len(now), len(later)) } else { Tween::from(0.0) };
@@ -2659,15 +2709,15 @@ fn place(
                 }
                 if let (true, Some((ratio, decimals))) = (g.show_readout, ratio) {
                     let said = ratio.text(*decimals);
-                    let text = cx.shape(&said, RATIO_FONT, None);
+                    let text = cx.shape(if said.is_empty() { "–" } else { &said }, RATIO_FONT, None);
                     let ink = match ratio {
                         Ratio::Unknown(_) => cx.ink(st.missing_ink),
                         Ratio::Undivided => muted,
                         Ratio::Of(_) | Ratio::Bounded(..) => ink,
                     };
-                    let x1 = g.readout_x + g.readout_w;
-                    let w = text.width;
-                    r.text(None, Tween::from((x1 - w).round()), text, ink, (x1 - w, x1));
+                    let x = g.readout_x;
+                    let end = x + text.width;
+                    r.text(None, Tween::from(x.round()), text, ink, (x, end));
                     r.shows_as(Field::Ratio, if matches!(ratio, Ratio::Unknown(_)) { Shown::Missing } else { Shown::Exact });
                     if !matches!(ratio, Ratio::Unknown(_)) {
                         r.said.shows(crate::facts::fact(crate::facts::RATIO), said);
@@ -2814,9 +2864,8 @@ fn place(
                 _ => ink,
             };
             let text = cx.shape(&f.drawn, TypeRole::Data, None);
-            let right_edge = g.readout_x + g.readout_w;
+            let x = g.readout_x.round();
             let w = text.width;
-            let x = (right_edge - w).round();
             r.text(None, Tween::from(x), text, tone, (x, x + w));
             r.shows(Field::Value, f.look);
             if g.show_pair {
@@ -2825,9 +2874,10 @@ fn place(
                     let Some(pf) = fact else { continue };
                     let shown = g.figure(pf.value(), pf.format());
                     let vt = cx.shape(&shown.drawn, TypeRole::Data, None);
-                    let x0 = x1 - vt.width;
+                    let x0 = x1 - col_w;
+                    let end = x0 + vt.width;
                     let ink = if shown.look.is_missing() { cx.ink(st.missing_ink) } else { muted };
-                    r.text(None, Tween::from(x0.round()), vt, ink, (x0, x1));
+                    r.text(None, Tween::from(x0.round()), vt, ink, (x0, end));
                     r.shows(field, shown.look);
                     if !shown.look.is_missing() {
                         r.said.shows(crate::facts::fact(said), shown.drawn);
@@ -2854,6 +2904,26 @@ fn place(
     let opp_art = facts.opp_art.clone();
     let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);
     Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: r.labels, areas: r.areas, entering: r.entering, spoken, section: false, axes, head, name_missing, art: art_unshown, opp_art, ids, head_stamp, stamp: Stamp::fresh(), selected, said: r.said, printed }
+}
+
+fn leading_shares(parts: &[Part<'_>], percents: Option<&[u32]>, width: f32, cx: &Ctx<'_>) -> Option<String> {
+    let mut sides: Vec<_> = parts.iter().enumerate().filter_map(|(i, p)| {
+        let share = p.share.as_ref()?;
+        let fraction = share.fraction()?;
+        (fraction > 0.0).then_some((fraction, i, p.count.label, share))
+    }).collect();
+    sides.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut summary = String::new();
+    for (_, i, name, share) in sides {
+        let value = percents.and_then(|whole| whole.get(i)).map_or_else(|| share.text().drawn.clone(), widget_core::format::percent_text);
+        let label = format!("{name} {value}");
+        let next = if summary.is_empty() { label } else { format!("{summary}  ·  {label}") };
+        if !summary.is_empty() && cx.text.width(&next, &cx.ty(TypeRole::Label)) > width {
+            break;
+        }
+        summary = next;
+    }
+    (!summary.is_empty()).then_some(summary)
 }
 
 pub(crate) fn whole_percents(parts: &[Part<'_>]) -> Option<Vec<u32>> {

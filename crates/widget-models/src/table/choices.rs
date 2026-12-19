@@ -4,7 +4,7 @@ use std::sync::Arc;
 use scene_style::Density;
 use widget_data::value::Direction;
 
-use super::model::{BarsMode, Kind, Ranks, TableCell, TableModel, Who};
+use super::model::{BarsMode, Kind, Ranks, TableCell, TableModel, Visibility, Who};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct ColumnChoice {
@@ -91,7 +91,7 @@ impl Choices {
     }
 
     pub fn ordered(&self, model: &TableModel) -> Vec<usize> {
-        let mut columns: Vec<usize> = (1..model.columns().len()).filter(|&c| !model.look(c).hidden).collect();
+        let mut columns: Vec<usize> = (1..model.columns().len()).filter(|&c| model.look(c).visibility != Visibility::Hidden).collect();
         if self.order.is_empty() {
             return columns;
         }
@@ -102,7 +102,12 @@ impl Choices {
 
     pub fn shown(&self, model: &TableModel, column: usize, first: bool) -> bool {
         let look = model.look(column);
-        first || !look.hideable || self.column(&model.columns()[column].key).shown.unwrap_or(!look.optional || self.opened)
+        let default = match look.visibility {
+            Visibility::Default => true,
+            Visibility::Expanded => self.opened,
+            Visibility::Manual | Visibility::Hidden => false,
+        };
+        first || !look.hideable || self.column(&model.columns()[column].key).shown.unwrap_or(default)
     }
 
     pub fn visible(&self, model: &TableModel) -> Vec<usize> {
@@ -131,7 +136,7 @@ impl Choices {
             .map(|c| {
                 let column = &model.columns()[c];
                 let locked = Some(c) == first || !model.look(c).hideable;
-                let optional = model.look(c).optional && !locked;
+                let optional = model.look(c).visibility.optional() && !locked;
                 Arranged { key: column.key.clone(), label: column.label.clone(), shown: self.shown(model, c, Some(c) == first), locked, optional, names: Self::named(model, c).then(|| self.names(model, c)), cramped: false, unrecorded: false }
             })
             .collect()
@@ -217,7 +222,7 @@ impl Menu {
             defaults: (choices.default_density(model), choices.default_bars(model), choices.default_ranks(model) == Ranks::Markers),
             ranked: model.spec().ranks != Ranks::Off,
             heads: model.spec().head,
-            bars_offered: (1..model.columns().len()).any(|c| model.look(c).bars && !model.look(c).hidden),
+            bars_offered: (1..model.columns().len()).any(|c| model.look(c).bars && model.look(c).visibility != Visibility::Hidden),
             columns: choices.arranged(model),
             widths_set: choices.widths_set(),
             order_changed: choices.order_changed(model),
@@ -269,7 +274,7 @@ pub fn country_tag<'m>(model: &'m TableModel, row: usize, who: &Who) -> Option<&
 }
 
 pub fn country_column(model: &TableModel) -> Option<usize> {
-    let who = (1..model.columns().len()).find(|&c| !model.look(c).hidden && model.look(c).kind == Kind::Who)?;
+    let who = (1..model.columns().len()).find(|&c| model.look(c).visibility != Visibility::Hidden && model.look(c).kind == Kind::Who)?;
     (0..model.len())
         .any(|row| match model.rows.cell(row, who) {
             TableCell::Who(w) => country_tag(model, row, w).is_some(),

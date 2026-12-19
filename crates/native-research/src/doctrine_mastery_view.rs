@@ -241,7 +241,7 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
         let active = folder.tracks.iter().filter(|(_, _, cells)| cells[c.sub_name].text().is_some()).count();
         let mut section = b.section(&folder.key, folder.title);
         if !folder.tracks.is_empty() {
-            let count_text = format!("{active} Of {} Active", folder.tracks.len());
+            let count_text = format!("{active}/{}", folder.tracks.len());
             section = section.count(known(&count_text));
         }
         if idx == 0

@@ -22,8 +22,8 @@ use crate::trade::{COL_DELIVERED, COL_IC, IC_PART, PART, TRADE, TRADE_TOTALS, TR
 pub const NO_COUNTRY: &str = "Choose a country to see its trade by partner and resource";
 pub const UNITS: &str = "units";
 pub const IC: &str = "ic";
-pub const UNITS_PER_DAY: &str = "Units Per Day";
-pub const IC_PER_DAY: &str = "IC Per Day";
+pub const UNITS_PER_DAY: &str = "Units/Day";
+pub const IC_PER_DAY: &str = "IC/Day";
 pub const IC_TOTAL: &str = "IC";
 
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[(UNITS, "Resources"), (IC, "IC")], default: UNITS } };
@@ -230,15 +230,19 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
 
     let signed_fmt = Format::Number(NumberFormat::new(DECIMALS).signed());
     let mut b = TableBuilder::new(hour);
+    b.foot_unit(chosen.unit);
     let partner_id = b.who("partner", "Partner").pinned().id();
     let part_ids: Vec<_> = used
         .iter()
         .map(|&(at, col)| {
             let spec = &t.columns()[col];
-            (at, b.figure(&spec.key, &spec.label, signed_fmt.clone()).unit(chosen.unit).id())
+            let column = b.figure(&spec.key, &spec.label, signed_fmt.clone());
+            let column = if chosen.value == COL_DELIVERED { column.balance() } else { column };
+            (at, column.id())
         })
         .collect();
-    let net_id = b.figure("net", "Net", signed_fmt).unit(chosen.unit).keep().id();
+    let net = b.figure("net", "Net", signed_fmt).unit(chosen.unit).keep();
+    let net_id = if chosen.value == COL_DELIVERED { net.balance() } else { net }.id();
     b.sort(net_id, Direction::Descending);
     if let Some(why) = &population.refused {
         b.warn(why.as_str());

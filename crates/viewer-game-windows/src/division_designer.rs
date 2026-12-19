@@ -11,7 +11,7 @@ use super::{
     layout_window, missing_window_refusal,
 };
 use content_reader_gui::gui::native::{self, Element};
-use content_reader_key_names::{equipment::Database as EquipmentDatabase, resources::Resources as ResourceDatabase};
+use content_reader_key_names::{equipment::Database as EquipmentDatabase, resources::Resources as ResourceDatabase, unit_leader::needs::counter_sprites};
 use content_reader_localisation::localisation::{Argument, Localisation};
 use dashboard_text::{
     catalogue::CachedResult,
@@ -988,7 +988,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 }
                 let name = Ok(loc_or(shared.localisation.as_ref(), &key));
                 let sprite = match &sheets {
-                    Ok(sheets) => sheets.subunit(&key).map(|unit| format!("GFX_unit_{}_icon_medium", unit.sprite)).filter(|sprite| declared(sprite)),
+                    Ok(sheets) => sheets.subunit(&key).and_then(|unit| counter_sprites(&unit.key, &unit.sprite).find(|sprite| declared(sprite))),
                     Err(_) => None,
                 };
                 if let Some(sprite) = &sprite {

@@ -86,7 +86,7 @@ pub struct FootPlaced {
 pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
     let says = |control: FrameControl| l.measure.iter().chain(&l.controls).find(|p| p.control == control).is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. } | Look::Chip { date: Some(_), .. }));
     let named_flag = content.measure_flag.is_some() && l.measure.is_some();
-    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && !named_flag && !says(FrameControl::Measure)).map(str::to_owned);
+    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && *m != "All" && !named_flag && !says(FrameControl::Measure)).map(str::to_owned);
     let when = match content.time.map(widget_data::frame::TimeChip::unwrapped) {
         Some(widget_data::frame::TimeChip::Campaign) if content.exported.is_some() => Some(WHOLE_CAMPAIGN.to_owned()),
         Some(widget_data::frame::TimeChip::Pinned { hour: Some(hour) }) => Some(format!("{} {}", widget_data::frame::PINNED, widget_data::date::format_day(hour))),
@@ -100,9 +100,14 @@ pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
     (!said.is_empty()).then(|| Scope::of(said.into_iter().map(Phrase::said)))
 }
 
-pub fn header_words(content: &FrameContent, l: &FrameLayout) -> Vec<String> {
-    let measure = content.measure.clone().filter(|_| l.measure.as_ref().is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. })));
-    std::iter::once(content.title.clone()).chain(measure).chain(l.controls.iter().filter_map(|p| p.label.clone())).filter(|w| !w.is_empty()).collect()
+pub fn shown_measure<'a>(content: &'a FrameContent, l: &FrameLayout) -> Option<&'a str> {
+    let Look::Chip { text: Some(text), .. } = &l.measure.as_ref()?.look else { return None };
+    content.measure.as_deref().filter(|_| !text.truncated)
+}
+
+pub fn header_words(content: &FrameContent, l: &FrameLayout, body_heading: Option<&str>) -> Vec<String> {
+    let measure = shown_measure(content, l).map(str::to_owned);
+    std::iter::once(content.title.clone()).chain(body_heading.map(str::to_owned)).chain(measure).chain(l.controls.iter().filter_map(|p| p.label.clone())).filter(|w| !w.is_empty()).collect()
 }
 
 pub fn said_once(scope: Option<Scope>, header: &[String], unit: Option<&str>) -> Option<Scope> {
@@ -178,10 +183,14 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
         shaped
     };
     let fits = |fold: &Fold| fold.scope.as_deref().map_or(crumb, |s| scope_width(s, cx) + f.foot_slot_gap) + fold.total.as_ref().map_or(0.0, |t| total_width(t, fold.short, &word, cx)) <= last.width();
-    let chosen = steps.iter().find(|fold| fits(fold)).unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
+    let fit = steps.iter().find(|fold| fits(fold));
+    let chosen = fit.unwrap_or_else(|| steps.last().expect("a foot always has a fold"));
     let left = match &chosen.total {
         Some(t) => {
             let area = total(out, t, chosen.short, last, &word, cx);
+            if fit.is_none() || chosen.total != steps[0].total || (chosen.short && t.words(true) != t.words(false)) {
+                out.hit_frame(FrameControl::Total, area);
+            }
             placed.total = Some(area);
             area.x0 - f.foot_slot_gap
         }
@@ -346,7 +355,6 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Re
         x += tw + gap;
     }
     let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
-    out.hit_frame(FrameControl::Total, area);
     out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(total.printed(), total.said()));
     area
 }
@@ -354,7 +362,7 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Re
 pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
     use crate::tooltip::{TipRow, TipValue, Tooltip};
     let value = TipValue::Figure(total.figure_words(false).into_iter().skip(1).map(|(t, _)| t).collect::<Vec<_>>().join(" "));
-    Tooltip::new(TOTAL, None, vec![TipRow::new(TOTAL, value).strong()], anchor)
+    Tooltip::new(String::new(), None, vec![TipRow::new(TOTAL, value).strong()], anchor)
 }
 
 pub fn shown_title(content: &FrameContent) -> String {

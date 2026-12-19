@@ -291,7 +291,7 @@ impl<'u> Menu<'u> {
         (self.width(text, *role) > placed.rect.width().ceil()).then_some(text.as_str())
     }
 
-    pub(super) fn reveal_label(&self, response: Response) -> Response {
+    pub(crate) fn reveal_label(&self, response: Response) -> Response {
         if response.layer_id.order != egui::Order::Tooltip
             && (response.hovered() || response.has_focus())
             && let Some(text) = self.nodes.iter().rev().take_while(|node| node.key != response.id).find_map(|node| self.clipped_label(node))
@@ -372,6 +372,10 @@ impl<'u> Menu<'u> {
 
     pub fn art(&mut self, art: Art, w: f32, h: f32, radius: f32) {
         self.add(fixed(w, h), Kind::Art { art, radius });
+    }
+
+    pub fn inline_art(&mut self, art: Art, w: f32, h: f32) {
+        self.add(fixed(w, h), Kind::InlineArt(art));
     }
 
     pub fn flag(&mut self, art: Art, w: f32, h: f32) {

@@ -209,8 +209,9 @@ pub struct LegendEntry {
     pub hidden: bool,
     pub size: Option<f64>,
     pub art: Option<crate::Art>,
+    pub flag_name: Option<String>,
+    pub clipped: bool,
     pub folded: Vec<crate::TipRow>,
-    pub folded_ids: Vec<Arc<str>>,
 }
 
 impl LegendEntry {
@@ -247,7 +248,11 @@ pub use crate::legend_toggle::{FEWER, MORE, more_label};
 
 fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
-    if e.pattern == Pattern::Words { 0.0 } else { l.swatch + l.swatch_gap }
+    if e.pattern == Pattern::Words {
+        return 0.0;
+    }
+    let flag = if e.flag_name.is_some() { cx.styles.table.flag_w + l.swatch_gap } else { 0.0 };
+    l.swatch + l.swatch_gap + flag
 }
 
 fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> f32 {
@@ -282,9 +287,9 @@ pub fn legend_tip(entries: &[LegendEntry], id: &str, anchor: Rect) -> Option<cra
         return more_tip(entries, anchor);
     }
     let entry = entries.iter().find(|e| e.id.as_deref() == Some(id))?;
-    let shown = |e: &&LegendEntry| !e.hidden && e.id.as_deref().is_some_and(|other| other != id && !crate::legend_toggle::is_more(other));
-    let click = if entry.hidden { crate::tooltip::Click::Show } else if entries.iter().any(|e| shown(&e)) || entries.iter().any(|e| !e.folded_ids.is_empty()) { crate::tooltip::Click::Hide } else { return None };
-    Some(crate::Tooltip { click: Some(click), ..crate::Tooltip::new(String::new(), None, Vec::new(), anchor) })
+    let click = if entry.hidden { crate::tooltip::Click::Show } else { crate::tooltip::Click::Hide };
+    let title = if entry.clipped { crate::legend_toggle::spoken(entry) } else { entry.flag_name.clone().unwrap_or_default() };
+    Some(crate::Tooltip { click: Some(click), ..crate::Tooltip::new(title, None, Vec::new(), anchor) })
 }
 
 pub fn legend_fewer() -> LegendEntry {
@@ -318,7 +323,11 @@ pub fn legend_room(lines: usize, at: LegendAt, cx: &Ctx<'_>) -> usize {
 }
 
 pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, named }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
-    let entries: Vec<LegendEntry> = entries.into_iter().filter(|e| e.hidden || e.size != Some(0.0)).collect();
+    let mut entries: Vec<LegendEntry> = entries.into_iter().filter(|e| e.hidden || e.size != Some(0.0)).collect();
+    let font = cx.ty(cx.styles.legend.font);
+    for entry in &mut entries {
+        entry.clipped = entry_width(entry, &font, cx) > width;
+    }
     let lines = lines.max(1);
     let n = entries.len();
     let rows = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx);
@@ -328,7 +337,11 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         return entries;
     }
     let mut rank: Vec<usize> = (0..n).collect();
-    rank.sort_by(|&a, &b| entries[b].size.unwrap_or(f64::NEG_INFINITY).total_cmp(&entries[a].size.unwrap_or(f64::NEG_INFINITY)));
+    let priority = |e: &LegendEntry| match e.size {
+        Some(0.0) if e.hidden => f64::INFINITY,
+        size => size.unwrap_or(f64::NEG_INFINITY),
+    };
+    rank.sort_by(|&a, &b| priority(&entries[b]).total_cmp(&priority(&entries[a])));
     let with_more = |shown: usize| {
         let mut kept = vec![false; n];
         rank[..shown].iter().for_each(|&i| kept[i] = true);
@@ -336,9 +349,10 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         e.push(more_entry(n - shown));
         e
     };
-    let whole = rows(&entries).len();
+    let all_rows = rows(&entries);
+    let whole = all_rows.len();
     let shown = if !capped && whole <= if open { lines } else { legend_room(lines, at, cx) } {
-        let lone = at != LegendAt::Side && whole > 1 && rows(&entries).last().is_some_and(|last| last.len() == 1);
+        let lone = n >= cx.styles.legend.fold_single_min_count as usize && at != LegendAt::Side && whole > 1 && all_rows.last().is_some_and(|last| last.len() == 1);
         if !lone || !fits(&with_more(n - 1), whole - 1) {
             return entries;
         }
@@ -367,10 +381,9 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
     let hidden = &rank[kept.len()..];
     let rows = hidden.iter().map(|&i| {
         let entry = &entries[i];
-        legend_row(&entry.label, Some(entry.sample(cx)), entry.art.clone())
+        legend_row(crate::legend_toggle::spoken(entry), Some(entry.sample(cx)), entry.art.clone())
     });
-    let folded_ids = hidden.iter().filter_map(|&i| entries[i].id.clone()).collect();
-    kept.push(LegendEntry { folded_ids, ..legend_more(hidden.len(), rows, named, cx) });
+    kept.push(legend_more(hidden.len(), rows, named, cx));
     kept
 }
 
@@ -509,7 +522,12 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 continue;
             }
             draw_swatch(&mut out.b, k, sw, e.sample(cx), radius, cx);
-            let tx = sw.x1 + l.swatch_gap;
+            if e.flag_name.is_some() && let Some(art) = &e.art {
+                let st = &cx.styles.table;
+                let flag = Rect::from_size(sw.x1 + l.swatch_gap, (top + f32::midpoint(row_h, -st.flag_h)).round(), st.flag_w, st.flag_h);
+                crate::art::flag(out, k.child("flag"), flag, art, cx);
+            }
+            let tx = x + swatch_room(e, cx);
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {
                 Some(t) => {
                     out.b.text(k.child("label"), Point::new(tx.round(), baseline(top, row_h, &t)), &t, if e.hidden { hidden_ink } else { ink });

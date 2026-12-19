@@ -53,8 +53,8 @@ pub enum Axis {
 
 pub const LABELS: crate::Read = crate::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
 pub const HOLDERS: crate::Read = crate::Read { dataset: &dataset::holders::HOLDERS, params: &[] };
-pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
-pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY];
+pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, crate::chart::HIDDEN];
+pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY, crate::chart::LEGEND, crate::chart::HIDDEN];
 
 fn paired_label(names: &Descriptor, part: u32) -> Option<String> {
     names.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() })
@@ -494,7 +494,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         MixForm::Shares => BarsBuilder::shares(hour, look.measure, look.format.clone(), &specs),
         MixForm::Stacked => BarsBuilder::stacked(hour, look.measure, look.format.clone(), &specs),
     };
-    b.sorted(Direction::Descending).ranked().empty(&nothing_of(look.measure));
+    b.sorted(Direction::Descending).ranked().empty(&nothing_of(look.measure)).legend(crate::chart::legend_at(options)).hidden(options.rows(crate::chart::HIDDEN.name));
     if chosen.is_empty()
         && let Some(top) = options.count(TOP.name)
     {
@@ -628,6 +628,7 @@ pub type Drawn = (u32, Role, &'static str);
 #[derive(Clone, Debug, Default)]
 pub struct Lines {
     pub labels: Labels,
+    balance: bool,
     chart: crate::chart::Asked,
     top: Option<u32>,
     follow: Option<Arc<str>>,
@@ -635,6 +636,7 @@ pub struct Lines {
     keys: Keys,
     overlay: Option<Overlay>,
     facts: &'static [Fact],
+    sample: Option<&'static widget_data::tooltip::SampleCount>,
     world: Option<u64>,
     named: Option<&'static Named>,
     family: Option<Arc<Family>>,
@@ -731,18 +733,7 @@ impl Lines {
             top: options.count(TOP.name),
             follow: options.country(FOLLOW.name).map(Arc::from),
             chosen: options.countries(COUNTRIES.name).to_vec(),
-            keys: Keys::Countries,
-            overlay: None,
-            facts: &[],
-            world: None,
-            named: None,
-            family: None,
-            empty: None,
-            other: None,
-            point: None,
-            band: None,
-            breakdown: None,
-            owner_paint: None,
+            ..Lines::default()
         }
     }
 
@@ -764,6 +755,10 @@ impl Lines {
 
     pub fn with_facts(self, facts: &'static [Fact]) -> Lines {
         Lines { facts, ..self }
+    }
+
+    pub fn with_sample(self, facts: &'static [Fact], count: &'static widget_data::tooltip::SampleCount) -> Lines {
+        Lines { facts, sample: Some(count), ..self }
     }
 
     pub fn with_world_facts(self, slot: u64, facts: &'static [Fact]) -> Lines {
@@ -820,6 +815,10 @@ impl Lines {
         Lines { band: Some(band), ..self }
     }
 
+    pub fn balance(self) -> Lines {
+        Lines { balance: true, ..self }
+    }
+
     pub fn broken_down(self, breakdown: Breakdown) -> Lines {
         Lines { breakdown: Some(Arc::new(breakdown)), ..self }
     }
@@ -864,7 +863,7 @@ impl Lines {
         format!("{}: {shown}", named.label)
     }
 
-    fn fact_of(&self, key: u64) -> Option<(&'static Fact, Option<u64>, bool)> {
+    fn fact_of(&self, key: u64, hour: i32) -> Option<(&'static Fact, Option<u64>, bool)> {
         let (slot, part) = split(key);
         let fact = self.facts.iter().find(|f| f.part == part)?;
         if let Some(world) = self.world {
@@ -872,7 +871,11 @@ impl Lines {
         }
         match &self.keys {
             Keys::Part(drawn) if *drawn != part => Some((fact, Some(part_key(slot, *drawn)), false)),
-            Keys::Paired { first, second, .. } if part != *first && part != *second => Some((fact, Some(part_key(slot, *first)), false)),
+            Keys::Paired { first, second, .. } if part != *first && part != *second => {
+                let primary = part_key(slot, *first);
+                let hidden = !self.chart.hidden.is_empty() && self.line_at(primary, hour).is_some_and(|id| self.chart.hidden.contains(&id));
+                Some((fact, Some(if hidden { part_key(slot, *second) } else { primary }), false))
+            }
             Keys::Parts { parts, .. } if parts.drawn.is_empty() => Some((fact, None, true)),
             Keys::Parts { parts, .. } if parts.role(part).is_none() => parts.drawn.first().map(|(drawn, _)| (fact, Some(part_key(slot, *drawn)), true)),
             _ => None,
@@ -933,7 +936,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
+        Lines { labels, keys: Keys::Each { parts, names, countries }, family, ..Lines::default() }
     }
 
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
@@ -957,7 +960,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
+        Lines { labels, keys: Keys::Parts { parts, names, subject, lone }, family, ..Lines::default() }
     }
 
     fn check(&self) -> Result<(), crate::Blocked> {
@@ -2326,6 +2329,12 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     if look.step {
         b.step();
     }
+    if lines.balance {
+        b.balance();
+    }
+    if let Some(count) = lines.sample {
+        b.sample(count);
+    }
     match axis {
         Axis::Fitted => {}
         Axis::FromZero => {
@@ -2433,9 +2442,9 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
         });
         let mut hovered = false;
         for line in plan.lines.iter().filter(|_| lines.world.is_none()) {
-            let Some(&(key, ..)) = line.segs.first() else { continue };
+            let Some(&(key, start, _)) = line.segs.first() else { continue };
             for f in lines.facts {
-                let Some((_, drawn, hover)) = lines.fact_of(part_key(split(key).0, f.part)) else { continue };
+                let Some((_, drawn, hover)) = lines.fact_of(part_key(split(key).0, f.part), start) else { continue };
                 if (hover && hovered) || (!hover && drawn != Some(key)) {
                     continue;
                 }
@@ -2732,7 +2741,7 @@ fn step_scaled_with(
                     }
                     continue;
                 }
-                if let Some((f, drawn, hover)) = lines.fact_of(*key) {
+                if let Some((f, drawn, hover)) = lines.fact_of(*key, *at) {
                     let anchored = match drawn {
                         Some(drawn) => lines.line_at(drawn, *at).filter(|id| model.has_line(&RowKey::new(&**id))),
                         None => model.keys().next().map(|_| Arc::from("")),
