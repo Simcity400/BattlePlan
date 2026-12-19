@@ -337,10 +337,13 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     if (filtered.is_empty() || config.loading.is_some()) && config.head.is_some_and(|(_, chosen)| !chosen.is_empty()) && heading(m) {
         picked = Some(PickerAction::Unset);
     }
-    if !config.gone.is_empty() {
+    let unavailable = |m: &mut Menu<'_>| {
         let count = chosen_count(config.gone.len());
         let names = crate::chrome::shown_names(config.gone, c.recording_details_names_count as usize).join(", ");
         m.status(config.id.with("gone"), &kit_ui::Status::new(kit_ui::StatusTone::Warning, NOT_AT_THIS_DATE).quantity(&count).reason(&names));
+    };
+    if !config.multi && !config.gone.is_empty() {
+        unavailable(m);
     }
     if let Some((title, why)) = config.error {
         let shown = chrome_controls::status::failure(title, if config.retry { crate::chrome::TRY_AGAIN } else { "" }, why);
@@ -385,6 +388,10 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
             });
         });
         state.scroll_top = build::offset_of(&ctx, list_id);
+    }
+    // Removing the last missing selection must not move the results under the pointer.
+    if config.multi && !config.gone.is_empty() {
+        unavailable(m);
     }
     if config.multi && picked == Some(PickerAction::Unset) {
         state.initial_order.clear();

@@ -5352,6 +5352,8 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
             app(json!({ "Frames": { "Open": [2, "Countries"] } })), frames(2),
             json!({ "press": "Add Country…" }), frames(20), json!("settle"), frames(2),
             json!({ "snapshot": run.path("unavailable.json") }),
+            json!({ "press": "Remove ZZX" }), frames(20),
+            json!({ "snapshot": run.path("available.json") }),
             json!({ "press": "Groups" }), frames(20), json!("settle"), frames(2),
             json!({ "snapshot": run.path("groups.json") }),
             json!({ "press": "Human Players" }), frames(20), json!("settle"), frames(2),
@@ -5393,6 +5395,9 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
     }
     let unavailable = run.snapshot("unavailable.json");
     assert_eq!(find(&unavailable, "Not At This Date, 1 Chosen").unwrap()["role"], "Status", "a saved country missing at this date is announced");
+    let available = run.snapshot("available.json");
+    assert!(find(&available, "Not At This Date, 1 Chosen").is_none());
+    assert_eq!(bounds(&available, "Bexmark (ZZB)"), bounds(&unavailable, "Bexmark (ZZB)"), "dismissing a missing selection keeps results in place");
     assert_eq!(bounds(&end, "Human Players"), bounds(&run.snapshot("groups.json"), "Human Players"), "showing member options keeps group targets in place");
 }
 
