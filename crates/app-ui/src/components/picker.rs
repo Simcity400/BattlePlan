@@ -22,11 +22,12 @@ pub struct PickerEntry<'a> {
     pub tag: Option<&'a str>,
     pub accessible: Cow<'a, str>,
     pub search: String,
-    pub art: Option<&'a Arc<str>>,
+    pub art: Option<Art>,
     pub swatch: Option<widget_core::Paint>,
     pub leading_icon: Option<Icon>,
     pub note: Option<&'a str>,
     pub selected: bool,
+    pub ordinal: Option<usize>,
     pub is_unset: bool,
     pub ruled: bool,
 }
@@ -40,7 +41,7 @@ pub enum PickerAction {
 }
 
 pub const NO_MATCHING_COUNTRIES: &str = "No Matching Countries";
-pub const NO_MATCHING_CHOICES: &str = "No Matching Choices";
+pub const NO_MATCHING_CHOICES: &str = "No Matches";
 pub const NOT_AT_THIS_DATE: &str = "Not At This Date";
 pub const COUNTRIES_UNAVAILABLE: &str = "Countries Unavailable";
 
@@ -51,32 +52,29 @@ pub fn chosen_count(count: usize) -> String {
 pub struct PickerConfig<'a> {
     pub id: Id,
     pub search_label: &'a str,
-    pub search_placeholder: &'a str,
     pub max_height: f32,
     pub multi: bool,
-    pub loading: bool,
-    pub error: Option<&'a str>,
+    pub loading: Option<&'a str>,
+    pub error: Option<(&'a str, &'a str)>,
     pub empty_message: &'a str,
     pub no_match: &'a str,
     pub gone: &'a [String],
     pub autofocus_search: bool,
     pub retry: bool,
-    pub head: Option<&'a str>,
+    pub head: Option<(&'a str, &'a [&'a str])>,
 }
 
-pub struct ChosenCountry<'a> {
-    pub tag: &'a str,
+pub struct ChosenItem<'a> {
+    pub key: &'a str,
     pub name: Option<&'a str>,
-    pub subtitle: Option<&'a str>,
-    pub art: Option<&'a Arc<str>>,
-    pub present: bool,
+    pub detail: Option<&'a str>,
+    pub art: Option<Art>,
 }
 
 #[derive(Clone, Debug, Default)]
 struct PickerSession {
     query: String,
-    active: Option<usize>,
-    list_focused: bool,
+    initial_order: Vec<String>,
     scroll_top: f32,
     scroll_target: Option<f32>,
     reveal_selected: bool,
@@ -145,49 +143,50 @@ fn row_id(picker: Id, key: &str) -> Id {
     Id::new(("picker row", picker, key))
 }
 
-fn search_row(m: &mut Menu<'_>, query: &mut String, placeholder: &str, label: &str, id: Id) -> (Response, bool) {
+fn search_row(m: &mut Menu<'_>, query: &mut String, label: &str, id: Id) -> build::Search {
     let c = m.kit.c;
-    let mut cleared = false;
-    let mut field = None;
     m.boxed(Style { padding: taffy::Rect { left: length(c.picker_search_inset), right: length(c.picker_search_inset), top: length(c.picker_search_inset), bottom: length(c.picker_search_margin_bottom) }, ..build::column(0.0) }, |m| {
-        let search = m.search(id, query, label, placeholder, None);
-        cleared = search.cleared;
-        field = Some(search.field);
-    });
-    (field.expect("the search row holds its field"), cleared)
+        m.search_field(id, query, label)
+    })
 }
 
-fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: bool, sole: bool) -> Response {
+fn choice_art(m: &mut Menu<'_>, art: Art, width: f32, height: f32) {
+    if art.is_flag() || art.why_missing().is_some() {
+        m.flag(art, width, height);
+    } else {
+        m.inline_art(art, width, width.min(m.kit.menu.picker_row_height));
+    }
+}
+
+pub(crate) fn picker_row(m: &mut Menu<'_>, id: Id, entry: &PickerEntry<'_>, active: bool) -> Response {
     let c = m.kit.c;
-    let id = row_id(picker, entry.key);
     let style = match entry.note {
         Some(_) => Style { min_size: Size { width: auto(), height: length(m.kit.menu.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, m.kit.menu.pad_y), ..build::row(c.picker_row_gap) },
         None => Style { size: Size { width: auto(), height: length(m.kit.menu.picker_row_height) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.picker_row_gap) },
     };
-    let state = crate::menu::build::RowState { selected: entry.selected, check: true, ..Default::default() };
+    let state = build::RowState::choice(entry.selected);
     let (response, ()) = m.menu_row(id, &state, style, |m, response| {
-        let highlighted = response.hovered() || response.has_focus() || active || sole;
-        if entry.tag.is_some() || entry.art.is_some() {
-            let art = flag_art(entry.art, entry.tag.unwrap_or(entry.key));
-            m.flag(art, c.picker_row_flag_width, c.picker_row_flag_height);
+        let highlighted = response.hovered() || response.has_focus() || active;
+        if let Some(art) = &entry.art {
+            choice_art(m, art.clone(), c.picker_row_flag_width, c.picker_row_flag_height);
         } else if let Some(icon) = entry.leading_icon {
             m.boxed(Style { size: build::sq(c.picker_row_flag_width, c.picker_row_flag_height), align_items: AlignItems::CENTER, justify_content: JustifyContent::CENTER, flex_shrink: 0.0, ..Default::default() }, |m| {
-                m.icon(icon, c.picker_icon_size, if entry.selected || highlighted { c.overlay_ink } else { c.overlay_quiet_ink }, false);
+                m.icon(icon, c.picker_icon_size, if entry.selected { c.shell_tint_ink } else if highlighted { c.overlay_ink } else { c.overlay_quiet_ink }, false);
             });
         }
         match entry.name {
-            Some(name) if entry.tag.is_none() && entry.name_missing.is_some() => {
+            Some(name) if entry.name_missing.is_some() => {
                 if let Some(why) = entry.name_missing {
                     crate::missing::met("Choice Names", why, None);
                 }
-                m.label(name, TypeRole::Body, c.row_ink, true);
+                m.label(name, state.label_role(), c.row_ink, true);
             }
             Some(name) => match entry.note {
                 Some(note) => m.boxed(build::grow(build::column(0.0)), |m| {
-                    m.label(name, TypeRole::Body, c.row_ink, false);
+                    m.label(name, state.label_role(), c.row_ink, false);
                     m.label(note, TypeRole::Label, c.overlay_quiet_ink, false);
                 }),
-                None => m.label(name, TypeRole::Body, c.row_ink, false),
+                None => m.label(name, state.label_role(), c.row_ink, false),
             },
             None => {
                 if let Some(why) = entry.name_missing {
@@ -197,25 +196,43 @@ fn picker_row(m: &mut Menu<'_>, picker: Id, entry: &PickerEntry<'_>, active: boo
             }
         }
         if let (Some(_), Some(tag)) = (entry.name, entry.tag) {
-            m.text(tag, TypeRole::LabelStrong, if entry.selected || highlighted { c.overlay_ink } else { c.overlay_quiet_ink });
+            m.text(tag, TypeRole::LabelStrong, if entry.selected { c.shell_tint_ink } else { c.overlay_quiet_ink });
         }
         if let Some(paint) = entry.swatch {
             m.swatch(paint.into(), c.picker_icon_size, m.kit.tokens.radius.get(c.control_radius));
         }
+        if let Some(position) = entry.ordinal {
+            m.text(&position.to_string(), TypeRole::LabelStrong, c.shell_tint_ink);
+        }
     });
-    m.light(id, active || sole);
-    response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(WidgetType::Button, true, entry.accessible.as_ref());
-        info.selected = entry.selected.then_some(true);
-        info
-    });
+    m.light(id, active);
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, entry.selected, entry.accessible.as_ref()));
+    if let Some(ordinal) = entry.ordinal {
+        m.ctx().accesskit_node_builder(response.id, |node| node.set_value(ordinal.to_string()));
+    }
     response
+}
+
+fn list_heading(m: &mut Menu<'_>, id: Id, title: &str, results: Option<usize>, chosen: usize, clear: bool) -> bool {
+    let c = m.kit.c;
+    let style = Style { min_size: Size { width: auto(), height: length(c.picker_remove_size) }, padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(c.menu_item_gap) };
+    m.boxed(style, |m| {
+        let count = results.map(|n| if n == 1 { "1 Result".to_owned() } else { format!("{n} Results") });
+        m.label(count.as_deref().unwrap_or(title), c.group_font, c.group_ink, false);
+        if chosen == 0 {
+            return false;
+        }
+        m.text(&chosen_count(chosen), TypeRole::LabelStrong, c.shell_tint_ink);
+        clear && m.icon_button_sized(id.with("clear selection"), Icon::Close, crate::arrange::CLEAR_COUNTRIES, chrome_controls::metrics::IconButton { hit: c.picker_remove_size, glyph: c.popover_small_icon_size }, false, kit_ui::Availability::Open).clicked()
+    })
 }
 
 pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry<'_>]) -> Option<PickerAction> {
     let c = m.kit.c;
     let ctx = m.ctx();
     let row_height = m.kit.menu.picker_row_height;
+    let page = (config.max_height / row_height).floor().max(1.0) as usize;
+    let list_height = config.max_height.min(page as f32 * row_height);
     let frame_nr = ctx.cumulative_frame_nr();
     let session_key = config.id.with("picker session");
     let search_id = config.id.with("search");
@@ -223,62 +240,63 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     let mut state = ctx.data(|data| data.get_temp::<PickerSession>(session_key)).unwrap_or_default();
     let fresh = m.scope.just_opened || state.last_frame.saturating_add(1) < frame_nr;
     if fresh {
-        state = PickerSession { reveal_selected: !config.multi, ..PickerSession::default() };
+        let initial_order = config.head.map_or_else(Vec::new, |(_, keys)| keys.iter().map(|k| (*k).to_owned()).collect());
+        state = PickerSession { initial_order, reveal_selected: !config.multi, ..PickerSession::default() };
+        build::set_offset(&ctx, list_id, 0.0);
     }
     state.last_frame = frame_nr;
 
     let before_query = state.query.clone();
-    let (search, cleared) = search_row(m, &mut state.query, config.search_placeholder, config.search_label, search_id);
+    let build::Search { field: search, cleared } = search_row(m, &mut state.query, config.search_label, search_id);
     if config.autofocus_search {
-        m.scope.autofocus(&search);
+        if fresh && !m.scope.just_opened {
+            chrome_controls::focus::focus_quietly(&search);
+        } else {
+            m.scope.autofocus(&search);
+        }
     }
     if state.query != before_query || cleared {
-        state.active = None;
-        state.list_focused = false;
         state.scroll_target = Some(0.0);
         state.reveal_selected = false;
     }
 
     let needle = state.query.trim().to_lowercase();
-    let filtered: Vec<&PickerEntry<'_>> = if needle.is_empty() { entries.iter().collect() } else { entries.iter().filter(|entry| !entry.is_unset && entry.search.contains(&needle)).collect() };
-    let ruled = filtered.iter().take_while(|entry| entry.is_unset).any(|entry| entry.ruled);
-    let lead = if config.head.is_some() || ruled { filtered.iter().take_while(|entry| entry.is_unset).count() } else { 0 };
+    let searching = !needle.is_empty();
+    let mut filtered: Vec<_> = entries.iter().filter(|entry| !searching || !entry.is_unset && needle.split_whitespace().all(|term| entry.search.contains(term))).collect();
+    let lead = filtered.iter().take_while(|entry| entry.is_unset).count();
     let listed = filtered.len() - lead;
+    if !searching && !state.initial_order.is_empty() {
+        filtered[lead..].sort_by_cached_key(|entry| state.initial_order.iter().position(|key| key == entry.key).unwrap_or(usize::MAX));
+    }
 
-    if state.reveal_selected && needle.is_empty() && !filtered.is_empty() {
+    if state.reveal_selected && !searching && listed > 0 {
         state.reveal_selected = false;
         if let Some(at) = filtered.iter().position(|entry| entry.selected) {
-            let offset = (at.saturating_sub(lead) as f32 * row_height - f32::midpoint(config.max_height - row_height, 0.0)).max(0.0);
-            state.scroll_target = Some(offset);
+            let first = at.saturating_sub(lead).saturating_sub(usize::midpoint(0, page - 1));
+            state.scroll_target = Some(first as f32 * row_height);
         }
     }
-    if let Some(at) = state.active
-        && at >= filtered.len()
-    {
-        state.active = (!filtered.is_empty()).then_some(filtered.len() - 1);
-    }
-
-    let sole = (!needle.is_empty() && filtered.len() == 1).then_some(0);
+    let sole = (searching && filtered.len() == 1).then_some(0);
+    let mut active = sole;
     let search_focused = ctx.memory(|memory| memory.has_focus(search_id));
     let search_entered = search.lost_focus() && ctx.input(|input| input.key_pressed(egui::Key::Enter));
     let mut picked = None;
     let action_of = |entry: &PickerEntry<'_>| if entry.key == UNSET { PickerAction::Unset } else { PickerAction::Choose(entry.key.to_owned()) };
     let reveal = |state: &mut PickerSession, at: usize| {
         if at >= lead {
-            state.scroll_target = Some(reveal_scroll(at - lead, state.scroll_top, config.max_height, row_height));
+            state.scroll_target = Some(reveal_scroll(at - lead, state.scroll_top, list_height, row_height));
         }
     };
 
-    if search_entered
-        && let Some(idx) = sole
-    {
-        picked = Some(action_of(filtered[idx]));
+    if search_entered {
+        picked = sole.map(|idx| action_of(filtered[idx]));
+        if config.multi || picked.is_none() {
+            search.request_focus();
+        }
     } else if search_focused {
-        state.list_focused = false;
         ctx.memory_mut(|memory| memory.set_focus_lock_filter(search_id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
         if !filtered.is_empty() && ctx.input(|input| input.key_pressed(egui::Key::ArrowDown)) {
-            state.list_focused = true;
-            state.active = Some(0);
+            active = Some(0);
             reveal(&mut state, 0);
             let first = row_id(config.id, filtered[0].key);
             ctx.memory_mut(|memory| {
@@ -290,43 +308,42 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
         {
             picked = Some(action_of(filtered[idx]));
         }
-    } else if !filtered.is_empty() {
-        let focused = ctx.memory(|memory| memory.focused());
-        if let Some(idx) = focused.and_then(|id| filtered.iter().position(|entry| row_id(config.id, entry.key) == id)) {
-            state.list_focused = true;
-            state.active = Some(idx);
-        }
-        if state.list_focused {
-            if let Some(id) = focused {
-                ctx.memory_mut(|memory| memory.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
-            }
-            let page = (config.max_height / row_height).floor().max(1.0) as usize;
-            let key = ctx.input(|input| [egui::Key::ArrowDown, egui::Key::ArrowUp, egui::Key::Home, egui::Key::End, egui::Key::PageDown, egui::Key::PageUp].into_iter().find(|&key| input.key_pressed(key)));
-            if let Some(key) = key
-                && let Some(next) = move_index(key, state.active, filtered.len(), page)
-            {
-                state.active = Some(next);
-                reveal(&mut state, next);
-                let id = row_id(config.id, filtered[next].key);
-                ctx.memory_mut(|memory| {
-                    memory.request_focus(id);
-                    memory.move_focus(egui::FocusDirection::None);
-                });
-            } else if ctx.input(|input| input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space))
-                && let Some(at) = state.active.filter(|&at| at < filtered.len())
-            {
-                picked = Some(action_of(filtered[at]));
-            }
+    } else if let Some(id) = ctx.memory(|memory| memory.focused())
+        && let Some(at) = filtered.iter().position(|entry| row_id(config.id, entry.key) == id)
+    {
+        active = Some(at);
+        ctx.memory_mut(|memory| memory.set_focus_lock_filter(id, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
+        let key = ctx.input(|input| [egui::Key::ArrowDown, egui::Key::ArrowUp, egui::Key::Home, egui::Key::End, egui::Key::PageDown, egui::Key::PageUp].into_iter().find(|&key| input.key_pressed(key)));
+        if let Some(key) = key
+            && let Some(next) = move_index(key, active, filtered.len(), page)
+        {
+            active = Some(next);
+            reveal(&mut state, next);
+            let id = row_id(config.id, filtered[next].key);
+            ctx.memory_mut(|memory| {
+                memory.request_focus(id);
+                memory.move_focus(egui::FocusDirection::None);
+            });
+        } else if ctx.input(|input| input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)) {
+            picked = Some(action_of(filtered[at]));
         }
     }
 
+    let heading = |m: &mut Menu<'_>| {
+        let Some((head, chosen)) = config.head else { return false };
+        let clear = config.multi && lead == 0;
+        list_heading(m, config.id, head, (searching && listed > 0).then_some(listed), chosen.len(), clear)
+    };
+    if (filtered.is_empty() || config.loading.is_some()) && config.head.is_some_and(|(_, chosen)| !chosen.is_empty()) && heading(m) {
+        picked = Some(PickerAction::Unset);
+    }
     if !config.gone.is_empty() {
         let count = chosen_count(config.gone.len());
         let names = crate::chrome::shown_names(config.gone, c.recording_details_names_count as usize).join(", ");
         m.status(config.id.with("gone"), &kit_ui::Status::new(kit_ui::StatusTone::Warning, NOT_AT_THIS_DATE).quantity(&count).reason(&names));
     }
-    if let Some(why) = config.error {
-        let shown = chrome_controls::status::failure(COUNTRIES_UNAVAILABLE, if config.retry { crate::chrome::TRY_AGAIN } else { "" }, why);
+    if let Some((title, why)) = config.error {
+        let shown = chrome_controls::status::failure(title, if config.retry { crate::chrome::TRY_AGAIN } else { "" }, why);
         match m.status(config.id.with("error"), &shown) {
             Some(kit_ui::Press::Action) => picked = Some(PickerAction::Retry),
             Some(kit_ui::Press::Details | kit_ui::Press::Copy) => picked = crate::chrome::FailureDetail::of(&shown).map(|detail| PickerAction::Details(Box::new(detail))),
@@ -336,69 +353,74 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
     let quiet = |m: &mut Menu<'_>, shown: &kit_ui::Status<'_>| {
         m.boxed(Style { padding: build::pad(c.picker_row_pad_x, c.picker_empty_pad_y), justify_content: JustifyContent::CENTER, ..build::row(0.0) }, |m| m.status(config.id.with("empty"), shown));
     };
-    if config.loading {
-        quiet(m, &kit_ui::Status::new(kit_ui::StatusTone::Busy, crate::header::LOADING_COUNTRIES));
+    if let Some(loading) = config.loading {
+        quiet(m, &kit_ui::Status::new(kit_ui::StatusTone::Busy, loading));
     } else if filtered.is_empty() && config.error.is_none() {
-        quiet(m, &kit_ui::Status::new(kit_ui::StatusTone::Quiet, if state.query.trim().is_empty() { config.empty_message } else { config.no_match }));
+        quiet(m, &kit_ui::Status::new(kit_ui::StatusTone::Quiet, if searching { config.no_match } else { config.empty_message }));
     } else if !filtered.is_empty() {
         m.boxed(Style { max_size: Size { width: length(c.country_menu_width), height: auto() }, ..build::column(0.0) }, |m| {
             for (idx, entry) in filtered.iter().enumerate().take(lead) {
-                if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
+                if picker_row(m, row_id(config.id, entry.key), entry, active == Some(idx)).clicked() {
                     picked = Some(action_of(entry));
                 }
                 if entry.ruled {
                     m.separator();
                 }
             }
-            if ruled && config.head.is_none() && lead < filtered.len() {
+            if lead > 0 && listed > 0 && !filtered[lead - 1].ruled {
                 m.separator();
             }
-            if let Some(head) = config.head {
-                m.space(c.menu_separator_pad_y);
-                let head = if needle.is_empty() { head.to_owned() } else { format!("{head} · {listed}") };
-                m.boxed(Style { padding: build::pad(c.picker_row_pad_x, 0.0), ..build::row(0.0) }, |m| m.group(&head));
+            if listed > 0 && heading(m) {
+                picked = Some(PickerAction::Unset);
             }
             if let Some(target) = state.scroll_target.take() {
                 build::set_offset(&ctx, list_id, target.max(0.0));
             }
-            m.list(list_id, listed, row_height, config.max_height, |m, at| {
+            m.list(list_id, listed, row_height, list_height, |m, at| {
                 let idx = at + lead;
                 let entry = filtered[idx];
-                if picker_row(m, config.id, entry, state.list_focused && state.active == Some(idx), !state.list_focused && sole == Some(idx)).clicked() {
+                if picker_row(m, row_id(config.id, entry.key), entry, active == Some(idx)).clicked() {
                     picked = Some(action_of(entry));
                 }
             });
         });
         state.scroll_top = build::offset_of(&ctx, list_id);
     }
+    if config.multi && picked == Some(PickerAction::Unset) {
+        state.initial_order.clear();
+        state.scroll_target = Some(0.0);
+        search.request_focus();
+    }
     ctx.data_mut(|data| data.insert_temp(session_key, state));
     picked
 }
 
-pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenCountry<'_>]) -> Option<String> {
+pub fn chosen_list(m: &mut Menu<'_>, salt: Id, chosen: &[ChosenItem<'_>]) -> Option<String> {
     if chosen.is_empty() {
         return None;
     }
     let c = m.kit.c;
     let mut removed = None;
-    m.column(c.menu_item_gap, |m| {
-        for item in chosen {
-            let shown = item.name.unwrap_or(item.tag);
-            let style = Style { size: Size { width: auto(), height: length(c.picker_chosen_row_height) }, padding: build::pad(c.picker_chosen_pad_x, 0.0), ..build::row(c.picker_chosen_gap) };
-            let state = crate::menu::build::RowState { availability: crate::components::Availability::Held(""), ..Default::default() };
-            m.menu_row(Id::new(("chosen row", salt, item.tag)), &state, style, |m, _| {
-                let art = if item.present { flag_art(item.art, item.tag) } else { Art::missing(item.tag, item.subtitle.unwrap_or_default()) };
-                m.flag(art, c.picker_chosen_flag_width, c.picker_chosen_flag_height);
-                m.boxed(build::grow(build::column(0.0)), |m| {
-                    m.label(shown, TypeRole::Body, c.row_ink, false);
-                    m.label(item.subtitle.unwrap_or(item.tag), TypeRole::Micro, c.overlay_quiet_ink, false);
-                });
-                let remove = m.icon_button_sized(Id::new(("chosen remove", salt, item.tag)), Icon::Close, &format!("{REMOVE} {shown}"), chrome_controls::metrics::IconButton { hit: c.picker_remove_size, glyph: c.popover_small_icon_size }, false, crate::components::Availability::Open);
-                if remove.clicked() {
-                    removed = Some(item.tag.to_owned());
-                }
-            });
-        }
+    let height = c.picker_chosen_row_height;
+    let limit = (c.picker_follow_list_max_height / height).floor().max(1.0) * height;
+    m.list(salt, chosen.len(), height, limit, |m, at| {
+        let item = &chosen[at];
+        let shown = item.name.unwrap_or(item.key);
+        let style = Style { size: Size { width: auto(), height: length(height) }, padding: build::pad(c.picker_chosen_pad_x, 0.0), ..build::row(c.picker_chosen_gap) };
+        let state = build::RowState { availability: kit_ui::Availability::Held(""), ..Default::default() };
+        m.menu_row(salt.with(("row", item.key)), &state, style, |m, _| {
+            if let Some(art) = &item.art {
+                choice_art(m, art.clone(), c.picker_chosen_flag_width, c.picker_chosen_flag_height);
+            }
+            m.label(shown, TypeRole::Body, c.row_ink, false);
+            if let Some(detail) = item.detail {
+                m.text(detail, TypeRole::LabelStrong, c.overlay_quiet_ink);
+            }
+            let remove = m.icon_button_sized(salt.with(("remove", item.key)), Icon::Close, &format!("{REMOVE} {shown}"), chrome_controls::metrics::IconButton { hit: c.picker_remove_size, glyph: c.popover_small_icon_size }, false, kit_ui::Availability::Open);
+            if remove.clicked() {
+                removed = Some(item.key.to_owned());
+            }
+        });
     });
     removed
 }
@@ -423,11 +445,12 @@ pub fn displayed_country(country: &crate::header::Country, selected: bool) -> Pi
         tag: Some(&country.tag),
         accessible: Cow::Owned(country.label()),
         search,
-        art: country.art.as_ref(),
+        art: Some(flag_art(country.art.as_ref(), &country.tag)),
         swatch: None,
         leading_icon: None,
         note: None,
         selected,
+        ordinal: None,
         is_unset: false,
         ruled: false,
     }
@@ -452,6 +475,7 @@ pub fn pinned_entry<'a>(key: &'a str, label: &'a str, icon: Icon, selected: bool
         leading_icon: Some(icon),
         note: None,
         selected,
+        ordinal: None,
         is_unset: true,
         ruled: false,
     }

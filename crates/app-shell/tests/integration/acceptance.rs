@@ -5267,6 +5267,46 @@ fn the_header_country_picker_searches_navigates_with_keyboard_and_picks_a_countr
 }
 
 #[test]
+fn adding_regions_keeps_the_list_stable_and_clearing_restores_search_focus() {
+    use replay_data::rows::{TableId, TableRows, WeatherRegionRow};
+    use replay_frame::frame::TableView;
+
+    app_shell::install();
+    let run = Run::new("add-regions");
+    let path = run.dir.join("regions.battleplan");
+    dashboard_base::test_fixtures::fixture_loads_with(&path, dashboard_base::test_fixtures::CAMPAIGN, &[(0..3, 0)], &|_, frame| {
+        let regions = (1..=3).map(|id| WeatherRegionRow { id, ..Default::default() }).collect();
+        frame.tables[TableId::WeatherRegions.index()] = TableView::Complete(TableRows::WeatherRegions(regions)).into();
+    });
+    pages_file(&run, &fixture::of(&[("weather-by-region", "default")]));
+    let end = run.play(script([
+        opened(&path.to_string_lossy()),
+        vec![
+            app(json!({ "Frames": { "Open": [1, "Settings"] } })), frames(2),
+            json!({ "press": "Add Region…" }), frames(20),
+        ],
+        settled(run.path("initial.json")),
+        vec![json!({ "press": "Region 2" })],
+        settled(run.path("selected.json")),
+        vec![
+            json!({ "press": "Clear Selection" }), frames(2),
+            json!({ "text": "#3" }), frames(2),
+            json!({ "key": { "name": "Enter" } }),
+        ],
+        settled(run.path("filtered.json")),
+    ]), &[]);
+    let second = |snapshot: &Value| {
+        let row = snapshot["accessibility"].as_array().unwrap().iter().find(|node| node["role"] == "Button" && node["label"] == "Region 2").unwrap();
+        row["bounds"].clone()
+    };
+    let selected = run.snapshot("selected.json");
+    assert_eq!(second(&run.snapshot("initial.json")), second(&selected), "selecting a region keeps its click target in place");
+    assert!(find(&selected, "1 Chosen").is_some());
+    assert!(find(&end, "1 Result").is_some() && find(&end, "1 Chosen").is_some());
+    assert!(find(&end, "Region 3").is_some() && find(&end, "Region 2").is_none(), "Clear Selection returns focus to the region search");
+}
+
+#[test]
 fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_open() {
     app_shell::install();
     use app_state::layout::Cell;
@@ -5293,6 +5333,9 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
             json!({ "press": "Choose" }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("choose.json") }),
             json!({ "press": "Add Country…" }), frames(2), json!("settle"), frames(2),
+            json!({ "text": "ZZA Zed" }), frames(2),
+            json!({ "snapshot": run.path("filtered.json") }),
+            json!({ "press": "Clear Search" }), frames(2),
             json!({ "press": "Zedland (ZZA)" }), frames(2), json!("settle"), frames(2),
             json!({ "snapshot": run.path("one.json") }),
             json!({ "press": "Bexmark (ZZB)" }), frames(2), json!("settle"), frames(2),
@@ -5311,6 +5354,8 @@ fn a_multi_country_widget_picker_shows_chosen_list_and_a_count_chip_and_stays_op
     assert!(find(&opened_snap, "Zedland (ZZA)").is_none(), "a widget showing its Top 10 opens the menu on Top, not on every country");
     let choose = run.snapshot("choose.json");
     assert!(find(&choose, "Add Country…").is_some() && find(&choose, "Zedland (ZZA)").is_none(), "Choose with nothing chosen offers Add Country rather than every country");
+    let filtered = run.snapshot("filtered.json");
+    assert!(find(&filtered, "Zedland (ZZA)").is_some() && find(&filtered, "Bexmark (ZZB)").is_none(), "typing immediately after Add Country filters by tag and name");
 
     let one = run.snapshot("one.json");
     assert_eq!(one["popover"].as_u64(), Some(1), "multi-country popover stays open after picking one country");
