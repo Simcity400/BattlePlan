@@ -440,6 +440,7 @@ pub(super) fn run(
                 match child.capture(&mut context, events, marker) {
                     Ok(true) => context.shared.hold_hour(false),
                     Ok(false) => {}
+                    Err(_) if context.shared.campaign_ended.load(Ordering::Acquire) => {}
                     Err(error) => failure = Some(error),
                 }
                 detaching = failure.is_some() || stop.load(Ordering::Acquire);

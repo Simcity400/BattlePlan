@@ -108,7 +108,7 @@ fn sampled(
         }
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
             let (first, last) = failures.get_or_insert((now, now));
-            if now.duration_since(*last) > TOLERANCE {
+            if now.duration_since(*last) > TOLERANCE + native::BOUNDARY_WAIT {
                 *first = now;
             }
             *last = now;

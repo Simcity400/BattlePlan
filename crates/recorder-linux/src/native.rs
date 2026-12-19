@@ -267,6 +267,8 @@ pub struct Progress {
     pub command_failure: Option<Arc<str>>,
 }
 
+pub(crate) const BOUNDARY_WAIT: Duration = Duration::from_secs(3);
+
 pub enum Sample {
     Pending,
     Unchanged,
@@ -330,7 +332,7 @@ impl Recorder {
             && !clock.same_hour(last)
         {
             let since = self.waiting_since.get_or_insert_with(Instant::now);
-            if clock.follows(last) && since.elapsed() < Duration::from_secs(3) {
+            if clock.follows(last) && since.elapsed() < BOUNDARY_WAIT {
                 return Ok(Sample::Pending);
             }
             self.observer

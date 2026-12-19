@@ -7,7 +7,6 @@ use engine_sites::Rva;
 use replay_data::rows::GlobalSavedEventTargetRow as Target;
 
 const REGISTRY: usize = 0x6b0;
-const IN_GAME: usize = 0xa59;
 const TARGET: Rva = Rva(0x446f140);
 const NAMES: Rva = Rva(0x45b5b28);
 const NAME_ID: usize = 0x68;
@@ -21,7 +20,7 @@ const REFERENCE: usize = 8;
 
 impl Game {
     pub(super) fn saved_event_targets(&self, state: usize) -> Result<TableRows> {
-        if self.field::<u8>(state, IN_GAME)? != 1 {
+        if !self.in_game(state)? {
             return Err("native saved event targets outside initialized game");
         }
         let registry_at = state + REGISTRY;
