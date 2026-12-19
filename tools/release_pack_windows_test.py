@@ -317,9 +317,9 @@ class ReleasePackWindowsTests(unittest.TestCase):
     def test_version_and_channel_parsing(self):
         self.assertEqual(rpw.parse_version("0.1.1"), ("stable", "Alpha", "Nightly", "0.1.1.0"))
         self.assertEqual(rpw.parse_version("0.1.1-nightly.20261202.5"), ("nightly", "Nightly", "Alpha", "0.1.1.0"))
-        self.assertEqual(rpw.parse_version("0.1.1-preview.20261202.1"), ("preview", "Alpha", "Nightly", "0.1.1.0"))
-        with self.assertRaises(rpw.PackError):
-            rpw.parse_version("not-a-version")
+        for version in ("not-a-version", "0.1.1-preview.20261202.1"):
+            with self.assertRaises(rpw.PackError):
+                rpw.parse_version(version)
         with self.assertRaises(rpw.PackError):
             rpw.parse_version("0.1.1", channel="nightly")
         with self.assertRaises(rpw.PackError):
