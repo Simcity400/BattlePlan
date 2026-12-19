@@ -86,10 +86,8 @@ impl Drop for Recording {
 }
 
 impl Collector {
-    pub(in crate::native) fn ready(&self, pid: libc::pid_t) -> bool {
-        let control = self.channel.control();
-        control.pid.load(Ordering::Acquire) == pid as u32
-            && control.interrupted.load(Ordering::Acquire) == 0
+    pub(in crate::native) fn check(&self, pid: libc::pid_t) -> io::Result<()> {
+        self.channel.control().check(pid as u32)
     }
 
     pub(in crate::native) fn start(self: &Arc<Self>) -> Recording {

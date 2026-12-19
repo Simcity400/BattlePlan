@@ -2,18 +2,30 @@ use std::{
     fs::File,
     io,
     os::fd::AsRawFd,
-    sync::atomic::{AtomicU32, AtomicU64, Ordering},
+    sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
 };
 
 pub const LIBRARY: &str = "libbattleplan_collector.so";
 pub const DESCRIPTOR: &str = "BATTLEPLAN_OBSERVATION_FD";
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub const ARMED: u32 = 1;
 pub const PENDING: u32 = 2;
 pub const RED_ZONE: usize = 128;
 pub const SAVED_WORDS: usize = 18;
 pub const SCHEDULED_SITE: usize = 1 << 29;
 pub const SEALS: i32 = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+pub const CONCURRENT_HIT: u32 = 1;
+pub const RECORDER_TIMEOUT: u32 = 2;
+const INSTALL_FAILED: u32 = 3;
+
+#[repr(transparent)]
+struct StartupError([AtomicU8; 256]);
+
+impl Default for StartupError {
+    fn default() -> Self {
+        Self([const { AtomicU8::new(0) }; 256])
+    }
+}
 
 #[repr(C)]
 #[derive(Default)]
@@ -29,9 +41,40 @@ pub struct Control {
     pub cancelled: AtomicU64,
     pub scheduled: [AtomicU32; 4],
     pub heartbeat: AtomicU32,
+    startup_error: StartupError,
 }
 
 impl Control {
+    pub fn install_failed(&self, reason: &str) {
+        for (byte, value) in self.startup_error.0.iter().zip(reason.bytes()) {
+            byte.store(value, Ordering::Relaxed);
+        }
+        self.interrupted.store(INSTALL_FAILED, Ordering::Release);
+    }
+
+    pub fn check(&self, pid: u32) -> io::Result<()> {
+        match self.interrupted.load(Ordering::Acquire) {
+            0 if self.pid.load(Ordering::Acquire) == pid => Ok(()),
+            INSTALL_FAILED => {
+                let bytes = self.startup_error.0.each_ref().map(|b| b.load(Ordering::Relaxed));
+                let message = String::from_utf8_lossy(&bytes);
+                Err(io::Error::other(format!(
+                    "Native event collector could not start. {}",
+                    message.trim_end_matches('\0')
+                )))
+            }
+            RECORDER_TIMEOUT => Err(io::Error::other(
+                "The recorder stopped responding. Relaunch the game from BattlePlan to resume event capture.",
+            )),
+            CONCURRENT_HIT => Err(io::Error::other(
+                "The game reported overlapping events or events on another thread. Relaunch the game from BattlePlan to resume event capture.",
+            )),
+            _ => Err(io::Error::other(
+                "Native event collector did not initialize. Check your BattlePlan installation.",
+            )),
+        }
+    }
+
     pub fn arm(&self) {
         self.gate.fetch_or(ARMED, Ordering::Release);
     }

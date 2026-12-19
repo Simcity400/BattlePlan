@@ -8,7 +8,7 @@ mod mounts;
 use content_reader_layers::{GatherOptions, gather};
 use engine_build::hash_executable;
 use engine_executable::executable_tables;
-use engine_sites::linux::Layout;
+use engine_sites::linux::{ExecutableMappings, Layout};
 use game::{Clock, Game};
 use journal::Journal;
 use recorder_replay::{game_facts, native::COVERAGE, replay_io};
@@ -182,20 +182,7 @@ impl Installation {
                 "The game process does not match the native hoi4 installation",
             ));
         }
-        let mappings = fs::read_to_string(process.join("maps"))?;
-        let base = mappings
-            .lines()
-            .find_map(|line| {
-                let mut fields = line.split_whitespace();
-                let range = fields.next()?;
-                let offset = fields.nth(1)?;
-                let inode = fields.nth(1)?.parse::<u64>().ok()?;
-                if inode != image.ino() || offset != "00000000" {
-                    return None;
-                }
-                usize::from_str_radix(range.split_once('-')?.0, 16).ok()
-            })
-            .ok_or_else(|| io::Error::other("Cannot locate the native HOI4 image"))?;
+        let mappings = ExecutableMappings::read(&process, image.ino())?;
         let game = Game {
             timers: Default::default(),
             labels: Default::default(),
@@ -204,7 +191,7 @@ impl Installation {
             sharing_roster,
             pid: child.id() as libc::pid_t,
             image: layout
-                .locate(base)
+                .locate(mappings.base)
                 .ok_or_else(|| io::Error::other("Native game image address overflow"))?,
             memory: File::open(process.join("mem")).map_err(|error| {
                 io::Error::other(format!("Cannot read the launched HOI4 campaign: {error}"))

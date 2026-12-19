@@ -7,6 +7,7 @@ pub mod destruction;
 pub mod effects;
 pub mod lifecycle;
 pub mod map;
+mod mappings;
 pub mod observation;
 pub mod power;
 pub mod registries;
@@ -14,6 +15,7 @@ pub mod scheduled;
 pub mod territory;
 pub mod war;
 pub mod windows;
+pub use mappings::ExecutableMappings;
 
 pub struct Layout(CodeLayout);
 
