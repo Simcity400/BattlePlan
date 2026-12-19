@@ -16,6 +16,8 @@ A snapshot cannot certify events between samples. Each observer accounts for the
 
 ## Observe events in the native Linux game
 
+Both processes locate the game by its inode and the mapping that contains the program headers Linux identifies through `AT_PHDR`. On Btrfs the subvolume device reported by `stat` can differ from the device in the process map. The header address disambiguates files on different mounts that share an inode number. [Executable mappings](../../crates/engine-sites/src/linux/mappings.rs)
+
 A decision can start and finish between hourly reads. Rotating through four hardware breakpoints also left gaps, and some distributions restrict access to performance events. The native recorder loads `libbattleplan_collector.so` into the game it launches. The child inherits descriptors for the library and a shared control block. The collector restores the previous `LD_PRELOAD` setting before the game starts. [Launch](../../crates/recorder-linux/src/native/collector.rs) · [Collector](../../crates/collector-linux/src/lib.rs)
 
 The recorder and collector verify the x86-64 ELF code and object tables against the same 1.20.2.0 or 1.20.2.1 layout. An unknown whole-file digest can still pass those checks. The collector checks the observation sites against private executable mappings before installing hooks in memory at startup. Pages are writable only while execution there is disabled. Stopping capture disables callbacks and releases any waiting game thread. The hooks and their continuations stay mapped until process exit so the game can keep running. [Layout checks](../../crates/engine-build/src/linux.rs) · [Hook installation](../../crates/collector-linux/src/sites.rs)
