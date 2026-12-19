@@ -82,11 +82,12 @@ impl<'a> Kit<'a> {
         scene::row(b, &p, key.child("face"), rect, selected, false, live);
         let pad = c.widget_menu_row_pad_x;
         let glyph = c.widget_menu_icon_size;
-        let shaped = self.text.shape(label, &self.tokens.type_scale.get(c.button_font), Some((rect.width() - pad - pad - glyph).max(0.0)));
+        let room = (rect.width() - twice(pad) - glyph - c.widget_menu_row_gap).max(0.0);
+        let shaped = self.text.shape(label, &self.tokens.type_scale.get(scene::row_font(selected)), Some(room));
         b.text(key, Point::new(rect.x0 + pad, widget_core::ctx::baseline(rect.y0, rect.height(), &shaped)), &shaped, p.ink(c.row_ink));
         if selected {
             let (x1, cy) = (rect.x1 - pad, half(rect.y0 + rect.y1));
-            widget_core::icons::draw_marks(b, key.child("check"), Rect::new(x1 - glyph, cy - half(glyph), x1, cy + half(glyph)), Icon::Check, p.ink(scene_style::ColourRole::Accent));
+            widget_core::icons::draw_marks(b, key.child("check"), Rect::new(x1 - glyph, cy - half(glyph), x1, cy + half(glyph)), Icon::Check, p.ink(c.shell_tint_ink));
         }
         let node = Node { key, parent: None, role: egui::accesskit::Role::MenuItemRadio, actionable: true, name: label.to_owned(), value: None, bounds: rect };
         (node, Control::selected(key, selected))

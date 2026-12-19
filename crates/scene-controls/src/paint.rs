@@ -1,5 +1,5 @@
 use scene_marks::{Color, Key, Rect, RectStyle, SceneBuilder, Shadow};
-use scene_style::{ChromeStyle, Colour, ColourRole, ElevationRole, FloatingSurface, ShadowLayer, Tokens, relative_luminance};
+use scene_style::{ChromeStyle, Colour, ColourRole, ElevationRole, FloatingSurface, ShadowLayer, Tokens, TypeRole, relative_luminance};
 
 use crate::Kind;
 use crate::state::Toggle;
@@ -325,6 +325,10 @@ pub fn icon_ink(c: &ChromeStyle, danger: bool, live: Live) -> ColourRole {
     }
 }
 
+pub fn row_font(selected: bool) -> TypeRole {
+    if selected { TypeRole::BodyStrong } else { TypeRole::Body }
+}
+
 pub fn row(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, selected: bool, danger: bool, live: Live) {
     let c = p.c;
     let gap = f32::midpoint(0.0, c.menu_item_gap * p.scale);
@@ -338,7 +342,7 @@ pub fn row(b: &mut SceneBuilder, p: &Paint<'_>, key: Key, rect: Rect, selected: 
         } else {
             p.tokens.colour(c.row_hover_band)
         };
-        let fill = base.mixed(hover, live.intensity());
+        let fill = base.mixed(hover.over(base), live.intensity());
         b.rect(key, band, &RectStyle::fill(faded(fill.into(), p.opacity)).radius(radius));
     }
     if live.ring && !live.held {

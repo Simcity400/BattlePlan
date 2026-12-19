@@ -56,11 +56,12 @@ impl Laid {
 
     pub fn rails(&self, f: &scene_style::FrameStyle) -> impl Iterator<Item = (Id, Rail)> {
         let inset = f.rail_gap + f.rail_width;
-        self.scrolls.iter().flat_map(move |s| {
+        self.scrolls.iter().enumerate().flat_map(move |(at, s)| {
             let view = self.shown(s.id).unwrap_or(s.view);
             let down = s.content - s.view.height();
             let across = s.across - s.view.width();
-            let rows = Rect::new(view.x0, view.y0, view.x1 - inset, if across > 0.0 { view.y1 - inset } else { view.y1 });
+            let edge = if at == 0 { f32::midpoint(view.x1 + f.rail_width, self.size.0).min(self.size.0) } else { view.x1 };
+            let rows = Rect::new(view.x0, view.y0, edge - inset, if across > 0.0 { view.y1 - inset } else { view.y1 });
             let columns = Rect::new(view.x0, view.y0, if down > 0.0 { view.x1 - inset } else { view.x1 }, view.y1 - inset);
             [
                 Rail::down(rows, s.offset, down, f).map(|rail| (s.id, rail)),
