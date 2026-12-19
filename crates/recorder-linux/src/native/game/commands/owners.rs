@@ -1,4 +1,4 @@
-use super::{Context, HUMAN_AI, Origin, Result, Rva, Target, ccountry, cgame_state};
+use super::{Context, HUMAN_AI, Origin, Result, Rva, Target, cgame_state};
 use crate::native::game::{
     BUILDING, BUILDING_DATABASE, BUILDING_DATABASE_TYPE, BUILDING_STATUS, BUILDING_TEMPLATE,
     COUNTRY, Country, HUMAN, PROVINCE, STATE, buildings, naval,
@@ -19,33 +19,7 @@ impl Context {
     pub(super) fn canonical(&self, raw: u32) -> Result<Country> {
         let links = self.game.array(self.state, cgame_state::COUNTRY_LINKS, 4)?;
         let countries = self.game.array(self.state, cgame_state::COUNTRIES, 8)?;
-        let slot = |id| {
-            self.game.field::<u32>(
-                links
-                    .element(id, 4)
-                    .ok_or("command country outside roster")?,
-                0,
-            )
-        };
-        let canonical_slot = slot(raw)?;
-        let at = countries
-            .element(canonical_slot, 8)
-            .ok_or("command owner slot missing")?;
-        let pointer = self.game.pointer(at, 0)?;
-        self.game
-            .check(pointer, COUNTRY, "native command country mismatch")?;
-        let id = self.game.field(pointer, ccountry::ID)?;
-        if canonical_slot == 0
-            || slot(id)? != canonical_slot
-            || slot(canonical_slot)? != canonical_slot
-        {
-            return Err("native command country alias mismatch");
-        }
-        Ok(Country {
-            pointer,
-            canonical_slot,
-            id,
-        })
+        self.game.country_reader(countries, links)?.resolve(raw)
     }
 
     pub(super) fn origin(

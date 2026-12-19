@@ -43,7 +43,7 @@ pub(super) type Rows = BTreeMap<u32, BTreeMap<u32, AirGroundCrewRow>>;
 struct Supply<'a> {
     game: &'a Game,
     state: usize,
-    countries: Array,
+    countries: ccountry::Reader<'a, Game>,
     links: Array,
     provinces: Array,
     regions: Array,
@@ -67,11 +67,12 @@ pub(super) fn capture(
         )?;
         game.field(address, 0)
     };
+    let links = game.array(state, cgame_state::COUNTRY_LINKS, 4)?;
     let supply = Supply {
         game,
         state,
-        countries,
-        links: game.array(state, cgame_state::COUNTRY_LINKS, 4)?,
+        countries: game.country_reader(countries, links)?,
+        links,
         provinces: game.array(state, cgame_state::PROVINCES, 8)?,
         regions,
         very_low: threshold(VERY_LOW, VERY_LOW_TYPE)?,
@@ -104,20 +105,6 @@ pub(super) fn capture(
 }
 
 impl Supply<'_> {
-    fn linked_country(&self, raw: u32) -> Result<Country> {
-        let canonical_slot = self.game.air_slot(self.links, raw)?;
-        let pointer = self.game.air_country(self.countries, canonical_slot)?;
-        let id = self.game.field(pointer, ccountry::ID)?;
-        if canonical_slot == 0 || self.game.air_slot(self.links, id)? != canonical_slot {
-            return Err("invalid native air supply country alias");
-        }
-        Ok(Country {
-            pointer,
-            canonical_slot,
-            id,
-        })
-    }
-
     fn country(&self, country: Country, companion: usize) -> Result<Summaries> {
         let game = self.game;
         let members = game.array(companion, CONSUMERS, CONSUMER_STRIDE)?;
@@ -189,7 +176,8 @@ impl Supply<'_> {
             _ => return Ok(()),
         };
         if owner != country.id
-            && (owner == 0 || self.linked_country(owner)?.canonical_slot != country.canonical_slot)
+            && (owner == 0
+                || self.countries.resolve(owner)?.canonical_slot != country.canonical_slot)
         {
             return Ok(());
         }
@@ -241,11 +229,12 @@ impl Supply<'_> {
         {
             return Ok(owner);
         }
-        let holder = self.linked_country(controller)?;
-        let target = self.linked_country(owner)?;
+        let holder = self.countries.resolve(controller)?;
+        let target = self.countries.resolve(owner)?;
         for raw in words(game, game.array(holder.pointer, ACCESS_COUNTRIES, 4)?)? {
             if raw == owner
-                || (raw != 0 && self.linked_country(raw)?.canonical_slot == target.canonical_slot)
+                || (raw != 0
+                    && self.countries.resolve(raw)?.canonical_slot == target.canonical_slot)
             {
                 return Ok(controller);
             }

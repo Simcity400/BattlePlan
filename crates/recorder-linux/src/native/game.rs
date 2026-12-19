@@ -620,6 +620,18 @@ impl Game {
         Ok(rows)
     }
 
+    fn country_reader(
+        &self,
+        slots: Array,
+        links: Array,
+    ) -> Result<engine_native::ccountry::Reader<'_, Self>> {
+        engine_native::ccountry::Reader::from_located_arrays(
+            self,
+            [slots, links],
+            self.site(COUNTRY)?,
+        )
+    }
+
     fn countries(
         &self,
         clock: &Clock,
@@ -649,39 +661,26 @@ impl Game {
         let mut factories = Vec::new();
         let mut sources = Vec::new();
         let vtables = factories::vtables(self)?;
-        let canonical = |id| {
-            self.field::<u32>(
-                links.element(id, 4).ok_or("native country link missing")?,
-                0,
-            )
-        };
+        let reader = self.country_reader(slots, links)?;
         for id in 1..links.count {
-            let canonical_slot = canonical(id)?;
-            if canonical_slot == 0 {
+            let Some(country) = reader.resolve_link(id)? else {
                 continue;
-            }
-            let address = slots
-                .element(canonical_slot, 8)
-                .ok_or("native country link outside roster")?;
-            let pointer = self.pointer(address, 0)?;
-            let body = CountryBody::read(self, pointer)?;
-            if body.pointer(0)? != self.site(COUNTRY)? {
-                return Err("native country type mismatch");
-            }
-            let current = body.field::<u32>(engine_native::ccountry::ID)?;
-            if canonical(current)? != canonical_slot || canonical(canonical_slot)? != canonical_slot
-            {
-                return Err("inconsistent native country aliases");
-            }
-            mappings.push(CountryLinkRow { id, canonical_slot });
-            if id != current {
-                continue;
-            }
-            let country = Country {
-                id,
+            };
+            let Country {
                 canonical_slot,
                 pointer,
-            };
+                ..
+            } = country;
+            mappings.push(CountryLinkRow { id, canonical_slot });
+            if id != country.id {
+                continue;
+            }
+            let body = CountryBody::read(self, pointer)?;
+            if body.pointer(0)? != self.site(COUNTRY)?
+                || body.field::<u32>(engine_native::ccountry::ID)? != id
+            {
+                return Err("native country changed while reading the roster");
+            }
             roster.push(country);
             let tag = self.text(tags.element(id, 32).ok_or("missing native country tag")?)?;
             if tag.is_empty() {

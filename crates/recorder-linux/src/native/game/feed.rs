@@ -42,8 +42,7 @@ pub(super) struct History {
 
 pub(super) struct World<'a> {
     game: &'a Game,
-    countries: Array,
-    links: Array,
+    countries: ccountry::Reader<'a, Game>,
 }
 
 impl Game {
@@ -72,8 +71,7 @@ impl Game {
             .and_then(|slots| {
                 let world = World {
                     game: self,
-                    countries: slots,
-                    links,
+                    countries: self.country_reader(slots, links)?,
                 };
                 world.registries(state, &mut row)?;
                 let old = capture.previous.map(|sample| &sample.feed);
@@ -152,8 +150,10 @@ impl<'a> World<'a> {
     pub(super) fn read(game: &'a Game, state: usize) -> Result<Self> {
         Ok(Self {
             game,
-            countries: game.array(state, cgame_state::COUNTRIES, 8)?,
-            links: game.array(state, cgame_state::COUNTRY_LINKS, 4)?,
+            countries: game.country_reader(
+                game.array(state, cgame_state::COUNTRIES, 8)?,
+                game.array(state, cgame_state::COUNTRY_LINKS, 4)?,
+            )?,
         })
     }
 
@@ -168,27 +168,16 @@ impl<'a> World<'a> {
     }
 
     pub(super) fn country(&self, reference: u32) -> Result<(Identity, usize)> {
-        let slot = |id| {
-            self.game.field::<u32>(
-                self.links
-                    .element(id, 4)
-                    .ok_or("native event country link missing")?,
-                0,
-            )
+        let country = if reference == 0 {
+            self.countries.reserved()?
+        } else {
+            self.countries.resolve(reference)?
         };
-        let canonical = if reference == 0 { 0 } else { slot(reference)? };
-        let entry = self
-            .countries
-            .element(canonical, 8)
-            .ok_or("native event country outside roster")?;
-        let pointer = self.game.pointer(entry, 0)?;
-        let identity = self.owner(pointer, reference)?;
-        if canonical == 0 && (reference != 0 || identity.id != 0)
-            || canonical != 0 && (slot(identity.id)? != canonical || slot(canonical)? != canonical)
-        {
-            return Err("native event country alias mismatch");
+        let identity = self.owner(country.pointer, reference)?;
+        if identity.id != country.id {
+            return Err("native event country changed during capture");
         }
-        Ok((identity, pointer))
+        Ok((identity, country.pointer))
     }
 
     fn operand(&self, reference: u32) -> Result<Identity> {
@@ -238,26 +227,10 @@ impl<'a> World<'a> {
             return Ok(nodes[..graph.len]
                 .iter()
                 .map(|node| {
-                    let value = node.operands;
-                    let country = if value.country as i32 > 0 {
-                        self.country(value.country).ok()
-                    } else {
-                        None
-                    };
-                    Scope {
-                        country: value.country,
-                        random: value.random,
-                        bindings: value.bindings,
-                        state: value.state,
-                        references: value.references,
-                        strategic_region: value.strategic_region,
-                        combat_context_unrecorded: value.combat_context_unrecorded,
-                        target_storage_unrecorded: value.target_storage_unrecorded,
-                        tooltip_storage_unrecorded: value.tooltip_storage_unrecorded,
-                        country_attempted: true,
-                        country_id: country.map(|(identity, _)| identity.id),
-                        country_names: country.and_then(|(_, object)| self.names(object)),
-                    }
+                    Scope::capture(node.operands, |reference| {
+                        let (identity, object) = self.country(reference).ok()?;
+                        Some((identity.id, self.names(object)))
+                    })
                 })
                 .collect());
         }
