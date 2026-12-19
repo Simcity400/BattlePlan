@@ -467,7 +467,7 @@ class Routing(unittest.TestCase):
         (folder / "inputs.json").replace(folder / "inputs.pending")
         second.write_bytes(b"incomplete")
         self.assertEqual(link_release.prepare([str(archive)], folder)[0], str(archive))
-        self.assertEqual(update(b"retry")[0], str(archive))
+        self.assertEqual(update(b"retrying")[0], str(archive))
         self.assertEqual(update(b"fixed")[:2], [first.name, second.name])
         self.assertEqual(second.read_bytes(), b"fixed")
         self.assertEqual(update(b"native", b"external.o")[0], str(archive))
