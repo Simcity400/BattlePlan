@@ -227,6 +227,22 @@ fn same_hour_transfer_then_disposal_keeps_the_final_disposition() {
         Some(EquipmentDestructionCause::DivisionScripted)
     );
     assert!(deletion_rows(&[deletion, transfer]).is_err());
+    let exile = producer::Entry {
+        division_handle: transfer.division_handle - (1 << 32),
+        disposition: engine_events::equipment_destruction::Disposition::ExileTransferred,
+        ..transfer
+    };
+    let returned = producer::Entry {
+        disposition: engine_events::equipment_destruction::Disposition::Returned,
+        ..exile
+    };
+    let rows = deletion_rows(&[transfer, exile, deletion, returned]).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].division_handle, exile.division_handle);
+    assert_eq!(rows[0].disposition, DivisionDeletionDisposition::Returned);
+    assert_eq!(rows[1].division_handle, transfer.division_handle);
+    assert_eq!(rows[1].disposition, DivisionDeletionDisposition::Loss);
+    assert!(deletion_rows(&[returned, transfer, exile]).is_err());
 }
 
 #[test]

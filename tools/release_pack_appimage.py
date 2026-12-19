@@ -89,7 +89,7 @@ def squashfs(appdir, out, settings, epoch, mksquashfs):
 def pack(args):
     manifest = rl.load_manifest(args.manifest)
     rl.semver(args.version)
-    executables = rl.native_executables(args.app)
+    native = rl.native_files(args.app)
     problems = runtime_problems(args.runtime, manifest["runtime"])
     if problems:
         raise rl.PackError("\n".join(problems))
@@ -104,7 +104,7 @@ def pack(args):
                   "files": notice["files"]} for notice in manifest["runtime"]["notices"]]
         inputs = {
             **rl.proton_files(args.prebuilt_dir),
-            **executables,
+            **native,
             "dxc": rl.dxc_library(work / "libdxcompiler.so", args.dxc_archive, args.dxc_library),
             "icon": rl.PACKAGING / "battleplan.png",
             "desktop": rl.stage_generated(work, "battleplan.desktop", rl.desktop_entry("AppRun")),

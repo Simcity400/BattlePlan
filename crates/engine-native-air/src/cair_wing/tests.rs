@@ -804,6 +804,19 @@ fn bad_identity_links_and_missing_roots_never_become_empty_air() {
         );
     }
     let mut bytes = fixture();
+    p32(&mut bytes, OWNER + cstrategic_air::COUNTRY, 1);
+    let mut rows = vec![Row::default(); 2];
+    assert_eq!(capture(&bytes, &mut rows), Outcome::Rows { len: 2 });
+    assert_eq!(
+        (rows[0].owner, rows[0].owner_slot, rows[0].owner_pointer),
+        (1, 1, COUNTRY)
+    );
+    p32(&mut bytes, LINKS + 12, 0);
+    assert!(matches!(
+        capture(&bytes, &mut rows),
+        Outcome::Unavailable { .. }
+    ));
+    p32(&mut bytes, LINKS + 12, 1);
     p64(&mut bytes, OWNERS + 8, 0);
     p64(&mut bytes, OWNERS + 24, OWNER as u64);
     assert_eq!(

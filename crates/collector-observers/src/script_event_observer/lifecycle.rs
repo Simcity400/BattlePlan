@@ -1,5 +1,6 @@
 use super::*;
 use super::{hook_failure, verify_hook};
+use engine_decisions::cdecision_status::removal_edges;
 pub(super) mod adjustments;
 static ORIGINAL: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 static TAP_CALLS: [AtomicU64; native::LIFECYCLE_TAPS.len()] =
@@ -396,15 +397,6 @@ fn removal_counts(
         }
     }
     Ok(counts)
-}
-fn removal_edges(before: [u32; 3], after: [u32; 3]) -> Result<(u32, u32), &'static str> {
-    let mut removed = [0; 3];
-    for ((result, before), after) in removed.iter_mut().zip(before).zip(after) {
-        *result = before
-            .checked_sub(after)
-            .ok_or("decision removal container grew during its writer")?;
-    }
-    Ok((removed[0].max(removed[1]), removed[2]))
 }
 unsafe extern "system-unwind" fn clear_cooldown(status: usize, definition: usize) -> usize {
     unsafe { remove(status, definition, 0, 2) }

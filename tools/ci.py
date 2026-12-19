@@ -70,7 +70,7 @@ LINUX_SHADER_COMPILER = (
 )
 TEST_JOB = {"win32": "rust-test", "linux": "rust-linux"}
 RECORDER_BUILD = ("cargo", "build", "-p", "recorder-app", "--bin", "battleplan-recorder")
-LINUX_RECORDER_BUILD = ("cargo", "build", "-p", "recorder-linux", "--bin", "battleplan-linux-recorder")
+LINUX_RECORDER_BUILD = ("cargo", "build", "-p", "recorder-linux", "-p", "collector-linux")
 RECORDER_DIR_ENV = "BATTLEPLAN_RECORDER_DIR"
 
 
@@ -979,10 +979,8 @@ class Runner:
             if not self.local and decision.phase != "test" and (build := recorder_build(job, decision.crates, command)):
                 build_code = self.execute(build, log)
                 if build_code != 0:
-                    binary = build[build.index("--bin") + 1]
-                    if job.name == TEST_JOB["win32"]:
-                        binary += ".exe"
-                    return Outcome(job.name, "fail", f"building {binary}, which app-shell's dev tools start, failed, exit {build_code}", time.monotonic() - started, str(log))
+                    tools = "battleplan-recorder.exe" if job.name == TEST_JOB["win32"] else "battleplan-linux-recorder and libbattleplan_collector.so"
+                    return Outcome(job.name, "fail", f"building {tools} for app-shell failed, exit {build_code}", time.monotonic() - started, str(log))
             if extra_env:
                 code = self.execute(expand(command, values), log, extra_env=extra_env)
             else:

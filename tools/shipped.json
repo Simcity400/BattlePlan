@@ -49,6 +49,10 @@
       "entries": {"linux-deb-amd64": "usr/lib/battleplan/battleplan-linux-recorder", "linux-appimage-x86_64": "usr/lib/battleplan/battleplan-linux-recorder"}
     },
     {
+      "what": "the native Linux collector",
+      "entries": {"linux-deb-amd64": "usr/lib/battleplan/libbattleplan_collector.so", "linux-appimage-x86_64": "usr/lib/battleplan/libbattleplan_collector.so"}
+    },
+    {
       "what": "the pinned Linux shader compiler",
       "entries": {"linux-deb-amd64": "usr/lib/battleplan/libdxcompiler.so", "linux-appimage-x86_64": "usr/lib/battleplan/libdxcompiler.so"}
     },

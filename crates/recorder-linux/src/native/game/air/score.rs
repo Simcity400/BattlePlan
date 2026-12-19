@@ -88,9 +88,7 @@ impl Game {
                 return Ok(None);
             }
             self.check(air, COUNTRY_AIR, "native country air type mismatch")?;
-            if self.field::<u32>(air, cstrategic_air::COUNTRY)? != country.id {
-                return Err("native air owner differs from the country roster");
-            }
+            self.verify_air_owner(state, air, country)?;
             Ok(Some(air))
         };
         let reserved = Country {
@@ -170,7 +168,9 @@ impl Game {
                 self.check(pool, POOL, "native air base wing pool type mismatch")?;
                 let air = self.pointer(pool, cair_wing_pool::OWNER)?;
                 self.check(air, COUNTRY_AIR, "native pool country air type mismatch")?;
-                if self.field::<u32>(air, cstrategic_air::COUNTRY)? != owner
+                let pool_country = self.field(air, cstrategic_air::COUNTRY)?;
+                if (pool_country != owner
+                    && (slot == 0 || self.air_slot(links, pool_country)? != slot))
                     || self.field::<u64>(pool, super::BASE_REFERENCE)? != base
                 {
                     return Err("native registered wing pool belongs to another country or base");

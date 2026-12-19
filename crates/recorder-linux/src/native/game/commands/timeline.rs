@@ -184,10 +184,10 @@ impl Timing {
 
     pub(super) fn apply(&mut self, now: u64, update: Update) {
         match update {
-            Update::Begin(mode, kinds, roster, daily) => {
+            Update::Begin(mode, kinds, roster) => {
                 self.active = true;
-                self.production.begin(daily);
-                self.power.begin(daily);
+                self.production.begin();
+                self.power.begin();
                 if self.ordinal == 0 {
                     self.batch.spans.clear();
                 }
@@ -199,6 +199,10 @@ impl Timing {
             Update::Check(mode) => self.check_mode(now, mode),
             Update::Command(command) => self.command(now, command),
             Update::Choice(choice) => self.choices.observe(choice),
+            Update::EventBoundary { hour, produced, status, presentations } => {
+                self.market.boundary(hour);
+                self.choices.boundary(hour, produced, status, presentations);
+            }
             Update::Executed(mode, players) => {
                 self.check_mode(now, mode);
                 if let Some(players) = players {
@@ -224,13 +228,10 @@ impl Timing {
             Update::Production(batch) => self.production.observe(*batch),
             Update::Fuel(batch) => self.fuel.observe(*batch),
             Update::Experience(reset) => self.experience.reset(reset),
-            Update::ScriptPass { hour, operations } => {
-                self.choices.watched_hour = Some(hour);
-                self.operations.observe(*operations);
-            }
+            Update::Operations(operations) => self.operations.observe(*operations),
             Update::Attrition(batch) => self.attrition.observe(*batch),
             Update::CombatLosses(batch) => self.attrition.combat(*batch),
-            Update::Disband(result) => self.attrition.disband(result),
+            Update::Supplemental(batch) => self.attrition.supplemental(*batch),
             Update::Strikes(batch) => self.strikes.observe(batch),
             Update::Market(batch) => self.market.observe(*batch),
             Update::MarketTick(tick) => self.market.tick(tick),

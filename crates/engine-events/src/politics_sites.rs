@@ -158,10 +158,18 @@ pub fn command_owner(
     base: usize,
     pointer: usize,
 ) -> Result<Owner, &'static str> {
+    let expected = engine_sites::at(base, ccountry::VTABLE_RVA).ok_or("politics module overflow")?;
+    command_owner_at(memory, pointer, expected)
+}
+pub fn command_owner_at(
+    memory: &impl Memory,
+    pointer: usize,
+    country_vtable: usize,
+) -> Result<Owner, &'static str> {
     let identity = read::<[u8; 16]>(memory, pointer)
         .filter(|_| pointer != 0)
         .ok_or("politics country identity unreadable")?;
-    owner_identity(base, pointer, identity)
+    checked_owner(country_vtable, pointer, identity)
 }
 fn owner_identity(base: usize, pointer: usize, identity: [u8; 16]) -> Result<Owner, &'static str> {
     let expected = engine_sites::at(base, ccountry::VTABLE_RVA).ok_or("politics module overflow")?;

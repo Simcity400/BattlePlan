@@ -7,12 +7,11 @@ use engine_native::{
     carmy,
     cequipment_variant::pool::{self, DivisionSource},
 };
+use engine_sites::linux::destruction::{ARMY_REQUESTS, UPGRADE_GROUP};
 use replay_data::rows::{
     ArmyUpgradeDeliveryRow, ArmyUpgradeGroupRow, ArmyUpgradeProducedRow, ArmyUpgradeRequestRow,
 };
 
-const ARMY_REQUESTS: Rva = Rva(0x4485778);
-const UPGRADE_GROUP: Rva = Rva(0x4485600);
 const PERSISTENT_GROUP: Rva = Rva(0x4485660);
 const UPGRADE_DELIVERY: Rva = Rva(0x44855a0);
 

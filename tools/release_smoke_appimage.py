@@ -8,7 +8,7 @@ included) and names each difference in path, type, mode, size, SHA-256, link tar
 from the inventory its pack wrote (`<image>.inventory.json`) and from the approved entries of
 packaging/linux/appimage/shipped.json. Exits 1 when anything differs. Runs on Linux.
 
---run         also audits dynamic dependencies of the runtime, executables and DXC, starts the
+--run         also audits dynamic dependencies of the runtime and packaged ELF files, starts the
               image through FUSE and again with APPIMAGE_EXTRACT_AND_RUN=1 (usage, recorder, data CLI,
               and when --recording is given, recording open, data reads and frame
               render), and verifies zero desktop or MIME registrations are created.
@@ -185,7 +185,7 @@ def check(image, inventory=None, manifest=MANIFEST, unsquashfs="unsquashfs"):
 
 
 def audit_dependencies(image, manifest=MANIFEST, unsquashfs="unsquashfs"):
-    """Audits the dynamic dependencies of the outer runtime, executables and DXC."""
+    """Audits the dynamic dependencies of the outer runtime and packaged ELF files."""
     approved = rl.load_manifest(manifest)
     offset = approved["runtime"].get("size") or 0
     problems = []

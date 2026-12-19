@@ -68,7 +68,7 @@ impl Game {
         self.pointers(manager, ROSTER)
     }
 
-    fn conference_identity(&self, pointer: usize) -> Result<u64> {
+    pub(in crate::native::game) fn conference_identity(&self, pointer: usize) -> Result<u64> {
         self.check(pointer, CONFERENCE, "native peace conference type mismatch")?;
         let id = self.field(pointer, REFERENCE)?;
         if id == 0 {

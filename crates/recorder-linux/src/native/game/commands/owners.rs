@@ -3,7 +3,6 @@ use crate::native::game::{
     BUILDING, BUILDING_DATABASE, BUILDING_DATABASE_TYPE, BUILDING_STATUS, BUILDING_TEMPLATE,
     COUNTRY, Country, HUMAN, PROVINCE, STATE, buildings, naval,
 };
-use engine_executable::executable_tables::commands::Object;
 use engine_native::{cnaval_combatant, creference_registry};
 use engine_native_air::command_inputs::{
     self, Building, OwnerAccess, OwnerLayout, OwnerReader, Resolution,
@@ -49,10 +48,6 @@ impl Context {
                 )
             },
         )
-    }
-
-    pub(super) fn reference(&self, handle: u64, object: Object) -> Result<Option<usize>> {
-        OwnerReader::new(&self.game, self.state, self).resolve_reference(handle, object)
     }
 }
 

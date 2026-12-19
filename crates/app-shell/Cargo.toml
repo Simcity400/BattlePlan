@@ -10,7 +10,7 @@ license.workspace = true
 runs = ["recorder-app"]
 
 [package.metadata.battleplan.target.'cfg(target_os = "linux")']
-runs = ["recorder-linux"]
+runs = ["recorder-linux", "collector-linux"]
 
 [[bin]]
 name = "battleplan"

@@ -13,12 +13,12 @@ use replay_data::{
 };
 
 const DECISIONS: usize = 0xf78;
-const STATUS: Rva = Rva(0x43abc10);
-const COOLDOWN: Rva = Rva(0x43aba70);
-const TIMED: Rva = Rva(0x43abad0);
-const TARGETED: Rva = Rva(0x43abb70);
+pub(in crate::native::game) const STATUS: Rva = Rva(0x43abc10);
+pub(in crate::native::game) const COOLDOWN: Rva = Rva(0x43aba70);
+pub(in crate::native::game) const TIMED: Rva = Rva(0x43abad0);
+pub(in crate::native::game) const TARGETED: Rva = Rva(0x43abb70);
 const DEFINITION: Rva = Rva(0x43ab938);
-const RANDOM_ITEM: Rva = Rva(0x43abe60);
+pub(in crate::native::game) const RANDOM_ITEM: Rva = Rva(0x43abe60);
 const TOKEN: usize = 0x118;
 const FIXED_RANDOM_SEED: usize = 0x94a;
 

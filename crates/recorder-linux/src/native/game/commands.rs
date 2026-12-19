@@ -51,8 +51,6 @@ struct Accepted {
     scorch: bool,
     #[cfg(target_arch = "x86_64")]
     controller_change: Option<Result<u32>>,
-    #[cfg(target_arch = "x86_64")]
-    charge: Option<Result<Box<super::politics::power::Charge>>>,
     mode: Mode,
     roster: Vec<Actor>,
     player: i32,
@@ -68,17 +66,21 @@ struct Accepted {
 
 struct PendingCommand {
     roster: bool,
-    choice: Option<Result<super::feed::Choice>>,
-    disband: Option<Result<Box<super::destruction::Disband>>>,
     lease: Option<Result<Box<super::market::events::LeaseAction>>>,
 }
 
 enum Update {
-    Begin(Mode, Vec<Kind>, Vec<Actor>, bool),
+    Begin(Mode, Vec<Kind>, Vec<Actor>),
     Mode(Mode),
     Check(Mode),
     Command(Accepted),
     Choice(Result<super::feed::Choice>),
+    EventBoundary {
+        hour: i32,
+        produced: u64,
+        status: Result<()>,
+        presentations: Vec<replay_data::event_feed_rows::EventPresentation>,
+    },
     Executed(Mode, Option<Vec<Actor>>),
     PrunedEquipment(Result<Vec<CombatLogEquipmentRow>>),
     Settlement(Result<Box<PeaceSettlementRow>>),
@@ -94,13 +96,10 @@ enum Update {
     Charge(Result<Box<super::politics::power::Charge>>),
     Fuel(Box<super::progress::awards::FuelBatch>),
     Experience(Result<super::experience::Reset>),
-    ScriptPass {
-        hour: i32,
-        operations: Box<super::intel::completions::Batch>,
-    },
+    Operations(Box<super::intel::completions::Batch>),
     Attrition(Box<super::destruction::Batch>),
     CombatLosses(Box<super::destruction::Combat>),
-    Disband(Result<Box<super::destruction::Disband>>),
+    Supplemental(Box<super::destruction::Supplemental>),
     Strikes(Box<super::strikes::Batch>),
     Market(Box<super::market::events::Batch>),
     MarketTick(Result<Box<super::market::events::Tick>>),
@@ -155,7 +154,8 @@ impl Shared {
         }
     }
 
-    fn hold_hour(&self, at_entry: bool) {
+    #[cfg(target_arch = "x86_64")]
+    fn hold_hour(&self, at_entry: bool, collector: &crate::native::collector::Collector) {
         let captured = Arc::new(AtomicBool::new(false));
         let boundary = HourBoundary {
             at_entry,
@@ -167,7 +167,8 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(boundary);
         while !captured.load(Ordering::Acquire) && !self.stop.load(Ordering::Acquire) {
-            thread::park();
+            collector.heartbeat();
+            thread::park_timeout(std::time::Duration::from_millis(500));
         }
     }
 
@@ -320,6 +321,10 @@ struct Context {
     unclassified: Descriptor,
     expected_count: Option<u32>,
     pending_commands: Vec<PendingCommand>,
+    #[cfg(target_arch = "x86_64")]
+    feed: super::feed::Observer,
+    #[cfg(target_arch = "x86_64")]
+    destruction: super::destruction::Observer,
 }
 
 impl Context {
@@ -373,6 +378,10 @@ impl Context {
         }
         Ok(Self {
             game: Game {
+                timers: game.timers.clone(),
+                labels: game.labels.clone(),
+                #[cfg(target_arch = "x86_64")]
+                collector: game.collector.clone(),
                 sharing_roster: game.sharing_roster,
                 image: game.image.clone(),
                 memory: game
@@ -401,10 +410,39 @@ impl Context {
             },
             expected_count: None,
             pending_commands: Vec::new(),
+            #[cfg(target_arch = "x86_64")]
+            feed: Default::default(),
+            #[cfg(target_arch = "x86_64")]
+            destruction: Default::default(),
         })
     }
 
-    fn begin(&mut self, daily: bool) -> Result<()> {
+    fn hold_hour(&mut self, at_entry: bool) {
+        #[cfg(target_arch = "x86_64")]
+        if let Ok(mode) = self.mode() {
+            let (produced, settled, presentations) = self.feed.finish();
+            let accounted = self.game.collector.accounted();
+            let mut losses = self.destruction.finish();
+            if let Err(reason) = accounted {
+                losses.fail(reason);
+            }
+            self.publish(Ok(Update::Supplemental(Box::new(losses))));
+            let status = accounted.and(settled);
+            if let Err(reason) = status {
+                eprintln!("Native event feed at {}: {reason}", mode.hour);
+            }
+            self.publish(Ok(Update::EventBoundary {
+                hour: mode.hour,
+                produced,
+                status,
+                presentations,
+            }));
+        }
+        #[cfg(target_arch = "x86_64")]
+        self.shared.hold_hour(at_entry, &self.game.collector);
+    }
+
+    fn begin(&mut self) -> Result<()> {
         let mode = self.mode()?;
         let roster = self.roster()?;
         self.expected_count = Some(self.game.field(self.session, EXECUTED_COUNT)?);
@@ -420,7 +458,7 @@ impl Context {
             self.kinds.len()
         );
         self.shared
-            .push(self.epoch, Update::Begin(mode, catalog, roster, daily));
+            .push(self.epoch, Update::Begin(mode, catalog, roster));
         Ok(())
     }
 
@@ -525,24 +563,11 @@ impl Context {
         let header = command_inputs::header(&self.game, command)?;
         let hourly = header.vtable == self.game.site(engine_sites::linux::HOURLY_TICK_COMMAND)?;
         if hourly && self.shared.hold_next_entry.swap(false, Ordering::AcqRel) {
-            self.shared.hold_hour(true);
+            self.hold_hour(true);
         }
         let descriptor = self.kinds.get(&header.vtable).unwrap_or(&self.unclassified);
         self.pending_commands.push(PendingCommand {
             roster: classes::ROSTER.contains(&descriptor.class),
-            choice: super::feed::Choice::read(
-                &self.game,
-                self.state,
-                command,
-                &descriptor.kind.name,
-                mode.hour,
-            ),
-            disband: super::destruction::Disband::read(
-                &self.game,
-                self.state,
-                command,
-                &descriptor.kind.name,
-            ),
             lease: super::market::events::LeaseAction::read(
                 &self.game,
                 self.state,
@@ -575,13 +600,6 @@ impl Context {
             #[cfg(target_arch = "x86_64")]
             controller_change: (descriptor.kind.name == "CChangeCountryControllerCommand")
                 .then(|| engine_native::combat_engagement::controller_target(&self.game, command)),
-            #[cfg(target_arch = "x86_64")]
-            charge: super::politics::power::Charge::read(
-                self,
-                command,
-                &descriptor.kind.name,
-                mode.hour,
-            ),
             mode,
             roster,
             player: header.player,
@@ -610,22 +628,6 @@ impl Context {
             .pending_commands
             .pop()
             .ok_or("unpaired native command return")?;
-        if let Some(choice) = pending.choice {
-            let result = if complete {
-                choice
-            } else {
-                Err("unverified native choice command return")
-            };
-            self.publish(Ok(Update::Choice(result)));
-        }
-        if let Some(disband) = pending.disband {
-            let result = if complete {
-                disband.and_then(|disband| disband.finish(&self.game))
-            } else {
-                Err("unverified native disband command return")
-            };
-            self.publish(Ok(Update::Disband(result)));
-        }
         if let Some(action) = pending.lease {
             let result = if complete {
                 action.and_then(|action| action.finish(&self.game))

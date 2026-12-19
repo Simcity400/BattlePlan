@@ -137,7 +137,7 @@ fn reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_com
     let output = common::recorder::command(&root.0).args(["dev", "inspect"]).arg(path).arg("--coverage").output().unwrap();
     assert!(output.status.success(), "{}", common::recorder::envelope(&output));
     let mut lines = output.stdout.split(|&b| b == b'\n').filter(|line| !line.is_empty())
-        .map(|line| serde_json::from_slice::<serde_json::Value>(line).unwrap());
+        .map(|line| serde_json::from_slice::<serde_json::Value>(line).unwrap()).peekable();
     let header = lines.next().unwrap();
     let branches = header["branches"].as_array().unwrap();
     assert_eq!(branches.len(), 2, "{branches:?}");
@@ -146,10 +146,29 @@ fn reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_com
     for branch in branches {
         assert_eq!(branch["commands"]["recorded"], true, "{branch}");
         assert_eq!(branch["commands"]["lost"], 0, "{branch}");
-        let start = lines.find(|frame| frame["branch"] == branch["id"]).unwrap();
+        let start = lines.next().unwrap();
+        assert_eq!(start["branch"], branch["id"]);
         assert_eq!(start["hour"], branch["first"]);
         let targets = &start["tables"]["GlobalSavedEventTargets"];
         assert_eq!(targets["missing"], 0, "{targets}");
+        let opening = &start["tables"]["EventFeedHistory"]["events"]["history"];
+        assert_eq!(opening["coverage"], "Partial", "{opening}");
+        assert_eq!(opening["counted"], true, "{opening}");
+        assert_eq!(opening["outstanding"], 0, "{opening}");
+        assert!(opening["reason"].is_null(), "{opening}");
+        let mut hours = 0;
+        while let Some(frame) = lines.next_if(|frame| frame["branch"] == branch["id"]) {
+            let destroyed = &frame["tables"]["DestroyedDivisions"];
+            assert_eq!(destroyed["missing"], 0, "hour {}: {destroyed}", frame["hour"]);
+            let feed = &frame["tables"]["EventFeedHistory"];
+            assert_eq!(feed["rows"], 1, "{feed}");
+            assert_eq!(feed["missing"], 0, "{feed}");
+            assert!(feed["events"]["history"].is_null(), "hour {}: {feed}", frame["hour"]);
+            let market = &frame["tables"]["MarketEvents"];
+            assert_eq!(market["missing"], 0, "hour {}: {market}", frame["hour"]);
+            hours += 1;
+        }
+        assert!(hours > 0, "each branch needs a full observed interval");
     }
 }
 

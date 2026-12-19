@@ -200,7 +200,7 @@ def entry_digests(listing_path):
 
 
 def shared_problems(index, listings):
-    """Both Linux packages carry the Windows build's recorder helpers and share the same app, compiler and icon."""
+    """Check that packages agree on shared files, including Windows recorder helpers shipped for Proton."""
     problems = []
     digests = {platform: entry_digests(listing) for platform, listing in listings.items()}
     for rule in index["shared"]:

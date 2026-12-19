@@ -1,5 +1,5 @@
-use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native::{ccountry, cgame_state, cprovince, cstate, cunit};
+use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_sites::Rva;
 
 pub const SCRIPTED_REFRESH_CALL_RVA: Rva = Rva(0x0036_fe21);
@@ -11,7 +11,11 @@ pub fn scripted_map_mode(memory: &impl Memory, base: usize) -> Result<u32, &'sta
         .and_then(|address| read::<u64>(memory, address))
         .filter(|&pointer| pointer != 0)
         .ok_or("map-mode object is unavailable")?;
-    let mode = read::<i32>(memory, pointer as usize).ok_or("map-mode selection is unreadable")?;
+    scripted_map_mode_id(memory, pointer as usize)
+}
+
+pub fn scripted_map_mode_id(memory: &impl Memory, pointer: usize) -> Result<u32, &'static str> {
+    let mode = read::<i32>(memory, pointer).ok_or("map-mode selection is unreadable")?;
     mode.checked_sub(FIRST_SCRIPTED_MAP_MODE)
         .and_then(|index| u32::try_from(index).ok())
         .ok_or("forced map refresh names no scripted mode")
@@ -155,19 +159,57 @@ pub fn intel_entries(
     Ok(())
 }
 
+pub struct ProvinceLayout {
+    pub definition: usize,
+    pub controller: usize,
+}
+
 pub fn unit_province(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
     unit: usize,
 ) -> Result<u32, &'static str> {
+    let layout = ProvinceLayout {
+        definition: cprovince::DEFINITION,
+        controller: cprovince::CONTROLLER,
+    };
+    unit_province_with(
+        memory,
+        game_state,
+        unit,
+        layout,
+        |province| province_id(memory, province),
+        |controller, owner| {
+            if controller != 0 {
+                return ccountry::movement_enemy(memory, base, game_state, controller, owner);
+            }
+            let reserved = ccountry::Reader::new(memory, base, game_state)?.reserved()?;
+            if (reserved.id as i32) > 0 {
+                return Err("map event reserved route controller has a positive id");
+            }
+            Ok(false)
+        },
+    )
+}
+
+pub fn unit_province_with(
+    memory: &impl Memory,
+    game_state: usize,
+    unit: usize,
+    layout: ProvinceLayout,
+    identify: impl Fn(usize) -> Result<u32, &'static str>,
+    enemy: impl FnOnce(u32, u32) -> Result<bool, &'static str>,
+) -> Result<u32, &'static str> {
+    use cprovince::definition::{LAKE_FLAG, LAND_FLAG, TERRAIN_FLAGS};
+
     let current = pointer(
         memory,
         unit,
         cunit::LOCATION,
         "map event unit province unreadable",
     )?;
-    let current_id = province_id(memory, current)?;
+    let current_id = identify(current)?;
     let route = field::<i32>(
         memory,
         unit,
@@ -199,23 +241,23 @@ pub fn unit_province(
         let definition = pointer(
             memory,
             province,
-            cprovince::DEFINITION,
+            layout.definition,
             "map event province definition unreadable",
         )?;
         field(
             memory,
             definition,
-            engine_native::cprovince::definition::TERRAIN_FLAGS,
+            TERRAIN_FLAGS,
             "map event province terrain unreadable",
         )
     };
-    if flags(current)? & 3 != 0 || flags(target)? & 1 == 0 {
+    if flags(current)? & (LAND_FLAG | LAKE_FLAG) != 0 || flags(target)? & LAND_FLAG == 0 {
         return Ok(current_id);
     }
     let controller = field::<u32>(
         memory,
         target,
-        cprovince::CONTROLLER,
+        layout.controller,
         "map event route controller unreadable",
     )?;
     let owner = field::<u32>(
@@ -224,17 +266,8 @@ pub fn unit_province(
         cunit::LOGICAL_OWNER,
         "map event unit logical owner unreadable",
     )?;
-    let enemy = if controller == 0 {
-        let reserved = ccountry::Reader::new(memory, base, game_state)?.reserved()?;
-        if (reserved.id as i32) > 0 {
-            return Err("map event reserved route controller has a positive id");
-        }
-        false
-    } else {
-        ccountry::movement_enemy(memory, base, game_state, controller, owner)?
-    };
-    if enemy {
-        province_id(memory, target)
+    if enemy(controller, owner)? {
+        identify(target)
     } else {
         Ok(current_id)
     }

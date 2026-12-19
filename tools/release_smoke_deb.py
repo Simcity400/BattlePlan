@@ -10,7 +10,7 @@ entries of packaging/linux/deb/shipped.json. Exits 1 when anything differs.
 --dpkg  also has dpkg-deb read the control fields and file list, and apt resolve the declared
         dependencies on this host without installing anything (`apt-get --simulate install`).
 --run   extracts the package to a scratch folder, audits the dynamic dependencies of the
-        executables and DXC (`readelf -d`, `ldd`), and checks startup and recorder dispatch
+        packaged ELF files (`readelf -d`, `ldd`), and checks startup and recorder dispatch
         through the packaged symlinks. With --recording it reads the main branch's first hour.
 """
 import argparse

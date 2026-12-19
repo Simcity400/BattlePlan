@@ -1,4 +1,6 @@
 use super::{Event, Output, Result};
+#[cfg(target_arch = "x86_64")]
+use crate::native::game::Game;
 use engine_events::politics_sites::Owner;
 use replay_data::rows::{GovernmentCause, PowerSite};
 
@@ -7,6 +9,7 @@ pub(in crate::native::game) struct Government {
     hour: i32,
     site: PowerSite,
     cause: GovernmentCause,
+    decision: Vec<u8>,
     parties: [Option<(u32, Vec<u8>)>; 2],
 }
 
@@ -16,7 +19,7 @@ impl Output {
             Ok(Some(change)) => *change,
             Ok(None) => return,
             Err(reason) => {
-                eprintln!("Native ruling party change unavailable: {reason}");
+                self.failure.get_or_insert(reason);
                 return;
             }
         };
@@ -31,33 +34,65 @@ impl Output {
             parties,
         );
         event.hour = change.hour;
+        if !change.decision.is_empty() {
+            event.identity.origin_kind = replay_data::rows::PowerOriginKind::Decision;
+            event.identity.keys[2] = self.literal(&change.decision);
+        }
         self.events.push(event);
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 impl Government {
+    pub(in crate::native::game) fn setup(
+        game: &Game,
+        regs: &libc::user_regs_struct,
+        hour: i32,
+        site: engine_sites::Rva,
+    ) -> Result<Option<Box<Self>>> {
+        use engine_native_parts::cpolitical_status_layout::RULING_PARTY;
+        use engine_sites::linux::power;
+        const ZERO: u64 = 1 << 6;
+        let (status, next, source) = match site {
+            power::CLEAR_POLITICS => (regs.rdi, 0, PowerSite::ClearPolitics),
+            power::SETUP_PARTY => (regs.rdi, regs.rax, PowerSite::SetupPolitics),
+            power::LOAD_PARTY => (regs.rbx, regs.rdi, PowerSite::SetupPolitics),
+            power::FALLBACK_PARTY if regs.eflags & ZERO == 0 => return Ok(None),
+            power::FALLBACK_PARTY => (regs.r8, 0, PowerSite::FallbackRulingParty),
+            _ => return Err("unexpected native ruling party setup"),
+        };
+        let current = game.pointer(status as usize, RULING_PARTY)?;
+        let parties = if site == power::FALLBACK_PARTY {
+            [0, current]
+        } else {
+            [current, next as usize]
+        };
+        if parties[0] == parties[1] {
+            return Ok(None);
+        }
+        Self::change(
+            game,
+            game.power_owner(status as usize)?,
+            hour,
+            source,
+            GovernmentCause::ResetSetup,
+            parties,
+        )
+        .map(Some)
+    }
+
     pub(in crate::native::game) fn read(
-        game: &crate::native::game::Game,
+        game: &Game,
         regs: &libc::user_regs_struct,
         hour: i32,
         command_stack: Option<u64>,
+        decision: Option<&[u8]>,
     ) -> Result<Option<Box<Self>>> {
-        use crate::native::game::{
-            COUNTRY, COUNTRY_POLITICS, POLITICAL_STATUS,
-            politics::{IDEOLOGY_GROUP, PARTY},
-        };
         use engine_native::cpolitical_party_layout as party;
-        use engine_native_parts::{cideology_group, cpolitical_status_layout as status};
+        use engine_native_parts::cpolitical_status_layout as status;
 
         let status = regs.rdi as usize;
-        let owner = engine_events::politics_sites::status_owner_at(
-            game,
-            status,
-            COUNTRY_POLITICS,
-            game.site(COUNTRY)?,
-            game.site(POLITICAL_STATUS)?,
-        )?;
+        let owner = game.power_owner(status)?;
         let ruling = game.pointer(status, status::RULING_PARTY)?;
         let previous = regs.rsi as usize;
         let mut old = None;
@@ -77,29 +112,47 @@ impl Government {
         if old == Some(ruling) {
             return Ok(None);
         }
+        let (site, cause) = Self::source(game, regs)?;
+        let cause = Self::enclosing(game, regs, command_stack, cause);
+        let mut change = Self::change(game, owner, hour, site, cause, [old.unwrap_or(0), ruling])?;
+        change.decision = decision.unwrap_or_default().to_vec();
+        Ok(Some(change))
+    }
+
+    fn change(
+        game: &Game,
+        owner: Owner,
+        hour: i32,
+        site: PowerSite,
+        cause: GovernmentCause,
+        [previous, next]: [usize; 2],
+    ) -> Result<Box<Self>> {
+        use crate::native::game::politics::{IDEOLOGY_GROUP, PARTY};
+        use engine_native::cpolitical_party_layout as party;
+        use engine_native_parts::cideology_group;
+
         let identify = |pointer| {
+            if pointer == 0 {
+                return Ok(None);
+            }
             let (id, group) =
                 party::identity_at(game, pointer, game.site(PARTY)?, game.site(IDEOLOGY_GROUP)?)?;
             let token = group
                 .checked_add(cideology_group::TOKEN)
                 .ok_or("invalid native ideology token")?;
-            Ok::<_, &'static str>((id, game.text(token)?))
+            Ok::<_, &'static str>(Some((id, game.text(token)?)))
         };
-        let (site, cause) = Self::source(game, regs)?;
-        let cause = Self::enclosing(game, regs, command_stack, cause);
-        Ok(Some(Box::new(Self {
+        Ok(Box::new(Self {
             owner,
             hour,
             site,
             cause,
-            parties: [old.map(identify).transpose()?, Some(identify(ruling)?)],
-        })))
+            decision: Vec::new(),
+            parties: [identify(previous)?, identify(next)?],
+        }))
     }
 
-    fn source(
-        game: &crate::native::game::Game,
-        regs: &libc::user_regs_struct,
-    ) -> Result<(PowerSite, GovernmentCause)> {
+    fn source(game: &Game, regs: &libc::user_regs_struct) -> Result<(PowerSite, GovernmentCause)> {
         use GovernmentCause as Cause;
         use engine_sites::linux::{
             FORCE_GOVERNMENT_RETURN, GOVERNMENT_CIVIL_WAR_FIRST, GOVERNMENT_CIVIL_WAR_PARTY,
@@ -135,7 +188,7 @@ impl Government {
     }
 
     fn enclosing(
-        game: &crate::native::game::Game,
+        game: &Game,
         regs: &libc::user_regs_struct,
         command_stack: Option<u64>,
         mut cause: GovernmentCause,

@@ -80,7 +80,7 @@ impl Game {
             TableId::AirTheatreMembers,
         ];
         let rows = if cadence::should_walk(TableId::AirTheatres, hour, full) {
-            self.air_theatres(countries)
+            self.air_theatres(countries, links)
         } else {
             Err(cadence::SKIPPED_REASON)
         };
@@ -117,7 +117,7 @@ impl Game {
         Ok(TableRows::AirDailyRoster(rows))
     }
 
-    fn air_theatres(&self, countries: &[Country]) -> Result<[TableRows; 3]> {
+    fn air_theatres(&self, countries: &[Country], links: Array) -> Result<[TableRows; 3]> {
         let mut theatres = Vec::new();
         let mut groups = Vec::new();
         let mut members = Vec::new();
@@ -129,7 +129,7 @@ impl Game {
             {
                 let id = self.reference(pointer, THEATRE, theatre::TYPE)?;
                 let owner = self.field(pointer, THEATRE_COUNTRY)?;
-                if owner != country.id {
+                if self.air_slot(links, owner)? != country.canonical_slot {
                     return Err("native air theatre owner differs from country roster");
                 }
                 theatres.push(AirTheatreRow {

@@ -234,8 +234,8 @@ impl Journal {
         );
         snapshot.apply_prune(hour, continuous, self.timing.pruned_equipment.take());
         let settlements = TableId::PeaceSettlements.index();
-        frame.tables[settlements] =
-            TableInput::Sampled(self.timing.settlements(continuous || opening));
+        let settlement_window = continuous || opening;
+        frame.tables[settlements] = TableInput::Sampled(self.timing.settlements(settlement_window));
         frame.metrics.table_ns[settlements] = READ_TIME_NOT_RECORDED;
         for rows in snapshot.shared_tables {
             let index = rows.table().index();
@@ -261,23 +261,16 @@ impl Journal {
             .power
             .assemble(&mut frame, snapshot.balances, continuous)?;
         self.timing.fuel.assemble(&mut frame, active, follows)?;
-        let accounted = self.timing.land_results.assemble(
-            &mut frame,
-            active,
-            follows,
-            self.timing.attrition.disbands(),
-        );
+        self.timing.attrition.assemble(&mut frame, active, follows);
+        self.timing
+            .land_results
+            .assemble(&mut frame, active, follows);
         self.map_events.assemble(
             &mut frame,
             continuous,
             opening,
             self.timing.map_events.take(),
-            accounted,
-            snapshot.captures_unallocated,
         );
-        self.timing
-            .attrition
-            .assemble(&mut frame, active, follows, accounted);
         self.timing
             .naval_results
             .assemble(&mut frame, continuous, opening);

@@ -3,7 +3,7 @@ use super::{
     STATE, STATE_ID, TableRows, ccountry::MovementHash, cgame_state,
 };
 use crate::native::game::cores::STATE_PROVINCES;
-use engine_native::{carmy, ccountry_supply_system, cunit};
+use engine_native::ccountry_supply_system;
 use engine_native_parts::ccontroller_area;
 use engine_sites::Rva;
 use replay_data::rows::CoreSupplyAccessRow;
@@ -24,29 +24,6 @@ fn hash(game: &Game, address: usize, wide: bool) -> Result<MovementHash> {
         usize::from(body.0[16]),
         wide,
     )
-}
-
-impl Game {
-    pub(in crate::native::game) fn division_supply_access(
-        &self,
-        state: usize,
-        army: usize,
-        owner: Country,
-    ) -> Result<bool> {
-        let header = Block::<{ cunit::LOCATION + 8 }>::read(self, army)?;
-        if carmy::linux_noncore_supply_bypass(&header.0)? != 0 {
-            return Ok(true);
-        }
-        let provinces = self.array(state, cgame_state::PROVINCES, 8)?;
-        let location = header.pointer(cunit::LOCATION)?;
-        self.province_id(location, provinces)?;
-        let area = self.pointer(location, CONTROLLER_AREA)?;
-        let links = self.array(state, cgame_state::COUNTRY_LINKS, 4)?;
-        let countries = [owner];
-        let context = Context::new(self, state, &countries, links)?;
-        let capital = context.capital_area(owner, provinces)?;
-        context.supply_access(owner, area, capital, provinces)
-    }
 }
 
 impl Context<'_> {

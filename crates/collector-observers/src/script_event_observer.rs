@@ -4,7 +4,7 @@ use crate::{
     event_feed_observer as feed,
     hook::{Hook, Registers, Tap},
 };
-use engine_decisions::cevent;
+use engine_decisions::{cevent, ctargeted_decision as targeted};
 use engine_events::script_event_sites as native;
 use engine_native_memory::{Memory, msvc_string::Descriptor};
 use replay_data::event_feed_rows::{EventFeedScript, EventFeedSource};
@@ -110,31 +110,20 @@ fn decision_result(
             days,
             ..Default::default()
         };
-        let target = if let Some(selector) = selector {
-            selected_instance(memory, base, selector, definition)?;
-            let country = field::<i32>(
-                memory,
-                selector,
-                engine_decisions::ctargeted_decision::SELECTOR_COUNTRY,
-            )?;
-            script.country_target = Some(country as u32);
-            if country > 0 {
-                world.country(country as u32)?
-            } else {
-                script.numeric_target = Some(field(
-                    memory,
-                    selector,
-                    engine_decisions::ctargeted_decision::SELECTOR_NUMERIC,
-                )?);
-                world.country(0)?
+        let mut target = 0;
+        if let Some(selector) = selector {
+            let (country, numeric) =
+                selected_target(memory, base, selector, definition)?.target(memory)?;
+            script.country_target = Some(country);
+            script.numeric_target = numeric;
+            if numeric.is_none() {
+                target = country;
             }
-        } else {
-            world.country(0)?
-        };
+        }
         Ok(Some(ScriptFact {
             source,
             actor,
-            target,
+            target: world.country(target)?,
             token,
             scope: None,
             dispatch_frame: 0,
@@ -198,30 +187,22 @@ unsafe extern "system-unwind" fn targeted_execute(
     flight.returned();
     result
 }
-fn selected_instance(
+fn selected_target(
     memory: &impl Memory,
     base: usize,
     selector: usize,
     definition: usize,
-) -> Result<Option<usize>, &'static str> {
-    use engine_decisions::ctargeted_decision as targeted;
-    let vtable = |key| engine_sites::at(base, key).ok_or("targeted decision vtable withheld");
-    if let Some(instance) = selector.checked_sub(targeted::SELECTOR_VIEW)
-        && engine_native_memory::read::<u64>(memory, instance)
-            == Some(vtable(targeted::VTABLE_RVA)? as u64)
-    {
-        return if field::<u64>(memory, instance, targeted::DEFINITION)? as usize == definition {
-            Ok(Some(instance))
-        } else {
-            Err("targeted decision selector instance definition differs")
-        };
-    }
-    if engine_native_memory::read::<u64>(memory, selector) == Some(vtable(targeted::TARGET_VTABLE_RVA)? as u64)
-    {
-        Ok(None)
-    } else {
-        Err("targeted decision selector is neither an instance view nor a target")
-    }
+) -> Result<targeted::Selector, &'static str> {
+    targeted::Selector::read(
+        memory,
+        selector,
+        definition,
+        targeted::SelectorLayout {
+            instance: targeted::VTABLE_RVA,
+            target: targeted::TARGET_VTABLE_RVA,
+        },
+        |key| engine_sites::at(base, key),
+    )
 }
 fn targeted_execution(
     memory: &impl Memory,
@@ -229,17 +210,10 @@ fn targeted_execution(
     selector: usize,
     definition: usize,
 ) -> Result<EventFeedSource, &'static str> {
-    let Some(instance) = selected_instance(memory, base, selector, definition)? else {
-        return Ok(EventFeedSource::DecisionSelected);
-    };
-    match field::<i32>(
-        memory,
-        instance,
-        engine_decisions::ctargeted_decision::STATE,
-    )? {
-        0 => Ok(EventFeedSource::DecisionSelected),
-        1 | 3 => Ok(EventFeedSource::DecisionCompletionEffect),
-        _ => Err("targeted execution lifecycle result is unsupported"),
+    if selected_target(memory, base, selector, definition)?.is_completion(memory)? {
+        Ok(EventFeedSource::DecisionCompletionEffect)
+    } else {
+        Ok(EventFeedSource::DecisionSelected)
     }
 }
 
@@ -915,7 +889,19 @@ mod tests {
             targeted_execution(&memory, 0, 0x1018, 99),
             Ok(EventFeedSource::DecisionSelected)
         );
-        assert_eq!(selected_instance(&memory, 0, 0x1018, 99), Ok(None));
+        let selector = selected_target(&memory, 0, 0x1018, 99).unwrap();
+        assert_eq!(selector.instance, None);
+        assert_eq!(selector.target(&memory), Ok((7, None)));
+        for country in [0_u32, u32::MAX] {
+            standalone[0x20..0x24].copy_from_slice(&country.to_le_bytes());
+            standalone[0x24..0x28].copy_from_slice(&42_i32.to_le_bytes());
+            let memory = engine_native_memory::memory::SliceMemory {
+                base: 0x1000,
+                bytes: &standalone,
+            };
+            let selector = selected_target(&memory, 0, 0x1018, 99).unwrap();
+            assert_eq!(selector.target(&memory), Ok((country, Some(42))));
+        }
         standalone[0x18..0x20].fill(0);
         let memory = engine_native_memory::memory::SliceMemory {
             base: 0x1000,

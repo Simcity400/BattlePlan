@@ -101,6 +101,7 @@ class Fixture(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.app = stand_in_elf(self.root / "battleplan")
         stand_in_elf(self.root / "battleplan-linux-recorder", b"native-recorder")
+        stand_in_elf(self.root / "libbattleplan_collector.so", b"native-collector")
         self.prebuilt = create_synthetic_prebuilt(self.root / "prebuilt", VERSION, "Nightly")
         library = stand_in_elf(self.root / "libdxcompiler.so", b"compiler")
         self.archive = self.root / "dxc.tar.gz"
@@ -193,14 +194,14 @@ class Aggregate(Fixture):
         with self.assertRaisesRegex(pr.Refused, "has feed None, not https"):
             self.aggregate([windows_package(self.root / "w3", self.prebuilt, feed=None), deb, appimage], out="d")
         deb_listing = deb / pr.listing_name(self.index, "linux-deb-amd64", VERSION)
-        for binary, label in (("app", "replay executable"), ("recorder", "native Linux recorder")):
+        for binary, label in (("app", "replay executable"), ("recorder", "native Linux recorder"), ("collector", "native Linux collector")):
             drifted = appimage_package(self.root / f"other-{binary}", deb_listing, changed=binary)
             with self.assertRaisesRegex(pr.Refused, f"the {label} differs between linux-appimage-x86_64 and linux-deb-amd64"):
                 self.aggregate([windows, deb, drifted], out=f"mismatched-{binary}")
         (self.prebuilt / "collector.dll").write_bytes(b"from a different build")
         other = windows_package(self.root / "other", self.prebuilt)
         with self.assertRaisesRegex(pr.Refused, "Proton collector.dll differs"):
-            self.aggregate([other, deb, appimage], out="mismatched-collector")
+            self.aggregate([other, deb, appimage], out="mismatched-proton-collector")
         setup = windows / pr.asset_name(self.index, "windows-x86_64", VERSION)
         setup.write_bytes(setup.read_bytes() + b"!")
         with self.assertRaisesRegex(pr.Refused, "is not the file its package.json records"):

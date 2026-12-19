@@ -1499,12 +1499,9 @@ fn walk_projected(
                     }
                     country
                 } else {
-                    countries.resolve(owner)?
+                    cstrategic_air::resolve_owner(&countries, slot, owner)?
                 };
                 let owner_slot = owner_country.canonical_slot;
-                if owner_slot != slot {
-                    return Err("strategic air owner differs from canonical country slot");
-                }
                 queue!(Step::Owner {
                     slot,
                     entry: Some(owner_pointer),

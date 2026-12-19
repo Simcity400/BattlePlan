@@ -182,12 +182,19 @@ impl Book {
 pub(in crate::native) struct Tick {
     hour: i32,
     book: Book,
+    returned: bool,
+    post: Option<actions::PostTick>,
 }
 
 impl Tick {
     pub(in crate::native) fn read(game: &Game, state: usize, hour: i32) -> Result<Box<Self>> {
         let book = Book::read(game, state, game.pointer(state, MANAGER)?)?;
-        Ok(Box::new(Self { hour, book }))
+        Ok(Box::new(Self {
+            hour,
+            book,
+            returned: false,
+            post: None,
+        }))
     }
 }
 
@@ -252,7 +259,7 @@ impl Census {
             if class == super::LEND_LEASE {
                 let id = (u64::from(serial) << 32)
                     | u64::from(engine_native::creference_registry::MID_TYPE_LIMIT);
-                if !self.leases.contains_key(&id) {
+                if !next.leases.contains_key(&id) {
                     return Err("unobserved native lend-lease creation");
                 }
             }
@@ -463,6 +470,12 @@ impl Output {
         }
     }
 
+    pub(in crate::native) fn boundary(&mut self, hour: i32) {
+        if let Some(Ok(tick)) = &mut self.tick {
+            tick.returned = tick.hour.checked_add(1) == Some(hour);
+        }
+    }
+
     pub(in crate::native) fn observe(&mut self, batch: Batch) {
         if self.batch.replace(batch).is_some() {
             self.failure
@@ -499,8 +512,9 @@ impl Output {
         if rows.iter().any(|row| row.hour != tick.hour) {
             return Err("native diplomatic market command belongs to another interval");
         }
+        let end = tick.post.as_ref().map_or(current, |post| &post.before);
         previous.book.changes(&tick.book, tick.hour, &mut rows)?;
-        lease_updates(previous, current, hour, fuel, &mut rows)?;
+        lease_updates(previous, end, hour, fuel, &mut rows)?;
         if hour.rem_euclid(24) == 0 {
             let batch = batch.ok_or("native daily market pass not observed")?;
             if let Some(reason) = batch.failure {
@@ -517,11 +531,15 @@ impl Output {
                     .into_iter()
                     .map(|event| MarketEventRow { hour, ..event }),
             );
-            book.changes(&current.book, hour, &mut rows)?;
+            book.changes(&end.book, hour, &mut rows)?;
         } else if batch.is_some() {
             return Err("unexpected native daily market update");
         } else {
-            tick.book.changes(&current.book, hour, &mut rows)?;
+            tick.book.changes(&end.book, hour, &mut rows)?;
+        }
+        if let Some(post) = tick.post {
+            rows.extend(post.rows);
+            post.after.between_commands(current, hour, &mut rows)?;
         }
         Ok(rows)
     }

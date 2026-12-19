@@ -42,7 +42,8 @@
     {"id": "L11", "path": "usr/lib/battleplan/proton/battleplan.exe", "type": "file", "mode": "0644", "from": "battleplan.exe"},
     {"id": "L12", "path": "usr/lib/battleplan/proton/battleplan-recorder.exe", "type": "file", "mode": "0644", "from": "battleplan-recorder.exe"},
     {"id": "L13", "path": "usr/lib/battleplan/proton/collector.dll", "type": "file", "mode": "0644", "from": "collector.dll"},
-    {"id": "L14", "path": "usr/lib/battleplan/battleplan-linux-recorder", "type": "file", "mode": "0755", "from": "recorder"}
+    {"id": "L14", "path": "usr/lib/battleplan/battleplan-linux-recorder", "type": "file", "mode": "0755", "from": "recorder"},
+    {"id": "L15", "path": "usr/lib/battleplan/libbattleplan_collector.so", "type": "file", "mode": "0644", "from": "collector"}
   ],
   "control": ["control", "md5sums"]
 }
