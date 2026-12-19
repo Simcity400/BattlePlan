@@ -299,7 +299,7 @@ politics.feed version 13
 politics.focus version 65542, carried across a branch
   politics.focus
   politics.focus#table
-politics.government-changes version 3
+politics.government-changes version 4
   politics.government-changes
   politics.government-changes#children
   politics.government-changes#counts
@@ -340,10 +340,10 @@ production.conversions version 65544, carried across a branch
 production.lines version 65548, carried across a branch
   production.lines
   production.lines#table
-production.losses?source=combat-log version 65546, carried across a branch
+production.losses?source=combat-log version 65547, carried across a branch
   production.losses?source=combat-log
   production.losses?source=combat-log#table
-production.losses?source=destruction version 65546, carried across a branch
+production.losses?source=destruction version 65547, carried across a branch
   production.losses?source=destruction
   production.losses?source=destruction#table
 production.produced-models version 65542, carried across a branch
