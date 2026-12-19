@@ -1,14 +1,17 @@
 use super::{
-    BASELINE, CaptureHour, DesignHistory, DesignOrganisationLivenessRow, HOURLY, Snapshot, TableId,
-    TableRows, VariantDefinitionRow, VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
+    CaptureHour, DesignHistory, DesignOrganisationLivenessRow, HOURLY, Snapshot, TableRows,
+    VariantDefinitionRow, VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
 };
-use replay_data::{
-    cadence,
-    rows::{
-        VariantChangeRow, VariantOrganisationChange, VariantSnapshot, VariantSnapshotModule,
-        VariantSnapshotUpgrade,
-    },
+use replay_data::rows::{
+    VariantChangeRow, VariantOrganisationChange, VariantSnapshot, VariantSnapshotModule,
+    VariantSnapshotUpgrade,
 };
+use std::{collections::BTreeMap, sync::Arc};
+
+pub(in crate::native::game) struct DesignBaseline {
+    tables: [Arc<TableRows>; 4],
+    organisations: BTreeMap<u64, bool>,
+}
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Design<'a> {
@@ -46,32 +49,53 @@ impl Design<'_> {
     }
 }
 
+fn designs<'a>(
+    definitions: &'a [VariantDefinitionRow],
+    mut modules: &'a [VariantModuleRow],
+    mut upgrades: &'a [VariantUpgradeRow],
+    stats: &'a [VariantStatsRow],
+) -> impl Iterator<Item = Design<'a>> {
+    definitions
+        .iter()
+        .zip(stats)
+        .map(move |(definition, stats)| {
+            let (installed, rest) =
+                modules.split_at(modules.partition_point(|row| row.variant == definition.id));
+            modules = rest;
+            let (levels, rest) =
+                upgrades.split_at(upgrades.partition_point(|row| row.variant == definition.id));
+            upgrades = rest;
+            Design {
+                definition,
+                stats,
+                modules: installed,
+                upgrades: levels,
+            }
+        })
+}
+
 impl DesignHistory {
     pub(super) fn designs(&self) -> impl Iterator<Item = Design<'_>> {
-        let mut modules = self.modules.as_slice();
-        let mut upgrades = self.upgrades.as_slice();
-        self.definitions
-            .iter()
-            .zip(&self.stats)
-            .map(move |(definition, stats)| {
-                let (installed, rest) =
-                    modules.split_at(modules.partition_point(|row| row.variant == definition.id));
-                modules = rest;
-                let (levels, rest) =
-                    upgrades.split_at(upgrades.partition_point(|row| row.variant == definition.id));
-                upgrades = rest;
-                Design {
-                    definition,
-                    stats,
-                    modules: installed,
-                    upgrades: levels,
-                }
-            })
+        designs(
+            &self.definitions,
+            &self.modules,
+            &self.upgrades,
+            &self.stats,
+        )
     }
 
-    fn changes(&self, previous: &Self, hour: i32) -> Vec<VariantChangeRow> {
+    fn changes(&self, previous: &DesignBaseline, hour: i32) -> Vec<VariantChangeRow> {
+        let [
+            TableRows::VariantDefinitions(definitions),
+            TableRows::VariantModules(modules),
+            TableRows::VariantUpgrades(upgrades),
+            TableRows::VariantStats(stats),
+        ] = previous.tables.each_ref().map(Arc::as_ref)
+        else {
+            unreachable!("variant baseline has an unexpected table")
+        };
         let mut rows = Vec::new();
-        let mut prior = previous.designs().peekable();
+        let mut prior = designs(definitions, modules, upgrades, stats).peekable();
         for design in self.designs() {
             let variant = design.definition.id;
             while let Some(removed) = prior.next_if(|old| old.definition.id < variant) {
@@ -105,26 +129,24 @@ impl DesignHistory {
         rows
     }
 
-    pub(super) fn publish(mut self, capture: CaptureHour<'_>, snapshot: &mut Snapshot) {
+    pub(super) fn publish(self, capture: CaptureHour<'_>, snapshot: &mut Snapshot) {
         let hour = capture.hour;
         let previous = capture
             .previous
             .and_then(|history| history.designs.as_ref());
         let changes = previous.map_or_else(Vec::new, |old| self.changes(old, hour));
-        let baseline = capture.full || previous.is_none() || !changes.is_empty();
-        if cadence::should_walk(TableId::VariantDefinitions, hour, baseline) {
-            snapshot.group(
-                BASELINE,
-                Ok([
-                    TableRows::VariantDefinitions(self.definitions.clone()),
-                    TableRows::VariantModules(self.modules.clone()),
-                    TableRows::VariantUpgrades(self.upgrades.clone()),
-                    TableRows::VariantStats(self.stats.clone()),
-                ]),
-            );
+        let tables = if let Some(old) = previous.filter(|_| changes.is_empty()) {
+            old.tables.clone()
         } else {
-            snapshot.group(BASELINE, Err(cadence::SKIPPED_REASON));
-        }
+            [
+                TableRows::VariantDefinitions(self.definitions),
+                TableRows::VariantModules(self.modules),
+                TableRows::VariantUpgrades(self.upgrades),
+                TableRows::VariantStats(self.stats),
+            ]
+            .map(Arc::new)
+        };
+        snapshot.shared_tables.extend(tables.iter().cloned());
         let liveness = self
             .organisations
             .iter()
@@ -134,11 +156,14 @@ impl DesignHistory {
             HOURLY,
             Ok([
                 TableRows::DesignOrganisationLiveness(liveness),
-                std::mem::take(&mut self.bonuses).table(),
+                self.bonuses.table(),
                 TableRows::VariantChanges(changes),
             ]),
         );
-        snapshot.research.designs = Some(self);
+        snapshot.research.designs = Some(DesignBaseline {
+            tables,
+            organisations: self.organisations,
+        });
     }
 }
 

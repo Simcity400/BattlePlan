@@ -306,6 +306,12 @@ fn current_type_and_mission_aircraft_are_independent_of_saved_active() {
         0
     );
     assert_eq!(memory.times(COSTS, MAXIMUM_MISSIONS * 8), 1);
+    let mut memory = fixture();
+    memory.array(MODULE + defines::MISSION_COSTS_RVA.0, COSTS, 2);
+    let packet = capture(&memory, &[WING]);
+    assert_eq!(packet.current, Some(400000));
+    assert_eq!(packet.maximum, None);
+    assert_eq!(packet.maximum_failure, Some("carrier maximum mission costs incomplete"));
 }
 
 #[test]

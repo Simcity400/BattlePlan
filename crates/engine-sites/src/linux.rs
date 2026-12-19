@@ -104,6 +104,16 @@ pub const SCRIPT_ACCEPTED: Rva = Rva(0x1ff5c6a);
 pub const SCRIPT_VIEWER: Rva = Rva(0x1ff5f7b);
 pub const SCRIPT_PLAYER: Rva = Rva(0x1ff67b2);
 pub const SCRIPT_OPEN: Rva = Rva(0x1ff688b);
+pub const SCRIPT_REQUEST_RETURN: Rva = Rva(0x1ff68b0);
+pub const WINDOW_BUILD: Rva = Rva(0x28b45c6);
+pub const WINDOW_CREATED: Rva = Rva(0x28b4165);
+pub const WINDOW_REBUILT: Rva = Rva(0x28b7a18);
+pub const WINDOW_PICTURE: Rva = Rva(0x28b5ea4);
+pub const WINDOW_OPTION_TEST: Rva = Rva(0x28b4b8a);
+pub const WINDOW_OPTION: Rva = Rva(0x28b4bd3);
+pub const WINDOW_FALLBACK_TEST: Rva = Rva(0x28b4c0b);
+pub const WINDOW_FALLBACK: Rva = Rva(0x28b4d29);
+pub const WINDOW_COMMIT: Rva = Rva(0x28b5493);
 pub const OPERATION_COUNT: Rva = Rva(0x22ce6bd);
 pub const OPERATION_ENTRY: Rva = Rva(0x22ce7dd);
 pub const OPERATION_TARGET: Rva = Rva(0x22ce7f6);
@@ -323,6 +333,16 @@ const CODE: &[Rva] = &[
     SCRIPT_VIEWER,
     SCRIPT_PLAYER,
     SCRIPT_OPEN,
+    SCRIPT_REQUEST_RETURN,
+    WINDOW_BUILD,
+    WINDOW_CREATED,
+    WINDOW_REBUILT,
+    WINDOW_PICTURE,
+    WINDOW_OPTION_TEST,
+    WINDOW_OPTION,
+    WINDOW_FALLBACK_TEST,
+    WINDOW_FALLBACK,
+    WINDOW_COMMIT,
     OPERATION_COUNT,
     OPERATION_ENTRY,
     OPERATION_TARGET,

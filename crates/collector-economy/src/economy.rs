@@ -4,6 +4,7 @@ use crate::{
     projection::{Projection, project_table, scalar_table},
     raw::RawLog,
     read_accounting,
+    supply,
     table_capture::{Arena, CaptureRows, bounded, grow_vec},
     table_conversion::unavailable,
 };
@@ -610,47 +611,22 @@ impl Captured {
                 projection.as_deref_mut(),
                 outcomes[2],
                 &self.supply.rows,
-                |r| r.province as u128,
-                |r| rows::ProvinceSupplyRow {
-                    province: r.province,
-                    controller_index: r.controller_index,
-                    capital_country_index: r.capital_country_index,
-                    supply_node_level: r.supply_node_level,
-                    naval_base_level: r.naval_base_level,
-                    flags: r.flags,
-                },
+                |row| supply::province(row).key(),
+                supply::province,
             ),
             scalar_table::<tables::HubMotorization, _>(
                 projection.as_deref_mut(),
                 outcomes[3],
                 &self.hubs.rows,
-                |r| {
-                    (r.owner as u128) << 96
-                        | (r.province as u32 as u128) << 64
-                        | (r.node_type as u32 as u128) << 32
-                        | r.actor as u128
-                },
-                |r| rows::HubMotorizationRow {
-                    owner: r.owner,
-                    actor: r.actor,
-                    node_index: r.node_index,
-                    map_entry_index: r.map_entry_index,
-                    province: r.province,
-                    node_type: r.node_type,
-                    level: r.level,
-                },
+                |row| supply::hub_motorization(row).key(),
+                supply::hub_motorization,
             ),
             scalar_table::<tables::DisruptedSupply, _>(
                 projection.as_deref_mut(),
                 outcomes[4],
                 &self.disrupted.rows,
-                |r| (r.country as u128) << 64 | (r.province as u128) << 32 | r.node_type as u128,
-                |r| rows::DisruptedSupplyRow {
-                    country: r.country,
-                    province: r.province,
-                    node_type: r.node_type,
-                    value: r.value,
-                },
+                |row| supply::disrupted(row).key(),
+                supply::disrupted,
             ),
             self.foreign_table(projection.as_deref_mut(), outcomes[5]),
             scalar_table::<tables::ResourceDefinitions, _>(

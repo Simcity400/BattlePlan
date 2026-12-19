@@ -210,6 +210,7 @@ impl Game {
         }
         snapshot.record(TableId::AirCountryRelations, relations);
         snapshot.record(TableId::CountryCivilWars, self.civil_wars(countries));
+        let links = super::cores::words(self, links);
         match self.factions(state, countries) {
             Ok(Factions {
                 system,
@@ -219,7 +220,12 @@ impl Game {
             }) => {
                 snapshot.record(
                     TableId::FactionAccounts,
-                    self.faction_accounts(system, countries, &members),
+                    self.faction_accounts(
+                        system,
+                        countries,
+                        &members,
+                        links.as_deref().map_err(|&reason| reason),
+                    ),
                 );
                 snapshot.tables.extend([
                     TableRows::Factions(factions),
@@ -249,7 +255,7 @@ impl Game {
             ],
             self.war_inventory(countries),
         );
-        let result = super::cores::words(self, links).and_then(|links| {
+        let result = links.and_then(|links| {
             let diplomacy = Diplomacy {
                 game: self,
                 countries,

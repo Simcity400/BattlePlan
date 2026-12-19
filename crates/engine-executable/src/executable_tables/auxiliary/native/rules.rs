@@ -37,7 +37,11 @@ fn definitions(code: &[Instruction]) -> io::Result<Vec<(u32, bool, bool)>> {
             || default.code() != Code::Mov_rm8_imm8
             || default.memory_base() != Register::RBP
             || default.memory_displacement64() != token_field.wrapping_add(DEFAULT_FROM_TOKEN)
-            || flags.immediate16().to_le_bytes().iter().any(|&flag| flag > 1)
+            || flags
+                .immediate16()
+                .to_le_bytes()
+                .iter()
+                .any(|&flag| flag > 1)
             || default.immediate8() > 1
         {
             return Err(invalid("inconsistent native rule index or flags"));

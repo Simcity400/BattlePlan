@@ -15,6 +15,7 @@ bench = false
 recorded = ["dep:replay-data"]
 
 [dependencies]
+game-air.workspace = true
 game-base.workspace = true
 replay-data = { workspace = true, optional = true }
 

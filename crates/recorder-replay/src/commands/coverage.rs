@@ -1,6 +1,7 @@
 use replay::campaign::recorded::Recorded;
 use replay_capture_spool::commands;
-use replay_data::rows::{MapEventFamily, TableId, TableRows};
+use replay_data::event_feed_rows::EventFeedCoverage;
+use replay_data::rows::{EquipmentDestructionCoverage, MapEventFamily, Recorded as Field, TableId, TableRows};
 use replay_frame::frame::{SharedView, TableView};
 use replay_recording::control::ControlRecord;
 use serde_json::{Value, json};
@@ -125,6 +126,31 @@ fn table_coverage(view: &SharedView) -> Value {
     }
     for (name, count) in nested {
         table["nested"][name] = json!(count);
+    }
+    if let TableRows::EventFeedHistory(history) = rows {
+        for row in history {
+            if row.coverage != EventFeedCoverage::Complete || row.script_refusals != 0 {
+                table["events"]["history"] = json!({
+                    "coverage": format!("{:?}", row.coverage),
+                    "reason": row.failure.as_deref().map(String::from_utf8_lossy),
+                    "counted": row.counts.is_some(),
+                    "outstanding": row.outstanding,
+                    "refused": row.refused_script_families().collect::<Vec<_>>(),
+                });
+            }
+        }
+    }
+    if let TableRows::EquipmentDestruction(losses) = rows {
+        for row in losses {
+            if let Field::Value(coverage) = row.coverage
+                && coverage != EquipmentDestructionCoverage::Complete
+            {
+                table["events"]["losses"] = json!({
+                    "coverage": format!("{coverage:?}"),
+                    "reason": row.unavailable_reason.require("unavailable_reason").ok(),
+                });
+            }
+        }
     }
     if let TableRows::MapEvents(events) = rows {
         for row in events {

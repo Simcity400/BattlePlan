@@ -10,6 +10,7 @@ use engine_native_parts::cstrategic_air_manager;
 use engine_native::{ccountry, cship};
 use engine_sites::after_strength;
 use engine_native_memory::cpdx_array::{self, Array};
+use game_fuel::province_forecast;
 
 pub(super) fn pointer(
     memory: &impl Memory,
@@ -200,7 +201,6 @@ pub(super) fn context(
     };
     let start = out.weather.len;
     let read = (|| {
-        const ONE: i64 = 100_000;
         let manager =
             field::<u64>(memory, state, engine_native::cgame_state::WEATHER_MANAGER)? as usize;
         let count = field::<i32>(
@@ -259,29 +259,16 @@ pub(super) fn context(
                     if !engine_native_memory::read_slice(memory, row_addr, &mut row_bytes) {
                         return Err("fuel demand operand unreadable");
                     }
-                    for slot in 0..24 {
-                        let off = slot * 24;
-                        let c0 = i64::from_le_bytes(
-                            row_bytes[off..off + 8].try_into().unwrap(),
-                        );
-                        let c1 = i64::from_le_bytes(
-                            row_bytes[off + 8..off + 16].try_into().unwrap(),
-                        );
-                        let c2 = i64::from_le_bytes(
-                            row_bytes[off + 16..off + 24].try_into().unwrap(),
-                        );
-                        let weighted = coefficients[0]
-                            .wrapping_mul(c0)
-                            .wrapping_div(ONE)
-                            .wrapping_add(coefficients[2].wrapping_mul(c2).wrapping_div(ONE))
-                            .wrapping_add(coefficients[1].wrapping_mul(c1).wrapping_div(ONE));
-                        result.sums[slot] = result.sums[slot].wrapping_add(
-                            weighted
-                                .wrapping_sub(subtract)
-                                .wrapping_mul(scale)
-                                .wrapping_div(ONE)
-                                .clamp(0, ONE),
-                        );
+                    for (sum, bytes) in result.sums.iter_mut().zip(row_bytes.chunks_exact(24)) {
+                        let vector = std::array::from_fn(|index| {
+                            i64::from_le_bytes(bytes[index * 8..index * 8 + 8].try_into().unwrap())
+                        });
+                        *sum = sum.wrapping_add(province_forecast(
+                            vector,
+                            coefficients,
+                            subtract,
+                            scale,
+                        ));
                     }
                 }
                 first += batch as u32;

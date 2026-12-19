@@ -1,4 +1,8 @@
 pub use engine_native_parts::air_fuel_inputs_layout::*;
+pub use game_air::fuel::{
+    MAXIMUM_MISSIONS, ace_term, capacity_gate, current_term, maximum_term, modified_base, period_term,
+};
+pub use game_fuel::{ace_count_factor, province_forecast};
 
 use engine_native_memory::{
     Memory,
@@ -56,7 +60,6 @@ const P: i64 = defines::FIXED_SCALE;
 const SENTINEL: i64 = u32::MAX as i64;
 const FUEL_KEY: u32 = 0x19e;
 const ACE_KEY: u32 = engine_executable::modifier_keys::ACE_EFFECTIVENESS_FACTOR;
-pub const MAXIMUM_MISSIONS: usize = 18;
 const MISSION_PLANES: usize = 0x170;
 #[cfg(test)]
 const SHIP_CARRIER_CACHE: usize = cship::MODULE_PREDICATE;
@@ -687,20 +690,7 @@ impl<'a, M: Memory> Reader<'a, M> {
         if let Some(value) = self.maximum_cost {
             return value;
         }
-        let value = (|| {
-            let costs = self.costs()?;
-            if costs.count < MAXIMUM_MISSIONS as u32 {
-                return Err("carrier maximum mission costs incomplete");
-            }
-            let mut bytes = [0; MAXIMUM_MISSIONS * 8];
-            if !read_slice(self.memory, costs.data, &mut bytes) {
-                return Err("carrier maximum mission costs unreadable");
-            }
-            Ok(bytes
-                .chunks_exact(8)
-                .map(|bytes| i64::from_le_bytes(bytes.try_into().unwrap()))
-                .fold(0, i64::max))
-        })();
+        let value = self.costs().and_then(|costs| maximum_mission_cost(self.memory, costs));
         self.maximum_cost = Some(value);
         value
     }
@@ -854,65 +844,8 @@ impl<'a, M: Memory> Reader<'a, M> {
     }
 }
 
-pub fn modified_base(base: i64, ace: i64, country: i64) -> i64 {
-    P.wrapping_add(ace)
-        .wrapping_add(country)
-        .max(0)
-        .wrapping_mul(base)
-        / P
-}
-pub fn ace_count_factor(count: i32, numerator: i64, cap: i64) -> i64 {
-    let denominator = i64::from(count).wrapping_mul(P);
-    if denominator != 0
-        && (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd
-    {
-        (numerator.wrapping_mul(P) / denominator).min(cap)
-    } else {
-        SENTINEL.min(cap)
-    }
-}
-pub fn ace_term(raw: i64, count: i64, owner: i64) -> i64 {
-    (raw.wrapping_mul(count) / P).wrapping_mul(P.wrapping_add(owner)) / P
-}
-pub fn current_term(modified: i64, weight: i64, mission_cost: i64) -> i64 {
-    (modified.wrapping_mul(weight) / P).wrapping_mul(mission_cost) / P
-}
-pub fn maximum_term(planes: i32, modified: i64, weight: i64, cost: i64) -> i64 {
-    let amount = i64::from(planes).wrapping_mul(modified).wrapping_mul(P) / P;
-    (amount.wrapping_mul(weight) / P).wrapping_mul(cost) / P
-}
-fn capacity_gate(planes: i32, capacity: i32, threshold: i64) -> bool {
-    let denominator = i64::from(capacity).wrapping_mul(P);
-    if denominator == 0 {
-        threshold < P + 1
-    } else {
-        threshold <= i64::from(planes).wrapping_mul(10_000_000_000) / denominator
-    }
-}
-pub fn province_forecast(vector: [i64; 3], coefficients: [i64; 3], subtract: i64, scale: i64) -> i64 {
-    let value = (coefficients[0].wrapping_mul(vector[0]) / P)
-        .wrapping_add(coefficients[2].wrapping_mul(vector[2]) / P)
-        .wrapping_add(coefficients[1].wrapping_mul(vector[1]) / P);
-    (value.wrapping_sub(subtract).wrapping_mul(scale) / P).clamp(0, P)
-}
 pub fn region_average(sum: i64, count: u32) -> i64 {
-    let denominator = i64::from(count).wrapping_mul(P);
-    if denominator != 0 && (sum as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd
-    {
-        sum.wrapping_mul(P) / denominator
-    } else {
-        SENTINEL
-    }
-}
-pub fn period_term(amount: i64, mode: u8, nights: u8) -> i64 {
-    let nights = i64::from(nights);
-    let count = if mode == 0 {
-        FORECAST_HOURS as i64 - nights
-    } else {
-        nights
-    };
-    let fraction = count.wrapping_mul(10_000_000_000) / 2_400_000;
-    fraction.wrapping_mul(amount) / P
+    game_air::fuel::region_average(sum, i64::from(count))
 }
 
 fn cached_scalar(memory: &impl Memory, base: usize, key: Rva, value: &mut Option<Value>) -> Value {
@@ -933,7 +866,21 @@ fn global_array(
         .and_then(|address| Array::read(memory, address, stride))
         .ok_or("carrier fuel array unreadable or invalid")
 }
-fn table_value(memory: &impl Memory, table: Array, index: i32) -> Value {
+pub fn maximum_mission_cost(memory: &impl Memory, costs: Array) -> Value {
+    if costs.count < MAXIMUM_MISSIONS as u32 {
+        return Err("carrier maximum mission costs incomplete");
+    }
+    let mut bytes = [0; MAXIMUM_MISSIONS * 8];
+    if !read_slice(memory, costs.data, &mut bytes) {
+        return Err("carrier maximum mission costs unreadable");
+    }
+    Ok(bytes
+        .chunks_exact(8)
+        .map(|bytes| i64::from_le_bytes(bytes.try_into().unwrap()))
+        .fold(0, i64::max))
+}
+
+pub fn table_value(memory: &impl Memory, table: Array, index: i32) -> Value {
     let address = u32::try_from(index)
         .ok()
         .and_then(|index| table.element(index, 8))

@@ -343,7 +343,7 @@ pub(in crate::native) struct Output {
 }
 
 impl Output {
-    pub(in crate::native) fn observe(&mut self, mut batch: Engagements) {
+    pub(in crate::native::game) fn observe(&mut self, mut batch: Engagements) {
         if self.batch.is_some() {
             batch.fail("multiple native engagement intervals before one sample");
         }

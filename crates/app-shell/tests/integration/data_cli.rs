@@ -132,7 +132,8 @@ fn equipment_losses_explain_missing_sources_after_a_partial_first_hour() {
 #[cfg(target_os = "linux")]
 #[test]
 fn inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers() {
-    use replay_data::rows::{TableId, TableRows};
+    use replay_data::event_feed_rows::{EventFeedCoverage, EventFeedHistoryRow};
+    use replay_data::rows::{EquipmentDestructionCoverage, EquipmentDestructionRow, TableId, TableRows};
     use replay_frame::frame::TableView;
 
     let root = Dir(std::env::temp_dir().join(format!("battleplan-inspect-coverage-{}", std::process::id())));
@@ -141,6 +142,21 @@ fn inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers(
     let path = root.0.join("coverage.battleplan");
     let links = TableId::CountryLinks;
     dashboard_base::test_fixtures::fixture_loads_with(&path, b"coverage", &[(10..14, 0)], &|hour, frame| {
+        if hour == 11 {
+            let feed = EventFeedHistoryRow {
+                generation: 1,
+                read_hour: hour,
+                coverage: EventFeedCoverage::Partial,
+                ..Default::default()
+            };
+            let mut losses = Vec::new();
+            EquipmentDestructionRow::mark_incomplete(&mut losses, EquipmentDestructionCoverage::SupplementalUnavailable, "missing transfer observations").unwrap();
+            for rows in [TableRows::EventFeedHistory(vec![feed]), TableRows::EquipmentDestruction(losses)] {
+                let index = rows.table().index();
+                frame.tables[index] = TableView::Complete(rows).into();
+                frame.metrics.table_ns[index] = replay_frame::frame::READ_TIME_NOT_RECORDED;
+            }
+        }
         frame.tables[links.index()] = match hour {
             11 => TableView::Truncated { rows: TableRows::empty(links), missing: 2 },
             12 => TableView::Unavailable { reason: "missing country link array".into() },
@@ -158,6 +174,8 @@ fn inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers(
     }
     assert_eq!(cut["hour"], 11);
     assert_eq!(cut["tables"]["CountryLinks"]["missing"], 2);
+    assert_eq!(cut["tables"]["EventFeedHistory"]["events"]["history"]["coverage"], "Partial");
+    assert_eq!(cut["tables"]["EquipmentDestruction"]["events"]["losses"]["reason"], "missing transfer observations");
     assert_eq!(lost["tables"]["CountryLinks"]["unavailable"], "missing country link array");
     assert_eq!(recovered["tables"]["CountryLinks"]["rows"], 2);
     assert_eq!(recovered["tables"]["CountryLinks"]["missing"], 0);

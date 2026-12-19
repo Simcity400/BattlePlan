@@ -8,9 +8,12 @@ use replay_data::{
 use std::{cell::OnceCell, collections::BTreeMap, io};
 use viewer_unit_reads::{air_detection, air_range};
 
-const ONE: i64 = 100_000;
+use game_air::fuel::{
+    self, MAXIMUM_MISSIONS, capacity_gate, current_term, maximum_term, modified_base, period_term,
+    region_average,
+};
+
 const SENTINEL: i64 = u32::MAX as i64;
-const MAXIMUM_MISSIONS: usize = 18;
 const FUEL_KEY: u32 =
     engine_executable::native_values::country::AIR_MODIFIER_KEYS[air_detection::CountryModifier::Fuel as usize];
 
@@ -144,8 +147,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     .command_power(ace.canonical_slot)?
                     .ace_effectiveness_factor
                     .ok_or("ace fuel effectiveness modifier unavailable")?;
-                ace_term =
-                    (raw.wrapping_mul(count) / ONE).wrapping_mul(ONE.wrapping_add(owner)) / ONE;
+                ace_term = fuel::ace_term(raw, count, owner);
             }
         }
         Ok(modified_base(
@@ -317,7 +319,7 @@ impl<'a, 'b> Reader<'a, 'b> {
         }
         Ok(sums
             .into_iter()
-            .filter(|&sum| region_average(sum, members.len()) > threshold)
+            .filter(|&sum| region_average(sum, members.len() as i64) > threshold)
             .count() as u8)
     }
     pub fn pool(
@@ -373,42 +375,4 @@ impl<'a, 'b> Reader<'a, 'b> {
             Ok(sum.wrapping_add(term))
         })
     }
-}
-
-fn modified_base(base: i64, ace: i64, country: i64) -> i64 {
-    ONE.wrapping_add(ace)
-        .wrapping_add(country)
-        .max(0)
-        .wrapping_mul(base)
-        / ONE
-}
-fn current_term(modified: i64, weight: i64, cost: i64) -> i64 {
-    (modified.wrapping_mul(weight) / ONE).wrapping_mul(cost) / ONE
-}
-fn maximum_term(planes: i32, modified: i64, weight: i64, cost: i64) -> i64 {
-    let amount = i64::from(planes).wrapping_mul(modified).wrapping_mul(ONE) / ONE;
-    (amount.wrapping_mul(weight) / ONE).wrapping_mul(cost) / ONE
-}
-fn capacity_gate(planes: i32, capacity: i32, threshold: i64) -> bool {
-    let denominator = i64::from(capacity).wrapping_mul(ONE);
-    if denominator == 0 {
-        threshold < ONE + 1
-    } else {
-        threshold <= i64::from(planes).wrapping_mul(10_000_000_000) / denominator
-    }
-}
-fn region_average(sum: i64, count: usize) -> i64 {
-    if count == 0 || !air_range::finite(sum) {
-        SENTINEL
-    } else {
-        sum.wrapping_mul(ONE) / (count as i64).wrapping_mul(ONE)
-    }
-}
-fn period_term(amount: i64, mode: u8, nights: u8) -> i64 {
-    let count = if mode == 0 {
-        24 - i64::from(nights)
-    } else {
-        i64::from(nights)
-    };
-    (count.wrapping_mul(10_000_000_000) / 2_400_000).wrapping_mul(amount) / ONE
 }

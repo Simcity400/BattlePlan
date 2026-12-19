@@ -152,22 +152,40 @@ pub fn walk_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
+    output: engine_native_memory::walk::Buffer<'_, Row>,
+) -> Outcome {
+    let systems = match csupply_system::Reader::new(memory, base, game_state) {
+        Ok(systems) => systems,
+        Err(reason) => return Outcome::Unavailable { reason },
+    };
+    let settings = (1..systems.count())
+        .filter_map(|slot| systems.at(slot).transpose())
+        .map(|system| {
+            let system = system?;
+            let header = field(memory, system.pointer, HUB_SETTINGS_DATA)?;
+            Ok((system.country.id, header))
+        });
+    walk_hub_settings(
+        memory,
+        settings,
+        |actor| systems.resolve_country(actor).map(|_| ()),
+        output,
+    )
+}
+
+pub fn walk_hub_settings(
+    memory: &impl Memory,
+    settings: impl Iterator<Item = Result<(u32, [u8; 16]), &'static str>>,
+    validate_actor: impl Fn(u32) -> Result<(), &'static str>,
     mut output: engine_native_memory::walk::Buffer<'_, Row>,
 ) -> Outcome {
     let result = (|| {
-        let systems = csupply_system::Reader::new(memory, base, game_state)?;
         let mut len = 0_usize;
         let mut unread_rows = 0_u32;
-        for slot in 1..systems.count() {
-            let Some(system) = systems.at(slot)? else {
-                continue;
-            };
-            let nodes = array(
-                memory,
-                system.pointer,
-                HUB_SETTINGS_DATA,
-                supply_node_record::STRIDE,
-            )?;
+        for setting in settings {
+            let (owner, header) = setting?;
+            let nodes = Array::from_header(header, supply_node_record::STRIDE)
+                .ok_or("country supply array unreadable or invalid")?;
             for node_index in 0..nodes.count {
                 let node = nodes
                     .element(node_index, supply_node_record::STRIDE)
@@ -213,9 +231,9 @@ pub fn walk_buffer(
                         .ok_or("hub motorization entry unreadable")?;
                     let actor =
                         u32::from_le_bytes(bytes[..4].try_into().map_err(|_| "hub actor decode")?);
-                    systems.resolve_country(actor)?;
+                    validate_actor(actor)?;
                     output[len] = Row {
-                        owner: system.country.id,
+                        owner,
                         actor,
                         node_index,
                         map_entry_index,

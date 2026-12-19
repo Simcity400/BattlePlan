@@ -1,14 +1,11 @@
 use super::{
     Array, Block, COMBAT_WIDTH, DESIGN_COST, EQUIPMENT_TYPE, GRANTS, Game, LocalSubunitRequirement,
-    REAL, Result, Rva, STATS, TableId, TableRows, Unit, Units, cequipment_type, cequipment_variant,
+    REAL, Result, Rva, STATS, TableRows, Unit, Units, cequipment_type, cequipment_variant,
     definition, entries, vectors,
 };
-use replay_data::{
-    cadence,
-    rows::{
-        ArchetypeWeight, Recorded, SubunitAdjuster, SubunitAdjusters, SubunitDesign,
-        SubunitDesignRow, SubunitListing, SubunitModuleNeed,
-    },
+use replay_data::rows::{
+    ArchetypeWeight, Recorded, SubunitAdjuster, SubunitAdjusters, SubunitDesign, SubunitDesignRow,
+    SubunitListing, SubunitModuleNeed,
 };
 use std::collections::HashMap;
 
@@ -31,10 +28,8 @@ pub(super) struct Designs {
 }
 
 impl Designs {
-    pub(super) fn new(hour: i32, full: bool) -> Self {
-        let status = if !cadence::should_walk(TableId::SubunitDesigns, hour, full) {
-            Err(cadence::SKIPPED_REASON)
-        } else if engine_sites::stat_count() != cequipment_variant::MAX_STAT_COUNT {
+    pub(super) fn new() -> Self {
+        let status = if engine_sites::stat_count() != cequipment_variant::MAX_STAT_COUNT {
             Err("native subunit design stat layout unavailable")
         } else {
             Ok(())

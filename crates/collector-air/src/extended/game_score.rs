@@ -1,12 +1,15 @@
+use collector_air_records::game_score as project;
 use collector_primitives::{
     clock::qpc,
     table_capture::{Arena, CaptureRows, grow_capacity, grow_vec},
 };
 use collector_projection::table_conversion::{table, table_iter, unavailable};
-use engine_allocation::{collect_vec, copy_vec, owned_vec};
+use engine_allocation::owned_vec;
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native_air::game_score_inputs as native;
-use replay_data::{format::GAME_SCORE_DISABLED_REASON, rows, rows::TableId, rows::tables};
+#[cfg(test)]
+use replay_data::rows;
+use replay_data::{format::GAME_SCORE_DISABLED_REASON, rows::TableId, rows::tables};
 use replay_frame::frame::TableView;
 use std::sync::{
     RwLock,
@@ -681,69 +684,13 @@ impl Captured {
                 let fleets = self.fleets.first.get(..self.fleets.len).and_then(|fleets| {
                     fleets.get(row.fleet_start..row.fleet_start.saturating_add(row.fleet_len))
                 });
-                let (army_count, army_error) = read_value(row.army_count);
-                let (navy_count, navy_error) = read_value(row.navy_count);
-                let (land_count, land_error) = read_value(row.land_count);
-                let mut result = rows::CountryGameScoreInputRow {
-                    country: row.country,
-                    army_count,
-                    army_error,
-                    navy_count,
-                    navy_error,
-                    land_count,
-                    land_error,
-                    air_state: replay_air_state(context.read.state),
-                    air_error: error_bytes(context.read.error),
-                    first_sites: owned_vec(collect_vec(sites.unwrap_or(&[]).iter().map(|site| {
-                        let (value, error) = read_value(site.access);
-                        rows::GameScoreAirSite {
-                            base: site.base,
-                            access: match value {
-                                None => rows::GameScoreAirSite::ACCESS_UNKNOWN,
-                                Some(false) => rows::GameScoreAirSite::ACCESS_FALSE,
-                                Some(true) => rows::GameScoreAirSite::ACCESS_TRUE,
-                            },
-                            error,
-                        }
-                    }))),
-                    fleets: owned_vec(collect_vec(fleets.unwrap_or(&[]).iter().map(|fleet| {
-                        let (task_forces, error) = read_value(fleet.task_forces);
-                        rows::GameScoreFleetCount {
-                            fleet: fleet.fleet,
-                            task_forces,
-                            error,
-                        }
-                    }))),
-                };
-                if sites.is_none() {
-                    result.air_state = rows::CountryGameScoreInputRow::AIR_UNKNOWN;
-                    result.air_error =
-                        error_bytes("game score first air-site span outside captured arena");
-                }
-                if fleets.is_none() {
-                    result.navy_count = None;
-                    result.navy_error = error_bytes("game score fleet span outside captured arena");
-                }
-                result
+                project::country(row, context.read, sites, fleets)
             },
         );
         let wings = table::<tables::AirWingGameScoreStats, _>(
             self.air.wings.outcome,
             &self.air.wings.rows,
-            |row| {
-                let (planes, planes_error) = read_value(row.planes);
-                let (stat_raw, stat_error) = read_value(row.stat_raw);
-                let (mission_index, mission_error) = read_value(row.mission_index);
-                rows::AirWingGameScoreStatsRow {
-                    id: row.id,
-                    planes,
-                    planes_error,
-                    stat_raw,
-                    stat_error,
-                    mission_index,
-                    mission_error,
-                }
-            },
+            project::wing,
         );
         let multipliers = match &self.multipliers {
             None => match self.multiplier_outcome {
@@ -753,48 +700,10 @@ impl Captured {
             Some(row) => table_iter::<tables::GameScoreMultipliers, _>(
                 self.multiplier_outcome,
                 std::iter::once(row),
-                |row| {
-                    let (total_raw, total_error) = read_value(row.total_raw);
-                    let (army_raw, army_error) = read_value(row.army_raw);
-                    let (navy_raw, navy_error) = read_value(row.navy_raw);
-                    let (air_raw, air_error) = read_value(row.air_raw);
-                    let (industry_raw, industry_error) = read_value(row.industry_raw);
-                    let (land_raw, land_error) = read_value(row.land_raw);
-                    rows::GameScoreMultiplierRow {
-                        id: 0,
-                        total_raw,
-                        total_error,
-                        army_raw,
-                        army_error,
-                        navy_raw,
-                        navy_error,
-                        air_raw,
-                        air_error,
-                        industry_raw,
-                        industry_error,
-                        land_raw,
-                        land_error,
-                    }
-                },
+                project::multipliers,
             ),
         };
         [countries, wings, multipliers]
-    }
-}
-fn replay_air_state(state: native::AirState) -> u8 {
-    match state {
-        native::AirState::Unknown => rows::CountryGameScoreInputRow::AIR_UNKNOWN,
-        native::AirState::Absent => rows::CountryGameScoreInputRow::AIR_ABSENT,
-        native::AirState::Present => rows::CountryGameScoreInputRow::AIR_PRESENT,
-    }
-}
-fn error_bytes(error: &str) -> Vec<u8> {
-    owned_vec(copy_vec(error.as_bytes()))
-}
-fn read_value<T>(read: Result<T, &'static str>) -> (Option<T>, Vec<u8>) {
-    match read {
-        Ok(value) => (Some(value), Vec::new()),
-        Err(error) => (None, error_bytes(error)),
     }
 }
 

@@ -8,7 +8,7 @@ use replay_data::rows::{
 };
 
 struct Demand<'a> {
-    fuel: Result<fuel::Fuel<'a>>,
+    fuel: fuel::Fuel<'a>,
     bases: &'a [AirBaseRow],
     registrations: &'a [AirBaseRegistrationRow],
     wings: &'a [AirWingRow],
@@ -156,12 +156,7 @@ impl Demand<'_> {
                     name_reason,
                     ..Default::default()
                 };
-                let inputs = self
-                    .fuel
-                    .as_mut()
-                    .map_err(|reason| *reason)
-                    .and_then(|fuel| fuel.demand(wing, contexts));
-                match inputs {
+                match self.fuel.demand(wing, contexts) {
                     Ok((operands, context)) => {
                         row.inputs = Some(operands);
                         row.context = context;

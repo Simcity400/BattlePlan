@@ -4,15 +4,15 @@ pub(super) mod occupation;
 pub(super) mod rail;
 
 use super::{Array, Block, Country, Game, Result, Snapshot, complete};
+use collector_economy::supply as projection;
 use engine_map_air::foreign_homebase_node as homebase;
 use engine_native::{ccountry_supply_system as supply, cgame_state};
 use engine_native_memory::{Memory, read, walk::Buffer};
-use engine_native_parts::{hub_motorization_entry as setting, supply_node_record as node};
 use engine_railways::{disrupted_supply_bucket, sprovince_supply_data};
 use engine_sites::Rva;
 use replay_data::rows::{
     DisruptedSupplyRow, FloatingHarborDeploymentRow, ForeignHomebaseRow, HubMotorizationRow,
-    ProvinceSupplyRow, TableId, TableRows,
+    TableId, TableRows,
 };
 
 const SYSTEM: Rva = Rva(0x43ba3c8);
@@ -141,17 +141,7 @@ fn provinces(game: &Game, root: usize, state: usize) -> Result<TableRows> {
     let outcome =
         sprovince_supply_data::walk_provinces(game, root, state, Buffer::Growing(&mut rows));
     Ok(TableRows::ProvinceSupply(
-        complete(outcome, rows)?
-            .into_iter()
-            .map(|row| ProvinceSupplyRow {
-                province: row.province,
-                controller_index: row.controller_index,
-                capital_country_index: row.capital_country_index,
-                supply_node_level: row.supply_node_level,
-                naval_base_level: row.naval_base_level,
-                flags: row.flags,
-            })
-            .collect(),
+        complete(outcome, rows)?.iter().map(projection::province).collect(),
     ))
 }
 
@@ -165,18 +155,9 @@ fn disrupted(game: &Game, systems: &[(Country, Supply)]) -> Result<TableRows> {
             country.id,
             Buffer::Growing(&mut entries),
         );
-        rows.extend(
-            complete(outcome, entries)?
-                .into_iter()
-                .map(|row| DisruptedSupplyRow {
-                    country: row.country,
-                    province: row.province,
-                    node_type: row.node_type,
-                    value: row.value,
-                }),
-        );
+        rows.extend(complete(outcome, entries)?.iter().map(projection::disrupted));
     }
-    rows.sort_unstable_by_key(|row| (row.country, row.province, row.node_type));
+    rows.sort_unstable_by_key(DisruptedSupplyRow::key);
     Ok(TableRows::DisruptedSupply(rows))
 }
 
@@ -247,55 +228,27 @@ fn hubs(
     systems: &[(Country, Supply)],
     links: Array,
 ) -> Result<Vec<HubMotorizationRow>> {
-    let mut rows = Vec::new();
-    for (country, body) in systems {
-        let nodes = Array::from_header(body.field(HUBS)?, node::STRIDE)
-            .ok_or("invalid native hub settings list")?;
-        for node_index in 0..nodes.count {
-            let pointer = nodes
-                .element(node_index, node::STRIDE)
-                .ok_or("native hub outside settings list")?;
-            let hub = Block::<{ node::STRIDE }>(
-                read(memory, pointer).ok_or("native hub settings unreadable")?,
-            );
-            let entries = Array::from_header(hub.field(node::MOTORIZATION_DATA)?, setting::STRIDE)
-                .ok_or("invalid native motorization list")?;
-            for map_entry_index in 0..entries.count {
-                let entry = entries
-                    .element(map_entry_index, setting::STRIDE)
-                    .ok_or("native motorization setting outside hub list")?;
-                let data = Block::<{ setting::STRIDE }>(
-                    read(memory, entry).ok_or("unreadable native hub motorization")?,
-                );
-                let actor = data.field(0)?;
-                let link = links
-                    .element(actor, 4)
-                    .and_then(|at| read::<u32>(memory, at));
-                if link.is_none_or(|slot| slot == 0 || slot >= links.count) {
-                    return Err("native motorization actor outside country roster");
-                }
-                rows.push(HubMotorizationRow {
-                    owner: country.id,
-                    actor,
-                    node_index,
-                    map_entry_index,
-                    province: hub.field(node::PROVINCE)?,
-                    node_type: hub.field(node::PROVINCE + 4)?,
-                    level: data.field(setting::LEVEL)?,
-                });
-            }
+    let settings = systems
+        .iter()
+        .map(|(country, body)| Ok((country.id, body.field(HUBS)?)));
+    let validate_actor = |actor| {
+        let link = links
+            .element(actor, 4)
+            .and_then(|at| read::<u32>(memory, at));
+        if link.is_none_or(|slot| slot == 0 || slot >= links.count) {
+            return Err("native motorization actor outside country roster");
         }
-    }
-    let key = |row: &HubMotorizationRow| {
-        (
-            row.owner,
-            row.province as u32,
-            row.node_type as u32,
-            row.actor,
-        )
+        Ok(())
     };
-    rows.sort_unstable_by_key(key);
-    if rows.windows(2).any(|pair| key(&pair[0]) == key(&pair[1])) {
+    let mut entries = Vec::new();
+    let outcome =
+        supply::walk_hub_settings(memory, settings, validate_actor, Buffer::Growing(&mut entries));
+    let mut rows: Vec<_> = complete(outcome, entries)?
+        .iter()
+        .map(projection::hub_motorization)
+        .collect();
+    rows.sort_unstable_by_key(HubMotorizationRow::key);
+    if rows.windows(2).any(|pair| pair[0].key() == pair[1].key()) {
         return Err("duplicate native motorization setting");
     }
     Ok(rows)

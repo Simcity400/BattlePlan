@@ -1,7 +1,10 @@
+mod presentation;
+
 use super::{Choice, Event, Game, Identity, OPTIONS, Recorded, Result, Rva, Script, Source, World};
 use crate::native::game::CURRENT_DATE;
 use engine_sites::linux::{
-    SCRIPT_ACCEPTED, SCRIPT_BEFORE, SCRIPT_OPEN, SCRIPT_PLAYER, SCRIPT_VIEWER,
+    SCRIPT_ACCEPTED, SCRIPT_BEFORE, SCRIPT_OPEN, SCRIPT_PLAYER, SCRIPT_REQUEST_RETURN,
+    SCRIPT_VIEWER,
 };
 use replay_data::event_feed_rows::WindowVerdict;
 use std::io;
@@ -73,6 +76,7 @@ impl Frame {
             token,
             scopes: world.scopes(self.scope)?,
             verdict: None,
+            presentation: None,
         })
     }
 
@@ -97,6 +101,7 @@ impl Frame {
 pub(in crate::native::game) struct Dispatch {
     frames: Vec<Frame>,
     choices: Vec<Result<Choice>>,
+    assembly: Option<presentation::Assembly>,
 }
 
 impl Dispatch {
@@ -131,10 +136,20 @@ impl Dispatch {
             })
             .ok_or_else(|| io::Error::other("unpaired native event dispatch"))?;
         let entry = &mut self.choices[frame.index];
-        if let Ok(choice) = entry {
+        if site == SCRIPT_REQUEST_RETURN {
+            self.assembly = None;
+        } else if let Ok(choice) = entry {
             match frame.gate(game, state, regs, site, choice) {
                 Ok(Window::Watch(next)) => return Ok((next, Vec::new())),
-                Ok(Window::Decided(verdict)) => choice.verdict = Some(Ok(verdict)),
+                Ok(Window::Decided(verdict)) => {
+                    choice.verdict = Some(Ok(verdict));
+                    if verdict == WindowVerdict::Requested {
+                        choice.presentation = Some(Err(
+                            "native event window request returned without an observed presentation",
+                        ));
+                        return Ok((SCRIPT_REQUEST_RETURN, Vec::new()));
+                    }
+                }
                 Err(reason) => choice.verdict = Some(Err(reason)),
             }
         }

@@ -1,5 +1,5 @@
 use super::super::{equipment::entries, modifiers::Modifiers};
-use super::{Block, Country, FactionMemberRow, Game, Result, Rva, TableRows};
+use super::{Block, Country, FactionMemberRow, Game, Result, Rva, TableRows, canonical_slot};
 use engine_native::cfaction_member_status as account;
 use engine_native_memory::cpdx_array::Array;
 use replay_data::rows::FactionAccountRow;
@@ -19,6 +19,7 @@ impl Game {
         system: usize,
         countries: &[(Country, usize)],
         members: &[FactionMemberRow],
+        links: Result<&[u32]>,
     ) -> Result<TableRows> {
         let accounts = self.array(system, account::ACCOUNTS, STRIDE)?;
         let mut active = HashMap::new();
@@ -55,7 +56,9 @@ impl Game {
             let country = body.field(account::COUNTRY)?;
             let [population_growth, contribution_subject_gain] =
                 if let Some(member) = active.get(&account) {
-                    if country != member.id {
+                    if country == 0
+                        || country != member.id && canonical_slot(links?, country)? != account
+                    {
                         return Err("native faction account country differs from member");
                     }
                     self.country_modifiers(member.pointer, account::SUBJECT_MODIFIERS, modifiers?)?

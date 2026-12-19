@@ -26,6 +26,7 @@ viewer-gpu.workspace = true
 viewer-native-gui.workspace = true
 viewer-runtime.workspace = true
 viewer-unit-reads.workspace = true
+game-air.workspace = true
 game-base.workspace = true
 job-priority.workspace = true
 engine-allocation.workspace = true

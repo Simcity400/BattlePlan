@@ -17,7 +17,7 @@ use replay_data::rows::{
 };
 use std::collections::HashMap;
 
-pub(super) use designs::DesignHistory;
+pub(super) use designs::DesignBaseline;
 pub(super) use organisations::FLAG_MANAGER;
 
 pub(super) const EQUIPMENT_POOL: Rva = Rva(0x43a4b78);

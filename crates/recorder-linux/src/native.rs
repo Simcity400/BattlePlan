@@ -218,6 +218,7 @@ impl Installation {
             session: session.to_owned(),
             epoch: Instant::now(),
             previous: None,
+            pending_refresh: None,
             waiting_since: None,
             research: game::ResearchHistory::default(),
             journals: BTreeMap::new(),
@@ -236,6 +237,13 @@ pub fn session_id() -> io::Result<u64> {
         .map_err(io::Error::other)
 }
 
+struct CapturedHour {
+    clock: Clock,
+    snapshot: game::Snapshot,
+    observed: u64,
+    elapsed: u64,
+}
+
 pub struct Recorder {
     game: Game,
     child: Child,
@@ -245,6 +253,7 @@ pub struct Recorder {
     session: PathBuf,
     epoch: Instant,
     previous: Option<Clock>,
+    pending_refresh: Option<CapturedHour>,
     waiting_since: Option<Instant>,
     research: game::ResearchHistory,
     journals: BTreeMap<Vec<u8>, Journal>,
@@ -276,6 +285,22 @@ impl Recorder {
 
     pub fn sample(&mut self, refresh: bool) -> io::Result<Sample> {
         let boundary = self.observer.hour_boundary();
+        if self.pending_refresh.is_some() {
+            if boundary.is_none() && self.observer.tracing() && !self.observer.campaign_ended() {
+                return Ok(Sample::Pending);
+            }
+            let mut hour = self.pending_refresh.take().unwrap();
+            if boundary.as_ref().is_some_and(|stop| stop.at_entry) {
+                if let Err(reason) = self.refresh_at_entry(&mut hour) {
+                    eprintln!("Native full read kept the end-of-update sample: {reason}");
+                }
+            } else {
+                self.observer.lost(self.epoch);
+                self.observer.stop();
+            }
+            drop(boundary);
+            return self.commit(hour, false);
+        }
         let unstable = |reason| io::Error::new(io::ErrorKind::WouldBlock, reason);
         let Some(clock) = self.game.clock().map_err(unstable)? else {
             self.waiting_since = None;
@@ -289,6 +314,10 @@ impl Recorder {
                 .is_none_or(|last| !clock.same_session(last) || clock.row.hour < last.row.hour);
         if new_session {
             self.observer.stop();
+            if !self.game.ready_to_join(&clock).map_err(unstable)? {
+                self.drain_commands();
+                return Ok(Sample::Pending);
+            }
         } else if self.observer.tracing()
             && boundary.is_none()
             && let Some(last) = &self.previous
@@ -333,13 +362,24 @@ impl Recorder {
         let snapshot = self
             .game
             .snapshot(&clock, previous.map(|_| &self.research), refresh);
-        if self.game.clock().map_err(unstable)?.as_ref() != Some(&clock) {
+        if self.game.clock().map_err(unstable)?.as_ref() != Some(&clock)
+            || (new_session && !self.game.ready_to_join(&clock).map_err(unstable)?)
+        {
+            return Ok(Sample::Pending);
+        }
+        let snapshot = snapshot.map_err(unstable)?;
+        let elapsed = began.elapsed().as_nanos() as u64;
+        if refresh && previous.is_some() && boundary.is_some() {
+            self.pending_refresh = Some(CapturedHour {
+                clock,
+                snapshot,
+                observed,
+                elapsed,
+            });
+            self.observer.request_entry();
             return Ok(Sample::Pending);
         }
         drop(boundary);
-        let mut snapshot = snapshot.map_err(unstable)?;
-        let research = std::mem::take(&mut snapshot.research);
-        let elapsed = began.elapsed().as_nanos() as u64;
         let observed = if new_session {
             let Some(started) = self.observer.start(&self.game, &clock, self.epoch) else {
                 return Ok(Sample::Pending);
@@ -348,6 +388,43 @@ impl Recorder {
         } else {
             observed
         };
+        self.commit(
+            CapturedHour {
+                clock,
+                snapshot,
+                observed,
+                elapsed,
+            },
+            new_session,
+        )
+    }
+
+    fn refresh_at_entry(&mut self, hour: &mut CapturedHour) -> Result<(), &'static str> {
+        let clock = self
+            .game
+            .clock()?
+            .filter(|current| current.same_hour(&hour.clock))
+            .ok_or("native refresh crossed a campaign or hour boundary")?;
+        let began = Instant::now();
+        let snapshot = self.game.snapshot(&clock, Some(&self.research), true)?;
+        if self.game.clock()?.as_ref() != Some(&clock) {
+            return Err("native refresh clock changed during capture");
+        }
+        hour.elapsed += began.elapsed().as_nanos() as u64;
+        hour.observed = self.drain_commands();
+        hour.clock = clock;
+        hour.snapshot = snapshot;
+        Ok(())
+    }
+
+    fn commit(&mut self, hour: CapturedHour, new_session: bool) -> io::Result<Sample> {
+        let CapturedHour {
+            clock,
+            mut snapshot,
+            observed,
+            elapsed,
+        } = hour;
+        let research = std::mem::take(&mut snapshot.research);
         let journal = match self.journals.entry(clock.campaign.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Journal::create(
@@ -397,6 +474,10 @@ impl Recorder {
         writers: fn() -> recorder_derive_framework::framework::Writers,
     ) -> Result<Vec<PathBuf>, String> {
         self.observer.stop();
+        if let Some(hour) = self.pending_refresh.take() {
+            self.commit(hour, false)
+                .map_err(|error| error.to_string())?;
+        }
         self.drain_commands();
         if self.hours == 0 {
             return Err("Native HOI4 closed before a complete campaign hour was observed".into());

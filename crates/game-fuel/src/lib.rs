@@ -1,3 +1,6 @@
+pub use game_air::fuel::capacity_gate;
+use game_air::fuel::{ace_term, current_term, modified_base, period_term, region_average};
+use game_base::fixed5::SCALE as ONE;
 pub use game_base::fuel_demand::AirInputs;
 
 #[cfg(feature = "recorded")]
@@ -13,19 +16,14 @@ pub struct Weather {
     pub scale: i64,
 }
 
-pub fn capacity_gate(planes: i32, divisor: i32, threshold: i64) -> bool {
-    let denominator = i64::from(divisor).wrapping_mul(100_000);
-    if denominator == 0 {
-        return threshold < 100_001;
-    }
-    let planes = i64::from(planes);
-    if planes.wrapping_mul(100_000) > -0x7fff_ffff_ffff_ffff {
-        threshold
-            <= planes
-                .wrapping_mul(10_000_000_000)
-                .wrapping_div(denominator)
+pub fn ace_count_factor(count: i32, numerator: i64, cap: i64) -> i64 {
+    let denominator = i64::from(count).wrapping_mul(ONE);
+    if denominator != 0
+        && (numerator as u64).wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd
+    {
+        (numerator.wrapping_mul(ONE) / denominator).min(cap)
     } else {
-        threshold < 0x1_0000_0000
+        i64::from(u32::MAX).min(cap)
     }
 }
 
@@ -33,15 +31,7 @@ fn ace_scale(input: &AirInputs) -> i64 {
     let Some(planes) = input.ace_assigned_planes.filter(|value| *value != 0) else {
         return 100_000;
     };
-    if (input.ace_count.wrapping_add(0x7fff_ffff_ffff_fffe) as u64) < 0xffff_ffff_ffff_fffd {
-        input
-            .ace_count
-            .wrapping_mul(100_000)
-            .wrapping_div(i64::from(planes).wrapping_mul(100_000))
-            .min(input.ace_cap)
-    } else {
-        0xffff_ffff_i64.min(input.ace_cap)
-    }
+    ace_count_factor(planes, input.ace_count, input.ace_cap)
 }
 
 pub fn wing_rate(input: &AirInputs, weather: &[Weather]) -> Result<i64, &'static str> {
@@ -59,8 +49,20 @@ pub fn wing_rate(input: &AirInputs, weather: &[Weather]) -> Result<i64, &'static
     wing_rate_with_context(input, sums.as_ref())
 }
 
+#[inline]
+pub fn province_forecast(
+    vector: [i64; 3],
+    coefficients: [i64; 3],
+    subtract: i64,
+    scale: i64,
+) -> i64 {
+    let weighted = (coefficients[0].wrapping_mul(vector[0]) / ONE)
+        .wrapping_add(coefficients[2].wrapping_mul(vector[2]) / ONE)
+        .wrapping_add(coefficients[1].wrapping_mul(vector[1]) / ONE);
+    (weighted.wrapping_sub(subtract).wrapping_mul(scale) / ONE).clamp(0, ONE)
+}
+
 pub fn context_sums(counts: &[i32; 24], weather: &[Weather]) -> Result<[i64; 24], &'static str> {
-    const ONE: i64 = 100_000;
     let mut sums = [0_i64; 24];
     let mut samples = weather.iter();
     for (slot, &count) in counts.iter().enumerate() {
@@ -69,26 +71,12 @@ pub fn context_sums(counts: &[i32; 24], weather: &[Weather]) -> Result<[i64; 24]
                 .next()
                 .filter(|sample| usize::from(sample.slot) == slot)
                 .ok_or("fuel demand context occurrence missing or out of order")?;
-            let weighted = sample.coefficients[0]
-                .wrapping_mul(sample.cell[0])
-                .wrapping_div(ONE)
-                .wrapping_add(
-                    sample.coefficients[2]
-                        .wrapping_mul(sample.cell[2])
-                        .wrapping_div(ONE),
-                )
-                .wrapping_add(
-                    sample.coefficients[1]
-                        .wrapping_mul(sample.cell[1])
-                        .wrapping_div(ONE),
-                );
-            sums[slot] = sums[slot].wrapping_add(
-                weighted
-                    .wrapping_sub(sample.subtract)
-                    .wrapping_mul(sample.scale)
-                    .wrapping_div(ONE)
-                    .clamp(0, ONE),
-            );
+            sums[slot] = sums[slot].wrapping_add(province_forecast(
+                sample.cell,
+                sample.coefficients,
+                sample.subtract,
+                sample.scale,
+            ));
         }
     }
     if samples.next().is_some() {
@@ -101,55 +89,37 @@ pub fn wing_rate_with_context(
     input: &AirInputs,
     sums: Option<&[i64; 24]>,
 ) -> Result<i64, &'static str> {
-    const ONE: i64 = 100_000;
     if !input.reached {
         return Ok(0);
     }
-    let mut factor = ONE;
-    if input.ace_alive != 0 {
-        let scaled = ace_scale(input)
-            .wrapping_mul(input.ace_modifier.effective)
-            .wrapping_div(ONE);
-        factor = factor.wrapping_add(
-            scaled
-                .wrapping_mul(ONE.wrapping_add(input.ace_country_modifier.effective))
-                .wrapping_div(ONE),
-        );
-    }
-    factor = factor.wrapping_add(input.country_modifier.effective).max(0);
-    let fuel = factor.wrapping_mul(input.base_fuel).wrapping_div(ONE);
+    let ace = if input.ace_alive != 0 {
+        ace_term(
+            input.ace_modifier.effective,
+            ace_scale(input),
+            input.ace_country_modifier.effective,
+        )
+    } else {
+        0
+    };
+    let fuel = modified_base(input.base_fuel, ace, input.country_modifier.effective);
     let count = if input.mission_selected != 0 {
         input.active_count
     } else {
         input.planes
     };
-    let mut term = fuel
-        .wrapping_mul(input.air_weight)
-        .wrapping_div(ONE)
-        .wrapping_mul(i64::from(count).wrapping_mul(input.mission_cost))
-        .wrapping_div(ONE);
+    let mut term = current_term(
+        fuel,
+        input.air_weight,
+        i64::from(count).wrapping_mul(input.mission_cost),
+    );
     if input.region.is_some() && input.period != 2 {
         let sums = sums.ok_or("fuel demand context accumulated operands unavailable")?;
-        let mut included = 0_i64;
+        let mut nights = 0;
         for (slot, &sum) in sums.iter().enumerate() {
-            let count = input.context_counts[slot];
-            let average = if count != 0
-                && (sum.wrapping_add(0x7fff_ffff_ffff_fffe) as u64) < 0xffff_ffff_ffff_fffd
-            {
-                sum.wrapping_mul(ONE)
-                    .wrapping_div(i64::from(count).wrapping_mul(ONE))
-            } else {
-                0xffff_ffff
-            };
-            included += i64::from(input.context_thresholds[slot] < average);
+            let average = region_average(sum, i64::from(input.context_counts[slot]));
+            nights += u8::from(input.context_thresholds[slot] < average);
         }
-        if input.period == 0 {
-            included = 24 - included;
-        }
-        let fraction = included
-            .wrapping_mul(10_000_000_000)
-            .wrapping_div(2_400_000);
-        term = fraction.wrapping_mul(term).wrapping_div(ONE);
+        term = period_term(term, input.period, nights);
     } else if sums.is_some() {
         return Err("fuel demand unreached context has accumulated operands");
     }

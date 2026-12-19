@@ -17,12 +17,13 @@ air_record_changes = []
 
 [dependencies]
 engine-air-history.workspace = true
+engine-allocation.workspace = true
+engine-native-air.workspace = true
 replay-data.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 engine-native-intelligence.workspace = true
 engine-native-memory.workspace = true
-engine-allocation.workspace = true
 engine-sites.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }

@@ -127,9 +127,11 @@ impl Output {
     ) -> io::Result<()> {
         let hour = frame.hour;
         if !self.armed || balances.is_empty() {
-            self.failure.get_or_insert("native daily power observation has no continuous interval");
+            self.failure
+                .get_or_insert("native daily power observation has no continuous interval");
         } else if !continuous || !self.baseline {
-            self.failure.get_or_insert(collector_politics::politics::OBSERVATION_RESTARTED);
+            self.failure
+                .get_or_insert(collector_politics::politics::OBSERVATION_RESTARTED);
         } else if hour.rem_euclid(24) == 0 && self.countries.is_empty() {
             self.failure
                 .get_or_insert("native daily power pass was not observed");

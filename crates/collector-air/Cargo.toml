@@ -25,6 +25,7 @@ engine-native-air.workspace = true
 engine-deployment.workspace = true
 collector-test-support = { workspace = true, optional = true }
 collector-air-histories.workspace = true
+collector-air-records.workspace = true
 collector-air-sorties.workspace = true
 collector-certificates.workspace = true
 collector-extended-support.workspace = true
