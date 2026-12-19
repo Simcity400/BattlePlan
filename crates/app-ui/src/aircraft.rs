@@ -280,14 +280,11 @@ fn failure_banner(m: &mut Menu<'_>, message: &str, detail: Option<&str>, retry: 
 fn free_camera_row(m: &mut Menu<'_>, camera: &Camera, acts: &mut Vec<Act>) {
     let free = camera.aircraft.is_none();
     let c = m.kit.c;
-    let state = build::RowState { selected: free, ..Default::default() };
+    let state = build::RowState::choice(free);
     let style = Style { size: taffy::Size { width: auto(), height: length(m.kit.menu.row_height) }, padding: build::pad(c.row_pad_x, 0.0), ..build::row(m.kit.space(SpaceRole::Sm)) };
     let (response, ()) = m.menu_row(Id::new("aircraft free camera row"), &state, style, |m, _| {
         m.icon(Icon::Eye, m.kit.menu.icon, c.overlay_ink, false);
-        m.label(FREE_CAMERA_LABEL, c.heading_font, c.overlay_ink, false);
-        if free {
-            m.icon(Icon::Check, m.kit.menu.icon, c.overlay_ink, false);
-        }
+        m.label(FREE_CAMERA_LABEL, state.label_role(), c.overlay_ink, false);
     });
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, free, FREE_CAMERA_LABEL));
     if response.clicked() && !free {
@@ -403,7 +400,7 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
             None => m.icon(Icon::Plane, m.kit.menu.icon, c.overlay_quiet_ink, !flyable),
         });
         m.boxed(build::grow(build::column(0.0)), |m| {
-            m.label(&title, c.button_font, if flyable { c.row_ink } else { c.overlay_quiet_ink }, false);
+            m.label(&title, state.label_role(), if flyable { c.row_ink } else { c.overlay_quiet_ink }, false);
             if let Some(refusal) = refused.filter(|refusal| {
                 refusal.kind != aircraft_catalogue::RefusalKind::OutsideReplay
             }) {
@@ -414,7 +411,7 @@ fn aircraft_row(m: &mut Menu<'_>, camera: &Camera, view: &View<'_>, entry: &Airc
         });
         if picked {
             match trigger_state(Some(&entry.name), view.status) {
-                TriggerState::Ready => m.icon(Icon::Check, c.popover_icon_slot, c.row_ink, false),
+                TriggerState::Ready => m.check(true),
                 TriggerState::Refused => m.icon(Icon::Alert, c.popover_icon_slot, c.negative_ink, false),
                 TriggerState::Loading | TriggerState::Free => m.text(LOADING_MARK, c.button_font, c.overlay_quiet_ink),
             }

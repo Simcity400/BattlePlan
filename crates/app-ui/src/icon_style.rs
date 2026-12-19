@@ -17,7 +17,6 @@ pub const UPLOAD_IMAGE: &str = "Use An Image…";
 pub const RESET_ICON: &str = "Reset Icon";
 pub const RESET_COLOUR: &str = "Reset Icon Colour";
 pub const SEARCH_ICONS: &str = "Search Icons";
-pub const NO_ICONS: &str = "No icons match.";
 pub const IMAGE_COLOURS: &str = "An image keeps its own colours.";
 pub const ICON_MENU: &str = "Icon";
 pub const PICK_ICON: &str = "Choose an icon, or use an image of your own.";
@@ -188,7 +187,8 @@ fn icons(m: &mut Menu<'_>, target: &Target, (settings, style): (&Settings, &Icon
     let ctx = m.ctx();
     let query_id = id().with("query");
     let mut query = ctx.data(|data| data.get_temp::<String>(query_id)).unwrap_or_default();
-    m.field(query_id.with("field"), &mut query, SEARCH_ICONS, SEARCH_ICONS, Some(Icon::Search));
+    let search = m.search_field(query_id.with("field"), &mut query, SEARCH_ICONS);
+    m.scope.autofocus(&search.field);
     ctx.data_mut(|data| data.insert_temp(query_id, query.clone()));
     let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
     let shown: Vec<Icon> = Icon::ALL.iter().copied().filter(|icon| words.iter().all(|word| icon.name().replace('-', " ").contains(word.as_str()))).collect();
@@ -206,7 +206,7 @@ fn icons(m: &mut Menu<'_>, target: &Target, (settings, style): (&Settings, &Icon
     m.scroll(id().with("grid"), c.icon_picker_grid_height, |m| {
         m.boxed(Style { padding: taffy::Rect { left: length(0.0), right: length(gap), top: length(0.0), bottom: length(0.0) }, ..build::column(gap) }, |m| {
         if shown.is_empty() {
-            m.text(NO_ICONS, TypeRole::Label, c.quiet_ink);
+            m.text(kit_ui::picker::NO_MATCHING_CHOICES, TypeRole::Label, c.quiet_ink);
         }
         for row in shown.chunks(columns) {
             m.row(gap, |m| {

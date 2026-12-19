@@ -503,10 +503,9 @@ fn config_of<'a>(id: Id, find: &'a str, kit: &crate::components::Kit) -> PickerC
     PickerConfig {
         id,
         search_label: find,
-        search_placeholder: find,
         max_height: c.picker_row_height * c.picker_shown_rows_count as f32,
         multi: false,
-        loading: false,
+        loading: None,
         error: None,
         empty_message: super::MISSING,
         no_match: picker::NO_MATCHING_CHOICES,
@@ -553,6 +552,7 @@ fn unit_row(m: &mut Menu<'_>, f: &Form<'_>, camera: &CameraSpec, acts: &mut Vec<
                     leading_icon: Some(if matches!(all[at].unit, UnitRef::Army(_)) { Icon::Grid } else { Icon::Flag }),
                     note: notes[at].as_deref(),
                     selected: Some(all[at].unit) == camera.unit,
+                    ordinal: None,
                     is_unset: false,
                     ruled: false,
                 })
@@ -560,8 +560,8 @@ fn unit_row(m: &mut Menu<'_>, f: &Form<'_>, camera: &CameraSpec, acts: &mut Vec<
             let armies = all.iter().filter(|choice| matches!(choice.unit, UnitRef::Army(_))).count();
             let head = format!("{ARMIES} {armies} · {DIVISIONS} {}", all.len() - armies);
             let mut config = config_of(Id::new("export unit picker"), FIND_UNIT, &pm.kit);
-            config.loading = units.is_none();
-            config.head = Some(&head);
+            config.loading = units.is_none().then_some("Loading Units");
+            config.head = Some((&head, &[]));
             if let Some(PickerAction::Choose(key)) = picker::picker(pm, config, &entries)
                 && let Some(choice) = all.iter().find(|choice| unit_key(choice.unit) == key)
             {

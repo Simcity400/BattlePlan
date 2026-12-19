@@ -1248,8 +1248,7 @@ fn frame_plane(plane: crate::frame::paint::Plane) -> app_base::chrome_host::Fram
 
 pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, trigger: egui::Rect, acts: &mut Vec<Act>) {
     use app_state::country::HeaderEvent;
-    use crate::components::picker::{self, PickerAction, PickerConfig};
-    use crate::header::FIND_COUNTRY;
+    use crate::components::picker::{self, PickerAction};
 
     let pop_id = header_country_popover_id(header.role);
     if !kit_ui::popover_is_open(ctx, pop_id) {
@@ -1267,25 +1266,9 @@ pub fn country_popover(ctx: &egui::Context, kit: &Kit, header: &HeaderShown, tri
         .padding(egui::Vec2::splat(kit.menu.picker_pad))
         .opener(kit_ui::popover_opener(ctx, pop_id));
     let out = crate::menu::popover(ctx, kit, config, |m| {
-        let picked = picker::picker(
-            m,
-            PickerConfig {
-                id: pop_id.with("list"),
-                search_label: FIND_COUNTRY,
-                search_placeholder: FIND_COUNTRY,
-                max_height: m.kit.menu.picker_row_height * kit.c.picker_shown_rows_count as f32,
-                multi: false,
-                loading: header.pending && header.list.is_empty(),
-                error: header.error.as_deref(),
-                empty_message: crate::popovers::NO_COUNTRIES_HERE,
-                no_match: picker::NO_MATCHING_COUNTRIES,
-                gone: &gone_notes,
-                autofocus_search: true,
-                head: None,
-                retry: true,
-            },
-            &entries,
-        );
+        let height = m.kit.menu.picker_row_height * kit.c.picker_shown_rows_count as f32;
+        let config = crate::popovers::country_picker_config(pop_id.with("list"), height, false, header.pending && header.list.is_empty(), header.error.as_deref(), &gone_notes, true, true);
+        let picked = picker::picker(m, config, &entries);
         if let Some(action) = picked {
             match action {
                 PickerAction::Retry => acts.push(Act::RetryCountries),
@@ -2052,10 +2035,10 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             let name = labels.get(&other.id).cloned().unwrap_or_default();
             let span = history_span(other, app.history_destination(other));
             let style = taffy::Style { size: taffy::Size { width: taffy::prelude::auto(), height: taffy::prelude::length(c.history_row_height) }, padding: pad(m.kit.menu.pad_x, 0.0), ..row(m.kit.menu.gap) };
-            let state = crate::menu::build::RowState { selected: current, check: true, ..Default::default() };
+            let state = crate::menu::build::RowState::choice(current);
             let (response, ()) = m.menu_row(branch_ids[at], &state, style, |m, _| {
                 m.boxed(grow(column(0.0)), |m| {
-                    m.label(&name, TypeRole::BodyStrong, c.row_ink, false);
+                    m.label(&name, state.label_role(), c.row_ink, false);
                     m.text(&span, TypeRole::Label, c.quiet_ink);
                 });
                 m.boxed(fixed(track_width, c.history_row_height), |m| history_track(m, other, (first, last)));

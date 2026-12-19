@@ -261,7 +261,7 @@ pub fn menus(ctx: &egui::Context, kit: &Kit, app: &App, countries: &[crate::head
 }
 
 fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: AnchorRect, countries: &[crate::header::Country], choose: &mut dyn FnMut(String)) {
-    use crate::components::picker::{self, PickerAction, PickerConfig};
+    use crate::components::picker::{self, PickerAction};
     let id = flag_popover_id();
     let mut entries: Vec<_> = countries.iter().filter_map(|country| picker::country_entry(country, chosen == Some(country.tag.as_str()))).collect();
     entries.sort_by_key(|entry| !entry.selected);
@@ -273,25 +273,8 @@ fn flag_picker(ctx: &egui::Context, kit: &Kit, chosen: Option<&str>, anchor: Anc
     let out = crate::menu::popover(ctx, kit, config, |m| {
         let c = m.kit.c;
         m.boxed(taffy::Style { padding: crate::menu::build::pad(c.picker_row_pad_x, m.kit.menu.pad_y), ..crate::menu::build::row(0.0) }, |m| m.group(CAMPAIGN_FLAG));
-        let picked = picker::picker(
-            m,
-            PickerConfig {
-                id: id.with("list"),
-                search_label: crate::header::FIND_COUNTRY,
-                search_placeholder: crate::header::FIND_COUNTRY,
-                max_height: kit.c.picker_list_max_height,
-                multi: false,
-                loading: false,
-                error: None,
-                empty_message: crate::popovers::NO_COUNTRIES_HERE,
-                no_match: picker::NO_MATCHING_COUNTRIES,
-                gone: &[],
-                autofocus_search: true,
-                head: None,
-                retry: false,
-            },
-            &entries,
-        );
+        let config = crate::popovers::country_picker_config(id.with("list"), kit.c.picker_list_max_height, false, false, None, &[], true, false);
+        let picked = picker::picker(m, config, &entries);
         if let Some(PickerAction::Choose(tag)) = picked {
             choose(tag);
             m.scope.close();

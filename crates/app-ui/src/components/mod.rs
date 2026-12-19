@@ -78,11 +78,11 @@ pub enum CloseReason {
 pub struct PopoverConfig<'a> {
     pub id: egui::Id,
     pub anchor: AnchorRect,
+    pub anchor_origin: egui::Pos2,
     pub align: PopoverAlign,
     pub width: Option<f32>,
     pub min_width: Option<f32>,
     pub max_height: Option<f32>,
-    pub expand_in_place: bool,
     pub padding: Option<Vec2>,
     pub opener: Option<egui::Id>,
     pub label: &'a str,
@@ -95,11 +95,11 @@ impl<'a> PopoverConfig<'a> {
         Self {
             id,
             anchor,
+            anchor_origin: anchor.rect.min,
             align: PopoverAlign::End,
             width: None,
             min_width: None,
             max_height: None,
-            expand_in_place: false,
             padding: None,
             opener: None,
             label,
@@ -128,11 +128,6 @@ impl<'a> PopoverConfig<'a> {
         self
     }
 
-    pub fn expand_in_place(mut self) -> Self {
-        self.expand_in_place = true;
-        self
-    }
-
     pub fn padding(mut self, padding: Vec2) -> Self {
         self.padding = Some(padding);
         self
@@ -156,6 +151,7 @@ impl<'a> PopoverConfig<'a> {
 
 pub struct PopoverScope {
     pub just_opened: bool,
+    pub expand_in_place: bool,
     keyboard: bool,
     autofocused: bool,
     offered: Vec<Response>,
@@ -166,7 +162,7 @@ pub struct PopoverScope {
 
 impl PopoverScope {
     pub fn opened(just_opened: bool, keyboard: bool) -> Self {
-        Self { just_opened, keyboard, autofocused: false, offered: Vec::new(), escape_consumed: false, close_requested: false, keep_open: false }
+        Self { just_opened, expand_in_place: false, keyboard, autofocused: false, offered: Vec::new(), escape_consumed: false, close_requested: false, keep_open: false }
     }
 
     pub fn autofocus(&mut self, response: &Response) {

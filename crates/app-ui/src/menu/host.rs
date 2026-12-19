@@ -13,8 +13,14 @@ use crate::components::{self as kit_ui, CloseReason, Kit, PopoverConfig, Popover
 #[derive(Clone, Copy, Debug)]
 struct Session {
     last_frame: u64,
-    opening_size: Option<Vec2>,
+    opening: Option<Opening>,
     opener: Option<Id>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Opening {
+    size: Vec2,
+    relative_anchor: egui::Rect,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -519,8 +525,13 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
     let opacity = opening(ctx, &kit, config.id);
     let offset_y = -c.popover_in_offset * (1.0 - opacity);
     let scope = PopoverScope::opened(just_opened, kit_ui::keyboard_led(ctx));
-    let opening_size = previous.filter(|_| !just_opened).and_then(|session| session.opening_size);
-    let fixed_top = opening_size.map(|size| kit_ui::popover_placement(&c, config.anchor, size, viewport, config.align).y);
+    let opening = previous.filter(|_| !just_opened).and_then(|session| session.opening);
+    let origin = config.anchor_origin.to_vec2();
+    let mut anchor = config.anchor;
+    if let Some(opening) = opening {
+        anchor.rect = opening.relative_anchor.translate(origin);
+    }
+    let fixed_top = opening.map(|opened| kit_ui::popover_placement(&c, anchor, opened.size, viewport, config.align).y);
     let mut max_height = config.max_height;
     if let Some(top) = fixed_top {
         let available = viewport.bottom() - c.popover_edge - top;
@@ -532,7 +543,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         order: config.order,
         padding: config.padding.unwrap_or(Vec2::splat(kit.menu.popover_pad)),
         width: config.width,
-        min_width: config.min_width.unwrap_or(c.widget_menu_min_width).max(opening_size.map_or(0.0, |size| size.x)),
+        min_width: config.min_width.unwrap_or(c.widget_menu_min_width).max(opening.map_or(0.0, |opened| opened.size.x)),
         max_height,
         interactable: true,
         scrim: false,
@@ -541,7 +552,7 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
         elevation: None,
     };
     let place = |estimated: Vec2| {
-        let base = kit_ui::popover_placement(&c, config.anchor, estimated, viewport, config.align);
+        let base = kit_ui::popover_placement(&c, anchor, estimated, viewport, config.align);
         egui::pos2(base.x, fixed_top.unwrap_or(base.y) + offset_y)
     };
     let walked = if just_opened { None } else { tabbed(ctx, egui::LayerId::new(config.order, config.id)) };
@@ -573,8 +584,8 @@ pub fn popover<R>(ctx: &egui::Context, kit: &Kit, config: PopoverConfig<'_>, add
             ctx.memory_mut(|memory| memory.request_focus(target));
         }
     } else {
-        let opening_size = config.expand_in_place.then(|| opening_size.unwrap_or_else(|| rect.size()));
-        ctx.data_mut(|data| data.insert_temp(session_key, Session { last_frame: frame_nr, opening_size, opener }));
+        let opening = scope.expand_in_place.then(|| opening.unwrap_or_else(|| Opening { size: rect.size(), relative_anchor: anchor.rect.translate(-origin) }));
+        ctx.data_mut(|data| data.insert_temp(session_key, Session { last_frame: frame_nr, opening, opener }));
         kit_ui::record_active_popover(ctx, config.id, true);
     }
     PopoverResponse { inner, rect, closed, close_reason }

@@ -403,7 +403,7 @@ fn draw_overflow(pen: &mut Pen<'_, '_>, menu: &Overflow, view: Rect) {
     let c = pen.c;
     let pad = c.widget_menu_pad;
     let row = c.widget_menu_row_height;
-    let widest = menu.items.iter().map(|(_, label)| pen.shape(label, c.button_font, None).width).fold(0.0_f32, f32::max);
+    let widest = menu.items.iter().map(|(_, label)| pen.shape(label, chrome_controls::scene::row_font(true), None).width).fold(0.0_f32, f32::max);
     let width = (widest + twice(pad + c.widget_menu_row_pad_x) + c.widget_menu_icon_size + c.widget_menu_row_gap).min(view.width());
     let height = twice(pad) + row * menu.items.len() as f32;
     let x0 = menu.anchor.x0.min(view.x1 - width).max(view.x0);

@@ -464,7 +464,8 @@ impl<'u> Menu<'u> {
         let style = Style { size: Size { width: auto(), height: length(view) }, overflow: taffy::Point { x: taffy::Overflow::Visible, y: taffy::Overflow::Scroll }, scrollbar_width: 0.0, flex_shrink: 0.0, display: Display::Flex, flex_direction: FlexDirection::Column, ..Default::default() };
         let at = self.put(id, style, Kind::Scroll { id });
         self.scrolls.push(id);
-        let content = Style { padding: taffy::Rect { left: length(0.0), right: length(0.0), top: length(first as f32 * row_height), bottom: length((count - last) as f32 * row_height) }, ..column(0.0) };
+        let rail = if count as f32 * row_height > view { self.kit.frame.rail_width + self.kit.frame.rail_gap } else { 0.0 };
+        let content = Style { padding: taffy::Rect { left: length(0.0), right: length(rail), top: length(first as f32 * row_height), bottom: length((count - last) as f32 * row_height) }, ..column(0.0) };
         self.inside(at, |m| {
             m.boxed(content, |m| {
                 for index in first..last {
