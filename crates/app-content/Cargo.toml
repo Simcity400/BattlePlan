@@ -27,7 +27,7 @@ replay-data.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
-wgpu = "30.0.1"
+wgpu = "31.0.1"
 widget-data.workspace = true
 
 [lints]
