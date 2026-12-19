@@ -16,6 +16,7 @@ pub const SHOWN_CHOICES: &[u32] = &[5, 9, 15];
 pub fn top_choices(spec: &OptionSpec) -> &'static [u32] {
     if *spec == SHOWN { SHOWN_CHOICES } else { TOP_CHOICES }
 }
+pub const DRILL_PATH: &str = "@path";
 pub const FOLLOW: OptionSpec = OptionSpec { name: "follow", label: "Always Show", kind: OptionKind::Country };
 pub const HIGHLIGHT: OptionSpec = OptionSpec { name: "highlight", label: "Highlight Selected Country", kind: OptionKind::Toggle { default: true } };
 pub const RANK_CHANGES: OptionSpec = OptionSpec { name: "rankChanges", label: "Rank Changes", kind: OptionKind::Toggle { default: true } };

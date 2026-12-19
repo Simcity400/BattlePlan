@@ -38,6 +38,7 @@ dev-dylib-app = { path = "../dev-dylib-app", optional = true }
 engine-heap.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 viewer-chrome.workspace = true
+viewer-game-windows.workspace = true
 viewer-tooltip.workspace = true
 widget-frame.workspace = true
 

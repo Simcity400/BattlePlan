@@ -31,6 +31,7 @@ link = [
     "dep:replay-files",
     "dep:video-export",
     "dep:viewer",
+    "dep:viewer-game-windows",
     "dep:viewer-raids",
     "dep:viewer-world",
     "dep:widget-core",
@@ -54,6 +55,7 @@ recording-identities = { workspace = true, optional = true }
 replay-files = { workspace = true, optional = true }
 video-export = { workspace = true, optional = true }
 viewer = { path = "../viewer", optional = true }
+viewer-game-windows = { workspace = true, optional = true }
 viewer-raids = { path = "../viewer-raids", optional = true }
 viewer-world = { workspace = true, optional = true }
 widget-core = { workspace = true, optional = true }

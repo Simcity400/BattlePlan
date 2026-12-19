@@ -799,7 +799,7 @@ impl Reader {
             }
             clicked = true;
         }
-        let origin = drawn.as_ref().and_then(|drawn| crate::game_windows::batch_bounds(&drawn.batch)).map(|[x, y, _, _]| [x as f32, y as f32]);
+        let origin = drawn.as_ref().and_then(|drawn| drawn.batch.bounds()).map(|[x, y, _, _]| [x as f32, y as f32]);
         if clicked || origin.is_some_and(|origin| origin != [0.0, 0.0]) {
             if let Some(origin) = origin {
                 self.window.shift([-origin[0], -origin[1]]);
@@ -811,7 +811,7 @@ impl Reader {
             self.drawn = None;
             return Ok((missing, clicked, None));
         };
-        let reach = crate::game_windows::batch_bounds(&drawn.batch).map(|[x, y, w, h]| [(x.max(0) + w) as f32, (y.max(0) + h) as f32]);
+        let reach = drawn.batch.bounds().map(|[x, y, w, h]| [(x.max(0) + w) as f32, (y.max(0) + h) as f32]);
         let [width, height] = reach.map_or([drawn.rect[2], drawn.rect[3]], |[w, h]| [w.max(drawn.rect[0] + drawn.rect[2]), h.max(drawn.rect[1] + drawn.rect[3])]);
         if width <= 0.0 || height <= 0.0 {
             return Err("The battle window has no size.".into());
@@ -867,7 +867,7 @@ impl Reader {
     fn hover(&self, at: [f32; 2]) -> Option<Hover> {
         let drawn = self.drawn.as_ref()?;
         let inside = |hit: [f32; 4]| at[0] >= hit[0] && at[1] >= hit[1] && at[0] < hit[0] + hit[2] && at[1] < hit[1] + hit[3];
-        let text = |value: Option<&str>| value.map(crate::game_windows::strip_markup).filter(|text| !text.trim().is_empty());
+        let text = |value: Option<&str>| value.map(viewer_native_gui::text::strip_markup).filter(|text| !text.trim().is_empty());
         drawn.hovers().filter(|(hit, _, _)| inside(*hit)).last().map(|(_, label, detail)| Hover { label: text(label), detail: text(detail) }).filter(|hover| hover.label.is_some() || hover.detail.is_some())
     }
 

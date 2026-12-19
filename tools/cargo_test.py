@@ -507,6 +507,29 @@ class Routing(unittest.TestCase):
             self.assertEqual(seen[0][1]["MBX_SHARED_INCREMENTAL"], "1")
             self.assertEqual(dict(os.environ), {"CARGO_TARGET_DIR": folder})
 
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_only_a_warm_desktop_link_defers_automatic_collection(self):
+        target = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        os.environ["CARGO_TARGET_DIR"] = str(target)
+        command = ["build", "--release", "-p", "app-shell", "--bin", "battleplan"]
+        defaults = cargo.release_defaults
+
+        def windows(args, env):
+            return defaults(args, env, windows=True)
+
+        with mock.patch.object(cargo, "git_directory", return_value=target), \
+                mock.patch.object(cargo, "release_defaults", windows), \
+                mock.patch.object(cargo, "schedule", lambda *_: os.environ.get("MBX_GC_AUTO")):
+            self.assertIsNone(cargo.main(["--local", *command]))
+            (target / "release/build/app-shell").mkdir(parents=True)
+            (target / "release/battleplan.d").touch()
+            self.assertIsNone(cargo.main(command))
+            self.assertEqual(cargo.main(["--local", *command]), "false")
+            self.assertNotIn("MBX_GC_AUTO", os.environ)
+            os.environ["MBX_GC_AUTO"] = "true"
+            self.assertEqual(cargo.main(["--local", *command]), "true")
+            self.assertEqual(os.environ["MBX_GC_AUTO"], "true")
+
     def test_a_local_test_run_gets_the_pinned_shader_compiler_ci_gives_it(self):
         import ci
         named = {ci.SHADER_COMPILER_ENV: "already"}

@@ -4,7 +4,12 @@ use widget_data::model::{Cell, Column, RowKey};
 
 use crate::View;
 
+pub type Greyed = fn(&str, &str, Option<&str>, &dyn Fn(&str) -> Option<String>) -> Option<&'static str>;
+
 pub struct Registry {
+    pub grouped_measures: &'static [&'static View],
+    pub chart_option: fn(&str, &str) -> bool,
+    pub greyed: &'static [Greyed],
     pub batches: &'static [Batch],
     pub namings: &'static [Naming],
     pub labels: &'static [(&'static str, Label)],

@@ -25,7 +25,6 @@ use viewer_playback::document;
 use viewer_runtime::errors::invalid;
 pub mod battle;
 pub mod embed;
-pub use viewer_game_windows as game_windows;
 pub mod host;
 pub use map_keys as keys;
 use viewer_playback::map_views;

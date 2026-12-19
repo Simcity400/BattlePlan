@@ -8,8 +8,10 @@ use app_state::details::{Area, DetailId, Details, Fit, Window};
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{FamilyStyles, Tokens};
-use viewer_game_windows::{
-    self as games, Art, Asked, Composition, Facts, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
+pub use viewer_window_host::facts::Open;
+use viewer_window_host::facts::{Reading, Subject};
+use viewer_window_host::{
+    self as games, Art, Asked, Composition, GameWindowError, GameWindowRegion, GameWindowScroll, GameWindowScrollControl, HoverState, Modifiers, Panel, Service, Tip, TipPanel, View,
 };
 
 use super::leaders::contains;
@@ -22,23 +24,13 @@ pub const READING: &str = crate::missing::BUSY;
 pub const WINDOW: &str = "Game Window";
 pub const NO_FOLDERS: &str = "Choose the game and user folders in Settings: a game window draws with the installed game's art.";
 pub const NO_READER: &str = "The campaign reader isn’t ready yet.";
-pub const NO_FRAMES: &str = "The game windows read only through the recording’s reader.";
 pub const LIST: &str = "List";
 pub const UNAVAILABLE: &str = "unavailable";
-
-pub type Read = fn(&Reading<'_>, &AtomicBool) -> Result<Facts, GameWindowError>;
-
-pub struct Reading<'a> {
-    pub asked: &'a Asked,
-    pub frames: Option<&'a Arc<Frames>>,
-    pub definitions: Option<&'a Arc<dataset::definitions::Definitions>>,
-}
 
 pub struct Kind {
     pub spec: Spec,
     pub title: &'static str,
-    pub read: Read,
-    pub window: &'static dyn games::Window,
+    pub subject: Subject<'static>,
 }
 
 pub const DESIGNER: &str = native_production::designs_view::DETAIL;
@@ -46,50 +38,13 @@ pub const ORGANISATION: &str = native_production::organisations_view::DETAIL;
 pub const EVENT: &str = native_politics::feed_view::DETAIL;
 pub const DIVISION: &str = native_land::template_view::DETAIL;
 pub const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, EVENT, DIVISION];
-pub const NO_EVENT: &str = "That row names no event the feed recorded.";
-pub const NO_TEMPLATE: &str = "That row names no division template.";
 
 pub const KINDS: &[Kind] = &[
-    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", read: designer_of_row, window: &games::equipment_designer::DESIGNER },
-    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", read: through_reader, window: &games::industrial_organisation::ORGANISATION },
-    Kind { spec: spec_of(EVENT, (620.0, 660.0)), title: "Event", read: event_of_row, window: &games::event_window::EVENT },
-    Kind { spec: spec_of(DIVISION, (1000.0, 640.0)), title: "Division Designer", read: template_of_row, window: &games::division_designer::DESIGNER },
+    Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", subject: Subject::Equipment },
+    Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", subject: Subject::Organisation },
+    Kind { spec: spec_of(EVENT, (620.0, 660.0)), title: "Event", subject: Subject::Event },
+    Kind { spec: spec_of(DIVISION, (1000.0, 640.0)), title: "Division Designer", subject: Subject::Division },
 ];
-
-fn template_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
-    let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
-    let row = native_land::template_view::TemplateShown::of(&reading.asked.subject).ok_or_else(|| GameWindowError::refused(NO_TEMPLATE))?;
-    let shown = games::division_designer::Shown { template: row.template, hour: row.hour, stats: row.stats };
-    let definitions = games::division_designer::Defs(reading.definitions.cloned());
-    Ok(Facts::new(reading.asked.clone(), None, games::division_designer::Read { frames: games::facts::Reads(Arc::clone(frames)), shown, definitions }, Vec::new()))
-}
-
-fn event_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
-    let row = native_politics::feed_view::EventShown::of(&reading.asked.subject).ok_or_else(|| GameWindowError::refused(NO_EVENT))?;
-    let shown = games::event_window::Shown {
-        news: row.news,
-        offered: row.offered,
-        title: row.title,
-        description: row.description,
-        picture: row.picture,
-        stand_in: dataset::art::EVENT_UNKNOWN.to_owned(),
-        options: row.options,
-        options_note: row.options_note,
-        seen: row.seen,
-    };
-    Ok(Facts::new(reading.asked.clone(), None, shown, Vec::new()))
-}
-
-fn designer_of_row(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
-    let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
-    let read = games::facts::Defined { frames: games::facts::Reads(Arc::clone(frames)), definitions: games::division_designer::Defs(reading.definitions.cloned()) };
-    Ok(Facts::new(reading.asked.clone(), None, read, Vec::new()))
-}
-
-fn through_reader(reading: &Reading<'_>, _cancel: &AtomicBool) -> Result<Facts, GameWindowError> {
-    let frames = reading.frames.ok_or_else(|| GameWindowError::refused(NO_FRAMES))?;
-    Ok(Facts::new(reading.asked.clone(), None, games::facts::Reads(Arc::clone(frames)), Vec::new()))
-}
 
 pub const fn spec_of(endpoint: &'static str, size: (f32, f32)) -> Spec {
     Spec { endpoint, size, fit: Fit::Centred, pauses: false }
@@ -1323,15 +1278,23 @@ pub fn role(region: &GameWindowRegion) -> egui::accesskit::Role {
 
 pub type LayFn = fn(&Look<'_>, (f32, f32)) -> (scene_marks::Build, scene_marks::Build, Laid);
 
-static LAY_HOOK: std::sync::OnceLock<LayFn> = std::sync::OnceLock::new();
+struct Hooks {
+    lay: LayFn,
+    open: Open,
+}
 
-pub fn register_lay(f: LayFn) {
-    let _ = LAY_HOOK.set(f);
+static HOOKS: std::sync::OnceLock<Hooks> = std::sync::OnceLock::new();
+
+pub fn register(lay: LayFn, open: Open) {
+    let _ = HOOKS.set(Hooks { lay, open });
+}
+
+fn hooks() -> &'static Hooks {
+    HOOKS.get().expect("the application installs its game windows at startup")
 }
 
 fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::Build, Laid) {
-    let f = LAY_HOOK.get().expect("game detail painter was not registered; call app_details_ui::install()");
-    f(look, size)
+    (hooks().lay)(look, size)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1381,14 +1344,14 @@ pub fn run(job: &Job, inputs: &Inputs, kind: &Kind) -> Result<Arc<Composition>, 
         return Err(GameWindowError::Cancelled);
     }
     let art = resolve_art(job, inputs)?;
-    if let Some(why) = &job.refused {
-        let facts = Facts::new(job.asked.clone(), None, games::refusal::Refused { title: kind.title.to_owned(), why: why.clone() }, Vec::new());
-        return games::Window::compose(&games::refusal::REFUSAL, &inputs.service, &art, &facts, &job.view, &job.cancel).map(Arc::new);
-    }
+    let subject = match &job.refused {
+        Some(why) => Subject::Refused { title: kind.title, why },
+        None => kind.subject,
+    };
     let reading = Reading { asked: &job.asked, frames: job.frames.as_ref(), definitions: inputs.definitions.as_ref() };
-    let facts = (kind.read)(&reading, &job.cancel)?;
+    let (window, facts) = (hooks().open)(subject, &reading)?;
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
     }
-    kind.window.compose(&inputs.service, &art, &facts, &job.view, &job.cancel).map(Arc::new)
+    window.compose(&inputs.service, &art, &facts, &job.view, &job.cancel).map(Arc::new)
 }

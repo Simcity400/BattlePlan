@@ -371,6 +371,55 @@ impl Default for Batch {
 }
 
 impl Batch {
+    pub fn bounds(&self) -> Option<[i32; 4]> {
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for quad in &self.quads {
+            let (x0, y0, x1, y1) = if let Some(exact) = &quad.exact {
+                let mut qx0 = f32::INFINITY;
+                let mut qy0 = f32::INFINITY;
+                let mut qx1 = f32::NEG_INFINITY;
+                let mut qy1 = f32::NEG_INFINITY;
+                for [cx, cy] in exact.corners {
+                    qx0 = qx0.min(cx);
+                    qy0 = qy0.min(cy);
+                    qx1 = qx1.max(cx);
+                    qy1 = qy1.max(cy);
+                }
+                if let Some([left, top, right, bottom]) = exact.scissor {
+                    qx0 = qx0.max(left as f32);
+                    qy0 = qy0.max(top as f32);
+                    qx1 = qx1.min(right as f32);
+                    qy1 = qy1.min(bottom as f32);
+                }
+                (qx0, qy0, qx1, qy1)
+            } else {
+                let [x, y, w, h] = quad.screen_bounds();
+                (x, y, x + w, y + h)
+            };
+            if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+                continue;
+            }
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            min_x = min_x.min(x0);
+            min_y = min_y.min(y0);
+            max_x = max_x.max(x1);
+            max_y = max_y.max(y1);
+        }
+        if !min_x.is_finite() || !min_y.is_finite() || max_x <= min_x || max_y <= min_y {
+            return None;
+        }
+        let left = min_x.floor() as i32;
+        let top = min_y.floor() as i32;
+        let width = (max_x.ceil() as i32 - left).max(1);
+        let height = (max_y.ceil() as i32 - top).max(1);
+        Some([left, top, width, height])
+    }
+
     pub fn loose(quads: Vec<Quad>) -> Self {
         Self {
             quads,

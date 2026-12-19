@@ -241,7 +241,7 @@
  "crates/viewer-game-windows/src/division_designer.rs": 6,
  "crates/viewer-game-windows/src/equipment_designer.rs": 22,
  "crates/viewer-game-windows/src/industrial_organisation.rs": 31,
- "crates/viewer-game-windows/src/lib.rs": 3,
+ "crates/viewer-window-host/src/lib.rs": 3,
  "crates/views/src/army_size.rs": 6,
  "crates/views/src/choices.rs": 1,
  "crates/views/src/common.rs": 1,

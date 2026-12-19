@@ -110,6 +110,7 @@ viewer-counters-land = { path = "crates/viewer-counters-land" }
 viewer-counters = { path = "crates/viewer-counters" }
 viewer-corpus = { path = "crates/viewer-corpus" }
 viewer-game-windows = { path = "crates/viewer-game-windows" }
+viewer-window-host = { path = "crates/viewer-window-host" }
 viewer-playback-support = { path = "crates/viewer-playback-support" }
 viewer-playback = { path = "crates/viewer-playback" }
 viewer-layer-core = { path = "crates/viewer-layer-core" }
