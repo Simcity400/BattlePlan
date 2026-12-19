@@ -509,6 +509,42 @@ fn compact_hovers_keep_skill_art_and_colour_only_directional_figures() {
 }
 
 #[test]
+fn commander_skill_icons_stay_next_to_their_own_values() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, Value};
+    use widget_table::{Kind, Mark, TableBuilder, TableFamily, Who};
+
+    let mut table = TableBuilder::new(0);
+    let commander = table.who("commander", "Commander").pinned().id();
+    let skill = table.figure_as("skill", "Skill", Format::Integer, Kind::Skill).icon(Art::new("mod/skill", "Skill")).id();
+    let attack = table.figure_as("attack", "Attack", Format::Integer, Kind::Skill).icon(Art::new("mod/attack", "Attack")).id();
+    table.row("a").who(commander, Who::named("General")).value(skill, Value::known(Fixed::from(8))).value(attack, Value::known(Fixed::from(10)));
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for width in [400.0, 1000.0] {
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 200.0);
+        let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+        let row = layout.placed(&"a".into()).unwrap();
+        for key in ["skill", "attack"] {
+            let column = model.column(key).unwrap();
+            let cell = row.outs.iter().find(|cell| cell.column == column).unwrap();
+            let icon = cell.marks.iter().find_map(|mark| match mark {
+                Mark::Art { rect, .. } => Some(rect),
+                _ => None,
+            }).unwrap();
+            let value_x = cell.marks.iter().find_map(|mark| match mark {
+                Mark::Text { origin, .. } => Some(origin.x),
+                _ => None,
+            }).unwrap();
+            assert_eq!(value_x - icon.x1, styles.table.icon_gap, "{key} at {width}");
+        }
+    }
+}
+
+#[test]
 fn table_icons_use_more_of_the_row_without_moving_the_label() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Art, Ctx, Family};

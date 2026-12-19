@@ -447,12 +447,6 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
                 cc.marks.push(Mark::Fill { rect: Tween::from(r), colour: colour.with_alpha(alpha), radius: cc.cx.radius(RadiusRole::Mark), is_bar: false });
             }
         }
-        Kind::Skill => {
-            if let Some(icon) = f.art {
-                let s = st.icon_size;
-                cc.art(left, s, s, icon, Field::Art(0), &facts.art);
-            }
-        }
         _ => {}
     }
     if !f.split.is_empty() && kind == Kind::Figure && room > st.track_width + st.bar_gap {
@@ -519,16 +513,21 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     }
     let note_at = if right_edge == right { right } else { right_edge };
     let drawn_from = cc.marks.len();
-    let value = if v.look.is_missing() {
-        cc.missing(Field::Value, v, cc.col.end, left, right_edge);
-        v.drawn.clone()
+    let value_x = if v.look.is_missing() {
+        cc.missing(Field::Value, v, cc.col.end, left, right_edge)
     } else {
         let ink = if v.look == Look::Zero && kind == Kind::Shaded { cc.ink(st.tertiary_ink) } else { cc.primary() };
         let role = cc.figure_font();
         let room = if right_edge < right { (right_edge - left).max(0.0) } else { room };
-        cc.value_in(Field::Value, v, f.value.value(), right_edge, room, role, ink);
-        cc.drawn_value.take().unwrap_or_else(|| v.drawn.clone())
+        cc.value_in(Field::Value, v, f.value.value(), right_edge, room, role, ink)
     };
+    let value = cc.drawn_value.take().unwrap_or_else(|| v.drawn.clone());
+    if let Some(icon) = f.art {
+        let size = st.icon_size.min(value_x - left - st.icon_gap);
+        if size > 0.0 {
+            cc.art(value_x - st.icon_gap - size, size, size, icon, Field::Art(0), &facts.art);
+        }
+    }
     if let Some((t, ink)) = deferred {
         cc.text_at(note_at, t, ink);
     }
