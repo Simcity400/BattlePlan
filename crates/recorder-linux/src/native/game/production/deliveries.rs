@@ -22,7 +22,7 @@ use engine_production::line_output_sites::{
 };
 use engine_sites::linux::DELIVERY_RETURNS;
 use replay_data::rows::{ConversionSource, OutputPurpose, TableId};
-use replay_frame::frame::{FrameInput, READ_TIME_NOT_RECORDED, TableInput, TableView};
+use replay_frame::frame::{FrameInput, TableInput, TableView};
 
 const ROCKET: Rva = Rva(0x449b670);
 pub(in crate::native::game) const INSTANT_CONSTRUCTION: Rva = Rva(0x45a1788);
@@ -443,17 +443,6 @@ impl Output {
         let captured = construction_tables::Captured::from_entries(drained, entries);
         self.construction_totals
             .assemble(frame.branch, frame.hour, &captured, &mut frame.tables);
-        for table in line_tables::TABLES
-            .into_iter()
-            .chain(construction_tables::TABLES)
-        {
-            if matches!(
-                frame.tables[table.index()],
-                TableInput::Sampled(TableView::Complete(_))
-            ) {
-                frame.metrics.table_ns[table.index()] = READ_TIME_NOT_RECORDED;
-            }
-        }
         [
             self.totals
                 .receipt(&frame.tables[TableId::ProductionLineOutput.index()]),

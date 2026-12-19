@@ -14,7 +14,7 @@ use replay_data::rows::{
     EquipmentDestructionCause as Cause, EquipmentDestructionCoverage as Coverage,
     EquipmentDestructionRow as Loss, NuclearStrikePart, Recorded, TableId, TableRows,
 };
-use replay_frame::frame::{FrameInput, READ_TIME_NOT_RECORDED, TableInput, TableView};
+use replay_frame::frame::FrameInput;
 
 pub(in crate::native) type Batch = Measurements<Removal>;
 
@@ -418,13 +418,7 @@ impl Output {
             ),
             (TableId::DivisionEquipmentDeletions, deletions),
         ] {
-            frame.tables[id.index()] = TableInput::Sampled(match result {
-                Ok(rows) => TableView::Complete(rows),
-                Err(reason) => TableView::Unavailable {
-                    reason: reason.into(),
-                },
-            });
-            frame.metrics.table_ns[id.index()] = READ_TIME_NOT_RECORDED;
+            frame.record_read(id, result);
         }
     }
 }

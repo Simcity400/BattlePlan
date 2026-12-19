@@ -5,7 +5,7 @@ use replay_data::rows::{
     DestroyedDivisionsRow, DivisionEquipmentDeletionRow, EquipmentDestructionCause,
     LandEventCoverageRow, TableId, TableRows,
 };
-use replay_frame::frame::{FrameInput, READ_TIME_NOT_RECORDED, TableInput, TableView};
+use replay_frame::frame::FrameInput;
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -316,10 +316,6 @@ impl Output {
         if !complete {
             self.epoch = self.epoch.saturating_add(1);
         }
-        let mut record = |id: TableId, view| {
-            frame.tables[id.index()] = TableInput::Sampled(view);
-            frame.metrics.table_ns[id.index()] = READ_TIME_NOT_RECORDED;
-        };
         let coverage = LandEventCoverageRow {
             id: 0,
             epoch: self.epoch,
@@ -332,14 +328,14 @@ impl Output {
             complete,
             lost_events: self.lost,
         };
-        record(
+        frame.record_read(
             TableId::LandEventCoverage,
-            TableView::Complete(TableRows::LandEventCoverage(vec![coverage])),
+            Ok(TableRows::LandEventCoverage(vec![coverage])),
         );
         let (edges, damage) = match interval {
             Ok(interval) => {
                 for table in interval.rows {
-                    record(table.table(), TableView::Complete(table));
+                    frame.record_read(table.table(), Ok(table));
                 }
                 (interval.edges, interval.damage)
             }
@@ -348,12 +344,7 @@ impl Output {
                     TableId::LandCombatResults,
                     TableId::LandCombatResultObservers,
                 ] {
-                    record(
-                        id,
-                        TableView::Unavailable {
-                            reason: reason.into(),
-                        },
-                    );
+                    frame.record_read(id, Err(reason));
                 }
                 (Err(reason), Err(reason))
             }
@@ -366,15 +357,7 @@ impl Output {
             (TableId::LandCombatEdges, edges),
             (TableId::LandDivisionDamage, damage),
         ] {
-            match result {
-                Ok(rows) => record(id, TableView::Complete(rows)),
-                Err(reason) => record(
-                    id,
-                    TableView::Unavailable {
-                        reason: reason.into(),
-                    },
-                ),
-            }
+            frame.record_read(id, result);
         }
         accounted
     }

@@ -12,7 +12,7 @@ pub(in crate::native) struct Timing {
     ordinal: u64,
     batch: Batch,
     lost: u64,
-    interval_lost: bool,
+    pub(in crate::native) interval_lost: bool,
     interrupted: bool,
     active: bool,
     previous: Option<Mode>,

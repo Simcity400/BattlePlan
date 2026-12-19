@@ -45,6 +45,20 @@ pub struct DecisionChange {
     pub political_power: Option<i64>,
 }
 impl DecisionChange {
+    pub fn candidate(container: u8, target: u32) -> Self {
+        Self {
+            ordinal: target,
+            ..Self::new(Operation::Candidate, container)
+        }
+    }
+
+    pub fn candidate_country(self) -> Option<u32> {
+        (self.operation == Operation::Candidate
+            && matches!(self.container, 0 | 2)
+            && self.flags & ALL == 0)
+            .then_some(self.ordinal)
+    }
+
     pub fn validate(self, script: EventFeedScript) -> io::Result<()> {
         use Operation::*;
         if self.political_power.is_some() && (self.operation != Rebuild || self.container != 3) {

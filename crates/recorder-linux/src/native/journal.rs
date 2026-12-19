@@ -7,7 +7,9 @@ use replay_data::{
     identity::{CaptureMode, IdentityCodec, SessionStart},
     rows::{CombatLogObserverRow, TableId, TableRows},
 };
-use replay_frame::frame::{FrameInput, Metrics, READ_TIME_NOT_RECORDED, TableInput, TableView};
+use replay_frame::frame::{
+    FrameInput, Metrics, READ_TIME_NOT_RECORDED, TABLE_COUNT, TableInput, TableView,
+};
 use replay_journal::{
     capture::Capture,
     columnar_journal::{JournalWriter, Witness},
@@ -87,8 +89,9 @@ impl Journal {
             .observe(clock.row.hour, clock.paused, clock.row.speed, now);
     }
 
-    pub fn commands(&mut self, observer: &Observer, until: u64) {
+    pub fn commands(&mut self, observer: &Observer, until: u64) -> bool {
         observer.drain(&mut self.timing, until);
+        self.timing.interval_lost
     }
 
     fn flush_clock(&mut self, until: Option<u64>) -> io::Result<()> {
@@ -119,7 +122,7 @@ impl Journal {
         elapsed: u64,
         new_session: bool,
         observer: &Observer,
-    ) -> io::Result<u64> {
+    ) -> io::Result<(u64, bool)> {
         let hour = clock.row.hour;
         if new_session {
             self.tracker.world_changed();
@@ -237,7 +240,6 @@ impl Journal {
         for rows in snapshot.shared_tables {
             let index = rows.table().index();
             frame.tables[index] = TableInput::SharedComplete(rows);
-            frame.metrics.table_ns[index] = READ_TIME_NOT_RECORDED;
         }
         for (table, reason) in snapshot.unavailable {
             frame.tables[table.index()] = TableInput::Sampled(TableView::Unavailable {
@@ -245,20 +247,15 @@ impl Journal {
             });
         }
         for rows in snapshot.tables {
-            let index = rows.table().index();
-            let table = match rows {
+            let table = rows.table();
+            let result = match rows {
                 TableRows::CombatLogObservers(rows) => {
-                    match observer_projection::project(&rows, &self.previous_observers) {
-                        Ok(rows) => TableView::Complete(TableRows::CombatLogObservers(rows)),
-                        Err(reason) => TableView::Unavailable {
-                            reason: reason.into(),
-                        },
-                    }
+                    observer_projection::project(&rows, &self.previous_observers)
+                        .map(TableRows::CombatLogObservers)
                 }
-                rows => TableView::Complete(rows),
+                rows => Ok(rows),
             };
-            frame.tables[index] = TableInput::Sampled(table);
-            frame.metrics.table_ns[index] = READ_TIME_NOT_RECORDED;
+            frame.record_read(table, result);
         }
         self.timing
             .power
@@ -289,6 +286,7 @@ impl Journal {
             .engagements
             .assemble(&mut frame, continuous);
         let production = self.timing.production.assemble(&mut frame, active, follows);
+        frame.mark_reads(&[false; TABLE_COUNT]);
         frame.scope_to(self.capture_mode);
         let encoded = self.frames.hour(&frame)?;
         let sections: Vec<&[u8]> = encoded.sections().map(|(_, bytes)| bytes).collect();
@@ -311,7 +309,7 @@ impl Journal {
         if self.ordinal.is_multiple_of(envelope::UNIT_ORDINALS) {
             self.end_segment()?;
         }
-        Ok(missed)
+        Ok((missed, active))
     }
 
     pub fn finish(mut self) -> io::Result<()> {

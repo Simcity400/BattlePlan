@@ -71,6 +71,30 @@ class RecordingCoverage(unittest.TestCase):
         report = coverage.compare(iter(proton), iter(native))
         self.assertIn("keys", str(report["tables"]["Divisions"]["regressions"]))
 
+    def test_coverage_markers_are_separate_from_equipment_loss_counts_and_keys(self):
+        proton = replay((10,))
+        native = replay((10,))
+        for capture in (proton, native):
+            capture[0]["tables"]["EquipmentDestruction"] = 269
+            capture[1]["tables"]["EquipmentDestruction"] = {"rows": 1, "keys": "loss", "missing": 0, "sampled": 10}
+        losses = native[1]["tables"]["EquipmentDestruction"]
+        losses.update(rows=2, keys="marker+loss", data={"rows": 1, "keys": "loss"},
+                      events={"losses": {"coverage": "SupplementalUnavailable", "reason": "missing transfers"}})
+        table = coverage.compare(iter(proton), iter(native))["tables"]["EquipmentDestruction"]
+        self.assertEqual(table["native"]["markers"], 1)
+        self.assertEqual(table["native"]["rows"], 2)
+        self.assertEqual(table["native"]["data_rows"], table["proton"]["data_rows"])
+        reason = table["regressions"][0]["reason"]
+        self.assertIn("missing transfers", reason)
+        self.assertNotIn("rows", reason)
+        self.assertNotIn("keys", reason)
+        self.assertFalse(coverage.compare(iter(native), iter(proton))["regressed_tables"])
+        reference = proton[1]["tables"]["EquipmentDestruction"]
+        losses["data"]["keys"] = "other"
+        self.assertIn("row keys differ", list(coverage.regressions(reference, losses)))
+        losses.update(rows=1, keys="marker", data={"rows": 0})
+        self.assertIn("0 rows, expected 1", list(coverage.regressions(reference, losses)))
+
     def test_paused_orders_missing_disabled_or_unresolved_are_not_confirmed_zeroes(self):
         for counter, changed in (("paused_orders", 0), ("paused_orders", None), ("paused_orders_unavailable", 1),
                                  ("paused_unresolved_commands", 1), ("unresolved_commands", 1),

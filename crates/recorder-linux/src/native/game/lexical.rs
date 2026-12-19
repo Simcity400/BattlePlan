@@ -1,14 +1,11 @@
-use super::{Block, Game, ResearchHistory, Result, Snapshot, text_value};
+use super::{Block, CaptureHour, Game, Result, Snapshot, text_value};
 use engine_native::cpdx_lexer::TOKEN_NAME_STRIDE;
 use engine_native_memory::{
     Memory,
     cpdx_array::{self, Array},
 };
 use engine_sites::Rva;
-use replay_data::{
-    cadence,
-    rows::{LexicalTokenRow, TableId, TableRows},
-};
+use replay_data::rows::{LexicalTokenRow, TableId, TableRows};
 
 const TOKEN_NAMES: Rva = Rva(0x4817d30);
 const STATIC_MAXIMUM: usize = 0x18;
@@ -102,21 +99,14 @@ impl Dictionary {
 }
 
 impl Game {
-    pub(super) fn lexical_tokens(
-        &self,
-        previous: Option<&ResearchHistory>,
-        snapshot: &mut Snapshot,
-    ) {
-        let result = Dictionary::read(self).and_then(|dictionary| {
-            let maximum = Some(dictionary.maximum);
-            let rows = if previous.and_then(|history| history.lexical_max) == maximum {
-                Err(cadence::SKIPPED_REASON)
-            } else {
-                Ok(dictionary.tokens(self)?)
-            };
-            snapshot.research.lexical_max = maximum;
-            rows
+    pub(super) fn lexical_tokens(&self, capture: CaptureHour<'_>, snapshot: &mut Snapshot) {
+        let dictionary = Dictionary::read(self);
+        let maximum = dictionary.as_ref().ok().map(|tokens| tokens.maximum);
+        let previous = capture.cached().and_then(|history| history.lexical_max);
+        let refresh = maximum.is_none() || previous != maximum;
+        snapshot.history.lexical_max = maximum;
+        snapshot.scheduled(TableId::LexicalTokens, capture.hour, refresh, || {
+            dictionary?.tokens(self)
         });
-        snapshot.record(TableId::LexicalTokens, result);
     }
 }

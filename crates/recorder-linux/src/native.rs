@@ -220,10 +220,9 @@ impl Installation {
             previous: None,
             pending_refresh: None,
             waiting_since: None,
-            research: game::ResearchHistory::default(),
+            history: game::CaptureHistory::default(),
             journals: BTreeMap::new(),
-            hours: 0,
-            missed_hours: 0,
+            progress: Progress::default(),
         })
     }
 }
@@ -255,16 +254,22 @@ pub struct Recorder {
     previous: Option<Clock>,
     pending_refresh: Option<CapturedHour>,
     waiting_since: Option<Instant>,
-    research: game::ResearchHistory,
+    history: game::CaptureHistory,
     journals: BTreeMap<Vec<u8>, Journal>,
-    pub hours: u64,
+    pub progress: Progress,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub last: Option<i32>,
     pub missed_hours: u64,
+    pub commands_interrupted: bool,
 }
 
 pub enum Sample {
     Pending,
     Unchanged,
-    Written(i32),
+    Written,
 }
 
 impl Recorder {
@@ -361,7 +366,7 @@ impl Recorder {
             .filter(|last| !new_session && clock.follows(last));
         let snapshot = self
             .game
-            .snapshot(&clock, previous.map(|_| &self.research), refresh);
+            .snapshot(&clock, previous.map(|_| &self.history), refresh);
         if self.game.clock().map_err(unstable)?.as_ref() != Some(&clock)
             || (new_session && !self.game.ready_to_join(&clock).map_err(unstable)?)
         {
@@ -406,7 +411,7 @@ impl Recorder {
             .filter(|current| current.same_hour(&hour.clock))
             .ok_or("native refresh crossed a campaign or hour boundary")?;
         let began = Instant::now();
-        let snapshot = self.game.snapshot(&clock, Some(&self.research), true)?;
+        let snapshot = self.game.snapshot(&clock, Some(&self.history), true)?;
         if self.game.clock()?.as_ref() != Some(&clock) {
             return Err("native refresh clock changed during capture");
         }
@@ -424,7 +429,7 @@ impl Recorder {
             observed,
             elapsed,
         } = hour;
-        let research = std::mem::take(&mut snapshot.research);
+        let history = std::mem::take(&mut snapshot.history);
         let journal = match self.journals.entry(clock.campaign.clone()) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert(Journal::create(
@@ -439,7 +444,7 @@ impl Recorder {
                 self.expected_mounts.len()
             );
         }
-        self.missed_hours += journal.append(
+        let (missed, commands_observed) = journal.append(
             &clock,
             snapshot,
             observed,
@@ -447,15 +452,17 @@ impl Recorder {
             new_session,
             &self.observer,
         )?;
+        self.progress.missed_hours += missed;
+        self.progress.commands_interrupted |= !commands_observed;
         let hour = clock.row.hour;
-        self.hours += 1;
-        self.research = research;
+        self.progress.last = Some(hour);
+        self.history = history;
         self.previous = Some(clock);
         println!(
             "Native HOI4 hour {hour} written in {:.1} ms",
             elapsed as f64 / 1e6
         );
-        Ok(Sample::Written(hour))
+        Ok(Sample::Written)
     }
 
     fn drain_commands(&mut self) -> u64 {
@@ -463,23 +470,26 @@ impl Recorder {
         if let Some(previous) = &self.previous
             && let Some(journal) = self.journals.get_mut(&previous.campaign)
         {
-            journal.commands(&self.observer, observed);
+            self.progress.commands_interrupted |= journal.commands(&self.observer, observed);
         }
         observed
     }
 
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.observer.stop();
+        if let Some(hour) = self.pending_refresh.take() {
+            self.commit(hour, false)?;
+        }
+        self.drain_commands();
+        Ok(())
+    }
+
     pub fn finish(
-        mut self,
+        self,
         target: &Path,
         writers: fn() -> recorder_derive_framework::framework::Writers,
     ) -> Result<Vec<PathBuf>, String> {
-        self.observer.stop();
-        if let Some(hour) = self.pending_refresh.take() {
-            self.commit(hour, false)
-                .map_err(|error| error.to_string())?;
-        }
-        self.drain_commands();
-        if self.hours == 0 {
+        if self.progress.last.is_none() {
             return Err("Native HOI4 closed before a complete campaign hour was observed".into());
         }
         for journal in self.journals.into_values() {

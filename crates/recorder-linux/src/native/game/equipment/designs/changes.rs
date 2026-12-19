@@ -160,7 +160,7 @@ impl DesignHistory {
                 TableRows::VariantChanges(changes),
             ]),
         );
-        snapshot.research.designs = Some(DesignBaseline {
+        snapshot.history.designs = Some(DesignBaseline {
             tables,
             organisations: self.organisations,
         });

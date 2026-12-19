@@ -894,9 +894,40 @@ pub struct FrameInput {
 }
 
 impl FrameInput {
+    pub fn mark_reads(&mut self, skipped: &[bool; TABLE_COUNT]) {
+        for ((input, ns), &skipped) in self
+            .tables
+            .iter()
+            .zip(&mut self.metrics.table_ns)
+            .zip(skipped)
+        {
+            let read = !skipped
+                && match input {
+                    TableInput::Sampled(
+                        TableView::Unavailable { .. } | TableView::NotRecorded { .. },
+                    ) => *ns != 0,
+                    _ => true,
+                };
+            if !read {
+                *ns = 0;
+            } else if *ns == 0 {
+                *ns = READ_TIME_NOT_RECORDED;
+            }
+        }
+    }
+
+    pub fn record_read(&mut self, table: TableId, result: Result<TableRows, &'static str>) {
+        self.tables[table.index()] = TableInput::Sampled(match result {
+            Ok(rows) => TableView::Complete(rows),
+            Err(reason) => TableView::Unavailable { reason: reason.into() },
+        });
+        self.metrics.table_ns[table.index()] = READ_TIME_NOT_RECORDED;
+    }
+
     pub fn sampled_rows(&self, table: TableId) -> Option<&TableRows> {
         match &self.tables[table.index()] {
             TableInput::Sampled(TableView::Complete(rows)) => Some(rows),
+            TableInput::SharedComplete(rows) => Some(rows),
             _ => None,
         }
     }

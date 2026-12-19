@@ -3,6 +3,8 @@
 Print JSON with every table's hour counts, gaps and regressions. Exit 1 on
 coverage loss, mismatched inputs or differing requested datasets, 2 on a
 failed inspection. Shared gaps remain visible in the per-table results.
+Rows include coverage markers. Compare data counts and keys separately
+from markers and their reasons when the inspector reports both.
 """
 
 import argparse
@@ -87,9 +89,11 @@ def regressions(reference, candidate):
         return
     if candidate["missing"] > reference["missing"]:
         yield reason
-    if candidate["rows"] != reference["rows"] and candidate["missing"] >= reference["missing"]:
-        yield f"{candidate['rows']} rows, expected {reference['rows']}"
-    if candidate["rows"] == reference["rows"] and candidate.get("keys") != reference.get("keys"):
+    before = reference.get("data", reference)
+    after = candidate.get("data", candidate)
+    if after["rows"] != before["rows"] and candidate["missing"] >= reference["missing"]:
+        yield f"{after['rows']} rows, expected {before['rows']}"
+    if after["rows"] == before["rows"] and after.get("keys") != before.get("keys"):
         yield "row keys differ"
     if reference["sampled"] is not None and (candidate["sampled"] is None or candidate["sampled"] < reference["sampled"]):
         yield f"sampled at {candidate['sampled']}, expected {reference['sampled']}"
@@ -145,6 +149,8 @@ def compare(proton, native):
                 row[side][status] += 1
                 if "rows" in table:
                     row[side]["rows"] += table["rows"]
+                if "data" in table:
+                    row[side]["markers"] += table["rows"] - table["data"]["rows"]
                 details = list(detail_gaps({}, table))
                 if details:
                     row[side]["partial_fields_or_events"] += 1
@@ -164,6 +170,12 @@ def compare(proton, native):
                 interval(matrix[name].setdefault("regressions", []), pair["native"]["branch"], hour, details)
     if unmatched:
         problems.append(f"unmatched hours: {unmatched}")
+    for row in matrix.values():
+        if any(row[side]["markers"] for side in sources):
+            for side in sources:
+                counts = row[side]
+                if "rows" in counts:
+                    counts["data_rows"] = counts["rows"] - counts["markers"]
     unavailable = {side: {name for name, row in matrix.items() if row[side]["unavailable"]} for side in sources}
     return {
         "problems": problems, "compared_hours": compared, "captures": headers, "tables": matrix,

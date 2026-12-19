@@ -4,7 +4,7 @@ pub(super) mod scientists;
 mod variables;
 
 use super::{
-    Array, Block, Country, Game, IDLER, IN_GAME_IDLER, Memory, ResearchHistory, Result, Snapshot,
+    Array, Block, CaptureHistory, Country, Game, IDLER, IN_GAME_IDLER, Memory, Result, Snapshot,
 };
 use engine_projects::{
     cgraphical_map, cin_game_idler, nproject_cprogram as program,
@@ -38,7 +38,7 @@ impl Game {
         links: Array,
         provinces: Array,
         hour: i32,
-        previous: Option<&ResearchHistory>,
+        previous: Option<&CaptureHistory>,
         snapshot: &mut Snapshot,
     ) {
         let province_count = provinces.count;

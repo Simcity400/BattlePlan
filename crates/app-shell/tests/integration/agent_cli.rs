@@ -179,14 +179,19 @@ fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_c
     std::fs::create_dir_all(&session).unwrap();
     let lock = std::fs::File::create(library.join(".native-recorder.lock")).unwrap();
     lock.try_lock().unwrap();
-    let status = json!({
+    let mut status = json!({
         "id": 42, "pid": std::process::id(), "state": "recording",
         "session": session, "hour": 60759371, "missedHours": 2,
     });
-    std::fs::write(library.join(".native-recorder.json"), serde_json::to_vec(&status).unwrap()).unwrap();
+    let path = library.join(".native-recorder.json");
+    std::fs::write(&path, serde_json::to_vec(&status).unwrap()).unwrap();
     let current = ask(&["record", "status"]);
     assert_eq!(current["result"]["recording"]["last"]["date"], "1936.1.1.12", "{current}");
     assert_eq!(current["result"]["recording"]["missedHours"], 2);
+    assert_eq!(current["result"]["coverage"], recorder_replay::native::COVERAGE);
+    status["coverage"] = json!("Command observation unavailable");
+    std::fs::write(&path, serde_json::to_vec(&status).unwrap()).unwrap();
+    assert_eq!(ask(&["record", "status"])["result"]["coverage"], status["coverage"]);
     let target = library.to_str().unwrap();
     std::thread::scope(|scope| {
         let request = scope.spawn(|| ask(&["dev", "refresh", "--out", target]));

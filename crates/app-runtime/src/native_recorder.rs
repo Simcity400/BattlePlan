@@ -99,7 +99,7 @@ fn options(folders: &platform::Folders, args: &[OsString]) -> Result<Option<Opti
     {
         return Ok(None);
     }
-    let settings = agent::settings_of(folders).map_err(failed)?.folders;
+    let settings = crate::io::settings_of(folders).map_err(failed)?.folders;
     let detected = detect::detect_folders(folders.config().ok().as_deref());
     let Some(game_dir) = explicit.clone().or(settings.game).or(detected.game) else {
         return Ok(None);
@@ -384,7 +384,7 @@ fn control(options: Options, command: &str, timeout: Option<f64>, discard: bool)
                     }
                     return Ok(Reply::ok(json!({
                         "recorder": "notRunning", "phase": state["state"], "discarded": discarded,
-                        "missedHours": state["missedHours"],
+                        "missedHours": state["missedHours"], "coverage": coverage(&state),
                     })));
                 }
                 _ => {}
@@ -413,10 +413,14 @@ fn summary(target: &Path, state: &Value) -> Value {
         })
     });
     json!({
-        "recorder": "running", "phase": state["state"], "coverage": native::COVERAGE,
+        "recorder": "running", "phase": state["state"], "coverage": coverage(state),
         "recording": {"session": state["session"], "state": state["state"], "last": last, "missedHours": state["missedHours"]},
         "settings": {"saveFolder": target},
     })
+}
+
+fn coverage(state: &Value) -> &str {
+    state["coverage"].as_str().unwrap_or(native::COVERAGE)
 }
 
 pub(super) fn record(folders: &platform::Folders, request: &Request) -> Result<Option<Reply>, Failure> {

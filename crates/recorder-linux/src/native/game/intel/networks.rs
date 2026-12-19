@@ -146,7 +146,7 @@ impl Game {
                 .collect();
             Ok(TableRows::IntelNetworkSummaries(summaries))
         });
-        snapshot.research.intel = history;
+        snapshot.history.intel = history;
     }
 
     fn propaganda_rows(

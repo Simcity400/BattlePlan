@@ -12,7 +12,7 @@ use engine_sites::linux::{
 use replay_data::rows::{
     CombatEngagementRefreshRow as Row, LandCombatResultsRow, TableId, TableRows,
 };
-use replay_frame::frame::{FrameInput, READ_TIME_NOT_RECORDED, TableInput, TableView};
+use replay_frame::frame::FrameInput;
 use std::collections::HashSet;
 
 type Member = (u64, u64, u8);
@@ -420,13 +420,9 @@ impl Output {
     }
 
     pub(in crate::native) fn assemble(&mut self, frame: &mut FrameInput, continuous: bool) {
-        let index = TableId::CombatEngagementRefreshes.index();
-        frame.tables[index] = TableInput::Sampled(match self.interval(frame, continuous) {
-            Ok(rows) => TableView::Complete(rows),
-            Err(reason) => TableView::Unavailable {
-                reason: reason.into(),
-            },
-        });
-        frame.metrics.table_ns[index] = READ_TIME_NOT_RECORDED;
+        frame.record_read(
+            TableId::CombatEngagementRefreshes,
+            self.interval(frame, continuous),
+        );
     }
 }
