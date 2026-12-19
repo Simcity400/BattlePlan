@@ -111,6 +111,10 @@ pub struct NavalResultSourceRow {
     pub transient: bool,
     pub combat_created_hour: Option<i32>,
 }
+impl NavalResultSourceRow {
+    pub const PARTIAL_START: &'static str = "naval result sources first/branch interval is partial";
+    pub const PARTIAL_RECOVERY: &'static str = "naval result sources recovery interval is partial";
+}
 typed_codec!(NavalResultSourceRow, 64, |row| row.id as u128,
  |key| Self { id: key as u64, ..Default::default() },
  { 0 => (game_hour): I32, 1 => (result): U64, 2 => (combat): U64, 3 => (merged): Bool, 4 => (transient): Bool, 5 => (combat_created_hour): OptionalI32 }, |row| {
@@ -206,6 +210,36 @@ pub struct WeatherRegionRow {
     pub air_defence: Recorded<Option<i64>>,
     pub air_efficiency: Recorded<Option<std::sync::Arc<Vec<ModifierBreakdownNode>>>>,
     pub custom_sea: Recorded<Option<Vec<i16>>>,
+}
+impl WeatherRegionRow {
+    pub fn from_modifiers(modifiers: Option<[Option<i64>; 8]>) -> Self {
+        let known = modifiers.is_some();
+        let [
+            air_detection,
+            naval_detection,
+            army_speed_factor,
+            air_attack,
+            air_defence,
+            army_attack_factor,
+            breakthrough_factor,
+            army_attack_speed_factor,
+        ] = modifiers.unwrap_or_default();
+        Self {
+            attack: Recorded::Value(Witnessed(None)),
+            combat: Recorded::Value(known.then_some(RegionCombatWeather {
+                army_attack_factor,
+                breakthrough_factor,
+                army_speed_factor,
+                army_attack_speed_factor,
+            })),
+            air_detection: Recorded::Value(known.then_some(air_detection)),
+            map_modifiers_known: Recorded::Value(known),
+            naval_detection: Recorded::Value(naval_detection),
+            air_attack: Recorded::Value(air_attack),
+            air_defence: Recorded::Value(air_defence),
+            ..Self::default()
+        }
+    }
 }
 typed_codec!(WeatherRegionRow, 32, |row| row.id as u128, |key| Self { id: key as u32, ..Default::default() },
 { 0 => (max_snow): I64, 1 => (light_rain): U8, 2 => (heavy_rain): U8, 3 => (snow): U8, 4 => (blizzard): U8, 5 => (sandstorm): U8, 6 => (arctic_water): U8, 7 => (attack): Opaque, 8 => (combat): Opaque, 9 => (air_detection): Opaque, 10 => (map_modifiers_known): Bool, 11 => (naval_detection): OptionalI64, 12 => (air_attack): OptionalI64, 13 => (air_defence): OptionalI64, 14 => (air_efficiency): Opaque, 15 => (custom_sea): Opaque }, |row| {

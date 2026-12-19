@@ -8,12 +8,14 @@ use super::{
     AIR_BASE, Array, Block, Game, Result, Rva, Snapshot, TableId, TableRows, cair_base_layout,
     cstrategic_air, score,
 };
-use crate::native::game::projects;
+use crate::native::game::{cores::words, projects};
 use engine_native::{ccountry_raid_status as country, raid_database};
 use engine_native_air::{cair_base, ccountry_air_container};
 use engine_native_memory::country_identity::Country;
 use engine_projects::{nproject_cprogram as program, nproject_cprogram_status as status};
-use replay_data::rows::{RaidAirSiteRow, RaidCooldownRow, RaidCountryRow, RaidFacilityRow};
+use replay_data::rows::{
+    RaidAirSiteRow, RaidCooldownRow, RaidCountryRow, RaidFacilityRow, SliceReadRow,
+};
 
 const SYSTEM: usize = 0x3e8;
 const SYSTEM_TYPE: Rva = Rva(0x43b2220);
@@ -204,9 +206,23 @@ impl Game {
         Ok(TableRows::RaidCooldowns(rows))
     }
 
-    pub(super) fn raid_air_sites(&self, owners: Array) -> Result<TableRows> {
+    pub(super) fn raid_air_sites(
+        &self,
+        owners: &[usize],
+        countries: &[usize],
+        links: Array,
+        hour: i32,
+        snapshot: &mut Snapshot,
+    ) -> Result<TableRows> {
+        let links = words(self, links)?;
+        if links.len() < countries.len() {
+            return Err("native raid site country links incomplete");
+        }
+        let slots =
+            (1..countries.len()).filter(|&slot| countries[slot] != 0 && links[slot] == slot as u32);
         let mut rows = Vec::new();
-        for (slot, owner) in self.read_slots(owners)?.into_iter().enumerate() {
+        for slot in slots.clone() {
+            let owner = owners[slot];
             if owner == 0 {
                 continue;
             }
@@ -246,6 +262,11 @@ impl Game {
                 }
             }
         }
+        snapshot.reads.extend(slots.map(|slot| SliceReadRow {
+            table: TableId::RaidAirSites.index() as u32,
+            owner: slot as u32,
+            sample_hour: hour,
+        }));
         Ok(TableRows::RaidAirSites(rows))
     }
 }

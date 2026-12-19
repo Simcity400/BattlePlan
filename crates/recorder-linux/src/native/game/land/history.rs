@@ -27,7 +27,14 @@ const MULTIPLIER: usize = 0x138;
 const ORDERS: usize = 0x140;
 
 impl Land {
-    pub(super) fn capture_history(&mut self, game: &Game, army: usize, division: u64, body: &Army, provinces: Array) {
+    pub(super) fn capture_history(
+        &mut self,
+        game: &Game,
+        army: usize,
+        division: u64,
+        body: &Army,
+        provinces: Array,
+    ) {
         let start = self.history.len();
         if let Err(reason) = self.division_history(game, army, division, body, provinces) {
             self.history.truncate(start);
@@ -48,7 +55,9 @@ impl Land {
         provinces: Array,
     ) -> Result<()> {
         let base = history::DIVISION_HISTORY;
-        if body.pointer(base)? != game.site(HISTORY)? || body.pointer(base + history::UNIT_BACKLINK)? != army {
+        if body.pointer(base)? != game.site(HISTORY)?
+            || body.pointer(base + history::UNIT_BACKLINK)? != army
+        {
             return Err("native unit history does not belong to division");
         }
         let store = body.pointer(base + history::MEDAL_STORE)?;
@@ -60,13 +69,22 @@ impl Land {
             ..Default::default()
         }));
         for (list, root, offset) in [
-            (DivisionHistoryRow::CAREER, army + base, history::HISTORY_ENTRIES),
+            (
+                DivisionHistoryRow::CAREER,
+                army + base,
+                history::HISTORY_ENTRIES,
+            ),
             (DivisionHistoryRow::AWARDS, store, history::AWARD_ENTRIES),
         ] {
             let entries = game.array(root, offset, 8)?;
             for (ordinal, pointer) in game.read_slots(entries)?.into_iter().enumerate() {
-                self.history
-                    .push(game.history_entry(pointer, division, list, ordinal as u32, provinces)?);
+                self.history.push(game.history_entry(
+                    pointer,
+                    division,
+                    list,
+                    ordinal as u32,
+                    provinces,
+                )?);
             }
             if game.array(root, offset, 8)? != entries {
                 return Err("native division history changed during capture");
@@ -106,7 +124,8 @@ impl Game {
                 self.field(medal, MEDAL_ENABLED)?,
             )
         };
-        let locations = Array::from_header(body.field(PROVINCES)?, 8).ok_or("invalid native history province list")?;
+        let locations = Array::from_header(body.field(PROVINCES)?, 8)
+            .ok_or("invalid native history province list")?;
         let provinces = self
             .read_slots(locations)?
             .into_iter()

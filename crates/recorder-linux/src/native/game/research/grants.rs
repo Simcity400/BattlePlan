@@ -80,8 +80,6 @@ pub(super) fn applied(
             return Err("native applied research bonus count changed");
         }
         for (ordinal, id) in words(game, ids)?.into_iter().enumerate() {
-            // The game searches speed grants before cost reductions. Consumed grants
-            // can disappear while their ID still belongs to the active technology.
             let id = id as i32;
             let mut matches = inventory?.iter().filter(|grant| grant.value.id == id);
             let value = if let Some(grant) = matches.next() {

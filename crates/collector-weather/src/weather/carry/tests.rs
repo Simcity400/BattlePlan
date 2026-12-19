@@ -1,6 +1,7 @@
 use super::*;
 use engine_native_memory::memory::SliceMemory;
 use std::cell::{Cell, RefCell};
+use sweather_per_region::COMBAT_KEYS;
 
 const STATE: usize = 0;
 const MANAGER: usize = 0x1000;

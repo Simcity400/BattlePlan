@@ -22,6 +22,7 @@ pub mod cfleet;
 pub mod cgame_state;
 pub mod cland_combat;
 pub mod cland_combatant;
+pub mod combat_engagement;
 pub mod cname_group_member;
 pub mod cnaval_combat;
 pub mod cnaval_combatant;

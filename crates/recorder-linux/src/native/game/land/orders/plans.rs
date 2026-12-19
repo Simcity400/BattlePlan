@@ -1,8 +1,8 @@
 mod transport;
 
 use super::{
-    ARMY_GROUP_CHILDREN, ArmyOrderRow, Game, ORDER, Recorded::Value, Result, Rva, Snapshot, Status, TableId, TableRows,
-    corder_instance as order, group,
+    ARMY_GROUP_CHILDREN, ArmyOrderRow, Game, ORDER, Recorded::Value, Result, Rva, Snapshot, Status,
+    TableId, TableRows, corder_instance as order, group,
 };
 use crate::native::game::{Block, CURRENT_GAME, equipment::entries};
 use engine_land_inputs::{cfront, cfront_section as section};
@@ -10,8 +10,8 @@ use engine_native::{cgame_state, creference_registry, cunit};
 use engine_native_memory::cpdx_array::Array;
 use engine_native_parts::ccontroller_area;
 use replay_data::rows::{
-    ArmyOrderPlanRow, FrontRow, OrderChildFront, OrderChildFrontInputs, OrderExecutionInputs, OrdersGroupPlanRow,
-    ParadropPreparationInputs,
+    ArmyOrderPlanRow, FrontRow, OrderChildFront, OrderChildFrontInputs, OrderExecutionInputs,
+    OrdersGroupPlanRow, ParadropPreparationInputs,
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -23,7 +23,8 @@ const CONVOY_SUBSCRIBER: Rva = Rva(0x4429020);
 const CHILDREN: usize = 0x380;
 const CHILD_STRIDE: usize = 0x48;
 const PROVINCE_AREA: usize = 0xf0;
-pub(in crate::native::game::land) type Transport = HashMap<u64, replay_data::rows::DivisionOrderTransportInputs>;
+pub(in crate::native::game::land) type Transport =
+    HashMap<u64, replay_data::rows::DivisionOrderTransportInputs>;
 
 pub(super) fn publish(
     game: &Game,
@@ -36,7 +37,10 @@ pub(super) fn publish(
     let census = orders.and_then(|rows| Census::read(game, status, roots, visits, rows));
     let census = census.as_ref().map_err(|&reason| reason);
     snapshot.record(TableId::OrdersGroupPlans, census.and_then(Census::groups));
-    snapshot.record(TableId::InvasionPreparations, census.and_then(Census::invasions));
+    snapshot.record(
+        TableId::InvasionPreparations,
+        census.and_then(Census::invasions),
+    );
     let mut transport = Transport::new();
     let plans = census.and_then(|census| census.plans(&mut transport));
     if plans.is_err() {
@@ -46,7 +50,10 @@ pub(super) fn publish(
         .as_deref()
         .map_err(|&reason| reason)
         .and_then(|rows| census?.fronts(rows));
-    snapshot.record(TableId::ArmyOrderPlans, plans.map(TableRows::ArmyOrderPlans));
+    snapshot.record(
+        TableId::ArmyOrderPlans,
+        plans.map(TableRows::ArmyOrderPlans),
+    );
     snapshot.record(TableId::Fronts, fronts.map(TableRows::Fronts));
     transport
 }
@@ -71,8 +78,13 @@ impl<'a> Census<'a> {
         visits: &'a [order::Visit],
         orders: &'a [ArmyOrderRow],
     ) -> Result<Self> {
-        let groups: HashMap<_, _> = roots.iter().map(|root| (root.pointer, root.handle)).collect();
-        if groups.len() != roots.len() || visits.iter().filter(|visit| visit.pointer != 0).count() != orders.len() {
+        let groups: HashMap<_, _> = roots
+            .iter()
+            .map(|root| (root.pointer, root.handle))
+            .collect();
+        if groups.len() != roots.len()
+            || visits.iter().filter(|visit| visit.pointer != 0).count() != orders.len()
+        {
             return Err("native army plan census mismatch");
         }
         let state = game.pointer(game.site(CURRENT_GAME)?, 0)?;
@@ -122,7 +134,10 @@ impl<'a> Census<'a> {
     }
 
     fn order(&self, visit: &order::Visit) -> Result<(&group::Root, &ArmyOrderRow)> {
-        let root = self.roots.get(visit.owner).ok_or("native plan owner outside census")?;
+        let root = self
+            .roots
+            .get(visit.owner)
+            .ok_or("native plan owner outside census")?;
         let key = (root.handle, visit.instance());
         let index = self
             .orders
@@ -160,7 +175,9 @@ impl<'a> Census<'a> {
         }
         let route = body.field::<u8>(order::CONDITION_CACHE)?;
         let naval = row.order_type == order::TYPE_INVASION;
-        let paradrop = row.order_type == order::TYPE_PARADROP && route != 0 && (row.paradrop_target as i32) > 0;
+        let paradrop = row.order_type == order::TYPE_PARADROP
+            && route != 0
+            && (row.paradrop_target as i32) > 0;
         let assigned_divisions = game
             .pointers(pointer, order::ASSIGNED_MEMBER_DATA)?
             .into_iter()
@@ -188,19 +205,27 @@ impl<'a> Census<'a> {
                 *name = body.text(game, pointer, offset)?;
             }
         }
-        let [name_prefix, name, name_first, name_second, name_unique, name_postfix] = names;
+        let [
+            name_prefix,
+            name,
+            name_first,
+            name_second,
+            name_unique,
+            name_postfix,
+        ] = names;
         let front = body.field(order::FRONT_BINDING)?;
         let child_fronts = if front != self.invalid && !row.path.is_empty() {
             self.children(root, row, pointer).ok()
         } else {
             None
         };
-        let invasion_transports =
-            if row.order_type == order::TYPE_INVASION && body.pointer(8)? == game.site(CONVOY_SUBSCRIBER)? {
-                Some(body.field(0x10)?)
-            } else {
-                None
-            };
+        let invasion_transports = if row.order_type == order::TYPE_INVASION
+            && body.pointer(8)? == game.site(CONVOY_SUBSCRIBER)?
+        {
+            Some(body.field(0x10)?)
+        } else {
+            None
+        };
         let execution = if matches!(row.order_type, order::TYPE_INVASION | order::TYPE_PARADROP) {
             let paradrop = if row.order_type == order::TYPE_PARADROP && route != 0 {
                 Some(ParadropPreparationInputs {
@@ -246,7 +271,12 @@ impl<'a> Census<'a> {
         })
     }
 
-    fn children(&self, root: &group::Root, row: &ArmyOrderRow, pointer: usize) -> Result<OrderChildFrontInputs> {
+    fn children(
+        &self,
+        root: &group::Root,
+        row: &ArmyOrderRow,
+        pointer: usize,
+    ) -> Result<OrderChildFrontInputs> {
         let game = self.game;
         let id = row.path[0];
         let province = game.pointer(
@@ -259,7 +289,11 @@ impl<'a> Census<'a> {
             return Err("native child front province mismatch");
         }
         let area = game.pointer(province, PROVINCE_AREA)?;
-        game.check(area, super::CONTROLLER_AREA, "native child front area type mismatch")?;
+        game.check(
+            area,
+            super::CONTROLLER_AREA,
+            "native child front area type mismatch",
+        )?;
         let mut inputs = OrderChildFrontInputs {
             area_province_count: game.field(area, ccontroller_area::PROVINCE_COUNT)?,
             ..Default::default()
@@ -271,13 +305,17 @@ impl<'a> Census<'a> {
         inputs.count = Some(array.count);
         if array.count == 0 {
             inputs.sections = Some(Vec::new());
-        } else if row.order_type == order::TYPE_LINE && game.field::<u8>(root.pointer, group::IS_ARMY_GROUP)? != 0 {
+        } else if row.order_type == order::TYPE_LINE
+            && game.field::<u8>(root.pointer, group::IS_ARMY_GROUP)? != 0
+        {
             let count = game.array(root.pointer, ARMY_GROUP_CHILDREN, 8)?.count;
             inputs.group_child_count = Some(count as i32);
             if count > 0 {
                 let mut sections = Vec::new();
                 for i in 0..array.count.min(count) {
-                    let child = array.element(i, CHILD_STRIDE).ok_or("native child front missing")?;
+                    let child = array
+                        .element(i, CHILD_STRIDE)
+                        .ok_or("native child front missing")?;
                     game.check(child, CHILD, "native child front type mismatch")?;
                     let group = self
                         .groups
@@ -307,7 +345,8 @@ impl<'a> Census<'a> {
             if front as u32 != cfront::REFERENCE_TYPE {
                 return Err("native front reference type mismatch");
             }
-            let Some(pointer) = creference_registry::resolve_linux(game, &game.image, front)? else {
+            let Some(pointer) = creference_registry::resolve_linux(game, &game.image, front)?
+            else {
                 continue;
             };
             if game.reference(pointer, FRONT, cfront::REFERENCE_TYPE)? != front {
@@ -333,8 +372,10 @@ impl<'a> Census<'a> {
                     ])
                 })?;
                 row.province_pairs.extend(provinces.into_iter().flatten());
-                row.section_ends
-                    .push(u32::try_from(row.province_pairs.len()).map_err(|_| "native front section too large")?);
+                row.section_ends.push(
+                    u32::try_from(row.province_pairs.len())
+                        .map_err(|_| "native front section too large")?,
+                );
             }
             rows.push(row);
         }

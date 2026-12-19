@@ -1775,10 +1775,10 @@ pub fn war_overview_factories(
                     {
                         return Err("war factory vtable mismatch");
                     }
-                    let sum = record[8..].chunks_exact(4).fold(0_i32, |sum, bytes| {
-                        sum.wrapping_add(i32::from_le_bytes(bytes.try_into().unwrap()))
-                    });
-                    counted[index] = sum > 0;
+                    let weights = record[8..].as_chunks::<4>().0;
+                    counted[index] = cbuilding_template::counts_as_war_factory(
+                        std::array::from_fn(|i| i32::from_le_bytes(weights[i])),
+                    );
                 }
                 for (&template, &counts) in unread[..unread_len].iter().zip(&counted) {
                     templates.insert(template, counts);

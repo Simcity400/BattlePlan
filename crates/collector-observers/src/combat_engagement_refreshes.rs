@@ -5,7 +5,9 @@ use crate::{
 use engine_mutations::combat_engagement_mutations as native;
 use engine_native_memory::Memory;
 use engine_native_parts::{cland_border_war_combat, cland_border_war_combatant};
-use engine_native::{cland_combat, cland_combatant, cnaval_combat, cnaval_combatant};
+use engine_native::{
+    cland_combat, cland_combatant, cnaval_combat, cnaval_combatant, combat_engagement,
+};
 use replay_data::rows::CombatEngagementRefreshRow;
 use std::{
     cell::Cell,
@@ -18,14 +20,7 @@ use std::{
 
 type Clock = engine_native::cgame_state::Clock<u64>;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Entry {
-    pub kind: u8,
-    pub target: u64,
-    pub side: u8,
-    pub viewer: u32,
-    pub triggers: u8,
-}
+pub use replay_data::rows::CombatEngagementRefreshRow as Entry;
 
 impl Event for Entry {
     fn set_id(&mut self, _id: u64) {}
@@ -114,34 +109,6 @@ pub unsafe fn drain(output: &mut Vec<Entry>) -> Result<usize, &'static str> {
     unsafe { LEDGER.drain(output) }
 }
 
-fn read_side_index(
-    memory: &impl Memory,
-    combat: usize,
-    attacker_offset: usize,
-    defender_offset: usize,
-    combatant: usize,
-) -> Result<u8, &'static str> {
-    let attacker = combat
-        .checked_add(attacker_offset)
-        .and_then(|at| engine_native_memory::read::<u64>(memory, at))
-        .ok_or("combat engagement refresh combat attacker unreadable")?;
-    let defender = combat
-        .checked_add(defender_offset)
-        .and_then(|at| engine_native_memory::read::<u64>(memory, at))
-        .ok_or("combat engagement refresh combat defender unreadable")?;
-    if attacker == defender {
-        return Err("combat engagement refresh combat sides identical");
-    }
-    let combatant = combatant as u64;
-    if combatant == attacker {
-        Ok(0)
-    } else if combatant == defender {
-        Ok(1)
-    } else {
-        Err("combat engagement refresh side backlink mismatch")
-    }
-}
-
 fn identify_side(
     memory: &impl Memory,
     base: usize,
@@ -186,7 +153,7 @@ fn identify_side(
         .ok_or("combat engagement refresh parent combat unreadable")?;
     let combat_vtable = engine_native_memory::read::<u64>(memory, combat)
         .ok_or("combat engagement refresh parent combat vtable unreadable")?;
-    if is_naval {
+    let (kind, target) = if is_naval {
         let expected = engine_sites::at(base, cnaval_combat::VTABLE_RVA)
             .ok_or("combat engagement refresh naval combat vtable withheld")?
             as u64;
@@ -198,21 +165,7 @@ fn identify_side(
             .and_then(|at| engine_native_memory::read::<u64>(memory, at))
             .filter(|&handle| handle != 0)
             .ok_or("combat engagement refresh naval combat handle unreadable")?;
-        let side = read_side_index(
-            memory,
-            combat,
-            cnaval_combat::ATTACKER,
-            cnaval_combat::DEFENDER,
-            combatant,
-        )?;
-        let viewer = read_local_viewing_country(memory, base)?;
-        Ok(Entry {
-            kind: CombatEngagementRefreshRow::NAVAL_SIDE,
-            target: handle,
-            side,
-            viewer,
-            triggers,
-        })
+        (Entry::NAVAL_SIDE, handle)
     } else {
         let land_vtable = engine_sites::at(base, cland_combat::VTABLE_RVA)
             .ok_or("combat engagement refresh land combat vtable withheld")?
@@ -243,45 +196,22 @@ fn identify_side(
             .and_then(|at| engine_native_memory::read::<u64>(memory, at))
             .filter(|&handle| handle != 0)
             .ok_or("combat engagement refresh land combat handle unreadable")?;
-        let side = read_side_index(
-            memory,
-            combat,
-            cland_combat::ATTACKER,
-            cland_combat::DEFENDER,
-            combatant,
-        )?;
-        let viewer = read_local_viewing_country(memory, base)?;
-        Ok(Entry {
-            kind: CombatEngagementRefreshRow::LAND_SIDE,
-            target: handle,
-            side,
-            viewer,
-            triggers,
-        })
-    }
+        (Entry::LAND_SIDE, handle)
+    };
+    Ok(Entry {
+        kind,
+        target,
+        side: combat_engagement::side_index(memory, combat, combatant, is_naval)?,
+        viewer: read_local_viewing_country(memory, base)?,
+        triggers,
+    })
 }
 
 fn identify_controller_target(
     memory: &impl Memory,
     command: usize,
 ) -> Result<Option<Entry>, &'static str> {
-    if command == 0 {
-        return Err("combat engagement refresh controller command null");
-    }
-    let target = command
-        .checked_add(native::CHANGE_CONTROLLER_TARGET)
-        .and_then(|at| engine_native_memory::read::<u32>(memory, at))
-        .ok_or("combat engagement refresh controller target unreadable")?;
-    if (target as i32) <= 0 {
-        return Ok(None);
-    }
-    Ok(Some(Entry {
-        kind: CombatEngagementRefreshRow::CONTROLLER_TARGET,
-        target: u64::from(target),
-        side: 0,
-        viewer: 0,
-        triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED,
-    }))
+    combat_engagement::controller_target(memory, command).map(Entry::controller_change)
 }
 
 fn read_local_viewing_country(memory: &impl Memory, base: usize) -> Result<u32, &'static str> {
@@ -292,14 +222,7 @@ fn read_local_viewing_country(memory: &impl Memory, base: usize) -> Result<u32, 
         .ok_or("combat engagement refresh game state unreadable")?;
     let [country, observer] = engine_native::cgame_state::local_player(memory, game)
         .map_err(|_| "combat engagement refresh local viewer unreadable")?;
-    let raw = if (country as i32) > 0 {
-        country
-    } else if (observer as i32) > 0 {
-        observer
-    } else {
-        0
-    };
-    Ok(raw)
+    Ok(Entry::local_viewer(country, observer))
 }
 
 fn identify_all_combats(
@@ -307,25 +230,10 @@ fn identify_all_combats(
     base: usize,
     manager: usize,
 ) -> Result<Option<Entry>, &'static str> {
-    if manager == 0 {
-        return Err("combat engagement refresh combat manager null");
-    }
-    let expected = engine_sites::at(base, native::COMBAT_MANAGER_VTABLE_RVA)
-        .ok_or("combat engagement refresh combat manager vtable withheld")?
-        as u64;
-    let vtable = engine_native_memory::read::<u64>(memory, manager)
-        .ok_or("combat engagement refresh combat manager unreadable")?;
-    if vtable != expected {
-        return Err("combat engagement refresh combat manager unauthenticated");
-    }
-    let target = u64::from(read_local_viewing_country(memory, base)?);
-    Ok(Some(Entry {
-        kind: CombatEngagementRefreshRow::LOCAL_ALL_SIDES,
-        target,
-        side: 0,
-        viewer: 0,
-        triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED,
-    }))
+    let expected = engine_sites::at(base, native::COMBAT_MANAGER_VTABLE_RVA);
+    combat_engagement::check_manager(memory, manager, expected)?;
+    let viewer = read_local_viewing_country(memory, base)?;
+    Ok(Some(Entry::all_sides(viewer)))
 }
 
 fn read_manager_cached_viewer(
@@ -333,36 +241,8 @@ fn read_manager_cached_viewer(
     base: usize,
     manager: usize,
 ) -> Result<u32, &'static str> {
-    if manager == 0 {
-        return Err("combat engagement refresh combat manager null");
-    }
-    let expected = engine_sites::at(base, native::COMBAT_MANAGER_VTABLE_RVA)
-        .ok_or("combat engagement refresh combat manager vtable withheld")?
-        as u64;
-    let vtable = engine_native_memory::read::<u64>(memory, manager)
-        .ok_or("combat engagement refresh combat manager unreadable")?;
-    if vtable != expected {
-        return Err("combat engagement refresh combat manager unauthenticated");
-    }
-    manager
-        .checked_add(native::COMBAT_MANAGER_CACHED_VIEWER)
-        .and_then(|at| engine_native_memory::read::<u32>(memory, at))
-        .ok_or("combat engagement refresh combat manager viewer unreadable")
-}
-
-fn identify_hourly_viewer_change(before: u32, after: u32) -> Option<Entry> {
-    (before != after).then_some(Entry {
-        kind: CombatEngagementRefreshRow::LOCAL_ALL_SIDES,
-        target: if (after as i32) > 0 {
-            u64::from(after)
-        } else {
-            0
-        },
-        side: 0,
-        viewer: 0,
-        triggers: CombatEngagementRefreshRow::TRIGGER_RECORDED
-            | CombatEngagementRefreshRow::TRIGGER_CACHE_WRITE,
-    })
+    let expected = engine_sites::at(base, native::COMBAT_MANAGER_VTABLE_RVA);
+    combat_engagement::cached_viewer(memory, manager, expected)
 }
 
 thread_local! {
@@ -624,7 +504,7 @@ unsafe extern "system-unwind" fn hourly_update(
             let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
             let base = BASE.load(Ordering::Relaxed);
             let after = read_manager_cached_viewer(&memory, base, manager)?;
-            Ok(identify_hourly_viewer_change(before, after))
+            Ok(Entry::viewer_change(before, after))
         },
     )
 }
@@ -1067,9 +947,11 @@ mod tests {
             read_manager_cached_viewer(&memory, base, addr(manager)),
             Ok(11)
         );
-        assert_eq!(identify_hourly_viewer_change(11, 11), None);
+        assert_eq!(Entry::viewer_change(11, 11), None);
+        assert_eq!(Entry::local_viewer(u32::MAX, 12), 12);
+        assert_eq!(Entry::viewer_change(11, u32::MAX), Entry::viewer_change(11, 0));
         assert_eq!(
-            identify_hourly_viewer_change(11, 12),
+            Entry::viewer_change(11, 12),
             Some(Entry {
                 kind: CombatEngagementRefreshRow::LOCAL_ALL_SIDES,
                 target: 12,
@@ -1080,7 +962,7 @@ mod tests {
             })
         );
         assert_eq!(
-            identify_hourly_viewer_change(11, 0),
+            Entry::viewer_change(11, 0),
             Some(Entry {
                 kind: CombatEngagementRefreshRow::LOCAL_ALL_SIDES,
                 target: 0,
@@ -1231,7 +1113,7 @@ mod tests {
                     Ok,
                 )
             },
-            |before| Ok(identify_hourly_viewer_change(before, 12)),
+            |before| Ok(Entry::viewer_change(before, 12)),
         );
         assert_eq!(active(), 0);
         // SAFETY: Isolated test owns combat-engagement-refresh observation via TestScope.

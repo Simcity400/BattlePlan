@@ -1067,17 +1067,11 @@ impl Captured {
             }
             let mut raiding_grid =
                 inputs::read_raiding_grid(memory, base, visit, &mut raid_resolver);
-            if let Some(grid) = raiding_grid.as_mut()
-                && let Some(owner) = grid.target.country
-            {
-                grid.design = self.convoy_designs.read(memory, base, countries, owner);
-                let live = grid.targets.is_some_and(|targets| {
-                    targets[0] == Some(true)
-                        || targets[0] == Some(false) && targets[1] == Some(true)
-                });
-                if live && grid.design.variant != Some(0) {
-                    grid.source_speed = inputs::read_source_speed(memory, Some(row.stat_block));
-                }
+            if let Some(grid) = raiding_grid.as_mut() {
+                grid.read_convoy(
+                    |owner| self.convoy_designs.read(memory, base, countries, owner),
+                    || inputs::read_source_speed(memory, Some(row.stat_block)),
+                );
             }
             rows[len] = TaskForce {
                 row,
@@ -1315,11 +1309,7 @@ impl Captured {
                 let convoy_demand = visit.kind == inputs::RAIDING
                     && known
                         .and_then(|row| row.raiding_grid)
-                        .and_then(|grid| grid.targets)
-                        .is_some_and(|targets| {
-                            targets[0] == Some(true)
-                                || targets[0] == Some(false) && targets[1] == Some(true)
-                        });
+                        .is_some_and(|grid| grid.has_live_target());
                 let row = engine_native_naval::naval_patrol_inputs::read_member_observed_stats(
                     memory,
                     base,

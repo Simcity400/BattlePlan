@@ -74,6 +74,9 @@ recorder-oracle-air-ledger.workspace = true
 recorder-oracle-air.workspace = true
 recorder-oracle-support.workspace = true
 content-reader-save.workspace = true
+replay-settings.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 recorder-platform.workspace = true
 
 [lints]

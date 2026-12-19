@@ -178,8 +178,6 @@ fn doctrines(game: &Game, statuses: &[(usize, Status)]) -> Result<[TableRows; 7]
     for (slot, (owner, status)) in statuses.iter().enumerate() {
         let slot = slot as u32;
         let country = status.field(layout::COUNTRY)?;
-        // Each read captures the current remaining days for every grant.
-        // The country and grant therefore share a fresh expiry anchor.
         countries.push(DoctrineCountryRow {
             slot,
             country,

@@ -1,4 +1,7 @@
-use super::{Accepted, Actor, Control, Mode, Origin, SPEEDS, Update, classes::Step};
+use super::{
+    Accepted, Actor, Mode, Origin, SPEEDS, Update,
+    classes::{Shift, Step},
+};
 use replay_data::rows::{CombatLogEquipmentRow, PeaceSettlementRow, TableRows};
 use replay_frame::frame::TableView;
 use replay_recording::command_packet::{Batch, ClockAction, Event, Packet, Span};
@@ -9,6 +12,7 @@ pub(in crate::native) struct Timing {
     ordinal: u64,
     batch: Batch,
     lost: u64,
+    interval_lost: bool,
     interrupted: bool,
     active: bool,
     previous: Option<Mode>,
@@ -20,15 +24,28 @@ pub(in crate::native) struct Timing {
     missed_settlements: u64,
     pub(in crate::native) production: crate::native::game::production::deliveries::Output,
     pub(in crate::native) fuel: crate::native::game::progress::awards::Output,
+    pub(in crate::native) experience: super::super::experience::Output,
+    pub(in crate::native) operations: super::super::intel::completions::Output,
+    pub(in crate::native) attrition: super::super::destruction::Output,
+    pub(in crate::native) strikes: super::super::strikes::Output,
+    pub(in crate::native) market: super::super::market::events::Output,
     pub(in crate::native) power: crate::native::game::politics::power::Output,
     pub(in crate::native) naval_results: crate::native::game::naval::sources::Output,
+    pub(in crate::native) land_results: crate::native::game::land::Output,
     pub(in crate::native) air_losses: crate::native::game::air::LossOutput,
+    pub(in crate::native) building_damage: crate::native::game::air::DamageOutput,
+    pub(in crate::native) map_events: Option<super::Result<super::super::map_events::Batch>>,
     pub(in crate::native) choices: super::super::feed::Choices,
 }
 
 impl Timing {
     pub(in crate::native) fn active(&self) -> bool {
         self.active
+    }
+
+    pub(in crate::native) fn end_interval(&mut self) -> bool {
+        let lost = std::mem::take(&mut self.interval_lost);
+        self.active && !lost
     }
 
     pub(in crate::native) fn observe(
@@ -38,8 +55,6 @@ impl Timing {
         speed: i32,
         now: u64,
     ) {
-        // The worker timestamps actual writes to both clock fields, which may
-        // already be in flight when the recorder reads its hourly snapshot.
         if self.active
             && let Some(previous) = self.previous
         {
@@ -117,16 +132,16 @@ impl Timing {
         {
             self.batch.departures.push((removed.id, now));
         }
-        self.pending = command.clock.map(|(control, step)| {
+        self.pending = command.clock.map(|clock| {
             (
                 ClockAction {
                     qpc: now,
                     actor,
-                    control,
+                    control: clock.control,
                     player: command.player,
                     kind: command.kind,
                 },
-                step,
+                clock.step,
             )
         });
         if command.capture && command.origin != Origin::AutonomousCountry {
@@ -158,18 +173,8 @@ impl Timing {
         if let Some(previous) = self.previous
             && let Some((mut action, step)) = self.pending.take()
         {
-            let matches = match action.control {
-                Control::Pause => previous.paused != mode.paused,
-                Control::Speed => {
-                    previous.speed != mode.speed
-                        && step.fits(if mode.speed > previous.speed {
-                            Step::Up
-                        } else {
-                            Step::Down
-                        })
-                }
-            };
-            if matches {
+            let shift = Shift::between(previous.paused, previous.speed, mode.paused, mode.speed);
+            if shift.fits(action.control, step) {
                 action.qpc = now;
                 self.batch.clock.push(action);
             }
@@ -218,17 +223,43 @@ impl Timing {
             }
             Update::Production(batch) => self.production.observe(*batch),
             Update::Fuel(batch) => self.fuel.observe(*batch),
+            Update::Experience(reset) => self.experience.reset(reset),
+            Update::Operations(batch) => self.operations.observe(*batch),
+            Update::Attrition(batch) => self.attrition.observe(*batch),
+            Update::CombatLosses(batch) => self.attrition.combat(*batch),
+            Update::Disband(result) => self.attrition.disband(result),
+            Update::Strikes(batch) => self.strikes.observe(batch),
+            Update::Market(batch) => self.market.observe(*batch),
+            Update::MarketTick(tick) => self.market.tick(tick),
+            Update::LeaseFuel(fuel) => self.market.fuel(fuel),
+            Update::LeaseAction(result) => self.market.action(result),
             Update::Power(batch) => self.power.observe(*batch),
+            Update::Government(change) => self.power.government(change),
+            Update::Charge(change) => self.power.charge(change),
             Update::NavalResults(batch) => self.naval_results.observe(*batch),
+            Update::LandResults(batch) => self.land_results.observe(*batch),
+            Update::Engagements(batch) => self.land_results.engagements.observe(batch),
             Update::AirLosses(batch) => self.air_losses.observe(*batch),
+            Update::BuildingDamage(batch) => self.building_damage.observe(*batch),
+            Update::MapEvents(batch) => {
+                self.map_events = Some(if self.map_events.is_some() {
+                    Err("multiple native map intervals before the next sample")
+                } else {
+                    Ok(batch)
+                });
+            }
             Update::Lost => {
+                self.interval_lost = true;
+                self.map_events = Some(Err("native map notification observation interrupted"));
                 self.fuel = Default::default();
+                self.experience.lost();
+                self.operations.interrupt();
+                self.attrition.interrupt();
+                self.strikes.interrupt();
+                self.market.interrupt();
                 self.power.interrupt();
                 self.lost += 1;
                 self.pending = None;
-                if let Some(last) = self.batch.spans.last_mut() {
-                    last.complete = false;
-                }
             }
             Update::End => {
                 if self.active
@@ -256,15 +287,7 @@ impl Timing {
                     .into(),
             };
         }
-        let rows = TableRows::PeaceSettlements(events);
-        if omitted == 0 {
-            TableView::Complete(rows)
-        } else {
-            TableView::Truncated {
-                rows,
-                missing: omitted.min(u64::from(u32::MAX)) as u32,
-            }
-        }
+        TableView::with_omissions(TableRows::PeaceSettlements(events), omitted)
     }
 
     pub(in crate::native) fn packet(
@@ -282,6 +305,9 @@ impl Timing {
             last.to_qpc = end;
         }
         let end = last.to_qpc;
+        if self.lost != 0 {
+            self.batch.mark_incomplete();
+        }
         let start = self.batch.spans[0].from_qpc;
         let packet = Packet::pack(
             branch,

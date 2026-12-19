@@ -372,6 +372,27 @@ pub fn activity_key(memory: &impl Memory, activity: usize) -> Result<(usize, usi
     string(memory, at(activity, ACTIVITY_MAP_TEXT)?)
 }
 
+pub fn building_shows(client: u8, text: u8, reason: u32, before: i64, after: i64) -> bool {
+    client != 0 && text != 0 && reason != 0 && after < before
+}
+
+pub fn building_reason(
+    memory: &impl Memory,
+    building: usize,
+    source: usize,
+    level: i16,
+    before: i64,
+    client: u8,
+    text: u8,
+) -> Result<Option<u32>, &'static str> {
+    if client == 0 || text == 0 || source == 0 {
+        return Ok(None);
+    }
+    let reason = read::<u32>(memory, source).ok_or("map event building reason unreadable")?;
+    let after = level_health(memory, building, level)?;
+    Ok(building_shows(client, text, reason, before, after).then_some(reason))
+}
+
 pub fn level_health(
     memory: &impl Memory,
     building: usize,

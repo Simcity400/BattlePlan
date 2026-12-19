@@ -139,6 +139,26 @@ fn gathered(world: &World) -> Option<Queue> {
 }
 
 #[test]
+fn building_slot_factors_are_only_needed_for_positive_capacity() {
+    let capacity = |local, cap| {
+        let modifier = |root, key| match (root, key) {
+            (1, LOCAL_BUILDING_SLOTS) => Ok(local),
+            (2, GLOBAL_BUILDING_SLOTS) => Ok(100_000),
+            (1, LOCAL_BUILDING_SLOTS_FACTOR) if local > 0 => Ok(40_000),
+            (2, GLOBAL_BUILDING_SLOTS_FACTOR) if local > 0 => Ok(10_000),
+            _ => Err("modifier unavailable"),
+        };
+        building_slot_limit(1, 2, modifier, || Ok((2, cap)))
+    };
+    assert_eq!(capacity(170_000, 10), Ok(6));
+    assert_eq!(capacity(170_000, 4), Ok(4));
+    assert_eq!(capacity(0, 10), Err("modifier unavailable"));
+    assert_eq!(capacity(-100_000, 10), Ok(2));
+    assert_eq!(capacity(-250_000, 10), Ok(1));
+    assert_eq!(capacity(-400_000, 10), Ok(0));
+}
+
+#[test]
 fn a_fresh_read_matches_the_snapshot() {
     let world = World::new();
     let (value, held, _) = fresh(&world);

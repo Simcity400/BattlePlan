@@ -1,15 +1,15 @@
 use super::super::{DATE, read_blocks};
 use super::{
-    Block, Country, Diplomacy, FIRST_COUNTRY, FixedToken, Game, PacketHour, RELATION_STATUS, Recorded, Result, Rva,
-    SECOND_COUNTRY, STATUS_OWNER, SliceReadRow, Snapshot, TableId, TableRows, WAR, canonical_slot, crelation,
-    diplomacy, status,
+    Block, Country, Diplomacy, FIRST_COUNTRY, FixedToken, Game, PacketHour, RELATION_STATUS,
+    Recorded, Result, Rva, SECOND_COUNTRY, STATUS_OWNER, SliceReadRow, Snapshot, TableId,
+    TableRows, WAR, canonical_slot, crelation, diplomacy, status,
 };
 use engine_native_memory::cpdx_array::Array;
 use engine_native_parts::autonomy_state_definition;
 use rayon::prelude::*;
 use replay_data::rows::{
-    RelationLinkRow, RelationOpinionRow, RelationTupleRow, SubjectRow, TransportSubjectAccess, WarLendLeaseHistoryRow,
-    ZeroSubjectInputs,
+    RelationLinkRow, RelationOpinionRow, RelationTupleRow, SubjectRow, TransportSubjectAccess,
+    WarLendLeaseHistoryRow, ZeroSubjectInputs,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -84,7 +84,11 @@ impl Rows {
             industry_received: body.field(INDUSTRY_RECEIVED)?,
             fuel_received: body.field(FUEL_RECEIVED)?,
         };
-        if row.industry_sent != 0 || row.fuel_sent != 0 || row.industry_received != 0 || row.fuel_received != 0 {
+        if row.industry_sent != 0
+            || row.fuel_sent != 0
+            || row.industry_received != 0
+            || row.fuel_received != 0
+        {
             self.histories.push(row);
         }
         Ok(())
@@ -92,7 +96,12 @@ impl Rows {
 }
 
 impl Game {
-    pub(super) fn subject_inputs(&self, pointer: usize, target: u32, links: &[u32]) -> Result<ZeroSubjectInputs> {
+    pub(super) fn subject_inputs(
+        &self,
+        pointer: usize,
+        target: u32,
+        links: &[u32],
+    ) -> Result<ZeroSubjectInputs> {
         if pointer == 0 {
             return Ok(ZeroSubjectInputs::default());
         }
@@ -101,7 +110,9 @@ impl Game {
             self.check(pointer, SUBJECT, "native access subject type mismatch")?;
             let first = self.field::<u32>(pointer, FIRST_COUNTRY)?;
             let matches = first == target
-                || (first != 0 && target != 0 && canonical_slot(links, first)? == canonical_slot(links, target)?);
+                || (first != 0
+                    && target != 0
+                    && canonical_slot(links, first)? == canonical_slot(links, target)?);
             let second = if matches {
                 None
             } else {
@@ -127,9 +138,10 @@ impl Diplomacy<'_> {
                 snapshot.record(TableId::Subjects, self.subjects(subjects));
             }
             Err(reason) => {
-                snapshot
-                    .unavailable
-                    .extend([(TableId::RelationLinks, reason), (TableId::Subjects, reason)]);
+                snapshot.unavailable.extend([
+                    (TableId::RelationLinks, reason),
+                    (TableId::Subjects, reason),
+                ]);
             }
         }
         let result = self
@@ -153,8 +165,11 @@ impl Diplomacy<'_> {
         };
         rows.opinions
             .sort_unstable_by_key(|row| (row.owner_country, row.target_country));
-        rows.histories.sort_unstable_by_key(|row| (row.country, row.target));
-        snapshot.tables.push(TableRows::WarLendLeaseHistories(rows.histories));
+        rows.histories
+            .sort_unstable_by_key(|row| (row.country, row.target));
+        snapshot
+            .tables
+            .push(TableRows::WarLendLeaseHistories(rows.histories));
         for (table, result) in [
             (
                 TableId::RelationOpinions,
@@ -230,7 +245,12 @@ impl Diplomacy<'_> {
             for other in self.link_targets(owner, diplomacy, subjects)? {
                 let pair = self.pair(diplomacy, other)?;
                 let body = Status::read(self.game, pair)?;
-                rows.push(self.relation_link(owner, other, body.field(status::TARGET_COUNTRY)?, &body)?);
+                rows.push(self.relation_link(
+                    owner,
+                    other,
+                    body.field(status::TARGET_COUNTRY)?,
+                    &body,
+                )?);
             }
         }
         rows.sort_unstable_by_key(|row| (row.country, row.target_index));
@@ -248,7 +268,10 @@ impl Diplomacy<'_> {
             let object = Block::<{ SECOND_COUNTRY + 4 }>::read(self.game, pointer)?;
             let token = FixedToken::row(object.field(crelation::TYPE_ID)?);
             if token == Some(FixedToken::SubjectRelation) {
-                subjects.entry(pointer).or_default().push(owner.canonical_slot);
+                subjects
+                    .entry(pointer)
+                    .or_default()
+                    .push(owner.canonical_slot);
             }
             if !matches!(
                 token,
@@ -286,7 +309,13 @@ impl Diplomacy<'_> {
         Ok(targets)
     }
 
-    fn relation_link(&self, owner: Country, target_index: u32, raw: u32, status: &Status) -> Result<RelationLinkRow> {
+    fn relation_link(
+        &self,
+        owner: Country,
+        target_index: u32,
+        raw: u32,
+        status: &Status,
+    ) -> Result<RelationLinkRow> {
         let mut links = 0;
         for (offset, flag) in [
             (ATTACHE, RelationLinkRow::ATTACHE),
@@ -298,9 +327,9 @@ impl Diplomacy<'_> {
                 links |= flag;
             }
         }
-        let subject = self
-            .game
-            .subject_inputs(status.pointer(STATUS_SUBJECT)?, raw, &self.links)?;
+        let subject =
+            self.game
+                .subject_inputs(status.pointer(STATUS_SUBJECT)?, raw, &self.links)?;
         Ok(RelationLinkRow {
             country: owner.id,
             target_index,
@@ -317,14 +346,22 @@ impl Diplomacy<'_> {
     fn relation_tuples(&self, lists: Vec<Serialized>) -> Result<TableRows> {
         let mut rows = Vec::new();
         for list in lists {
-            let array = Array::from_header(list.header, 8).ok_or("invalid native serializable relation list")?;
+            let array = Array::from_header(list.header, 8)
+                .ok_or("invalid native serializable relation list")?;
             for (ordinal, object) in self.game.read_slots(array)?.into_iter().enumerate() {
                 if let Some(row) = self.relation_tuple(list.owner, list.target, ordinal, object)? {
                     rows.push(row);
                 }
             }
         }
-        rows.sort_unstable_by_key(|row| (row.owner_country, row.target_country, row.type_id, row.ordinal));
+        rows.sort_unstable_by_key(|row| {
+            (
+                row.owner_country,
+                row.target_country,
+                row.type_id,
+                row.ordinal,
+            )
+        });
         Ok(TableRows::RelationTuples(rows))
     }
 
@@ -339,7 +376,9 @@ impl Diplomacy<'_> {
         let header = Block::<{ crelation::RETIRED + 1 }>::read(game, pointer)?;
         let type_id = header.field(crelation::TYPE_ID)?;
         let token = FixedToken::row(type_id).ok_or("unknown native diplomatic relation")?;
-        if engine_sites::proven(token)? != type_id || header.pointer(0)? != game.site(relation_type(token)?)? {
+        if engine_sites::proven(token)? != type_id
+            || header.pointer(0)? != game.site(relation_type(token)?)?
+        {
             return Err("native relation type mismatch");
         }
         if matches!(token, FixedToken::WarRelation | FixedToken::SubjectRelation) {
@@ -381,7 +420,8 @@ impl Diplomacy<'_> {
         for (pointer, owners) in owned {
             let header = Block::<{ AUTONOMY_RATIO + 8 }>::read(game, pointer)?;
             if header.pointer(0)? != game.site(SUBJECT)?
-                || header.field::<u32>(crelation::TYPE_ID)? != engine_sites::proven(FixedToken::SubjectRelation)?
+                || header.field::<u32>(crelation::TYPE_ID)?
+                    != engine_sites::proven(FixedToken::SubjectRelation)?
             {
                 return Err("native subject relation type mismatch");
             }
@@ -409,7 +449,11 @@ impl Diplomacy<'_> {
             self.check_occurrences(first_pair, pointer, true)?;
             self.check_occurrences(second_pair, pointer, false)?;
             let state = header.pointer(AUTONOMY)?;
-            game.check(state, AUTONOMY_STATE, "native subject autonomy state type mismatch")?;
+            game.check(
+                state,
+                AUTONOMY_STATE,
+                "native subject autonomy state type mismatch",
+            )?;
             rows.push(SubjectRow {
                 overlord,
                 subject,

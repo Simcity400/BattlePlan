@@ -3,8 +3,8 @@ use engine_allocation::{copy_vec, default_vec, filled, owned_vec};
 use engine_fuel::fuel_demand as native;
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::corders_group as group;
-use replay_data::{rows, rows::Recorded};
-use std::{collections::HashSet, io, mem::size_of};
+use replay_data::rows;
+use std::{io, mem::size_of};
 
 const N: usize = 12;
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -657,41 +657,12 @@ impl Captured {
             for (_, index) in keyed(&tasks, country.country) {
                 push(&mut pack.task_forces, self.unit(&self.tasks[*index])?)?;
             }
-            let mut selected = Vec::new();
-            let mut seen = HashSet::new();
-            let mut missing = false;
-            for (_, index) in keyed(&groups, Some(country.country)) {
-                select_group(
-                    &group_refs,
-                    self.groups[*index].handle,
-                    &mut selected,
-                    &mut seen,
-                    &mut missing,
-                )?;
-            }
-            for division in &pack.divisions {
-                if let Some(reference) = division.group {
-                    select_group(
-                        &group_refs,
-                        reference,
-                        &mut selected,
-                        &mut seen,
-                        &mut missing,
-                    )?;
-                }
-            }
-            let mut next = 0;
-            while next < selected.len() {
-                let parent = self.groups[selected[next]].parent;
-                select_group(&group_refs, parent, &mut selected, &mut seen, &mut missing)?;
-                next += 1;
-            }
-            if missing && pack.group_reason.is_empty() {
-                pack.group_reason = reason(Some(
-                    "fuel demand referenced command or ancestor was not captured",
-                ))?;
-            }
-            selected.sort_unstable();
+            let selected = pack.group_indices(
+                keyed(&groups, Some(country.country)).iter().map(|&(_, index)| self.groups[index].handle),
+                |reference| group_refs.binary_search_by_key(&reference, |&(handle, _)| handle)
+                    .ok().map(|index| group_refs[index].1),
+                |index| self.groups[index].parent,
+            )?;
             for index in selected {
                 let group = &self.groups[index];
                 let (name, name_reason) = self.name(self.group_names[index])?;
@@ -1110,25 +1081,6 @@ fn keyed<K: Ord + Copy>(values: &[(K, usize)], key: K) -> &[(K, usize)] {
     let end = values.partition_point(|(value, _)| *value <= key);
     &values[start..end]
 }
-fn select_group(
-    groups: &[(u64, usize)],
-    reference: u64,
-    selected: &mut Vec<usize>,
-    seen: &mut HashSet<u64>,
-    missing: &mut bool,
-) -> io::Result<()> {
-    if reference == 0 || seen.contains(&reference) {
-        return Ok(());
-    }
-    engine_allocation::reserve_set(seen, 1)?;
-    seen.insert(reference);
-    match groups.binary_search_by_key(&reference, |&(reference, _)| reference) {
-        Ok(index) => push(selected, groups[index].1)?,
-        Err(_) => *missing = true,
-    }
-    Ok(())
-}
-
 fn pack_hour(hour: Option<i32>) -> rows::FuelDemandHour {
     match hour {
         Some(_) => rows::FuelDemandHour::Host,
@@ -1162,7 +1114,6 @@ pub fn attach(
             });
         }
     };
-    let mut parts = Vec::new();
     let (mut owned, decode_reason) = match captured.owned() {
         Ok(rows) => (rows, None),
         Err(error) if error.kind() == io::ErrorKind::OutOfMemory => return Err(error),
@@ -1171,39 +1122,23 @@ pub fn attach(
             Some("fuel current demand owned closure invalid"),
         ),
     };
-    for row in rows {
-        let pack = owned
-            .binary_search_by_key(&row.country, |(country, _)| *country)
-            .ok()
-            .map(|index| std::mem::take(&mut owned[index].1));
-        let pack = pack.unwrap_or(rows::FuelDemandRead {
-            hour: pack_hour(captured.hour),
-            country_instance: match &row.country_instance {
-                Recorded::Value(value) => *value,
-                _ => None,
-            },
-            reason: reason(
-                decode_reason
-                    .or(captured.reason)
-                    .or(Some("fuel current demand country was not captured")),
-            )?,
-            ..Default::default()
-        });
-        if !(complete && pack.splittable()) {
-            row.demand = Recorded::Value(pack);
-            continue;
-        }
-        let (header, mut owned_parts) = pack.split(row.country)?;
-        engine_allocation::reserve(&mut parts, owned_parts.len())?;
-        parts.append(&mut owned_parts);
-        row.demand = Recorded::Value(header);
-    }
+    let parts = rows::FuelDemandRead::attach(
+        rows,
+        complete,
+        pack_hour(captured.hour),
+        decode_reason.or(captured.reason),
+        |country| {
+            owned
+                .binary_search_by_key(&country, |(country, _)| *country)
+                .ok()
+                .map(|index| std::mem::take(&mut owned[index].1))
+        },
+    )?;
     if !complete {
         return Ok(TableView::Unavailable {
             reason: TRUNCATED_PARTS.into(),
         });
     }
-    parts.sort_unstable_by_key(replay_data::rows::RowCodec::key);
     Ok(TableView::Complete(TableRows::FuelDemandParts(parts)))
 }
 

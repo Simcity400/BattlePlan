@@ -1,6 +1,9 @@
 mod battles;
 
-use super::{Array, Block, Country, Game, LOCAL_PLAYER, Result, Snapshot, equipment::visit_entries, read_blocks};
+use super::{
+    Array, Block, Country, Game, LOCAL_PLAYER, Result, Snapshot, equipment::visit_entries,
+    read_blocks,
+};
 use engine_land_inputs::{
     combat_log_events as event, combat_log_history as history, ncombat_log_cequipment_loss as loss,
     ncombat_log_cmanager as manager, ncombat_log_corders_group_logs as group,
@@ -9,8 +12,9 @@ use engine_native::{cequipment_variant::pool, corders_group, creference_registry
 use engine_sites::Rva;
 use game_base::calendar::HOURS_PER_DAY;
 use replay_data::rows::{
-    CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow, CombatLogMonthRow,
-    CombatLogReferenceRow, CombatLogStateRow, CombatLogTemplateRow, SliceReadRow, TableId, TableRows, tables,
+    CombatLogEnemyEquipmentRow, CombatLogEquipmentRow, CombatLogGroupRow, CombatLogManpowerRow,
+    CombatLogMonthRow, CombatLogReferenceRow, CombatLogStateRow, CombatLogTemplateRow,
+    SliceReadRow, TableId, TableRows, tables,
 };
 
 const COMBAT_LOGS: usize = 0x870;
@@ -50,7 +54,8 @@ struct Group {
 
 impl Group {
     fn array(&self, offset: usize) -> Result<Array> {
-        Array::from_header(self.body.field(offset)?, 8).ok_or("native combat log group collection invalid")
+        Array::from_header(self.body.field(offset)?, 8)
+            .ok_or("native combat log group collection invalid")
     }
 
     fn pointers(&self, game: &Game, offset: usize) -> Result<Vec<usize>> {
@@ -63,13 +68,18 @@ impl Group {
 }
 
 impl Game {
-    pub(super) fn combat_log(&self, state: usize, countries: &[Country], hour: i32, snapshot: &mut Snapshot) {
+    pub(super) fn combat_log(
+        &self,
+        state: usize,
+        countries: &[Country],
+        hour: i32,
+        snapshot: &mut Snapshot,
+    ) {
         snapshot.record(
             TableId::CombatLogState,
             self.field(state, LOCAL_PLAYER).map(|viewing_country_raw| {
                 TableRows::CombatLogState(vec![CombatLogStateRow {
                     viewing_country_raw,
-                    // The journal certifies this after draining the daily observation.
                     prune_observed: 0,
                 }])
             }),
@@ -83,11 +93,13 @@ impl Game {
                 .and_then(|rows| battles::read(self, &rows.references)),
         );
         if ledgers.is_ok() {
-            snapshot.reads.extend(countries.iter().map(|country| SliceReadRow {
-                table: TableId::CombatLogEquipment.index() as u32,
-                owner: country.id,
-                sample_hour: hour,
-            }));
+            snapshot
+                .reads
+                .extend(countries.iter().map(|country| SliceReadRow {
+                    table: TableId::CombatLogEquipment.index() as u32,
+                    owner: country.id,
+                    sample_hour: hour,
+                }));
         }
         snapshot.group(
             LEDGERS,
@@ -111,38 +123,51 @@ impl Game {
             return Err("native combat log manager sentinel missing");
         };
         let mut groups = Vec::new();
-        read_blocks(self.pid, managers, |_, _, manager: Block<{ manager::SIZE }>| {
-            if manager.pointer(0)? != self.site(MANAGER)? {
-                return Err("native combat log manager type mismatch");
-            }
-            let country = manager.field(manager::COUNTRY)?;
-            let array = Array::from_header(manager.field(manager::GROUPS)?, 8)
-                .ok_or("native combat log group array invalid")?;
-            if array.count == 0 {
-                return Ok(());
-            }
-            let pointers = self.read_slots(array)?;
-            if pointers.contains(&0) {
-                return Err("native combat log group missing");
-            }
-            read_blocks(self.pid, &pointers, |ordinal, _, body: Block<{ group::SIZE }>| {
-                let group: u64 = body.field(group::GROUP)?;
-                if body.pointer(0)? != self.site(GROUP)? || group as u32 != corders_group::REFERENCE_TYPE {
-                    return Err("native combat log orders group identity mismatch");
+        read_blocks(
+            self.pid,
+            managers,
+            |_, _, manager: Block<{ manager::SIZE }>| {
+                if manager.pointer(0)? != self.site(MANAGER)? {
+                    return Err("native combat log manager type mismatch");
                 }
-                groups.push(Group {
-                    row: CombatLogGroupRow {
-                        country,
-                        group,
-                        ordinal: ordinal as u32,
+                let country = manager.field(manager::COUNTRY)?;
+                let array = Array::from_header(manager.field(manager::GROUPS)?, 8)
+                    .ok_or("native combat log group array invalid")?;
+                if array.count == 0 {
+                    return Ok(());
+                }
+                let pointers = self.read_slots(array)?;
+                if pointers.contains(&0) {
+                    return Err("native combat log group missing");
+                }
+                read_blocks(
+                    self.pid,
+                    &pointers,
+                    |ordinal, _, body: Block<{ group::SIZE }>| {
+                        let group: u64 = body.field(group::GROUP)?;
+                        if body.pointer(0)? != self.site(GROUP)?
+                            || group as u32 != corders_group::REFERENCE_TYPE
+                        {
+                            return Err("native combat log orders group identity mismatch");
+                        }
+                        groups.push(Group {
+                            row: CombatLogGroupRow {
+                                country,
+                                group,
+                                ordinal: ordinal as u32,
+                            },
+                            body,
+                        });
+                        Ok(())
                     },
-                    body,
-                });
-                Ok(())
-            })
-        })?;
+                )
+            },
+        )?;
         groups.sort_unstable_by_key(|group| group.row.key());
-        if groups.windows(2).any(|pair| pair[0].row.key() == pair[1].row.key()) {
+        if groups
+            .windows(2)
+            .any(|pair| pair[0].row.key() == pair[1].row.key())
+        {
             return Err("native combat log group repeated");
         }
         Ok(groups)
@@ -158,8 +183,6 @@ impl Game {
         Ok(rows)
     }
 
-    // The country updates that destroy deleted orders groups may run on worker
-    // threads. Copy unresolved groups just before the game dispatches that work.
     pub(super) fn pruned_equipment(&self, state: usize) -> Result<Vec<CombatLogEquipmentRow>> {
         let mut rows = Ledgers::default();
         for group in self.combat_groups(state)? {
@@ -187,9 +210,11 @@ impl Snapshot {
                 return;
             }
             (0, Some(Ok(mut rows))) => {
-                // Publish each final amount for one frame, only for groups
-                // that disappeared. The normal dropped-row writer keeps it.
-                let Some(groups) = self.tables.iter().find_map(TableRows::rows::<tables::CombatLogGroups>) else {
+                let Some(groups) = self
+                    .tables
+                    .iter()
+                    .find_map(TableRows::rows::<tables::CombatLogGroups>)
+                else {
                     return;
                 };
                 rows.retain(|row| {
@@ -232,61 +257,71 @@ impl Ledgers {
         for kind in 0..=history::ENEMY_KIND {
             let entries = source.pointers(game, event::ARRAYS[kind as usize])?;
             let mut previous = None;
-            read_blocks(game.pid, &entries, |ordinal, address, entry: Block<{ loss::SIZE }>| {
-                let reason: i32 = entry.field(loss::REASON)?;
-                if entry.pointer(0)? != game.site(EQUIPMENT_LOSS)?
-                    || (kind < manager::RECOVERED_KIND && reason != i32::from(kind))
-                {
-                    return Err("native combat log equipment loss type or reason mismatch");
-                }
-                let date = entry.field(loss::DATE)?;
-                let ordinal = ordinal as u32;
-                self.months.push(CombatLogMonthRow {
-                    country,
-                    group,
-                    kind,
-                    ordinal,
-                    reason,
-                    date,
-                    allow_zero: entry.field::<u8>(loss::POOL + pool::ALLOW_ZERO)? != 0,
-                });
-                if kind == history::ENEMY_KIND {
-                    return game.inventory(address + loss::POOL, |index, variant, amount_raw| {
-                        self.enemy.push(CombatLogEnemyEquipmentRow {
-                            country,
-                            group,
-                            month: ordinal,
-                            ordinal: index,
-                            variant,
-                            amount_raw,
-                        });
-                    });
-                }
-                let month =
-                    u16::try_from(loss::month_bucket(date)).map_err(|_| "native combat log month out of range")?;
-                if previous.is_some_and(|last| last >= month) {
-                    return Err("native combat log months repeated or out of order");
-                }
-                previous = Some(month);
-                let start = self.equipment.len();
-                game.inventory(address + loss::POOL, |_, variant, amount_raw| {
-                    self.equipment.push(CombatLogEquipmentRow {
+            read_blocks(
+                game.pid,
+                &entries,
+                |ordinal, address, entry: Block<{ loss::SIZE }>| {
+                    let reason: i32 = entry.field(loss::REASON)?;
+                    if entry.pointer(0)? != game.site(EQUIPMENT_LOSS)?
+                        || (kind < manager::RECOVERED_KIND && reason != i32::from(kind))
+                    {
+                        return Err("native combat log equipment loss type or reason mismatch");
+                    }
+                    let date = entry.field(loss::DATE)?;
+                    let ordinal = ordinal as u32;
+                    self.months.push(CombatLogMonthRow {
                         country,
                         group,
                         kind,
-                        month,
-                        variant: (variant >> 32) as u32,
+                        ordinal,
+                        reason,
                         date,
-                        amount_raw,
+                        allow_zero: entry.field::<u8>(loss::POOL + pool::ALLOW_ZERO)? != 0,
                     });
-                })?;
-                let amounts = &mut self.equipment[start..];
-                amounts.sort_unstable_by_key(|row| row.variant);
-                if amounts.windows(2).any(|pair| pair[0].variant == pair[1].variant) {
-                    return Err("native combat log month repeats equipment variant");
-                }
-                Ok(())
-            })?;
+                    if kind == history::ENEMY_KIND {
+                        return game.inventory(
+                            address + loss::POOL,
+                            |index, variant, amount_raw| {
+                                self.enemy.push(CombatLogEnemyEquipmentRow {
+                                    country,
+                                    group,
+                                    month: ordinal,
+                                    ordinal: index,
+                                    variant,
+                                    amount_raw,
+                                });
+                            },
+                        );
+                    }
+                    let month = u16::try_from(loss::month_bucket(date))
+                        .map_err(|_| "native combat log month out of range")?;
+                    if previous.is_some_and(|last| last >= month) {
+                        return Err("native combat log months repeated or out of order");
+                    }
+                    previous = Some(month);
+                    let start = self.equipment.len();
+                    game.inventory(address + loss::POOL, |_, variant, amount_raw| {
+                        self.equipment.push(CombatLogEquipmentRow {
+                            country,
+                            group,
+                            kind,
+                            month,
+                            variant: (variant >> 32) as u32,
+                            date,
+                            amount_raw,
+                        });
+                    })?;
+                    let amounts = &mut self.equipment[start..];
+                    amounts.sort_unstable_by_key(|row| row.variant);
+                    if amounts
+                        .windows(2)
+                        .any(|pair| pair[0].variant == pair[1].variant)
+                    {
+                        return Err("native combat log month repeats equipment variant");
+                    }
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }

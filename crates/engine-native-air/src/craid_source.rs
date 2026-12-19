@@ -2,9 +2,7 @@
 pub const KIND: usize = 0x00;
 pub const KIND_PRESENT: usize = 0x04;
 pub const PROVINCE: usize = 0x08;
-#[cfg(test)]
 pub const SHIP_REFERENCE_TYPE: usize = 0x10;
-#[cfg(test)]
 pub const SHIP_REFERENCE_ID: usize = 0x14;
 pub const COUNTRY: usize = 0x18;
 pub const BUILDING: usize = 0x20;
@@ -52,6 +50,32 @@ pub(crate) fn read_row(
     {
         return Err("raid source unreadable");
     }
+    decode(
+        presence[0],
+        location,
+        || read(memory, address),
+        |country| ccountry_raid_status::authenticate_country(countries, country).map(|_| ()),
+        |pointer| {
+            let expected = engine_sites::at(base, cprovince::VTABLE_RVA)
+                .ok_or("module address overflow")?;
+            if read::<u64>(memory, pointer) != Some(expected as u64) {
+                return Err("raid source province vtable mismatch");
+            }
+            pointer
+                .checked_add(cprovince::ID)
+                .and_then(|p| read(memory, p))
+                .ok_or("raid source province id unreadable or zero")
+        },
+    )
+}
+
+pub fn decode(
+    kind_present: u8,
+    location: [u8; BUILDING_COUNTRY + 4 - PROVINCE],
+    read_kind: impl FnOnce() -> Option<u32>,
+    authenticate: impl FnOnce(i32) -> Result<(), &'static str>,
+    province_id: impl FnOnce(usize) -> Result<u32, &'static str>,
+) -> Result<Row, &'static str> {
     let word = |offset: usize| {
         i32::from_le_bytes(
             location[offset - PROVINCE..offset - PROVINCE + 4]
@@ -59,7 +83,6 @@ pub(crate) fn read_row(
                 .unwrap(),
         )
     };
-    let kind_present = presence[0];
     if kind_present > 1 {
         return Err("raid source presence is invalid");
     }
@@ -67,35 +90,30 @@ pub(crate) fn read_row(
         None
     } else {
         Some(
-            read::<u32>(memory, address)
+            read_kind()
                 .filter(|&kind| kind <= KIND_BUILDING)
                 .ok_or("raid source kind unreadable or invalid")?,
         )
     };
-    let country = i32::from_le_bytes(location[16..20].try_into().unwrap());
-    ccountry_raid_status::authenticate_country(countries, country)?;
+    let country = word(COUNTRY);
+    authenticate(country)?;
     let province_pointer = usize::try_from(u64::from_le_bytes(location[..8].try_into().unwrap()))
         .map_err(|_| "raid source province address overflow")?;
     let province = if province_pointer == 0 {
         0
     } else {
-        let expected =
-            engine_sites::at(base, cprovince::VTABLE_RVA).ok_or("module address overflow")?;
-        if read::<u64>(memory, province_pointer) != Some(expected as u64) {
-            return Err("raid source province vtable mismatch");
+        let id = province_id(province_pointer)?;
+        if id == 0 {
+            return Err("raid source province id unreadable or zero");
         }
-        province_pointer
-            .checked_add(cprovince::ID)
-            .and_then(|p| read::<u32>(memory, p))
-            .filter(|&id| id != 0)
-            .ok_or("raid source province id unreadable or zero")?
+        id
     };
     Ok(Row {
         kind,
         kind_present,
         province,
-        ship_reference_type: u32::from_le_bytes(location[8..12].try_into().unwrap()),
-        ship_reference_id: u32::from_le_bytes(location[12..16].try_into().unwrap()),
+        ship_reference_type: word(SHIP_REFERENCE_TYPE) as u32,
+        ship_reference_id: word(SHIP_REFERENCE_ID) as u32,
         country,
         building_type: word(BUILDING_TYPE) as u32,
         building_location: word(BUILDING_LOCATION),

@@ -20,7 +20,7 @@ const PROVINCE_MAXIMUM: usize = 0x294;
 const SHARES_SLOTS: usize = 0x298;
 const GROUP: usize = 0x29c;
 const EXCLUSIVE: usize = 0x2a0;
-const FORT_WEIGHTS: [usize; 2] = [0x2dc, 0x2e0];
+const FORT_WEIGHTS: [usize; 2] = cbuilding_template::LINUX_WEIGHTS.forts;
 const PRIMARY_QUEUE: usize = 0x10;
 const SECONDARY_QUEUE: usize = 0x28;
 const MAXIMUM_BONUS: usize = 0x1c8;
@@ -179,25 +179,16 @@ impl State<'_> {
             let operands = registry.registered_operands(game, key)?;
             Ok(operands.effective(modifier_accumulator::lookup_at(game, root, key)?.raw))
         };
-        let mut slots = modifier(local, 0xa3)?.wrapping_add(modifier(global, 0xa1)?);
-        if slots > 0 {
-            let factor = 100_000_i64
-                .wrapping_add(modifier(local, 0xa4)?)
-                .wrapping_add(modifier(global, 0xa2)?);
-            slots = slots.wrapping_mul(factor) / 100_000;
-        }
-        let limit = game.site(SHARED_LIMIT)?;
-        game.check(
-            limit + 8,
-            SHARED_LIMIT_TYPE,
-            "native shared building slot limit mismatch",
-        )?;
-        let available = ((slots / 100_000) as i32).wrapping_add(self.body.field(EXTRA_SLOTS)?);
-        Ok(available
-            .max(0)
-            .min(game.field(limit, 0)?)
-            .wrapping_sub(occupied)
-            .max(0))
+        let maximum = infrastructure_map::building_slot_limit(local, global, modifier, || {
+            let limit = game.site(SHARED_LIMIT)?;
+            game.check(
+                limit + 8,
+                SHARED_LIMIT_TYPE,
+                "native shared building slot limit mismatch",
+            )?;
+            Ok((self.body.field(EXTRA_SLOTS)?, game.field(limit, 0)?))
+        })?;
+        Ok(maximum.wrapping_sub(occupied).max(0))
     }
 }
 

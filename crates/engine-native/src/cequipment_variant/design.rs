@@ -39,6 +39,41 @@ pub const NAMED_BONUS_SPECIFIC: usize = 8;
 pub const NAMED_BONUS_NAME: usize = 0x80;
 pub const NAMED_BONUS_DESCRIPTION: usize = 0xa0;
 
+pub use engine_reference_values::modifier_keys::MILITARY_INDUSTRIAL_ORGANIZATION_DESIGN_TEAM_CHANGE_COST as ORGANISATION_CHANGE_FACTOR;
+
+pub fn design_cost_modifiers(currency: u32, flags: u64) -> [Option<u32>; 5] {
+    use crate::cequipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK};
+    use engine_reference_values::modifier_keys as keys;
+
+    let upgrade = match currency {
+        1 => keys::NAVAL_EQUIPMENT_UPGRADE_XP_COST,
+        2 => keys::AIR_EQUIPMENT_UPGRADE_XP_COST,
+        _ => keys::LAND_EQUIPMENT_UPGRADE_XP_COST,
+    };
+    let family = if flags & SHIP_MASK != 0 {
+        Some(keys::NAVAL_EQUIPMENT_UPGRADE_XP_COST)
+    } else if flags & TANK_MASK != 0 {
+        Some(keys::LAND_EQUIPMENT_UPGRADE_XP_COST)
+    } else if flags & PLANE_MASK != 0 {
+        Some(keys::AIR_EQUIPMENT_UPGRADE_XP_COST)
+    } else {
+        None
+    };
+    let conversion = if flags & SHIP_MASK != 0 {
+        keys::REFIT_IC_COST
+    } else {
+        keys::EQUIPMENT_CONVERSION_SPEED
+    };
+    [
+        Some(keys::EQUIPMENT_UPGRADE_XP_COST),
+        Some(upgrade),
+        Some(conversion),
+        family,
+        (family == Some(keys::AIR_EQUIPMENT_UPGRADE_XP_COST))
+            .then_some(keys::AIR_UNTRAINED_PILOTS_PENALTY_FACTOR),
+    ]
+}
+
 pub fn bonus_source_size(
     memory: &impl Memory,
     base: usize,

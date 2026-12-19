@@ -37,7 +37,9 @@ impl Game {
             let records = self.license_pointers(status, status::LICENSE_RECORDS)?;
             for (ordinal, pointer) in records.into_iter().enumerate() {
                 let body = Block::<{ license::SIZE }>::read(self, pointer)?;
-                if body.pointer(0)? != self.site(LICENSE)? || body.field::<u32>(license::OWNER)? != owner {
+                if body.pointer(0)? != self.site(LICENSE)?
+                    || body.field::<u32>(license::OWNER)? != owner
+                {
                     return Err("native production license type or owner mismatch");
                 }
                 let equipment = self

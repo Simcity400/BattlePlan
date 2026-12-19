@@ -13,6 +13,7 @@ use crate::{
     cstrategic_air,
     cstrategic_air_manager,
 };
+use engine_native::air_wing_mission_stats::NORMALIZATION_MODIFIERS;
 use engine_native_parts::cconvoys;
 use engine_native::{cequipment_type, modifier_accumulator, modifier_definition::{DefinitionMemo, effective_memo}};
 use engine_native::{
@@ -385,7 +386,7 @@ fn ace_range_with_normalization(
         &mut |bytes| {
             for row in bytes.chunks_exact(engine_native_parts::modifier_entry::STRIDE) {
                 let key = u32::from_le_bytes(row[..4].try_into().unwrap());
-                if let Some(index) = [0x105, 0x106].iter().position(|&wanted| wanted == key) {
+                if let Some(index) = NORMALIZATION_MODIFIERS.iter().position(|&wanted| wanted == key) {
                     normalization[index] = Some(i64::from_le_bytes(row[8..16].try_into().unwrap()));
                 }
                 if key == engine_executable::modifier_keys::AIR_FUEL_CONSUMPTION_FACTOR {

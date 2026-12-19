@@ -1,3 +1,4 @@
+mod bombing;
 mod destinations;
 mod fog;
 pub(super) mod fuel;
@@ -9,16 +10,19 @@ mod raids;
 mod rosters;
 pub(super) mod score;
 
-pub(in crate::native) use losses::{AirLosses, LossOutput};
 use super::{Block, Clock, Game, Result, Snapshot};
+pub(super) use bombing::{Body as BuildingBody, PROVINCE_CONTROLLER, value as building_health};
+pub(in crate::native) use bombing::{BuildingDamage, DamageOutput};
 use engine_native::{cgame_state, creference_registry};
 use engine_native_air::{air_mission, craid_instance, cstrategic_air};
 use engine_native_memory::{country_identity::Country, cpdx_array::Array};
 use engine_native_parts::{cair_base_layout, cair_wing_layout, cair_wing_pool as pool};
 use engine_sites::Rva;
+pub(in crate::native) use losses::{AirLosses, LossOutput};
+use replay_data::cadence;
 use replay_data::rows::{
-    AirBaseCarrierInputs, AirBaseRow, AirWingRaidReference, AirWingRow, Recorded, TableId,
-    TableRows, WingCumulativeRow, WingEquipmentRow,
+    AirBaseCarrierInputs, AirBaseRow, AirWingRaidReference, AirWingRow, Recorded, SliceReadRow,
+    TableId, TableRows, WingCumulativeRow, WingEquipmentRow,
 };
 use std::collections::HashSet;
 
@@ -58,7 +62,7 @@ const REGION: Rva = Rva(0x43a6f80);
 const RAID: Rva = Rva(0x43b2070);
 pub(super) const SUBUNIT: Rva = Rva(0x448a870);
 
-const AIR_MANAGER: usize = 0x680;
+pub(in crate::native::game) const AIR_MANAGER: usize = 0x680;
 const COUNTRY_LIST: usize = 0x30;
 const BASE_ROSTERS: [usize; 4] = [0x90, 0xa8, 0xc0, 0xd8];
 const BASE_STATE: usize = 0x68;
@@ -79,7 +83,7 @@ const ELIGIBILITY_COUNTER: usize = 0x58;
 const ELIGIBILITY_LIMIT: usize = 0x5c;
 const ELIGIBILITY_VETO: usize = 0x71;
 const PLANES: usize = 0x74;
-const MANPOWER: usize = 0x78;
+pub(super) const MANPOWER: usize = 0x78;
 const ACCIDENTS: usize = 0x7c;
 const AIR_MISSION: usize = 0x88;
 const MISSION_MASK: usize = 0x98;
@@ -87,7 +91,7 @@ const ACTIVE: usize = 0xa8;
 const MISSION_WING: usize = 0xb0;
 const MISSION_REGION: usize = 0xb8;
 const TRAINING_STOP: usize = 0x104;
-const EQUIPMENT_POOL: usize = 0x1d0;
+pub(super) const EQUIPMENT_POOL: usize = 0x1d0;
 const EXPERIENCE: usize = 0x210;
 const ACE: usize = 0x2d0;
 const BASE_RANGE: usize = 0x4e0;
@@ -129,7 +133,7 @@ pub(super) fn carrier_names(naval: &[TableRows], air: &mut [TableRows]) {
 }
 
 impl Game {
-    fn wing_country(&self, wing: usize) -> Result<u32> {
+    pub(super) fn wing_country(&self, wing: usize) -> Result<u32> {
         let override_country: i32 = self.field(wing, COUNTRY_OVERRIDE)?;
         if override_country > 0 {
             return Ok(override_country as u32);
@@ -189,28 +193,31 @@ impl Game {
             MANAGER,
             "native strategic air manager type mismatch",
         )?;
-        let mut bases = self.air_bases(state, manager, snapshot)?;
-        let owners = self.array(manager, COUNTRY_LIST, 8)?;
+        let links = self.array(state, cgame_state::COUNTRY_LINKS, 4)?;
+        let mut bases = self.air_bases(state, manager, links, snapshot)?;
+        let owners = self.slots(manager, COUNTRY_LIST)?;
         let countries = self.array(state, cgame_state::COUNTRIES, 8)?;
-        if owners.count != countries.count {
+        if owners.len() != countries.count as usize {
             return Err("native air roster differs from the country roster");
         }
+        let country_slots = self.read_slots(countries)?;
         let regions = self.array(state, cgame_state::STRATEGIC_REGIONS, 8)?;
         let mut wings = Vec::new();
         let mut equipment = Ok(Vec::new());
         let mut stats = Vec::new();
-        let mut cumulative = Vec::new();
+        let mut cumulative = cadence::should_walk(TableId::WingCumulative, clock.row.hour, full)
+            .then(Vec::new)
+            .ok_or(cadence::SKIPPED_REASON);
         let mut roots = Vec::new();
         let mut roster = Vec::new();
         let mut missions = std::collections::HashMap::new();
-        for slot in 0..owners.count {
-            let air = self.pointer(owners.data, slot as usize * 8)?;
+        for (slot, (&air, &country)) in owners.iter().zip(&country_slots).enumerate() {
             if air == 0 {
                 continue;
             }
+            let slot = slot as u32;
             self.check(air, COUNTRY_AIR, "native country air type mismatch")?;
             let owner = self.field(air, cstrategic_air::COUNTRY)?;
-            let country = self.pointer(countries.data, slot as usize * 8)?;
             if self.field::<u32>(country, engine_native::ccountry::ID)? != owner {
                 return Err("native air owner differs from the country roster");
             }
@@ -263,7 +270,7 @@ impl Game {
                     let mission_mask = body.field(MISSION_MASK)?;
                     let group = body.pointer(ATTACHED_GROUP)?;
                     let attached_orders_group = self.orders_group(group).ok();
-                    stats.push(self.wing_score(id, &body));
+                    stats.push(self.wing_score(wing, id, &body));
                     let mut row = AirWingRow {
                         id,
                         owner,
@@ -297,7 +304,6 @@ impl Game {
                                 None
                             },
                         ),
-                        fuel_base_raw: Recorded::Value(Some(body.field(BASE_FUEL)?)),
                         ..Default::default()
                     };
                     let training = mission_mask & air_mission::TRAINING_MASK != 0;
@@ -311,14 +317,16 @@ impl Game {
                         training_groups.contains(&(air_base, group)),
                         |raw| self.raid_resolves(raw),
                     )?;
-                    wing_fuel(self, &body, &mut row)?;
+                    wing_fuel(self, wing, &body, &mut row)?;
                     missions.insert(wing + AIR_MISSION, (id, owner, row.mission_region));
                     wings.push(row);
-                    cumulative.push(WingCumulativeRow {
-                        id,
-                        accidents: body.field(ACCIDENTS)?,
-                        experience: body.field(EXPERIENCE)?,
-                    });
+                    if let Ok(rows) = &mut cumulative {
+                        rows.push(WingCumulativeRow {
+                            id,
+                            accidents: body.field(ACCIDENTS)?,
+                            experience: body.field(EXPERIENCE)?,
+                        });
+                    }
                     ordinal = ordinal
                         .checked_add(1)
                         .ok_or("native air wing ordinal overflow")?;
@@ -328,17 +336,21 @@ impl Game {
         bases.sort_unstable_by_key(|row| row.id);
         wings.sort_unstable_by_key(|row| row.id);
         self.air_history(&roots, &missions, clock.row.hour, full, snapshot);
-        snapshot.scheduled(
-            TableId::AirNavalPatrolHistories,
-            clock.row.hour,
-            full,
-            || self.patrol_histories(owners),
-        );
+        let histories = self.patrol_histories(&owners);
+        if histories.is_ok() {
+            snapshot
+                .reads
+                .extend((0..countries.count).map(|owner| SliceReadRow {
+                    table: TableId::AirNavalPatrolHistories.index() as u32,
+                    owner,
+                    sample_hour: clock.row.hour,
+                }));
+        }
+        snapshot.record(TableId::AirNavalPatrolHistories, histories);
         self.sorties(state, &wings, &missions, &roster, snapshot);
         self.destinations(state, manager, &bases, &wings, &missions, snapshot);
-        snapshot.scheduled(TableId::RaidAirSites, clock.row.hour, full, || {
-            self.raid_air_sites(owners)
-        });
+        let sites = self.raid_air_sites(&owners, &country_slots, links, clock.row.hour, snapshot);
+        snapshot.record(TableId::RaidAirSites, sites);
         snapshot.record(TableId::RaidAirScores, self.regional_power(regions, &roots));
         if let Ok(fuel) = fuel::Fuel::read(self, state, countries) {
             fuel.capture(&wings, &mut snapshot.tables);
@@ -350,7 +362,13 @@ impl Game {
                 TableRows::WingEquipment(rows)
             }),
         );
-        cumulative.sort_unstable_by_key(|row| row.id);
+        snapshot.record(
+            TableId::WingCumulative,
+            cumulative.map(|mut rows| {
+                rows.sort_unstable_by_key(|row| row.id);
+                TableRows::WingCumulative(rows)
+            }),
+        );
         let stats: Result<Vec<_>> = stats.into_iter().collect();
         snapshot.record(
             TableId::AirWingGameScoreStats,
@@ -361,14 +379,12 @@ impl Game {
         );
         snapshot.record(
             TableId::CountryGameScoreInputs,
-            self.country_scores(countries, owners),
+            self.country_scores(&country_slots, &owners),
         );
         snapshot.record(TableId::GameScoreMultipliers, self.score_multipliers());
-        snapshot.tables.extend([
-            TableRows::AirBases(bases),
-            TableRows::AirWings(wings),
-            TableRows::WingCumulative(cumulative),
-        ]);
+        snapshot
+            .tables
+            .extend([TableRows::AirBases(bases), TableRows::AirWings(wings)]);
         Ok(())
     }
 
@@ -422,13 +438,13 @@ impl Game {
         &self,
         state: usize,
         manager: usize,
+        links: Array,
         snapshot: &mut Snapshot,
     ) -> Result<Vec<AirBaseRow>> {
         let provinces = self.array(state, cgame_state::PROVINCES, 8)?;
         let states = self.array(state, cgame_state::STATES, 8)?;
         let mut bases = Vec::new();
         let mut registrations = Ok(Vec::new());
-        let links = self.array(state, cgame_state::COUNTRY_LINKS, 4)?;
         for roster in BASE_ROSTERS {
             let sites = self.array(manager, roster, 8)?;
             for slot in 0..sites.count {
@@ -506,37 +522,43 @@ fn wing_map(
     Ok(())
 }
 
-fn wing_fuel<const N: usize>(game: &Game, body: &Block<N>, row: &mut AirWingRow) -> Result<()> {
-    let current = body.field::<i32>(AIR_MISSION + air_mission::CURRENT_TYPE)?;
-    row.fuel_current_type = Recorded::Value(Some(current));
-    row.fuel_effective_aircraft = Recorded::Value(None);
-    row.fuel_override_resolved = Recorded::Value(None);
-    row.fuel_capacity_class = Recorded::Value(None);
-    row.fuel_context_mode = Recorded::Value(None);
-    let training = current == 0
-        && row.mission_mask & air_mission::TRAINING_MASK != 0
-        && row.eligibility_veto == 0
-        && row.eligibility_counter <= row.eligibility_limit
-        && row.planes > 0;
-    if current != 0 {
-        row.fuel_effective_aircraft = Recorded::Value(Some(
-            body.field(AIR_MISSION + air_mission::EFFECTIVE_AIRCRAFTS)?,
-        ));
-    }
-    if training {
-        let resolved = creference_registry::resolve_linux(game, &game.image, row.base_override)
-            .ok()
-            .map(|pointer| u32::from(pointer.is_some()));
-        row.fuel_override_resolved = Recorded::Value(resolved);
-        if resolved != Some(0) {
-            return Ok(());
-        }
-        row.fuel_capacity_class =
-            Recorded::Value(Some(body.field(AIR_MISSION + air_mission::CAPACITY_CLASS)?));
-    }
-    if training || current != 0 {
-        let mode = body.field::<u8>(AIR_MISSION + air_mission::CONTEXT_MODE)?;
-        row.fuel_context_mode = Recorded::Value(Some(u32::from(mode)));
-    }
+fn wing_fuel(game: &Game, wing: usize, body: &Wing, row: &mut AirWingRow) -> Result<()> {
+    use engine_native_air::cair_wing::{
+        Row,
+        fuel_inputs::{Gathered, from_gathered_with},
+    };
+    let inputs = from_gathered_with(
+        wing,
+        &Row {
+            mission_mask: row.mission_mask,
+            eligibility_veto: row.eligibility_veto,
+            eligibility_counter: row.eligibility_counter,
+            eligibility_limit: row.eligibility_limit,
+            planes: row.planes,
+            base_override: row.base_override,
+            ..Default::default()
+        },
+        &Gathered {
+            base_fuel: body.field(BASE_FUEL)?,
+            mission_vtable: body.field(AIR_MISSION)?,
+            current_type: body.field(AIR_MISSION + air_mission::CURRENT_TYPE)?,
+            effective_aircraft: body.field(AIR_MISSION + air_mission::EFFECTIVE_AIRCRAFTS)?,
+            context_mode: body.field(AIR_MISSION + air_mission::CONTEXT_MODE)?,
+            wing_backlink: body.field(MISSION_WING)?,
+            capacity_class: body.field(AIR_MISSION + air_mission::CAPACITY_CLASS)?,
+        },
+        Some(game.site(MISSION)? as u64),
+        |raw| {
+            creference_registry::resolve_linux(game, &game.image, raw)
+                .ok()
+                .map(|p| p.is_some())
+        },
+    );
+    row.fuel_base_raw = Recorded::Value(inputs.base_fuel);
+    row.fuel_current_type = Recorded::Value(inputs.current_type);
+    row.fuel_effective_aircraft = Recorded::Value(inputs.effective_aircraft);
+    row.fuel_override_resolved = Recorded::Value(inputs.override_resolved.map(u32::from));
+    row.fuel_capacity_class = Recorded::Value(inputs.capacity_class);
+    row.fuel_context_mode = Recorded::Value(inputs.context_mode.map(u32::from));
     Ok(())
 }

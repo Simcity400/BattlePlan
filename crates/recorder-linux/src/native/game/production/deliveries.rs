@@ -37,8 +37,6 @@ struct Delivery {
     doubled: bool,
 }
 
-// The serial production pass removes completed lines before the hourly census.
-// Keep only the delivery awaiting its credit, scoped to this country's pass.
 #[derive(Default)]
 pub(in crate::native) struct Batch {
     pending: Option<Delivery>,
@@ -118,7 +116,6 @@ impl Batch {
             });
             return Ok(());
         }
-        // Each caller preserves its production line across the delivery call.
         let line = if source == military || source == naval {
             regs.r14 as usize
         } else if source == railway || source == refit {
@@ -235,7 +232,6 @@ impl Game {
             self.conversion_source(pointer)
                 .unwrap_or((ConversionSource::Unreadable, 0))
         });
-        // A blocked launch can earn credit without actually delivering a ship.
         let (units, exact) = match delivery {
             None => (0, true),
             Some(item)
@@ -388,7 +384,6 @@ impl<T> Interval<T> {
 #[derive(Default)]
 pub(in crate::native) struct Output {
     armed: bool,
-    baseline: bool,
     lines: Interval<Entry>,
     construction: Interval<construction_ic::Entry>,
     totals: Totals,
@@ -439,7 +434,6 @@ impl Output {
         if !follows {
             self.totals = Totals::default();
             self.construction_totals = construction_tables::Totals::default();
-            self.baseline = false;
         }
         let (drained, entries) = self.lines.drain(frame.branch);
         let captured = Captured::from_entries(drained, entries);
@@ -449,16 +443,10 @@ impl Output {
         let captured = construction_tables::Captured::from_entries(drained, entries);
         self.construction_totals
             .assemble(frame.branch, frame.hour, &captured, &mut frame.tables);
-        // Seed both censuses, but withhold the interval preceding attachment.
-        if !self.baseline {
-            self.baseline = true;
-            return Self::unavailable(frame, "Native production observation has just started");
-        }
         for table in line_tables::TABLES
             .into_iter()
             .chain(construction_tables::TABLES)
         {
-            // An off-slot carry retains the last census's sample hour.
             if matches!(
                 frame.tables[table.index()],
                 TableInput::Sampled(TableView::Complete(_))

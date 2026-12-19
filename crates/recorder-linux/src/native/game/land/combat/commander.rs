@@ -3,7 +3,8 @@ use crate::native::game::{equipment::entries, politics::leaders};
 use engine_native_parts::cunit_leader_trait as traits;
 use game_base::fixed5::fraction;
 use replay_data::rows::{
-    LandCombatCommanderTimedTrait, LandCombatCommanderTrait, LandCombatLearningProgress, LandCombatSideInputs,
+    LandCombatCommanderTimedTrait, LandCombatCommanderTrait, LandCombatLearningProgress,
+    LandCombatSideInputs,
 };
 
 pub(in crate::native::game) const SKILL_DATABASE: Rva = Rva(0x454d4e0);
@@ -43,14 +44,18 @@ impl Game {
         leader: usize,
     ) -> Result<Vec<LandCombatCommanderTimedTrait>> {
         let mut cache = leaders::Traits::default();
-        entries::<16, _>(self, self.array(leader, leaders::TIMED_TRAITS, 16)?, |entry| {
-            let (token_id, definition_ordinal) = cache.read(self, entry.pointer(0)?)?;
-            Ok(LandCombatCommanderTimedTrait {
-                token_id,
-                definition_ordinal,
-                remaining_days: entry.field(8)?,
-            })
-        })
+        entries::<16, _>(
+            self,
+            self.array(leader, leaders::TIMED_TRAITS, 16)?,
+            |entry| {
+                let (token_id, definition_ordinal) = cache.read(self, entry.pointer(0)?)?;
+                Ok(LandCombatCommanderTimedTrait {
+                    token_id,
+                    definition_ordinal,
+                    remaining_days: entry.field(8)?,
+                })
+            },
+        )
     }
 
     pub(in crate::native::game) fn combat_learning_traits(
@@ -65,31 +70,43 @@ impl Game {
         )?;
         let threshold = self.field::<i64>(threshold, 0)?;
         let mut cache = leaders::Traits::default();
-        let mut learning = entries::<16, _>(self, self.array(leader, leaders::TRAIT_PROGRESS, 16)?, |entry| {
-            let pointer = entry.pointer(0)?;
-            let (token_id, definition_ordinal) = cache.read(self, pointer)?;
-            let needed = self.field::<i32>(pointer, TRAIT_REQUIRED)?;
-            Ok(LandCombatLearningProgress {
-                token_id,
-                definition_ordinal,
-                progress: fraction(entry.field(8)?, i64::from(needed) * 100_000)?,
-                token: self.text(pointer + traits::TOKEN)?,
-            })
-        })?;
+        let mut learning = entries::<16, _>(
+            self,
+            self.array(leader, leaders::TRAIT_PROGRESS, 16)?,
+            |entry| {
+                let pointer = entry.pointer(0)?;
+                let (token_id, definition_ordinal) = cache.read(self, pointer)?;
+                let needed = self.field::<i32>(pointer, TRAIT_REQUIRED)?;
+                Ok(LandCombatLearningProgress {
+                    token_id,
+                    definition_ordinal,
+                    progress: fraction(entry.field(8)?, i64::from(needed) * 100_000)?,
+                    token: self.text(pointer + traits::TOKEN)?,
+                })
+            },
+        )?;
         learning.retain(|row| row.progress > threshold);
         Ok(learning)
     }
 
     pub(in crate::native::game) fn combat_skill_progress(&self, leader: usize) -> Result<i64> {
         let pointer = self.pointer(leader, leaders::SKILL)?;
-        self.check(pointer, leaders::SKILL_TYPE, "native combat commander skill mismatch")?;
+        self.check(
+            pointer,
+            leaders::SKILL_TYPE,
+            "native combat commander skill mismatch",
+        )?;
         let level = self.field::<i32>(pointer, leaders::LEVEL)?;
         let category = self.field::<i32>(leader, leaders::CATEGORY)?;
         if !(0..4).contains(&category) {
             return Err("native combat commander category invalid");
         }
         let database = self.pointer(self.site(SKILL_DATABASE)?, 0)?;
-        self.check(database, DATABASE_TYPE, "native combat skill database type mismatch")?;
+        self.check(
+            database,
+            DATABASE_TYPE,
+            "native combat skill database type mismatch",
+        )?;
         let list = self.array(database, 0xe8 + category as usize * 0x18, 8)?;
         let next = level.wrapping_add(1);
         let index = if next > 0 && (next as u32) < list.count {
@@ -97,11 +114,19 @@ impl Game {
         } else {
             0
         };
-        let pointer = self.pointer(list.element(index, 8).ok_or("native combat skill database empty")?, 0)?;
+        let pointer = self.pointer(
+            list.element(index, 8)
+                .ok_or("native combat skill database empty")?,
+            0,
+        )?;
         if pointer == 0 || self.pointer(pointer, 0)? == self.site(NULL_SKILL)? {
             return Ok(LandCombatSideInputs::NO_PROGRESS);
         }
-        self.check(pointer, leaders::SKILL_TYPE, "native combat next skill type mismatch")?;
+        self.check(
+            pointer,
+            leaders::SKILL_TYPE,
+            "native combat next skill type mismatch",
+        )?;
         if self.field::<u8>(pointer, 8)? == 0 {
             return Ok(LandCombatSideInputs::NO_PROGRESS);
         }
@@ -111,6 +136,9 @@ impl Game {
             return Err("native combat next skill differs from database index");
         }
         let required = self.field::<i32>(pointer, SKILL_REQUIRED)?;
-        fraction(self.field(leader, leaders::EXPERIENCE)?, i64::from(required) * 100_000)
+        fraction(
+            self.field(leader, leaders::EXPERIENCE)?,
+            i64::from(required) * 100_000,
+        )
     }
 }

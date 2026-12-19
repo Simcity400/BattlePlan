@@ -155,63 +155,6 @@ fn assembly_copies_both_nonvolatile_tag_pointers_before_rust() {
         [0x1111, 0x2222]
     );
 }
-#[test]
-fn compact_delta_checks_clamps_double_writes_and_other_selected_changes() {
-    let change = native::Change {
-        country: 4999,
-        region: 701,
-        enemy: 0,
-        cause: 1,
-        fields: [100000; 2],
-        daily_slot: 29,
-    };
-    assert_eq!(validate_delta(&change, 30, 1), Ok(100000));
-    assert!(
-        validate_delta(
-            &native::Change {
-                fields: [7, 100000],
-                ..change
-            },
-            30,
-            1
-        )
-        .is_err()
-    );
-    assert_eq!(
-        validate_delta(
-            &native::Change {
-                cause: 0,
-                fields: [200000; 2],
-                ..change
-            },
-            30,
-            1
-        ),
-        Ok(100000)
-    );
-    assert_eq!(
-        validate_delta(
-            &native::Change {
-                fields: [-100000; 2],
-                ..change
-            },
-            30,
-            -1
-        ),
-        Ok(-100000)
-    );
-    assert!(
-        validate_delta(
-            &native::Change {
-                cause: i32::MAX,
-                ..change
-            },
-            30,
-            1
-        )
-        .is_err()
-    );
-}
 struct World {
     storage: Vec<u64>,
     countries: usize,

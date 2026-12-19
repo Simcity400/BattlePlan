@@ -28,6 +28,7 @@ serde = { workspace = true, features = ["derive"] }
 collector-extended-support.workspace = true
 collector-logistics.workspace = true
 collector-memory.workspace = true
+collector-output.workspace = true
 collector-primitives.workspace = true
 collector-projection.workspace = true
 collector-observers = { workspace = true, default-features = false }

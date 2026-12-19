@@ -1,9 +1,7 @@
-use crate::hook::Hook;
+use crate::{hook::Hook, projection};
 use engine_air_history::{air_record_mutations::MUTATIONS, cair_region_combat_data as native};
 use engine_native_memory::Memory;
-use replay_data::{
-    rows::AirCombatDamage, rows::AirCombatRecord, rows::AirRegionCombatRow, rows::TableRows,
-};
+use replay_data::rows::{AirCombatRecord, AirRegionCombatRow, TableRows};
 use std::{
     collections::HashMap,
     ops::Range,
@@ -196,64 +194,8 @@ struct Store {
     read: native::Holder,
 }
 
-fn convert(holder: &native::Holder, record: &native::Record) -> AirCombatRecord {
-    let equipment = holder.equipment(record);
-    if let Err(index) = record.equipment {
-        EQUIPMENT_REFUSALS[usize::from(index)].fetch_add(1, Ordering::Relaxed);
-    }
-    let damage = |channel: usize| {
-        holder
-            .damage(record, channel)
-            .iter()
-            .map(|entry| AirCombatDamage {
-                cause: entry.cause,
-                amount: entry.amount,
-            })
-            .collect()
-    };
-    AirCombatRecord {
-        wing_id: record.wing_id,
-        date: record.date,
-        planes: record.planes,
-        mission_mask: record.mission_mask,
-        selection: record.selection,
-        classification: record.classification,
-        copied: record.copied,
-        attributed_country: record.attributed_country,
-        first_damage: damage(0),
-        second_damage: damage(1),
-        equipment: replay_data::rows::Recorded::Value(equipment.ok().map(|entries| {
-            entries
-                .iter()
-                .map(|entry| replay_data::rows::AirCombatEquipment {
-                    variant: entry.variant,
-                    amount_raw: entry.amount_raw,
-                })
-                .collect()
-        })),
-    }
-}
-
-fn row(country: u32, region: u32, holder: &native::Holder) -> AirRegionCombatRow {
-    let [own, foreign] = &holder.sides;
-    AirRegionCombatRow {
-        country,
-        region,
-        owner: holder.owner,
-        own: Arc::new(
-            own.records
-                .iter()
-                .map(|record| convert(holder, record))
-                .collect(),
-        ),
-        foreign: Arc::new(
-            foreign
-                .records
-                .iter()
-                .map(|record| convert(holder, record))
-                .collect(),
-        ),
-    }
+fn refusal(index: u8) {
+    EQUIPMENT_REFUSALS[usize::from(index)].fetch_add(1, Ordering::Relaxed);
 }
 
 fn suffix_start(records: &[AirCombatRecord], since: i32) -> usize {
@@ -332,7 +274,7 @@ impl Store {
                 .map_err(|_| "air region combat allocation failed")?;
             holders.push(Held {
                 address: root.address,
-                row: row(root.country, root.region, read),
+                row: projection::row(root.country, root.region, read, refusal),
             });
             Ok(())
         })?;
@@ -377,7 +319,10 @@ impl Store {
         {
             COUNTS[2].fetch_add(side.records.len() as u64, Ordering::Relaxed);
             let first = side.first as usize;
-            let tail = side.records.iter().map(|record| convert(holder, record));
+            let tail = side
+                .records
+                .iter()
+                .map(|record| projection::record(holder, record, refusal));
             let Some(changed) = splice(records, since, first, tail) else {
                 return Err(Refusal::Mismatch);
             };
@@ -405,7 +350,7 @@ impl Store {
             return Err(Refusal::Mismatch);
         };
         COUNTS[3].fetch_add(1, Ordering::Relaxed);
-        let row = row(root.country, root.region, &self.read);
+        let row = projection::row(root.country, root.region, &self.read, refusal);
         let key = (row.country, row.region);
         match self
             .holders

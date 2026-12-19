@@ -1,9 +1,13 @@
 use super::super::cores::words;
 use super::relations::{MILITARY_ACCESS, STATUS_SUBJECT};
-use super::{Array, Country, Game, PacketHour, Result, STATUS_WAR, WAR, canonical_slot, crelation, diplomacy, status};
-use replay_data::rows::{ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, ZeroSubjectInputs};
+use super::{
+    Array, Country, Game, PacketHour, Result, STATUS_WAR, WAR, canonical_slot, crelation,
+    diplomacy, status,
+};
+use replay_data::rows::{
+    ReservedReverseVisibilityInputs, ReverseZeroVisibilityInputs, ZeroSubjectInputs,
+};
 
-// This flag also gates all four lend-lease history accumulators.
 const CO_BELLIGERENT: usize = 0x300;
 
 #[derive(Default)]
@@ -28,8 +32,6 @@ impl Game {
             forward_visibility: Some(forward),
             ..Default::default()
         };
-        // The co-belligerent and transport checks require literal zero. The
-        // visibility check also accepts a country alias resolved to slot zero.
         if self.field::<u32>(zero, status::TARGET_COUNTRY)? == 0 {
             result.co_belligerents = self.co_belligerents(owner, matrix, zero, links).ok();
             result.zero_war = forward.war;
@@ -42,7 +44,13 @@ impl Game {
         Ok(result)
     }
 
-    fn co_belligerents(&self, owner: usize, matrix: Array, zero: usize, links: &[u32]) -> Result<Vec<u32>> {
+    fn co_belligerents(
+        &self,
+        owner: usize,
+        matrix: Array,
+        zero: usize,
+        links: &[u32],
+    ) -> Result<Vec<u32>> {
         let mut targets = Vec::new();
         if self.field::<u8>(zero, CO_BELLIGERENT)? != 0 {
             targets.push(0);
@@ -71,14 +79,15 @@ impl Game {
         &self,
         owner: usize,
         links: Array,
-        in_faction: bool,
+        faction: Option<u64>,
     ) -> Result<ReservedReverseVisibilityInputs> {
         let matrix = self.array(owner, diplomacy::RELATIONS, 8)?;
         let links = words(self, links)?;
         let cells = (0..matrix.count)
             .map(|slot| {
+                let skip_subject = faction.is_none_or(|handle| slot == 0 && handle != 0);
                 self.relation_cell(owner, matrix, slot)
-                    .map(|pair| self.visibility_inputs(pair, slot, &links, in_faction && slot == 0))
+                    .map(|pair| self.visibility_inputs(pair, slot, &links, skip_subject))
                     .ok()
             })
             .collect();
@@ -93,7 +102,7 @@ impl Game {
         pair: usize,
         slot: u32,
         links: &[u32],
-        shared_faction: bool,
+        skip_subject: bool,
     ) -> ReverseZeroVisibilityInputs {
         let mut row = ReverseZeroVisibilityInputs {
             war: self.visibility_war(pair).ok(),
@@ -106,7 +115,7 @@ impl Game {
             .pointer(pair, MILITARY_ACCESS)
             .ok()
             .map(|pointer| u8::from(pointer != 0));
-        if shared_faction {
+        if skip_subject {
             return row;
         }
         row.target = self

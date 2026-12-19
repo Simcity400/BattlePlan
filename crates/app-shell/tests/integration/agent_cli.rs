@@ -150,6 +150,9 @@ fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_c
     let start = ask(&["record", "start", "--confirm"]);
     assert!(start["error"]["message"].as_str().unwrap().contains("native Linux"), "{start}");
     assert_eq!(ask(&["dev", "record", "--out", "--once", "--confirm"])["error"]["code"], "dev.outRequired");
+    let oracle = ask(&["dev", "oracle"]);
+    assert_eq!(oracle["error"]["code"], "dev.failed", "{oracle}");
+    assert!(oracle["error"]["message"].as_str().unwrap().contains("dev oracle"), "{oracle}");
     let output = root.path.join("captures");
     let output = output.to_str().unwrap();
     for args in [
@@ -185,9 +188,23 @@ fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_c
     assert_eq!(current["result"]["recording"]["last"]["date"], "1936.1.1.12", "{current}");
     assert_eq!(current["result"]["recording"]["missedHours"], 2);
     let target = library.to_str().unwrap();
-    assert_eq!(ask(&["dev", "refresh", "--out", target])["error"]["code"], "recorder.restartRequired");
+    std::thread::scope(|scope| {
+        let request = scope.spawn(|| ask(&["dev", "refresh", "--out", target]));
+        let mut requests = replay_capture_spool::refresh::Requests::default();
+        let mut accepted = 0;
+        while !request.is_finished() && accepted == 0 {
+            requests.poll(&session, || accepted += 1).unwrap();
+            std::thread::yield_now();
+        }
+        let reply = request.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(accepted, 1);
+        requests.poll(&session, || panic!("duplicate refresh")).unwrap();
+        assert!(std::fs::read_dir(session.join("refresh-requests")).unwrap().next().is_none());
+    });
     assert_eq!(ask(&["dev", "detach", "--out", target])["ok"], true);
     assert!(session.join("stop").is_file());
+    assert_eq!(ask(&["dev", "refresh", "--out", target])["error"]["code"], "recorder.refused");
     let discard = ask(&["record", "stop", "--discard", "--confirm", "--timeout", "1"]);
     assert_eq!(discard["error"]["code"], "recorder.refused", "{discard}");
     assert!(!session.join("discard").exists(), "a second request cannot discard a session already stopping to save");

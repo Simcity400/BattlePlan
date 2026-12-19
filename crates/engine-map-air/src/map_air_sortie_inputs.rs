@@ -28,7 +28,7 @@ use engine_native::{
     modifier_definition,
 };
 
-pub const SORTIE_MODIFIER_KEY: u32 = 0x11;
+pub use sweather_per_region::SORTIE_MODIFIER_KEY;
 const REGION_COVERAGE: usize = 0x50;
 const REASSIGNMENT_PENALTY: usize = 0xc0;
 const CAS_RATIO: usize = 0xd0;
@@ -104,7 +104,7 @@ fn normalization(
     } else {
         [None; 2]
     };
-    let modifiers = [0x105_u32, 0x106].map(|key| {
+    let modifiers = engine_native::air_wing_mission_stats::NORMALIZATION_MODIFIERS.map(|key| {
         wing.checked_add(cair_wing::MODIFIERS)
             .and_then(|at| modifier_accumulator::requested_operand_at(memory, base, at, key).ok())
     });

@@ -447,13 +447,13 @@ fn a_world_change_while_the_operands_are_read_refuses_the_event() {
 
 #[test]
 fn the_building_gate_compares_signed_health_like_the_game() {
-    assert!(hooks::building_shows(1, 1, 3, 10_000_000, 9_999_999));
-    assert!(hooks::building_shows(1, 1, 1, 0, -1));
-    assert!(!hooks::building_shows(1, 1, 1, -1, 0));
-    assert!(!hooks::building_shows(1, 1, 1, 5, 5));
-    assert!(!hooks::building_shows(0, 1, 1, 5, 4));
-    assert!(!hooks::building_shows(1, 0, 1, 5, 4));
-    assert!(!hooks::building_shows(1, 1, 0, 5, 4));
+    assert!(site::building_shows(1, 1, 3, 10_000_000, 9_999_999));
+    assert!(site::building_shows(1, 1, 1, 0, -1));
+    assert!(!site::building_shows(1, 1, 1, -1, 0));
+    assert!(!site::building_shows(1, 1, 1, 5, 5));
+    assert!(!site::building_shows(0, 1, 1, 5, 4));
+    assert!(!site::building_shows(1, 0, 1, 5, 4));
+    assert!(!site::building_shows(1, 1, 0, 5, 4));
 }
 
 #[test]

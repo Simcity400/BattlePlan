@@ -7,7 +7,7 @@ use dataset::log::{Birth, LogOut};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Shape, Stream, StreamDataset};
-use replay_data::rows::TableId;
+use replay_data::rows::{PoliticsCaptureCoverageRow, TableId};
 use widget_data::model::{Cell, CodecError, Reader, Writer};
 use widget_data::{Text, TextValue};
 
@@ -17,10 +17,11 @@ pub const COL_IDEOLOGY: usize = 2;
 
 pub const NO_COUNTRY: &str = "The government change names no country the recording links to a holder slot";
 pub const NO_IDEOLOGY: &str = "The new ruling ideology was not recorded";
+const PARTIAL: &str = "Some government changes may be missing because the recorder could only observe part of this hour";
 
 pub static GOVERNMENT_CHANGES: Descriptor = Descriptor {
     name: "politics.government-changes",
-    version: 3,
+    version: 4,
     title: "Government changes",
     shape: Shape::Log,
     key: "One occurrence for each government change the recording keeps in GovernmentChanges (each country's change sequence in each epoch), first witnessed in the stretch",
@@ -32,17 +33,19 @@ pub static GOVERNMENT_CHANGES: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "An hour whose GovernmentChanges table is not complete is dark and placed as a gap, so a recording without the table holds no change and says why; a country CountryLinks does not link, or a token LexicalTokens does not spell, is not recorded with its reason while the change is kept",
+    missing: "A gap marks each hour with incomplete government history. If PoliticsCaptureCoverage reports a gap, the log still shows the changes observed in that hour. Each change keeps its date even when the recording lacks the country link or the name of the new ideology.",
 };
 
 const CHANGES_AT: usize = 0;
 const LINKS_AT: usize = 1;
 const LEXICON_AT: usize = 2;
+const COVERAGE_AT: usize = 3;
 
-const INPUTS: [Input; 3] = [
+const INPUTS: [Input; 4] = [
     Input { table: TableId::GovernmentChanges, columns: &["epoch", "hour", "after_ideology"], keyed: false },
     Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
     LEXICON,
+    Input { table: TableId::PoliticsCaptureCoverage, columns: &["streams"], keyed: false },
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
@@ -71,6 +74,8 @@ struct GovernmentChanges {
     hour: usize,
     ideology: usize,
     slot: usize,
+    streams: usize,
+    covered: Option<bool>,
 }
 
 fn put_epochs(epochs: &Vec<u64>, w: &mut Writer) {
@@ -93,11 +98,31 @@ impl GovernmentChanges {
             hour: fold::column(TableId::GovernmentChanges, "hour"),
             ideology: fold::column(TableId::GovernmentChanges, "after_ideology"),
             slot: fold::column(TableId::CountryLinks, "canonical_slot"),
+            streams: fold::column(TableId::PoliticsCaptureCoverage, "streams"),
+            covered: None,
         }
     }
 
     fn scalars(&self) -> Vec<u8> {
         handover::bytes(|w| w.u64(self.next_id))
+    }
+
+    fn covered(&mut self, coverage: &In<'_>) -> bool {
+        if coverage.unrecorded() {
+            return true;
+        }
+        if !coverage.complete() {
+            return false;
+        }
+        if !coverage.quiet() || coverage.moved {
+            self.covered = None;
+        }
+        *self.covered.get_or_insert_with(|| {
+            let rows = coverage.rows();
+            !rows.is_empty() && rows.into_iter().all(|(slot, _)| {
+                coverage.number(self.streams, slot).is_some_and(|bits| bits & i64::from(PoliticsCaptureCoverageRow::GOVERNMENT) != 0)
+            })
+        })
     }
 
     fn country(&self, links: &In<'_>, raw: u32) -> (Cell, Option<u64>) {
@@ -144,12 +169,17 @@ impl Stream for GovernmentChanges {
         let changes = at.input(CHANGES_AT);
         let links = at.input(LINKS_AT);
         let tokens = at.input(LEXICON_AT);
+        let covered = self.covered(&at.input(COVERAGE_AT));
         self.lexicon.hour(&tokens);
         if !changes.complete() {
             self.out.dark(Dark::Blind(Arc::from(changes.refusal())));
             return;
         }
-        self.out.lit();
+        if covered {
+            self.out.lit();
+        } else {
+            self.out.dark(Dark::Blind(Arc::from(PARTIAL)));
+        }
         let listed = if changes.whole || changes.moved { changes.rows() } else { changes.touched() };
         for (row, key) in listed {
             if let Some(birth) = self.birth(&changes, &links, &tokens, row, key) {

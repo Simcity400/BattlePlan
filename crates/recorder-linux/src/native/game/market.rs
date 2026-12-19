@@ -1,4 +1,5 @@
 mod contracts;
+pub(in crate::native) mod events;
 mod leases;
 
 use super::{
@@ -11,8 +12,8 @@ use engine_native_memory::cpdx_array::Array;
 use engine_production::{cequipment_market_status as status, market_ledger as ledger};
 use engine_sites::Rva;
 use replay_data::rows::{
-    CountryMarketRow, MarketEquipment, MarketPool, MarketPriceLevel, MarketSubsidy, SharedMarketPool,
-    SharedMarketPriceLevels, SharedMarketSubsidies, TableId, TableRows,
+    CountryMarketRow, MarketEquipment, MarketPool, MarketPriceLevel, MarketSubsidy,
+    SharedMarketPool, SharedMarketPriceLevels, SharedMarketSubsidies, TableId, TableRows,
 };
 
 pub(super) const MANAGER: usize = 0x3e0;
@@ -83,6 +84,7 @@ impl Game {
             contracts.and_then(|contracts| self.market_terms(manager?, countries, &contracts)),
         );
         self.lend_lease(countries, links, hour, full, snapshot);
+        snapshot.market = Some(events::Census::read(self, state, snapshot));
     }
 
     fn market_country(&self, country: u32, pointer: usize) -> Result<CountryMarketRow> {
@@ -101,7 +103,10 @@ impl Game {
     fn market_pool(&self, pointer: usize) -> Result<SharedMarketPool> {
         let mut items = Vec::new();
         self.inventory(pointer, |_, variant, amount_raw| {
-            items.push(MarketEquipment { variant, amount_raw })
+            items.push(MarketEquipment {
+                variant,
+                amount_raw,
+            })
         })?;
         let allow_zero = self.field::<u8>(pointer, pool::ALLOW_ZERO)? != 0;
         Ok(MarketPool { allow_zero, items }.into())
@@ -137,7 +142,10 @@ impl Game {
                 0 => {
                     let targets = Array::from_header(entry.field(ledger::SUBSIDY_CONDITION)?, 4)
                         .ok_or("invalid native subsidy targets")?;
-                    (entries::<4, _>(self, targets, |item| item.field(0))?, Vec::new())
+                    (
+                        entries::<4, _>(self, targets, |item| item.field(0))?,
+                        Vec::new(),
+                    )
                 }
                 1 => {
                     let trigger = entry.pointer(ledger::SUBSIDY_CONDITION)?;
@@ -146,7 +154,10 @@ impl Game {
                         SCRIPTED_TRIGGER_TEMPLATE,
                         "native subsidy trigger type mismatch",
                     )?;
-                    (Vec::new(), self.text(trigger + ledger::SUBSIDY_TRIGGER_NAME)?)
+                    (
+                        Vec::new(),
+                        self.text(trigger + ledger::SUBSIDY_TRIGGER_NAME)?,
+                    )
                 }
                 _ => return Err("unsupported native subsidy condition"),
             };

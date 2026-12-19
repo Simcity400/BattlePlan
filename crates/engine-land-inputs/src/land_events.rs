@@ -18,6 +18,8 @@ use engine_native_parts::{
 };
 use engine_sites::Rva;
 
+pub const UNKNOWN_INTERVAL: &str = "land events before first sample/load/gap unknown";
+
 pub fn word_demand(memory: &impl Memory, base: usize, state: usize) -> Result<usize, &'static str> {
     let mut words = 0_usize;
     let mut add = |count| {

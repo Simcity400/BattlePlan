@@ -3,7 +3,7 @@ use super::{
     AGENCY, Array, Block, COUNTRY_AGENCY, CRYPTOLOGY, Country, Game, OPERATIVE, Recorded, Result,
     Rva, Snapshot, TableId, TableRows, country_slot,
 };
-use engine_executable::modifier_keys::CIVILIAN_FACTORY_USE;
+use engine_executable::modifier_keys::{AGENCY_UPGRADE_TIME, CIVILIAN_FACTORY_USE};
 use engine_native::{cfaction, cproduction_status, creference_registry};
 use engine_native_intelligence::{
     agency_upgrade_levels as levels, ccaptured_operative_reference as captured,
@@ -27,7 +27,6 @@ const BRANCH: Rva = Rva(0x43a9c58);
 const VALID: usize = 0x0c;
 const UPGRADE_BRANCH: usize = 0x240;
 const BRANCH_UPGRADES: usize = 0x38;
-const UPGRADE_TIME: u32 = 0x22b;
 const PROJECTS_CONSUMER: Rva = Rva(0x449b730);
 const FACTION_POINTER: usize = 0x2c8;
 const FACTION_UPGRADES: usize = 0x808;
@@ -241,10 +240,10 @@ impl Game {
         let registry = Modifiers::read(self)?;
         let [factory_use, time] = self.country_modifiers(
             country.pointer,
-            [CIVILIAN_FACTORY_USE, UPGRADE_TIME],
+            [CIVILIAN_FACTORY_USE, AGENCY_UPGRADE_TIME],
             [
                 registry.operands(self, CIVILIAN_FACTORY_USE, b"MODIFIER_CIVILIAN_FACTORY_USE")?,
-                registry.operands(self, UPGRADE_TIME, b"MODIFIER_AGENCY_UPGRADE_TIME")?,
+                registry.operands(self, AGENCY_UPGRADE_TIME, b"MODIFIER_AGENCY_UPGRADE_TIME")?,
             ],
         )?;
         let status = self.pointer(country.pointer, COUNTRY_PRODUCTION)?;

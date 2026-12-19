@@ -1,18 +1,11 @@
 use super::*;
 use collector_observers::country_input_changes::{self as changes, Changes};
+use engine_native::cequipment_variant::{ORGANISATION_CHANGE_FACTOR, design_cost_modifiers};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
-const COMMON_COST_FACTOR: u32 = 0x1d7;
-const AIR_COST_FACTOR: u32 = 0x1da;
-const TANK_COST_FACTOR: u32 = 0x1d9;
-const SHIP_COST_FACTOR: u32 = 0x1d8;
-const ORGANISATION_CHANGE_FACTOR: u32 = 0x269;
-const CONVERSION_SPEED_FACTOR: u32 = 0xdc;
-const REFIT_IC_FACTOR: u32 = 0x1d6;
-const AIR_EXPERIENCE_TRAINING_FACTOR: u32 = 0x73;
 pub(super) type Snapshot = Option<Arc<rows::TableRows>>;
 type Snapshots = (Snapshot, Snapshot);
 struct Demand {
@@ -662,8 +655,6 @@ impl Cache {
         let country = definition.identity.creator_link;
         let mut keys = std::mem::take(&mut self.spare_keys);
         keys.clear();
-        engine_allocation::reserve(&mut keys, 1).map_err(|_| "design context allocation failed")?;
-        keys.push(COMMON_COST_FACTOR);
         let currency = first_upgrade
             .map(|upgrade| {
                 immutable_key(
@@ -676,36 +667,10 @@ impl Cache {
             })
             .transpose()?
             .unwrap_or(0);
-        engine_allocation::reserve(&mut keys, 1).map_err(|_| "design context allocation failed")?;
-        keys.push(match currency {
-            1 => SHIP_COST_FACTOR,
-            2 => AIR_COST_FACTOR,
-            _ => TANK_COST_FACTOR,
-        });
-        let flags = definition.identity.classifier_flags;
-        engine_allocation::reserve(&mut keys, 1).map_err(|_| "design context allocation failed")?;
-        keys.push(if flags & engine_native::cequipment_type::SHIP_MASK != 0 {
-            REFIT_IC_FACTOR
-        } else {
-            CONVERSION_SPEED_FACTOR
-        });
-        let family = if flags & engine_native::cequipment_type::SHIP_MASK != 0 {
-            Some(SHIP_COST_FACTOR)
-        } else if flags & engine_native::cequipment_type::TANK_MASK != 0 {
-            Some(TANK_COST_FACTOR)
-        } else if flags & engine_native::cequipment_type::PLANE_MASK != 0 {
-            Some(AIR_COST_FACTOR)
-        } else {
-            None
-        };
-        if let Some(family) = family {
-            engine_allocation::reserve(&mut keys, 2)
-                .map_err(|_| "design context allocation failed")?;
-            keys.push(family);
-            if family == AIR_COST_FACTOR {
-                keys.push(AIR_EXPERIENCE_TRAINING_FACTOR);
-            }
-        }
+        let costs = design_cost_modifiers(currency, definition.identity.classifier_flags);
+        engine_allocation::reserve(&mut keys, costs.len())
+            .map_err(|_| "design context allocation failed")?;
+        keys.extend(costs.into_iter().flatten());
         let token = definition.identity.archetype_token;
         let key = immutable_key(
             memory,

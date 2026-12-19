@@ -1,4 +1,7 @@
-use super::{Array, Block, Country, GIVER_RESOURCES, Game, LEND_LEASE, RECEIVER, Result, Snapshot, TableId, TableRows};
+use super::{
+    Array, Block, Country, GIVER_RESOURCES, Game, LEND_LEASE, RECEIVER, Result, Snapshot, TableId,
+    TableRows,
+};
 use crate::native::game::resources::{COUNTRY_RESOURCES, RESOURCES};
 use engine_resources::{ccountry_resources, clend_lease_exchange as lease};
 use replay_data::rows::{LendLeaseAgreementRow, LendLeaseEquipmentRow};
@@ -14,7 +17,7 @@ const FUEL_DAILY: usize = 0x348;
 const FUEL_PERCENTAGE: usize = 0x350;
 const FUEL_SENT: usize = 0x358;
 const FUEL_SUNK: usize = 0x360;
-const LAST_FUEL_DELIVERED: usize = 0x368;
+pub(super) const LAST_FUEL_DELIVERED: usize = 0x368;
 
 impl Game {
     pub(super) fn lend_lease(
@@ -29,7 +32,10 @@ impl Game {
         snapshot.scheduled(TableId::LendLeaseEquipment, hour, full, || {
             let mut equipment = Vec::new();
             for (giver, row) in agreements.as_ref().map_err(|&reason| reason)? {
-                for (kind, pool) in [(lease::DELIVERED_KIND, &row.delivered), (lease::SUNK_KIND, &row.sunk)] {
+                for (kind, pool) in [
+                    (lease::DELIVERED_KIND, &row.delivered),
+                    (lease::SUNK_KIND, &row.sunk),
+                ] {
                     for item in &pool.items {
                         equipment.push(LendLeaseEquipmentRow {
                             giver: *giver,
@@ -42,24 +48,38 @@ impl Game {
                     }
                 }
             }
-            let key = |row: &LendLeaseEquipmentRow| (row.giver, row.exchange, row.kind, row.variant);
+            let key =
+                |row: &LendLeaseEquipmentRow| (row.giver, row.exchange, row.kind, row.variant);
             equipment.sort_unstable_by_key(key);
-            if equipment.windows(2).any(|pair| key(&pair[0]) == key(&pair[1])) {
+            if equipment
+                .windows(2)
+                .any(|pair| key(&pair[0]) == key(&pair[1]))
+            {
                 return Err("duplicate native lend-lease equipment");
             }
             Ok(TableRows::LendLeaseEquipment(equipment))
         });
         snapshot.record(
             TableId::LendLeaseAgreements,
-            agreements.map(|rows| TableRows::LendLeaseAgreements(rows.into_iter().map(|(_, row)| row).collect())),
+            agreements.map(|rows| {
+                TableRows::LendLeaseAgreements(rows.into_iter().map(|(_, row)| row).collect())
+            }),
         );
     }
 
-    fn lease_agreements(&self, countries: &[Country], links: Array) -> Result<Vec<(u32, LendLeaseAgreementRow)>> {
+    pub(super) fn lease_agreements(
+        &self,
+        countries: &[Country],
+        links: Array,
+    ) -> Result<Vec<(u32, LendLeaseAgreementRow)>> {
         let mut rows = Vec::new();
         for country in countries {
             let resources = self.pointer(country.pointer, RESOURCES)?;
-            self.check(resources, COUNTRY_RESOURCES, "native lease resources type mismatch")?;
+            self.check(
+                resources,
+                COUNTRY_RESOURCES,
+                "native lease resources type mismatch",
+            )?;
             let owner = self.field(resources, ccountry_resources::OWNER)?;
             if self.market_slot(links, owner)? != country.canonical_slot {
                 return Err("native lend-lease resources country mismatch");
@@ -70,9 +90,11 @@ impl Game {
                     return Err("native lend-lease exchange type mismatch");
                 }
                 let giver = body.pointer(GIVER_RESOURCES)?;
-                self.check(giver, COUNTRY_RESOURCES, "native lend-lease giver type mismatch")?;
+                if giver != resources {
+                    return Err("native outgoing lend-lease giver mismatch");
+                }
                 let row = LendLeaseAgreementRow {
-                    country: self.field(giver, ccountry_resources::OWNER)?,
+                    country: owner,
                     id: body.field(lease::HANDLE)?,
                     receiver: body.field(RECEIVER)?,
                     active_since: body.field(ACTIVE_SINCE)?,

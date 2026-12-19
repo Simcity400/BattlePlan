@@ -63,28 +63,12 @@ impl WipePlan {
                 combat::VTABLE_RVA
             },
         )?;
-        let attacker = field::<u64>(memory, parent, combat::ATTACKER)? as usize;
-        let defender = field::<u64>(memory, parent, combat::DEFENDER)? as usize;
-        let flag = field::<u8>(memory, combatant, side::IS_ATTACKER)?;
-        let opposite = match (combatant == attacker, combatant == defender, flag) {
-            (true, false, 1) => defender,
-            (false, true, 0) => attacker,
-            _ => return Err("combat wipe side discriminator differs"),
-        };
+        let opposite = opposite_side(memory, parent, combatant, side::IS_ATTACKER)?;
         identity(memory, base, opposite, expected_side)?;
-        if field::<u64>(memory, opposite, side::COMBAT)? != parent as u64 {
-            return Err("combat wipe opposite backlink differs");
-        }
         let state = read::<u64>(memory, module(base, cgame_state::SINGLETON_RVA)?)
             .ok_or("combat wipe game state unreadable")? as usize;
         let hour = field::<i32>(memory, state, cgame_state::CURRENT_HOUR)?;
-        let countries = Array::read(memory, address(opposite, COUNTRY_ARRAY)?, 4)
-            .ok_or("combat wipe countries invalid")?;
-        let killer = if countries.count == 0 {
-            null_country(memory, state)?
-        } else {
-            field::<u32>(memory, countries.data, 0)?
-        };
+        let killer = killer_country(memory, state, opposite)?;
         let province = field::<u64>(memory, army, cunit::LOCATION)? as usize;
         let destination = field::<u64>(memory, parent, combat::PROVINCE)? as usize;
         identity(memory, base, province, cprovince::VTABLE_RVA)?;
@@ -140,7 +124,36 @@ impl WipePlan {
     }
 }
 
-fn null_country(memory: &impl Memory, state: usize) -> Result<u32, &'static str> {
+pub fn opposite_side(
+    memory: &impl Memory,
+    parent: usize,
+    combatant: usize,
+    is_attacker: usize,
+) -> Result<usize, &'static str> {
+    let attacker = field::<u64>(memory, parent, combat::ATTACKER)? as usize;
+    let defender = field::<u64>(memory, parent, combat::DEFENDER)? as usize;
+    let flag = field::<u8>(memory, combatant, is_attacker)?;
+    let opposite = match (combatant == attacker, combatant == defender, flag) {
+        (true, false, 1) => defender,
+        (false, true, 0) => attacker,
+        _ => return Err("combat wipe side discriminator differs"),
+    };
+    if field::<u64>(memory, opposite, side::COMBAT)? != parent as u64 {
+        return Err("combat wipe opposite backlink differs");
+    }
+    Ok(opposite)
+}
+
+pub fn killer_country(
+    memory: &impl Memory,
+    state: usize,
+    opposite: usize,
+) -> Result<u32, &'static str> {
+    let countries = Array::read(memory, address(opposite, COUNTRY_ARRAY)?, 4)
+        .ok_or("combat wipe countries invalid")?;
+    if countries.count != 0 {
+        return field(memory, countries.data, 0);
+    }
     let links = Array::read(memory, address(state, cgame_state::COUNTRY_LINKS)?, 4)
         .ok_or("combat wipe null-country links invalid")?;
     for raw in 0..links.count {

@@ -112,6 +112,17 @@ pub enum TableView {
 }
 
 impl TableView {
+    pub fn with_omissions(rows: TableRows, missing: u64) -> Self {
+        if missing == 0 {
+            Self::Complete(rows)
+        } else {
+            Self::Truncated {
+                rows,
+                missing: u32::try_from(missing).unwrap_or(u32::MAX),
+            }
+        }
+    }
+
     pub fn is_not_selected(&self) -> bool {
         matches!(self, Self::Unavailable { reason } if reason == NOT_SELECTED)
     }
@@ -883,6 +894,13 @@ pub struct FrameInput {
 }
 
 impl FrameInput {
+    pub fn sampled_rows(&self, table: TableId) -> Option<&TableRows> {
+        match &self.tables[table.index()] {
+            TableInput::Sampled(TableView::Complete(rows)) => Some(rows),
+            _ => None,
+        }
+    }
+
     pub fn round_to_display(&mut self) {
         for table in &mut self.tables {
             table.round_to_display();

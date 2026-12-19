@@ -5,7 +5,7 @@ use crate::{
 };
 use engine_events::map_event_sites as site;
 use engine_native_memory::{Memory, memory::LiveMemory};
-use replay_data::{rows::MapEventFamily as Family, rows::MapEventFault as Fault};
+use replay_data::rows::{MapEventBuildingReason, MapEventFamily as Family, MapEventFault as Fault};
 use std::{
     cell::Cell,
     ops::Range,
@@ -446,10 +446,6 @@ unsafe extern "system-unwind" fn resistance_activity(
     result
 }
 
-pub fn building_shows(client: u8, text: u8, reason: u32, before: i64, after: i64) -> bool {
-    client != 0 && text != 0 && reason != 0 && after < before
-}
-
 unsafe extern "system-unwind" fn building_notification(
     building: usize,
     source: usize,
@@ -462,27 +458,21 @@ unsafe extern "system-unwind" fn building_notification(
     let mut call = Call::enter(Family::BuildingDamage);
     if enabled(Family::BuildingDamage) {
         let memory = unsafe { LiveMemory::new() };
-        let gate = (|| -> Result<Option<u8>, &'static str> {
-            if client as u8 == 0 || text as u8 == 0 || source == 0 {
-                return Ok(None);
-            }
-            let reason = engine_native_memory::read::<u32>(&memory, source)
-                .ok_or("map event building reason unreadable")?;
-            let after = site::level_health(&memory, building, level as u16 as i16)?;
-            if !building_shows(client as u8, text as u8, reason, before as i64, after) {
-                return Ok(None);
-            }
-            u8::try_from(reason)
-                .ok()
-                .filter(|reason| (1..=5).contains(reason))
-                .map(Some)
-                .ok_or("map event building reason unknown")
-        })();
+        let gate = site::building_reason(
+            &memory,
+            building,
+            source,
+            level as i16,
+            before as i64,
+            client as u8,
+            text as u8,
+        );
         match gate {
             Ok(Some(reason)) => record(Family::BuildingDamage, |memory, _, state| {
                 Ok(Event::Building {
                     building: site::building(memory, state, building)?,
-                    reason,
+                    reason: MapEventBuildingReason::from_native(reason)
+                        .ok_or("map event building reason unknown")? as u8,
                 })
             }),
             Ok(None) => {

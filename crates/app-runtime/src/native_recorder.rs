@@ -31,14 +31,18 @@ struct Options {
     target: PathBuf,
 }
 
+fn worker_command() -> Result<Command, Failure> {
+    const WORKER: &str = "battleplan-linux-recorder";
+    let worker = match std::env::var_os("BATTLEPLAN_RECORDER_DIR").filter(|path| !path.is_empty()) {
+        Some(dir) => PathBuf::from(dir).join(WORKER),
+        None => std::env::current_exe().map_err(failed)?.with_file_name(WORKER),
+    };
+    Ok(Command::new(worker))
+}
+
 impl Options {
     fn worker(&self, resume: bool) -> Result<Command, Failure> {
-        const WORKER: &str = "battleplan-linux-recorder";
-        let worker = match std::env::var_os("BATTLEPLAN_RECORDER_DIR").filter(|path| !path.is_empty()) {
-            Some(dir) => PathBuf::from(dir).join(WORKER),
-            None => std::env::current_exe().map_err(failed)?.with_file_name(WORKER),
-        };
-        let mut command = Command::new(worker);
+        let mut command = worker_command()?;
         command
             .arg("--out")
             .arg(&self.target)
@@ -157,11 +161,33 @@ fn status(target: &Path) -> Result<Value, Failure> {
     serde_json::from_slice(&bytes).map_err(failed)
 }
 
-fn stop(target: &Path, state: &Value, discard: bool) -> Result<(), Failure> {
+fn session_dir(target: &Path, state: &Value) -> Result<PathBuf, Failure> {
     let id = state["id"]
         .as_u64()
         .ok_or_else(|| failed("No current native recording"))?;
-    let session = target.join("sessions").join(id.to_string());
+    Ok(target.join("sessions").join(id.to_string()))
+}
+
+fn refresh(target: &Path) -> Result<Reply, Failure> {
+    let session = session_dir(target, &status(target)?)?;
+    recorder_replay::refresh::request(&session, || {
+        let current = status(target).map_err(|error| error.message)?;
+        if !matches!(current["state"].as_str(), Some("waiting" | "recording"))
+            || session_dir(target, &current).map_err(|error| error.message)? != session
+            || !active(target).map_err(|error| error.message)?
+            || session.join("stop").try_exists().map_err(|error| error.to_string())?
+            || session.join("discard").try_exists().map_err(|error| error.to_string())?
+        {
+            return Err("The native recorder is no longer accepting refresh requests.".into());
+        }
+        Ok(())
+    })
+    .map_err(failed)?;
+    Ok(Reply::ok(json!({"exitCode": 0})))
+}
+
+fn stop(target: &Path, state: &Value, discard: bool) -> Result<(), Failure> {
+    let session = session_dir(target, state)?;
     let directory = File::open(&session).map_err(failed)?;
     directory.lock().map_err(failed)?;
     let (request, opposite) = if discard {
@@ -239,6 +265,19 @@ pub(super) fn dev(tool: &str, args: &[OsString]) -> Result<Option<Reply>, Failur
             ));
         }
     }
+    if tool == "oracle" {
+        let mut command = worker_command()?;
+        let (game, user) = agent::resolved_install_dirs(None);
+        for (key, dir) in [("BATTLEPLAN_GAME_DIR", game), ("BATTLEPLAN_USER_DIR", user)] {
+            if !dir.as_os_str().is_empty() && std::env::var_os(key).is_none_or(|path| path.is_empty()) {
+                command.env(key, dir);
+            }
+        }
+        if std::env::var_os("BATTLEPLAN_CACHE").is_none_or(|path| path.is_empty()) {
+            command.env("BATTLEPLAN_CACHE", platform::process().cache().map_err(failed)?);
+        }
+        return Err(failed(command.arg(tool).args(args).exec()));
+    }
     let Some(target) = path(args, "--out") else {
         return Ok(None);
     };
@@ -249,10 +288,7 @@ pub(super) fn dev(tool: &str, args: &[OsString]) -> Result<Option<Reply>, Failur
         return finalize(&session, &target, args).map(Some);
     }
     if tool == "refresh" && active(&target)? {
-        return Err(Failure::unavailable(
-            "recorder.restartRequired",
-            "Native HOI4 loads its content at launch. Restart the game through the recorder to change the mod stack.",
-        ));
+        return refresh(&target).map(Some);
     }
     if tool == "detach" && active(&target)? {
         let state = status(&target)?;

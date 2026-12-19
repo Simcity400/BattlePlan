@@ -101,7 +101,7 @@ impl<'a, M: Memory> Reader<'a, M> {
         self.countries.resolve(raw)
     }
 
-    pub(crate) fn canonical_slot(&self, raw: u32) -> Result<Option<u32>, &'static str> {
+    pub fn canonical_slot(&self, raw: u32) -> Result<Option<u32>, &'static str> {
         if raw == 0 {
             return Ok(Some(0));
         }

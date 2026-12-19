@@ -369,7 +369,7 @@ unsafe extern "system" fn post(context: *mut CallContext) {
                 &observation.snapshot,
             )?;
             let amount =
-                validate_delta(&change, observation.snapshot.family_base, observation.count)?;
+                native::validate_delta(&change, observation.snapshot.family_base, observation.count)?;
             Ok((amount != 0).then_some(Entry {
                 id: 0,
                 game_hour: observation.hour,
@@ -394,19 +394,6 @@ unsafe extern "system" fn post(context: *mut CallContext) {
         }
     }
     LEDGER.leave();
-}
-fn validate_delta(change: &native::Change, family: u32, count: i32) -> Result<i64, &'static str> {
-    native::selected_indices(family, change.cause)?;
-    let amount = i64::from(count) * 100000;
-    let expected = if change.cause == 0 {
-        amount * 2
-    } else {
-        amount
-    };
-    if change.fields != [expected; 2] {
-        return Err("air loss counters saturated or changed outside selected fields");
-    }
-    Ok(amount)
 }
 pub struct Hooks {
     hooks: Vec<Hook>,

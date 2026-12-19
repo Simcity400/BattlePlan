@@ -7,8 +7,8 @@ use crate::native::game::{
     cores::words,
     equipment::entries,
     land::{
-        Army, DIVISION_TEMPLATE, carmy, cunit, movement, speed::reserve::Reinforcement, status::Name, template,
-        templates,
+        Army, DIVISION_TEMPLATE, carmy, cunit, movement, speed::reserve::Reinforcement,
+        status::Name, template, templates,
     },
     modifiers::{COUNTRY_MODIFIERS, FEATURE_FLAGS, Modifiers},
 };
@@ -20,8 +20,9 @@ use engine_native::{
 use engine_native_land::division_combat_inputs as combat;
 use engine_native_memory::modifier_cache::Value as Modifier;
 use replay_data::rows::{
-    LandCombatDivisionRow, LandCombatExileInputs, LandCombatMemberValues, LandDivisionContext, LandDivisionModifier,
-    LandDivisionWidthTerm, Recorded::Value, ReserveModifierTreeRow, TableRows, printed_tree,
+    LandCombatDivisionRow, LandCombatExileInputs, LandCombatMemberValues, LandDivisionContext,
+    LandDivisionModifier, LandDivisionWidthTerm, Recorded::Value, ReserveModifierTreeRow,
+    TableRows, printed_tree,
 };
 use std::collections::BTreeMap;
 
@@ -80,7 +81,10 @@ pub(super) fn capture(
     }
     let flags = game.field(game.site(FEATURE_FLAGS)?, 0)?;
     for battle in battles {
-        for (index, roster) in [&battle.row.attackers, &battle.row.defenders].into_iter().enumerate() {
+        for (index, roster) in [&battle.row.attackers, &battle.row.defenders]
+            .into_iter()
+            .enumerate()
+        {
             let units = battle.units(game, index)?;
             let [committed, reserves] = roles(game, battle.sides[index], &units)?;
             for (ordinal, (pointer, &division)) in units.into_iter().zip(roster).enumerate() {
@@ -98,7 +102,8 @@ pub(super) fn capture(
                 let stats = game.division_stats(&body)?;
                 let panel = movement::panel(division, &stats)?;
                 let (_, movement_stats) = game.division_adjusters(&stats)?;
-                let (naming, _) = Name::read(game, body.pointer(NAME_GROUP_MEMBER)?)?.operands(game)?;
+                let (naming, _) =
+                    Name::read(game, body.pointer(NAME_GROUP_MEMBER)?)?.operands(game)?;
                 let own = LandCombatMemberValues::joined_of(
                     &|index| panel.panel_stats[index],
                     &Value(Some(naming)),
@@ -109,7 +114,8 @@ pub(super) fn capture(
                 .ok_or("native combat division panel inputs missing")?;
                 let location = body.pointer(cunit::LOCATION)?;
                 let template = body.pointer(carmy::STANDARD_TEMPLATE)?;
-                let handle = game.reference(template, DIVISION_TEMPLATE, template::REFERENCE_TYPE)?;
+                let handle =
+                    game.reference(template, DIVISION_TEMPLATE, template::REFERENCE_TYPE)?;
                 let width_terms = if template == 0 {
                     Vec::new()
                 } else {
@@ -144,19 +150,31 @@ pub(super) fn capture(
                     leader_modifiers = Some(accumulator);
                     context.leader_modifiers = terms(game, accumulator)?;
                     if role == 2 {
-                        reserve_sources
-                            .sources
-                            .insert((context.leader_modifier_kind, commander), (accumulator, Some(leader)));
+                        reserve_sources.sources.insert(
+                            (context.leader_modifier_kind, commander),
+                            (accumulator, Some(leader)),
+                        );
                     }
                 }
                 let reinforcement_speed = if role == 2 {
                     reinforcement
                         .get_or_insert_with(|| {
-                            Reinforcement::new(game, state, provinces, country_roster, modifiers, flags)
+                            Reinforcement::new(
+                                game,
+                                state,
+                                provinces,
+                                country_roster,
+                                modifiers,
+                                flags,
+                            )
                         })
                         .as_mut()
                         .ok()
-                        .and_then(|inputs| inputs.share(&body, &stats, own.base_speed, leader_modifiers).ok())
+                        .and_then(|inputs| {
+                            inputs
+                                .share(&body, &stats, own.base_speed, leader_modifiers)
+                                .ok()
+                        })
                 } else {
                     None
                 };
@@ -193,7 +211,12 @@ pub(super) fn capture(
 
 fn terms(game: &Game, accumulator: usize) -> Result<[LandDivisionModifier; 3]> {
     let mut values = [Modifier::default(); 3];
-    modifier_accumulator::lookup_many_at(game, accumulator, &combat::CONTEXT_MODIFIER_KEYS, &mut values)?;
+    modifier_accumulator::lookup_many_at(
+        game,
+        accumulator,
+        &combat::CONTEXT_MODIFIER_KEYS,
+        &mut values,
+    )?;
     Ok(values.map(|value| LandDivisionModifier {
         raw: value.raw,
         present: u8::from(value.present),
@@ -201,10 +224,18 @@ fn terms(game: &Game, accumulator: usize) -> Result<[LandDivisionModifier; 3]> {
 }
 
 fn widths(game: &Game, pointer: usize) -> Result<Vec<LandDivisionWidthTerm>> {
-    let list = game.array(pointer, template::SUBUNIT_COUNTS, template::SUBUNIT_COUNT_STRIDE)?;
+    let list = game.array(
+        pointer,
+        template::SUBUNIT_COUNTS,
+        template::SUBUNIT_COUNT_STRIDE,
+    )?;
     entries::<{ template::SUBUNIT_COUNT_STRIDE }, _>(game, list, |entry| {
         let definition = entry.pointer(0)?;
-        game.check(definition, SUBUNIT, "native land combat width subunit mismatch")?;
+        game.check(
+            definition,
+            SUBUNIT,
+            "native land combat width subunit mismatch",
+        )?;
         Ok(LandDivisionWidthTerm {
             subunit: game.field(definition, 8)?,
             count: entry.field(8)?,
@@ -225,7 +256,11 @@ fn exile(
     }
     let country = game.field::<i32>(template, combat::TEMPLATE_COUNTRY)?;
     let country_fallback = game.field::<i32>(template, combat::TEMPLATE_COUNTRY_FALLBACK)?;
-    let owner = if country >= 1 { country } else { country_fallback };
+    let owner = if country >= 1 {
+        country
+    } else {
+        country_fallback
+    };
     let state = game.pointer(location, super::super::PROVINCE_STATE)?;
     let diplomacy = game.diplomacy(countries.resolve(game, owner as u32)?)?;
     Ok(Some(LandCombatExileInputs {

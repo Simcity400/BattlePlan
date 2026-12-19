@@ -113,6 +113,64 @@ impl Fixture {
 }
 
 #[test]
+fn compact_delta_checks_clamps_double_writes_and_other_selected_changes() {
+    let change = Change {
+        country: 4999,
+        region: 701,
+        enemy: 0,
+        cause: 1,
+        fields: [100000; 2],
+        daily_slot: 29,
+    };
+    assert_eq!(validate_delta(&change, 30, 1), Ok(100000));
+    assert!(
+        validate_delta(
+            &Change {
+                fields: [7, 100000],
+                ..change
+            },
+            30,
+            1
+        )
+        .is_err()
+    );
+    assert_eq!(
+        validate_delta(
+            &Change {
+                cause: 0,
+                fields: [200000; 2],
+                ..change
+            },
+            30,
+            1
+        ),
+        Ok(100000)
+    );
+    assert_eq!(
+        validate_delta(
+            &Change {
+                fields: [-100000; 2],
+                ..change
+            },
+            30,
+            -1
+        ),
+        Ok(-100000)
+    );
+    assert!(
+        validate_delta(
+            &Change {
+                cause: i32::MAX,
+                ..change
+            },
+            30,
+            1
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn air_loss_snapshot_reads_selected_scout_words_aliases_and_clamp_effects() {
     let mut f = Fixture::new();
     for index in 0..FIELD_COUNT {
@@ -134,6 +192,41 @@ fn air_loss_snapshot_reads_selected_scout_words_aliases_and_clamp_effects() {
     assert_eq!(change.fields[0], 7);
     assert_eq!(change.fields[1], 100_000);
     assert_eq!(change.fields.iter().filter(|&&value| value != 0).count(), 2);
+}
+
+#[test]
+fn the_in_writer_and_outer_observers_agree_on_both_counters() {
+    const SINGLETON: usize = 0x10900;
+    let mut f = Fixture::new();
+    f.pointer(SINGLETON, GAME);
+    let outer = f.before(1, 1);
+    f.pointer(HISTORY, 0x30000);
+    f.pointer(WINDOW, 0x31000);
+    let inner = before_located(
+        &f.memory(),
+        AIR,
+        23,
+        1,
+        1,
+        71,
+        || Ok(2),
+        |site| match site {
+            cloop_history::VTABLE_RVA => Some(0x30000),
+            loop_history_window::VTABLE_RVA => Some(0x31000),
+            _ => None,
+        },
+    )
+    .unwrap();
+    assert_eq!(outer, inner);
+    f.value(71, 100_000);
+    f.value(72, 100_000);
+    let expected = after_checked(&f.memory(), BASE, SINGLETON, GAME, &outer).unwrap();
+    let observed = after_record(&f.memory(), SINGLETON, GAME, &inner, RECORD).unwrap();
+    assert_eq!(observed, expected);
+    assert_eq!(validate_delta(&observed, inner.family_base, 1), Ok(100_000));
+    assert!(after_record(&f.memory(), SINGLETON, GAME, &inner, VALUES).is_err());
+    f.pointer(RECORD + loop_history_record_fields::VALUES, VALUES + 8);
+    assert!(after_record(&f.memory(), SINGLETON, GAME, &inner, RECORD).is_err());
 }
 
 #[test]
@@ -202,6 +295,7 @@ fn opponent_reads_the_opposite_native_signed_tag_word() {
 
 #[test]
 fn air_loss_current_cursor_layout_and_short_fields_are_guarded() {
+    let locate = |site| engine_sites::at(BASE, site);
     let mut f = Fixture::new();
     f.u32(WINDOW + loop_history_window::CURRENT_SLOT, 0);
     f.bytes(WINDOW + loop_history_window::WRAPPED, &[0]);
@@ -233,14 +327,14 @@ fn air_loss_current_cursor_layout_and_short_fields_are_guarded() {
     for (address, bytes) in corruptions {
         let mut broken = Fixture::new();
         broken.bytes(address, &bytes);
-        assert!(current(&broken.memory(), BASE, HISTORY, 30, 1).is_err());
+        assert!(current(&broken.memory(), locate, HISTORY, 30, 1).is_err());
     }
     let memory = SliceMemory {
         base: GAME,
         bytes: &f.0[..VALUES - GAME + 32 * 8 - 1],
     };
     assert!(matches!(
-        current(&memory, BASE, HISTORY, 30, 1),
+        current(&memory, locate, HISTORY, 30, 1),
         Err("air loss selected field unreadable")
     ));
 }

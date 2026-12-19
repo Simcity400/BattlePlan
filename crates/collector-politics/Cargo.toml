@@ -16,18 +16,20 @@ default = ["politics_capture"]
 politics_capture = []
 
 [dependencies]
-engine-native-parts.workspace = true
 engine-native-memory.workspace = true
-engine-sites.workspace = true
 engine-allocation.workspace = true
-engine-decisions.workspace = true
 engine-events.workspace = true
+replay-data.workspace = true
+replay-frame = { workspace = true, features = ["capture"] }
+
+[target.'cfg(windows)'.dependencies]
+engine-native-parts.workspace = true
+engine-sites.workspace = true
+engine-decisions.workspace = true
 engine-focus.workspace = true
 engine-land-inputs.workspace = true
 engine-native.workspace = true
 engine-production.workspace = true
-replay-data.workspace = true
-replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
 collector-extended-support.workspace = true
 collector-hooks.workspace = true
@@ -38,7 +40,7 @@ collector-status.workspace = true
 collector-timing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Diagnostics_Debug", "Win32_System_Memory", "Win32_System_Threading"] }
 
-[dev-dependencies]
+[target.'cfg(windows)'.dev-dependencies]
 engine-native-politics = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 collector-test-support.workspace = true

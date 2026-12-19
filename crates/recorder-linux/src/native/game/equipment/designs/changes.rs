@@ -1,11 +1,12 @@
 use super::{
-    BASELINE, DesignHistory, DesignOrganisationLivenessRow, HOURLY, Snapshot, TableId, TableRows, VariantDefinitionRow,
-    VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
+    BASELINE, CaptureHour, DesignHistory, DesignOrganisationLivenessRow, HOURLY, Snapshot, TableId,
+    TableRows, VariantDefinitionRow, VariantModuleRow, VariantStatsRow, VariantUpgradeRow,
 };
 use replay_data::{
     cadence,
     rows::{
-        VariantChangeRow, VariantOrganisationChange, VariantSnapshot, VariantSnapshotModule, VariantSnapshotUpgrade,
+        VariantChangeRow, VariantOrganisationChange, VariantSnapshot, VariantSnapshotModule,
+        VariantSnapshotUpgrade,
     },
 };
 
@@ -53,9 +54,11 @@ impl DesignHistory {
             .iter()
             .zip(&self.stats)
             .map(move |(definition, stats)| {
-                let (installed, rest) = modules.split_at(modules.partition_point(|row| row.variant == definition.id));
+                let (installed, rest) =
+                    modules.split_at(modules.partition_point(|row| row.variant == definition.id));
                 modules = rest;
-                let (levels, rest) = upgrades.split_at(upgrades.partition_point(|row| row.variant == definition.id));
+                let (levels, rest) =
+                    upgrades.split_at(upgrades.partition_point(|row| row.variant == definition.id));
                 upgrades = rest;
                 Design {
                     definition,
@@ -66,7 +69,6 @@ impl DesignHistory {
             })
     }
 
-    // Compare consecutive observed hours only. A gap, new branch or unreadable roster starts a fresh baseline.
     fn changes(&self, previous: &Self, hour: i32) -> Vec<VariantChangeRow> {
         let mut rows = Vec::new();
         let mut prior = previous.designs().peekable();
@@ -103,9 +105,13 @@ impl DesignHistory {
         rows
     }
 
-    pub(super) fn publish(mut self, hour: i32, previous: Option<&Self>, snapshot: &mut Snapshot) {
+    pub(super) fn publish(mut self, capture: CaptureHour<'_>, snapshot: &mut Snapshot) {
+        let hour = capture.hour;
+        let previous = capture
+            .previous
+            .and_then(|history| history.designs.as_ref());
         let changes = previous.map_or_else(Vec::new, |old| self.changes(old, hour));
-        let baseline = previous.is_none() || !changes.is_empty();
+        let baseline = capture.full || previous.is_none() || !changes.is_empty();
         if cadence::should_walk(TableId::VariantDefinitions, hour, baseline) {
             snapshot.group(
                 BASELINE,

@@ -2734,7 +2734,7 @@ typed_codec!(LandCombatSideRow, 64, |row| row.combat as u128,
 |key| Self { combat: key as u64, ..Default::default() },
 { 0 => (indicator): U8, 1 => (flags): Opaque, 2 => (attacker_primary): U32List, 3 => (attacker_secondary): U32List, 4 => (defender_primary): U32List, 5 => (defender_secondary): U32List }, |_row| Ok(()));
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CombatEngagementRefreshRow {
     pub kind: u8,
     pub target: u64,
@@ -2751,6 +2751,54 @@ impl CombatEngagementRefreshRow {
     pub const TRIGGER_RECORDED: u8 = 1;
     pub const TRIGGER_UNITS: u8 = 2;
     pub const TRIGGER_CACHE_WRITE: u8 = 4;
+
+    pub fn local_viewer(country: u32, observer: u32) -> u32 {
+        [country, observer]
+            .into_iter()
+            .find(|&id| (id as i32) > 0)
+            .unwrap_or(0)
+    }
+
+    pub fn controller_change(target: u32) -> Option<Self> {
+        ((target as i32) > 0).then_some(Self {
+            kind: Self::CONTROLLER_TARGET,
+            target: u64::from(target),
+            triggers: Self::TRIGGER_RECORDED,
+            ..Self::default()
+        })
+    }
+
+    pub fn all_sides(viewer: u32) -> Self {
+        Self {
+            kind: Self::LOCAL_ALL_SIDES,
+            target: u64::from(viewer),
+            triggers: Self::TRIGGER_RECORDED,
+            ..Self::default()
+        }
+    }
+
+    pub fn viewer_change(before: u32, after: u32) -> Option<Self> {
+        (before != after).then_some(Self {
+            triggers: Self::TRIGGER_RECORDED | Self::TRIGGER_CACHE_WRITE,
+            ..Self::all_sides(Self::local_viewer(after, 0))
+        })
+    }
+
+    pub fn merge_hour(rows: &mut Vec<Self>) -> Result<(), &'static str> {
+        for row in rows.iter() {
+            row.check_selected_fields(u64::MAX)
+                .map_err(|_| "combat engagement refresh entry invalid")?;
+        }
+        rows.sort_unstable_by_key(RowCodec::key);
+        rows.dedup_by(|next, kept| {
+            if next.key() != kept.key() {
+                return false;
+            }
+            kept.triggers |= next.triggers;
+            true
+        });
+        Ok(())
+    }
 }
 
 typed_codec!(
@@ -3050,6 +3098,7 @@ mod combat_engagement_refresh_tests {
             },
         ] {
             assert!(bad.check_selected_fields(1).is_err(), "{bad:?}");
+            assert!(CombatEngagementRefreshRow::merge_hour(&mut vec![bad]).is_err(), "{bad:?}");
         }
         for good in [
             CombatEngagementRefreshRow {

@@ -1,6 +1,8 @@
+use engine_executable::modifier_keys as keys;
 use engine_native_memory::{
     Memory, cpdx_array::Array,
     memory::{RecordField, RecordLayout, RecordSources},
+    modifier_cache::Value,
     read, read_slice,
 };
 use engine_native::{
@@ -9,8 +11,28 @@ use engine_native::{
     cgame_state,
     cprovince,
     cstate,
+    equipment_entry,
+    equipment_variant_identity,
+    modifier_accumulator,
 };
-use engine_native::equipment_entry;
+pub const ARMY_CATEGORY_MASK: u32 = 2;
+pub const PANEL_CONTEXT_KEYS: [u32; 10] = [
+    keys::ATTRITION,
+    keys::UNIT_UPKEEP_ATTRITION_FACTOR,
+    keys::HEAT_ATTRITION_FACTOR,
+    keys::WINTER_ATTRITION_FACTOR,
+    keys::ARMY_SPEED_FACTOR,
+    keys::ARMY_ARMOR_SPEED_FACTOR,
+    keys::ARMY_ATTACK_SPEED_FACTOR,
+    keys::OUT_OF_SUPPLY_FACTOR,
+    keys::SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR,
+    keys::COMBAT_WIDTH_FACTOR,
+];
+pub const STATE_ATTRITION_KEYS: [u32; 3] = [
+    keys::ATTRITION,
+    keys::ATTRITION_FOR_CONTROLLER,
+    keys::ENEMY_ATTRITION,
+];
 pub const VARIANT_TERRAIN_ATTRITION: usize = engine_native::cequipment_variant::TERRAIN_ATTRITION;
 const VARIANT_HEADER_FIELDS: [RecordField; 1] = [RecordField {
     source_offset: 0,
@@ -24,14 +46,33 @@ pub fn held_variants(
     memory: &impl Memory,
     base: usize,
     seed: &DivisionSeed,
-    mut visit: impl FnMut(equipment_entry::Row) -> Result<(), &'static str>,
+    visit: impl FnMut(equipment_entry::Row) -> Result<(), &'static str>,
 ) -> Result<u32, &'static str> {
     let pool = seed
         .pointer
         .checked_add(carmy::EQUIPMENT_POOL)
         .ok_or("attrition membership pool overflow")?;
     let entries = cequipment_variant_pool::entries(memory, base, pool)?;
-    let expected = engine_sites::at(base, engine_native::equipment_variant_identity::VTABLE_RVA);
+    let expected = engine_sites::at(base, equipment_variant_identity::VTABLE_RVA)
+        .ok_or("variant module address overflow");
+    held_variants_in(memory, entries, expected, visit)
+}
+
+fn read_variant_handle(
+    memory: &impl Memory,
+    expected: usize,
+    pointer: usize,
+) -> Result<u64, &'static str> {
+    let header = read(memory, pointer).ok_or("variant identity unreadable")?;
+    equipment_variant_identity::identity_header(expected, header)
+}
+
+pub fn held_variants_in(
+    memory: &impl Memory,
+    entries: Array,
+    expected: Result<usize, &'static str>,
+    mut visit: impl FnMut(equipment_entry::Row) -> Result<(), &'static str>,
+) -> Result<u32, &'static str> {
     const BATCH: usize = 64;
     let mut raw = [0u8; BATCH * 16];
     let mut pointers = [0usize; BATCH];
@@ -55,7 +96,7 @@ pub fn held_variants(
                 let amount_raw = i64::from_le_bytes(entry[8..].try_into().unwrap());
                 if amount_raw != 0 {
                     let variant_pointer = u64::from_le_bytes(entry[..8].try_into().unwrap()) as usize;
-                    let variant_handle = engine_native::equipment_variant_identity::identity(memory, base, variant_pointer)?;
+                    let variant_handle = read_variant_handle(memory, expected?, variant_pointer)?;
                     visit(equipment_entry::Row {
                         source_ordinal: ordinal,
                         variant_handle,
@@ -78,7 +119,7 @@ pub fn held_variants(
             }
         }
         if live != 0 {
-            let expected = expected.ok_or("variant module address overflow")?;
+            let expected = expected?;
             let copied = memory.copy_records(
                 RecordSources::Pointers(&pointers[..live]),
                 &VARIANT_HEADER_LAYOUT,
@@ -86,16 +127,12 @@ pub fn held_variants(
             );
             for slot in 0..live {
                 let variant_handle = if slot < copied {
-                    engine_native::equipment_variant_identity::identity_from_header(
+                    equipment_variant_identity::identity_from_header(
                         expected,
                         headers[slot * 16..slot * 16 + 16].try_into().unwrap(),
                     )?
                 } else {
-                    engine_native::equipment_variant_identity::identity(
-                        memory,
-                        base,
-                        pointers[slot],
-                    )?
+                    read_variant_handle(memory, expected, pointers[slot])?
                 };
                 visit(equipment_entry::Row {
                     source_ordinal: ordinals[slot],
@@ -114,9 +151,21 @@ pub fn terrain(
     base: usize,
     pointer: usize,
     handle: u64,
+    visit: impl FnMut(u32, i64) -> Result<(), &'static str>,
+) -> Result<u32, &'static str> {
+    let expected = engine_sites::at(base, equipment_variant_identity::VTABLE_RVA)
+        .ok_or("variant module address overflow")?;
+    terrain_at(memory, expected, pointer, handle, visit)
+}
+
+pub fn terrain_at(
+    memory: &impl Memory,
+    expected: usize,
+    pointer: usize,
+    handle: u64,
     mut visit: impl FnMut(u32, i64) -> Result<(), &'static str>,
 ) -> Result<u32, &'static str> {
-    if engine_native::equipment_variant_identity::identity(memory, base, pointer)? != handle {
+    if read_variant_handle(memory, expected, pointer)? != handle {
         return Err("attrition variant identity changed");
     }
     let array = Array::read(
@@ -158,6 +207,45 @@ pub fn terrain(
     }
     Ok(array.count)
 }
+
+pub fn state_attrition(
+    memory: &impl Memory,
+    root: Result<usize, &'static str>,
+    effective: impl Fn(u32, i64) -> Result<i64, &'static str>,
+) -> [Result<i64, &'static str>; STATE_ATTRITION_KEYS.len()] {
+    let mut snapshot = None;
+    let mut values = [Err("state attrition unavailable"); STATE_ATTRITION_KEYS.len()];
+    for (index, &key) in STATE_ATTRITION_KEYS.iter().enumerate() {
+        values[index] = root.and_then(|root| {
+            let value = match memory.modifier_accumulator_value(root, key) {
+                Some(value) => value?,
+                None => {
+                    let values = *snapshot.get_or_insert_with(|| {
+                        let mut raw = [Value::default(); STATE_ATTRITION_KEYS.len()];
+                        modifier_accumulator::lookup_many_at(
+                            memory,
+                            root,
+                            &STATE_ATTRITION_KEYS,
+                            &mut raw,
+                        )
+                        .map(|()| raw)
+                    });
+                    values?[index]
+                }
+            };
+            if value.present {
+                effective(key, value.raw)
+            } else {
+                Ok(0)
+            }
+        });
+        if values[index].is_err() {
+            break;
+        }
+    }
+    values
+}
+
 pub fn selected_province(
     memory: &impl Memory,
     game_state: usize,

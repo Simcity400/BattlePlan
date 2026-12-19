@@ -4,9 +4,7 @@ use engine_allocation as allocation;
 use engine_native_memory::{Memory, modifier_cache::Value};
 use engine_native::ccountry;
 use engine_native::{modifier_accumulator, modifier_definition::Operands};
-const SUBJECT_GAIN: u32 = 0x288;
-const POPULATION_GROWTH: u32 = 0x48;
-const KEYS: [u32; 2] = [SUBJECT_GAIN, POPULATION_GROWTH];
+use engine_native::cfaction_member_status::SUBJECT_MODIFIERS as KEYS;
 type Certificate = (u64, u64);
 type Raw = [Result<Value, &'static str>; 2];
 type Signature = Option<(u32, u32, u32)>;
@@ -162,7 +160,7 @@ impl Store {
                 self.ready = false;
                 continue;
             };
-            let next = (|| {
+            let [population_growth, contribution_subject_gain] = (|| {
                 if !demand_ok || before.is_none() || !demanded_account(&self.demanded, account) {
                     return [None; 2];
                 }
@@ -201,10 +199,10 @@ impl Store {
                     }
                 })
             })();
-            changed |= account.contribution_subject_gain != next[0]
-                || account.population_growth != next[1];
-            account.contribution_subject_gain = next[0];
-            account.population_growth = next[1];
+            changed |= account.contribution_subject_gain != contribution_subject_gain
+                || account.population_growth != population_growth;
+            account.contribution_subject_gain = contribution_subject_gain;
+            account.population_growth = population_growth;
         }
         self.quiet = before.filter(|_| before == changes::accumulator_quiet());
         if self.quiet.is_none() {

@@ -1,3 +1,4 @@
+use engine_reference_values::modifier_keys as key;
 
 pub const IMPLEMENTATION: usize = 0x10;
 pub const VARIANT: usize = 0x18;
@@ -9,6 +10,47 @@ pub const BOOST_IDEOLOGY: u32 = 5;
 pub const CONTROL_TRADE: u32 = 6;
 pub const DIPLOMATIC_PRESSURE: u32 = 7;
 pub const PROPAGANDA: u32 = 8;
+
+pub type EffectModifier = (u32, &'static [u8]);
+
+pub fn effect_modifiers(variant: u32) -> Result<&'static [EffectModifier], &'static str> {
+    Ok(match variant {
+        BUILD_NETWORK => &[
+            (key::INTEL_NETWORK_GAIN, b"MODIFIER_INTEL_NETWORK_GAIN"),
+            (
+                key::INTEL_NETWORK_GAIN_FACTOR,
+                b"MODIFIER_INTEL_NETWORK_GAIN_FACTOR",
+            ),
+        ],
+        QUIET_NETWORK => &[],
+        COUNTER_INTELLIGENCE => &[(
+            key::INTELLIGENCE_AGENCY_DEFENSE,
+            b"MODIFIER_INTELLIGENCE_AGENCY_DEFENSE",
+        )],
+        ROOT_OUT_RESISTANCE => &[(
+            key::ROOT_OUT_RESISTANCE_EFFECTIVENESS_FACTOR,
+            b"MODIFIER_ROOT_OUT_RESISTANCE_EFFECTIVENESS_FACTOR",
+        )],
+        BOOST_IDEOLOGY => &[(
+            key::BOOST_IDEOLOGY_MISSION_FACTOR,
+            b"MODIFIER_BOOST_IDEOLOGY_MISSION_FACTOR",
+        )],
+        CONTROL_TRADE => &[(
+            key::CONTROL_TRADE_MISSION_FACTOR,
+            b"MODIFIER_CONTROL_TRADE_MISSION_FACTOR",
+        )],
+        DIPLOMATIC_PRESSURE => &[(
+            key::DIPLOMATIC_PRESSURE_MISSION_FACTOR,
+            b"MODIFIER_DIPLOMATIC_PRESSURE_MISSION_FACTOR",
+        )],
+        PROPAGANDA => &[(
+            key::PROPAGANDA_MISSION_FACTOR,
+            b"MODIFIER_PROPAGANDA_MISSION_FACTOR",
+        )],
+        _ => return Err("operative effect variant unsupported"),
+    })
+}
+
 pub const fn targets_state(variant: u32) -> bool {
     matches!(
         variant,

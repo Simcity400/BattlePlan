@@ -2,7 +2,8 @@ use super::super::{STATE, cores::words, naval::SHIP, ordered};
 use super::{Block, Game, Result, Rva, TableRows};
 use engine_native_parts::peace_conference_layout::REFERENCE;
 use replay_data::rows::{
-    PeaceConferenceRow, PeaceSettlementRow, SettledPeaceAction, SettledPeaceSubject, SettledPeaceTransfer,
+    PeaceConferenceRow, PeaceSettlementRow, SettledPeaceAction, SettledPeaceSubject,
+    SettledPeaceTransfer,
 };
 
 const MANAGER: Rva = Rva(0x43ab220);
@@ -59,7 +60,11 @@ const AUTOMATIC_STATES: usize = 0x188;
 impl Game {
     fn conference_roster(&self, state: usize) -> Result<Vec<usize>> {
         let manager = state + CONFERENCES;
-        self.check(manager, MANAGER, "native peace conference manager type mismatch")?;
+        self.check(
+            manager,
+            MANAGER,
+            "native peace conference manager type mismatch",
+        )?;
         self.pointers(manager, ROSTER)
     }
 
@@ -135,12 +140,18 @@ impl Game {
             let turns = engine_native_memory::cpdx_array::Array::from_header(node.field(TURNS)?, 8)
                 .ok_or("invalid native peace turn history")?;
             for (turn, pointer) in self.read_slots(turns)?.into_iter().enumerate() {
-                self.check(pointer, BIDDING_TURN, "native peace bidding turn type mismatch")?;
+                self.check(
+                    pointer,
+                    BIDDING_TURN,
+                    "native peace bidding turn type mismatch",
+                )?;
                 if self.field::<u32>(pointer, TURN_COUNTRY)? != country {
                     return Err("native peace bidding turn country mismatch");
                 }
                 for (ordinal, action) in self.pointers(pointer, ACTIONS)?.into_iter().enumerate() {
-                    if let Some(action) = self.peace_action(action, country, turn as u32, ordinal as u32, settled)? {
+                    if let Some(action) =
+                        self.peace_action(action, country, turn as u32, ordinal as u32, settled)?
+                    {
                         row.actions.push(action);
                     }
                 }
@@ -196,7 +207,8 @@ impl Game {
             ..Default::default()
         };
         if class == TAKE_NAVY {
-            let label: [u8; 22] = self.field(self.site(engine_sites::linux::PEACE_TAKE_NAVY_LABEL)?, 0)?;
+            let label: [u8; 22] =
+                self.field(self.site(engine_sites::linux::PEACE_TAKE_NAVY_LABEL)?, 0)?;
             let end = label
                 .iter()
                 .position(|&value| value == 0)
@@ -232,7 +244,8 @@ impl Game {
             for participant in self.pointers(conference, offset)? {
                 self.check(participant, class, "native peace participant type mismatch")?;
                 let result = matches!(class, SUBJECT | FORCED_GOVERNMENT);
-                let taker = self.field(participant, if result { RESULT_COUNTRY } else { COUNTRY })?;
+                let taker =
+                    self.field(participant, if result { RESULT_COUNTRY } else { COUNTRY })?;
                 if class == SUBJECT {
                     row.subjects.push(SettledPeaceSubject {
                         overlord: self.field(participant, OVERLORD)?,

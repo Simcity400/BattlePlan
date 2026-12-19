@@ -2,7 +2,10 @@ use super::{AirLosses, Event, Result};
 use crate::native::game::Snapshot;
 use engine_air_history::{
     air_loss_sites::{FAMILY_BASES, selected_indices},
-    cloop_history::DAILY_WINDOW_CAPACITY,
+    cloop_history::{
+        DAILY_WINDOW_CAPACITY,
+        air_stats::{ENEMY_BUILDINGS_BOMBED, OUR_BUILDINGS_BOMBED},
+    },
 };
 use game_base::air_statistics::WINDOW_SUM_LIMIT;
 use replay_data::rows::{AirHistoryWindow, TableId, TableRows};
@@ -17,8 +20,16 @@ pub(in crate::native) struct LossOutput {
 #[derive(Default)]
 struct Counters {
     windows: HashMap<(u32, u32), AirHistoryWindow>,
-    totals: HashMap<(u32, u32, u32), [i64; FAMILY_BASES.len()]>,
+    totals: HashMap<(u32, u32, u32), Totals>,
 }
+
+#[derive(Default, PartialEq)]
+struct Totals {
+    families: [i64; FAMILY_BASES.len()],
+    enemy_bombed: i64,
+}
+
+const _: () = assert!(FAMILY_BASES[0] as usize == OUR_BUILDINGS_BOMBED);
 
 impl LossOutput {
     pub(in crate::native) fn observe(&mut self, mut batch: AirLosses) {
@@ -49,7 +60,7 @@ impl LossOutput {
                     previous.verify(current, batch, hour, sequence)
                 })
         } else {
-            Err("event ledger first/branch/recovery interval is partial")
+            Err(replay_data::events::PARTIAL_INTERVAL)
         };
         self.previous = current.ok();
         snapshot.record(TableId::AirLossEvents, result);
@@ -57,8 +68,6 @@ impl LossOutput {
 }
 
 impl Counters {
-    // The native history walk samples the full ring, including every owner,
-    // each hour. Records containing only zeroes are implicit in that walk.
     fn read(snapshot: &Snapshot) -> Result<Self> {
         let rows = snapshot
             .tables
@@ -85,14 +94,19 @@ impl Counters {
                 continue;
             }
             let values = row.channels()?;
-            let totals = FAMILY_BASES.map(|index| values[index as usize]);
+            let totals = Totals {
+                families: FAMILY_BASES.map(|index| values[index as usize]),
+                enemy_bombed: values[ENEMY_BUILDINGS_BOMBED],
+            };
             if totals
+                .families
                 .iter()
+                .chain([&totals.enemy_bombed])
                 .any(|value| value.unsigned_abs() >= WINDOW_SUM_LIMIT as u64)
             {
                 return Err("native air loss counter is saturated");
             }
-            if totals.iter().any(|&value| value != 0) {
+            if totals != Totals::default() {
                 counters
                     .totals
                     .insert((row.country, row.region, row.index), totals);
@@ -128,16 +142,41 @@ impl Counters {
         let key = (event.owner_slot, row.region, row.daily_slot);
         let totals = self.totals.entry(key).or_default();
         for field in selected_indices(row.family_base, row.native_cause as i32)? {
-            if let Some(index) = FAMILY_BASES.iter().position(|&family| family == field) {
-                totals[index] = totals[index]
-                    .checked_add(row.amount_raw)
-                    .ok_or("native air loss total overflow")?;
-            }
+            let counter = if field as usize == ENEMY_BUILDINGS_BOMBED {
+                &mut totals.enemy_bombed
+            } else if let Some(index) = FAMILY_BASES.iter().position(|&family| family == field) {
+                &mut totals.families[index]
+            } else {
+                continue;
+            };
+            *counter = counter
+                .checked_add(row.amount_raw)
+                .ok_or("native air loss total overflow")?;
         }
-        if totals.iter().all(|&value| value == 0) {
+        if *totals == Totals::default() {
             self.totals.remove(&key);
         }
         Ok(())
+    }
+
+    fn matches(mut self, current: &Self) -> bool {
+        let mut balance = HashMap::<u32, i128>::new();
+        for (&key, observed) in &current.totals {
+            let expected = self.totals.remove(&key).unwrap_or_default();
+            if observed.families[1..] != expected.families[1..] {
+                return false;
+            }
+            let own = i128::from(observed.families[0]) - i128::from(expected.families[0]);
+            let enemy = i128::from(observed.enemy_bombed) - i128::from(expected.enemy_bombed);
+            if own < 0 || enemy < 0 {
+                return false;
+            }
+            if own != enemy {
+                let (_, region, _) = key;
+                *balance.entry(region).or_default() += own - enemy;
+            }
+        }
+        self.totals.is_empty() && balance.values().all(|&amount| amount == 0)
     }
 
     fn verify(
@@ -157,9 +196,7 @@ impl Counters {
         for event in &batch.events {
             self.apply(event, hour)?;
         }
-        // Scripted effects can bypass the observed combat phases. Refuse
-        // unexplained increments, which cannot identify the opposing country.
-        if current.totals != self.totals {
+        if !self.matches(current) {
             return Err("native air losses do not match the daily history");
         }
         let end = sequence

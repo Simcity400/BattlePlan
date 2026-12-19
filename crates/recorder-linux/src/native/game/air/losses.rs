@@ -18,13 +18,15 @@ struct Event {
 }
 
 struct Pending {
-    event: Event,
+    state: usize,
+    owner_slot: u32,
+    game_hour: i32,
+    count: i32,
+    opponent: Option<u32>,
     stack: u64,
     frame: u64,
     record: usize,
-    values: usize,
-    fields: [u32; 2],
-    before: [i64; 2],
+    before: air_loss_sites::Snapshot,
 }
 
 impl AirLosses {
@@ -59,34 +61,20 @@ impl AirLosses {
             self.fail("native air loss update missing its first counter");
             return;
         };
-        if let Err(reason) = pending.check(game, regs) {
-            self.fail(reason);
-        } else if pending.event.row.amount_raw != 0 {
-            self.events.push(pending.event);
+        match pending.finish(game, regs) {
+            Ok(event) if event.row.amount_raw != 0 => self.events.push(event),
+            Ok(_) => {}
+            Err(reason) => self.fail(reason),
         }
     }
 }
 
 #[cfg(target_arch = "x86_64")]
 impl Pending {
-    fn counters(game: &Game, values: usize, [family, cause]: [u32; 2]) -> Result<[i64; 2]> {
-        Ok([
-            game.field(values, family as usize * 8)?,
-            game.field(values, cause as usize * 8)?,
-        ])
-    }
-
     fn read(game: &Game, regs: &libc::user_regs_struct, state: usize) -> Result<Self> {
         use crate::native::game::{CURRENT_DATE, CURRENT_GAME};
-        use engine_air_history::{
-            cloop_history as history, loop_history_record_fields as record,
-            loop_history_window as window,
-        };
         use engine_sites::linux::{AIR_LOSS_CREDIT_RETURN, AIR_LOSS_OWN_RETURN};
 
-        // Both native dispatch calls save the lost wing's country in RBX
-        // and the opposing tag in the dispatch frame. R12 and R14 exchange
-        // roles between the own-loss and credited-loss calls.
         let frame = regs.rbp as usize;
         let caller = game.pointer(frame, 0)?;
         let credited = match game.image.which(game.pointer(frame, 8)?) {
@@ -126,94 +114,69 @@ impl Pending {
         let region = game
             .mission_region(region, regions)?
             .ok_or("native air loss region absent")?;
-        let histories = game.array(air, cstrategic_air::HISTORY_TABLE, 8)?;
-        let slot = histories
-            .element(region, 8)
-            .ok_or("native air loss history slot absent")?;
-        let history = game.pointer(slot, 0)?;
-        game.check(
-            history,
-            super::history::HISTORY,
-            "native air loss history mismatch",
-        )?;
-        let daily = game.pointer(history, history::DAILY_WINDOW)?;
-        game.check(
-            daily,
-            super::history::WINDOW,
-            "native air loss window mismatch",
-        )?;
-        let daily_slot = game.field(daily, window::CURRENT_SLOT)?;
-        let slots = game.array(daily, window::RECORDS, 8)?;
-        let current = slots
-            .element(daily_slot, 8)
-            .ok_or("native air loss daily slot absent")?;
-        let record = regs.r13 as usize;
+        let family = regs.r14 as u32;
+        let cause = game.field::<i32>(frame, 0x10)?;
+        let fields = air_loss_sites::selected_indices(family, cause)?;
+        let count = regs.r15 as i32;
         if regs.rdi != regs.r13
             || regs.rsi != regs.rbx
-            || slots.count != history::DAILY_WINDOW_CAPACITY
-            || game.pointer(current, 0)? != record
-            || game.pointer(daily, window::RECORD_FIELDS)? != record
-            || game.pointer(record, record::HISTORY)? != history
-            || game.pointer(daily, window::HISTORY)? != history
-        {
-            return Err("native air loss current record mismatch");
-        }
-        let values = game.array(record, record::VALUES, 8)?;
-        let family_base = regs.r14 as u32;
-        let cause = game.field::<i32>(frame, 0x10)?;
-        let fields = air_loss_sites::selected_indices(family_base, cause)?;
-        let amount_raw = i64::from(regs.r15 as i32) * 100_000;
-        if !air_loss_sites::FAMILY_BASES.contains(&family_base)
+            || !air_loss_sites::FAMILY_BASES.contains(&family)
             || cause < 0
-            || values.count as usize != air_loss_sites::FIELD_COUNT
             || fields[1] != regs.rdx as u32
-            || amount_raw != regs.rbx as i64
+            || i64::from(count) * 100_000 != regs.rbx as i64
         {
             return Err("native air loss writer arguments mismatch");
         }
-        let row = AirLossEventRow {
-            id: 0,
-            game_hour: game.field(state, CURRENT_DATE + 8)?,
-            country,
+        let before = air_loss_sites::before_located(
+            game,
+            air,
             region,
-            native_cause: cause as u32,
-            family_base,
-            credited_enemy: credited,
-            amount_raw,
-            opponent: air_loss_sites::opponent(game, tags, u8::from(credited))?,
-            daily_slot,
-        };
+            u8::from(credited),
+            cause,
+            family,
+            || Ok(country),
+            |site| game.air_history_site(site),
+        )?;
         Ok(Self {
-            event: Event { owner_slot, row },
+            state,
+            owner_slot,
+            game_hour: game.field(state, CURRENT_DATE + 8)?,
+            count,
+            opponent: air_loss_sites::opponent(game, tags, before.enemy)?,
             stack: regs.rsp,
             frame: regs.rbp,
-            record,
-            values: values.data,
-            fields,
-            before: Self::counters(game, values.data, fields)?,
+            record: regs.r13 as usize,
+            before,
         })
     }
 
-    fn check(&self, game: &Game, regs: &libc::user_regs_struct) -> Result<()> {
-        if self.frame != regs.rbp
-            || self.stack != regs.rsp
-            || self.record != regs.r13 as usize
-            || game.pointer(self.record, 0)? != self.values
-        {
+    fn finish(self, game: &Game, regs: &libc::user_regs_struct) -> Result<Event> {
+        if self.frame != regs.rbp || self.stack != regs.rsp || self.record != regs.r13 as usize {
             return Err("native air loss record changed during counter update");
         }
-        let amount = self.event.row.amount_raw;
-        let expected = if self.fields[0] == self.fields[1] {
-            amount * 2
-        } else {
-            amount
-        };
-        let after = Self::counters(game, self.values, self.fields)?;
-        for (old, new) in self.before.into_iter().zip(after) {
-            if new.checked_sub(old) != Some(expected) {
-                return Err("native air loss counters saturated or changed");
-            }
-        }
-        Ok(())
+        let change = air_loss_sites::after_record(
+            game,
+            game.site(crate::native::game::CURRENT_GAME)?,
+            self.state,
+            &self.before,
+            self.record,
+        )?;
+        let family_base = self.before.family_base;
+        let amount_raw = air_loss_sites::validate_delta(&change, family_base, self.count)?;
+        Ok(Event {
+            owner_slot: self.owner_slot,
+            row: AirLossEventRow {
+                id: 0,
+                game_hour: self.game_hour,
+                country: change.country,
+                region: change.region,
+                native_cause: change.cause as u32,
+                family_base,
+                credited_enemy: change.enemy != 0,
+                amount_raw,
+                opponent: self.opponent,
+                daily_slot: change.daily_slot,
+            },
+        })
     }
 }

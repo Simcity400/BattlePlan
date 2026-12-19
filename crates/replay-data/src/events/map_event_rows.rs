@@ -164,6 +164,32 @@ pub struct MapEventFamilyHealth {
 }
 
 impl MapEventFamilyHealth {
+    pub fn for_interval(
+        installed: bool,
+        enabled: bool,
+        start: bool,
+        mut faults: MapEventFaults,
+        missed: u64,
+    ) -> Self {
+        let enabled = installed && enabled;
+        if !installed {
+            faults.insert(MapEventFault::Unavailable);
+        }
+        if !enabled {
+            faults.insert(MapEventFault::Disabled);
+        }
+        if start {
+            faults.insert(MapEventFault::ObservationStart);
+        }
+        Self {
+            installed,
+            enabled,
+            complete: faults.is_empty(),
+            faults,
+            missed,
+        }
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         if (self.enabled && !self.installed)
             || (self.complete && (!self.enabled || !self.faults.is_empty()))

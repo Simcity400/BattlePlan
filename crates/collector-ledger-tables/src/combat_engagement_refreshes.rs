@@ -6,7 +6,7 @@ use crate::{
 use collector_observers::combat_engagement_refreshes::{self as producer, Entry};
 use engine_allocation as allocation;
 use engine_native_memory::{Memory, walk::Outcome};
-use replay_data::rows::{CombatEngagementRefreshRow, RowCodec, TableId, TableRows};
+use replay_data::rows::{CombatEngagementRefreshRow, TableId, TableRows};
 use replay_frame::frame::{TableInput, TableView};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -117,65 +117,8 @@ fn project(entries: &[Entry]) -> Result<Vec<CombatEngagementRefreshRow>, &'stati
     }
     let mut rows: Vec<CombatEngagementRefreshRow> =
         allocation::vec(entries.len()).map_err(|_| "collector allocation failed")?;
-    for entry in entries {
-        let valid = match entry.kind {
-            CombatEngagementRefreshRow::LAND_SIDE | CombatEngagementRefreshRow::NAVAL_SIDE => {
-                entry.target != 0
-                    && entry.side <= 1
-                    && entry.viewer <= i32::MAX as u32
-                    && entry.triggers != 0
-                    && (entry.triggers & !3) == 0
-            }
-            CombatEngagementRefreshRow::CONTROLLER_TARGET => {
-                entry.side == 0
-                    && entry.viewer == 0
-                    && entry.target >= 1
-                    && entry.target <= i32::MAX as u64
-                    && entry.triggers == CombatEngagementRefreshRow::TRIGGER_RECORDED
-            }
-            CombatEngagementRefreshRow::LOCAL_ALL_SIDES => {
-                entry.side == 0
-                    && entry.viewer == 0
-                    && entry.target <= i32::MAX as u64
-                    && (entry.triggers == CombatEngagementRefreshRow::TRIGGER_RECORDED
-                        || entry.triggers
-                            == (CombatEngagementRefreshRow::TRIGGER_RECORDED
-                                | CombatEngagementRefreshRow::TRIGGER_CACHE_WRITE))
-            }
-            _ => false,
-        };
-        if !valid {
-            return Err("combat engagement refresh entry invalid");
-        }
-        rows.push(CombatEngagementRefreshRow {
-            kind: entry.kind,
-            target: entry.target,
-            side: entry.side,
-            viewer: entry.viewer,
-            triggers: entry.triggers,
-        });
-    }
-    rows.sort_unstable_by_key(RowCodec::key);
-    let mut write = 0;
-    for read in 1..rows.len() {
-        if (
-            rows[write].kind,
-            rows[write].target,
-            rows[write].side,
-            rows[write].viewer,
-        ) == (
-            rows[read].kind,
-            rows[read].target,
-            rows[read].side,
-            rows[read].viewer,
-        ) {
-            rows[write].triggers |= rows[read].triggers;
-        } else {
-            write += 1;
-            rows[write] = rows[read].clone();
-        }
-    }
-    rows.truncate(write + 1);
+    rows.extend_from_slice(entries);
+    CombatEngagementRefreshRow::merge_hour(&mut rows)?;
     Ok(rows)
 }
 

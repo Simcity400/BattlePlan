@@ -2,9 +2,12 @@ use super::{
     AIR_BASE, BASE_RANGE, Block, COUNTRY_AIR, Game, PLANES, POOL, Result, SUBUNIT, SUBUNIT_INDEX,
     WING_POOL,
 };
-use crate::native::game::{COUNTRY, naval};
+use crate::native::game::{COUNTRY, naval, operand};
 use engine_native::{ccountry, cfleet};
-use engine_native_air::{cair_base, ccountry_air_container as container, cstrategic_air};
+use engine_native_air::{
+    cair_base, cair_wing::ScoreLeaf, ccountry_air_container as container, cstrategic_air,
+    game_score_inputs,
+};
 use engine_native_memory::cpdx_array::Array;
 use engine_native_parts::{cair_base_layout, cair_wing_pool};
 use engine_sites::Rva;
@@ -17,9 +20,8 @@ use replay_data::rows::{
 pub(in crate::native::game) const AIR_CONTAINER: Rva = Rva(0x4486ca8);
 const TYPE_INDEX: usize = 0x58;
 pub(super) const MISSION_STATS: usize = 0x940;
-const AIR_SUPERIORITY_INDEX: usize = 0x958;
-const MISSION_STAT_STRIDE: usize = 0x278;
-const AIR_SUPERIORITY_STAT: usize = 0x33 * 8;
+pub(super) const MISSION_STAT_INDICES: usize =
+    MISSION_STATS + engine_native_parts::cair_wing_layout::MISSION_STAT_INDEXES;
 const DEFAULT_AIR_SUPERIORITY: usize = BASE_RANGE + 40;
 
 impl Game {
@@ -42,9 +44,13 @@ impl Game {
         ]))
     }
 
-    pub(super) fn country_scores(&self, countries: Array, owners: Array) -> Result<TableRows> {
+    pub(super) fn country_scores(
+        &self,
+        countries: &[usize],
+        owners: &[usize],
+    ) -> Result<TableRows> {
         let mut scores = Vec::new();
-        for (slot, country) in self.read_slots(countries)?.into_iter().enumerate() {
+        for (slot, (&country, &air)) in countries.iter().zip(owners).enumerate() {
             if country == 0 {
                 continue;
             }
@@ -61,7 +67,6 @@ impl Game {
                     error: Vec::new(),
                 });
             }
-            let air = self.pointer(owners.data, slot * 8)?;
             let mut first_sites = Vec::new();
             let air_state = if air == 0 {
                 CountryGameScoreInputRow::AIR_ABSENT
@@ -106,22 +111,31 @@ impl Game {
 
     pub(super) fn wing_score<const N: usize>(
         &self,
+        wing: usize,
         id: u64,
         body: &Block<N>,
     ) -> Result<AirWingGameScoreStatsRow> {
-        let index = body.field::<i8>(AIR_SUPERIORITY_INDEX)?;
-        let stat = if index == -1 {
-            body.field(DEFAULT_AIR_SUPERIORITY)?
-        } else {
-            let address = mission_record(body.field(MISSION_STATS)?, index)?;
-            self.field(address, AIR_SUPERIORITY_STAT)?
+        let leaf = ScoreLeaf {
+            id,
+            planes: body.field(PLANES),
+            score_stat: Some((
+                body.field(MISSION_STAT_INDICES)?,
+                body.field(MISSION_STATS)?,
+                body.field(DEFAULT_AIR_SUPERIORITY)?,
+            )),
         };
+        let score = game_score_inputs::read_wing(self, wing, &leaf);
+        let (planes, planes_error) = operand(score.planes);
+        let (stat_raw, stat_error) = operand(score.stat_raw);
+        let (mission_index, mission_error) = operand(score.mission_index);
         Ok(AirWingGameScoreStatsRow {
             id,
-            planes: Some(body.field(PLANES)?),
-            stat_raw: Some(stat),
-            mission_index: Some(i32::from(index)),
-            ..Default::default()
+            planes,
+            planes_error,
+            stat_raw,
+            stat_error,
+            mission_index,
+            mission_error,
         })
     }
 
@@ -228,11 +242,4 @@ fn register_fuel(
         fuel_allocated_raw: (!state).then_some(allocated),
         pools: Some(pools),
     }));
-}
-
-pub(super) fn mission_record(header: [u8; 16], index: i8) -> Result<usize> {
-    let index = u32::try_from(index).map_err(|_| "negative native air mission stat index")?;
-    Array::from_header(header, MISSION_STAT_STRIDE)
-        .and_then(|array| array.element(index, MISSION_STAT_STRIDE))
-        .ok_or("native air mission stat outside roster")
 }

@@ -2,7 +2,7 @@ use super::*;
 use game_fuel::{AirInputs, recorded::{native_rates, wing_rate}};
 use replay_data::rows::{
     CountryFuelRow, FuelDemandContext, FuelDemandHour, FuelDemandRead, FuelDemandSite, FuelDemandUnit,
-    FuelDemandWing, RowCodec, TableRows,
+    FuelDemandWing, Recorded, RowCodec, TableRows,
 };
 use replay_frame::{frame::TableInput, frame::TableView};
 
@@ -123,7 +123,7 @@ fn reached_foreign_and_untagged_commands_retain_ancestor_names_without_losing_kn
     captured.lengths[1] = 2;
     captured.lengths[9] = 3;
     captured.groups[0] = group::GroupRow {
-        handle: 9,
+        handle: 49,
         country: 0,
         parent: 19,
         ..Default::default()
@@ -151,7 +151,7 @@ fn reached_foreign_and_untagged_commands_retain_ancestor_names_without_losing_kn
         };
         captured.divisions[index] = native::CachedUnit {
             rate: Some(-1),
-            group: Some(if index == 0 { 9 } else { 39 }),
+            group: Some(if index == 0 { 49 } else { 39 }),
             ..Default::default()
         };
     }
@@ -163,7 +163,7 @@ fn reached_foreign_and_untagged_commands_retain_ancestor_names_without_losing_kn
             .iter()
             .map(|group| group.reference)
             .collect::<Vec<_>>(),
-        [9, 19]
+        [49, 19]
     );
     assert_eq!(owned[0].1.groups[0].country, 0);
     assert!(owned[0].1.group_reason.is_empty());

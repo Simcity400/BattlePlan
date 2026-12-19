@@ -167,14 +167,11 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
         .manager
         .as_mut()
         .and_then(|manager| characters::fit_saved_roster(&frame, manager, load_hour));
+    let (game_dir, user_dir) = install_dirs(game_dir, user_dir)?;
     let options = ResolveOptions {
-        game_dir: game_dir
-            .map(Ok)
-            .unwrap_or_else(crate::directories::default_game_directory)?,
-        user_dir: user_dir
-            .map(Ok)
-            .unwrap_or_else(|| crate::directories::resolve_user_directory().map_err(invalid))?,
-        cache_dir: crate::directories::cache_directory(),
+        game_dir,
+        user_dir,
+        cache_dir: replay_settings::recorder_settings::cache_directory(),
     };
     println!(
         "Oracle: save {} / hour {hour}, session {}, branch {}",
@@ -371,6 +368,26 @@ pub fn command(args: Vec<OsString>) -> io::Result<()> {
     report.print(replay.format);
     println!("Oracle elapsed: {:.3} s", started.elapsed().as_secs_f64());
     report.outcome()
+}
+
+#[cfg(windows)]
+fn install_dirs(game: Option<PathBuf>, user: Option<PathBuf>) -> io::Result<(PathBuf, PathBuf)> {
+    use recorder_platform::directories;
+    Ok((
+        game.map(Ok).unwrap_or_else(directories::default_game_directory)?,
+        user.map(Ok).unwrap_or_else(|| directories::resolve_user_directory().map_err(invalid))?,
+    ))
+}
+
+#[cfg(not(windows))]
+fn install_dirs(game: Option<PathBuf>, user: Option<PathBuf>) -> io::Result<(PathBuf, PathBuf)> {
+    let (default_game, default_user) = content_reader_layers::install_dirs();
+    let game = game.unwrap_or(default_game);
+    let user = user.unwrap_or(default_user);
+    if game.as_os_str().is_empty() || user.as_os_str().is_empty() {
+        return Err(invalid("Choose the game and user folders in BattlePlan or pass --game-dir and --user-dir"));
+    }
+    Ok((game, user))
 }
 
 fn bind_raiding_save_fields(

@@ -1,10 +1,15 @@
 pub(super) mod strategic;
 
-use super::{Army, Array, Block, DivisionMovementRow, DivisionPanelStatsRow, Game, Recorded, Result, carmy, cunit};
+use super::{
+    Army, Array, Block, DivisionMovementRow, DivisionPanelStatsRow, Game, Recorded, Result, carmy,
+    cunit,
+};
 use crate::native::game::{CURRENT_GAME, air::SUBUNIT, cores::words, equipment::entries};
 use engine_native::csub_unit_definition as definition;
 use engine_sites::Rva;
-use replay_data::rows::{DivisionAttackStats, DivisionMovementStats, PacketHour, UnitCombatReferences};
+use replay_data::rows::{
+    DivisionAttackStats, DivisionMovementStats, PacketHour, UnitCombatReferences,
+};
 
 const STATS: usize = 0x98;
 const SUPPRESSION: usize = STATS + definition::SUPPRESSION_CACHE_FIELD.0 as usize * 8;
@@ -38,7 +43,13 @@ pub(super) fn panel(division: u64, body: &Stats) -> Result<DivisionPanelStatsRow
 }
 
 impl Game {
-    pub(super) fn unit_combat_motion(&self, list: Array, owner: u32, links: Array, provinces: Array) -> Result<Motion> {
+    pub(super) fn unit_combat_motion(
+        &self,
+        list: Array,
+        owner: u32,
+        links: Array,
+        provinces: Array,
+    ) -> Result<Motion> {
         let mut motion = Motion::default();
         motion.references.sample_hour = PacketHour::Host;
         for pointer in self.read_slots(list)? {
@@ -61,10 +72,14 @@ impl Game {
         Ok(stats)
     }
 
-    pub(super) fn division_adjusters(&self, stats: &Stats) -> Result<(DivisionAttackStats, DivisionMovementStats)> {
+    pub(super) fn division_adjusters(
+        &self,
+        stats: &Stats,
+    ) -> Result<(DivisionAttackStats, DivisionMovementStats)> {
         use definition::{
             ADJUSTER_FORT, ADJUSTER_RIVER, ADJUSTER_SNOW, UNIT_ADJUSTER_ATTACK as ATTACK,
-            UNIT_ADJUSTER_DEFENCE as DEFENCE, UNIT_ADJUSTER_MOVEMENT as MOVEMENT, UNIT_ADJUSTER_STRIDE as STRIDE,
+            UNIT_ADJUSTER_DEFENCE as DEFENCE, UNIT_ADJUSTER_MOVEMENT as MOVEMENT,
+            UNIT_ADJUSTER_STRIDE as STRIDE,
         };
         let expected = self.site(ADJUSTER)?;
         for offset in definition::DESIGNER_ADJUSTERS {
@@ -116,7 +131,8 @@ impl Game {
         links: Array,
     ) -> Result<DivisionMovementRow> {
         let route = |offset| {
-            let array = Array::from_header(body.field(offset)?, 4).ok_or("invalid native division route")?;
+            let array = Array::from_header(body.field(offset)?, 4)
+                .ok_or("invalid native division route")?;
             words(self, array)
         };
         let path = route(cunit::ORDINARY_ROUTE_DATA)?;
@@ -131,18 +147,20 @@ impl Game {
         let target = province(carmy::MOVEMENT_TARGET)?;
         let retreat = body.field(carmy::RETREAT)?;
         let strategic_redeployment = body.field(carmy::STRATEGIC_REDEPLOYMENT)?;
-        let strategic_action = if !path.is_empty() && target == 0 && retreat == 0 && strategic_redeployment != 0 {
-            let state = self.pointer(self.site(CURRENT_GAME)?, 0)?;
-            match self.strategic_redeployment(state, links, body) {
-                Ok(inputs) => carmy::StrategicAction::Available(inputs),
-                Err(reason) => carmy::StrategicAction::Withheld(reason),
-            }
-        } else {
-            carmy::StrategicAction::Unreached
-        };
+        let strategic_action =
+            if !path.is_empty() && target == 0 && retreat == 0 && strategic_redeployment != 0 {
+                let state = self.pointer(self.site(CURRENT_GAME)?, 0)?;
+                match self.strategic_redeployment(state, links, body) {
+                    Ok(inputs) => carmy::StrategicAction::Available(inputs),
+                    Err(reason) => carmy::StrategicAction::Withheld(reason),
+                }
+            } else {
+                carmy::StrategicAction::Unreached
+            };
         let combats = Array::from_header(body.field(cunit::COMBAT_REFERENCE_DATA)?, 8)
             .ok_or("invalid native division combat list")?;
-        let motion = self.unit_combat_motion(combats, body.field(cunit::LOGICAL_OWNER)?, links, provinces)?;
+        let motion =
+            self.unit_combat_motion(combats, body.field(cunit::LOGICAL_OWNER)?, links, provinces)?;
         Ok(DivisionMovementRow {
             division,
             source: province(carmy::MOVEMENT_SOURCE)?,

@@ -164,9 +164,12 @@ pub fn command_owner(
     owner_identity(base, pointer, identity)
 }
 fn owner_identity(base: usize, pointer: usize, identity: [u8; 16]) -> Result<Owner, &'static str> {
-    if u64::from_le_bytes(identity[..8].try_into().unwrap()) as usize
-        != engine_sites::at(base, ccountry::VTABLE_RVA).ok_or("politics module overflow")?
-    {
+    let expected = engine_sites::at(base, ccountry::VTABLE_RVA).ok_or("politics module overflow")?;
+    checked_owner(expected, pointer, identity)
+}
+
+fn checked_owner(expected: usize, pointer: usize, identity: [u8; 16]) -> Result<Owner, &'static str> {
+    if u64::from_le_bytes(identity[..8].try_into().unwrap()) as usize != expected {
         return Err("politics country vtable mismatch");
     }
     let country = u32::from_le_bytes(identity[8..12].try_into().unwrap());
@@ -227,6 +230,23 @@ pub fn status_owner(
     base: usize,
     status: usize,
 ) -> Result<Owner, &'static str> {
+    status_owner_at(
+        memory,
+        status,
+        ccountry::POLITICAL_STATUS,
+        engine_sites::at(base, ccountry::VTABLE_RVA).ok_or("politics module overflow")?,
+        engine_sites::at(base, engine_native_parts::cpolitical_status_layout::VTABLE_RVA)
+            .ok_or("politics status vtable mismatch")?,
+    )
+}
+
+pub fn status_owner_at(
+    memory: &impl Memory,
+    status: usize,
+    status_offset: usize,
+    country_vtable: usize,
+    status_vtable: usize,
+) -> Result<Owner, &'static str> {
     let status_country_addr = status
         .checked_add(engine_native_parts::cpolitical_status_layout::COUNTRY)
         .filter(|_| status != 0)
@@ -245,7 +265,7 @@ pub fn status_owner(
         .filter(|p| *p != 0)
         .ok_or("politics owner pointer unreadable or null")?;
     let country_status_addr = pointer
-        .checked_add(ccountry::POLITICAL_STATUS)
+        .checked_add(status_offset)
         .ok_or("politics country address overflow")?;
     let mut identity = [0_u8; 16];
     let mut backlink_bytes = [0_u8; 8];
@@ -256,15 +276,13 @@ pub fn status_owner(
     {
         return Err("politics country identity unreadable");
     }
-    let mut owner = owner_identity(base, pointer, identity)?;
+    let mut owner = checked_owner(country_vtable, pointer, identity)?;
     let backlink = usize::try_from(u64::from_le_bytes(backlink_bytes))
         .map_err(|_| "politics status pointer overflow")?;
     if backlink != status {
         return Err("politics country backlink mismatch");
     }
-    let vtable = engine_sites::at(base, engine_native_parts::cpolitical_status_layout::VTABLE_RVA)
-        .ok_or("politics status vtable mismatch")?;
-    if u64::from_le_bytes(status_vtable_bytes) != vtable as u64 {
+    if u64::from_le_bytes(status_vtable_bytes) != status_vtable as u64 {
         return Err("politics status vtable mismatch");
     }
     owner.politics = Some(status);

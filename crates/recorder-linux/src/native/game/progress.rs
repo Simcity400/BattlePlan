@@ -17,20 +17,20 @@ use replay_data::rows::{
     NukeRow, Recorded, SliceReadRow, TableId, TableRows,
 };
 
-const EXPERIENCE: Rva = Rva(0x4429130);
+pub(super) const EXPERIENCE: Rva = Rva(0x4429130);
 const FUEL: Rva = Rva(0x44291a8);
-const FOCUS_PROGRESS: Rva = Rva(0x43ad3d8);
+pub(super) const FOCUS_PROGRESS: Rva = Rva(0x43ad3d8);
 const FOCUS_TREE: Rva = Rva(0x43ad1b0);
-const FOCUS: Rva = Rva(0x43ad270);
+pub(super) const FOCUS: Rva = Rva(0x43ad270);
 const JOINT_FOCUS: Rva = Rva(0x449aa88);
 const CONTINUOUS_FOCUS: Rva = Rva(0x43ab2f8);
-const COUNTRY_EXPERIENCE: usize = 0x1528;
+pub(super) const COUNTRY_EXPERIENCE: usize = 0x1528;
 const COUNTRY_FUEL: usize = 0x1520;
 const COUNTRY_TREE: usize = 0x1338;
-const COUNTRY_PROGRESS: usize = 0x1348;
+pub(super) const COUNTRY_PROGRESS: usize = 0x1348;
 const PAUSED: usize = 0xa0;
-const COUNTRY_NUKES: usize = 0x12d8;
-const NUKE: Rva = Rva(0x447d8f0);
+pub(super) const COUNTRY_NUKES: usize = 0x12d8;
+pub(super) const NUKE: Rva = Rva(0x447d8f0);
 
 impl Game {
     fn nukes(&self, countries: &[Country]) -> Result<TableRows> {
@@ -186,7 +186,7 @@ impl Game {
     }
 }
 
-fn focus_token(
+pub(super) fn focus_token(
     memory: &impl engine_native_memory::Memory,
     pointer: usize,
     class: Rva,

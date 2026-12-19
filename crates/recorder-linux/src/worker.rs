@@ -1,9 +1,13 @@
 use crate::native;
 use app_agent::{Failure, Reply};
 use content_reader_layers::GatherOptions;
-use recorder_replay::{native::{COVERAGE, STATUS}, replay_io};
+use recorder_replay::{
+    native::{COVERAGE, STATUS},
+    replay_io,
+};
 use serde_json::json;
 use std::{
+    ffi::OsString,
     fs::{self, File},
     io,
     path::PathBuf,
@@ -14,23 +18,56 @@ use std::{
 };
 
 pub fn main() -> ExitCode {
-    let reply = record().unwrap_or_else(Reply::failed);
-    println!("{}", reply.envelope("dev record"));
+    let mut args = std::env::args_os().skip(1).peekable();
+    let (name, result) = if args.peek().is_some_and(|arg| arg == "oracle") {
+        let result = recorder_oracle::oracle::command(args.skip(1).collect())
+            .map(|()| Reply::ok(json!({ "exitCode": 0 })))
+            .map_err(|error| {
+                Failure::failed("dev.failed", error.to_string()).details(json!({ "exitCode": 1 }))
+            });
+        ("dev oracle", result)
+    } else {
+        ("dev record", record(args.collect()))
+    };
+    let reply = result.unwrap_or_else(Reply::failed);
+    println!("{}", reply.envelope(name));
     ExitCode::from(reply.exit())
 }
 
-fn record() -> Result<Reply, Failure> {
-    let mut args: Vec<_> = std::env::args_os().skip(1).collect();
+fn record(mut args: Vec<OsString>) -> Result<Reply, Failure> {
     let resume = args.last().is_some_and(|arg| arg == "--continue-last-save");
     if resume {
         args.pop();
     }
-    let usage = || Failure::usage("args.invalid", "Use battleplan-cli dev record --out DIR --confirm.");
-    let [out, target, game, game_dir, user, user_dir, cache, cache_dir, confirm] = args.as_slice() else {
+    let usage = || {
+        Failure::usage(
+            "args.invalid",
+            "Use battleplan-cli dev record --out DIR --confirm.",
+        )
+    };
+    let [
+        out,
+        target,
+        game,
+        game_dir,
+        user,
+        user_dir,
+        cache,
+        cache_dir,
+        confirm,
+    ] = args.as_slice()
+    else {
         return Err(usage());
     };
-    if out != "--out" || game != "--game-dir" || user != "--user-dir" || cache != "--cache-dir"
-        || confirm != "--confirm" || [target, game_dir, user_dir, cache_dir].iter().any(|dir| dir.is_empty()) {
+    if out != "--out"
+        || game != "--game-dir"
+        || user != "--user-dir"
+        || cache != "--cache-dir"
+        || confirm != "--confirm"
+        || [target, game_dir, user_dir, cache_dir]
+            .iter()
+            .any(|dir| dir.is_empty())
+    {
         return Err(usage());
     }
     let content = GatherOptions {
@@ -88,7 +125,9 @@ fn save(
         eprintln!("Cannot report native recording progress: {}", error.message);
     }
     let paths = publish().map_err(|error| match &problem {
-        Some(cause) => failed(format!("Native capture stopped early: {cause}. Saving failed: {error}")),
+        Some(cause) => failed(format!(
+            "Native capture stopped early: {cause}. Saving failed: {error}"
+        )),
         None => failed(error),
     })?;
     if let (Some(error), Some(hour)) = (problem, last) {
@@ -113,7 +152,9 @@ fn stop_on_interrupt() -> Result<(), Failure> {
     }
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the recorder process owns these signals. The handler lives until exit and only sets a lock-free atomic.
-        if unsafe { libc::signal(signal, request_stop as *const () as libc::sighandler_t) } == libc::SIG_ERR {
+        if unsafe { libc::signal(signal, request_stop as *const () as libc::sighandler_t) }
+            == libc::SIG_ERR
+        {
             return Err(failed(io::Error::last_os_error()));
         }
     }
@@ -123,7 +164,10 @@ fn stop_on_interrupt() -> Result<(), Failure> {
 fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, Failure> {
     let _lock = recorder_replay::native::lock(&target).map_err(|error| {
         if error.kind() == io::ErrorKind::WouldBlock {
-            Failure::busy("recorder.busy", "The native recorder is using this library.")
+            Failure::busy(
+                "recorder.busy",
+                "The native recorder is using this library.",
+            )
         } else {
             failed(error)
         }
@@ -157,22 +201,32 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
             .map_err(|error| Failure::unavailable("recorder.nativeLayout", error.to_string()))?;
         let stop_file = session.join("stop");
         let discard = session.join("discard");
-        let stopping = || INTERRUPTED.load(Ordering::Relaxed) || stop_file.exists() || discard.exists();
+        let stopping =
+            || INTERRUPTED.load(Ordering::Relaxed) || stop_file.exists() || discard.exists();
         let cancelled = || {
             let discarded = discard.is_file();
             fs::remove_dir_all(&session).map_err(failed)?;
-            report(if discarded { "discarded" } else { "stopped" }, None, 0, None)?;
+            report(
+                if discarded { "discarded" } else { "stopped" },
+                None,
+                0,
+                None,
+            )?;
             Ok(Reply::ok(
                 json!({"exitCode": 0, "discarded": discarded, "recordings": []}),
             ))
         };
         let mut recorder = match game.launch(&session, resume, stopping) {
-            Err(error) if error.kind() == io::ErrorKind::Interrupted && stopping() => return cancelled(),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && stopping() => {
+                return cancelled();
+            }
             result => result.map_err(failed)?,
         };
         report("waiting", None, missed, None)?;
         let mut problem = None;
         let mut failure_started = None;
+        let mut requests = replay_capture_spool::refresh::Requests::default();
+        let mut refresh = false;
         while !stopping() {
             match recorder.exited() {
                 Ok(false) => {}
@@ -182,8 +236,16 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
                     break;
                 }
             }
-            match sampled(recorder.sample(), &mut failure_started, Instant::now()) {
+            if let Err(error) = requests.poll(&session, || refresh = true) {
+                eprintln!("Native refresh request failed: {error}");
+            }
+            match sampled(
+                recorder.sample(refresh),
+                &mut failure_started,
+                Instant::now(),
+            ) {
                 Ok(Some(hour)) => {
+                    refresh = false;
                     last = Some(hour);
                     missed = recorder.missed_hours;
                     if let Err(error) = report("recording", last, missed, None) {
@@ -216,7 +278,10 @@ fn run(content: GatherOptions, target: PathBuf, resume: bool) -> Result<Reply, F
     if let Err(error) = &result
         && let Err(status_error) = report("failed", last, missed, Some(&error.message))
     {
-        eprintln!("Cannot report native recording failure: {}", status_error.message);
+        eprintln!(
+            "Cannot report native recording failure: {}",
+            status_error.message
+        );
     }
     result
 }

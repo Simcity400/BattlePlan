@@ -16,12 +16,14 @@ default = ["air_record_changes"]
 air_record_changes = []
 
 [dependencies]
+engine-air-history.workspace = true
+replay-data.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 engine-native-intelligence.workspace = true
 engine-native-memory.workspace = true
-engine-air-history.workspace = true
 engine-allocation.workspace = true
 engine-sites.workspace = true
-replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
 collector-hooks.workspace = true
@@ -32,6 +34,8 @@ collector-timing.workspace = true
 
 [dev-dependencies]
 collector-test-support.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
 collector-certificates = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }

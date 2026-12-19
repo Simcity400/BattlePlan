@@ -78,7 +78,7 @@ impl SourceCheck {
         let first_reason = matches!(
             &*frame.tables[TableId::NavalResultSources.index()],
             TableView::Unavailable { reason }
-                if reason == "naval result sources first/branch interval is partial"
+                if reason == NavalResultSourceRow::PARTIAL_START
         );
         let partial_first = self.previous_hour.is_none() && first_reason;
         let partial_reattach = first_reason
@@ -88,7 +88,7 @@ impl SourceCheck {
         let partial_recovery = matches!(
             &*frame.tables[TableId::NavalResultSources.index()],
             TableView::Unavailable { reason }
-                if reason == "naval result sources recovery interval is partial"
+                if reason == NavalResultSourceRow::PARTIAL_RECOVERY
         );
         if let Some(previous) = self.previous_hour
             && previous.checked_add(1) != Some(frame.hour)

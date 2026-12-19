@@ -206,7 +206,6 @@ impl Game {
         let hq_leader = self.field(pointer, HQ_LEADER)?;
         let commander_context = self.naval_commander(leader)?;
         let hq_commander_context = self.naval_commander(hq_leader)?;
-        // The side borrows the headquarters list from a live leader.
         let (hq_leader, hq_influences) = if hq_commander_context.is_some() {
             let data = self.pointer(pointer, HQ_FIRST)?;
             let end = self.pointer(pointer, HQ_END)?;

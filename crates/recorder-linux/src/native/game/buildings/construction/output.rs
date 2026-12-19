@@ -56,8 +56,6 @@ impl Batch {
         if self.failure.is_some() {
             return Ok(());
         }
-        // Transferring ownership resets an outstanding order independently
-        // of the daily advance. Capture the count before the setter clears it.
         if site == BUILDING_RESET {
             let pointer = regs.rdi as usize;
             let manager = game.pointer(pointer, line::PRODUCTION_STATUS)?;
@@ -86,8 +84,6 @@ impl Batch {
             .ok_or("native construction line missing")?;
         match site {
             BUILDING_SPEND if line.pointer == regs.rdi as usize => {
-                // At the speed call the advance routine has resolved the linked
-                // line or cleared it. Its local holds the surviving partner.
                 let address = (regs.rbp as usize)
                     .checked_sub(ADVANCE_PARTNER_LOCAL)
                     .ok_or("invalid native construction stack")?;

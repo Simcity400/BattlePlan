@@ -490,7 +490,7 @@ impl<T: Event> EventLedger<T> {
             self.partial_events
                 .fetch_add(store.entries.len() as u64, Ordering::Relaxed);
             store.entries.clear();
-            return Err("event ledger first/branch/recovery interval is partial");
+            return Err(replay_data::events::PARTIAL_INTERVAL);
         }
         output.clear();
         engine_allocation::reserve_exact(output, store.entries.len())

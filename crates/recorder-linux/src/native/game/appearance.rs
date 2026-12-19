@@ -6,7 +6,9 @@ use engine_native_memory::{
 };
 use engine_native_parts::cpolitical_status_layout::RULING_PARTY;
 use engine_sites::Rva;
-use replay_data::rows::{CountryAppearanceRow, Recorded, ReservedCountryNamingRow, Retired, Witnessed};
+use replay_data::rows::{
+    CountryAppearanceRow, Recorded, ReservedCountryNamingRow, Retired, Witnessed,
+};
 
 pub(super) const COUNTRY_DATABASE: Rva = Rva(0x45a2088);
 const DIPLOMACY: Rva = Rva(0x436e810);
@@ -52,17 +54,28 @@ impl Game {
             return Err("native country database differs from the country roster");
         }
         let reserved = self.pointer(slots.data, 0)?;
-        self.check(reserved, super::COUNTRY, "native reserved country type mismatch")?;
-        if self.field::<u32>(reserved, ccountry::ID)? != 0 || self.field::<u32>(links.data, 0)? != 0 {
+        self.check(
+            reserved,
+            super::COUNTRY,
+            "native reserved country type mismatch",
+        )?;
+        if self.field::<u32>(reserved, ccountry::ID)? != 0 || self.field::<u32>(links.data, 0)? != 0
+        {
             return Err("invalid reserved native country");
         }
         let mut roster = Vec::with_capacity(slots.count as usize);
         for slot in 0..slots.count {
             let country = self.pointer(slots.data, slot as usize * 8)?;
-            self.check(country, super::COUNTRY, "native country roster type mismatch")?;
+            self.check(
+                country,
+                super::COUNTRY,
+                "native country roster type mismatch",
+            )?;
             let id = self.field::<u32>(country, ccountry::ID)?;
             if country != reserved {
-                let at = links.element(id, 4).ok_or("native country roster link missing")?;
+                let at = links
+                    .element(id, 4)
+                    .ok_or("native country roster link missing")?;
                 if self.field::<u32>(at, 0)? != slot {
                     return Err("native country roster link mismatch");
                 }
@@ -88,7 +101,10 @@ impl Game {
             canonical_slot: 0,
             id: 0,
         };
-        let faction = self.country_faction(diplomacy)?;
+        let faction = self
+            .country_faction(diplomacy)
+            .ok()
+            .map(Option::unwrap_or_default);
         let row = ReservedCountryNamingRow {
             tag: self.text(database_tags.data)?,
             name_tag: Vec::new(),
@@ -103,12 +119,17 @@ impl Game {
             country_array: Recorded::Value(Some(roster)),
             dynamic_tag_boundary: Recorded::Value(Some(boundary as i32)),
             original_tag_buckets: Recorded::Value(self.original_tag_buckets(state).ok()),
-            owned_state_count: Recorded::Value(Some(self.array(reserved, ccountry::OWNED_STATES, 8)?.count as i32)),
-            // A readable null faction is handle zero. None denotes a failed read.
-            faction: Recorded::Value(Some(faction.unwrap_or(0))),
-            land_theatre_count: Recorded::Value(Some(self.array(reserved, ccountry::THEATRES, 8)?.count)),
+            owned_state_count: Recorded::Value(Some(
+                self.array(reserved, ccountry::OWNED_STATES, 8)?.count as i32,
+            )),
+            faction: Recorded::Value(faction),
+            land_theatre_count: Recorded::Value(Some(
+                self.array(reserved, ccountry::THEATRES, 8)?.count,
+            )),
             launch_sources: Recorded::Value(Some(self.reserved_launch_sources(state, reserved))),
-            reverse_visibility: Recorded::Value(self.reverse_visibility(diplomacy, links, faction.is_some()).ok()),
+            reverse_visibility: Recorded::Value(
+                self.reverse_visibility(diplomacy, links, faction).ok(),
+            ),
             country_intel_sample: Recorded::Value(None),
             attack: Recorded::Value(Witnessed(None)),
             movement: Recorded::Value(Retired),
@@ -162,7 +183,11 @@ impl Game {
             return Ok((Vec::new(), None));
         }
         self.check(party, PARTY, "native ruling party type mismatch")?;
-        let leaders = self.array(party, engine_native::cpolitical_party_layout::COUNTRY_LEADERS, 8)?;
+        let leaders = self.array(
+            party,
+            engine_native::cpolitical_party_layout::COUNTRY_LEADERS,
+            8,
+        )?;
         if leaders.count == 0 {
             return Ok((Vec::new(), None));
         }
@@ -170,7 +195,10 @@ impl Game {
         self.check(leader, LEADER, "native country leader type mismatch")?;
         let ideology = self.pointer(leader, LEADER_IDEOLOGY)?;
         self.ideology_id(ideology)?;
-        let character = match self.pointer(leader, engine_native_parts::ccountry_leader_layout::CHARACTER)? {
+        let character = match self.pointer(
+            leader,
+            engine_native_parts::ccountry_leader_layout::CHARACTER,
+        )? {
             0 => None,
             character => {
                 self.check(character, CHARACTER, "native leader character mismatch")?;
@@ -207,7 +235,8 @@ impl Game {
         };
         let (leader_ideology, leader_character) = self.ruling_leader(status)?;
         let colours = body.field::<[u8; 48]>(ccountry::CURRENT_PRIMARY_COLOR)?;
-        let colour = |offset: usize| u32::from_le_bytes(colours[offset..offset + 4].try_into().unwrap());
+        let colour =
+            |offset: usize| u32::from_le_bytes(colours[offset..offset + 4].try_into().unwrap());
         Ok(CountryAppearanceRow {
             country: country.id,
             subjects: Recorded::Value(subjects),

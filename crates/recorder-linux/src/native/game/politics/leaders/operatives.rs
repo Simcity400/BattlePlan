@@ -1,5 +1,6 @@
 use super::{
-    Block, CATEGORY, Character, Game, LEVEL, Recorded, Result, SKILL, SKILL_TYPE, TRAIT_DATA, TableRows, Traits, leader,
+    Block, CATEGORY, Character, Game, LEVEL, Recorded, Result, SKILL, SKILL_TYPE, TRAIT_DATA,
+    TableRows, Traits, leader,
 };
 use engine_native::cname_group_member as naming;
 use engine_sites::Rva;
@@ -18,7 +19,11 @@ const GROUP_HASH: usize = 0x28;
 const CODENAME_HASH: usize = 0x30;
 
 impl Game {
-    pub(super) fn character_operatives(&self, roster: &[Character], traits: &mut Traits) -> Result<TableRows> {
+    pub(super) fn character_operatives(
+        &self,
+        roster: &[Character],
+        traits: &mut Traits,
+    ) -> Result<TableRows> {
         let mut rows = Vec::new();
         for character in roster {
             let reference = character.body.field::<u64>(OPERATIVE_REFERENCE)?;
@@ -37,7 +42,8 @@ impl Game {
                 row.category = self.field(pointer, CATEGORY)?;
                 row.owner = self.field(pointer, leader::OWNER)?;
                 row.name = Recorded::Value(Some(self.text(pointer + leader::NAME)?));
-                row.codename = Recorded::Value(self.commander_codename(pointer, leader::KIND_OPERATIVE)?);
+                row.codename =
+                    Recorded::Value(self.commander_codename(pointer, leader::KIND_OPERATIVE)?);
                 let skill = self.pointer(pointer, SKILL)?;
                 if skill != 0 {
                     let class = self.pointer(skill, 0)?;
@@ -47,7 +53,8 @@ impl Game {
                     row.skill_level = Some(self.field(skill, LEVEL)?);
                 }
                 for item in self.pointers(pointer, TRAIT_DATA)? {
-                    row.trait_definitions.push(traits.read(self, item)?.1 as u32);
+                    row.trait_definitions
+                        .push(traits.read(self, item)?.1 as u32);
                 }
             }
             rows.push(row);
@@ -55,7 +62,11 @@ impl Game {
         Ok(TableRows::CharacterOperatives(rows))
     }
 
-    pub(super) fn commander_codename(&self, pointer: usize, kind: u8) -> Result<Option<NameOperands>> {
+    pub(super) fn commander_codename(
+        &self,
+        pointer: usize,
+        kind: u8,
+    ) -> Result<Option<NameOperands>> {
         if !leader::has_codename(kind) {
             return Ok(None);
         }
@@ -67,7 +78,10 @@ impl Game {
         let group = body.text(self, member, naming::FIRST_NAME_TEXT)?;
         let mut custom = body.text(self, member, naming::OVERRIDE_NAME)?;
         let programmatic = body.0[naming::FLAG_B];
-        if programmatic != 0 && !custom.is_empty() && self.has_codename_group(body.field(CODENAME_HASH)?, &group)? {
+        if programmatic != 0
+            && !custom.is_empty()
+            && self.has_codename_group(body.field(CODENAME_HASH)?, &group)?
+        {
             custom.clear();
         }
         Ok(Some(NameOperands {
@@ -82,7 +96,11 @@ impl Game {
 
     fn has_codename_group(&self, hash: u32, expected: &[u8]) -> Result<bool> {
         let database = self.pointer(self.site(NAME_DATABASE)?, 0)?;
-        self.check(database, NAME_DATABASE_TYPE, "native name database type mismatch")?;
+        self.check(
+            database,
+            NAME_DATABASE_TYPE,
+            "native name database type mismatch",
+        )?;
         let count = self.field::<u32>(database, GROUP_BUCKET_COUNT)?;
         let table = self.pointer(database, GROUP_BUCKETS)?;
         if count == 0 || table == 0 {
@@ -95,8 +113,14 @@ impl Game {
                 return Err("cycle in native operative name groups");
             }
             let group = self.pointer(node, 0)?;
-            self.check(group, NAME_GROUP, "native operative name group type mismatch")?;
-            if self.field::<u32>(group, GROUP_HASH)? == hash && self.text(group + naming::GROUP_KEY)? == expected {
+            self.check(
+                group,
+                NAME_GROUP,
+                "native operative name group type mismatch",
+            )?;
+            if self.field::<u32>(group, GROUP_HASH)? == hash
+                && self.text(group + naming::GROUP_KEY)? == expected
+            {
                 return Ok(true);
             }
             node = self.pointer(node, 8)?;

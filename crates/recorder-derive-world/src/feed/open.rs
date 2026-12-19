@@ -3,7 +3,10 @@ use super::invalid;
 use recorder_derive_framework::framework::{Rows, Value};
 use replay_columnar::store::{TableView, Value as Held};
 use replay_data::{
-    event_feed_rows::{EventFeedEvent, EventFeedSource as Source},
+    event_feed_rows::{
+        EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedSource as Source,
+        ScriptEventState, decisions::{REMOVAL, TAKEN},
+    },
     rows::TableId,
 };
 use std::{collections::HashMap, io};
@@ -16,6 +19,37 @@ pub(super) struct Links {
     pub(super) generation: Option<u64>,
     pub(super) read: Option<i32>,
     pub(super) covered: bool,
+    timers: HashMap<Fact, (u32, u32)>,
+}
+
+impl Links {
+    pub(super) fn refresh_timers(&mut self, row: &EventFeedHistoryRow) {
+        self.timers.clear();
+        if row.coverage != EventFeedCoverage::Partial || row.failure.is_some()
+            || row.outstanding != 0 || row.script_refusals != 0
+        {
+            return;
+        }
+        let mut state = ScriptEventState::default();
+        if state.observe(row).is_err() {
+            return;
+        }
+        for owner in state.decision_owners() {
+            let (Ok(taken), Ok(removals)) = (owner.members(TAKEN), owner.members(REMOVAL)) else {
+                continue;
+            };
+            for timer in removals {
+                if taken.iter().filter(|item| item.token == timer.token).count() != 1 {
+                    continue;
+                }
+                let fact = (owner.country.id, timer.token.as_slice().into(), None, None);
+                self.timers.entry(fact)
+                    .and_modify(|(_, instance)| *instance = 0)
+                    .or_insert((owner.country.instance, timer.instance));
+            }
+        }
+        self.timers.retain(|_, (_, instance)| *instance != 0);
+    }
 }
 
 fn event_key(kind: u32, id: u32, instance: u32) -> u128 {
@@ -99,26 +133,37 @@ impl Open {
         Ok(())
     }
 
-    pub(super) fn observe_read(&mut self, out: &Rows<'_>, links: &mut Links, read: i32, complete: bool) -> io::Result<()> {
-        if !complete || links.read.and_then(|last| last.checked_add(1)) != Some(read) {
+    pub(super) fn observe_read(&mut self, out: &Rows<'_>, links: &mut Links, row: &EventFeedHistoryRow, complete: bool) -> io::Result<()> {
+        let previous = std::mem::take(&mut links.timers);
+        links.refresh_timers(row);
+        if links.generation != Some(row.generation) {
+            if links.generation.is_some() {
+                self.clear_events(out);
+                self.clear_decisions(out)?;
+            }
+            links.generation = Some(row.generation);
+        } else if links.read.and_then(|last| last.checked_add(1)) != Some(row.read_hour) {
             self.clear_decisions(out)?;
+        } else if !complete {
+            let mut index = std::mem::take(self.index(out)?);
+            index.retain(|fact, (key, _)| {
+                let held = previous.get(fact).is_some_and(|timer| links.timers.get(fact) == Some(timer));
+                if !held {
+                    self.decisions.insert(*key, None);
+                }
+                held
+            });
+            self.index = Some(index);
         }
-        links.read = Some(read);
+        links.read = Some(row.read_hour);
         links.covered = complete;
         Ok(())
     }
 
     pub(super) fn link(&mut self, out: &Rows<'_>, links: &mut Links, event: &EventFeedEvent, token: Option<&[u8]>, read: i32) -> io::Result<Option<(u64, i32)>> {
-        if links.generation != Some(event.generation) {
-            if links.generation.is_some() {
-                self.clear_events(out);
-                self.clear_decisions(out)?;
-            }
-            links.generation = Some(event.generation);
-        }
         let Some(script) = event.script else { return Ok(None) };
         let dispatch = script.native_event.zip(script.instance).map(|(native, instance)| event_key(native.kind, native.id, instance));
-        let decision = token.filter(|token| !token.is_empty() && links.covered).map(|token| -> Fact { (event.actor.id, token.into(), script.country_target, script.numeric_target) });
+        let decision = token.filter(|token| !token.is_empty() && (links.covered || event.source == Source::DecisionSelected)).map(|token| -> Fact { (event.actor.id, token.into(), script.country_target, script.numeric_target) });
         let own = u128::from(event.generation) << 64 | u128::from(event.sequence);
         Ok(match event.source {
             Source::ScriptEvent | Source::NewsEvent => {
@@ -136,7 +181,9 @@ impl Open {
                 open.map(|(_, sequence, opened)| (sequence, opened))
             }
             Source::DecisionSelected => {
-                if let Some(fact) = decision {
+                if let Some(fact) = decision
+                    && (links.covered || links.timers.get(&fact).is_some_and(|&(owner, _)| owner == event.actor.instance))
+                {
                     self.open_decision(out, own, fact, read)?;
                 }
                 None

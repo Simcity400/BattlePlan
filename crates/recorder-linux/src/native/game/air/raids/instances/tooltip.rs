@@ -3,12 +3,12 @@ mod target;
 mod wing;
 
 use super::{
-    AIR_WING, Array, Block, Game, Instance, Result, SHIP, SOURCE, TARGET, TableRows, UNIT,
-    cequipment_type, raid, source,
+    AIR_WING, Array, Block, Game, Instance, Result, SHIP, SOURCE, TARGET, TableRows, UNIT, raid,
+    source,
 };
 use crate::native::game::{air, land::subunit_stat, naval};
 use engine_native::{
-    carmy, cgame_state, cprovince, creference_registry, cship, cstrategic_air,
+    carmy, cequipment_type, cgame_state, cprovince, creference_registry, cship, cstrategic_air,
     csub_unit_definition as subunit, cunit,
 };
 use engine_native_air::raid_tooltip_operands::*;
@@ -76,7 +76,6 @@ impl Game {
             }
             out.begin(u64::from(raid.id) << 32 | u64::from(raid.reference_type));
             if tooltip.capture(instance, &mut out).is_err() {
-                // The replay treats a refused raid as one indivisible witness.
                 out.rows.truncate(out.start);
                 out.push(UNREADABLE, 0, 0)?;
             }

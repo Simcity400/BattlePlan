@@ -378,7 +378,7 @@ mod availability_tests {
         f.pointer(SYSTEMS, 0);
         let vehicles = [(0, 1, 2), (5, 3, 1), (0, 0, 0)];
         let convoys = [(1, 3_000_000, 30), (1, 3_050_000, 29), (0, 0, 0)];
-        for (index, (country, _, _)) in [HUMAN, AI, MANUAL].into_iter().enumerate() {
+        for (index, (country, id, _)) in [HUMAN, AI, MANUAL].into_iter().enumerate() {
             let slot = index + 1;
             let system = SYSTEM + slot * 0x1000;
             let companion = COMPANIONS + slot * supply_companion::STRIDE;
@@ -394,8 +394,9 @@ mod availability_tests {
             f.bytes(companion + supply_companion::REQUIRED_TRAINS, &(trains as i32).to_le_bytes());
             let pool = country + ccountry::CONVOY_STATE;
             let (valid, cache, assigned) = convoys[index];
+            f.bytes(pool, &[0xff; cconvoys::CACHE_RAW + 8]);
             f.pointer(pool, BASE + cconvoys::VTABLE_RVA.0);
-            f.pointer(pool + cconvoys::COUNTRY, country);
+            f.u32(pool + cconvoys::COUNTRY, id);
             f.bytes(pool + cconvoys::ASSIGNED, &(assigned as i32).to_le_bytes());
             f.bytes(pool + cconvoys::CACHE_VALID, &[valid]);
             f.i64(pool + cconvoys::CACHE_RAW, cache);
@@ -425,9 +426,12 @@ mod availability_tests {
             row(MANUAL, TRUCK, AVAILABLE),
             row(MANUAL, TRAIN, AVAILABLE),
         ];
-        let (outcome, rows) = capture(&fixture(0));
+        let mut f = fixture(0);
+        let (outcome, rows) = capture(&f);
         assert_eq!(outcome, Outcome::Rows { len: wanted.len() });
         assert_eq!(rows, wanted, "the human country's stock is spent by its trucks, trains and assigned convoys; an unread convoy cache is undecided, never zero");
+        f.u32(HUMAN.0 + ccountry::CONVOY_STATE + cconvoys::COUNTRY, 1);
+        assert_eq!(capture(&f).1, wanted, "the original tag and the current tag own the same convoy pool");
         let shifted = fixture(8);
         engine_sites::with_postern_1_20_2(|| assert_eq!(capture(&shifted).1, wanted, "Postern 1.20.2 moves every field past the strength stats"));
     }
@@ -459,7 +463,7 @@ mod availability_tests {
         f.bytes(TYPES + TRUCK as usize * TYPE_STRIDE + cequipment_type::SUPPLY_TRUCK, &[2]);
         assert_eq!(capture(&f).0, Outcome::Unavailable { reason: "equipment archetype supply_truck flag is not a boolean" });
         let mut f = fixture(0);
-        f.pointer(AI.0 + ccountry::CONVOY_STATE + cconvoys::COUNTRY, HUMAN.0);
+        f.u32(AI.0 + ccountry::CONVOY_STATE + cconvoys::COUNTRY, HUMAN.1);
         assert_eq!(capture(&f).0, Outcome::Unavailable { reason: "country convoy pool owner mismatch" });
         let mut f = fixture(0);
         f.u32(Fixture::history(AI.2, STOCK_SERIES) + cloop_history::FIELD_COUNT, 5);

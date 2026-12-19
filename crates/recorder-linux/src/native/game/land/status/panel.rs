@@ -1,32 +1,20 @@
-use super::{Division, Game, Result, Rules, TableRows, carmy, commander::Commander, cunit, keys};
+use super::{Division, Game, Result, Rules, TableRows, carmy, commander::Commander, cunit};
 use crate::native::game::{
     STATE,
-    equipment::{EQUIPMENT_POOL, entries},
+    equipment::{EQUIPMENT_POOL, EQUIPMENT_VARIANT},
     land::{PROVINCE_STATE, STATE_ID},
     modifiers::{COUNTRY_MODIFIERS, DEFINITIONS},
 };
-use engine_native::{
-    ccountry, cequipment_variant as variant, equipment_entry as entry, modifier_accumulator,
-    modifier_definition::CategoryFilter,
+use engine_native::{ccountry, equipment_entry, modifier_definition::CategoryFilter};
+use engine_native_land::division_panel_operands::{
+    ARMY_CATEGORY_MASK, PANEL_CONTEXT_KEYS, STATE_ATTRITION_KEYS, held_variants_in,
+    state_attrition, terrain_at,
 };
-use engine_native_memory::modifier_cache::Value;
-use engine_native_politics::modifier_breakdown::{SourceNode, SourceValue, source_nodes_filtered_with};
+use engine_native_politics::modifier_breakdown::{
+    SourceNode, SourceValue, source_nodes_filtered_with,
+};
 use replay_data::rows::{DivisionPanelSourceRow as Row, SharedDivisionPanelSourceRow};
 use std::{cell::OnceCell, collections::HashMap, sync::Arc};
-
-const ARMY_MASK: u32 = 2;
-const CONTEXT_KEYS: [u32; 10] = [
-    keys::ATTRITION,
-    keys::UNIT_UPKEEP_ATTRITION_FACTOR,
-    keys::HEAT_ATTRITION_FACTOR,
-    keys::WINTER_ATTRITION_FACTOR,
-    keys::ARMY_SPEED_FACTOR,
-    keys::ARMY_ARMOR_SPEED_FACTOR,
-    keys::ARMY_ATTACK_SPEED_FACTOR,
-    keys::OUT_OF_SUPPLY_FACTOR,
-    keys::SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR,
-    keys::COMBAT_WIDTH_FACTOR,
-];
 
 #[derive(Default)]
 pub(super) struct Sources {
@@ -36,7 +24,12 @@ pub(super) struct Sources {
     divisions: usize,
 }
 
-fn operand(kind: u8, owner: u64, ordinal: u32, values: Vec<SourceValue>) -> SharedDivisionPanelSourceRow {
+fn operand(
+    kind: u8,
+    owner: u64,
+    ordinal: u32,
+    values: Vec<SourceValue>,
+) -> SharedDivisionPanelSourceRow {
     Arc::new(Row {
         kind,
         owner,
@@ -63,7 +56,8 @@ impl Sources {
         if self.divisions != count {
             return Err("native division panel roster incomplete");
         }
-        self.rows.sort_unstable_by_key(|row| (row.kind, row.owner, row.ordinal));
+        self.rows
+            .sort_unstable_by_key(|row| (row.kind, row.owner, row.ordinal));
         Ok(TableRows::DivisionPanelSources(self.rows))
     }
 
@@ -99,7 +93,9 @@ impl Sources {
 
     fn first(&mut self, kind: u8, owner: u64, pointer: usize) -> Result<bool> {
         match self.seen.insert((kind, owner), pointer) {
-            Some(previous) if previous != pointer => Err("native division panel source changed during capture"),
+            Some(previous) if previous != pointer => {
+                Err("native division panel source changed during capture")
+            }
             Some(_) => Ok(false),
             None => Ok(true),
         }
@@ -111,7 +107,14 @@ impl Sources {
         }
         let filter = self
             .filter
-            .get_or_init(|| CategoryFilter::read_at(game, game.site(DEFINITIONS)?, ARMY_MASK, &CONTEXT_KEYS))
+            .get_or_init(|| {
+                CategoryFilter::read_at(
+                    game,
+                    game.site(DEFINITIONS)?,
+                    ARMY_CATEGORY_MASK,
+                    &PANEL_CONTEXT_KEYS,
+                )
+            })
             .as_ref()
             .map_err(|&reason| reason)?;
         let start = self.rows.len();
@@ -144,23 +147,23 @@ impl Sources {
         }
         let list = engine_native_memory::cpdx_array::Array::from_header(
             division.body.field(carmy::EQUIPMENT_DATA)?,
-            entry::STRIDE,
+            equipment_entry::STRIDE,
         )
         .ok_or("invalid native division panel equipment list")?;
-        let held = entries::<{ entry::STRIDE }, _>(game, list, |item| {
-            if item.field::<i64>(entry::AMOUNT)? == 0 {
-                return Ok(None);
-            }
-            let pointer = item.pointer(entry::VARIANT)?;
-            Ok(Some((game.variant(pointer)?, pointer)))
+        let expected = game.site(EQUIPMENT_VARIANT);
+        let mut held = Vec::new();
+        held_variants_in(game, list, expected, |entry| {
+            held.push(entry);
+            Ok(())
         })?;
         let mut membership = vec![operand(5, division.id, 0, Vec::new())];
-        for (ordinal, item) in held.into_iter().enumerate() {
-            let Some((variant, pointer)) = item else { continue };
+        for entry in held {
+            let variant = entry.variant_handle;
+            let pointer = entry.variant_pointer;
             membership.push(operand(
                 5,
                 division.id,
-                ordinal as u32 + 1,
+                entry.source_ordinal + 1,
                 vec![SourceValue {
                     key: 0,
                     raw: variant as i64,
@@ -169,17 +172,19 @@ impl Sources {
             if !self.first(3, variant, pointer)? {
                 continue;
             }
-            let terrain = game
-                .array(pointer, engine_sites::after_strength(variant::TERRAIN_ATTRITION), 8)
-                .and_then(|list| entries::<8, i64>(game, list, |entry| entry.field(0)));
-            match terrain {
-                Ok(values) => self.rows.extend(
-                    values
-                        .into_iter()
-                        .enumerate()
-                        .map(|(index, raw)| operand(3, variant, index as u32, vec![SourceValue { key: 0, raw }])),
-                ),
-                Err(reason) => self.rows.push(refusal(3, variant, reason)),
+            let start = self.rows.len();
+            let terrain = terrain_at(game, expected?, pointer, variant, |ordinal, raw| {
+                self.rows.push(operand(
+                    3,
+                    variant,
+                    ordinal,
+                    vec![SourceValue { key: 0, raw }],
+                ));
+                Ok(())
+            });
+            if let Err(reason) = terrain {
+                self.rows.truncate(start);
+                self.rows.push(refusal(3, variant, reason));
             }
         }
         self.rows.extend(membership);
@@ -187,7 +192,9 @@ impl Sources {
     }
 
     fn context(&mut self, game: &Game, division: &Division<'_>, rules: &Rules) -> Result<()> {
-        let movement = division.movement.ok_or("native division panel movement missing")?;
+        let movement = division
+            .movement
+            .ok_or("native division panel movement missing")?;
         let province = match movement.path.first() {
             Some(&id) => division.route_province(game, id)?,
             None => division.body.pointer(cunit::LOCATION)?,
@@ -204,19 +211,18 @@ impl Sources {
             if !self.first(4, owner, state)? {
                 continue;
             }
-            let result = (|| {
-                let root = game.state_modifiers(state, country, division.links)?;
-                let keys = [keys::ATTRITION, keys::ATTRITION_FOR_CONTROLLER, keys::ENEMY_ATTRITION];
-                let mut values = [Value::default(); 3];
-                modifier_accumulator::lookup_many_at(game, root, &keys, &mut values)?;
-                keys.into_iter()
-                    .zip(values)
-                    .map(|(key, value)| {
-                        let raw = rules.modifiers.registered_operands(game, key)?.effective(value.raw);
-                        Ok(SourceValue { key, raw })
-                    })
-                    .collect::<Result<Vec<_>>>()
-            })();
+            let root = game.state_modifiers(state, country, division.links);
+            let values = state_attrition(game, root, |key, raw| {
+                Ok(rules
+                    .modifiers
+                    .registered_operands(game, key)?
+                    .effective(raw))
+            });
+            let result = STATE_ATTRITION_KEYS
+                .into_iter()
+                .zip(values)
+                .map(|(key, raw)| Ok(SourceValue { key, raw: raw? }))
+                .collect::<Result<Vec<_>>>();
             self.rows.push(match result {
                 Ok(values) => operand(4, owner, 0, values),
                 Err(reason) => refusal(4, owner, reason),

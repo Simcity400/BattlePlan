@@ -131,9 +131,9 @@ pub(super) fn capture(
     snapshot: &mut Snapshot,
 ) {
     let (countries, systems) = roster;
-    equipment::capture(game, state, countries, systems, hour, full, snapshot);
     let links = words(game, links);
     let links = links.as_deref().map_err(|&reason| reason);
+    equipment::capture(game, state, roster, links, hour, full, snapshot);
     let nations = links.and_then(|links| nations(game, countries, links));
     let nations = nations.as_deref().map_err(|&reason| reason);
     let modifiers = Modifiers::read(game);

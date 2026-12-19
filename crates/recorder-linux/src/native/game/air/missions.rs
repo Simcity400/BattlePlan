@@ -25,7 +25,6 @@ const REASSIGNMENT_PENALTY: usize = 0xc0;
 const CAS_RATIO: usize = 0xd0;
 const INTERCEPTION_TRACE_COUNT: usize = 0x64;
 const REACHED_STRIDE: usize = 0x10;
-const MISSION_STAT_INDICES: usize = 0x958;
 const DEFAULT_STATS: usize = 0x370;
 const NIGHT_OPERATIONS: usize = 0x4d;
 pub(super) const WING_MODIFIERS: usize = 0x230;
@@ -237,16 +236,21 @@ impl Game {
         if !current.is_power_of_two() {
             return Err("native air mission has multiple current types");
         }
-        let index = body.field::<i8>(MISSION_STAT_INDICES + current.trailing_zeros() as usize)?;
+        let index =
+            body.field::<i8>(score::MISSION_STAT_INDICES + current.trailing_zeros() as usize)?;
         if index == -1 {
             Ok(wing + DEFAULT_STATS)
         } else {
-            score::mission_record(body.field(score::MISSION_STATS)?, index)
+            engine_native::air_wing_mission_stats::mission_stat_entry(
+                body.field(score::MISSION_STATS)?,
+                index,
+            )
+            .map_err(engine_native::air_wing_mission_stats::MissionStatError::reason)
         }
     }
 
     fn normalization(&self, wing: usize, stats: Option<usize>) -> AirMissionNormalization {
-        let modifiers = [0x105, 0x106].map(|key| {
+        let modifiers = engine_native::air_wing_mission_stats::NORMALIZATION_MODIFIERS.map(|key| {
             let operand =
                 modifier_accumulator::lookup_requested_at(self, wing + WING_MODIFIERS, key).ok()?;
             let enabled = operand.present

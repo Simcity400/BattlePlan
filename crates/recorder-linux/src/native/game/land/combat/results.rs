@@ -1,11 +1,19 @@
+mod damage;
+mod edges;
+mod history;
 mod output;
+mod wipe;
 
-use super::{BORDER_SIDE, Game, IS_ATTACKER, LAND_SIDE, Result, cgame_state, combat, details, progress, side};
+use super::{
+    BORDER_SIDE, Game, IS_ATTACKER, LAND_SIDE, Result, cgame_state, combat, details, progress, side,
+};
 use crate::native::game::{CURRENT_DATE, CURRENT_GAME, appearance::COUNTRY_DATABASE};
 use engine_land_inputs::land_events;
 use engine_native::cunit;
 pub(in crate::native) use output::Output;
-use replay_data::rows::{CombatLogObserverRow, LandCombatResultsRow, LandResultSide};
+use replay_data::rows::{
+    CombatLogObserverRow, DestroyedDivisionsRow, LandCombatResultsRow, LandResultSide,
+};
 
 const OUTCOME: usize = 0x4b0;
 const PROGRESS: usize = 0x430;
@@ -17,8 +25,14 @@ pub(in crate::native) struct LandResults {
     prepared: Option<Result<Pending>>,
     pending: Option<Pending>,
     results: Vec<LandCombatResultsRow>,
+    history_hour: Option<i32>,
     observers: Vec<CombatLogObserverRow>,
+    edges: edges::Edges,
+    hits: damage::Hits,
+    destroyed: Vec<DestroyedDivisionsRow>,
+    wipe_failure: Option<&'static str>,
     failure: Option<&'static str>,
+    lost: u64,
 }
 
 struct Pending {
@@ -31,7 +45,12 @@ struct Pending {
 
 impl LandResults {
     pub(in crate::native) fn begin(&mut self, game: &Game, state: usize) {
-        if self.state != 0 || game.site(CURRENT_GAME).and_then(|site| game.pointer(site, 0)) != Ok(state) {
+        if self.state != 0
+            || game
+                .site(CURRENT_GAME)
+                .and_then(|site| game.pointer(site, 0))
+                != Ok(state)
+        {
             self.fail("native land result interval changed game");
         }
         self.state = state;
@@ -39,6 +58,7 @@ impl LandResults {
 
     pub(in crate::native) fn fail(&mut self, reason: &'static str) {
         self.failure.get_or_insert(reason);
+        self.lost = self.lost.saturating_add(1);
     }
 
     pub(in crate::native) fn pending(&self) -> bool {
@@ -46,14 +66,19 @@ impl LandResults {
     }
 
     pub(in crate::native) fn border_pending(&self) -> bool {
-        self.pending.as_ref().is_some_and(|pending| pending.row.border_war)
+        self.pending
+            .as_ref()
+            .is_some_and(|pending| pending.row.border_war)
     }
 
-    // The verdict removes the losing units. Save participants before that call,
-    // but require them only if this combat actually reaches its finalizer.
     #[cfg(target_arch = "x86_64")]
     pub(in crate::native) fn prepare(&mut self, game: &Game, regs: &libc::user_regs_struct) {
-        self.prepared = Some(Pending::read(game, self.state, regs.rbx as usize, regs.rcx as u8 == 0));
+        self.prepared = Some(Pending::read(
+            game,
+            self.state,
+            regs.rbx as usize,
+            regs.rcx as u8 == 0,
+        ));
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -148,9 +173,18 @@ impl Pending {
             }
             let leader = details::commander(game, &units)?.pointer;
             Ok(LandResultSide {
-                commander: if leader == 0 { 0 } else { game.commander_handle(leader)? },
+                commander: if leader == 0 {
+                    0
+                } else {
+                    game.commander_handle(leader)?
+                },
                 countries: progress::country_set(game, side, side::COUNTRIES, countries)?,
-                secondary_countries: progress::country_set(game, side, side::SECONDARY_COUNTRIES, countries)?,
+                secondary_countries: progress::country_set(
+                    game,
+                    side,
+                    side::SECONDARY_COUNTRIES,
+                    countries,
+                )?,
                 outcome_flags: game.field(side, OUTCOME)?,
                 ..Default::default()
             })
@@ -200,8 +234,6 @@ impl Pending {
         self.verdict(game)?;
         let flags = self.row.sides.each_ref().map(|side| side.outcome_flags);
         if self.dispatch {
-            // The native on-action dispatch sets bit 1 in the winner's observer.
-            // A pre-existing winner would make this observation ambiguous.
             let winner = match (flags[0] & 2, flags[1] & 2) {
                 (2, 0) if prior[0] & 2 == 0 => 1,
                 (0, 2) if prior[1] & 2 == 0 => 2,
@@ -213,7 +245,8 @@ impl Pending {
             self.row.border_end_flags = game.field(pointer, BORDER_END_FLAGS)?;
             self.row.winners = u8::MAX;
         } else {
-            self.row.winners = land_events::winners(flags, self.row.sides.each_ref().map(|side| side.progress));
+            self.row.winners =
+                land_events::winners(flags, self.row.sides.each_ref().map(|side| side.progress));
         }
         Ok(self)
     }
@@ -249,7 +282,8 @@ impl Pending {
             self.row.history_countries[index] = country;
             self.row.history_tags[index] = game.text(address)?;
         }
-        let mut observers = game.combat_log_observers(std::iter::once((self.row.combat, self.sides)))?;
+        let mut observers =
+            game.combat_log_observers(std::iter::once((self.row.combat, self.sides)))?;
         for (ordinal, observer) in observers.iter_mut().enumerate() {
             observer.ordinal = ordinal as u64;
         }

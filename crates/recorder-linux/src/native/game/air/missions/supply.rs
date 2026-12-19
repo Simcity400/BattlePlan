@@ -3,6 +3,7 @@ use super::{
     words,
 };
 use crate::native::game::{air, read_blocks};
+use engine_map_air::map_air_supply::Summary;
 use engine_native::{
     ccountry::{self, MovementRelation},
     ccountry_supply_system::COMPANION,
@@ -36,15 +37,8 @@ const ACCESS_COUNTRIES: usize = 0x13d0;
 const OFFERED_ACCESS: usize = 0x2b8;
 
 type Consumer = Block<{ FROM_STATE + 8 }>;
-type Summaries = BTreeMap<u32, AirSupplySummary>;
+type Summaries = BTreeMap<u32, Summary>;
 pub(super) type Rows = BTreeMap<u32, BTreeMap<u32, AirGroundCrewRow>>;
-
-const EMPTY: AirSupplySummary = AirSupplySummary {
-    severity: 2,
-    needed: 0,
-    supplied: 0,
-    deficit: 0,
-};
 
 struct Supply<'a> {
     game: &'a Game,
@@ -90,16 +84,19 @@ pub(super) fn capture(
         if game.air_slot(supply.links, country.id)? != slot {
             return Err("native air supply country identity mismatch");
         }
-        // A country marker certifies a complete walk. A failed walk must not
-        // turn absent regions into measured zeroes for this country.
         let Ok(mut summaries) = supply.country(country, system.pointer(COMPANION)?) else {
             continue;
         };
-        summaries.insert(u32::MAX, EMPTY);
+        summaries.insert(u32::MAX, Summary::empty(slot, u32::MAX));
         let rows = output.entry(slot).or_default();
         for (region, summary) in summaries {
             let mut row = AirGroundCrewRow::without_supply(slot, region, None);
-            row.set_supply(Some(summary));
+            row.set_supply(Some(AirSupplySummary {
+                severity: summary.severity,
+                needed: summary.needed,
+                supplied: summary.supplied,
+                deficit: summary.deficit,
+            }));
             rows.insert(region, row);
         }
     }
@@ -198,19 +195,10 @@ impl Supply<'_> {
         }
         let ratio = body.field::<i64>(RATIO)?;
         let supplied = body.field::<i64>(AIR_DROPS)?;
-        let row = rows.entry(region).or_insert(EMPTY);
-        row.needed = row.needed.wrapping_add(needed);
-        row.supplied = row.supplied.wrapping_add(supplied);
-        if ratio < 100_000 {
-            row.deficit = row.deficit.wrapping_add(needed.wrapping_sub(supplied));
-        }
-        row.severity = row.severity.min(if ratio < self.very_low {
-            0
-        } else if ratio < self.low {
-            1
-        } else {
-            2
-        });
+        let row = rows
+            .entry(region)
+            .or_insert_with(|| Summary::empty(country.canonical_slot, region));
+        row.add_consumer(needed, supplied, ratio, [self.very_low, self.low]);
         Ok(())
     }
 

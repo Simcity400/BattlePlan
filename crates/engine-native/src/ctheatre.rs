@@ -40,6 +40,10 @@ pub const VOLUNTEERS_THEATRE: usize = 0x110;
 pub const SIZE: usize = 0x1d0;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00f6_8bf0);
 
+pub fn records_stationed_units(volunteers_theatre: i32) -> bool {
+    volunteers_theatre > 0
+}
+
 pub const HEADER_SPANS: [(usize, usize); 3] = [(0, 16), (OWNER, 4), (VOLUNTEERS_THEATRE, 4)];
 const HEADER_FIELDS: [RecordField; 3] = packed_fields(HEADER_SPANS);
 const HEADER_STRIDE: usize = packed_stride(HEADER_SPANS);
@@ -919,7 +923,7 @@ pub fn walk_stationed_buffers(
                         let volunteers = reader.field::<i32>(theatre, VOLUNTEERS_THEATRE)?;
                         (theatre, id, volunteers)
                     };
-                    if volunteers <= 0 {
+                    if !records_stationed_units(volunteers) {
                         continue;
                     }
                     if buffers.areas_active && area_failure.is_none() {

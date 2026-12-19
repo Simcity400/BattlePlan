@@ -119,22 +119,33 @@ pub fn manual_country(
     command_country: u32,
     actor_country: u32,
 ) -> Result<bool, &'static str> {
-    if engine_sites::at(base, HUMAN_COUNTRY_AUTOMATION_RVA)
+    manual_country_with(
+        memory,
+        engine_sites::at(base, HUMAN_COUNTRY_AUTOMATION_RVA),
+        command_country,
+        actor_country,
+        || {
+            let countries = ccountry::Reader::new(memory, base, state)?;
+            Ok(countries.resolve(command_country)?.canonical_slot
+                == countries.resolve(actor_country)?.canonical_slot)
+        },
+    )
+}
+
+pub fn manual_country_with(
+    memory: &impl Memory,
+    automation: Option<usize>,
+    command_country: u32,
+    actor_country: u32,
+    same_slot: impl FnOnce() -> Result<bool, &'static str>,
+) -> Result<bool, &'static str> {
+    let automatic = automation
         .and_then(|address| read::<u8>(memory, address))
-        .ok_or("human-country automation mode unreadable")?
-        != 0
-    {
+        .ok_or("human-country automation mode unreadable")?;
+    if automatic != 0 || command_country == 0 || actor_country == 0 {
         return Ok(false);
     }
-    if command_country == 0 || actor_country == 0 {
-        return Ok(false);
-    }
-    if command_country == actor_country {
-        return Ok(true);
-    }
-    let countries = ccountry::Reader::new(memory, base, state)?;
-    Ok(countries.resolve(command_country)?.canonical_slot
-        == countries.resolve(actor_country)?.canonical_slot)
+    Ok(command_country == actor_country || same_slot()?)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -224,11 +235,23 @@ pub fn autonomous(
     raw: u32,
 ) -> Result<bool, &'static str> {
     let reader = ccountry::Reader::new(memory, base, state)?;
-    let canonical = if raw == 0 {
-        0
-    } else {
-        reader.resolve(raw)?.canonical_slot
-    };
+    autonomous_with(
+        memory,
+        state,
+        raw,
+        || engine_sites::at(base, engine_native::chuman_layout::VTABLE_RVA),
+        |country| Ok(reader.resolve(country)?.canonical_slot),
+    )
+}
+
+pub fn autonomous_with(
+    memory: &impl Memory,
+    state: usize,
+    raw: u32,
+    player_vtable: impl FnOnce() -> Option<usize>,
+    canonical_slot: impl Fn(u32) -> Result<u32, &'static str>,
+) -> Result<bool, &'static str> {
+    let canonical = if raw == 0 { 0 } else { canonical_slot(raw)? };
     let counts = Array::read(memory, state + cgame_state::HUMAN_STATUS, 1)
         .ok_or("command human control header invalid")?;
     if canonical < counts.count {
@@ -252,8 +275,7 @@ pub fn autonomous(
     }
     let players = Array::read(memory, state + cgame_state::PLAYER_RECORDS, engine_native::chuman_layout::STRIDE)
         .ok_or("command fallback roster unreadable")?;
-    let vtable = engine_sites::at(base, engine_native::chuman_layout::VTABLE_RVA)
-        .ok_or("command fallback player identity mismatch")? as u64;
+    let vtable = player_vtable().ok_or("command fallback player identity mismatch")? as u64;
     for index in 0..players.count {
         let at = players
             .element(index, engine_native::chuman_layout::STRIDE)
@@ -266,7 +288,7 @@ pub fn autonomous(
         if country == raw {
             return Ok(false);
         }
-        if country != 0 && raw != 0 && reader.resolve(country)?.canonical_slot == canonical {
+        if country != 0 && raw != 0 && canonical_slot(country)? == canonical {
             return Ok(false);
         }
     }
@@ -274,4 +296,4 @@ pub fn autonomous(
 }
 
 mod owners;
-pub use owners::{Inputs, Resolution, target};
+pub use owners::{Building, Inputs, OwnerAccess, OwnerLayout, Reader as OwnerReader, Resolution, target};

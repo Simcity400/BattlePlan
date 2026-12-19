@@ -1,13 +1,11 @@
 use super::super::{ALLOCATED_TRUCKS, REQUIRED_TRAINS, REQUIRED_TRUCKS};
-use super::{Array, Block, Country, Game, Result, Snapshot, Supply};
+use super::{Array, Block, Country, Game, Result, Snapshot, Supply, Systems};
 use crate::native::game::{CONVOYS, equipment::EQUIPMENT_TYPE};
 use engine_air_history::cloop_history as history;
 use engine_land_inputs::clogistics_status::{self as status, availability};
 use engine_native::{ccountry_supply_system, cequipment_type, cgame_state};
 use engine_native_memory::Memory;
-use engine_native_parts::{
-    cconvoys, loop_history_record_fields as record, loop_history_window as window,
-};
+use engine_native_parts::{loop_history_record_fields as record, loop_history_window as window};
 use engine_sites::Rva;
 use replay_data::{
     cadence,
@@ -31,8 +29,8 @@ const BALANCE_SERIES: u32 = 16;
 pub(super) fn capture(
     game: &Game,
     state: usize,
-    countries: &[Country],
-    systems: Result<&[(Country, Supply)]>,
+    roster: (&[Country], Systems<'_>),
+    links: Result<&[u32]>,
     hour: i32,
     full: bool,
     snapshot: &mut Snapshot,
@@ -44,6 +42,7 @@ pub(super) fn capture(
         ]);
         return;
     }
+    let (countries, systems) = roster;
     let kinds = archetypes(game);
     snapshot.record(
         TableId::LogisticsEquipment,
@@ -54,7 +53,7 @@ pub(super) fn capture(
     );
     snapshot.record(
         TableId::EquipmentAvailability,
-        kinds.and_then(|kinds| availability(game, state, systems?, &kinds)),
+        kinds.and_then(|kinds| availability(game, links?, systems?, &kinds)),
     );
 }
 
@@ -214,11 +213,11 @@ fn logistics(
 
 fn availability(
     game: &Game,
-    state: usize,
+    links: &[u32],
     systems: &[(Country, Supply)],
     kinds: &[availability::Kind],
 ) -> Result<TableRows> {
-    let links = game.array(state, cgame_state::COUNTRY_LINKS, 4)?;
+    let convoy_vtable = game.site(CONVOYS)? as u64;
     let mut stock = vec![[0; 8]; kinds.len()];
     let mut rows = Vec::new();
     for (country, system) in systems {
@@ -232,34 +231,15 @@ fn availability(
                 REQUIRED_TRAINS,
             )?,
         };
-        let body =
-            Block::<{ cconvoys::CACHE_RAW + 8 }>::read(game, country.pointer + CONVOY_STATE)?;
-        let owner = links
-            .element(body.field(cconvoys::COUNTRY)?, 4)
-            .ok_or("missing native convoy owner")?;
-        if body.pointer(0)? != game.site(CONVOYS)?
-            || game.field::<u32>(owner, 0)? != country.canonical_slot
-        {
-            return Err("native equipment availability convoy owner mismatch");
-        }
-        let convoys = availability::Convoys {
-            cache: match body.field::<u8>(cconvoys::CACHE_VALID)? {
-                0 => None,
-                1 => Some(body.field(cconvoys::CACHE_RAW)?),
-                _ => return Err("invalid native convoy cache flag"),
-            },
-            assigned: body.field(cconvoys::ASSIGNED)?,
-        };
+        let convoys =
+            availability::read_convoys(game, convoy_vtable, *country, CONVOY_STATE, |owner| {
+                Ok(links.get(owner as usize).copied())
+            })?;
         for (index, &kind) in kinds.iter().enumerate() {
-            let state = match availability::available(
-                kind,
-                i64::from_le_bytes(stock[index]),
-                supply,
-                convoys,
-            ) {
-                Some(total) if total > 0 => EquipmentAvailabilityRow::AVAILABLE,
-                Some(_) => continue,
-                None => EquipmentAvailabilityRow::UNDECIDED,
+            let Some(state) =
+                availability::state(kind, i64::from_le_bytes(stock[index]), supply, convoys)
+            else {
+                continue;
             };
             rows.push(EquipmentAvailabilityRow {
                 country: country.id,

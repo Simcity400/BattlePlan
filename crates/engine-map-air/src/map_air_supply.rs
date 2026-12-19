@@ -84,7 +84,7 @@ pub struct Summary {
 }
 
 impl Summary {
-    fn empty(country: u32, region: u32) -> Self {
+    pub fn empty(country: u32, region: u32) -> Self {
         Self {
             country_pointer: 0,
             region_pointer: 0,
@@ -95,6 +95,22 @@ impl Summary {
             supplied: 0,
             deficit: 0,
         }
+    }
+
+    pub fn add_consumer(&mut self, needed: i64, supplied: i64, ratio: i64, thresholds: [i64; 2]) {
+        self.needed = self.needed.wrapping_add(needed);
+        self.supplied = self.supplied.wrapping_add(supplied);
+        if ratio < 100_000 {
+            self.deficit = self.deficit.wrapping_add(needed.wrapping_sub(supplied));
+        }
+        let severity = if ratio < thresholds[0] {
+            0
+        } else if ratio < thresholds[1] {
+            1
+        } else {
+            2
+        };
+        self.severity = self.severity.min(severity);
     }
 }
 
@@ -528,21 +544,12 @@ impl Scratch {
             let row = &mut rows[at];
             row.country_pointer = system.country.pointer;
             row.region_pointer = candidate.region_pointer;
-            row.needed = row.needed.wrapping_add(candidate.needed);
-            row.supplied = row.supplied.wrapping_add(candidate.supplied);
-            if candidate.ratio < 100_000 {
-                row.deficit = row
-                    .deficit
-                    .wrapping_add(candidate.needed.wrapping_sub(candidate.supplied));
-            }
-            let severity = if candidate.ratio < context.thresholds[0] {
-                0
-            } else if candidate.ratio < context.thresholds[1] {
-                1
-            } else {
-                2
-            };
-            row.severity = row.severity.min(severity);
+            row.add_consumer(
+                candidate.needed,
+                candidate.supplied,
+                candidate.ratio,
+                context.thresholds,
+            );
         }
         Ok(())
     }

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 pub(super) const OWNER: usize = 0x1b8;
 pub(super) const TEMPLATE: usize = 0x1c0;
-const TEMPLATE_ORDINAL: usize = 0x2b8;
+pub(super) const TEMPLATE_ORDINAL: usize = 0x2b8;
 pub(super) const FORT_WEIGHT: usize = 0x2e0;
 
 struct Template {

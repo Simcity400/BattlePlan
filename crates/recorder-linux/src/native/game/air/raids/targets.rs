@@ -5,7 +5,7 @@ use crate::native::game::{
 use engine_native::{
     cbuilding,
     cprovince::{self, buildings},
-    craid_target as target, creference_registry,
+    craid_target as target, creference_registry, cstate,
 };
 use engine_native_memory::{Memory, cpdx_array::Array};
 use engine_raid_inputs::raid_target_statuses as status;
@@ -53,40 +53,43 @@ impl Game {
         body: &Block<N>,
         offset: usize,
     ) -> Result<RaidScope> {
-        let building = body.pointer(offset + target::BUILDING)?;
-        let state = body.pointer(offset + target::STATE_ARM)?;
-        let mut scope = RaidScope {
-            province: self.raid_province(body.pointer(offset + target::PROVINCE_ARM)?)?,
-            leader_province: self
-                .raid_province(body.pointer(offset + target::LEADER_PROVINCE_ARM)?)?,
-            leader_reference: body.field(offset + target::LEADER_REFERENCE)?,
-            ..Default::default()
+        let scope = target::row_from_arms_located(
+            self,
+            &body.field(offset)?,
+            OWNER,
+            STATE_ID,
+            |site| {
+                self.image.at(match site {
+                    cbuilding::VTABLE_RVA => BUILDING,
+                    buildings::VTABLE_RVA => BUILDING_STATUS,
+                    cprovince::VTABLE_RVA => PROVINCE,
+                    cstate::VTABLE_RVA => STATE,
+                    _ => return None,
+                })
+            },
+            |handle| self.raid_captor(handle).map_err(|_| ()),
+        )?;
+        if scope.leader_refused {
+            return Err("native raid target captor unavailable");
+        }
+        Ok(RaidScope {
+            province: scope.province,
+            leader_province: scope.leader_province,
+            state: scope.state,
+            building_type: scope.building_type,
+            building_location: scope.building_location,
+            building_country: scope.building_country,
+            building_flags: scope.building_flags,
+            leader_reference: scope.leader_reference,
+            leader_country: scope.leader_country,
+        })
+    }
+
+    fn raid_captor(&self, handle: u64) -> Result<Option<i32>> {
+        let Some(leader) = creference_registry::resolve_linux(self, &self.image, handle)? else {
+            return Ok(None);
         };
-        if state != 0 {
-            self.check(state, STATE, "invalid native raid target state")?;
-            scope.state = self.field(state, STATE_ID)?;
-        }
-        if building != 0 {
-            let building = Block::<{ OWNER + 8 }>::read(self, building)?;
-            if building.pointer(0)? != self.site(BUILDING)? {
-                return Err("invalid native raid target building");
-            }
-            let status = Block::<{ buildings::COUNTRY + 4 }>::read(self, building.pointer(OWNER)?)?;
-            if status.pointer(0)? != self.site(BUILDING_STATUS)? {
-                return Err("invalid native raid target building status");
-            }
-            scope.building_type = building.field(cbuilding::TYPE_ID)?;
-            scope.building_location = status.field(buildings::ID)?;
-            scope.building_country = status.field(buildings::COUNTRY)?;
-            scope.building_flags = status.field(buildings::FLAGS)?;
-        }
-        if target::reads_leader(building != 0, scope.province, scope.state)
-            && let Some(leader) =
-                creference_registry::resolve_linux(self, &self.image, scope.leader_reference)?
-        {
-            self.check(leader, ARMY_LEADER, "invalid native raid target leader")?;
-            scope.leader_country = Some(self.field(leader, CAPTOR_COUNTRY)?);
-        }
-        Ok(scope)
+        self.check(leader, ARMY_LEADER, "invalid native raid target leader")?;
+        self.field(leader, CAPTOR_COUNTRY).map(Some)
     }
 }

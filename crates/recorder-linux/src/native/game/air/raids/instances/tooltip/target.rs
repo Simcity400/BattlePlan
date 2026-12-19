@@ -2,7 +2,7 @@ use super::*;
 use crate::native::game::{
     BUILDING, BUILDING_DATABASE, BUILDING_DATABASE_TYPE, BUILDING_STATUS, BUILDING_TEMPLATE,
     PROVINCE, STATE,
-    buildings::{OWNER, TEMPLATE},
+    buildings::{OWNER, TEMPLATE, TEMPLATE_ORDINAL},
     cores,
 };
 use engine_native::{cbuilding, cprovince::buildings, cstate};
@@ -20,7 +20,6 @@ const PROVINCE_CONTROLLER: usize = 0x1a8;
 const WING_SUPPORTED: usize = 0x28;
 const ANTI_AIR_TYPES: usize = 0x220;
 const TEMPLATE_ENABLED: usize = 0x18;
-const TEMPLATE_ORDINAL: usize = 0x2b8;
 
 impl Tooltip<'_> {
     pub(super) fn target(&self, instance: &Instance, out: &mut Operands) -> Result<usize> {

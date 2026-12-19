@@ -96,6 +96,20 @@ pub struct Change {
     pub fields: [i64; 2],
 }
 
+pub fn validate_delta(change: &Change, family: u32, count: i32) -> Result<i64, &'static str> {
+    selected_indices(family, change.cause)?;
+    let amount = i64::from(count) * 100_000;
+    let expected = if change.cause == 0 {
+        amount * 2
+    } else {
+        amount
+    };
+    if change.fields != [expected; 2] {
+        return Err("air loss counters saturated or changed outside selected fields");
+    }
+    Ok(amount)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the receiver, region, enemy, cause and family base are separate facts of one air loss"
@@ -110,12 +124,38 @@ pub fn before(
     cause: i32,
     family_base: u32,
 ) -> Result<Snapshot, &'static str> {
+    before_located(
+        memory,
+        receiver,
+        region,
+        enemy,
+        cause,
+        family_base,
+        || owner(memory, base, game, receiver),
+        |site| engine_sites::at(base, site),
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the writer arguments and platform-specific owner and site checks are independent"
+)]
+pub fn before_located(
+    memory: &impl Memory,
+    receiver: usize,
+    region: u32,
+    enemy: u8,
+    cause: i32,
+    family_base: u32,
+    country: impl FnOnce() -> Result<u32, &'static str>,
+    locate: impl Fn(Rva) -> Option<usize>,
+) -> Result<Snapshot, &'static str> {
     if enemy > 1 {
         return Err("air loss writer enemy flag is not boolean");
     }
     selected_indices(family_base, cause)?;
     let mut snapshot = Snapshot {
-        country: 0,
+        country: country()?,
         region,
         enemy,
         cause,
@@ -128,10 +168,9 @@ pub fn before(
         slot: 0,
         addresses: [0; 2],
     };
-    snapshot.country = owner(memory, base, game, receiver)?;
     snapshot.history = history(memory, receiver, snapshot.region)?;
     if snapshot.history != 0 {
-        let current = current(memory, base, snapshot.history, family_base, cause)?;
+        let current = current(memory, locate, snapshot.history, family_base, cause)?;
         snapshot.window = current.window;
         snapshot.record = current.record;
         snapshot.slot = current.slot;
@@ -147,7 +186,7 @@ pub fn after(
     game: usize,
     before: &Snapshot,
 ) -> Result<Change, &'static str> {
-    after_with_singleton(memory, base, None, game, before)
+    after_with_singleton(memory, Some(base), None, game, before)
 }
 
 pub fn after_checked(
@@ -157,12 +196,29 @@ pub fn after_checked(
     game: usize,
     before: &Snapshot,
 ) -> Result<Change, &'static str> {
-    after_with_singleton(memory, base, Some(singleton), game, before)
+    after_with_singleton(memory, Some(base), Some(singleton), game, before)
+}
+
+pub fn after_record(
+    memory: &impl Memory,
+    singleton: usize,
+    game: usize,
+    before: &Snapshot,
+    record: usize,
+) -> Result<Change, &'static str> {
+    if record == 0
+        || before.record != record
+        || pointer(memory, record, loop_history_record_fields::VALUES)?
+            .checked_add(before.family_base as usize * 8) != Some(before.addresses[0])
+    {
+        return Err("air loss writer selected record or values changed");
+    }
+    after_with_singleton(memory, None, Some(singleton), game, before)
 }
 
 fn after_with_singleton(
     memory: &impl Memory,
-    base: usize,
+    base: Option<usize>,
     singleton: Option<usize>,
     game: usize,
     before: &Snapshot,
@@ -228,6 +284,7 @@ fn after_with_singleton(
             [i64::from_le_bytes(field0), i64::from_le_bytes(field1)],
         )
     } else {
+        let base = base.ok_or("air loss writer daily record was absent")?;
         if let Some(singleton) = singleton
             && read::<u64>(memory, singleton) != Some(game as u64)
         {
@@ -240,7 +297,13 @@ fn after_with_singleton(
         if history == 0 {
             return Err("air loss writer history changed during call");
         }
-        let current = current(memory, base, history, before.family_base, before.cause)?;
+        let current = current(
+            memory,
+            |site| engine_sites::at(base, site),
+            history,
+            before.family_base,
+            before.cause,
+        )?;
         (current.slot, current.fields)
     };
     change.daily_slot = slot;
@@ -515,12 +578,12 @@ struct Current {
 
 fn current(
     memory: &impl Memory,
-    base: usize,
+    locate: impl Fn(Rva) -> Option<usize>,
     history: usize,
     family: u32,
     cause: i32,
 ) -> Result<Current, &'static str> {
-    authenticate(memory, base, history, cloop_history::VTABLE_RVA)?;
+    authenticate_located(memory, locate(cloop_history::VTABLE_RVA), history)?;
     if pointer(memory, history, cloop_history::SELF_REFERENCE)? != history {
         return Err("air loss writer history self reference mismatch");
     }
@@ -528,7 +591,7 @@ fn current(
         return Err("air loss writer history field count mismatch");
     }
     let window = pointer(memory, history, cloop_history::DAILY_WINDOW)?;
-    authenticate(memory, base, window, loop_history_window::VTABLE_RVA)?;
+    authenticate_located(memory, locate(loop_history_window::VTABLE_RVA), window)?;
     let records = array(memory, window, loop_history_window::RECORDS)?;
     let capacity = field::<u32>(memory, window, loop_history_window::CAPACITY)?;
     let slot = field::<u32>(memory, window, loop_history_window::CURRENT_SLOT)?;
@@ -588,8 +651,15 @@ fn authenticate(
     object: usize,
     vtable: Rva,
 ) -> Result<(), &'static str> {
-    let expected =
-        engine_sites::at(base, vtable).ok_or("air loss writer vtable address overflow")?;
+    authenticate_located(memory, engine_sites::at(base, vtable), object)
+}
+
+fn authenticate_located(
+    memory: &impl Memory,
+    expected: Option<usize>,
+    object: usize,
+) -> Result<(), &'static str> {
+    let expected = expected.ok_or("air loss writer vtable address overflow")?;
     if object == 0 || read::<u64>(memory, object) != Some(expected as u64) {
         return Err("air loss writer object vtable unreadable or mismatched");
     }

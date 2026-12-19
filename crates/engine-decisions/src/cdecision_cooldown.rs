@@ -14,10 +14,9 @@ pub(crate) struct Record {
 
 pub(crate) fn record(
     memory: &impl Memory,
-    base: usize,
+    expected: usize,
     pointer: usize,
 ) -> Result<Record, &'static str> {
-    let expected = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")?;
     let bytes = read::<[u8; 20]>(memory, pointer).ok_or("decision cooldown unreadable")?;
     if u64::from_le_bytes(bytes[..8].try_into().unwrap()) != expected as u64 {
         return Err("decision cooldown vtable mismatch");

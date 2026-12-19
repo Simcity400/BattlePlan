@@ -6,6 +6,12 @@ use crate::{
 use engine_native_memory::{Memory, read};
 use engine_production::market_mutations as native;
 use engine_resources::clend_lease_exchange as lease;
+#[cfg(test)]
+use replay_data::economy::market_events::DERIVED_TOTAL;
+pub use replay_data::economy::market_events::{
+    AMENDMENT, CONTRACT_CREATED, CONTRACT_DELIVERED, CONTRACT_PAYMENT, CONTRACT_REMOVED, DELIVERED,
+    FUEL, LOST, REMOVED, REQUEST_CREATED, REQUEST_TERMS, SCHEDULE,
+};
 use replay_data::rows::MarketEventRow;
 use std::{
     ops::Range,
@@ -16,24 +22,13 @@ use std::{
 };
 
 pub mod held;
-pub const AMENDMENT: u8 = 0;
-pub const SCHEDULE: u8 = 2;
-pub const DELIVERED: u8 = 3;
-pub const LOST: u8 = 4;
-pub const FUEL: u8 = 5;
-pub const REMOVED: u8 = 6;
 pub const INVENTORY: u8 = 8;
 pub const PRICES: usize = 0;
 pub const SUBSIDIES: usize = 1;
 pub const AUTOMATION: usize = 2;
 const COMMAND_COUNTRY: usize = 0x28;
 pub const ONCE_APPLIED: u8 = 9;
-pub const REQUEST_CREATED: u8 = 10;
-pub const CONTRACT_CREATED: u8 = 11;
-pub const CONTRACT_REMOVED: u8 = 12;
 pub const AMENDMENT_COST: u8 = 19;
-pub const CONTRACT_DELIVERED: u8 = 20;
-pub const CONTRACT_PAYMENT: u8 = 21;
 pub const POOL_VALUE: u8 = 22;
 pub const POOL_END: u8 = 23;
 pub const INVENTORY_MODE: u8 = 0;
@@ -45,7 +40,6 @@ pub const FINAL_BEGIN: u8 = 31;
 pub const FINAL_ITEM: u8 = 32;
 pub const FINAL_END: u8 = 33;
 pub const DELIVERY_UNAVAILABLE: u8 = 34;
-pub const REQUEST_TERMS: u8 = 35;
 const COUNTRY_RESET: u8 = 5;
 const ADMISSION: u8 = 2;
 const HOLDER_MARK: u8 = 3;
@@ -59,7 +53,6 @@ const READ_ONCE: u8 = 4;
 const READ_ROUTE: u8 = 1;
 const READ_RUNTIME: u8 = 2;
 const READ_PURCHASE_TOTAL: u8 = 4;
-const DERIVED_TOTAL: u8 = 0x80;
 pub const OBSERVED_SITES: [usize; 25] = [
     0, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 25, 29, 30,
 ];
@@ -1033,12 +1026,9 @@ fn fuel_store(
         return Ok(());
     }
     let event = root(memory, base, lease::identity(memory, base, pointer)?, FUEL)?;
-    append(MarketEventRow {
-        mode: u8::from(lost),
-        amount_raw: if lost { 0 } else { amount },
-        auxiliary_raw: if lost { amount } else { 0 },
-        ..event
-    })
+    append(replay_data::economy::market_events::fuel(
+        event, amount, lost,
+    ))
 }
 unsafe extern "system-unwind" fn fuel_write(registers: &Registers, tag: usize) {
     let amount = registers.rax as i64;

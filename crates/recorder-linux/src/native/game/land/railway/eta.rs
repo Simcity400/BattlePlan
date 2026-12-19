@@ -1,6 +1,6 @@
 use super::{
-    Gun, Observation, OwnerTransportSpeedRow, Result, Row, Rva, STRATEGIC_REGION, Value, World, carmy, cbuilding,
-    cgame_state, cunit, definition, info, rail,
+    Gun, Observation, OwnerTransportSpeedRow, Result, Row, Rva, STRATEGIC_REGION, Value, World,
+    carmy, cbuilding, cgame_state, cunit, definition, info, rail,
 };
 use engine_railways::rail_neighbor as edge;
 use game_base::{fixed5::SCALE, movement::unit::eta_ratio, railways::level_efficiency};
@@ -103,21 +103,34 @@ impl World<'_> {
         if self.game.field::<u32>(definition, definition::ID)? != id {
             return Err("native railway movement province definition mismatch");
         }
-        Ok(self.game.field::<u8>(definition, definition::TERRAIN_FLAGS)? & definition::LAND_FLAG != 0)
+        Ok(self
+            .game
+            .field::<u8>(definition, definition::TERRAIN_FLAGS)?
+            & definition::LAND_FLAG
+            != 0)
     }
 
-    fn current_speed(&self, gun: &Observation, next: u32, speeds: &[OwnerTransportSpeedRow]) -> Result<i64> {
+    fn current_speed(
+        &self,
+        gun: &Observation,
+        next: u32,
+        speeds: &[OwnerTransportSpeedRow],
+    ) -> Result<i64> {
         let row = &gun.row;
         let from = self.province(row.province)?;
         let to = self.province(next)?;
         if row.naval_transfer != 0 || !self.land(from, row.province)? || !self.land(to, next)? {
-            let regions = self.game.array(self.state, cgame_state::STRATEGIC_REGIONS, 8)?;
+            let regions = self
+                .game
+                .array(self.state, cgame_state::STRATEGIC_REGIONS, 8)?;
             let region = self
                 .game
                 .mission_region(self.game.pointer(from, STRATEGIC_REGION)?, regions)?
                 .ok_or("native railway transport region absent")?;
             let index = speeds
-                .binary_search_by_key(&(row.logical_owner, region), |entry| (entry.owner, entry.region))
+                .binary_search_by_key(&(row.logical_owner, region), |entry| {
+                    (entry.owner, entry.region)
+                })
                 .map_err(|_| "native railway transport speed absent")?;
             let speed = speeds[index]
                 .speed
@@ -127,8 +140,12 @@ impl World<'_> {
         let Value(Some(fresh)) = &row.fresh else {
             return Err("native railway speed inputs missing");
         };
-        let base = fresh.maximum_speed.ok_or("native railway equipment speed absent")?;
-        let supply = fresh.land_supply_factor.ok_or("native railway supply factor absent")?;
+        let base = fresh
+            .maximum_speed
+            .ok_or("native railway equipment speed absent")?;
+        let supply = fresh
+            .land_supply_factor
+            .ok_or("native railway supply factor absent")?;
         let rail_bonus = self.scale(self.rail_percentage(gun, next)?, RAIL_MAX)?;
         let speed = self.scale(base.wrapping_add(rail_bonus), LAND_SCALE)?;
         Ok(speed.wrapping_mul(supply) / SCALE)
@@ -136,15 +153,14 @@ impl World<'_> {
 
     pub(super) fn finish(&self, mut gun: Observation, speeds: &[OwnerTransportSpeedRow]) -> Row {
         if let Some(&next) = gun.row.ordinary_path.first() {
-            gun.row.eta =
-                Value(
-                    self.current_speed(&gun, next, speeds)
-                        .ok()
-                        .map(|current_speed| RailwayGunEtaOperands {
-                            numerator: gun.numerator,
-                            current_speed,
-                        }),
-                );
+            gun.row.eta = Value(
+                self.current_speed(&gun, next, speeds)
+                    .ok()
+                    .map(|current_speed| RailwayGunEtaOperands {
+                        numerator: gun.numerator,
+                        current_speed,
+                    }),
+            );
         }
         gun.row
     }

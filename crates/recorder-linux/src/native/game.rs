@@ -1,18 +1,22 @@
 mod air;
 mod appearance;
+mod battle_sounds;
 mod buildings;
 mod combat_log;
 mod commands;
 mod cores;
 mod counters;
+pub(super) mod destruction;
 mod diplomacy;
 mod equipment;
+pub(super) mod experience;
 mod features;
 mod feed;
-mod intel;
+pub(super) mod intel;
 mod land;
 mod lexical;
-mod market;
+pub(super) mod map_events;
+pub(super) mod market;
 mod modifiers;
 mod naval;
 mod ordered;
@@ -23,19 +27,22 @@ mod projects;
 mod research;
 mod resources;
 mod scripts;
+pub(super) mod strikes;
 mod supply;
 mod weather;
 
 pub(super) use commands::{Observer, Timing};
 use engine_native::cproduction_status as production_status;
-use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, memory::Raw, read};
+use engine_native_memory::{
+    Memory, country_identity::Country, cpdx_array::Array, memory::Raw, read,
+};
 use engine_sites::{Rva, linux::Located};
 use replay_data::{
     cadence,
     identity::is_campaign_uuid,
     rows::{
-        CampaignRow, ClockRow, CountryLinkRow, CountryRow, HumanControllerRow, LocalPlayerRow, PlayerRow,
-        PoliticsCaptureCoverageRow, ProvinceNameRow, ProvinceRow, Recorded, SliceReadRow, StateFlagRow, StateRow,
+        CampaignRow, ClockRow, CountryLinkRow, CountryRow, HumanControllerRow, LocalPlayerRow,
+        PlayerRow, ProvinceNameRow, ProvinceRow, Recorded, SliceReadRow, StateFlagRow, StateRow,
         TableId, TableRows,
     },
 };
@@ -113,7 +120,9 @@ impl<const N: usize> Block<N> {
     }
 
     fn text(&self, memory: &impl Memory, object: usize, offset: usize) -> Result<Vec<u8>> {
-        let address = object.checked_add(offset).ok_or("invalid native text offset")?;
+        let address = object
+            .checked_add(offset)
+            .ok_or("invalid native text offset")?;
         text_value(memory, address, Block(self.field(offset)?))
     }
 
@@ -133,10 +142,15 @@ fn read_blocks<const N: usize>(
     let mut buffer = vec![[0_u8; N]; capacity];
     for (page, pointers) in roster.chunks(BATCH).enumerate() {
         remote.clear();
-        remote.extend(pointers.iter().filter(|&&p| p != 0).map(|&pointer| libc::iovec {
-            iov_base: pointer as *mut libc::c_void,
-            iov_len: N,
-        }));
+        remote.extend(
+            pointers
+                .iter()
+                .filter(|&&p| p != 0)
+                .map(|&pointer| libc::iovec {
+                    iov_base: pointer as *mut libc::c_void,
+                    iov_len: N,
+                }),
+        );
         if remote.is_empty() {
             continue;
         }
@@ -176,6 +190,13 @@ fn pointer_value(pointer: u64) -> Result<usize> {
 
 type Result<T> = std::result::Result<T, &'static str>;
 
+fn operand<T>(read: Result<T>) -> (Option<T>, Vec<u8>) {
+    match read {
+        Ok(value) => (Some(value), Vec::new()),
+        Err(reason) => (None, reason.as_bytes().to_vec()),
+    }
+}
+
 fn complete<T>(outcome: engine_native_memory::walk::Outcome, mut rows: Vec<T>) -> Result<Vec<T>> {
     use engine_native_memory::walk::Outcome;
     match outcome {
@@ -198,11 +219,29 @@ pub(super) struct Game {
     pub memory: File,
 }
 
+#[derive(Clone, Copy)]
+struct CaptureHour<'a> {
+    hour: i32,
+    previous: Option<&'a ResearchHistory>,
+    full: bool,
+}
+
+impl<'a> CaptureHour<'a> {
+    fn cached(self) -> Option<&'a ResearchHistory> {
+        self.previous.filter(|_| !self.full)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Snapshot {
+    pub(super) balances: Vec<engine_events::politics_sites::BalanceSnapshot>,
+    pub(super) captures_unallocated: bool,
     pub tables: Vec<TableRows>,
     pub unavailable: Vec<(TableId, &'static str)>,
     pub research: ResearchHistory,
+    pub(super) experience: Option<Result<experience::Census>>,
+    pub(super) market: Option<Result<market::events::Census>>,
+    pub(super) shared_allocations: Vec<(u32, Rva)>,
     reads: Vec<SliceReadRow>,
 }
 
@@ -216,11 +255,19 @@ impl Snapshot {
     fn include(&mut self, part: Self, outcome: Result<()>, tables: &[TableId]) {
         match outcome {
             Ok(()) => self.extend(part),
-            Err(reason) => self.unavailable.extend(tables.iter().map(|&table| (table, reason))),
+            Err(reason) => self
+                .unavailable
+                .extend(tables.iter().map(|&table| (table, reason))),
         }
     }
 
-    fn scheduled(&mut self, table: TableId, hour: i32, full: bool, read: impl FnOnce() -> Result<TableRows>) {
+    fn scheduled(
+        &mut self,
+        table: TableId,
+        hour: i32,
+        full: bool,
+        read: impl FnOnce() -> Result<TableRows>,
+    ) {
         let rows = if cadence::should_walk(table, hour, full) {
             read()
         } else {
@@ -246,7 +293,9 @@ impl Snapshot {
 
 impl Memory for Game {
     fn copy(&self, address: usize, destination: &mut [u8]) -> bool {
-        self.memory.read_exact_at(destination, address as u64).is_ok()
+        self.memory
+            .read_exact_at(destination, address as u64)
+            .is_ok()
     }
 }
 
@@ -278,11 +327,20 @@ impl Game {
     fn campaign_start(&self, clock: &Clock) -> Recorded<Option<i32>> {
         let date = clock.state + START_DATE;
         if self.check(date, DATE, "invalid native start date").is_err()
-            || self.check(date + 16, PERSISTENT_DATE, "invalid native persistent start date").is_err()
+            || self
+                .check(
+                    date + 16,
+                    PERSISTENT_DATE,
+                    "invalid native persistent start date",
+                )
+                .is_err()
         {
             return Recorded::NotRecorded;
         }
-        let hour = self.field::<i32>(date, 8).ok().filter(|start| (0..=clock.row.hour).contains(start));
+        let hour = self
+            .field::<i32>(date, 8)
+            .ok()
+            .filter(|start| (0..=clock.row.hour).contains(start));
         hour.into()
     }
 
@@ -348,7 +406,8 @@ impl Game {
         }
         let header = Block::<16>(self.field(object, 0)?);
         let handle: u64 = header.field(8)?;
-        if header.pointer(0)? != self.site(class)? || handle as u32 != expected || handle >> 32 == 0 {
+        if header.pointer(0)? != self.site(class)? || handle as u32 != expected || handle >> 32 == 0
+        {
             return Err("invalid referenced native game object");
         }
         Ok(handle)
@@ -357,7 +416,9 @@ impl Game {
     fn province_id(&self, pointer: usize, provinces: Array) -> Result<u32> {
         self.check(pointer, PROVINCE, "invalid native unit province")?;
         let id = self.field(pointer, engine_native::cprovince::ID)?;
-        let slot = provinces.element(id, 8).ok_or("native unit province outside roster")?;
+        let slot = provinces
+            .element(id, 8)
+            .ok_or("native unit province outside roster")?;
         if self.pointer(slot, 0)? != pointer {
             return Err("native unit province differs from its registered slot");
         }
@@ -370,7 +431,11 @@ impl Game {
 
     fn paused(&self) -> Result<bool> {
         let idler = self.pointer(self.site(IDLER)?, 0)?;
-        self.check(idler, IN_GAME_IDLER, "native game clock is outside a campaign")?;
+        self.check(
+            idler,
+            IN_GAME_IDLER,
+            "native game clock is outside a campaign",
+        )?;
         engine_native_air::command_inputs::idler_paused(self, idler)
     }
 
@@ -417,11 +482,23 @@ impl Game {
         }))
     }
 
-    pub fn snapshot(&self, clock: &Clock, previous: Option<&ResearchHistory>) -> Result<Snapshot> {
+    pub fn snapshot(
+        &self,
+        clock: &Clock,
+        previous: Option<&ResearchHistory>,
+        refresh: bool,
+    ) -> Result<Snapshot> {
+        let capture = CaptureHour {
+            hour: clock.row.hour,
+            previous,
+            full: refresh || previous.is_none(),
+        };
         let state = clock.state;
+        let counters = self.allocation_counters(clock);
+        let shared = counters.debug_current_ref_id;
         let mut snapshot = Snapshot {
             tables: vec![
-                TableRows::Clock(vec![self.allocation_counters(clock)]),
+                TableRows::Clock(vec![counters]),
                 TableRows::Campaign(vec![CampaignRow {
                     id: clock.campaign.clone(),
                     start: self.campaign_start(clock),
@@ -433,30 +510,48 @@ impl Game {
             ],
             ..Snapshot::default()
         };
-        snapshot.record(TableId::Players, self.players(state).map(TableRows::Players));
+        snapshot.research.shared_counter = shared;
+        if let Some((last, current)) = previous
+            .and_then(|history| history.shared_counter)
+            .zip(shared)
+        {
+            snapshot.shared_allocations = self.shared_allocations(last, current);
+        }
+        snapshot.record(
+            TableId::Players,
+            self.players(state).map(TableRows::Players),
+        );
         snapshot.record(TableId::SimulationFeatures, self.simulation_features(state));
-        self.lexical_tokens(previous, &mut snapshot);
+        self.lexical_tokens(capture.cached(), &mut snapshot);
         let mut territory = Snapshot::default();
         let mut air_rows = Snapshot::default();
-        let (air_result, territory_result, weather, roster) = std::thread::scope(|scope| -> Result<_> {
-            let regions = scope.spawn(|| self.territory(clock, previous.is_none(), &mut territory));
-            let air = scope.spawn(|| self.air(clock, previous.is_none(), &mut air_rows));
-            let countries = scope.spawn(|| self.countries(clock, previous, &mut snapshot));
-            let weather = weather::stable(
-                || self.weather(state),
-                || !countries.is_finished() || !regions.is_finished() || !air.is_finished(),
-            );
-            let roster = countries.join().map_err(|_| "native country reader stopped")??;
-            let air_result = air.join().map_err(|_| "native air reader stopped")?;
-            if let Err(reason) = weather
-                && weather::refreshing(reason)
-            {
-                return Err(reason);
-            }
-            let territory_result = regions.join().map_err(|_| "native territory reader stopped")?;
-            Ok((air_result, territory_result, weather, roster))
-        })?;
-        snapshot.group([TableId::WeatherProvinces, TableId::WeatherRegions], weather);
+        let (air_result, territory_result, weather, roster) =
+            std::thread::scope(|scope| -> Result<_> {
+                let regions = scope.spawn(|| self.territory(clock, capture.full, &mut territory));
+                let air = scope.spawn(|| self.air(clock, capture.full, &mut air_rows));
+                let countries = scope.spawn(|| self.countries(clock, capture, &mut snapshot));
+                let weather = weather::stable(
+                    || self.weather(state),
+                    || !countries.is_finished() || !regions.is_finished() || !air.is_finished(),
+                );
+                let roster = countries
+                    .join()
+                    .map_err(|_| "native country reader stopped")??;
+                let air_result = air.join().map_err(|_| "native air reader stopped")?;
+                if let Err(reason) = weather
+                    && weather::refreshing(reason)
+                {
+                    return Err(reason);
+                }
+                let territory_result = regions
+                    .join()
+                    .map_err(|_| "native territory reader stopped")?;
+                Ok((air_result, territory_result, weather, roster))
+            })?;
+        snapshot.group(
+            [TableId::WeatherProvinces, TableId::WeatherRegions],
+            weather,
+        );
         air::carrier_names(&snapshot.tables, &mut air_rows.tables);
         snapshot.include(air_rows, air_result, air::TABLES);
         snapshot.include(
@@ -478,7 +573,11 @@ impl Game {
                 TableId::BorderConflicts,
             ],
         );
-        self.fuel_demand(state, &roster, &mut snapshot);
+        snapshot.experience = Some(experience::Census::read(self, &roster));
+        self.fuel_demand(state, &roster, &mut snapshot)?;
+        snapshot
+            .reads
+            .sort_unstable_by_key(|row| (row.table, row.owner));
         snapshot
             .tables
             .push(TableRows::SliceReads(std::mem::take(&mut snapshot.reads)));
@@ -489,7 +588,9 @@ impl Game {
         let players = self.array(state, 0xf8, 0xa0)?;
         let mut rows = Vec::new();
         for ordinal in 0..players.count {
-            let player = players.element(ordinal, 0xa0).ok_or("native player outside roster")?;
+            let player = players
+                .element(ordinal, 0xa0)
+                .ok_or("native player outside roster")?;
             self.check(player, HUMAN, "native player type mismatch")?;
             let mut name = self.text(player + 0x40)?;
             if name == self.text(player + 0x20)? {
@@ -508,10 +609,16 @@ impl Game {
         Ok(rows)
     }
 
-    fn countries(&self, clock: &Clock, previous: Option<&ResearchHistory>, snapshot: &mut Snapshot) -> Result<Vec<Country>> {
+    fn countries(
+        &self,
+        clock: &Clock,
+        capture: CaptureHour<'_>,
+        snapshot: &mut Snapshot,
+    ) -> Result<Vec<Country>> {
         use engine_native::cgame_state::{COUNTRIES, COUNTRY_LINKS, COUNTRY_TAGS, HUMAN_STATUS};
         let state = clock.state;
-        let hour = clock.row.hour;
+        let CaptureHour { hour, full, .. } = capture;
+        let cached = capture.cached();
         let slots = self.array(state, COUNTRIES, 8)?;
         let links = self.array(state, COUNTRY_LINKS, 4)?;
         let tags = self.array(state, COUNTRY_TAGS, 32)?;
@@ -527,12 +634,16 @@ impl Game {
         let mut roster = Vec::new();
         let (boundary, mut reserved) = self.reserved_naming(state, slots, links, tags)?;
         let mut politics = politics::Politics::default();
-        let mut coverage = Vec::new();
         let provinces = self.array(state, engine_native::cgame_state::PROVINCES, 8)?;
         let mut factories = Vec::new();
         let mut sources = Vec::new();
         let vtables = factories::vtables(self)?;
-        let canonical = |id| self.field::<u32>(links.element(id, 4).ok_or("native country link missing")?, 0);
+        let canonical = |id| {
+            self.field::<u32>(
+                links.element(id, 4).ok_or("native country link missing")?,
+                0,
+            )
+        };
         for id in 1..links.count {
             let canonical_slot = canonical(id)?;
             if canonical_slot == 0 {
@@ -547,7 +658,8 @@ impl Game {
                 return Err("native country type mismatch");
             }
             let current = body.field::<u32>(engine_native::ccountry::ID)?;
-            if canonical(current)? != canonical_slot || canonical(canonical_slot)? != canonical_slot {
+            if canonical(current)? != canonical_slot || canonical(canonical_slot)? != canonical_slot
+            {
                 return Err("inconsistent native country aliases");
             }
             mappings.push(CountryLinkRow { id, canonical_slot });
@@ -567,23 +679,26 @@ impl Game {
             let status = self.political_status(pointer)?;
             let diplomacy = self.diplomacy(pointer)?;
             diplomatic_statuses.push((country, diplomacy));
-            countries.push(self.country(country, tag, status, &body)?);
-            politics.country(self, country, status, diplomacy)?;
-            coverage.push(PoliticsCaptureCoverageRow {
-                country: id,
-                instance: body.field(politics::power::COUNTRY_INSTANCE)?,
-                since_hour: hour,
-                through_hour: hour,
-                ..Default::default()
-            });
+            let row = self.country(country, tag, status, &body)?;
+            snapshot
+                .balances
+                .push(engine_events::politics_sites::BalanceSnapshot {
+                    country: id,
+                    instance: body.field(engine_native::ccountry::SURRENDER_TARGET)?,
+                    pp: row.political_power_raw,
+                    cp: row.command_power_raw,
+                    party: politics.country(self, country, status, diplomacy)?,
+                });
+            countries.push(row);
             appearances.push(self.appearance(country, tags, boundary, diplomacy, status, &body)?);
             controllers.push(HumanControllerRow {
                 country: id,
                 count: self.field(humans.data, canonical_slot as usize)?,
             });
             let status = body.pointer(COUNTRY_PRODUCTION)?;
-            let production =
-                Block::<{ production_status::MILITARY_FACTORIES + production_status::FACTORY_SPAN }>::read(self, status)?;
+            let production = Block::<
+                { production_status::MILITARY_FACTORIES + production_status::FACTORY_SPAN },
+            >::read(self, status)?;
             let totals = production_status::decode_factories(
                 &vtables,
                 country,
@@ -594,12 +709,12 @@ impl Game {
             )?;
             sources.push((id, status));
             let sinks = self.factory_sinks(country, status, &totals);
-            factories.push(factories::row(totals, sinks));
+            factories.push(collector_output::country_factories::row(&totals, sinks));
         }
         if countries.is_empty() {
             return Err("empty native country roster");
         }
-        let full = previous.is_none();
+        snapshot.captures_unallocated = self.captures_unallocated(slots, &diplomatic_statuses);
         let mut military = Snapshot::default();
         let mut battles = Snapshot::default();
         let mut production = Snapshot::default();
@@ -618,10 +733,11 @@ impl Game {
                 navy.history(self, state, &roster, provinces, hour, full);
             });
             scope.spawn(|_| {
-                reserved.country_intel_sample = self.intel(state, &roster, links, hour, previous.map(|history| &history.intel), &mut intelligence);
+                reserved.country_intel_sample =
+                    self.intel(state, &roster, links, capture, &mut intelligence);
             });
             scope.spawn(|_| {
-                self.equipment(state, &sources, hour, previous, &mut equipment);
+                self.equipment(state, &sources, capture, &mut equipment);
             });
             scope.spawn(|_| {
                 self.scripts(state, &roster, &mut scripts);
@@ -632,7 +748,7 @@ impl Game {
                     .iter()
                     .try_for_each(|&country| land.country(self, country, links, provinces))
                     .map(|()| {
-                        self.division_equipment(&land.equipment, hour, previous, &mut military);
+                        self.division_equipment(&land.equipment, hour, cached, &mut military);
                         self.army_upgrades(&land.equipment, hour, full, &mut military);
                         military.record(TableId::DivisionCensus, land.census(&roster, links.count));
                         land.speed_terms(self, state, &roster, links, provinces, &mut military);
@@ -641,16 +757,28 @@ impl Game {
             });
             scope.spawn(|_| {
                 self.battles(state, provinces, &roster, &mut battles);
+                battles.record(TableId::BattleSounds, self.battle_sounds());
                 self.combat_log(state, &roster, hour, &mut battles);
                 self.supply(state, &roster, links, hour, full, &mut battles);
-                self.projects(&roster, links, provinces, hour, previous, &mut battles);
+                self.projects(&roster, links, provinces, hour, cached, &mut battles);
                 battles.group(
-                    [TableId::NavalBases, TableId::NavalRepairBases, TableId::NavalRepairQueue],
+                    [
+                        TableId::NavalBases,
+                        TableId::NavalRepairBases,
+                        TableId::NavalRepairQueue,
+                    ],
                     self.naval_bases(state, provinces, tags, &reserved.tag),
                 );
             });
             scope.spawn(|_| {
-                self.diplomacy_tables(state, &diplomatic_statuses, links, hour, full, &mut government);
+                self.diplomacy_tables(
+                    state,
+                    &diplomatic_statuses,
+                    links,
+                    hour,
+                    full,
+                    &mut government,
+                );
                 self.modifiers(&roster, hour, full, &mut government);
                 government.scheduled(TableId::CountryCounterInputs, hour, full, || {
                     self.country_counters(state, &roster)
@@ -658,7 +786,7 @@ impl Game {
                 self.air_rosters(state, &roster, links, hour, full, &mut government);
                 self.progress(state, &roster, hour, full, &mut government);
                 self.governance(state, &roster, hour, full, &mut government);
-                self.feed(state, &roster, links, hour, previous, &mut government);
+                self.feed(state, &roster, links, capture, &mut government);
             });
             scope.spawn(|_| {
                 self.resources(&roster, links, &mut production);
@@ -666,15 +794,24 @@ impl Game {
                     [TableId::DivisionTemplates, TableId::DivisionTemplateIcons],
                     self.templates(&roster),
                 );
-                production.record(TableId::CountryTemplateState, self.template_states(&roster, links));
+                production.record(
+                    TableId::CountryTemplateState,
+                    self.template_states(&roster, links),
+                );
                 self.production(&sources, hour, full, &mut production);
                 self.market(state, &roster, links, hour, full, &mut production);
-                production.scheduled(TableId::Stockpiles, hour, full, || self.stockpiles(&sources));
-                production.scheduled(TableId::StockpileArchetypes, hour, full, || self.stockpile_archetypes(&roster));
+                production.scheduled(TableId::Stockpiles, hour, full, || {
+                    self.stockpiles(&sources)
+                });
+                production.scheduled(TableId::StockpileArchetypes, hour, full, || {
+                    self.stockpile_archetypes(&roster)
+                });
             });
-            self.research(&roster, links, &mut countries, clock, previous, snapshot);
+            self.research(&roster, links, &mut countries, clock, cached, snapshot);
         });
-        if let Some(previous) = previous && matches!(reserved.country_intel_sample, Recorded::NotRecorded) {
+        if let Some(previous) = cached
+            && matches!(reserved.country_intel_sample, Recorded::NotRecorded)
+        {
             reserved.country_intel_sample = previous.intel_sample.clone();
         }
         snapshot.research.intel_sample = reserved.country_intel_sample.clone();
@@ -683,6 +820,7 @@ impl Game {
         snapshot.research.designs = equipment.research.designs.take();
         snapshot.research.division_mark = military.research.division_mark;
         snapshot.research.feed = std::mem::take(&mut government.research.feed);
+        snapshot.market = production.market.take();
         snapshot.extend(intelligence);
         snapshot.extend(scripts);
         snapshot.extend(equipment);
@@ -697,7 +835,6 @@ impl Game {
             TableRows::CountryAppearance(appearances),
             TableRows::CountryLinks(mappings),
             TableRows::Countries(countries),
-            TableRows::PoliticsCaptureCoverage(coverage),
             TableRows::HumanControllers(controllers),
             TableRows::CountryFactories(factories),
         ]);
@@ -708,17 +845,31 @@ impl Game {
     fn political_status(&self, pointer: usize) -> Result<usize> {
         use engine_native_parts::cpolitical_status_layout as status;
         let politics = self.pointer(pointer, COUNTRY_POLITICS)?;
-        self.check(politics, POLITICAL_STATUS, "native political status type mismatch")?;
+        self.check(
+            politics,
+            POLITICAL_STATUS,
+            "native political status type mismatch",
+        )?;
         if self.pointer(politics, status::COUNTRY)? != pointer {
             return Err("native political status country mismatch");
         }
         Ok(politics)
     }
 
-    fn country(&self, country: Country, tag: Vec<u8>, politics: usize, body: &CountryBody) -> Result<CountryRow> {
-        let Country { id, canonical_slot, .. } = country;
-        let political_power_raw =
-            Some(self.field(politics, engine_native_parts::cpolitical_status_layout::POLITICAL_POWER)?);
+    fn country(
+        &self,
+        country: Country,
+        tag: Vec<u8>,
+        politics: usize,
+        body: &CountryBody,
+    ) -> Result<CountryRow> {
+        let Country {
+            id, canonical_slot, ..
+        } = country;
+        let political_power_raw = Some(self.field(
+            politics,
+            engine_native_parts::cpolitical_status_layout::POLITICAL_POWER,
+        )?);
         const CONVOY_STATUS: usize = 0x11c8;
         if body.pointer(CONVOY_STATUS)? != self.site(CONVOYS)? {
             return Err("native convoy type mismatch");
@@ -767,19 +918,34 @@ impl Game {
         &self,
         state: buildings::State<'_>,
         infrastructure: &Infrastructure,
-    ) -> Result<(i64, Option<i64>, Option<replay_data::rows::StateInfrastructure>)> {
+    ) -> Result<(
+        i64,
+        Option<i64>,
+        Option<replay_data::rows::StateInfrastructure>,
+    )> {
         let definition = &infrastructure.movement;
         let building = definition.building(self, state.pointer, state.body)?;
-        let level = building.as_ref().map_or(0, |building| i32::from(building.healthy));
-        let movement = engine_native::cstate::infrastructure_value(definition.maximum, level, infrastructure.per_level);
+        let level = building
+            .as_ref()
+            .map_or(0, |building| i32::from(building.healthy));
+        let movement = engine_native::cstate::infrastructure_value(
+            definition.maximum,
+            level,
+            infrastructure.per_level,
+        );
         let fraction = if building.is_none() {
             Some(0)
         } else {
-            game_base::movement::unit::eta_ratio(i64::from(level) * 100_000, i64::from(definition.maximum) * 100_000).ok()
+            game_base::movement::unit::eta_ratio(
+                i64::from(level) * 100_000,
+                i64::from(definition.maximum) * 100_000,
+            )
+            .ok()
         };
-        let map = infrastructure.map.as_ref().and_then(|map| {
-            map.value(self, &state, definition, building.as_ref()).ok()
-        });
+        let map = infrastructure
+            .map
+            .as_ref()
+            .and_then(|map| map.value(self, &state, definition, building.as_ref()).ok());
         Ok((movement, fraction, map))
     }
 
@@ -788,7 +954,10 @@ impl Game {
         use replay_data::rows::{Retired, Witnessed};
 
         let game = clock.state;
-        let links = cores::words(self, self.array(game, engine_native::cgame_state::COUNTRY_LINKS, 4)?)?;
+        let links = cores::words(
+            self,
+            self.array(game, engine_native::cgame_state::COUNTRY_LINKS, 4)?,
+        )?;
         let continents = cores::Continents::read(self).ok();
         let states = self.slots(game, engine_native::cgame_state::STATES)?;
         snapshot.scheduled(TableId::StateBaseResources, clock.row.hour, full, || {
@@ -814,13 +983,16 @@ impl Game {
             {
                 return Err("native state, manpower or building status type mismatch");
             }
-            if body.field::<u32>(0x48)? != id || body.pointer(MANPOWER + 8)? != state || body.field::<u32>(0x18c)? != id
+            if body.field::<u32>(0x48)? != id
+                || body.pointer(MANPOWER + 8)? != state
+                || body.field::<u32>(0x18c)? != id
             {
                 return Err("native state identity mismatch");
             }
             let owner = body.field(0xc8)?;
             if let Ok(buildings) = &mut state_buildings
-                && let Err(reason) = buildings.location(self, &body, STATE_BUILDINGS, state + STATE_BUILDINGS, false)
+                && let Err(reason) =
+                    buildings.location(self, &body, STATE_BUILDINGS, state + STATE_BUILDINGS, false)
             {
                 state_buildings = Err(reason);
             }
@@ -833,14 +1005,20 @@ impl Game {
             let category = match body.pointer(STATE_CATEGORY_POINTER)? {
                 0 => None,
                 category => {
-                    self.check(category, STATE_CATEGORY, "native state category type mismatch")?;
+                    self.check(
+                        category,
+                        STATE_CATEGORY,
+                        "native state category type mismatch",
+                    )?;
                     Some(self.field(category, 8)?)
                 }
             };
             let active = body.field::<u8>(BORDER_CONFLICT_ACTIVE)?;
             let marked = Array::from_header(body.field(cstate::CONTESTED_OWNERS)?, 4)
                 .and_then(|array| cores::words(self, array).ok());
-            let continent = continents.as_ref().and_then(|all| all.token(self, &body, id).ok());
+            let continent = continents
+                .as_ref()
+                .and_then(|all| all.token(self, &body, id).ok());
             state_flags.push(StateFlagRow {
                 state: id,
                 demilitarized: body.field(DEMILITARIZED)?,
@@ -851,8 +1029,14 @@ impl Game {
                     Recorded::Value(cores::conflict_countries(self, state)?)
                 },
             });
-            let location = buildings::State { session: game, pointer: state, body: &body, links: &links };
-            let (movement_infrastructure, railway, map) = self.movement(location, &infrastructure)?;
+            let location = buildings::State {
+                session: game,
+                pointer: state,
+                body: &body,
+                links: &links,
+            };
+            let (movement_infrastructure, railway, map) =
+                self.movement(location, &infrastructure)?;
             state_rows.push(StateRow {
                 id,
                 owner,
@@ -868,7 +1052,9 @@ impl Game {
                 continent: Recorded::Value(continent),
                 railway_infrastructure: Recorded::Value(railway),
                 best_vp_index: Recorded::Value(Some(body.field(BEST_VP_INDEX)?)),
-                single_controller: Recorded::Value(Some(u32::from(body.field::<i32>(cstate::CONTROLLER_GROUP_COUNT)? == 1))),
+                single_controller: Recorded::Value(Some(u32::from(
+                    body.field::<i32>(cstate::CONTROLLER_GROUP_COUNT)? == 1,
+                ))),
                 marked_owners: Recorded::Value(marked),
             });
         }
@@ -903,7 +1089,8 @@ impl Game {
                 if body.pointer(0)? != province_type || body.pointer(BUILDINGS)? != status_type {
                     return Err("native province or building status type mismatch");
                 }
-                if body.field::<u32>(engine_native::cprovince::ID)? != id || body.field::<u32>(BUILDINGS + 0x6c)? != id
+                if body.field::<u32>(engine_native::cprovince::ID)? != id
+                    || body.field::<u32>(BUILDINGS + 0x6c)? != id
                 {
                     return Err("native province identity mismatch");
                 }
@@ -938,7 +1125,8 @@ impl Game {
                     .get(&pointer)
                     .ok_or("native province points outside state roster")?,
             };
-            let null_area = definition.field::<u8>(DEFINITION_ID + 0x0e)? & 3 == 1 && body.pointer(OWNER_AREA)? == 0;
+            let null_area = definition.field::<u8>(DEFINITION_ID + 0x0e)? & 3 == 1
+                && body.pointer(OWNER_AREA)? == 0;
             if state != 0
                 && let Ok(roster) = &mut cores
                 && let Err(reason) = roster.province(province, state, id, body)
@@ -961,9 +1149,11 @@ impl Game {
                 &mut fort_weights,
             )? > 0;
             let fort_bunker = if fort_positive && (controller as i32) > 0 {
-                *bunkers.entry((state_pointer, controller)).or_insert_with(|| {
-                    supply::logistics::bunker(self, state_pointer, controller, &links).ok()
-                })
+                *bunkers
+                    .entry((state_pointer, controller))
+                    .or_insert_with(|| {
+                        supply::logistics::bunker(self, state_pointer, controller, &links).ok()
+                    })
             } else {
                 None
             };
@@ -993,7 +1183,10 @@ impl Game {
             [TableId::RailCooldowns, TableId::RailEdges],
             self.railways(game, clock.row.hour, &provinces, &bodies, &neighbours),
         );
-        snapshot.record(TableId::BorderConflicts, cores::conflict_groups(self, &bodies));
+        snapshot.record(
+            TableId::BorderConflicts,
+            cores::conflict_groups(self, &bodies),
+        );
         cores::areas(self, &bodies, &mut rows)?;
         snapshot.tables.push(TableRows::Provinces(rows));
         let cores = cores.and_then(|roster| roster.finish(self));
@@ -1042,7 +1235,11 @@ impl Game {
             let weight = match weights.entry(template) {
                 std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    self.check(template, BUILDING_TEMPLATE, "native building template type mismatch")?;
+                    self.check(
+                        template,
+                        BUILDING_TEMPLATE,
+                        "native building template type mismatch",
+                    )?;
                     *entry.insert(self.field(template, FORT_WEIGHT)?)
                 }
             };

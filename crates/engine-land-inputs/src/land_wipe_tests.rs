@@ -98,6 +98,25 @@ fn combat_wipe_keeps_native_first_country_and_separate_trigger() {
 }
 
 #[test]
+fn linux_wipe_checks_the_native_side_flag_and_opposite_backlink() {
+    let mut memory = fixture();
+    memory.put(0x3000 + side::LINUX_IS_ATTACKER, &[1]);
+    memory.put(0x3000 + side::IS_ATTACKER, &[0]);
+    let opposite = opposite_side(&memory, 0x2000, 0x3000, side::LINUX_IS_ATTACKER).unwrap();
+    assert_eq!(opposite, 0x4000);
+    assert_eq!(killer_country(&memory, 0x1000, opposite), Ok(0x8000_0007));
+    assert_eq!(
+        opposite_side(&memory, 0x2000, 0x3000, side::IS_ATTACKER),
+        Err("combat wipe side discriminator differs")
+    );
+    memory.qword(0x4000 + side::COMBAT, 0x6000);
+    assert_eq!(
+        opposite_side(&memory, 0x2000, 0x3000, side::LINUX_IS_ATTACKER),
+        Err("combat wipe opposite backlink differs")
+    );
+}
+
+#[test]
 fn combat_wipe_default_country_follows_slot_zero_link_translation() {
     let mut memory = fixture();
     memory.array(0x4000 + COUNTRY_ARRAY, 0, 0);

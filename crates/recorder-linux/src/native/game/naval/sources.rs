@@ -15,6 +15,8 @@ const PORT_STRIKE: usize = 0xec;
 const NAVAL_STRIKE: usize = 0xed;
 const RESULT_REGISTERED: usize = 0x10;
 const ASSERT_FLAG: Rva = Rva(0x4817e19);
+const STRIKE_COMBAT: usize = 0x148;
+const STRIKE_COMBAT_EXTENDED_FRAME: usize = 0x160;
 
 struct Pending {
     frame: usize,
@@ -93,9 +95,6 @@ impl NavalResults {
         if registered == (handle == invalid) || (!registered && !port && !naval) {
             return Err("native naval result combat registration inconsistent");
         }
-        // The shared combat finalizer is the only caller of the result writer.
-        // A transient strike constructs its combat in the caller's stack frame
-        // and finalizes that exact object before returning.
         if game.pointer(frame, 8)? != game.site(NAVAL_RESULT_RETURN)? {
             return Err("unknown native naval result caller");
         }
@@ -108,7 +107,8 @@ impl NavalResults {
         } else {
             let parent = game.pointer(finalizer, 0)?;
             let mut witnessed = false;
-            for (site, offset) in NAVAL_STRIKE_RETURNS.into_iter().zip([0x148, 0x148, 0x160]) {
+            let offsets = [STRIKE_COMBAT, STRIKE_COMBAT, STRIKE_COMBAT_EXTENDED_FRAME];
+            for (site, offset) in NAVAL_STRIKE_RETURNS.into_iter().zip(offsets) {
                 if caller == game.site(site)? && parent.checked_sub(offset) == Some(pointer) {
                     witnessed = true;
                 }
@@ -206,8 +206,6 @@ impl Pending {
         {
             return Err("native naval result combat changed during write");
         }
-        // Only the allocation path replaces r14 with the new result. The
-        // merge path leaves the diagnostic flag address in that register.
         let pointer = match self.existing {
             Some(pointer) if selected == game.site(ASSERT_FLAG)? => pointer,
             Some(_) => return Err("native naval merge selection changed"),
@@ -241,10 +239,13 @@ impl Output {
         self.batch = Some(batch);
     }
 
-    fn interval(&mut self, frame: &FrameInput, continuous: bool) -> Result<TableRows> {
+    fn interval(&mut self, frame: &FrameInput, continuous: bool, opening: bool) -> Result<TableRows> {
         let batch = self.batch.take();
+        if opening {
+            return Err(NavalResultSourceRow::PARTIAL_START);
+        }
         if !continuous {
-            return Err("native naval results first or discontinuous interval");
+            return Err("native naval results discontinuous interval");
         }
         let mut batch = batch.ok_or("native naval result interval was not observed")?;
         if let Some(reason) = batch.failure {
@@ -253,8 +254,6 @@ impl Output {
         if batch.state == 0 || batch.pending() {
             return Err("incomplete native naval result observation");
         }
-        // Scripted strikes can run outside the ordinary air and combat updates.
-        // A result inserted or merged this hour must have an observed writer.
         let TableInput::Sampled(TableView::Complete(TableRows::NavalResults(results))) =
             &frame.tables[TableId::NavalResults.index()]
         else {
@@ -288,11 +287,11 @@ impl Output {
     pub(in crate::native) fn assemble(
         &mut self,
         frame: &mut FrameInput,
-        active: bool,
-        follows: bool,
+        continuous: bool,
+        opening: bool,
     ) {
         let index = TableId::NavalResultSources.index();
-        let view = match self.interval(frame, active && follows) {
+        let view = match self.interval(frame, continuous, opening) {
             Ok(rows) => TableView::Complete(rows),
             Err(reason) => TableView::Unavailable {
                 reason: reason.into(),

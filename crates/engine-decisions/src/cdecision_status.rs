@@ -67,6 +67,44 @@ pub struct Row {
     pub description_seed: Option<Option<i32>>,
 }
 
+pub fn member(
+    memory: &impl Memory,
+    pointer: usize,
+    expected: usize,
+    container: Container,
+    ordinal: u32,
+) -> Result<(Row, usize), &'static str> {
+    let mut row = Row {
+        container,
+        ordinal,
+        ..Row::default()
+    };
+    let definition = match container {
+        Container::ReEnable | Container::Remove => {
+            let value = cdecision_cooldown::record(memory, expected, pointer)?;
+            row.days = value.days;
+            value.definition
+        }
+        Container::Timed => {
+            let value = ctimed_decision::record(memory, expected, pointer)?;
+            row.days = value.days;
+            row.lifecycle = value.lifecycle;
+            value.definition
+        }
+        Container::TargetedTimed | Container::Targeted => {
+            let value = ctargeted_decision::record(memory, expected, pointer)?;
+            row.days = value.days;
+            row.lifecycle = value.lifecycle;
+            row.ignore = value.ignore;
+            row.country_target = value.country_target;
+            row.numeric_target = value.numeric_target;
+            row.target_kind = TargetKind::from_country_reference(value.country_target);
+            value.definition
+        }
+    };
+    Ok((row, definition))
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct RandomItemRow {
     pub country: u32,
@@ -363,34 +401,13 @@ fn walk_inner(
                     .and_then(|value| usize::try_from(value).ok())
                     .filter(|&value| value != 0)
                     .ok_or("decision row pointer unreadable or null")?;
-                let mut row = Row {
-                    container,
-                    ordinal,
-                    ..Row::default()
+                let class = match container {
+                    Container::ReEnable | Container::Remove => cdecision_cooldown::VTABLE_RVA,
+                    Container::Timed => ctimed_decision::VTABLE_RVA,
+                    Container::TargetedTimed | Container::Targeted => ctargeted_decision::VTABLE_RVA,
                 };
-                let definition = match container {
-                    Container::ReEnable | Container::Remove => {
-                        let value = cdecision_cooldown::record(memory, base, pointer)?;
-                        row.days = value.days;
-                        value.definition
-                    }
-                    Container::Timed => {
-                        let value = ctimed_decision::record(memory, base, pointer)?;
-                        row.days = value.days;
-                        row.lifecycle = value.lifecycle;
-                        value.definition
-                    }
-                    Container::TargetedTimed | Container::Targeted => {
-                        let value = ctargeted_decision::record(memory, base, pointer)?;
-                        row.days = value.days;
-                        row.lifecycle = value.lifecycle;
-                        row.ignore = value.ignore;
-                        row.country_target = value.country_target;
-                        row.numeric_target = value.numeric_target;
-                        row.target_kind = TargetKind::from_country_reference(value.country_target);
-                        value.definition
-                    }
-                };
+                let expected = engine_sites::at(base, class).ok_or("module address overflow")?;
+                let (mut row, definition) = member(memory, pointer, expected, container, ordinal)?;
                 let token = cdecision::token(memory, base, definition)?;
                 required_bytes = required_bytes
                     .checked_add(token.len)

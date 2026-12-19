@@ -5932,65 +5932,6 @@ const SPOOL_IDLE_WAIT: Duration = Duration::from_millis(10);
 const SIZING_IDLE_WAIT: Duration = RegistryWatch::INTERVAL;
 const SIZING_MAX_WAIT: Duration = Duration::from_secs(4);
 
-#[derive(Default)]
-struct RefreshRequests {
-    accepted: Vec<(String, bool)>,
-}
-
-pub(crate) const REFRESH_REQUESTS: &str = "refresh-requests";
-
-impl RefreshRequests {
-    fn poll(&mut self, session: &Path, mut accept: impl FnMut()) -> io::Result<()> {
-        let directory = session.join(REFRESH_REQUESTS);
-        let entries = match fs::read_dir(&directory) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.accepted.clear();
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-        };
-        let mut tokens = Vec::new();
-        for entry in entries {
-            let path = entry?.path();
-            if path.extension() == Some(std::ffi::OsStr::new("request")) {
-                let token = path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
-                tokens.push(token.to_owned());
-            }
-        }
-        self.accepted.retain(|(token, _)| tokens.contains(token));
-        let mut removal_error = None;
-        for token in tokens {
-            let at = match self.accepted.iter().position(|(known, _)| *known == token) {
-                Some(at) => at,
-                None => {
-                    accept();
-                    REFRESH_ACCEPTED.fetch_add(1, Ordering::Relaxed);
-                    self.accepted.push((token.clone(), false));
-                    self.accepted.len() - 1
-                }
-            };
-            let just_acknowledged = !self.accepted[at].1;
-            if just_acknowledged {
-                fs::write(directory.join(format!("{token}.ack")), token.as_bytes())?;
-                self.accepted[at].1 = true;
-            }
-            match fs::remove_file(directory.join(format!("{token}.request"))) {
-                Err(error) if just_acknowledged && error.kind() != io::ErrorKind::NotFound => {
-                    removal_error.get_or_insert(error);
-                }
-                _ => {}
-            }
-        }
-        removal_error.map_or(Ok(()), Err)
-    }
-}
-
-static REFRESH_ACCEPTED: AtomicU64 = AtomicU64::new(0);
-
 #[cfg(test)]
 #[derive(Default)]
 struct HistoryReplies {

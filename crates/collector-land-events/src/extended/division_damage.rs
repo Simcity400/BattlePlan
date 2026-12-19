@@ -1,35 +1,25 @@
 use engine_allocation as allocation;
 use engine_land_inputs::land_edges as edges;
 use replay_data::rows::LandDivisionDamageRow;
-use std::collections::HashMap;
 
 pub(crate) const HIT_UNREADABLE: &str = "a division damage hit could not be read";
 pub(crate) const EXIT_UNREADABLE: &str = "a division's combat exit could not be read, so its damage could not be closed";
 const FRAMING: &str = "division damage record framing invalid";
 pub(crate) const EDGE_OUTSIDE: &str = "a land combat edge lies outside the drained hours, so the hour's division damage is withheld";
-const OVERFLOW: &str = "division damage total overflow";
 const ATTACKERS: &str = "a division was damaged by more attackers than a row id can number";
 const ALLOCATION: &str = "collector allocation failed";
 
-#[derive(Clone, Copy)]
-struct Open {
-    combat: u64,
-    attacker: u64,
-    army: u64,
-    strength: i64,
-}
-
 pub(crate) struct Fold {
-    open: Option<HashMap<u64, Vec<Open>>>,
+    open: edges::DamagePool,
 }
 
 impl Fold {
     pub(crate) const fn new() -> Self {
-        Self { open: None }
+        Self { open: edges::DamagePool::new() }
     }
 
     pub(crate) fn clear(&mut self) {
-        self.open = None;
+        self.open = edges::DamagePool::new();
     }
 
     pub(crate) fn apply(
@@ -55,7 +45,6 @@ impl Fold {
         (from_hour, to_hour): (i32, i32),
         out: &mut Vec<LandDivisionDamageRow>,
     ) -> Result<(), &'static str> {
-        let open = self.open.get_or_insert_with(HashMap::new);
         let mut at = 0;
         while at < words.len() {
             let size = usize::try_from(words[at]).map_err(|_| FRAMING)?;
@@ -76,18 +65,7 @@ impl Fold {
                     if hit.withheld != 0 {
                         return Err(HIT_UNREADABLE);
                     }
-                    allocation::reserve_map(open, 1).map_err(|_| ALLOCATION)?;
-                    let held = open.entry(hit.target).or_default();
-                    match held
-                        .iter_mut()
-                        .find(|open| open.combat == hit.combat && open.attacker == hit.attacker && open.army == hit.army)
-                    {
-                        Some(open) => open.strength = open.strength.checked_add(hit.strength).ok_or(OVERFLOW)?,
-                        None => {
-                            allocation::reserve_push_batch(held, 1).map_err(|_| ALLOCATION)?;
-                            held.push(Open { combat: hit.combat, attacker: hit.attacker, army: hit.army, strength: hit.strength });
-                        }
-                    }
+                    self.open.hit(hit)?;
                 }
                 edges::EXITED => {
                     let &[_, _, hour, withheld, _, division, ..] = record else {
@@ -96,7 +74,7 @@ impl Fold {
                     if withheld as u8 & edges::DIVISION_UNREADABLE != 0 {
                         return Err(EXIT_UNREADABLE);
                     }
-                    if let Some(held) = open.remove(&division) {
+                    if let Some(held) = self.open.take(division) {
                         let hour = edges::unpack(hour).unwrap_or(to_hour);
                         let id = first.wrapping_add(at as u64) << 16;
                         allocation::reserve_push_batch(out, held.len()).map_err(|_| ALLOCATION)?;
@@ -116,7 +94,7 @@ impl Fold {
                 }
                 1 | 7 => {
                     let division = record.get(if record[0] == 1 { 1 } else { 2 }).ok_or(FRAMING)?;
-                    open.remove(division);
+                    self.open.take(*division);
                 }
                 _ => {}
             }
@@ -127,7 +105,7 @@ impl Fold {
 
     #[cfg(test)]
     pub(crate) fn open_targets(&self) -> usize {
-        self.open.as_ref().map_or(0, HashMap::len)
+        self.open.open_targets()
     }
 }
 

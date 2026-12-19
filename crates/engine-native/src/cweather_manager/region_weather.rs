@@ -1,6 +1,8 @@
-
-use engine_native_memory::{Memory, cpdx_array::Array, memory::RecordField, walk::Outcome};
 use crate::cweather_manager::walk_dense_records;
+use engine_executable::modifier_keys;
+use engine_native_memory::{
+    Memory, cpdx_array::Array, memory::RecordField, modifier_cache::Value, walk::Outcome,
+};
 use engine_sites::Rva;
 
 pub const VTABLE_RVA: Rva = Rva(0x029f_40e8);
@@ -12,6 +14,26 @@ pub const FLAGS: usize = 0x108;
 pub const SNOW: usize = 0x118;
 pub const BLIZZARD: usize = 0x120;
 pub const UPDATE_RVA: Rva = Rva(0x00fa_3de0);
+
+pub const SORTIE_MODIFIER_KEY: u32 = 0x11;
+pub const COMBAT_KEYS: [u32; 8] = [
+    modifier_keys::REGION_AIR_DETECTION,
+    modifier_keys::NAVAL_DETECTION,
+    modifier_keys::ARMY_SPEED_FACTOR,
+    modifier_keys::AIR_ATTACK_FACTOR,
+    modifier_keys::AIR_DEFENCE_FACTOR,
+    modifier_keys::ARMY_ATTACK_FACTOR,
+    modifier_keys::BREAKTHROUGH_FACTOR,
+    modifier_keys::ARMY_ATTACK_SPEED_FACTOR,
+];
+pub type RegionModifiers = [Option<i64>; COMBAT_KEYS.len()];
+
+pub fn combat_modifiers(memory: &impl Memory, accumulator: usize) -> Option<RegionModifiers> {
+    let mut values = [Value::default(); COMBAT_KEYS.len()];
+    crate::modifier_accumulator::lookup_many_at(memory, accumulator, &COMBAT_KEYS, &mut values)
+        .ok()?;
+    Some(values.map(|value| value.present.then_some(value.raw)))
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

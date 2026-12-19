@@ -72,6 +72,62 @@ impl Row {
     }
 }
 
+pub fn validate(reference_type: u32, id: u32, phase: i32, outcome: i32) -> Result<(), &'static str> {
+    if reference_type != REFERENCE_TYPE_VALUE {
+        return Err("raid instance reference type mismatch");
+    }
+    if id == 0 {
+        return Err("raid instance reference id is zero");
+    }
+    if !(PHASE_ASSEMBLING..=PHASE_ENDED).contains(&phase) {
+        return Err("raid instance phase is invalid");
+    }
+    if !(OUTCOME_NONE..=OUTCOME_CANCELED).contains(&outcome) {
+        return Err("raid instance outcome is invalid");
+    }
+    Ok(())
+}
+
+pub fn end_hour(
+    date: Option<[u8; END_PRESENT - END_DATE + 1]>,
+    primary: Option<usize>,
+    persistent: Option<usize>,
+) -> Result<Option<i32>, &'static str> {
+    let date = date.ok_or(END_DATE_UNREADABLE)?;
+    let (primary, persistent) = primary.zip(persistent).ok_or(END_DATE_VTABLE_WITHHELD)?;
+    match date[END_PRESENT - END_DATE] {
+        0 => Ok(None),
+        1 => {
+            let first = u64::from_le_bytes(date[..8].try_into().unwrap());
+            let second = u64::from_le_bytes(
+                date[END_PERSISTENT_VTABLE - END_DATE..][..8].try_into().unwrap(),
+            );
+            if first != primary as u64 || second != persistent as u64 {
+                return Err(END_DATE_VTABLE_MISMATCH);
+            }
+            Ok(Some(i32::from_le_bytes(
+                date[END_HOUR - END_DATE..][..4].try_into().unwrap(),
+            )))
+        }
+        _ => Err(END_DATE_PRESENCE_INVALID),
+    }
+}
+
+pub fn completion_country(
+    country: Option<i32>,
+    link: impl FnOnce(u32) -> Result<Option<u32>, &'static str>,
+) -> Result<Option<u32>, &'static str> {
+    let raw = country.ok_or(COMPLETION_COUNTRY_UNREADABLE)?;
+    if raw == 0 {
+        return Ok(None);
+    }
+    let country = u32::try_from(raw).map_err(|_| COMPLETION_COUNTRY_NEGATIVE)?;
+    link(country)
+        .map_err(|_| COMPLETION_COUNTRY_OUT_OF_RANGE)?
+        .ok_or(COMPLETION_COUNTRY_UNLINKED)?;
+    Ok(Some(country))
+}
+
 pub(crate) fn read_row(
     memory: &impl Memory,
     base: usize,
@@ -152,23 +208,12 @@ pub(crate) fn read_row(
         return Err("raid instance vtable mismatch");
     }
     let reference_type = u32::from_le_bytes(identity[8..12].try_into().unwrap());
-    if reference_type != REFERENCE_TYPE_VALUE {
-        return Err("raid instance reference type mismatch");
-    }
     let id = u32::from_le_bytes(identity[12..].try_into().unwrap());
-    if id == 0 {
-        return Err("raid instance reference id is zero");
-    }
     let phase = i32::from_le_bytes(state[..4].try_into().unwrap());
     let outcome = i32::from_le_bytes(state[4..8].try_into().unwrap());
+    validate(reference_type, id, phase, outcome)?;
     let preparation_hours =
         i32::from_le_bytes(state[PREPARATION_HOURS - PHASE..][..4].try_into().unwrap());
-    if !(PHASE_ASSEMBLING..=PHASE_ENDED).contains(&phase) {
-        return Err("raid instance phase is invalid");
-    }
-    if !(OUTCOME_NONE..=OUTCOME_CANCELED).contains(&outcome) {
-        return Err("raid instance outcome is invalid");
-    }
     let detected = tail[0];
     if detected > 1 {
         return Err("raid detected flag is invalid");
@@ -176,51 +221,19 @@ pub(crate) fn read_row(
     let show_for: [u8; 16] = tail[SHOW_FOR_COUNTRIES - DETECTED..][..16]
         .try_into()
         .unwrap();
-    let (end_hour, end_hour_refusal) = match (
+    let end_hour = end_hour(
+        end_readable.then(|| tail[END_DATE - DETECTED..=END_PRESENT - DETECTED].try_into().unwrap()),
         engine_sites::at(base, engine_native_parts::cgame_date_layout::VTABLE_RVA),
         engine_sites::at(base, engine_native_parts::cgame_date_layout::PERSISTENT_VTABLE_RVA),
-    ) {
-        _ if !end_readable => (None, Some(END_DATE_UNREADABLE)),
-        (Some(primary), Some(persistent)) => match tail[END_PRESENT - DETECTED] {
-            0 => (Some(None), None),
-            1 => {
-                let got_primary =
-                    u64::from_le_bytes(tail[END_DATE - DETECTED..][..8].try_into().unwrap());
-                let got_persistent = u64::from_le_bytes(
-                    tail[END_PERSISTENT_VTABLE - DETECTED..][..8]
-                        .try_into()
-                        .unwrap(),
-                );
-                if got_primary == primary as u64 && got_persistent == persistent as u64 {
-                    let hour =
-                        i32::from_le_bytes(tail[END_HOUR - DETECTED..][..4].try_into().unwrap());
-                    (Some(Some(hour)), None)
-                } else {
-                    (None, Some(END_DATE_VTABLE_MISMATCH))
-                }
-            }
-            _ => (None, Some(END_DATE_PRESENCE_INVALID)),
-        },
-        _ => (None, Some(END_DATE_VTABLE_WITHHELD)),
-    };
+    );
     let raw_victim = i32::from_le_bytes(
         tail[COMPLETION_COUNTRY - DETECTED..][..4]
             .try_into()
             .unwrap(),
     );
-    let (completion_country, completion_country_refusal) = if !completion_readable {
-        (None, Some(COMPLETION_COUNTRY_UNREADABLE))
-    } else if raw_victim == 0 {
-        (Some(None), None)
-    } else if raw_victim < 0 {
-        (None, Some(COMPLETION_COUNTRY_NEGATIVE))
-    } else {
-        match countries.link(raw_victim as u32) {
-            Ok(Some(_)) => (Some(Some(raw_victim as u32)), None),
-            Ok(None) => (None, Some(COMPLETION_COUNTRY_UNLINKED)),
-            Err(_) => (None, Some(COMPLETION_COUNTRY_OUT_OF_RANGE)),
-        }
-    };
+    let completion_country = completion_country(completion_readable.then_some(raw_victim), |id| {
+        countries.link(id)
+    });
     let definition = usize::try_from(u64::from_le_bytes(definition))
         .map_err(|_| "raid type definition address overflow")?;
     let raid_type = if definition == 0 {
@@ -248,10 +261,10 @@ pub(crate) fn read_row(
             show_for_len: show_for.count as usize,
             travelled: i64::from_le_bytes(travelled),
             preparation_hours,
-            end_hour,
-            end_hour_refusal,
-            completion_country,
-            completion_country_refusal,
+            end_hour: end_hour.ok(),
+            end_hour_refusal: end_hour.err(),
+            completion_country: completion_country.ok(),
+            completion_country_refusal: completion_country.err(),
         },
         show_for,
     ))

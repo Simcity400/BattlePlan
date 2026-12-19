@@ -8,7 +8,8 @@ use engine_executable::modifier_keys as keys;
 use engine_native::{ccountry, crelation, cstate, ctheatre, cunit_leader, modifier_accumulator};
 use engine_native_memory::cpdx_array::Array;
 use replay_data::rows::{
-    DivisionOrderTransportInputs, InvasionPreparationRow, ParadropPreparationTerms, ParadropTransportModifiers,
+    DivisionOrderTransportInputs, InvasionPreparationRow, ParadropPreparationTerms,
+    ParadropTransportModifiers,
 };
 
 const NAVAL_WEIGHT: usize = 0x2b8;
@@ -37,7 +38,12 @@ impl Census<'_> {
         Ok(TableRows::InvasionPreparations(rows))
     }
 
-    fn invasion(&self, root: &group::Root, order: usize, row: &ArmyOrderRow) -> Result<InvasionPreparationRow> {
+    fn invasion(
+        &self,
+        root: &group::Root,
+        order: usize,
+        row: &ArmyOrderRow,
+    ) -> Result<InvasionPreparationRow> {
         let game = self.game;
         game.check(order, super::ORDER, "native invasion order mismatch")?;
         if game.pointer(order, order::OWNER)? != root.pointer
@@ -65,24 +71,34 @@ impl Census<'_> {
         if pair != 0 {
             let relation = pair + crelation::status::MODIFIER_ACCUMULATOR;
             if (target as i32) > 0
-                && strategic::slot(game, links, target)? != strategic::slot(game, links, root.country)?
+                && strategic::slot(game, links, target)?
+                    != strategic::slot(game, links, root.country)?
             {
                 inputs.relation_term = Some(effective(game, relation, key)?);
             }
-            inputs.relation_bonus = Some(effective(game, relation, keys::INVASION_PREPARATION_AGAINST)?);
+            inputs.relation_bonus = Some(effective(
+                game,
+                relation,
+                keys::INVASION_PREPARATION_AGAINST,
+            )?);
         }
         let leader = game.pointer(root.pointer, group::LEADER)?;
         let provider = game.pointer(root.pointer, group::HQ_PROVIDER)?;
         if leader != 0 && provider != 0 {
             game.reference(leader, ARMY_LEADER, cunit_leader::REFERENCE_TYPE)?;
-            inputs.leader_term = Some(effective(game, game.combat_leader_modifiers(leader, false)?, key)?);
+            inputs.leader_term = Some(effective(
+                game,
+                game.combat_leader_modifiers(leader, false)?,
+                key,
+            )?);
             let unit = provider
                 .checked_sub(cunit::SCHEDULED_MEMBER)
                 .ok_or("invalid native invasion provider")?;
             if game.unit(unit)?.1 != 0 {
                 return Err("native invasion headquarters unit mismatch");
             }
-            inputs.leader_applies = u8::from(self.status.primary_order(unit, &Army::read(game, unit)?)? == order);
+            inputs.leader_applies =
+                u8::from(self.status.primary_order(unit, &Army::read(game, unit)?)? == order);
         }
         Ok(inputs)
     }
@@ -95,7 +111,10 @@ impl Census<'_> {
             }
             game.field(unit, cunit::LOGICAL_OWNER)
         };
-        for (object, offset) in [(order, order::ASSIGNED_MEMBER_DATA), (group, group::MEMBER_DATA)] {
+        for (object, offset) in [
+            (order, order::ASSIGNED_MEMBER_DATA),
+            (group, group::MEMBER_DATA),
+        ] {
             let members = game.array(object, offset, 8)?;
             if members.count != 0 {
                 let member = game.pointer(members.data, 0)?;
@@ -134,8 +153,12 @@ impl Census<'_> {
         inputs: &mut DivisionOrderTransportInputs,
     ) {
         let game = self.game;
-        let Ok(body) = Army::read(game, unit) else { return };
-        let Ok(stats) = game.division_stats(&body) else { return };
+        let Ok(body) = Army::read(game, unit) else {
+            return;
+        };
+        let Ok(stats) = game.division_stats(&body) else {
+            return;
+        };
         if row.order_type == order::TYPE_INVASION {
             if body.pointer(carmy::NAVAL_TRANSFER_MEMBERSHIP) == Ok(0) {
                 inputs.naval_weight = stats.field(NAVAL_WEIGHT).ok();
@@ -146,7 +169,9 @@ impl Census<'_> {
             return;
         }
         inputs.paradrop_eligible = stats.field(PARADROP_ELIGIBLE).ok();
-        if inputs.paradrop_eligible.is_some_and(|eligible| eligible != 0)
+        if inputs
+            .paradrop_eligible
+            .is_some_and(|eligible| eligible != 0)
             && body
                 .pointer(cunit::LOCATION)
                 .and_then(|p| game.province_id(p, self.provinces))
@@ -159,8 +184,13 @@ impl Census<'_> {
     fn transport_modifiers(&self, unit: usize, body: &Army) -> Result<ParadropTransportModifiers> {
         let game = self.game;
         let links = game.array(self.state, cgame_state::COUNTRY_LINKS, 4)?;
-        let country = strategic::country(game, self.state, links, body.field(cunit::ROSTER_OWNER)?)?;
-        let country_term = effective(game, country + COUNTRY_MODIFIERS, keys::PARATROOPER_WEIGHT_FACTOR)?;
+        let country =
+            strategic::country(game, self.state, links, body.field(cunit::ROSTER_OWNER)?)?;
+        let country_term = effective(
+            game,
+            country + COUNTRY_MODIFIERS,
+            keys::PARATROOPER_WEIGHT_FACTOR,
+        )?;
         let commander_term = game
             .combat_leader_source(unit)?
             .map(|(leader, separate)| {
@@ -178,7 +208,9 @@ impl Census<'_> {
     }
 
     fn target(&self, row: &ArmyOrderRow) -> Result<u32> {
-        let Some(&id) = row.path.first() else { return Ok(0) };
+        let Some(&id) = row.path.first() else {
+            return Ok(0);
+        };
         let game = self.game;
         let address = self
             .provinces
@@ -196,7 +228,11 @@ impl Census<'_> {
         game.field(state, cstate::CONTROLLER)
     }
 
-    pub(super) fn preparation(&self, root: &group::Root, row: &ArmyOrderRow) -> Result<ParadropPreparationTerms> {
+    pub(super) fn preparation(
+        &self,
+        root: &group::Root,
+        row: &ArmyOrderRow,
+    ) -> Result<ParadropPreparationTerms> {
         let game = self.game;
         let links = game.array(self.state, cgame_state::COUNTRY_LINKS, 4)?;
         let country = strategic::country(game, self.state, links, root.country)?;
@@ -205,10 +241,16 @@ impl Census<'_> {
         let accumulator = country + COUNTRY_MODIFIERS;
         let country_term = effective(game, accumulator, key)?;
         let mut relation_term = None;
-        if (target as i32) > 0 && strategic::slot(game, links, target)? != strategic::slot(game, links, root.country)? {
+        if (target as i32) > 0
+            && strategic::slot(game, links, target)? != strategic::slot(game, links, root.country)?
+        {
             let pair = game.movement_relation_pointer(self.state, links, root.country, target)?;
             if pair != 0 {
-                relation_term = Some(effective(game, pair + crelation::status::MODIFIER_ACCUMULATOR, key)?);
+                relation_term = Some(effective(
+                    game,
+                    pair + crelation::status::MODIFIER_ACCUMULATOR,
+                    key,
+                )?);
             }
         }
         let leader = game.pointer(root.pointer, group::LEADER)?;
@@ -216,7 +258,11 @@ impl Census<'_> {
             None
         } else {
             game.reference(leader, ARMY_LEADER, cunit_leader::REFERENCE_TYPE)?;
-            Some(effective(game, game.combat_leader_modifiers(leader, false)?, key)?)
+            Some(effective(
+                game,
+                game.combat_leader_modifiers(leader, false)?,
+                key,
+            )?)
         };
         Ok(ParadropPreparationTerms {
             target,

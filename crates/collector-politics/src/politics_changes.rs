@@ -128,73 +128,7 @@ static UNLISTED_FAILURE: collector_primitives::first_reason::FirstReason =
 static UNLISTED_FAILURES: AtomicU64 = AtomicU64::new(0);
 static REQUIRED_KEYS: AtomicUsize = AtomicUsize::new(0);
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    #[default]
-    Power,
-    Daily,
-    Cost,
-    Government,
-}
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Identity {
-    pub action: PowerAction,
-    pub keys: [native::Literal; 3],
-    pub flags: u16,
-    pub words: [u32; 6],
-    pub object_kind: PowerObjectKind,
-    pub reference: u64,
-    pub origin_kind: PowerOriginKind,
-}
-impl Identity {
-    fn set(&mut self, index: usize, value: Option<u32>) {
-        self.flags = (self.flags & !(1 << index)) | (u16::from(value.is_some()) << index);
-        self.words[index] = value.unwrap_or(0);
-    }
-    pub fn value(self, index: usize) -> Option<u32> {
-        (self.flags & (1 << index) != 0).then_some(self.words[index])
-    }
-    fn set_reference(&mut self, value: Option<u64>) {
-        self.flags = (self.flags & !(1 << 10)) | (u16::from(value.is_some()) << 10);
-        self.reference = value.unwrap_or(0);
-    }
-    pub fn object_reference(self) -> Option<u64> {
-        (self.flags & (1 << 10) != 0).then_some(self.reference)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn from_optional(words: [Option<u32>; 6], reference: Option<u64>) -> Self {
-        let mut identity = Self::default();
-        for (n, value) in words.into_iter().enumerate() {
-            identity.set(n, value);
-        }
-        identity.set_reference(reference);
-        identity
-    }
-}
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Event {
-    pub kind: Kind,
-    pub country: u32,
-    pub instance: u32,
-    pub epoch: u64,
-    pub sequence: u64,
-    pub hour: i32,
-    pub currency: PowerCurrency,
-    pub operation: PowerOperation,
-    pub cause: PowerCause,
-    pub site: PowerSite,
-    pub before: i64,
-    pub after: i64,
-    pub requested: Option<i64>,
-    pub identity: Identity,
-    pub gross: i64,
-    pub cost: i64,
-    pub net: i64,
-    pub component: PowerDailyCostKind,
-    pub government_cause: GovernmentCause,
-    pub parties: [Option<u32>; 2],
-    pub actor_country: Option<u32>,
-}
+pub use crate::events::{Drained, Event, Identity, Kind};
 
 #[derive(Clone, Copy, Default)]
 struct Record {
@@ -238,7 +172,6 @@ impl Record {
         self.words[..6].copy_from_slice(&i.words);
         self.reference = i.reference;
     }
-    #[cfg(any(test, feature = "test-support"))]
     fn pack(event: Event) -> Self {
         let mut record = Self::base(event.kind, event.country, event.instance);
         record.epoch = event.epoch;
@@ -1369,16 +1302,6 @@ impl Handoff {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Drained {
-    pub epoch: u64,
-    pub first: u64,
-    pub cursor: u64,
-    pub copied: usize,
-    pub bytes: usize,
-    pub pending: usize,
-    pub keys_required: usize,
-}
 #[cfg(any(test, feature = "test-support"))]
 fn drain_from(log: &Log, output: &mut [Event], bytes: &mut [u8]) -> Result<Drained, &'static str> {
     let cursors: Vec<_> = log
@@ -1450,7 +1373,7 @@ fn drain_until(
         release_through(cursor);
         log.shared.advance(bound.shared_rejected);
         spilled.retain(|(record, _)| record.sequence > cursor);
-        return Err("politics observation restarted");
+        return Err(crate::politics::OBSERVATION_RESTARTED);
     }
     release_through(first);
     spilled.retain(|(record, _)| record.sequence > first);
@@ -2298,15 +2221,7 @@ fn government_context(
         }
         _ => return context,
     };
-    if !matches!(
-        context.government,
-        GovernmentCause::ElectionOnAction
-            | GovernmentCause::CoupCompletion
-            | GovernmentCause::CivilWar
-            | GovernmentCause::Console
-    ) {
-        context.government = cause;
-    }
+    context.government = crate::events::government_cause(context.government, cause);
     context
 }
 fn government(
@@ -2357,30 +2272,17 @@ fn government_with_old(
         }
     };
     let context = CONTEXT.get();
-    let mut identity = context.identity;
-    identity.keys[0] = old.map(|party| party.1).unwrap_or_default();
-    identity.keys[1] = new.map(|party| party.1).unwrap_or_default();
-    let mut raw = Record::base(Kind::Government, owner.country, owner.instance);
-    raw.site = site;
-    raw.government_cause = if context.government == GovernmentCause::NotIdentified {
+    let cause = if context.government == GovernmentCause::NotIdentified {
         forced_cause.unwrap_or(context.government)
     } else {
         context.government
     };
-    raw.identify(identity);
-    for (n, value) in [old.map(|p| p.0), new.map(|p| p.0)].into_iter().enumerate() {
-        raw.flags |= u16::from(value.is_some()) << (n + 6);
-        raw.words[n + 6] = value.unwrap_or(0);
-    }
-    append_record(raw, identity.keys);
+    let event = Event::government(owner, site, cause, context.identity, [old, new]);
+    append_record(Record::pack(event), event.identity.keys);
 }
 #[inline(always)]
 fn component(owner: native::Owner, kind: PowerDailyCostKind, cost: i64, identity: Identity) {
-    let cause = match kind {
-        PowerDailyCostKind::Relation => PowerCause::Diplomacy,
-        PowerDailyCostKind::Blockade => PowerCause::Blockade,
-        _ => PowerCause::DailyGain,
-    };
+    let cause = crate::events::component_cause(kind);
     append_operands(
         cost_record(
             owner,
@@ -2870,17 +2772,8 @@ unsafe fn writer(
         PowerOperation::Reset
     } else if index == 7 || index == 6 && requested.is_none() {
         PowerOperation::AllocationClamp
-    } else if matches!(
-        cause,
-        PowerCause::FocusRefund | PowerCause::AllocationRefund
-    ) {
-        PowerOperation::Refund
-    } else if cause != PowerCause::DailyGain && requested.is_some_and(|value| value > 0) {
-        PowerOperation::Grant
-    } else if requested.is_some_and(|value| value < 0) {
-        PowerOperation::Subtract
     } else {
-        PowerOperation::Add
+        crate::events::delta_operation(cause, requested)
     };
     if let (Some(owner), Some(before)) = (owner, before) {
         PENDING.set(Some(Pending {

@@ -16,6 +16,8 @@ mod nuclear;
 mod nuclear_rows;
 pub use nuclear_rows::*;
 
+pub const PARTIAL_INTERVAL: &str = "event ledger first/branch/recovery interval is partial";
+
 #[doc(hidden)]
 pub mod ops {
     use super::*;

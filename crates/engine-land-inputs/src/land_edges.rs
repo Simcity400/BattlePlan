@@ -4,6 +4,7 @@ use engine_native_parts::unit_history_layout as unit_history;
 use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_native_parts::{cland_border_war_combat, cland_border_war_combatant};
 use engine_sites::Rva;
+use std::collections::HashMap;
 
 pub const START_COMBAT_RVA: Rva = Rva(0x00c0_b8d0);
 pub const ARMY_COMBAT_ENDED_RVA: Rva = Rva(0x00ce_7870);
@@ -98,7 +99,7 @@ fn sides(memory: &impl Memory, base: usize, pointer: usize) -> Read {
     Read::Land(Sides { handle, units })
 }
 
-fn manpower(memory: &impl Memory, army: usize) -> Option<i32> {
+pub fn manpower(memory: &impl Memory, army: usize) -> Option<i32> {
     let entries = Array::read(memory, army.checked_add(carmy::MANPOWER_DATA)?, manpower_value_entry::STRIDE)?;
     let mut total = 0_i64;
     for index in 0..entries.count {
@@ -108,7 +109,7 @@ fn manpower(memory: &impl Memory, army: usize) -> Option<i32> {
     i32::try_from(total).ok()
 }
 
-fn counter(memory: &impl Memory, army: usize) -> Option<i32> {
+pub fn counter(memory: &impl Memory, army: usize) -> Option<i32> {
     field::<i32>(memory, army, unit_history::CAREER_COUNTER)
 }
 
@@ -142,18 +143,37 @@ impl Opening {
         put(optional(self.hour));
         put(u64::from(self.withheld));
         put(self.units[0].count as u64 + self.units[1].count as u64);
-        for (n, units) in self.units.iter().enumerate() {
-            for ordinal in 0..units.count {
-                let army = units.element(ordinal, 8).and_then(|at| field::<u64>(memory, at, 0)).map_or(0, |army| army as usize);
-                let handle = division(memory, base, army);
-                let withheld = if handle.is_some() { 0 } else { DIVISION_UNREADABLE };
-                put(n as u64 | u64::from(withheld) << 8);
-                put(handle.unwrap_or(0));
-                put(optional(handle.and_then(|_| manpower(memory, army))));
-                put(optional(handle.and_then(|_| counter(memory, army))));
-            }
+        opening_members(memory, self.units, |army| division(memory, base, army), |side, handle, manpower, counter| {
+            let withheld = if handle.is_some() { 0 } else { DIVISION_UNREADABLE };
+            put(u64::from(side) | u64::from(withheld) << 8);
+            put(handle.unwrap_or(0));
+            put(optional(manpower));
+            put(optional(counter));
+        });
+    }
+}
+
+pub fn opening_members(
+    memory: &impl Memory,
+    units: [Array; 2],
+    identify: impl Fn(usize) -> Option<u64>,
+    mut visit: impl FnMut(u8, Option<u64>, Option<i32>, Option<i32>),
+) {
+    for (side, units) in units.iter().enumerate() {
+        for ordinal in 0..units.count {
+            let army = units.element(ordinal, 8).and_then(|at| field::<u64>(memory, at, 0)).map_or(0, |army| army as usize);
+            let handle = identify(army);
+            let manpower = handle.and_then(|_| manpower(memory, army));
+            let counter = handle.and_then(|_| counter(memory, army));
+            visit(side as u8, handle, manpower, counter);
         }
     }
+}
+
+pub fn member_side(memory: &impl Memory, units: [Array; 2], army: usize) -> Option<u8> {
+    units.iter().position(|units| (0..units.count).any(|ordinal| {
+        units.element(ordinal, 8).and_then(|at| field::<u64>(memory, at, 0)) == Some(army as u64)
+    })).map(|side| side as u8)
 }
 
 #[derive(Clone, Copy)]
@@ -179,11 +199,7 @@ impl Exit {
         if division.is_none() {
             withheld |= DIVISION_UNREADABLE;
         }
-        let side = units.and_then(|units| {
-            units.iter().position(|units| (0..units.count).any(|ordinal| {
-                units.element(ordinal, 8).and_then(|at| field::<u64>(memory, at, 0)) == Some(army as u64)
-            }))
-        });
+        let side = units.and_then(|units| member_side(memory, units, army));
         if units.is_some() && side.is_none() {
             withheld |= SIDE_UNKNOWN;
         }
@@ -191,7 +207,7 @@ impl Exit {
             hour,
             combat,
             withheld,
-            side: side.map_or(NO_SIDE, |side| side as u8),
+            side: side.unwrap_or(NO_SIDE),
             division: division.unwrap_or(0),
             before: division.and_then(|_| counter(memory, army)),
             pool: division.and_then(|_| field::<i64>(memory, army, carmy::PENDING_STRENGTH_DAMAGE)),
@@ -271,6 +287,50 @@ impl Hit {
             return None;
         };
         (kind == HIT).then_some(Self { combat, attacker, target, army, strength: strength as i64, withheld: withheld as u8 })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Damage {
+    pub combat: u64,
+    pub attacker: u64,
+    pub army: u64,
+    pub strength: i64,
+}
+
+#[derive(Default)]
+pub struct DamagePool {
+    open: Option<HashMap<u64, Vec<Damage>>>,
+}
+
+impl DamagePool {
+    pub const fn new() -> Self {
+        Self { open: None }
+    }
+
+    pub fn hit(&mut self, hit: Hit) -> Result<(), &'static str> {
+        let open = self.open.get_or_insert_with(HashMap::new);
+        engine_allocation::reserve_map(open, 1).map_err(|_| "collector allocation failed")?;
+        let held = open.entry(hit.target).or_default();
+        match held
+            .iter_mut()
+            .find(|row| row.combat == hit.combat && row.attacker == hit.attacker && row.army == hit.army)
+        {
+            Some(row) => row.strength = row.strength.checked_add(hit.strength).ok_or("division damage total overflow")?,
+            None => {
+                engine_allocation::reserve_push_batch(held, 1).map_err(|_| "collector allocation failed")?;
+                held.push(Damage { combat: hit.combat, attacker: hit.attacker, army: hit.army, strength: hit.strength });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn take(&mut self, target: u64) -> Option<Vec<Damage>> {
+        self.open.as_mut()?.remove(&target)
+    }
+
+    pub fn open_targets(&self) -> usize {
+        self.open.as_ref().map_or(0, HashMap::len)
     }
 }
 

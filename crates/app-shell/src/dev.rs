@@ -125,7 +125,7 @@ fn run(tool: &str, passed: Vec<String>, name: &str) -> ExitCode {
         "commands" => recorder_replay::commands::player_commands(args),
         "metrics" => recorder_metrics::metrics::command(args),
         "sizes" => recorder_sizes::sizes::command(args),
-        "record" | "detach" | "refresh" | "finalize" => {
+        "record" | "detach" | "refresh" | "finalize" | "oracle" => {
             return print(&app_runtime::recorder_launch::dev(tool, &args).unwrap_or_else(Reply::failed), name);
         }
         _ => return print(&Reply::failed(Failure::unavailable("dev.windowsOnly", format!("{name} needs the Windows developer build."))), name),

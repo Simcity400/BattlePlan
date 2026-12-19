@@ -5,6 +5,7 @@ pub(super) mod leaders;
 pub(super) mod power;
 mod roles;
 mod stability;
+pub(super) use stability::WAR_SUPPORT;
 mod visibility;
 
 use super::{Block, Game, Result, Snapshot, appearance::PARTY};
@@ -20,7 +21,8 @@ use engine_native_politics::{
 };
 use engine_sites::Rva;
 use replay_data::rows::{
-    ActiveIdeaRow, AutonomyRow, PoliticalPartyRow, PoliticsRow, Recorded, TableId, TableRows, TimedIdeaRow,
+    ActiveIdeaRow, AutonomyRow, PoliticalPartyRow, PoliticsRow, Recorded, TableId, TableRows,
+    TimedIdeaRow,
 };
 
 const IDEOLOGY_GROUP: Rva = Rva(0x43acc50);
@@ -52,11 +54,19 @@ impl Game {
     ) {
         self.characters(state, countries, hour, full, snapshot);
         self.stability(state, countries, hour, snapshot);
-        snapshot.record(TableId::ActiveAbilities, self.active_abilities(state, countries));
+        snapshot.record(
+            TableId::ActiveAbilities,
+            self.active_abilities(state, countries),
+        );
         self.power_balances(state, countries, snapshot);
     }
 
-    pub(super) fn party(&self, pointer: usize, country: u32, ruling: usize) -> Result<PoliticalPartyRow> {
+    pub(super) fn party(
+        &self,
+        pointer: usize,
+        country: u32,
+        ruling: usize,
+    ) -> Result<PoliticalPartyRow> {
         let body = Block::<{ names::POPULARITY + 8 }>(self.field(pointer, 0)?);
         if body.pointer(0)? != self.site(PARTY)? {
             return Err("native political party type mismatch");
@@ -64,7 +74,9 @@ impl Game {
         let group = body.pointer(party::IDEOLOGY_GROUP)?;
         let ideology = Block::<{ cideology_group::TOKEN + 32 }>(self.field(group, 0)?);
         let id = body.field(party::ID)?;
-        if ideology.pointer(0)? != self.site(IDEOLOGY_GROUP)? || ideology.field::<u32>(cideology_group::ID)? != id {
+        if ideology.pointer(0)? != self.site(IDEOLOGY_GROUP)?
+            || ideology.field::<u32>(cideology_group::ID)? != id
+        {
             return Err("native party and ideology identity mismatch");
         }
         Ok(PoliticalPartyRow {
@@ -80,7 +92,11 @@ impl Game {
         })
     }
 
-    pub(super) fn autonomy(&self, country: Country, diplomacy: usize) -> Result<Option<AutonomyRow>> {
+    pub(super) fn autonomy(
+        &self,
+        country: Country,
+        diplomacy: usize,
+    ) -> Result<Option<AutonomyRow>> {
         let object = self.pointer(diplomacy, CURRENT_AUTONOMY)?;
         if object == 0 {
             return Ok(None);
@@ -94,8 +110,13 @@ impl Game {
             if definition == 0 {
                 return Ok(None);
             }
-            self.check(definition, AUTONOMY_STATE, "native autonomy definition type mismatch")?;
-            self.text(definition + autonomy_state_definition::NAME).map(Some)
+            self.check(
+                definition,
+                AUTONOMY_STATE,
+                "native autonomy definition type mismatch",
+            )?;
+            self.text(definition + autonomy_state_definition::NAME)
+                .map(Some)
         };
         Ok(Some(AutonomyRow {
             subject: country.id,
@@ -116,7 +137,13 @@ impl Game {
 }
 
 impl Politics {
-    pub(super) fn country(&mut self, game: &Game, country: Country, object: usize, diplomacy: usize) -> Result<()> {
+    pub(super) fn country(
+        &mut self,
+        game: &Game,
+        country: Country,
+        object: usize,
+        diplomacy: usize,
+    ) -> Result<Option<u32>> {
         if let Some(row) = game.autonomy(country, diplomacy)? {
             self.autonomy.push(row);
         }
@@ -139,7 +166,8 @@ impl Politics {
         )?;
         let last_election = game.field(object, status::LAST_ELECTION)?;
         let interval = game.field(object, status::ELECTION_FREQUENCY)?;
-        let has_elections = game.field::<u8>(object, status::ELECTIONS_ALLOWED)? != 0 && interval > 0;
+        let has_elections =
+            game.field::<u8>(object, status::ELECTIONS_ALLOWED)? != 0 && interval > 0;
         let next = if has_elections && status::needs_election_cache(last_election) {
             game.check(
                 object + status::NEXT_ELECTION_CACHE - 8,
@@ -162,7 +190,11 @@ impl Politics {
             election_frequency: Default::default(),
             elections_allowed: Default::default(),
         });
-        for (ordinal, pointer) in game.pointers(object, status::IDEAS)?.into_iter().enumerate() {
+        for (ordinal, pointer) in game
+            .pointers(object, status::IDEAS)?
+            .into_iter()
+            .enumerate()
+        {
             self.ideas.push(ActiveIdeaRow {
                 country: country.id,
                 ordinal: ordinal as u32,
@@ -182,11 +214,12 @@ impl Politics {
                 days: game.field(entry, 16)?,
             });
         }
-        Ok(())
+        Ok(ruling_party)
     }
 
     pub(super) fn publish(mut self, tables: &mut Vec<TableRows>) {
-        self.parties.sort_unstable_by_key(|row| (row.country, row.id));
+        self.parties
+            .sort_unstable_by_key(|row| (row.country, row.id));
         tables.extend([
             TableRows::Politics(self.governments),
             TableRows::PoliticalParties(self.parties),

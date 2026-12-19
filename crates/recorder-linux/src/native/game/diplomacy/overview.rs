@@ -1,24 +1,31 @@
-use super::super::{BUILDING, BUILDING_STATUS, BUILDING_TEMPLATE, LOCAL_PLAYER, OBSERVED_COUNTRY, STATE, ordered};
-use super::{
-    Block, Country, Diplomacy, FIRST_COUNTRY, Game, Result, SECOND_COUNTRY, Snapshot, TableId, TableRows, crelation,
-    cwar_relation,
+use super::super::{
+    BUILDING, BUILDING_STATUS, BUILDING_TEMPLATE, LOCAL_PLAYER, OBSERVED_COUNTRY, STATE, ordered,
 };
-use engine_native::{ccountry, cprovince::buildings, cstate, cwar_relation::participation as ledger};
+use super::{
+    Block, Country, Diplomacy, FIRST_COUNTRY, Game, Result, SECOND_COUNTRY, Snapshot, TableId,
+    TableRows, crelation, cwar_relation,
+};
+use engine_native::{
+    ccountry, cprovince::buildings, cstate, cwar_relation::participation as ledger,
+};
+use engine_native_parts::cbuilding_template;
 use replay_data::rows::{
-    WarCapturedProvinceRow, WarNameRuleRow, WarOverviewCountryRow, WarOwnedRelationRow, WarParticipationRow,
-    WarRelationGoalRow,
+    WarCapturedProvinceRow, WarNameRuleRow, WarOverviewCountryRow, WarOwnedRelationRow,
+    WarParticipationRow, WarRelationGoalRow,
 };
 use std::collections::{HashMap, HashSet};
 
-const GOALS: [usize; 2] = [0x1a8, 0x1c0];
-const LEDGERS: [usize; 2] = [0x70, 0x100];
+const FIRST_GOALS: usize = 0x1a8;
+const SECOND_GOALS: usize = 0x1c0;
+const FIRST_LEDGER: usize = 0x70;
+const SECOND_LEDGER: usize = 0x100;
+const LEDGERS: [usize; 2] = [FIRST_LEDGER, SECOND_LEDGER];
 const TREE_HEADER: usize = 0x68;
 const SIZE: usize = 0x20;
 const KEY: usize = 0x20;
 const DYNAMIC_MAJOR: usize = 0x141a;
 const OFFSITE: usize = 0x1318;
 const BUILDING_DEFINITION: usize = 0x1c0;
-const PRODUCTION_WEIGHTS: [usize; 4] = [0x2d0, 0x2d4, 0x2d8, 0x2e4];
 
 #[derive(Default)]
 pub(super) struct Wars {
@@ -33,7 +40,8 @@ struct OwnedWars {
 
 impl Diplomacy<'_> {
     pub(super) fn overview(&self, state: usize, mut wars: Wars, snapshot: &mut Snapshot) {
-        wars.active.sort_unstable_by_key(|&(first, second, _)| (first, second));
+        wars.active
+            .sort_unstable_by_key(|&(first, second, _)| (first, second));
         snapshot.record(TableId::WarParticipation, self.game.war_scores(&wars));
         snapshot.record(
             TableId::WarCapturedProvinces,
@@ -52,7 +60,10 @@ impl Diplomacy<'_> {
                     view.and_then(|country| self.war_countries(country, &owned)),
                 );
                 snapshot.tables.push(TableRows::WarOwnedRelations(owned));
-                snapshot.record(TableId::WarRelationGoals, goals.map(TableRows::WarRelationGoals));
+                snapshot.record(
+                    TableId::WarRelationGoals,
+                    goals.map(TableRows::WarRelationGoals),
+                );
             }
             Err(reason) => {
                 snapshot.unavailable.extend([
@@ -64,7 +75,11 @@ impl Diplomacy<'_> {
         }
     }
 
-    fn war_countries(&self, view: Option<Country>, owned: &[WarOwnedRelationRow]) -> Result<TableRows> {
+    fn war_countries(
+        &self,
+        view: Option<Country>,
+        owned: &[WarOwnedRelationRow],
+    ) -> Result<TableRows> {
         let mut reachable = HashSet::new();
         let mut enemies = HashSet::new();
         let mut subjects = Vec::new();
@@ -75,7 +90,11 @@ impl Diplomacy<'_> {
             for war in owned.iter().filter(|war| war.owner == player.id) {
                 let first = self.slot(war.first_country)?;
                 let second = self.slot(war.second_country)?;
-                let target = if first == player.canonical_slot { second } else { first };
+                let target = if first == player.canonical_slot {
+                    second
+                } else {
+                    first
+                };
                 reachable.insert(target);
                 if war.retired == 0 {
                     enemies.insert(target);
@@ -102,7 +121,10 @@ impl Diplomacy<'_> {
                 ..Default::default()
             };
             if let Some(player) = view.filter(|_| reachable.contains(&country.canonical_slot)) {
-                row.divisions = self.game.array(country.pointer, ccountry::DIVISIONS, 8)?.count as i32;
+                row.divisions = self
+                    .game
+                    .array(country.pointer, ccountry::DIVISIONS, 8)?
+                    .count as i32;
                 row.factories = self.war_factories(country, &mut templates)?;
                 if player.canonical_slot != country.canonical_slot {
                     let &pair = subjects
@@ -113,8 +135,10 @@ impl Diplomacy<'_> {
                         super::RELATION_STATUS,
                         "native war viewpoint relation type mismatch",
                     )?;
-                    if self.slot(self.game.field(pair, super::status::TARGET_COUNTRY)?)? != country.canonical_slot
-                        || self.game.pointer(pair, super::STATUS_OWNER)? != self.game.diplomacy(player.pointer)?
+                    if self.slot(self.game.field(pair, super::status::TARGET_COUNTRY)?)?
+                        != country.canonical_slot
+                        || self.game.pointer(pair, super::STATUS_OWNER)?
+                            != self.game.diplomacy(player.pointer)?
                     {
                         return Err("native war viewpoint relation owner or target mismatch");
                     }
@@ -132,7 +156,8 @@ impl Diplomacy<'_> {
                         }
                         let first = self.slot(self.game.field(pointer, FIRST_COUNTRY)?)?;
                         let second = self.slot(self.game.field(pointer, SECOND_COUNTRY)?)?;
-                        row.view_subject = u8::from([first, second].contains(&country.canonical_slot));
+                        row.view_subject =
+                            u8::from([first, second].contains(&country.canonical_slot));
                     }
                 }
                 row.score_available = 1;
@@ -142,7 +167,11 @@ impl Diplomacy<'_> {
         Ok(TableRows::WarOverviewCountries(rows))
     }
 
-    fn war_factories(&self, country: Country, definitions: &mut HashMap<usize, bool>) -> Result<i32> {
+    fn war_factories(
+        &self,
+        country: Country,
+        definitions: &mut HashMap<usize, bool>,
+    ) -> Result<i32> {
         let game = self.game;
         let states = game.slots(country.pointer, ccountry::WAR_OVERVIEW_CORE_STATES)?;
         let mut total = 0_i32;
@@ -157,7 +186,11 @@ impl Diplomacy<'_> {
                 }
                 state + cstate::BUILDING_STATUS
             };
-            game.check(status, BUILDING_STATUS, "native war building status type mismatch")?;
+            game.check(
+                status,
+                BUILDING_STATUS,
+                "native war building status type mismatch",
+            )?;
             for building in game.pointers(status, buildings::ACTIVE_BUILDINGS)? {
                 game.check(building, BUILDING, "native war building type mismatch")?;
                 let template = game.pointer(building, BUILDING_DEFINITION)?;
@@ -169,16 +202,18 @@ impl Diplomacy<'_> {
                             BUILDING_TEMPLATE,
                             "native war building definition type mismatch",
                         )?;
-                        let mut sum = 0_i32;
-                        for offset in PRODUCTION_WEIGHTS {
-                            sum = sum.wrapping_add(game.field(template, offset)?);
+                        let mut weights = [0; 4];
+                        let offsets = cbuilding_template::LINUX_WEIGHTS.production;
+                        for (weight, offset) in weights.iter_mut().zip(offsets) {
+                            *weight = game.field(template, offset)?;
                         }
-                        *entry.insert(sum > 0)
+                        *entry.insert(cbuilding_template::counts_as_war_factory(weights))
                     }
                 };
                 if counts {
-                    total =
-                        total.wrapping_add(i32::from(game.field::<i16>(building, engine_native::cbuilding::LEVEL)?));
+                    total = total.wrapping_add(i32::from(
+                        game.field::<i16>(building, engine_native::cbuilding::LEVEL)?,
+                    ));
                 }
             }
         }
@@ -208,8 +243,8 @@ impl Diplomacy<'_> {
             if endpoints[0] == endpoints[1] || !endpoints.contains(&country.canonical_slot) {
                 return Err("native owned war endpoints mismatch");
             }
-            let first = self.game.array(object, GOALS[0], 8)?;
-            let second = self.game.array(object, GOALS[1], 8)?;
+            let first = self.game.array(object, FIRST_GOALS, 8)?;
+            let second = self.game.array(object, SECOND_GOALS, 8)?;
             owned.push(WarOwnedRelationRow {
                 owner: country.id,
                 ordinal,
@@ -222,7 +257,9 @@ impl Diplomacy<'_> {
             goals = goals.and_then(|mut rows| {
                 for (side, list) in [first, second].into_iter().enumerate() {
                     for index in 0..list.count {
-                        let address = list.element(index, 8).ok_or("native war goal outside array")?;
+                        let address = list
+                            .element(index, 8)
+                            .ok_or("native war goal outside array")?;
                         let mut goal = WarRelationGoalRow {
                             owner: country.id,
                             relation_ordinal: ordinal,
@@ -298,7 +335,9 @@ impl Game {
                 let mut last_key = None;
                 ordered::walk::<{ KEY + 4 }, _>(self, address, &header.0, |_, _, node| {
                     let province = node.field::<i32>(KEY)?;
-                    if last_key.is_some_and(|key| key >= province) || province as u32 >= provinces.count {
+                    if last_key.is_some_and(|key| key >= province)
+                        || province as u32 >= provinces.count
+                    {
                         return Err("native war capture province or tree order mismatch");
                     }
                     rows.push(WarCapturedProvinceRow {

@@ -35,6 +35,48 @@ impl WindowVerdict {
         code.checked_sub(1)
             .and_then(|index| Self::ALL.get(index as usize).copied())
     }
+
+    pub fn control(past_ai: bool, hidden: bool) -> Option<Self> {
+        if past_ai {
+            None
+        } else if hidden {
+            Some(Self::HiddenOrAiControlled)
+        } else {
+            Some(Self::AiControlled)
+        }
+    }
+
+    pub fn viewer(viewing_country: bool, sender_excluded: bool) -> Option<Self> {
+        if !viewing_country {
+            Some(Self::NotViewingCountry)
+        } else if sender_excluded {
+            Some(Self::SenderExcluded)
+        } else {
+            None
+        }
+    }
+
+    pub fn player_restriction(
+        major: bool,
+        has_trigger: impl FnOnce() -> Result<bool, &'static str>,
+    ) -> Result<Option<Self>, &'static str> {
+        if !major {
+            return Ok(Some(Self::PlayerRestrictedNotMajor));
+        }
+        Ok(has_trigger()?.then_some(Self::PlayerRestrictedOptionTrigger))
+    }
+
+    pub fn player(restriction: Option<Self>, new_instance: bool) -> Option<Self> {
+        restriction.or((!new_instance).then_some(Self::ExistingInstance))
+    }
+
+    pub fn open(requested: bool) -> Self {
+        if requested {
+            Self::Requested
+        } else {
+            Self::AlreadyOpen
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

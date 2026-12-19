@@ -97,6 +97,39 @@ fn independent_leaf_refusal_keeps_target_chance_and_carrier_stat() {
     assert_eq!(row.carrier_detection, Some(-88));
 }
 #[test]
+fn shifted_patrol_stats_survive_a_failed_batch_and_target_lookup() {
+    let mut b = bytes(99);
+    let first = STATS + 0x130;
+    let class = 0x1700;
+    put(&mut b, TASK + ctask_force::NAVAL_MISSION, class);
+    put(&mut b, first, 15);
+    put(&mut b, first + 40, 42);
+    let memory = Trace {
+        memory: SliceMemory { base: 0, bytes: &b },
+        reads: Default::default(),
+        deny: Some(first + 8),
+    };
+    let row = read_member_with(
+        &memory,
+        MemberLayout {
+            mission_vtable: Some(class as usize),
+            surface_detection: 0x130,
+        },
+        TASK,
+        None,
+        Some(Ok(STATS)),
+        true,
+        |_| Err("unreadable target"),
+    );
+    assert_eq!(row.target, Some(99));
+    assert_eq!(row.target_live, None);
+    assert_eq!(row.surface_detection, Some(15));
+    assert_eq!(row.submarine_detection, None);
+    assert_eq!(row.carrier_detection, Some(42));
+    assert_eq!(row.progress, Some(-123));
+}
+
+#[test]
 fn unresolved_and_failed_target_resolution_remain_distinct() {
     let b = bytes(99);
     let memory = SliceMemory { base: 0, bytes: &b };

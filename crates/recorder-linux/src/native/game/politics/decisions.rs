@@ -1,11 +1,11 @@
 use super::{Block, Country, Game, Result, Snapshot, TableRows};
 use engine_decisions::{
-    cdecision_cooldown as cooldown,
+    border_effect_demand as demand, cdecision_cooldown as cooldown,
     cdecision_status::{self as status, Container},
     ctargeted_decision::{self as targeted, TargetKind},
     ctimed_decision as timed,
 };
-use engine_native_memory::cpdx_array::Array;
+use engine_native_memory::{Memory, cpdx_array::Array, memory::SliceMemory};
 use engine_sites::Rva;
 use replay_data::{
     cadence,
@@ -38,6 +38,9 @@ pub(in crate::native::game) struct Decisions {
 
 impl Decisions {
     pub(in crate::native::game) fn publish(
+        game: &Game,
+        state: usize,
+        links: Array,
         owners: Vec<Result<Self>>,
         hour: i32,
         full: bool,
@@ -49,21 +52,38 @@ impl Decisions {
             TableId::DecisionRandomItems,
         ];
         let result = if cadence::should_walk(TableId::Decisions, hour, full) {
-            Self::tables(owners)
+            Self::tables(game, state, links, owners)
         } else {
             Err(cadence::SKIPPED_REASON)
         };
         snapshot.group(tables, result);
     }
 
-    fn tables(owners: Vec<Result<Self>>) -> Result<[TableRows; 3]> {
+    fn tables(
+        game: &Game,
+        state: usize,
+        links: Array,
+        owners: Vec<Result<Self>>,
+    ) -> Result<[TableRows; 3]> {
+        let demanded = demand::walk_linux(game, &game.image, state)?;
         let mut counts = Vec::with_capacity(owners.len());
         let mut records = Vec::new();
         let mut items = Vec::new();
         for owner in owners {
             let owner = owner?;
             counts.push(owner.counts);
-            records.extend(owner.records.into_iter().map(|record| record.row));
+            for mut member in owner.records {
+                let row = &mut member.row;
+                if row.target_kind != TargetKind::None as u8 {
+                    for &name in &demanded {
+                        if demand::matches(game, name, &row.token)? {
+                            description_seed(game, links, member.definition, &owner.items, row)?;
+                            break;
+                        }
+                    }
+                }
+                records.push(member.row);
+            }
             items.extend(owner.items);
         }
         Ok([
@@ -76,13 +96,17 @@ impl Decisions {
 
 impl Game {
     pub(in crate::native::game) fn decision_token(&self, definition: usize) -> Result<Vec<u8>> {
-        self.check(definition, DEFINITION, "native decision definition type mismatch")?;
+        self.check(
+            definition,
+            DEFINITION,
+            "native decision definition type mismatch",
+        )?;
         self.text(definition + TOKEN)
     }
 }
 
 impl Decisions {
-    pub(in crate::native::game) fn read(game: &Game, links: Array, owner: Country) -> Result<Self> {
+    pub(in crate::native::game) fn read(game: &Game, owner: Country) -> Result<Self> {
         let object = game.pointer(owner.pointer, DECISIONS)?;
         game.check(object, STATUS, "native decision status type mismatch")?;
         if game.pointer(object, status::COUNTRY)? != owner.pointer {
@@ -113,75 +137,88 @@ impl Decisions {
             taken: game.array(object, status::DECISIONS_TAKEN, 8)?.count,
             ..Default::default()
         };
-        for (container, offset, count) in [
-            (Container::ReEnable, status::RE_ENABLE, &mut counts.re_enable),
-            (Container::Remove, status::REMOVE, &mut counts.remove),
-            (Container::Timed, status::ACTIVE_TIMED, &mut counts.timed),
-            (Container::Targeted, status::TARGETED, &mut counts.targeted),
+        for (container, offset, class, size, count) in [
+            (
+                Container::ReEnable,
+                status::RE_ENABLE,
+                COOLDOWN,
+                cooldown::DAYS + 4,
+                &mut counts.re_enable,
+            ),
+            (
+                Container::Remove,
+                status::REMOVE,
+                COOLDOWN,
+                cooldown::DAYS + 4,
+                &mut counts.remove,
+            ),
+            (
+                Container::Timed,
+                status::ACTIVE_TIMED,
+                TIMED,
+                timed::STATE + 4,
+                &mut counts.timed,
+            ),
+            (
+                Container::Targeted,
+                status::TARGETED,
+                TARGETED,
+                targeted::DAYS + 4,
+                &mut counts.targeted,
+            ),
             (
                 Container::TargetedTimed,
                 status::TARGETED_TIMED,
+                TARGETED,
+                targeted::DAYS + 4,
                 &mut counts.targeted_timed,
             ),
         ] {
             let pointers = game.pointers(object, offset)?;
             *count = pointers.len() as u32;
+            let expected = game.site(class)?;
             for (ordinal, pointer) in pointers.into_iter().enumerate() {
-                let mut row = DecisionRow {
+                let mut storage = [0; targeted::DAYS + 4];
+                let bytes = &mut storage[..size];
+                if !game.copy(pointer, bytes) {
+                    return Err("native decision member unreadable");
+                }
+                let memory = SliceMemory {
+                    base: pointer,
+                    bytes,
+                };
+                let (fields, definition) =
+                    status::member(&memory, pointer, expected, container, ordinal as u32)?;
+                let remove_requested = fields.target_kind != TargetKind::None
+                    && bytes[engine_decisions::decision_runtime::REMOVE_REQUESTED] != 0;
+                let row = DecisionRow {
                     country,
                     container: container as u8,
-                    ordinal: ordinal as u32,
+                    ordinal: fields.ordinal,
+                    token: game.decision_token(definition)?,
+                    days: fields.days,
+                    lifecycle: fields.lifecycle,
+                    ignore: fields.ignore,
+                    country_target: fields.country_target,
+                    numeric_target: fields.numeric_target,
+                    target_kind: fields.target_kind as u8,
                     description_seed: Recorded::Value(None),
-                    ..Default::default()
                 };
-                let (definition, remove_requested) = match container {
-                    Container::ReEnable | Container::Remove => {
-                        game.check(pointer, COOLDOWN, "native decision cooldown type mismatch")?;
-                        row.days = game.field(pointer, cooldown::DAYS)?;
-                        (game.pointer(pointer, cooldown::DEFINITION)?, false)
-                    }
-                    Container::Timed => {
-                        game.check(pointer, TIMED, "native timed decision type mismatch")?;
-                        row.days = game.field(pointer, timed::DAYS)?;
-                        row.lifecycle = game.field(pointer, timed::STATE)?;
-                        (game.pointer(pointer, timed::DEFINITION)?, false)
-                    }
-                    Container::Targeted | Container::TargetedTimed => {
-                        read_targeted(game, pointer, &mut row)?
-                    }
-                };
-                row.token = game.decision_token(definition)?;
-                if row.target_kind != TargetKind::None as u8 {
-                    description_seed(game, links, definition, &random, &mut row)?;
-                }
-                records.push(Member { row, pointer, definition, remove_requested });
+                records.push(Member {
+                    row,
+                    pointer,
+                    definition,
+                    remove_requested,
+                });
             }
         }
-        Ok(Self { object, counts, records, items: random })
+        Ok(Self {
+            object,
+            counts,
+            records,
+            items: random,
+        })
     }
-}
-
-fn read_targeted(
-    game: &Game,
-    pointer: usize,
-    row: &mut DecisionRow,
-) -> Result<(usize, bool)> {
-    let record = Block::<{ targeted::DAYS + 4 }>::read(game, pointer)?;
-    if record.pointer(0)? != game.site(TARGETED)? {
-        return Err("native targeted decision type mismatch");
-    }
-    let definition = record.pointer(targeted::DEFINITION)?;
-    row.days = record.field(targeted::DAYS)?;
-    row.lifecycle = record.field(targeted::STATE)?;
-    row.ignore = record.field(targeted::IGNORE)?;
-    if row.ignore > 1 {
-        return Err("invalid native decision ignore flag");
-    }
-    row.country_target = record.field(targeted::COUNTRY_TARGET)?;
-    row.numeric_target = record.field(targeted::NUMERIC_TARGET)?;
-    row.target_kind = TargetKind::from_country_reference(row.country_target) as u8;
-    let requested = record.field::<u8>(engine_decisions::decision_runtime::REMOVE_REQUESTED)?;
-    Ok((definition, requested != 0))
 }
 
 fn description_seed(
@@ -200,8 +237,6 @@ fn description_seed(
         } else {
             row.numeric_target
         };
-        // The native reader has the complete random-item list for this country,
-        // so it can preserve every targeted lookup, including a missing match.
         let seed = items
             .iter()
             .find(|item| item.target == target && item.token.eq_ignore_ascii_case(&row.token));

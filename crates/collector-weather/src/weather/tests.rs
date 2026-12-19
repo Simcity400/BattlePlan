@@ -796,6 +796,8 @@ fn regional_map_terms_distinguish_known_empty_from_refused_accumulator() {
     });
     captured.decode_weather_payload(0, &job, 0, &mut Default::default(), &mut [0; N]);
     let known = projected_weather_regions(&captured).remove(0);
+    assert_eq!(known.air_detection, rows::Recorded::Value(Some(None)));
+    assert_eq!(known.combat, rows::Recorded::Value(Some(Default::default())));
     assert_eq!(
         known.map_modifiers_known,
         replay_data::rows::Recorded::Value(true)
@@ -809,6 +811,8 @@ fn regional_map_terms_distinguish_known_empty_from_refused_accumulator() {
     assert!(copy_weather_refresh(&source, context, &mut job).raw_ok);
     captured.decode_weather_payload(0, &job, 0, &mut Default::default(), &mut [0; N]);
     let refused = projected_weather_regions(&captured).remove(0);
+    assert_eq!(refused.air_detection, rows::Recorded::Value(None));
+    assert_eq!(refused.combat, rows::Recorded::Value(None));
     assert_eq!(
         refused.map_modifiers_known,
         replay_data::rows::Recorded::Value(false)

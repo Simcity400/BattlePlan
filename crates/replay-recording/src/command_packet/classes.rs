@@ -13,6 +13,46 @@ impl Step {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct Clock {
+    pub control: Control,
+    pub step: Step,
+}
+
+impl Clock {
+    pub fn for_class(name: u64) -> Option<Self> {
+        CLOCK
+            .iter()
+            .find_map(|&(class, control, step)| (class == name).then_some(Self { control, step }))
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shift {
+    paused: bool,
+    speed: Option<Step>,
+}
+
+impl Shift {
+    pub fn between(old_paused: bool, old_speed: i32, paused: bool, speed: i32) -> Self {
+        Self {
+            paused: old_paused != paused,
+            speed: match speed.cmp(&old_speed) {
+                std::cmp::Ordering::Less => Some(Step::Down),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(Step::Up),
+            },
+        }
+    }
+
+    pub fn fits(self, control: Control, step: Step) -> bool {
+        match control {
+            Control::Pause => self.paused && step.fits(Step::Any),
+            Control::Speed => self.speed.is_some_and(|change| step.fits(change)),
+        }
+    }
+}
+
 pub const CLOCK: [(u64, Control, Step); 4] = [
     (0xf3d6_2f03_f8c2_641e, Control::Pause, Step::Any),
     (0xbcfa_6b42_fe37_9eb8, Control::Speed, Step::Any),

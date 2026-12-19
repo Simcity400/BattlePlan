@@ -4,7 +4,7 @@ use replay_columnar::envelope;
 use replay_data::{
     economy::observer_projection,
     format::FormatVersion,
-    identity::{IdentityCodec, SessionStart},
+    identity::{CaptureMode, IdentityCodec, SessionStart},
     rows::{CombatLogObserverRow, TableId, TableRows},
 };
 use replay_frame::frame::{FrameInput, Metrics, READ_TIME_NOT_RECORDED, TableInput, TableView};
@@ -26,9 +26,14 @@ pub(super) struct Journal {
     frames: FrameWriter,
     ordinal: u32,
     session: u64,
+    capture_mode: CaptureMode,
     timing: Timing,
     previous_observers: Vec<CombatLogObserverRow>,
     air_loss_sequence: u64,
+    damage_sequence: u64,
+    operation_sequence: u64,
+    strike_sequence: u64,
+    map_events: super::game::map_events::Ledger,
 }
 
 impl Journal {
@@ -66,9 +71,14 @@ impl Journal {
             frames: FrameWriter::new()?,
             ordinal: 0,
             session: start.id,
+            capture_mode: start.capture_mode,
             timing: Timing::default(),
             previous_observers: Vec::new(),
             air_loss_sequence: 0,
+            damage_sequence: 0,
+            operation_sequence: 0,
+            strike_sequence: 0,
+            map_events: Default::default(),
         })
     }
 
@@ -121,8 +131,6 @@ impl Journal {
                 .tracker
                 .last_observation()
                 .is_some_and(|(_, last)| last.checked_add(1) == Some(hour));
-        // The command observer runs independently of snapshot reads. A slow
-        // frame can miss an hour while orders and clock writes stay continuous.
         let continuous_clock = follows || (!new_session && self.timing.active());
         self.flush_clock(continuous_clock.then_some(qpc))?;
         let mut gaps = Vec::new();
@@ -190,13 +198,39 @@ impl Journal {
                 ..Metrics::default()
             },
         };
-        let active = self.timing.active();
-        self.timing.power.assemble(&mut snapshot, branch, hour, active && follows);
+        let active = self.timing.end_interval();
+        let continuous = active && follows;
+        let opening = active && new_session && new_branch;
+        self.timing.market.assemble(&mut snapshot, hour, continuous);
+        self.timing
+            .experience
+            .assemble(&mut snapshot, hour, continuous);
+        self.timing.operations.assemble(
+            &mut snapshot,
+            hour,
+            continuous,
+            &mut self.operation_sequence,
+        );
         self.timing.choices.assemble(&mut snapshot, branch)?;
-        self.timing.air_losses.assemble(&mut snapshot, hour, active && follows, &mut self.air_loss_sequence);
-        snapshot.apply_prune(hour, follows && active, self.timing.pruned_equipment.take());
+        self.timing
+            .strikes
+            .assemble(&mut snapshot, hour, continuous, &mut self.strike_sequence);
+        self.timing.air_losses.assemble(
+            &mut snapshot,
+            hour,
+            continuous,
+            &mut self.air_loss_sequence,
+        );
+        self.timing.building_damage.assemble(
+            &mut snapshot,
+            hour,
+            continuous,
+            &mut self.damage_sequence,
+        );
+        snapshot.apply_prune(hour, continuous, self.timing.pruned_equipment.take());
         let settlements = TableId::PeaceSettlements.index();
-        frame.tables[settlements] = TableInput::Sampled(self.timing.settlements(follows));
+        frame.tables[settlements] =
+            TableInput::Sampled(self.timing.settlements(continuous || opening));
         frame.metrics.table_ns[settlements] = READ_TIME_NOT_RECORDED;
         for (table, reason) in snapshot.unavailable {
             frame.tables[table.index()] = TableInput::Sampled(TableView::Unavailable {
@@ -209,7 +243,9 @@ impl Journal {
                 TableRows::CombatLogObservers(rows) => {
                     match observer_projection::project(&rows, &self.previous_observers) {
                         Ok(rows) => TableView::Complete(TableRows::CombatLogObservers(rows)),
-                        Err(reason) => TableView::Unavailable { reason: reason.into() },
+                        Err(reason) => TableView::Unavailable {
+                            reason: reason.into(),
+                        },
                     }
                 }
                 rows => TableView::Complete(rows),
@@ -217,10 +253,36 @@ impl Journal {
             frame.tables[index] = TableInput::Sampled(table);
             frame.metrics.table_ns[index] = READ_TIME_NOT_RECORDED;
         }
+        self.timing
+            .power
+            .assemble(&mut frame, snapshot.balances, continuous)?;
         self.timing.fuel.assemble(&mut frame, active, follows)?;
-        self.timing.land_results.assemble(&mut frame, active, follows);
-        self.timing.naval_results.assemble(&mut frame, active, follows);
+        let accounted = self.timing.land_results.assemble(
+            &mut frame,
+            active,
+            follows,
+            self.timing.attrition.disbands(),
+        );
+        self.map_events.assemble(
+            &mut frame,
+            continuous,
+            opening,
+            self.timing.map_events.take(),
+            accounted,
+            snapshot.captures_unallocated,
+        );
+        self.timing
+            .attrition
+            .assemble(&mut frame, active, follows, accounted);
+        self.timing
+            .naval_results
+            .assemble(&mut frame, continuous, opening);
+        self.timing
+            .land_results
+            .engagements
+            .assemble(&mut frame, continuous);
         let production = self.timing.production.assemble(&mut frame, active, follows);
+        frame.scope_to(self.capture_mode);
         let encoded = self.frames.hour(&frame)?;
         let sections: Vec<&[u8]> = encoded.sections().map(|(_, bytes)| bytes).collect();
         self.writer.hour(
@@ -230,7 +292,9 @@ impl Journal {
         )?;
         self.frames.commit(encoded)?;
         self.previous_observers = match &mut frame.tables[TableId::CombatLogObservers.index()] {
-            TableInput::Sampled(TableView::Complete(TableRows::CombatLogObservers(rows))) => std::mem::take(rows),
+            TableInput::Sampled(TableView::Complete(TableRows::CombatLogObservers(rows))) => {
+                std::mem::take(rows)
+            }
             _ => Vec::new(),
         };
         self.timing.production.written(production);

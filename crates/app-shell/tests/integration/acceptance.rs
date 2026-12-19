@@ -579,6 +579,40 @@ fn a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_s
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
 
+#[test]
+fn low_graphics_draws_terrain_without_the_light_grid() {
+    use app_state::map_settings::Switch;
+
+    let (Some(_), Ok(game), Ok(user)) = (
+        std::env::var_os("BATTLEPLAN_SHELL_RECORDING"),
+        std::env::var("BATTLEPLAN_SHELL_GAME"),
+        std::env::var("BATTLEPLAN_SHELL_USER"),
+    ) else {
+        return;
+    };
+    app_shell::install();
+    let run = Run::new("low-graphics-terrain");
+    let recording = run.recording("campaign");
+    let mut settings = app_state::settings::Settings::default();
+    settings.map.fog = false;
+    settings.map.choices.switches = Switch::ALL.iter().map(|&switch| (switch, false)).collect();
+    let stored = serde_json::to_vec(&app_state::document::Stored(settings)).unwrap();
+    std::fs::write(config(&run).join("settings.json"), stored).unwrap();
+    let steps = json!([
+        { "draw": true },
+        "settle",
+        { "until-pictured": { "name": "map", "seconds": 120 } },
+        frames(30),
+        { "shot": run.path("terrain.png") }
+    ]);
+    let end = run.play(steps, &["--recording", &recording, "--game", &game, "--user", &user]);
+    assert!(end["map"]["showing"].is_object(), "the recording opened on the map: {}", end["map"]);
+    let shot = app_capture::Shot::read_png(&run.dir.join("terrain.png")).unwrap();
+    let middle = shot.crop(shot.width / 4, shot.height / 4, shot.width / 2, shot.height / 2).unwrap();
+    let canvas = &middle.rgba[..4];
+    assert!(middle.rgba.chunks_exact(4).any(|pixel| pixel != canvas), "the terrain in the middle of the map is a single colour: {canvas:?}");
+}
+
 #[cfg(windows)]
 #[test]
 fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_plate_and_a_map_panel_are_shown() {

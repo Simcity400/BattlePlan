@@ -1,4 +1,4 @@
-use engine_native_memory::{Memory, read};
+use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, read};
 use engine_allocation as allocation;
 use engine_native_parts::cconvoys;
 use engine_native::equipment_entry;
@@ -26,8 +26,16 @@ pub struct SourceSpeed {
 }
 
 pub fn read_source_speed(memory: &impl Memory, stats: Option<usize>) -> SourceSpeed {
+    read_source_speed_at(memory, stats, SOURCE_SPEED)
+}
+
+pub fn read_source_speed_at(
+    memory: &impl Memory,
+    stats: Option<usize>,
+    speed_offset: usize,
+) -> SourceSpeed {
     SourceSpeed {
-        base: stats.and_then(|pointer| word(memory, pointer, SOURCE_SPEED)),
+        base: stats.and_then(|pointer| word(memory, pointer, speed_offset)),
         terrain_class: stats.and_then(|pointer| word(memory, pointer, SOURCE_TERRAIN_CLASS)),
     }
 }
@@ -100,6 +108,14 @@ impl ConvoyDesigns {
         let Ok(country) = country else {
             return ConvoyDesign::default();
         };
+        self.get_or_read(country, || first_design(memory, base, country))
+    }
+
+    pub fn get_or_read(
+        &mut self,
+        country: Country,
+        read_design: impl FnOnce() -> Result<ConvoyDesign, &'static str>,
+    ) -> ConvoyDesign {
         let index = match self
             .rows
             .binary_search_by_key(&country.canonical_slot, |row| row.0)
@@ -110,7 +126,7 @@ impl ConvoyDesigns {
         if allocation::reserve(&mut self.rows, 1).is_err() {
             return ConvoyDesign::default();
         }
-        let design = first_design(memory, base, country).unwrap_or_default();
+        let design = read_design().unwrap_or_default();
         self.rows.insert(index, (country.canonical_slot, design));
         design
     }
@@ -119,7 +135,7 @@ impl ConvoyDesigns {
 fn first_design(
     memory: &impl Memory,
     base: usize,
-    country: engine_native_memory::country_identity::Country,
+    country: Country,
 ) -> Result<ConvoyDesign, &'static str> {
     let convoy = country
         .pointer
@@ -137,6 +153,16 @@ fn first_design(
         .checked_add(cconvoys::EQUIPMENT_POOL)
         .ok_or("convoy target equipment pool address overflow")?;
     let entries = cequipment_variant_pool::entries(memory, base, pool)?;
+    first_in_pool(memory, entries, |pointer| {
+        engine_native::equipment_variant_identity::identity(memory, base, pointer)
+    })
+}
+
+pub fn first_in_pool(
+    memory: &impl Memory,
+    entries: Array,
+    variant_identity: impl FnOnce(usize) -> Result<u64, &'static str>,
+) -> Result<ConvoyDesign, &'static str> {
     for index in 0..entries.count {
         let at = entries
             .element(index, equipment_entry::STRIDE)
@@ -149,7 +175,7 @@ fn first_design(
         }
         let pointer = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap()))
             .map_err(|_| "convoy target variant pointer overflow")?;
-        let variant = engine_native::equipment_variant_identity::identity(memory, base, pointer)?;
+        let variant = variant_identity(pointer)?;
         return Ok(ConvoyDesign {
             variant: Some(variant),
             surface_detection: word(memory, pointer, SURFACE_DETECTION),
@@ -334,6 +360,72 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn cached_convoy_keeps_the_other_stats_when_one_stat_is_unreadable() {
+        let (mut memory, _, variant) = fixture(&[1]);
+        let owner = country(&memory);
+        memory.fault = Some(variant + SUB_DETECTION);
+        let mut designs = ConvoyDesigns::default();
+        let design = designs.get_or_read(owner, || first_design(&memory, 0, owner));
+        assert_eq!(design.surface_detection, Some(11));
+        assert_eq!(design.sub_detection, None);
+        assert_eq!(design.visibility, Some(13));
+        assert_eq!(design.maximum_speed, Some(14));
+        assert_eq!(
+            designs.get_or_read(owner, || panic!("re-read the same canonical country")),
+            design
+        );
+    }
+
+    #[test]
+    fn live_trade_preserves_source_speed_when_the_transport_and_pool_are_unreadable() {
+        use super::super::{MISSION, RAID_TARGETS, read_raiding_grid_with};
+        use engine_native_parts::cnaval_mission;
+
+        let (mut memory, _, stats) = fixture(&[1]);
+        let task = memory.world.alloc(MISSION + 0x100);
+        let trade = memory.world.alloc(0x30);
+        memory.world.put(task + MISSION + cnaval_mission::IS_IN_REGIONS, &[1]);
+        memory.world.u64(task + MISSION + RAID_TARGETS, 3);
+        memory.world.u64(task + MISSION + RAID_TARGETS + 8, 4);
+        memory.world.u32(trade + TRADE_COUNTRY, 0);
+        memory.world.u32(trade + TRADE_CONVOYS, 9);
+        let speed = SOURCE_SPEED - 8;
+        memory.world.u64(stats + speed, 21);
+        let read_grid = || {
+            read_raiding_grid_with(
+                &memory,
+                task,
+                |_| None,
+                |reference| match reference {
+                    3 => Ok(Some(trade)),
+                    4 => Err("unreadable transport"),
+                    _ => panic!("unexpected reference"),
+                },
+            )
+            .unwrap()
+        };
+        let mut grid = read_grid();
+        grid.read_convoy(
+            |owner| {
+                assert_eq!(owner, 0);
+                ConvoyDesign::default()
+            },
+            || read_source_speed_at(&memory, Some(stats), speed),
+        );
+        assert_eq!(grid.targets, Some([Some(true), None]));
+        assert_eq!(grid.target.convoys, Some(9));
+        assert_eq!(grid.design.variant, None);
+        assert_eq!(grid.source_speed.base, Some(21));
+
+        let mut empty = read_grid();
+        empty.read_convoy(
+            |_| ConvoyDesign { variant: Some(0), ..Default::default() },
+            || panic!("a proven empty convoy pool needs no source speed"),
+        );
+        assert_eq!(empty.source_speed, SourceSpeed::default());
+    }
+
     #[test]
     fn source_speed_preserves_independent_class_and_failure_without_retrying_selector() {
         let (mut memory, _, stats) = fixture(&[1]);

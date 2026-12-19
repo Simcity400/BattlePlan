@@ -1,103 +1,48 @@
+mod government;
 #[cfg(target_arch = "x86_64")]
 mod observe;
+pub(in crate::native::game) use government::Government;
 
-use super::{Result, Snapshot};
-use replay_data::rows::{
-    CountryPowerChangeRow, CountryPowerDailyCostRow, CountryPowerDailyRow,
-    PoliticsCaptureCoverageRow, PowerCause, PowerCurrency, PowerOperation, PowerSite, Recorded,
-    TableId, TableRows,
+use super::Result;
+use collector_politics::{
+    events::{Event, Kind, delta_operation},
+    politics::{Ledger, TABLES},
 };
-use std::collections::BTreeMap;
+use engine_events::politics_sites::{BalanceSnapshot, Literal};
+use replay_data::rows::{
+    PoliticsCaptureCoverageRow, PowerCause, PowerCurrency, PowerSite, TableId,
+};
+use replay_frame::frame::{FrameInput, READ_TIME_NOT_RECORDED, TableInput, TableView};
+use std::{collections::HashSet, io};
 
-pub(in crate::native::game) const COUNTRY_INSTANCE: usize = 0xc;
-
-#[derive(Default)]
-struct Change {
-    before: i64,
-    requested: i64,
-    after: i64,
-}
-
-impl Change {
-    fn publish(
-        &self,
-        day: &CountryPowerDailyRow,
-        currency: PowerCurrency,
-        sequence: u64,
-        changes: &mut Vec<CountryPowerChangeRow>,
-    ) {
-        let site = match currency {
-            PowerCurrency::Political => PowerSite::AddPoliticalPowerNoDeficit,
-            PowerCurrency::Command => PowerSite::AddCommandPower,
-        };
-        let common = CountryPowerChangeRow {
-            country: day.country,
-            instance: day.instance,
-            epoch: day.epoch,
-            hour: day.day_hour,
-            currency,
-            site,
-            ..Default::default()
-        };
-        changes.push(CountryPowerChangeRow {
-            sequence,
-            operation: if self.requested < 0 {
-                PowerOperation::Subtract
-            } else {
-                PowerOperation::Add
-            },
-            balance_before_raw: self.before,
-            requested_delta_raw: Some(self.requested),
-            cause: PowerCause::DailyGain,
-            realized_delta_raw: Recorded::Value(self.after.wrapping_sub(self.before)),
-            ..common.clone()
-        });
-
-        // As in the collector, the first event already contains the realized
-        // delta. Correction rows explain the clamp without applying it twice.
-        let mut correction =
-            i128::from(self.after) - i128::from(self.before) - i128::from(self.requested);
-        let mut ordinal = 0;
-        while correction != 0 {
-            ordinal += 1;
-            let amount = correction.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
-            changes.push(CountryPowerChangeRow {
-                sequence: sequence + ordinal,
-                operation: PowerOperation::Clamp,
-                balance_before_raw: self.after,
-                requested_delta_raw: Some(amount),
-                cause: PowerCause::CapCorrection,
-                realized_delta_raw: Recorded::Value(0),
-                ..common.clone()
-            });
-            correction -= i128::from(amount);
-        }
-    }
+pub(in crate::native) struct Charge {
+    pub(in crate::native::game) account: usize,
+    pub(in crate::native::game) subject: usize,
+    pub(in crate::native::game) event: Event,
+    pub(in crate::native::game) focus: Vec<u8>,
 }
 
 #[derive(Default)]
 pub(in crate::native) struct PowerBatch {
     owner: usize,
     status: usize,
-    day: CountryPowerDailyRow,
-    pp: Change,
-    cp: Change,
-    costs: Vec<CountryPowerDailyCostRow>,
+    day: Event,
+    pp: Event,
+    cp: Event,
+    components: Vec<Event>,
     failure: Option<&'static str>,
-}
-
-struct Day {
-    row: CountryPowerDailyRow,
-    costs: Vec<CountryPowerDailyCostRow>,
 }
 
 #[derive(Default)]
 pub(in crate::native) struct Output {
     armed: bool,
-    previous: BTreeMap<u32, u32>,
-    pending: Vec<PowerBatch>,
-    days: BTreeMap<u32, Day>,
-    sequence: u64,
+    baseline: bool,
+    epoch: u64,
+    countries: HashSet<u32>,
+    events: Vec<Event>,
+    bytes: Vec<u8>,
+    failure: Option<&'static str>,
+    ledger: Ledger,
 }
 
 impl Output {
@@ -107,130 +52,124 @@ impl Output {
     }
 
     pub(in crate::native) fn interrupt(&mut self) {
-        self.pending.clear();
-        self.previous.clear();
-        self.days.clear();
+        self.countries.clear();
+        self.events.clear();
+        self.bytes.clear();
+        self.failure = None;
+        self.baseline = false;
     }
 
     pub(in crate::native) fn observe(&mut self, batch: PowerBatch) {
-        self.pending.push(batch);
+        if let Some(reason) = batch.failure {
+            self.failure.get_or_insert(reason);
+            return;
+        }
+        let day = batch.day;
+        if batch.pp.requested != Some(day.net)
+            || batch.cp.requested.is_none()
+            || !self.countries.insert(day.country)
+        {
+            self.failure
+                .get_or_insert("incomplete or duplicated native daily power pass");
+            return;
+        }
+        self.events.extend(batch.components);
+        self.events.push(day);
+        for (mut gain, currency, site) in [
+            (
+                batch.pp,
+                PowerCurrency::Political,
+                PowerSite::AddPoliticalPowerNoDeficit,
+            ),
+            (batch.cp, PowerCurrency::Command, PowerSite::AddCommandPower),
+        ] {
+            gain.country = day.country;
+            gain.instance = day.instance;
+            gain.hour = day.hour;
+            gain.currency = currency;
+            gain.site = site;
+            gain.cause = PowerCause::DailyGain;
+            gain.operation = delta_operation(gain.cause, gain.requested);
+            self.events.push(gain);
+        }
     }
 
-    fn drain(&mut self, epoch: u64, hour: i32) -> Result<Vec<CountryPowerChangeRow>> {
-        let mut changes = Vec::new();
-        let batches = std::mem::take(&mut self.pending);
-        if hour.rem_euclid(24) == 0 {
-            self.days.clear();
-            if batches.is_empty() {
-                return Err("native daily power pass was not observed");
+    pub(in crate::native) fn charge(&mut self, charge: Result<Box<Charge>>) {
+        let mut charge = match charge {
+            Ok(charge) => charge,
+            Err(reason) => {
+                self.failure.get_or_insert(reason);
+                return;
             }
+        };
+        if !charge.focus.is_empty() {
+            let literal = self.literal(&charge.focus);
+            charge.event.identity.keys[0] = literal;
+            charge.event.identity.keys[2] = literal;
         }
-        for batch in batches {
-            if let Some(reason) = batch.failure {
-                return Err(reason);
-            }
-            let PowerBatch {
-                mut day,
-                pp,
-                cp,
-                mut costs,
-                ..
-            } = batch;
-            if day.day_hour != hour
-                || hour.rem_euclid(24) != 0
-                || day.pp_realized_delta_raw.is_none()
-                || day.cp_realized_delta_raw.is_none()
-                || self.days.contains_key(&day.country)
-            {
-                return Err("incomplete or duplicated native daily power pass");
-            }
-            // Reserve the same five sequence positions per mutation as the
-            // collector so even extreme signed clamp corrections stay ordered.
-            self.sequence = self
-                .sequence
-                .checked_add(10)
-                .ok_or("native power sequence exhausted")?;
-            let pp_sequence = self.sequence - 5;
-            day.pp_sequence = Some(pp_sequence);
-            day.cp_sequence = Some(self.sequence);
-            day.epoch = epoch;
-            pp.publish(&day, PowerCurrency::Political, pp_sequence, &mut changes);
-            cp.publish(&day, PowerCurrency::Command, self.sequence, &mut changes);
-            for cost in &mut costs {
-                cost.epoch = epoch;
-                cost.pp_sequence = pp_sequence;
-            }
-            self.days.insert(day.country, Day { row: day, costs });
+        self.events.push(charge.event);
+    }
+
+    fn literal(&mut self, bytes: &[u8]) -> Literal {
+        let address = self.bytes.len();
+        self.bytes.extend_from_slice(bytes);
+        Literal {
+            address,
+            len: bytes.len(),
         }
-        changes.sort_unstable_by_key(|row| (row.country, row.sequence));
-        Ok(changes)
     }
 
     pub(in crate::native) fn assemble(
         &mut self,
-        snapshot: &mut Snapshot,
-        epoch: u64,
-        hour: i32,
-        follows: bool,
-    ) {
-        let Some(coverage) = snapshot.tables.iter_mut().find_map(|rows| match rows {
-            TableRows::PoliticsCaptureCoverage(rows) => Some(rows),
-            _ => None,
-        }) else {
-            self.interrupt();
-            return;
-        };
-        let changes = if !self.armed || !follows || self.previous.is_empty() {
-            self.interrupt();
-            Err("native daily power observation has no continuous interval")
-        } else {
-            self.drain(epoch, hour)
-        };
-        if changes.is_err() {
-            self.days.clear();
-        }
-        let mut current = BTreeMap::new();
-        for row in coverage {
-            row.epoch = epoch;
-            current.insert(row.country, row.instance);
-            if changes.is_ok() && self.previous.get(&row.country) == Some(&row.instance) {
-                row.since_hour = hour - 1;
-                // A drained daily log does not witness arbitrary effects or
-                // commands. Only the reconciled daily cost stream is covered.
-                if self
-                    .days
-                    .get(&row.country)
-                    .is_some_and(|day| day.row.instance == row.instance && !day.costs.is_empty())
-                {
-                    row.streams = PoliticsCaptureCoverageRow::PP_DAILY_COSTS;
-                }
+        frame: &mut FrameInput,
+        balances: Vec<BalanceSnapshot>,
+        continuous: bool,
+    ) -> io::Result<()> {
+        let hour = frame.hour;
+        if !self.armed || balances.is_empty() {
+            self.failure.get_or_insert("native daily power observation has no continuous interval");
+        } else if !continuous || !self.baseline {
+            self.failure.get_or_insert(collector_politics::politics::OBSERVATION_RESTARTED);
+        } else if hour.rem_euclid(24) == 0 && self.countries.is_empty() {
+            self.failure
+                .get_or_insert("native daily power pass was not observed");
+        } else if self.events.iter().any(|event| match event.kind {
+            Kind::Power | Kind::Government if event.cause != PowerCause::DailyGain => {
+                event.hour != hour && event.hour.checked_add(1) != Some(hour)
             }
+            _ => event.hour != hour || hour.rem_euclid(24) != 0,
+        }) {
+            self.failure
+                .get_or_insert("native power event outside its observation interval");
         }
-        self.previous = current;
-        self.days
-            .retain(|country, day| self.previous.get(country) == Some(&day.row.instance));
-        match changes {
-            Ok(changes) => snapshot.tables.extend([
-                TableRows::CountryPowerChanges(changes),
-                TableRows::CountryPowerDaily(
-                    self.days.values().map(|day| day.row.clone()).collect(),
-                ),
-                TableRows::CountryPowerDailyCosts(
-                    self.days
-                        .values()
-                        .flat_map(|day| day.costs.iter().cloned())
-                        .collect(),
-                ),
-            ]),
-            Err(reason) => {
-                for table in [
-                    TableId::CountryPowerChanges,
-                    TableId::CountryPowerDaily,
-                    TableId::CountryPowerDailyCosts,
-                ] {
-                    snapshot.unavailable.push((table, reason));
-                }
+        let failure = self.failure.take();
+        if failure.is_some() {
+            self.interrupt();
+            self.epoch = self
+                .epoch
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("native power epoch exhausted"))?;
+        }
+        self.baseline = !balances.is_empty();
+        self.countries.clear();
+        self.ledger.assemble_observed(
+            frame,
+            self.epoch,
+            PoliticsCaptureCoverageRow::PP_DAILY_COSTS,
+            std::mem::take(&mut self.events),
+            std::mem::take(&mut self.bytes),
+            balances,
+        )?;
+        for table in TABLES {
+            if let Some(reason) = failure
+                && table != TableId::PoliticsCaptureCoverage
+            {
+                frame.tables[table.index()] = TableInput::Sampled(TableView::Unavailable {
+                    reason: reason.into(),
+                });
             }
+            frame.metrics.table_ns[table.index()] = READ_TIME_NOT_RECORDED;
         }
+        Ok(())
     }
 }

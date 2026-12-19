@@ -15,6 +15,9 @@ use collector_observers::naval_tree_changes as changes;
 use collector_projection::certified::{Snapshot, Store as Rows};
 use engine_native_memory::{Memory, read};
 use engine_native::{carmy::DivisionSeed, carmy_leader, ccountry};
+use engine_native_land::division_panel_operands::{
+    ARMY_CATEGORY_MASK, PANEL_CONTEXT_KEYS, STATE_ATTRITION_KEYS,
+};
 use engine_native_politics::modifier_breakdown;
 use replay_data::rows::{DivisionPanelSourceRow, SharedDivisionPanelSourceRow};
 use std::sync::{Arc, OnceLock};
@@ -84,19 +87,6 @@ impl<'a, K, V> IntoIterator for &'a Table<K, V> {
     }
 }
 const VARIANT_WITHDRAWN: &str = "held variant terrain availability capability expired";
-const ARMY_CATEGORY_MASK: u32 = 2;
-const PANEL_CONTEXT_KEYS: [u32; 10] = [
-    engine_executable::modifier_keys::ATTRITION,
-    engine_executable::modifier_keys::UNIT_UPKEEP_ATTRITION_FACTOR,
-    engine_executable::modifier_keys::HEAT_ATTRITION_FACTOR,
-    engine_executable::modifier_keys::WINTER_ATTRITION_FACTOR,
-    engine_executable::modifier_keys::ARMY_SPEED_FACTOR,
-    engine_executable::modifier_keys::ARMY_ARMOR_SPEED_FACTOR,
-    engine_executable::modifier_keys::ARMY_ATTACK_SPEED_FACTOR,
-    engine_executable::modifier_keys::OUT_OF_SUPPLY_FACTOR,
-    engine_executable::modifier_keys::SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR,
-    engine_executable::modifier_keys::COMBAT_WIDTH_FACTOR,
-];
 pub struct SourceSnapshot {
     rows: Arc<RowSnapshot>,
     availability: Option<u64>,
@@ -1825,14 +1815,7 @@ impl Store {
             certificate.ok_or("state attrition writer certificate unavailable")?;
             let mut values = Vec::new();
             let observed = reads.and_then(|reads| reads.state(id, pointer, country, certificate));
-            for (index, key) in [
-                engine_executable::modifier_keys::ATTRITION,
-                engine_executable::modifier_keys::ATTRITION_FOR_CONTROLLER,
-                engine_executable::modifier_keys::ENEMY_ATTRITION,
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            for (index, key) in STATE_ATTRITION_KEYS.into_iter().enumerate() {
                 let raw = match observed {
                     Some(observed) => observed.values[index],
                     None => engine_native::cstate::movement_modifier(

@@ -1,17 +1,24 @@
-use super::{Array, Block, Game, Result, Snapshot, TableId, TableRows, entries, production, read_blocks, tokens};
-use crate::native::game::{COUNTRY, DATE, PERSISTENT_DATE, modifiers::Modifiers, production as lines};
+use super::{
+    Array, Block, Game, Result, Snapshot, TableId, TableRows, entries, production, read_blocks,
+    tokens,
+};
+use crate::native::game::{
+    COUNTRY, DATE, PERSISTENT_DATE, modifiers::Modifiers, production as lines,
+};
 use engine_executable::modifier_keys::MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST;
 use engine_native::{ccountry, cequipment_variant, cflag_manager, cscript_flag};
-use engine_production::{mio_history_entry as history, nindustrial_organisation_corganisation as mio};
+use engine_production::{
+    mio_history_entry as history, nindustrial_organisation_corganisation as mio,
+};
 use engine_research::{ctechnology as technology, ctechnology_status};
 use engine_sites::Rva;
 use replay_data::{
     cadence,
     rows::{
-        IndustrialOrganisationDetailsRow, IndustrialOrganisationHistoryRow, IndustrialOrganisationPoliciesRow,
-        IndustrialOrganisationPolicy, IndustrialOrganisationRow, IndustrialOrganisationState,
-        IndustrialOrganisationTask, IndustrialOrganisationTechnology, IndustrialOrganisationVariable,
-        IndustrialOrganisationVariables, Recorded,
+        IndustrialOrganisationDetailsRow, IndustrialOrganisationHistoryRow,
+        IndustrialOrganisationPoliciesRow, IndustrialOrganisationPolicy, IndustrialOrganisationRow,
+        IndustrialOrganisationState, IndustrialOrganisationTask, IndustrialOrganisationTechnology,
+        IndustrialOrganisationVariable, IndustrialOrganisationVariables, Recorded,
     },
 };
 
@@ -71,7 +78,13 @@ pub(super) fn owner(game: &Game, pointer: usize, handle: u64) -> Result<u32> {
     body.field(OWNER)
 }
 
-pub(super) fn capture(game: &Game, sources: &[(u32, usize)], hour: i32, full: bool, snapshot: &mut Snapshot) {
+pub(super) fn capture(
+    game: &Game,
+    sources: &[(u32, usize)],
+    hour: i32,
+    full: bool,
+    snapshot: &mut Snapshot,
+) {
     snapshot.scheduled(TableId::IndustrialOrganisationPolicies, hour, full, || {
         policies(game, sources)
     });
@@ -89,16 +102,21 @@ pub(super) fn capture(game: &Game, sources: &[(u32, usize)], hour: i32, full: bo
     );
     snapshot.record(
         TableId::IndustrialOrganisationDetails,
-        roster.as_deref().map_err(|&reason| reason).and_then(|rows| {
-            rows.iter()
-                .map(|item| item.details(game))
-                .collect::<Result<Vec<_>>>()
-                .map(TableRows::IndustrialOrganisationDetails)
-        }),
+        roster
+            .as_deref()
+            .map_err(|&reason| reason)
+            .and_then(|rows| {
+                rows.iter()
+                    .map(|item| item.details(game))
+                    .collect::<Result<Vec<_>>>()
+                    .map(TableRows::IndustrialOrganisationDetails)
+            }),
     );
     snapshot.record(
         TableId::IndustrialOrganisations,
-        roster.map(|items| TableRows::IndustrialOrganisations(items.into_iter().map(|item| item.row).collect())),
+        roster.map(|items| {
+            TableRows::IndustrialOrganisations(items.into_iter().map(|item| item.row).collect())
+        }),
     );
 }
 
@@ -184,13 +202,22 @@ fn history(game: &Game, roster: &[Organisation]) -> Result<TableRows> {
         let pointer = body.pointer(HISTORY + table::DATA)?;
         let mask = body.field::<u32>(HISTORY + table::CAPACITY_OR_MASK)?;
         let overflow = u32::from(body.field::<u8>(HISTORY + table::MAX_DISTANCE)?);
-        let buckets = mask.checked_add(1).ok_or("native organisation history mask overflow")?;
-        if pointer == 0 || count > mask || !buckets.is_power_of_two() || overflow != buckets.trailing_zeros() + 2 {
+        let buckets = mask
+            .checked_add(1)
+            .ok_or("native organisation history mask overflow")?;
+        if pointer == 0
+            || count > mask
+            || !buckets.is_power_of_two()
+            || overflow != buckets.trailing_zeros() + 2
+        {
             return Err("invalid native industrial organisation history table");
         }
         let before = rows.len();
         for index in 0..buckets + overflow {
-            let entry = Block::<{ history::STRIDE }>::read(game, pointer + index as usize * history::STRIDE)?;
+            let entry = Block::<{ history::STRIDE }>::read(
+                game,
+                pointer + index as usize * history::STRIDE,
+            )?;
             match entry.0[history::DISTANCE] {
                 0 => continue,
                 255 => return Err("native organisation history sentinel inside table"),
@@ -247,7 +274,9 @@ impl Organisation {
                 parent = cursor;
                 cursor = node.pointer(LEFT)?;
             }
-            let (pointer, right, token) = stack.pop().ok_or("invalid native organisation trait path")?;
+            let (pointer, right, token) = stack
+                .pop()
+                .ok_or("invalid native organisation trait path")?;
             tokens.push(token);
             cursor = right;
             parent = pointer;
@@ -262,7 +291,8 @@ impl Organisation {
         use mio::details as base;
         let body = &self.body;
         let array = |offset, stride| {
-            Array::from_header(body.field(offset)?, stride).ok_or("invalid native industrial organisation array")
+            Array::from_header(body.field(offset)?, stride)
+                .ok_or("invalid native industrial organisation array")
         };
         let state = IndustrialOrganisationState {
             research_bonus_raw: body.field(base::RESEARCH_BONUS)?,
@@ -282,7 +312,10 @@ impl Organisation {
                 .then(|| body.field(COOLDOWN + 8))
                 .transpose()?,
             source_location: if body.0[SOURCE_ACTIVE] != 0 {
-                Some([body.field(SOURCE_LOCATION)?, body.field(SOURCE_LOCATION + 4)?])
+                Some([
+                    body.field(SOURCE_LOCATION)?,
+                    body.field(SOURCE_LOCATION + 4)?,
+                ])
             } else {
                 None
             },
@@ -308,7 +341,9 @@ impl Organisation {
                 })
                 .collect(),
         };
-        variables.entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        variables
+            .entries
+            .sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(IndustrialOrganisationDetailsRow {
             organisation: self.row.organisation,
             country: self.row.country,
@@ -330,7 +365,11 @@ fn task(game: &Game, entry: Block<TASK_STRIDE>) -> Result<IndustrialOrganisation
     let technology = match entry.pointer(TASK_TECHNOLOGY)? {
         0 => None,
         pointer => {
-            game.check(pointer, TECHNOLOGY, "native organisation technology type mismatch")?;
+            game.check(
+                pointer,
+                TECHNOLOGY,
+                "native organisation technology type mismatch",
+            )?;
             let template = game.pointer(pointer, technology::TEMPLATE)?;
             game.check(
                 template,
@@ -344,7 +383,11 @@ fn task(game: &Game, entry: Block<TASK_STRIDE>) -> Result<IndustrialOrganisation
                 "native organisation technology manager mismatch",
             )?;
             let owner = game.pointer(status, ctechnology_status::COUNTRY)?;
-            game.check(owner, COUNTRY, "native organisation technology owner mismatch")?;
+            game.check(
+                owner,
+                COUNTRY,
+                "native organisation technology owner mismatch",
+            )?;
             Some(IndustrialOrganisationTechnology {
                 country: game.field(owner, ccountry::ID)?,
                 handle: game.field(pointer, technology::DEFINITION_INDEX)?,
@@ -357,7 +400,12 @@ fn task(game: &Game, entry: Block<TASK_STRIDE>) -> Result<IndustrialOrganisation
         0 => None,
         pointer => {
             let header = Block::<16>::read(game, pointer)?;
-            let classes = [lines::MILITARY, lines::NAVAL, lines::SHIP_REFIT, lines::RAILWAY_GUN];
+            let classes = [
+                lines::MILITARY,
+                lines::NAVAL,
+                lines::SHIP_REFIT,
+                lines::RAILWAY_GUN,
+            ];
             let class = header.pointer(0)?;
             if !classes.iter().any(|&site| game.site(site) == Ok(class)) {
                 return Err("native organisation production line type mismatch");
@@ -369,7 +417,10 @@ fn task(game: &Game, entry: Block<TASK_STRIDE>) -> Result<IndustrialOrganisation
 }
 
 impl Game {
-    pub(in crate::native::game) fn script_flags(&self, manager: usize) -> Result<Vec<cscript_flag::Row>> {
+    pub(in crate::native::game) fn script_flags(
+        &self,
+        manager: usize,
+    ) -> Result<Vec<cscript_flag::Row>> {
         self.check(manager, FLAG_MANAGER, "native flag manager type mismatch")?;
         let array = self.array(manager, cflag_manager::ROWS, cscript_flag::STRIDE)?;
         let mut flags = entries(self, array, |body: Block<{ cscript_flag::STRIDE }>| {

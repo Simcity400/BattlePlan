@@ -142,7 +142,7 @@ impl Feed {
         let names = Names::new(hour);
         let names = names.as_ref();
         let complete = pack.coverage == EventFeedCoverage::Complete && pack.script_refusals == 0;
-        open.observe_read(out, &mut self.links, pack.read_hour, complete)?;
+        open.observe_read(out, &mut self.links, pack, complete)?;
         if !complete {
             self.derived(out, hour.hour, ordinal, FeedEventRow::READ_INCOMPLETE, |row| {
                 row.read_hour = pack.read_hour;
@@ -557,6 +557,9 @@ impl Writer for Feed {
 
     fn prime(&mut self, hour: &Hour<'_>) {
         self.open_index = None;
+        if let Ok(Some(pack)) = inputs::pack(hour) {
+            self.links.refresh_timers(&pack.row);
+        }
         let events = hour.table(TableId::FeedEvents);
         self.living = events.rows().filter_map(|slot| events.key(slot)).collect();
     }

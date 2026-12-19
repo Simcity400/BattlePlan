@@ -223,7 +223,7 @@ fn event_identifiers_use_bulk_reads_without_a_length_cap_and_keep_signed_suffix_
     assert_eq!(
         event_id(
             &census,
-            0,
+            0_usize,
             Token {
                 address: 0x20000,
                 len: identifier.len()

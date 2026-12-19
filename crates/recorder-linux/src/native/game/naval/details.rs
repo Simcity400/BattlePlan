@@ -106,7 +106,6 @@ impl Trees {
     }
 }
 
-// Preserve the root even when every printable leaf of an interior tree is pruned.
 pub(super) fn visible_tree(
     nodes: Vec<ModifierBreakdownNode>,
 ) -> Result<Vec<ModifierBreakdownNode>> {
@@ -205,7 +204,6 @@ impl Game {
             TableId::NavalModifierTrees,
             complete.and_then(|_| trees.capture(self)),
         );
-        // The comparison oracle alone asks for per-occurrence samples in development.
         snapshot
             .tables
             .push(TableRows::NavalModifierTreeSamples(Vec::new()));
@@ -297,40 +295,10 @@ impl Game {
     fn sea_terrain(&self, template: usize, ocean: &mut Option<usize>) -> Result<usize> {
         let mut terrain = self.pointer(template, TERRAIN)?;
         if terrain == 0 || self.field::<u8>(terrain, TERRAIN_VALID)? == 0 {
-            if let Some(pointer) = *ocean {
-                return Ok(pointer);
-            }
-            let root = self.pointer(self.site(TERRAIN_ROOT)?, 0)?;
-            self.check(
-                root,
-                TERRAIN_DATABASE,
-                "native terrain registry type mismatch",
-            )?;
-            let key = self.field::<[u8; 5]>(self.site(OCEAN_KEY)?, 0)?;
-            let mut selected = None;
-            for pointer in self.pointers(root, TERRAIN_LIST)? {
-                if self.field::<u8>(pointer, TERRAIN_VALID)? == 0 {
-                    continue;
-                }
-                self.check(
-                    pointer,
-                    TERRAIN_TYPE,
-                    "native sea terrain definition type mismatch",
-                )?;
-                if self.text(pointer + TERRAIN_NAME)? == key
-                    && selected.replace(pointer).is_some()
-                {
-                    return Err("duplicate native ocean terrain definition");
-                }
-            }
-            terrain = selected.ok_or("native ocean terrain missing")?;
-            self.check(
-                terrain + TERRAIN_MODIFIER,
-                MODIFIER,
-                "native naval terrain modifier type mismatch",
-            )?;
-            *ocean = Some(terrain);
-            return Ok(terrain);
+            terrain = match *ocean {
+                Some(pointer) => pointer,
+                None => *ocean.insert(self.ocean_terrain()?),
+            };
         }
         self.check(terrain, TERRAIN_TYPE, "native naval terrain type mismatch")?;
         self.check(
@@ -339,6 +307,31 @@ impl Game {
             "native naval terrain modifier type mismatch",
         )?;
         Ok(terrain)
+    }
+
+    fn ocean_terrain(&self) -> Result<usize> {
+        let root = self.pointer(self.site(TERRAIN_ROOT)?, 0)?;
+        self.check(
+            root,
+            TERRAIN_DATABASE,
+            "native terrain registry type mismatch",
+        )?;
+        let key = self.field::<[u8; 5]>(self.site(OCEAN_KEY)?, 0)?;
+        let mut selected = None;
+        for pointer in self.pointers(root, TERRAIN_LIST)? {
+            if self.field::<u8>(pointer, TERRAIN_VALID)? == 0 {
+                continue;
+            }
+            self.check(
+                pointer,
+                TERRAIN_TYPE,
+                "native sea terrain definition type mismatch",
+            )?;
+            if self.text(pointer + TERRAIN_NAME)? == key && selected.replace(pointer).is_some() {
+                return Err("duplicate native ocean terrain definition");
+            }
+        }
+        selected.ok_or("native ocean terrain missing")
     }
 
     fn custom_sea(&self, battle: &Battle) -> Result<Vec<u8>> {

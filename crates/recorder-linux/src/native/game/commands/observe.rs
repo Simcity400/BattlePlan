@@ -1,6 +1,8 @@
+mod charges;
 mod combat;
 mod daily;
 use super::{Context, Game, Mode, Update};
+use crate::native::game::politics::power::Charge;
 use engine_native_parts::cin_game_idler;
 use engine_sites::linux::{
     EXECUTE_BATCHED_COMMAND, EXECUTE_IMMEDIATE_COMMAND, HOURLY_PROGRESS_RESET, PEACE_FINALIZER,
@@ -14,7 +16,7 @@ use std::{
         mpsc::SyncSender,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const HW_BREAKPOINT_W: u32 = 2;
@@ -27,9 +29,9 @@ const REMOVE_ON_EXEC: u64 = 1 << 36;
 const SIGTRAP: u64 = 1 << 37;
 const PERF_FLAG_FD_CLOEXEC: u32 = 8;
 const PERF_EVENT_IOC_DISABLE: libc::c_ulong = 0x2401;
-// Linux x86-64 _IOW('$', 11, struct perf_event_attr *).
 const PERF_EVENT_IOC_MODIFY_ATTRIBUTES: libc::c_ulong = 0x4008_240b;
 const TRAP_PERF: i32 = 6;
+const POLL_INTERVAL: Duration = Duration::from_micros(100);
 
 #[repr(C)]
 struct Attribute {
@@ -106,8 +108,6 @@ impl Event {
         if self.watch == watch {
             return Ok(());
         }
-        // Keep the same signal identifier for the lifetime of the slot, even
-        // on kernels which only update the breakpoint fields of the record.
         let mut attr = watch.attribute();
         attr.signal_data = self.cookie as u64;
         // SAFETY: the stopped child's perf fd accepts this PERF_ATTR_SIZE_VER7
@@ -127,8 +127,6 @@ impl Event {
     }
 
     fn disable(&self) -> io::Result<()> {
-        // Closing the fd alone schedules deferred removal. A hit after DETACH would
-        // deliver our SIGTRAP to the game. Stop the counter synchronously first.
         // SAFETY: this fd comes from perf_event_open. DISABLE takes no pointer.
         if unsafe { libc::ioctl(self.file.as_raw_fd(), PERF_EVENT_IOC_DISABLE, 0) } < 0 {
             return Err(io::Error::last_os_error());
@@ -175,6 +173,7 @@ fn event(pid: libc::pid_t, watch: Watch) -> io::Result<Event> {
 }
 
 struct Child {
+    charge: Option<Box<Charge>>,
     pid: libc::pid_t,
     batch: usize,
     immediate: usize,
@@ -194,8 +193,6 @@ impl Child {
         let executing = context.session + super::EXECUTING;
         let finalizer = game.site(PEACE_FINALIZER).map_err(io::Error::other)?;
         let pause = context.idler + cin_game_idler::PAUSED;
-        // An aligned eight-byte watch covers both adjacent 32-bit fields. Only
-        // the final progress reset after the hourly update is a snapshot boundary.
         const { assert!(super::super::TICK_PROGRESS + 4 == super::super::SPEED) };
         let progress = context.state + super::super::TICK_PROGRESS;
         let hourly = game.site(HOURLY_PROGRESS_RESET).map_err(io::Error::other)?;
@@ -206,6 +203,7 @@ impl Child {
             Watch::write(progress, 8),
         ];
         Ok(Self {
+            charge: None,
             pid: game.pid,
             batch,
             immediate,
@@ -236,7 +234,16 @@ impl Child {
         let [executing, finalizer, pause, progress] = self.daily.normal.map(|watch| watch.address);
         let regs = self.registers()?;
         if marker == executing {
-            let update = self.command(context, &regs);
+            let mut update = self.command(context, &regs);
+            if let Ok(Update::Command(accepted)) = &mut update
+                && let Some(read) = accepted.charge.take()
+                && self.daily.can_retarget()
+            {
+                match read.and_then(|charge| charge.arm(&context.game, &mut events[0])) {
+                    Ok(charge) => self.charge = Some(charge),
+                    Err(reason) => context.publish(Ok(Update::Charge(Err(reason)))),
+                }
+            }
             let boundary = match &update {
                 Ok(event) => self.daily.command(context, events, regs.rsp, event)?,
                 Err(_) => false,
@@ -257,11 +264,14 @@ impl Child {
                 && regs.r14 == context.state as u64;
             let mode = context.mode();
             if boundary && mode.is_ok_and(|mode| mode.hour.rem_euclid(24) == 0) {
-                // A direct tick bypassed the scheduled midnight command.
                 self.daily.missed(context, false);
             }
             context.publish(mode.map(Update::Mode));
             return Ok(boundary && mode.is_ok());
+        } else if marker == events[0].watch.address
+            && let Some(charge) = self.charge.take()
+        {
+            self.charge = charge.hit(context, &regs, &mut events[0], self.daily.normal[0])?;
         } else {
             self.daily.hit(context, events, &regs, marker)?;
         }
@@ -330,9 +340,6 @@ impl Child {
         context: &mut Context,
         regs: &libc::user_regs_struct,
     ) -> super::Result<Update> {
-        // A data watchpoint reports the PC immediately after the store. Both
-        // dispatches set the same flag just before calling Execute, and clear
-        // it after the command returns.
         if !context.executing()? {
             return context.executed();
         }
@@ -372,6 +379,7 @@ pub(super) fn run(
     let mut detaching = false;
     let mut stopping_at = None;
     let mut failure = None;
+    let mut resumed: Option<Instant> = None;
     loop {
         if !detaching && stop.load(Ordering::Acquire) {
             detaching = true;
@@ -386,14 +394,17 @@ pub(super) fn run(
                     && let Some(mode) = context.verify()
                     && let Some(events) = &installed
                 {
-                    // A write can race waitid. Only compare sampled modes once
-                    // the hardware counter and delivery totals agree.
                     let count = events.iter().map(Event::count).sum::<io::Result<u64>>()?;
                     if count == delivered {
                         context.publish(Ok(Update::Check(mode)));
                     }
                 }
-                thread::park_timeout(Duration::from_micros(100));
+                if resumed.is_some_and(|at| at.elapsed() < POLL_INTERVAL) {
+                    thread::yield_now();
+                } else {
+                    resumed = None;
+                    thread::park_timeout(POLL_INTERVAL);
+                }
                 continue;
             }
             Ok(Some(status)) if !libc::WIFSTOPPED(status) => return Ok(()),
@@ -441,8 +452,6 @@ pub(super) fn run(
                 }
                 stopping_at = Some(total);
             }
-            // INTERRUPT can win the race with an already counted hit. Drain
-            // its signal before detaching, even at a group or ordinary stop.
             if stopping_at.is_some_and(|total| delivered < total) {
                 child.control(libc::PTRACE_CONT, forward)?;
                 continue;
@@ -478,7 +487,7 @@ pub(super) fn run(
                 }
                 if context.executing().map_err(io::Error::other)? {
                     child.control(libc::PTRACE_CONT, 0)?;
-                    thread::park_timeout(Duration::from_micros(100));
+                    thread::park_timeout(POLL_INTERVAL);
                     child.control(libc::PTRACE_INTERRUPT, 0)?;
                     continue;
                 }
@@ -495,5 +504,6 @@ pub(super) fn run(
             }
         }
         child.control(libc::PTRACE_CONT, forward)?;
+        resumed = hit.map(|_| Instant::now());
     }
 }

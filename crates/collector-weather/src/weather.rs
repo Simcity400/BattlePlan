@@ -518,55 +518,6 @@ impl Captured {
             self.regions.rows.iter().take(outcomes[0].len()).enumerate(),
             |(index, r)| rows::WeatherRegionRow {
                 id: r.id,
-                attack: rows::Recorded::Value(rows::Witnessed(None)),
-                combat: rows::Recorded::Value(self.combat.get(index).copied().flatten().map(
-                    |[
-                        _detection,
-                        _naval_detection,
-                        speed,
-                        _air_attack,
-                        _air_defence,
-                        attack,
-                        breakthrough,
-                        attack_speed,
-                    ]| {
-                        rows::RegionCombatWeather {
-                            army_attack_factor: attack,
-                            breakthrough_factor: breakthrough,
-                            army_speed_factor: speed,
-                            army_attack_speed_factor: attack_speed,
-                        }
-                    },
-                )),
-                air_detection: rows::Recorded::Value(
-                    self.combat
-                        .get(index)
-                        .copied()
-                        .flatten()
-                        .map(|terms| terms[0]),
-                ),
-                map_modifiers_known: (self.combat.get(index).is_some_and(Option::is_some)).into(),
-                naval_detection: (self
-                    .combat
-                    .get(index)
-                    .copied()
-                    .flatten()
-                    .and_then(|terms| terms[1]))
-                .into(),
-                air_attack: (self
-                    .combat
-                    .get(index)
-                    .copied()
-                    .flatten()
-                    .and_then(|terms| terms[3]))
-                .into(),
-                air_defence: (self
-                    .combat
-                    .get(index)
-                    .copied()
-                    .flatten()
-                    .and_then(|terms| terms[4]))
-                .into(),
                 air_efficiency: rows::Recorded::Value(
                     self.air_efficiency
                         .get(index)
@@ -585,6 +536,7 @@ impl Captured {
                 blizzard: r.blizzard,
                 sandstorm: r.sandstorm,
                 arctic_water: r.arctic_water,
+                ..rows::WeatherRegionRow::from_modifiers(self.combat.get(index).copied().flatten())
             },
         )
     }
@@ -1459,20 +1411,8 @@ fn copy_weather_dense(
         .faulted(sweather_per_province::CLOCK_FIELDS.len());
 }
 
-pub type RegionModifiers = [Option<i64>; 8];
-
-const COMBAT_KEYS: [u32; 8] = [
-    1,
-    engine_executable::modifier_keys::NAVAL_DETECTION,
-    engine_executable::modifier_keys::ARMY_SPEED_FACTOR,
-    engine_executable::modifier_keys::AIR_ATTACK_FACTOR,
-    engine_executable::modifier_keys::AIR_DEFENCE_FACTOR,
-    engine_executable::modifier_keys::ARMY_ATTACK_FACTOR,
-    engine_executable::modifier_keys::BREAKTHROUGH_FACTOR,
-    engine_executable::modifier_keys::ARMY_ATTACK_SPEED_FACTOR,
-];
-
 pub use entries::{ProvinceModifiers, ProvinceStatics};
+pub use sweather_per_region::RegionModifiers;
 
 pub fn copy_weather_refresh(
     memory: &impl Memory,

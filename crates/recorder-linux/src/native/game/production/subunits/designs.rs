@@ -1,12 +1,13 @@
 use super::{
-    Array, Block, COMBAT_WIDTH, DESIGN_COST, EQUIPMENT_TYPE, GRANTS, Game, LocalSubunitRequirement, REAL, Result, Rva,
-    STATS, TableId, TableRows, Unit, Units, cequipment_type, cequipment_variant, definition, entries, vectors,
+    Array, Block, COMBAT_WIDTH, DESIGN_COST, EQUIPMENT_TYPE, GRANTS, Game, LocalSubunitRequirement,
+    REAL, Result, Rva, STATS, TableId, TableRows, Unit, Units, cequipment_type, cequipment_variant,
+    definition, entries, vectors,
 };
 use replay_data::{
     cadence,
     rows::{
-        ArchetypeWeight, Recorded, SubunitAdjuster, SubunitAdjusters, SubunitDesign, SubunitDesignRow, SubunitListing,
-        SubunitModuleNeed,
+        ArchetypeWeight, Recorded, SubunitAdjuster, SubunitAdjusters, SubunitDesign,
+        SubunitDesignRow, SubunitListing, SubunitModuleNeed,
     },
 };
 use std::collections::HashMap;
@@ -47,7 +48,6 @@ impl Designs {
     }
 
     pub(super) fn capture(&mut self, game: &Game, scope: u32, units: &Units) {
-        // A bad design field must not discard a valid hourly local requirement comparison.
         if self.status.is_ok() {
             self.status = self.read(game, scope, units);
         }
@@ -110,7 +110,9 @@ impl Designs {
                 let pointer = Block(raw).pointer(0)?;
                 let token = match self.categories.entry(pointer) {
                     std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                    std::collections::hash_map::Entry::Vacant(entry) => *entry.insert(game.bonus_category(pointer)?),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        *entry.insert(game.bonus_category(pointer)?)
+                    }
                 };
                 categories.push(token);
             }
@@ -140,7 +142,6 @@ impl Designs {
                 token: body.field(definition::TOKEN)?,
                 design,
                 listing: Recorded::Value(SubunitListing {
-                    // The global database starts with the null unit. Country rosters start at zero.
                     ordinal: index as u32 + u32::from(scope == SubunitDesignRow::GLOBAL),
                     unlocked: body.0[UNLOCKED] != 0,
                     module_needs: module_needs(game, body)?,
@@ -155,8 +156,8 @@ impl Designs {
 
 fn module_needs(game: &Game, body: &Unit) -> Result<Vec<SubunitModuleNeed>> {
     use definition::{MODULE_NEED_GROUP_STRIDE as GROUP_STRIDE, MODULE_NEED_STRIDE as STRIDE};
-    let groups =
-        Array::from_header(body.field(MODULE_NEEDS)?, GROUP_STRIDE).ok_or("invalid native subunit module groups")?;
+    let groups = Array::from_header(body.field(MODULE_NEEDS)?, GROUP_STRIDE)
+        .ok_or("invalid native subunit module groups")?;
     let mut needs = Vec::new();
     for group in 0..groups.count {
         let pointer = groups
@@ -179,7 +180,9 @@ fn module_needs(game: &Game, body: &Unit) -> Result<Vec<SubunitModuleNeed>> {
 }
 
 fn adjusters(game: &Game, body: &Unit) -> Result<SubunitAdjusters> {
-    use definition::{DESIGNER_ADJUSTERS, MOVEMENT_TERRAIN_ADJUSTERS, UNIT_ADJUSTER_STRIDE as STRIDE};
+    use definition::{
+        DESIGNER_ADJUSTERS, MOVEMENT_TERRAIN_ADJUSTERS, UNIT_ADJUSTER_STRIDE as STRIDE,
+    };
     let expected = game.site(ADJUSTER)?;
     let decode = |entry: Block<STRIDE>| {
         if entry.pointer(0)? != expected {

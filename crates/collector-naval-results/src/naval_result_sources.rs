@@ -3,6 +3,7 @@ type Clock = engine_native::cgame_state::Clock<u64>;
 use collector_primitives::spill_stack::SpillStack;
 use engine_native_memory::Memory;
 use engine_naval_history::naval_result_sources as native;
+use replay_data::rows::NavalResultSourceRow;
 use std::{
     collections::HashMap,
     ops::Range,
@@ -84,7 +85,7 @@ impl Store {
             entries: Vec::new(),
             births: HashMap::new(),
             next_id: 1,
-            partial: Some("naval result sources first/branch interval is partial"),
+            partial: Some(NavalResultSourceRow::PARTIAL_START),
             refusal: None,
             poisoned: false,
             recovery: false,
@@ -144,7 +145,7 @@ impl Store {
             self.entries.clear();
             EVENT_ATTEMPTS.store(0, Ordering::Relaxed);
             self.refusal = None;
-            self.partial = Some("naval result sources first/branch interval is partial");
+            self.partial = Some(NavalResultSourceRow::PARTIAL_START);
             self.recovery = false;
             self.unwound = false;
             self.poisoned = false;
@@ -152,7 +153,7 @@ impl Store {
             self.entries.clear();
             EVENT_ATTEMPTS.store(0, Ordering::Relaxed);
             self.refusal = None;
-            self.partial = Some("naval result sources recovery interval is partial");
+            self.partial = Some(NavalResultSourceRow::PARTIAL_RECOVERY);
             self.unwound = false;
             self.poisoned = false;
         } else {
