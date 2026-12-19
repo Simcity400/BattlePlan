@@ -161,7 +161,16 @@ fn event(pid: libc::pid_t, watch: Watch) -> io::Result<Event> {
         )
     };
     if fd < 0 {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        let hint = if error.kind() == io::ErrorKind::PermissionDenied {
+            " Check kernel.perf_event_paranoid with your system administrator or use Steam Proton."
+        } else {
+            ""
+        };
+        return Err(io::Error::new(
+            error.kind(),
+            format!("Cannot open Linux performance events ({error}).{hint}"),
+        ));
     }
     // SAFETY: the successful syscall returned a new file descriptor.
     let file = unsafe { std::fs::File::from_raw_fd(fd as i32) };

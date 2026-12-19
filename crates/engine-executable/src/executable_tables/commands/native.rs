@@ -2,10 +2,7 @@ use super::{
     COMMAND_TYPE, CommandImage, CommandTables, Kind, Object, Source, Target, Token, class_hash,
     invalid, operand_offsets, owners, target_fields,
 };
-use crate::{
-    build::ExecutableIdentity,
-    executable_tables::{elf, parse_digest},
-};
+use crate::executable_tables::{elf, parse_digest};
 use std::{collections::HashMap, io};
 
 const RELA_DYN: std::ops::Range<u32> = 0xee38..0x511cc8;
@@ -149,10 +146,7 @@ fn target(file: &[u8], vtable: u32, name: &str) -> io::Result<Target> {
     Ok(target)
 }
 
-pub(super) fn decode(file: &[u8], identity: &ExecutableIdentity) -> io::Result<CommandTables> {
-    if !identity.native_postern_1_20_2() {
-        return Err(invalid("unverified native command class layout"));
-    }
+pub(in crate::executable_tables) fn decode(file: &[u8]) -> io::Result<CommandTables> {
     let bases = primary_bases(file)?;
     let mut families = HashMap::new();
     let mut command = None;

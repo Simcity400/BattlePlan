@@ -250,6 +250,7 @@ fn steam_roots() -> Vec<PathBuf> {
         home.join(".local").join("share").join("Steam"),
         home.join(".steam").join("steam"),
         home.join(".var").join("app").join("com.valvesoftware.Steam").join(".local").join("share").join("Steam"),
+        home.join("snap/steam/common/.local/share/Steam"),
     ];
     if let Some(data) = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute()) {
         roots.insert(0, data.join("Steam"));

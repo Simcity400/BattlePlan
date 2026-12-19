@@ -242,27 +242,39 @@ const CURSORS: &str = "map cursor registry";
 
 pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> ExecutableTables {
     if bytes.starts_with(b"\x7fELF\x02\x01\x01") {
-        let keywords = table(KEYWORDS, || keywords::native::decode(&bytes, &identity));
+        let verified = elf::CodeLayout::for_build(&identity)
+            .map_or_else(|| elf::CodeLayout::verify(&bytes), Ok);
+        let layout = || verified.map_err(io::Error::other);
+        let keywords = table(KEYWORDS, || keywords::native::decode(&bytes, layout()?));
         let registries = match &keywords {
-            Ok(keywords) => table(REGISTRIES, || registries::native::decode(&bytes, keywords, &identity)),
+            Ok(keywords) => table(REGISTRIES, || {
+                registries::native::decode(&bytes, keywords, layout()?)
+            }),
             Err(withheld) => Err(withheld.requires(REGISTRIES)),
         };
         let auxiliary = match &keywords {
             Ok(keywords) => table(AUXILIARY, || {
-                auxiliary::AuxiliaryTables::decode_native(&bytes, keywords, &identity)
+                Ok(auxiliary::native::decode(&bytes, keywords, layout()?))
             }),
             Err(withheld) => Err(withheld.requires(AUXILIARY)),
         };
         return ExecutableTables {
             version: build::version_banner(&[bytes.get(0x3690000..0x3b04299).unwrap_or_default()]),
             keywords,
-            variables: table(VARIABLES, || variables::VariableTables::decode(game_dir, &identity)),
+            variables: table(VARIABLES, || {
+                variables::VariableTables::decode_native(game_dir, verified.ok())
+            }),
             registries,
             auxiliary,
-            numeric: table(NUMERIC, || numeric::NumericTables::decode_native(&bytes, &identity)),
-            commands: table(COMMANDS, || commands::CommandTables::decode_native(&bytes, &identity)),
+            numeric: table(NUMERIC, || numeric::native::decode(&bytes, layout()?)),
+            commands: table(COMMANDS, || {
+                layout()?;
+                commands::native::decode(&bytes)
+            }),
             folding: table(FOLDING, || folding::FoldingTable::decode_native(&bytes)),
-            cursors: table(CURSORS, || cursors::CursorTable::decode_native(&bytes, &identity)),
+            cursors: table(CURSORS, || {
+                cursors::CursorTable::decode_native(&bytes, layout()?)
+            }),
             identity,
         };
     }

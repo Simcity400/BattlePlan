@@ -132,6 +132,37 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn record_status_finds_the_steam_tool_in_both_proton_prefix_layouts() {
+    let root = dir("proton-prefix");
+    let steam = root.path.join("snap/steam/common/.local/share/Steam");
+    let game = steam.join("steamapps/common/Hearts of Iron IV");
+    let tool = steam.join("steamapps/common/Proton test");
+    let prefix = steam.join("steamapps/compatdata/394360");
+    for folder in [&game, &tool, &prefix] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(game.join("hoi4.exe"), b"windows").unwrap();
+    std::fs::write(tool.join("proton"), b"").unwrap();
+    let status = |extra: &str| {
+        let config = format!("version\nfonts\n{}/files/lib/\n{extra}{}\n", tool.display(), steam.display());
+        std::fs::write(prefix.join("config_info"), config).unwrap();
+        let output = root.command().args(["record", "status"])
+            .env("HOME", &root.path)
+            .envs(platform::redirect(&root.path, &root.path))
+            .env_remove("STEAM_COMPAT_DATA_PATH")
+            .output().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for extra in [String::new(), format!("{}/files/lib64/\n", tool.display())] {
+        let reply = status(&extra);
+        assert!(reply["error"]["message"].as_str().is_some_and(|text| text.contains("Z: mapping")), "{reply}");
+    }
+    let other = status(&format!("{}/files/lib64/\n", game.display()));
+    assert!(other["error"]["message"].as_str().is_some_and(|text| text.contains("installed Steam tools")), "{other}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture() {
     let root = dir("native-game");
     let game = root.path.join("Steam/steamapps/common/Hearts of Iron IV");
@@ -170,6 +201,7 @@ fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_c
     std::fs::create_dir_all(&user).unwrap();
     let standalone = ask(&["dev", "record", "--out", output, "--game-dir", game.to_str().unwrap(), "--user-dir", user.to_str().unwrap(), "--once", "--confirm"]);
     assert_eq!(standalone["error"]["code"], "recorder.nativeLayout", "{standalone}");
+    assert!(std::fs::read_dir(std::path::Path::new(output).join("sessions")).unwrap().next().is_none(), "a failed launch leaves no session in the library");
     let start = ask(&["record", "start", "--confirm"]);
     assert!(start["error"]["message"].as_str().unwrap().contains("ELF"), "{start}");
     assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
@@ -178,13 +210,16 @@ fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_c
     let session = library.join("sessions/42");
     std::fs::create_dir_all(&session).unwrap();
     let lock = std::fs::File::create(library.join(".native-recorder.lock")).unwrap();
-    lock.try_lock().unwrap();
     let mut status = json!({
         "id": 42, "pid": std::process::id(), "state": "recording",
         "session": session, "hour": 60759371, "missedHours": 2,
     });
     let path = library.join(".native-recorder.json");
     std::fs::write(&path, serde_json::to_vec(&status).unwrap()).unwrap();
+    lock.try_lock_shared().unwrap();
+    assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning", "a concurrent status check is not a recording");
+    lock.unlock().unwrap();
+    lock.try_lock().unwrap();
     let current = ask(&["record", "status"]);
     assert_eq!(current["result"]["recording"]["last"]["date"], "1936.1.1.12", "{current}");
     assert_eq!(current["result"]["recording"]["missedHours"], 2);

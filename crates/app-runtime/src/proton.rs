@@ -112,8 +112,11 @@ impl Proton {
             ))
         };
         let lib = Path::new(fields.next().ok_or_else(invalid)?);
-        let steam = PathBuf::from(fields.next().ok_or_else(invalid)?);
         let tool = lib.parent().and_then(Path::parent).ok_or_else(invalid)?;
+        let mut steam = PathBuf::from(fields.next().ok_or_else(invalid)?);
+        if steam == tool.join("files/lib64") {
+            steam = PathBuf::from(fields.next().ok_or_else(invalid)?);
+        }
         if !steam.is_absolute() || !tool.is_absolute() || !lib.ends_with("files/lib") {
             return Err(invalid());
         }

@@ -186,9 +186,7 @@ fn verified_action_slots(identity: &ExecutableIdentity) -> io::Result<&'static [
 }
 
 impl CursorTable {
-    pub(super) fn decode_native(file: &[u8], identity: &ExecutableIdentity) -> io::Result<Self> {
-        let layout = super::elf::CodeLayout::for_build(identity)
-            .ok_or_else(|| invalid("native cursor slot bindings are unverified for this executable"))?;
+    pub(super) fn decode_native(file: &[u8], layout: super::elf::CodeLayout) -> io::Result<Self> {
         Ok(Self::from_slots(native::slots(file, layout)?, PINNED_ACTION_SLOTS))
     }
 

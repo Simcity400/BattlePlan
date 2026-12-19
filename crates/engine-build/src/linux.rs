@@ -6,8 +6,8 @@ const TEXT_START: usize = 0x5171c0;
 const INITIAL_TEXT_END: usize = 0x368effe;
 const HOTFIX_TEXT_END: usize = 0x368f0de;
 const REL_RO: Range<usize> = 0x43571b0..0x451a9f8;
-const UNVERIFIED_CODE: &str = "HOI4 native campaign and hourly update code is unverified";
-const UNVERIFIED_LAYOUT: &str = "HOI4 native game object layouts are unverified";
+const UNVERIFIED_CODE: &str = "The native HOI4 campaign code (.text) differs from the verified 1.20.2.0 and 1.20.2.1 layouts.";
+const UNVERIFIED_LAYOUT: &str = "The native HOI4 object tables (.data.rel.ro) differ from the verified 1.20.2.0 and 1.20.2.1 layouts.";
 const TEXT_INITIAL: [u8; 32] = [
     0xe3, 0x6d, 0x93, 0x03, 0xb0, 0x18, 0x32, 0x75, 0xf8, 0xe6, 0xcc, 0x35, 0x24, 0xf1, 0x90, 0x46,
     0x0a, 0x04, 0x32, 0x17, 0x78, 0x95, 0x51, 0x88, 0xf5, 0xf4, 0x6a, 0x78, 0x4d, 0x9e, 0x03, 0x99,

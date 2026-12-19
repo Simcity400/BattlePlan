@@ -149,7 +149,7 @@ fn active(target: &Path) -> Result<bool, Failure> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(failed(error)),
     };
-    match file.try_lock() {
+    match file.try_lock_shared() {
         Ok(()) => Ok(false),
         Err(fs::TryLockError::WouldBlock) => Ok(true),
         Err(fs::TryLockError::Error(error)) => Err(failed(error)),
@@ -246,6 +246,7 @@ fn finalize(session: &Path, target: &Path, args: &[OsString]) -> Result<Reply, F
         report("failed", Some(&error));
         failed(error)
     })?;
+    native::clean_session(&session);
     report("saved", None);
     Ok(Reply::ok(json!({"exitCode": 0, "recordings": paths})))
 }

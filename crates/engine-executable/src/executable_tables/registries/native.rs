@@ -10,10 +10,7 @@ use super::{
     KeywordTables, RegistryTables, TriggerReader, invalid, keyword, leak_string, name_hash, pinned,
     project_class_name,
 };
-use crate::{
-    build::ExecutableIdentity,
-    executable_tables::{elf, parse_digest},
-};
+use crate::executable_tables::{elf, parse_digest};
 
 mod identities;
 
@@ -189,11 +186,8 @@ fn effect(mangled: &str) -> io::Result<(String, u64)> {
 pub(in crate::executable_tables) fn decode(
     file: &[u8],
     keywords: &KeywordTables,
-    identity: &ExecutableIdentity,
+    layout: elf::CodeLayout,
 ) -> io::Result<RegistryTables> {
-    let layout = elf::CodeLayout::for_build(identity)
-        .ok_or_else(|| invalid("unverified native script registry layout"))?;
-    keywords.verify_registry_ids(true)?;
     let classes = Classes::from_file(file)?;
     let entries = registrations(file, layout)?;
     let mut result = RegistryTables::default();

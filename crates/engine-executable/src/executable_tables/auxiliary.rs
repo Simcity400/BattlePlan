@@ -18,7 +18,7 @@ use std::{
     io,
 };
 
-mod native;
+pub(super) mod native;
 
 const CATEGORY_ERROR: Anchor = Anchor {
     what: "the category lookup error",
@@ -248,16 +248,6 @@ pub struct AuxiliaryTables {
 }
 
 impl AuxiliaryTables {
-    pub(super) fn decode_native(
-        file: &[u8],
-        keywords: &KeywordTables,
-        identity: &ExecutableIdentity,
-    ) -> io::Result<Self> {
-        let layout = super::elf::CodeLayout::for_build(identity)
-            .ok_or_else(|| invalid("native equipment, strategy and rule initializers are unverified"))?;
-        Ok(native::decode(file, keywords, layout))
-    }
-
     pub fn content_digest(&self) -> [u8; 32] {
         let mut digest = Sha256::new();
         for (part, text) in self.canonical() {

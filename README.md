@@ -46,7 +46,7 @@ Choose your game, user folder and recordings folder in BattlePlan. Recordings de
 
 The native preview supports the x86-64 Linux builds of Operation Postern 1.20.2.0 and 1.20.2.1. BattlePlan checks the content loaded by the game against your chosen playset before recording the first hour.
 
-Player orders, eAPM, pause and speed changes, peace settlements and production events depend on Linux performance events. When these are unavailable, BattlePlan can still record snapshots. The panel reports missed hours. Some combat, political and map events have limited coverage. Use `battleplan-cli dev inspect "your recording.battleplan" --coverage` for details by table and hour.
+Player orders, eAPM, pause and speed changes, peace settlements and production events depend on Linux performance events. When these are unavailable, BattlePlan can still record snapshots. The panel and `record status` report the cause and any missed hours. If Linux denies access, ask your system administrator to check `kernel.perf_event_paranoid` or use Steam Proton. Some combat, political and map events have limited coverage. Use `battleplan-cli dev inspect "your recording.battleplan" --coverage` for details by table and hour.
 
 #### Steam Proton
 

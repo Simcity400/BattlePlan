@@ -18,7 +18,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
@@ -113,6 +113,7 @@ enum Update {
 #[derive(Default)]
 struct Shared {
     pending: Mutex<VecDeque<(u64, Update)>>,
+    failure: OnceLock<Arc<str>>,
     hour: Mutex<Option<HourBoundary>>,
     hold_next_entry: AtomicBool,
     stop: AtomicBool,
@@ -135,6 +136,13 @@ impl Drop for HourBoundary {
 }
 
 impl Shared {
+    fn report(&self, reason: impl std::fmt::Display) {
+        self.failure.get_or_init(|| {
+            eprintln!("Native command coverage interrupted: {reason}");
+            reason.to_string().into()
+        });
+    }
+
     fn lost(&self, epoch: Instant) {
         self.push(epoch, Update::Lost);
         #[cfg(target_arch = "x86_64")]
@@ -183,8 +191,18 @@ impl Observer {
         self.shared.hold_next_entry.store(true, Ordering::Release);
     }
 
-    pub(in crate::native) fn lost(&self, epoch: Instant) {
+    pub(in crate::native) fn lost(&self, epoch: Instant, reason: &'static str) {
+        self.shared.hold_next_entry.store(false, Ordering::Release);
+        self.shared.report(reason);
         self.shared.lost(epoch);
+    }
+
+    pub(in crate::native) fn failure(&self) -> Arc<str> {
+        self.shared
+            .failure
+            .get()
+            .cloned()
+            .unwrap_or_else(|| "Command observation was unavailable or interrupted.".into())
     }
 
     pub(in crate::native) fn hour_boundary(&self) -> Option<HourBoundary> {
@@ -241,7 +259,7 @@ impl Observer {
         self.shared.stop.store(false, Ordering::Release);
         self.shared.campaign_ended.store(false, Ordering::Release);
         self.spawn(game, clock, epoch).unwrap_or_else(|error| {
-            eprintln!("Native player orders, eAPM and peace settlements unavailable: {error}");
+            self.shared.report(error);
             Some(epoch.elapsed().as_nanos() as u64)
         })
     }
@@ -271,9 +289,7 @@ impl Observer {
                 .name("native commands".into())
                 .spawn(move || {
                     if let Err(error) = observe::run(context, &shared.stop, initial, &ready) {
-                        eprintln!(
-                            "Native player orders, eAPM and peace settlements unavailable: {error}"
-                        );
+                        shared.report(error);
                         shared.lost(epoch);
                     }
                     shared.push(epoch, Update::End);
@@ -304,7 +320,6 @@ struct Context {
     unclassified: Descriptor,
     expected_count: Option<u32>,
     pending_commands: Vec<PendingCommand>,
-    reported: bool,
 }
 
 impl Context {
@@ -386,7 +401,6 @@ impl Context {
             },
             expected_count: None,
             pending_commands: Vec::new(),
-            reported: false,
         })
     }
 
@@ -630,10 +644,7 @@ impl Context {
             return;
         }
         let update = update.unwrap_or_else(|reason| {
-            if !self.reported {
-                eprintln!("Native command coverage interrupted: {reason}");
-                self.reported = true;
-            }
+            self.shared.report(reason);
             Update::Lost
         });
         self.shared.push(self.epoch, update);

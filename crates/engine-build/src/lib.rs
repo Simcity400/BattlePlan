@@ -123,10 +123,9 @@ impl ExecutableIdentity {
             None => describe(self.size, &self.sha256),
         };
         Some(format!(
-            "Unrecognised game build: this release was made for version {} ({}), but the game is {found}. \
+            "Unrecognised game build: this release was made for version {}. The game is {found}. \
              Parts that fail their own checks on this build are withheld.",
             CURRENT_BUILD.version,
-            describe(CURRENT_BUILD.exe_size, &CURRENT_BUILD.exe_sha256),
         ))
     }
 }
@@ -155,7 +154,7 @@ impl RecordedBuild<'_> {
 }
 
 fn describe(size: u64, sha256: &[u8; 32]) -> String {
-    let mut text = format!("hoi4.exe of {size} bytes, SHA-256 ");
+    let mut text = format!("executable of {size} bytes, SHA-256 ");
     for byte in &sha256[..6] {
         let _ = write!(text, "{byte:02x}");
     }
@@ -224,6 +223,7 @@ mod tests {
             let warning = identity.warning(Some(build.version)).unwrap();
             assert!(warning.contains("made for version 1.20.2.1"));
             assert!(warning.contains(build.version));
+            assert!(!warning.contains("hoi4.exe"), "an unknown executable may be native Linux");
         }
     }
 
