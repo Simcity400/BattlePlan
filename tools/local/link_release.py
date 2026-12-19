@@ -55,8 +55,6 @@ def expand(archive, folder, previous, current):
     stamp = [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
     name = archive.stem
     cached = previous.get(name)
-    # LINK scans every loose object on every run. Keep libraries intact until
-    # this checkout actually edits them, then reuse their individual objects.
     if cached is None:
         count = 0
     elif cached["stamp"] == stamp:
@@ -78,8 +76,6 @@ def expand(archive, folder, previous, current):
 
 
 def prepare(arguments, folder):
-    # Take the cache out of service before changing any objects. An interrupted run
-    # must compare them again even if the next build goes back to the old source.
     index = folder / "inputs.json"
     pending = folder / "inputs.pending"
     previous = {}
@@ -99,15 +95,12 @@ def prepare(arguments, folder):
         if lower.startswith("/out:"):
             result.append(f"/OUT:{folder / 'battleplan.exe'}")
             continue
-        # LINK runs in the private image directory. Only bare library names
-        # searched on the system library path can be relative.
         path = Path(arg)
         if lower.startswith("/libpath:") and not Path(arg[9:]).is_absolute():
             raise ValueError("relative library path")
         if not arg.startswith("/") and not path.is_absolute() and not (path.name == arg and lower.endswith(".lib")):
             raise ValueError("relative link input")
         if path.name == "symbols.o" or path.name.endswith(".rcgu.o"):
-            # rustc creates symbols.o in a different scratch folder at every invocation.
             obj = folder / (path.stem + ".obj")
             if obj.name.lower() in objects:
                 raise ValueError("duplicate Rust object name")
@@ -134,8 +127,6 @@ def incremental(link, response):
     if len(outputs) != 1 or not outputs[0].is_absolute() or outputs[0].name != "battleplan.exe" or "/DEBUG:NONE" not in arguments:
         raise ValueError("expected a local release desktop link")
     output = outputs[0]
-    # Cargo unlinks its output before each link. LINK needs its previous image
-    # alongside its .ilk, and a failed update must never modify the published app.
     folder = output.parent / "incremental-link"
     folder.mkdir(exist_ok=True)
     args = prepare(arguments, folder)

@@ -160,7 +160,6 @@ def release_built(flags, environ):
     triples = option_values(flags, "--target") or {environ.get("CARGO_BUILD_TARGET", "")}
     bins = set() if "--bins" in flags or "--all-targets" in flags else option_values(flags, "--bin")
     packages = option_values(flags, "-p", "--package")
-    # A single completed target says nothing about the rest of the workspace.
     if not bins and not packages:
         return False
     for triple in triples:
@@ -216,7 +215,6 @@ def release_link(args, environ):
         return args
     if option_values(args, "--bin") != {"battleplan"} or option_values(args, "-p", "--package") != {"app-shell"}:
         return args
-    # cargo rustc accepts one target. Leave other selectors and custom profiles to cargo build.
     supported = {"--release", "-r", "--profile", "--bin", "-p", "--package", "--timings",
                  "-v", "-vv", "--verbose", "-q", "--quiet", "--locked", "--frozen", "--offline", "--color", "--message-format"}
     if any(arg.startswith("-") and arg.split("=", 1)[0] not in supported for arg in args[2:]):

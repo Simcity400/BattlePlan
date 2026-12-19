@@ -969,7 +969,6 @@ impl Page {
         self.update_in_pool(cx, pool, clock, dt, fades, &admit, &mut out)
     }
 
-    // Compile the worker loop once, regardless of how each dashboard queues its patches.
     fn update_in_pool(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: &dyn Fn(usize) -> bool, out: &mut dyn FnMut(usize, Patch)) -> FrameStats {
         let Ctx { tokens, styles, revision, withheld, header_measure, country_history, collected, family, names, .. } = *cx;
         let look = cx.text.look;
