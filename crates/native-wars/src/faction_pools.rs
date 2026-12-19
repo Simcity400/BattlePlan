@@ -5,29 +5,14 @@ use dataset::definitions::{Definitions, NOT_OPENED};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::resources::{ResourceDefs, ResolvedResource};
 use dataset::rows::{Population, count, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown, TAG};
+use dataset::{Names, Shown};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Paint, RowKey};
 use widget_data::{Fixed, Text, TextValue, Value};
 
-use crate::factions::{FACTION, columns, key, link, text};
+use crate::factions::{columns, key, link, text};
 
-pub const POOL: ColumnSpec = ColumnSpec::new("pool", CellKind::Text, "Which pool the row belongs to: manpower (the manpower pool's total row and one row per contribution), resources (one row per pooled resource), research (the research pool's scientist base row and one row per sharing member) or doctrine (one row per shared doctrine)");
-pub const MANPOWER: ColumnSpec = ColumnSpec::new("manpower", CellKind::Value, "Manpower in persons: on a member's row what it contributes to the pool, on the pool's total row the sum of every contribution, or why there is no pool (not unlocked, or whether it was unlocked not recorded)").label("Manpower Contributed").unit("Manpower");
-pub const AMOUNT: ColumnSpec = ColumnSpec::new("amount", CellKind::Value, "The amount of the resource the faction pools, or the research pool's scientist base (or per-pool refusal on status rows); the recording holds hundred-thousandths").label("Pooled").decimals(5);
-
-pub static FACTION_POOLS: Descriptor = Descriptor {
-    name: "wars.faction-pools",
-    version: 1,
-    title: "Faction pooled strength",
-    shape: Shape::Table,
-    key: "faction#id/manpower for a faction's manpower pool, faction#id/manpower#n for its n-th contribution, faction#id/resource#n for the resource in its n-th slot, faction#id/research for a faction's research pool, faction#id/research#n for its n-th sharing member, faction#id/doctrine#n for its n-th shared doctrine; pool/manpower, pool/resources, pool/unlocks, pool/research and pool/doctrine carry per-pool refusals when their table is not complete",
-    columns: &[FACTION, POOL, NAME, PAINT, ART, TAG, MANPOWER, AMOUNT],
-    cadence: Cadence::Hourly,
-    content: true,
-    params: &[],
-    missing: "Each pool (manpower, resources, research, doctrine) is read independently: while a pool's own table is not complete, its pool/* status row carries the refusal while complete pools still show; a contributor, resource or doctrine the recording cannot name (or whose name holds an unexpanded scripted expression) is not recorded with why",
-};
+pub use dataset::factions::{AMOUNT, FACTION_POOLS, MANPOWER, POOL, RESOURCE_POOL};
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &FACTION_POOLS,
@@ -67,7 +52,6 @@ const STATUS_UNLOCKS_ID: u128 = (1u128 << 127) | 4;
 const STATUS_DOCTRINE_ID: u128 = (1u128 << 127) | 5;
 
 pub const MANPOWER_POOL: &str = "manpower";
-pub const RESOURCE_POOL: &str = "resources";
 pub const RESEARCH_POOL: &str = "research";
 pub const DOCTRINE_POOL: &str = "doctrine";
 pub const MANPOWER_STATUS_KEY: &str = "pool/manpower";

@@ -9,7 +9,9 @@ use content_reader_layers::{LayerRole, ResolvedLayers};
 use content_reader_localisation::localisation::{self, Localisation};
 use content_reader_mesh::mesh::{self, MeshProducts as _};
 use content_reader_parser::parser;
-pub use game_model::aircraft_catalogue::*;
+
+mod model;
+pub use model::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordedDesigns {

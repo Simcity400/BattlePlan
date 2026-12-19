@@ -3,13 +3,12 @@ use std::sync::Arc;
 use dataset::fold::{Dataset, Fold, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
-use game_model::air_statistics::{PAIRS, localisation_key};
 use replay_data::rows::TableId;
 use views::{Choices, Followed, OptionKind, OptionSpec, Unset};
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Text, TextValue};
 
-use crate::statistics::channel_label;
+use crate::statistics::{PAIRS, channel_label, localisation_key};
 
 pub const DEFAULT_CHANNEL: &str = "3";
 

@@ -30,26 +30,28 @@ app-details.workspace = true
 app-details-ui.workspace = true
 app-runtime.workspace = true
 app-ui.workspace = true
+catalogue.workspace = true
+catalogue-native.workspace = true
 dashboard-base.workspace = true
 dashboard-widgets.workspace = true
 dev-dylib-app = { path = "../dev-dylib-app", optional = true }
 engine-heap.workspace = true
-platform.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 viewer-chrome.workspace = true
 viewer-tooltip.workspace = true
 widget-frame.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Environment", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
+platform.workspace = true
 aircraft-catalogue.workspace = true
 app-capture.workspace = true
 app-state.workspace = true
 app-update.workspace = true
 blake3.workspace = true
-catalogue.workspace = true
+catalogue = { workspace = true, features = ["test-support"] }
 content-reader-defines.workspace = true
 content-reader-key-names.workspace = true
 content-reader-layers.workspace = true

@@ -1,4 +1,3 @@
-pub mod child;
 pub mod meter;
 pub mod stamps;
 pub mod wait;

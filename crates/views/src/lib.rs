@@ -15,6 +15,7 @@ pub mod matrix;
 pub mod months;
 mod options;
 pub mod pairs;
+pub mod registry;
 pub mod series;
 pub mod stamp;
 pub mod table;

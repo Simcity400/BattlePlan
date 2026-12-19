@@ -20,7 +20,3 @@ pub const MISSION_KEYS: [&str; MISSIONS] = [
     "AIRWING_MISSION_TYPE_BARRAGE",
     "AIRWING_MISSION_TYPE_SAM",
 ];
-
-pub fn mission_key(bit: usize) -> Option<&'static str> {
-    MISSION_KEYS.get(bit).copied()
-}

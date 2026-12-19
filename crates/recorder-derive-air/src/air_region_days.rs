@@ -8,7 +8,7 @@ use replay_columnar::{
     store::{TableView, Value as Held},
 };
 use replay_data::rows::{AirRegionDayRow, CountryLinkRow, GroupRow, GroupSpanRow, RaidAirScoreRow, TableId, TagHolderRow};
-use replay_derive::air_superiority::{
+use game_air::{
     assignment::{self, AssignedSide},
     compose::{Compose, Operands, Pair, Roster, View},
 };

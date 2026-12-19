@@ -77,10 +77,6 @@ fn adds_own(index: usize) -> bool {
     matches!(index, 0 | 6..=16 | 35..=43 | 56..=61 | 65..=67 | 69 | 70 | 74 | 75)
 }
 
-pub fn shown_stat(subunit: &[i64], index: usize, equipment: i64) -> i64 {
-    designer_stat(Subunit { stats: subunit, support: false, fuel_factor: SCALE }, index, equipment)
-}
-
 pub fn designer_stat(subunit: Subunit<'_>, index: usize, equipment: i64) -> i64 {
     let own = subunit.stats.get(index).copied().unwrap_or(0);
     let factor = subunit.stats.get(MAX_STRENGTH_FACTOR).filter(|_| index == MAX_STRENGTH).map_or(SCALE, |bonus| bonus.wrapping_add(SCALE));

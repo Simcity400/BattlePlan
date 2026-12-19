@@ -49,6 +49,12 @@ pub fn unresolved_resource(id: u32, why: &str) -> ResolvedResource {
     ResolvedResource { id, token: None, ordinal: 1, name: TextValue::NotRecorded(reason(why)) }
 }
 
+fn name_key(token: &str) -> String {
+    let end = token.find('\0').unwrap_or(token.len());
+    let (cased, kept) = token.split_at(end);
+    format!("PRODUCTION_MATERIALS_{}{kept}", cased.to_ascii_uppercase())
+}
+
 fn with_ordinal(name: TextValue, ordinal: u32) -> TextValue {
     if ordinal <= 1 {
         return name;
@@ -196,7 +202,7 @@ impl ResourceDefs {
                     let count = seen.entry(tok.clone()).or_default();
                     *count += 1;
                     let ordinal = *count;
-                    let name = with_ordinal(names.text(&game_model::resources::name_key(&tok)), ordinal);
+                    let name = with_ordinal(names.text(&name_key(&tok)), ordinal);
                     ResolvedResource { id, token: Some(tok), ordinal, name }
                 }
                 None => {

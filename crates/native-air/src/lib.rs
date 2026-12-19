@@ -1,4 +1,6 @@
 pub mod aces;
+mod air_losses;
+mod air_missions;
 pub mod aces_view;
 pub mod bombing;
 pub mod bombing_view;

@@ -1,5 +1,5 @@
-use crate::fixed_point::{fixed5_to_q15, q15_to_fixed5};
-pub use game_base::war_participation::{DeliveryHistory, Scores};
+use replay_data::fixed_point::{fixed5_to_q15, q15_to_fixed5};
+use super::{DeliveryHistory, Scores};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Factors {
@@ -48,10 +48,6 @@ pub fn breakdown(
         )
         .wrapping_sub(fuel_score(history.fuel_received, factors.fuel_received));
     result
-}
-
-pub fn share(selected: i64, scores: impl IntoIterator<Item = i64>) -> i64 {
-    share_of(selected, share_denominator(scores))
 }
 
 pub fn share_denominator(scores: impl IntoIterator<Item = i64>) -> i64 {

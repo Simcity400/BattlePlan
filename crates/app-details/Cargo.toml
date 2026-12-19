@@ -37,7 +37,6 @@ native-naval.workspace = true
 native-politics.workspace = true
 native-production.workspace = true
 native-research.workspace = true
-native-wars.workspace = true
 native-world.workspace = true
 platform.workspace = true
 playback-clock.workspace = true

@@ -13,6 +13,8 @@ extern crate app_details as _;
 #[cfg(feature = "link")]
 extern crate catalogue as _;
 #[cfg(feature = "link")]
+extern crate catalogue_native as _;
+#[cfg(feature = "link")]
 extern crate dashboard_base as _;
 #[cfg(feature = "link")]
 extern crate dashboard_engine as _;

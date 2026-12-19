@@ -2,7 +2,6 @@
 pub mod air_mission_counts;
 pub mod air_mission_sources;
 pub mod air_region_derive;
-pub mod air_superiority;
 pub mod aircraft_count;
 pub mod attack_derive;
 pub mod directed_war_derive;

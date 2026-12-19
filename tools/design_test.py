@@ -75,6 +75,11 @@ class Design(unittest.TestCase):
             line = next(l for l in before if l.startswith("pub(crate) const SPACE: Space = "))
             self.assertEqual([l for l in changed if l not in copy], [f"-{line}", "+" + line.replace(f"md: {float(old)!r},", f"md: {float(new)!r},")])
             self.assertEqual(run(root, "check")[0], 0)
+            output = root / design.OUTPUT
+            os.utime(output, (100, 100))
+            stamp = output.stat().st_mtime_ns
+            self.assertEqual(run(root, "generate")[0], 0)
+            self.assertEqual(output.stat().st_mtime_ns, stamp)
 
     def test_a_reference_to_a_missing_role_is_refused_by_name(self):
         with tempfile.TemporaryDirectory() as temp:

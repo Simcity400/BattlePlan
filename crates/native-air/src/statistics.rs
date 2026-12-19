@@ -5,12 +5,32 @@ use dataset::definitions::Definitions;
 use dataset::fold::{self, Dataset, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
 use dataset::{Arg, Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
-use game_model::air_statistics::{CHANNEL_COUNT, PAIRS, decimals, localisation_key, statistic_name};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::missions::region_name;
+
+pub const PAIRS: usize = 12;
+pub const CHANNEL_COUNT: usize = PAIRS * 2;
+const BUILDINGS_BOMBED_PAIR: usize = 0;
+
+const DETAIL_CHANNELS: [u8; PAIRS] = [1, 2, 3, 4, 5, 6, 7, 9, 10, 11, 8, 12];
+
+fn decimals(channel: usize) -> u8 {
+    assert!(channel < CHANNEL_COUNT, "air statistics channel {channel} out of range");
+    if channel % PAIRS == BUILDINGS_BOMBED_PAIR { 3 } else { 5 }
+}
+
+pub fn localisation_key(pair: usize, enemy: bool) -> Option<String> {
+    let detail = *DETAIL_CHANNELS.get(pair)?;
+    Some(format!("AIRVIEW_DETAILS_CHANNEL_{}", detail + if enemy { PAIRS as u8 } else { 0 }))
+}
+
+fn statistic_name(text: &str) -> &str {
+    let trimmed = text.trim();
+    trimmed.strip_suffix(':').map_or(trimmed, str::trim_end)
+}
 
 pub const COL_VIEWER: &str = "viewer";
 pub const COL_REGION: &str = "region";

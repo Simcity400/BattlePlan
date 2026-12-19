@@ -1651,8 +1651,12 @@ def main(argv):
     for entry in tokens["gate"]["pending"]:
         print(f"warning: {entry['pairing']} is pending at {entry['at']}, refused below that and reported up to its floor: {entry['reason']}")
     if args.command == "generate":
-        path.write_text(text, encoding="utf-8", newline="\n")
-        print(f"wrote {OUTPUT.as_posix()}")
+        generated = text.encode("utf-8")
+        if not path.is_file() or path.read_bytes() != generated:
+            path.write_bytes(generated)
+            print(f"wrote {OUTPUT.as_posix()}")
+        else:
+            print(f"{OUTPUT.as_posix()} is up to date")
         return 0
     current = path.read_text(encoding="utf-8") if path.is_file() else ""
     if current.replace("\r\n", "\n") != text:

@@ -146,7 +146,6 @@ dependencies = [
  "content-reader-map",
  "content-reader-mesh",
  "content-reader-parser",
- "game-model",
 ]
 
 [[package]]
@@ -329,7 +328,6 @@ dependencies = [
  "native-politics",
  "native-production",
  "native-research",
- "native-wars",
  "native-world",
  "platform",
  "playback-clock",
@@ -391,6 +389,8 @@ dependencies = [
  "app-details-ui",
  "app-runtime",
  "app-ui",
+ "catalogue",
+ "catalogue-native",
  "dashboard-contract",
  "dashboard-host",
  "dataset",
@@ -560,6 +560,7 @@ dependencies = [
  "app-update",
  "blake3",
  "catalogue",
+ "catalogue-native",
  "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
@@ -1139,6 +1140,15 @@ dependencies = [
 
 [[package]]
 name = "catalogue"
+version = "0.1.0"
+dependencies = [
+ "catalogue-native",
+ "dataset",
+ "views",
+]
+
+[[package]]
+name = "catalogue-native"
 version = "0.1.0"
 dependencies = [
  "dataset",
@@ -4716,7 +4726,6 @@ dependencies = [
  "engine-allocation",
  "engine-reference-values",
  "game-base",
- "game-model",
  "rayon",
  "replay-columnar",
  "replay-data",
@@ -4788,6 +4797,7 @@ dependencies = [
  "app-content",
  "app-details",
  "catalogue",
+ "catalogue-native",
  "dashboard-base",
  "dashboard-engine",
  "dashboard-live",
@@ -5938,6 +5948,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "game-air"
+version = "0.1.0"
+
+[[package]]
 name = "game-base"
 version = "0.1.0"
 
@@ -7035,7 +7049,7 @@ name = "native-air"
 version = "0.1.0"
 dependencies = [
  "dataset",
- "game-model",
+ "game-air",
  "replay-data",
  "views",
  "widget-data",
@@ -8301,11 +8315,11 @@ dependencies = [
 name = "recorder-derive-air"
 version = "0.1.0"
 dependencies = [
+ "game-air",
  "game-base",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
- "replay-derive",
 ]
 
 [[package]]
@@ -8433,16 +8447,9 @@ dependencies = [
  "engagement-fold",
  "engine-allocation",
  "job-priority",
- "native-air",
- "native-diplomacy",
- "native-economy",
- "native-intelligence",
  "native-land",
- "native-naval",
  "native-politics",
  "native-production",
- "native-research",
- "native-wars",
  "native-world",
  "platform",
  "rayon",
@@ -11277,7 +11284,6 @@ dependencies = [
  "eframe",
  "engine-executable",
  "game-base",
- "game-model",
  "native-land",
  "playback-frames",
  "png",

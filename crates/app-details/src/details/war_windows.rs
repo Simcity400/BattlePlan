@@ -12,7 +12,7 @@ use widget_data::{Format, Value};
 use super::reader::{BAD_SUBJECT, NO_ROW, NOWHERE, Source, heading, indented, labels_of, refused, shown, text_of, text_of_tip, unread};
 use crate::missing::BLANK_VALUE;
 
-pub const FACTION: &str = native_wars::faction_timeline::DETAIL;
+pub const FACTION: &str = dataset::factions::DETAIL;
 
 pub const LOGO: &str = "faction: the faction's logo is read by no dataset";
 pub const ARMIES: &str = "army losses: each army's and army group's losses are held in the recorded combat log and read by no dataset";
@@ -104,16 +104,17 @@ fn usable(state: Result<Arc<State>, String>) -> Result<Arc<State>, String> {
 }
 
 pub fn faction(source: &dyn Source, subject: &str, hour: i32) -> Result<Tooltip, String> {
-    use native_wars::faction_goals::{FACTION_GOALS, PROGRESS, STATE, TERM};
-    use native_wars::faction_pools::{AMOUNT, FACTION_POOLS, POOL, RESOURCE_POOL};
-    use native_wars::factions::{FACTION as OF_FACTION, FACTION_NAMES, SINCE};
+    use dataset::factions::{
+        AMOUNT, FACTION as OF_FACTION, FACTION_GOALS, FACTION_HISTORY, FACTION_NAMES,
+        FACTION_POOLS, POOL, PROGRESS, RESOURCE_POOL, SINCE, STATE, TERM,
+    };
     let id: u64 = subject.strip_prefix("faction#").and_then(|id| id.parse().ok()).ok_or_else(|| BAD_SUBJECT.to_owned())?;
     let ask: [&dataset::Descriptor; 4] = [&FACTION_NAMES, &FACTION_GOALS, &FACTION_POOLS, &dataset::countries::COUNTRIES];
     let mut read = source.tables(&ask, hour).into_iter();
     let mut next = || read.next().unwrap_or_else(|| Err(NO_ROW.to_owned()));
     let (names, goals, pools, countries) = (usable(next()), usable(next()), usable(next()), next());
     let labels = labels_of(countries);
-    let runs = source.spans(&native_wars::faction_history::FACTION_HISTORY, hour).map(|runs| runs.into_iter().filter(|run| run.lane == id).collect::<Vec<Run>>());
+    let runs = source.spans(&FACTION_HISTORY, hour).map(|runs| runs.into_iter().filter(|run| run.lane == id).collect::<Vec<Run>>());
 
     let title = match &names {
         Ok(state) => state.table.position(&RowKey::new(subject)).and_then(|row| cell_of(&state.table, row, dataset::NAME.key)).map_or_else(|| BLANK_VALUE.to_owned(), |cell| text_of_tip(&shown(cell, &Format::Integer, None))),

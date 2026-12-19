@@ -4,32 +4,15 @@ use std::sync::Arc;
 use dataset::fold::{self, Dataset, Facts, Fold, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
 use dataset::definitions::{self, Definitions, FactionGoalDetails, Lexicon};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, Scope, Scripted, Shape, Shown};
+use dataset::{CellKind, Scope, Scripted, Shown};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, RowKey};
 use widget_data::model::Column;
 use widget_data::{Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
 
-use crate::factions::{FACTION, key, text};
+use crate::factions::{key, text};
 
-pub const GOAL: ColumnSpec = ColumnSpec::new(dataset::NAME.key, CellKind::Text, "The goal's name, as its definition in the recording's content gives it; a goal the content does not define, or whose name its definition cannot give, is not named, with why, and never shown by its token").label("Goal");
-pub const PROGRESS: ColumnSpec = ColumnSpec::new("progress", CellKind::Value, "How far the held goal has come, in percent; the recording holds thousandths of a percent. A goal in the faction's completed or cancelled lists, or one with no progress measure, has none").label("Progress").unit("%").decimals(3);
-pub const STATE: ColumnSpec = ColumnSpec::new("state", CellKind::Text, "The goal's state: in progress, completing, cancelling, completed or cancelled").label("State");
-pub const TERM: ColumnSpec = ColumnSpec::new("term", CellKind::Text, "The goal's term category (short, medium or long term), localised when the recording's content names it").label("Term");
-pub const DESCRIPTION: ColumnSpec = ColumnSpec::new("description", CellKind::Text, "The goal's description from the recording's content, or why it is unavailable").label("Description");
-
-pub static FACTION_GOALS: Descriptor = Descriptor {
-    name: "wars.faction-goals",
-    version: 1,
-    title: "Faction goals",
-    shape: Shape::Table,
-    key: "faction#id/held#n for the faction's n-th held goal, faction#id/completed#n and faction#id/cancelled#n for the n-th goal of its completed and cancelled lists, and faction#id/manifest for the goal the faction holds as its manifest (not applicable where it holds none); one set of rows for every faction the recording holds goals or a goal status for at the hour",
-    columns: &[FACTION, GOAL, PROGRESS, STATE, ART, TERM, DESCRIPTION],
-    cadence: Cadence::Hourly,
-    content: true,
-    params: &[],
-    missing: "A goal whose token the recording does not spell is not named, with why; a goal state this app does not know is not recorded, naming it; the hour is refused, naming why, while FactionGoalEntries is not complete; while FactionGoalStatus is not complete, or a faction's manifest is not recorded, its manifest row is not recorded, naming why",
-};
+pub use dataset::factions::{DESCRIPTION, FACTION_GOALS, GOAL, PROGRESS, STATE, TERM};
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &FACTION_GOALS,
