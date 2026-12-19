@@ -12,10 +12,8 @@ pub fn install(registry: &'static Registry) {
 }
 
 pub fn registry() -> &'static Registry {
-    // Integration tests also open recordings directly, before either application entry point runs.
     #[cfg(feature = "test-support")]
-    return INSTALLED.get_or_init(|| &catalogue_native::REGISTRY);
-    #[cfg(not(feature = "test-support"))]
+    install(&catalogue_native::REGISTRY);
     INSTALLED.get().expect("the application installs its dataset catalogue at startup")
 }
 
