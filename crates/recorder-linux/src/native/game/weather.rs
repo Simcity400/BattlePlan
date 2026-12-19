@@ -165,9 +165,16 @@ impl Game {
         Ok(address + weather::region_weather::MODIFIERS)
     }
 
-    pub(super) fn weather(&self, state: usize) -> Result<[TableRows; 2]> {
+    pub(super) fn weather_grid(&self, state: usize) -> Result<(usize, weather::DisplayGrid)> {
         let manager = self.pointer(state, WEATHER_MANAGER)?;
         self.check(manager, MANAGER, "native weather manager type mismatch")?;
+        let map = self.pointer(self.site(CURRENT_MAP)?, 0)?;
+        self.check(map, MAP, "native weather map type mismatch")?;
+        Ok((manager, weather::read_display_grid_at_map(self, map, manager)?))
+    }
+
+    pub(super) fn weather(&self, state: usize) -> Result<[TableRows; 2]> {
+        let (manager, grid) = self.weather_grid(state)?;
         let provinces = Provinces {
             rows: self.array(manager, weather::PROVINCES, PROVINCE_STRIDE)?,
             clocks: self.array(manager, weather::PROVINCE_CLOCKS, CLOCK_STRIDE)?,
@@ -182,9 +189,6 @@ impl Game {
         {
             return Err("native weather coverage differs from the map");
         }
-        let map = self.pointer(self.site(CURRENT_MAP)?, 0)?;
-        self.check(map, MAP, "native weather map type mismatch")?;
-        let grid = weather::read_display_grid_at_map(self, map, manager)?;
         let updated = self.field::<[u8; 2]>(manager, weather::SUSPEND_FLAGS)? == [0, 0];
         let hour = self.field(state, super::CURRENT_DATE + 8)?;
         let cursor = self.field(manager, weather::UPDATE_CURSOR)?;

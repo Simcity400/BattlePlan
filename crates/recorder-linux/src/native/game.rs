@@ -612,7 +612,9 @@ impl Game {
     }
 
     pub(super) fn ready_to_join(&self, clock: &Clock) -> Result<bool> {
-        Ok(clock.paused.is_some() && self.player_records(clock.state)?.count != 0)
+        Ok(clock.paused.is_some()
+            && self.player_records(clock.state)?.count != 0
+            && !self.weather_grid(clock.state).is_err_and(weather::refreshing))
     }
 
     fn players(&self, state: usize) -> Result<Vec<PlayerRow>> {

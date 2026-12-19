@@ -157,11 +157,7 @@ pub(super) fn run(
     ready: &SyncSender<Option<u64>>,
 ) -> io::Result<()> {
     let collector = context.game.collector.clone();
-    if !collector.ready(context.game.pid) {
-        return Err(io::Error::other(
-            "Native event collector did not initialize. Check your BattlePlan installation.",
-        ));
-    }
+    collector.check(context.game.pid)?;
     let mut capture = Capture::new(&context.game)?;
     let before = context
         .game
@@ -200,11 +196,7 @@ pub(super) fn run(
             resumed = Instant::now();
             continue;
         }
-        if !collector.ready(context.game.pid) {
-            return Err(io::Error::other(
-                "Native event collector lost synchronization",
-            ));
-        }
+        collector.check(context.game.pid)?;
         if context.shared.verify.swap(false, Ordering::AcqRel) && context.check_campaign().is_err()
         {
             break;

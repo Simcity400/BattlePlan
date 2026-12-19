@@ -5,8 +5,11 @@ mod sites;
 mod tests;
 
 use engine_sites::linux::{
-    Layout, Located, event_sites,
-    observation::{ARMED, Channel, Control, DESCRIPTOR, PENDING, SCHEDULED_SITE, VERSION},
+    ExecutableMappings, Layout, Located, event_sites,
+    observation::{
+        ARMED, CONCURRENT_HIT, Channel, Control, DESCRIPTOR, PENDING, RECORDER_TIMEOUT,
+        SCHEDULED_SITE, VERSION,
+    },
     scheduled,
 };
 use std::{
@@ -68,10 +71,8 @@ extern "C" fn start() {
     {
         return;
     }
-    let result = install();
-    if let Err(reason) = result {
-        control.interrupted.store(1, Ordering::Release);
-        eprintln!("Native event collector initialization failed: {reason}");
+    if let Err(reason) = install() {
+        control.install_failed(&reason.to_string());
         return;
     }
     CONTROL.store(std::ptr::from_ref(control).cast_mut(), Ordering::Release);
@@ -83,45 +84,11 @@ fn install() -> io::Result<()> {
     let bytes = fs::read("/proc/self/exe")?;
     let layout = Layout::verify(&bytes).map_err(io::Error::other)?;
     let file = fs::metadata("/proc/self/exe")?;
-    let maps = fs::read_to_string("/proc/self/maps")?;
-    let mut base = None;
-    let mut text = Vec::new();
-    for line in maps.lines() {
-        let mut parts = line.split_whitespace();
-        let (Some(range), Some(mode), Some(offset), Some(device), Some(inode)) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) else {
-            continue;
-        };
-        let expected = format!(
-            "{:02x}:{:02x}",
-            libc::major(file.dev()),
-            libc::minor(file.dev())
-        );
-        if device != expected || inode.parse::<u64>().ok() != Some(file.ino()) {
-            continue;
-        }
-        let Some((start, end)) = range.split_once('-') else {
-            continue;
-        };
-        let start = usize::from_str_radix(start, 16).map_err(io::Error::other)?;
-        let end = usize::from_str_radix(end, 16).map_err(io::Error::other)?;
-        let offset = usize::from_str_radix(offset, 16).map_err(io::Error::other)?;
-        if offset == 0 {
-            base = Some(start);
-        }
-        if mode == "r-xp" {
-            text.push((start..end, offset));
-        }
-    }
-    let image = base
-        .and_then(|base| layout.locate(base))
+    let mappings = ExecutableMappings::read(std::path::Path::new("/proc/self"), file.ino())?;
+    let image = layout
+        .locate(mappings.base)
         .ok_or_else(|| io::Error::other("Missing native game image"))?;
-    check_text(&image, &text)?;
+    check_text(&image, &mappings.text)?;
     // SAFETY: startup precedes game execution. The ELF, private text and
     // observation sites have been verified. The callback lives until exit.
     unsafe { sites::install(&image, &bytes, observe as *const () as usize) }
@@ -226,8 +193,10 @@ unsafe extern "C" fn observe() {
         "xor edx, edx",
         "lock cmpxchg dword ptr [rbx + {gate}], edx",
         "jne 8f",
+        "mov dword ptr [rbx + {interrupted}], {timeout}",
+        "jmp 8f",
         "7:",
-        "mov dword ptr [rbx + {interrupted}], 1",
+        "mov dword ptr [rbx + {interrupted}], {concurrent}",
         "8:",
         "pop r15", "pop r14", "pop r13", "pop r12",
         "pop r11", "pop r10", "pop r9", "pop r8",
@@ -247,6 +216,8 @@ unsafe extern "C" fn observe() {
         attempted = const offset_of!(Control, attempted),
         frame = const offset_of!(Control, frame),
         interrupted = const offset_of!(Control, interrupted),
+        timeout = const RECORDER_TIMEOUT,
+        concurrent = const CONCURRENT_HIT,
         gettid = const libc::SYS_gettid,
         futex = const libc::SYS_futex,
         wait = const libc::FUTEX_WAIT_BITSET,
