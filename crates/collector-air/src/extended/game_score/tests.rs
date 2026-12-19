@@ -177,7 +177,10 @@ fn game_score_air_census_is_unknown_until_finished_and_short_storage_is_named() 
             native::AirState::Absent,
             native::AirState::Present
         ]
-        .map(replay_air_state),
+        .map(|state| {
+            let air = native::AirRead { state, error: "", len: 0, required: 0 };
+            project::country(&native::CountryRow::default(), air, Some(&[]), Some(&[])).air_state
+        }),
         [
             rows::CountryGameScoreInputRow::AIR_UNKNOWN,
             rows::CountryGameScoreInputRow::AIR_ABSENT,

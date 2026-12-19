@@ -54,6 +54,7 @@ pub(super) struct Schedule {
     attrition_targets: std::vec::IntoIter<usize>,
     operations: completions::Batch,
     dispatch: Dispatch,
+    window_slot: Option<usize>,
     instances: std::ops::Range<u64>,
     strikes: strikes::Batch,
     strike_stack: Option<u64>,
@@ -108,6 +109,7 @@ impl Schedule {
             attrition_targets: Default::default(),
             operations: completions::Batch::default(),
             dispatch: Dispatch::default(),
+            window_slot: None,
             instances: 0..0,
             strikes: strikes::Batch::default(),
             strike_stack: None,
@@ -259,7 +261,18 @@ impl Schedule {
         }
         let mut watches = self.normal;
         if let Some(site) = next {
-            watches[0] = Watch::execute(game.site(site).map_err(io::Error::other)?);
+            let execute = |site| {
+                game.site(site)
+                    .map(Watch::execute)
+                    .map_err(io::Error::other)
+            };
+            watches[0] = execute(site)?;
+            if matches!(site, DAILY_PP_CALCULATE | DAILY_PP_ADD) {
+                watches[1] = execute(SCRIPT_BEFORE)?;
+                watches[2] = execute(GOVERNMENT_CHANGED)?;
+            } else {
+                watches[2] = execute(SCRIPT_BEFORE)?;
+            }
         }
         watches[3] = self
             .reset
@@ -314,13 +327,13 @@ impl Schedule {
                 ],
             )?,
             DAILY_PP_RELATION | DAILY_PP_MIO_RESEARCH | DAILY_PP_MIO_PRODUCTION => {}
-            DAILY_PP_RATE => {
-                self.resume(context, events, Some(DAILY_PP_ADD))?;
-                events[2].execute(game, GOVERNMENT_CHANGED)?;
-            }
+            DAILY_PP_RATE => self.resume(context, events, Some(DAILY_PP_ADD))?,
             DAILY_PP_ADD => events[0].execute(game, DAILY_PP_RESULT)?,
             DAILY_PP_RESULT => events[0].execute(game, DAILY_CP_ADD)?,
-            DAILY_CP_ADD => events[0].execute(game, DAILY_CP_RESULT)?,
+            DAILY_CP_ADD => {
+                events[0].execute(game, DAILY_CP_RESULT)?;
+                events[1].retarget(self.normal[1])?;
+            }
             DAILY_CP_RESULT => {
                 if self.country != Some(regs.r15 as usize) {
                     return Err(io::Error::other("native power update changed country"));
@@ -348,6 +361,12 @@ impl Schedule {
             .image
             .which(marker)
             .ok_or_else(|| io::Error::other("unknown native daily site"))?;
+        if let Some(slot) = self.window_slot
+            && events[slot].watch.address == marker
+        {
+            let next = self.dispatch.presentation(game, regs, site)?;
+            return events[slot].execute(game, next);
+        }
         if site == BUILDING_RESET {
             context.mode().map_err(io::Error::other)?;
             let mut batch = Box::<Batch>::default();
@@ -393,6 +412,7 @@ impl Schedule {
                 } else {
                     self.combat.begin(context);
                     events[0].execute(game, HOURLY_AIR_START)?;
+                    events[2].execute(game, SCRIPT_BEFORE)?;
                 }
             }
             HOURLY_AIR_START => self.combat.enter(context, events, regs, HOURLY_AIR_END)?,
@@ -465,7 +485,6 @@ impl Schedule {
                     self.combat.damage.fail("native resistance activity interrupted");
                 }
                 self.resume(context, events, Some(DAILY_COUNTRY_DISPATCH))?;
-                events[2].execute(game, SCRIPT_BEFORE)?;
             }
             DAILY_COUNTRY_DISPATCH => {
                 let mode = context.mode().map_err(io::Error::other)?;
@@ -511,7 +530,6 @@ impl Schedule {
                     .ok_or_else(|| io::Error::other("native experience country missing"))?;
                 let reset = Reset::read(game, regs.r15 as usize, country);
                 self.resume(context, events, Some(self.next_producer()))?;
-                events[2].execute(game, SCRIPT_BEFORE)?;
                 context.publish(Ok(Update::Experience(reset)));
             }
             DAILY_MARKET_ENTER => {
@@ -667,7 +685,6 @@ impl Schedule {
                 }
                 self.produced = true;
                 self.resume(context, events, Some(DAILY_PP_CALCULATE))?;
-                events[2].execute(game, GOVERNMENT_CHANGED)?;
                 self.power.start(
                     regs.r15 as usize,
                     context.mode().map_err(io::Error::other)?.hour,

@@ -33,6 +33,7 @@ mod weather;
 
 pub(super) use commands::{Observer, Timing};
 use engine_native::cproduction_status as production_status;
+use engine_native::{cgame_state, chuman_layout};
 use engine_native_memory::{
     Memory, country_identity::Country, cpdx_array::Array, memory::Raw, read,
 };
@@ -47,7 +48,7 @@ use replay_data::{
     },
 };
 pub(super) use research::ResearchHistory;
-use std::{collections::HashMap, fs::File, os::unix::fs::FileExt};
+use std::{collections::HashMap, fs::File, os::unix::fs::FileExt, sync::Arc};
 
 use super::factories;
 
@@ -237,6 +238,7 @@ pub(super) struct Snapshot {
     pub(super) balances: Vec<engine_events::politics_sites::BalanceSnapshot>,
     pub(super) captures_unallocated: bool,
     pub tables: Vec<TableRows>,
+    pub(super) shared_tables: Vec<Arc<TableRows>>,
     pub unavailable: Vec<(TableId, &'static str)>,
     pub research: ResearchHistory,
     pub(super) experience: Option<Result<experience::Census>>,
@@ -248,6 +250,7 @@ pub(super) struct Snapshot {
 impl Snapshot {
     fn extend(&mut self, part: Self) {
         self.tables.extend(part.tables);
+        self.shared_tables.extend(part.shared_tables);
         self.unavailable.extend(part.unavailable);
         self.reads.extend(part.reads);
     }
@@ -584,22 +587,30 @@ impl Game {
         Ok(snapshot)
     }
 
+    fn player_records(&self, state: usize) -> Result<Array> {
+        self.array(state, cgame_state::PLAYER_RECORDS, chuman_layout::STRIDE)
+    }
+
+    pub(super) fn ready_to_join(&self, clock: &Clock) -> Result<bool> {
+        Ok(clock.paused.is_some() && self.player_records(clock.state)?.count != 0)
+    }
+
     fn players(&self, state: usize) -> Result<Vec<PlayerRow>> {
-        let players = self.array(state, 0xf8, 0xa0)?;
+        let players = self.player_records(state)?;
         let mut rows = Vec::new();
         for ordinal in 0..players.count {
             let player = players
-                .element(ordinal, 0xa0)
+                .element(ordinal, chuman_layout::STRIDE)
                 .ok_or("native player outside roster")?;
             self.check(player, HUMAN, "native player type mismatch")?;
-            let mut name = self.text(player + 0x40)?;
-            if name == self.text(player + 0x20)? {
+            let mut name = self.text(player + chuman_layout::NAME)?;
+            if name == self.text(player + chuman_layout::PLATFORM_USER)? {
                 name.clear();
             }
             rows.push(PlayerRow {
                 ordinal: ordinal.into(),
-                id: self.field(player, 0x98)?,
-                country: self.field(player, 0x70)?,
+                id: self.field(player, chuman_layout::PLAYER_KEY)?,
+                country: self.field(player, chuman_layout::COUNTRY_TAG)?,
                 flags: self.field(player, 0x94)?,
                 name,
                 user: Default::default(),
@@ -783,6 +794,7 @@ impl Game {
                 government.scheduled(TableId::CountryCounterInputs, hour, full, || {
                     self.country_counters(state, &roster)
                 });
+                self.scores(state, slots, &roster, &mut government);
                 self.air_rosters(state, &roster, links, hour, full, &mut government);
                 self.progress(state, &roster, hour, full, &mut government);
                 self.governance(state, &roster, hour, full, &mut government);

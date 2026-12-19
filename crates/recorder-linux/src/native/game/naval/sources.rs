@@ -239,7 +239,12 @@ impl Output {
         self.batch = Some(batch);
     }
 
-    fn interval(&mut self, frame: &FrameInput, continuous: bool, opening: bool) -> Result<TableRows> {
+    fn interval(
+        &mut self,
+        frame: &FrameInput,
+        continuous: bool,
+        opening: bool,
+    ) -> Result<TableRows> {
         let batch = self.batch.take();
         if opening {
             return Err(NavalResultSourceRow::PARTIAL_START);

@@ -6,9 +6,11 @@ Guarded foreign copies, scalar and array reads, lexer witnesses, certified reads
 
 The game executable determines how the collector reads memory. Steam Proton runs the Windows game and uses the Windows collector. For the native Linux game the recorder starts its own child, reads through the same `Memory` interface, and watches verified sites in the Linux image. The two builds can have different field offsets, string layouts, calling conventions and observation points.
 
-Keep those differences at the read boundary. Once a reader has the operands, both collectors use the same calculation, row projection, sampling schedule and recording format. A field added to the factory overview, for example, has one projection from a factory row into the recording. Both paths submit the same refresh request and keep event history across a full read. A snapshot cannot certify events between samples. Each observer accounts for the intervals it witnessed and publishes missing observations using the shared table contract. Playback and the save comparison consume that evidence on either host.
+Keep those differences at the read boundary. Once a reader has the operands, both collectors use the same calculation, row projection and recording format. A field added to the factory overview has one projection into the recording. A change to air fuel arithmetic applies to both games, the replay and the map tooltip. A failed score operand leaves the other fields readable on either platform.
 
-[Factory projection](../../crates/collector-output/src/country_factories.rs) · [Refresh requests](../../crates/replay-capture-spool/src/refresh.rs) · [Linux capture](../../crates/recorder-linux/src/native.rs)
+Both collectors use the shared sampling schedule and refresh request. When one build can certify an unchanged table by observing its writers, the other can establish the same facts by reading the rows again. A verified equal read advances the sample hour and reuses the same rows in the journal. A skipped read retains its original hour. A snapshot cannot certify events between samples. Each observer accounts for the intervals it witnessed and publishes missing observations using the shared table contract. Playback and the save comparison consume that evidence on either host.
+
+[Factory projection](../../crates/collector-output/src/country_factories.rs) · [Fuel calculations](../../crates/game-base/src/fuel_demand.rs) · [Score projection](../../crates/collector-air-records/src/game_score.rs) · [Refresh requests](../../crates/replay-capture-spool/src/refresh.rs) · [Linux capture](../../crates/recorder-linux/src/native.rs)
 
 ## Compile and retry guarded native reads
 

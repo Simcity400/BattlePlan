@@ -17,6 +17,7 @@ pub mod instances;
 pub mod air_record_changes;
 #[cfg(windows)]
 pub mod air_records;
+pub mod game_score;
 pub mod projection;
 
 #[cfg(test)]

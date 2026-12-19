@@ -116,14 +116,14 @@ impl Game {
         snapshot.scheduled(TableId::CountryUnitBonuses, hour, full, || {
             self.unit_bonuses(managers.as_ref().map_err(|&reason| reason)?)
         });
-        let mut designs = Designs::new(hour, full);
+        let mut designs = Designs::new();
         let locals = managers.and_then(|managers| self.local_subunits(&managers, &mut designs));
         let complete = locals.as_ref().map(|_| ()).map_err(|&reason| reason);
         snapshot.record(TableId::CountryLocalSubunits, locals);
-        snapshot.scheduled(TableId::SubunitDesigns, hour, full, || {
-            complete?;
-            designs.publish()
-        });
+        snapshot.record(
+            TableId::SubunitDesigns,
+            complete.and_then(|()| designs.publish()),
+        );
     }
 
     fn local_subunits(

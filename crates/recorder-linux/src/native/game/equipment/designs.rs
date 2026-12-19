@@ -10,6 +10,7 @@ use super::{
     visit_entries,
 };
 use bonuses::Bonuses;
+pub(in crate::native::game) use changes::DesignBaseline;
 use engine_native::{cequipment_variant as variant, cname_group_member, creference_registry};
 use engine_native_memory::cpdx_array::Array;
 use engine_native_parts::{equipment_module_entry as module, equipment_upgrade_entry as upgrade};

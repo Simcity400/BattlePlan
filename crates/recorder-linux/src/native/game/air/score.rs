@@ -2,19 +2,22 @@ use super::{
     AIR_BASE, BASE_RANGE, Block, COUNTRY_AIR, Game, PLANES, POOL, Result, SUBUNIT, SUBUNIT_INDEX,
     WING_POOL,
 };
-use crate::native::game::{COUNTRY, naval, operand};
-use engine_native::{ccountry, cfleet};
+use crate::native::game::{Snapshot, naval};
+use collector_air_records::game_score as project;
 use engine_native_air::{
     cair_base, cair_wing::ScoreLeaf, ccountry_air_container as container, cstrategic_air,
-    game_score_inputs,
+    game_score_inputs as native,
 };
-use engine_native_memory::cpdx_array::Array;
-use engine_native_parts::{cair_base_layout, cair_wing_pool};
+use engine_native_memory::{
+    country_identity::Country,
+    cpdx_array::{self, Array},
+    walk::Buffer,
+};
+use engine_native_parts::cair_wing_pool;
 use engine_sites::Rva;
 use replay_data::rows::{
     AirBaseCountryOccurrence, AirBaseRegistrationCarrierInputs, AirBaseRegistrationRow,
-    AirWingGameScoreStatsRow, CarrierAirPool, CountryGameScoreInputRow, GameScoreAirSite,
-    GameScoreFleetCount, GameScoreMultiplierRow, Recorded, Retired, TableRows,
+    AirWingGameScoreStatsRow, CarrierAirPool, Recorded, Retired, TableId, TableRows,
 };
 
 pub(in crate::native::game) const AIR_CONTAINER: Rva = Rva(0x4486ca8);
@@ -25,86 +28,95 @@ pub(super) const MISSION_STAT_INDICES: usize =
 const DEFAULT_AIR_SUPERIORITY: usize = BASE_RANGE + 40;
 
 impl Game {
-    pub(super) fn score_multipliers(&self) -> Result<TableRows> {
+    pub(in crate::native::game) fn scores(
+        &self,
+        state: usize,
+        slots: Array,
+        countries: &[Country],
+        snapshot: &mut Snapshot,
+    ) {
         let read = |site, class| {
             let pointer = self.site(site)?;
             self.check(pointer + 8, class, "native game score define mismatch")?;
-            self.field(pointer, 0).map(Some)
+            self.field(pointer, 0)
         };
-        Ok(TableRows::GameScoreMultipliers(vec![
-            GameScoreMultiplierRow {
-                total_raw: read(Rva(0x45a7bd0), Rva(0x44428d8))?,
-                army_raw: read(Rva(0x45a7be0), Rva(0x4442910))?,
-                navy_raw: read(Rva(0x45a7bf0), Rva(0x4442948))?,
-                air_raw: read(Rva(0x45a7c00), Rva(0x4442980))?,
-                industry_raw: read(Rva(0x45a7c10), Rva(0x44429b8))?,
-                land_raw: read(Rva(0x45a7c20), Rva(0x44429f0))?,
-                ..Default::default()
-            },
-        ]))
+        let values = native::Multipliers {
+            total_raw: read(Rva(0x45a7bd0), Rva(0x44428d8)),
+            army_raw: read(Rva(0x45a7be0), Rva(0x4442910)),
+            navy_raw: read(Rva(0x45a7bf0), Rva(0x4442948)),
+            air_raw: read(Rva(0x45a7c00), Rva(0x4442980)),
+            industry_raw: read(Rva(0x45a7c10), Rva(0x44429b8)),
+            land_raw: read(Rva(0x45a7c20), Rva(0x44429f0)),
+        };
+        snapshot
+            .tables
+            .push(TableRows::GameScoreMultipliers(vec![project::multipliers(
+                &values,
+            )]));
+        snapshot.record(
+            TableId::CountryGameScoreInputs,
+            self.country_scores(state, slots, countries),
+        );
     }
 
-    pub(super) fn country_scores(
+    fn country_scores(
         &self,
-        countries: &[usize],
-        owners: &[usize],
+        state: usize,
+        slots: Array,
+        countries: &[Country],
     ) -> Result<TableRows> {
-        let mut scores = Vec::new();
-        for (slot, (&country, &air)) in countries.iter().zip(owners).enumerate() {
-            if country == 0 {
-                continue;
+        let layout = native::Layout::Linux {
+            fleet_vtable: self.image.at(naval::FLEET),
+            air_base_vtable: self.image.at(AIR_BASE),
+            task_force_count: naval::TASK_FORCES + cpdx_array::COUNT,
+        };
+        let owners = (|| {
+            let manager = self.pointer(state, super::AIR_MANAGER)?;
+            self.check(
+                manager,
+                super::MANAGER,
+                "native strategic air manager type mismatch",
+            )?;
+            self.array(manager, super::COUNTRY_LIST, 8)
+        })();
+        let owner = |country: Country| {
+            let entry = owners?
+                .element(country.canonical_slot, 8)
+                .ok_or("native game score country outside air roster")?;
+            let air = self.pointer(entry, 0)?;
+            if air == 0 {
+                return Ok(None);
             }
-            self.check(country, COUNTRY, "native game score country type mismatch")?;
-            let mut fleets = Vec::new();
-            let mut navy = 0_i32;
-            for fleet in self.pointers(country, ccountry::FLEETS)? {
-                let handle = self.reference(fleet, naval::FLEET, cfleet::HANDLE_TYPE)?;
-                let count = self.array(fleet, naval::TASK_FORCES, 8)?.count as i32;
-                navy = navy.wrapping_add(count);
-                fleets.push(GameScoreFleetCount {
-                    fleet: handle,
-                    task_forces: Some(count),
-                    error: Vec::new(),
-                });
+            self.check(air, COUNTRY_AIR, "native country air type mismatch")?;
+            if self.field::<u32>(air, cstrategic_air::COUNTRY)? != country.id {
+                return Err("native air owner differs from the country roster");
             }
-            let mut first_sites = Vec::new();
-            let air_state = if air == 0 {
-                CountryGameScoreInputRow::AIR_ABSENT
-            } else {
-                for site in self.pointers(air, cstrategic_air::FIRST_AIR_SITES)? {
-                    let base = self.reference(site, AIR_BASE, cair_base_layout::TYPE)?;
-                    let access = self.array(site, cair_base::COUNTRY_CONTAINERS, 8)?;
-                    let present =
-                        slot < access.count as usize && self.pointer(access.data, slot * 8)? != 0;
-                    first_sites.push(GameScoreAirSite {
-                        base,
-                        access: if present {
-                            GameScoreAirSite::ACCESS_TRUE
-                        } else {
-                            GameScoreAirSite::ACCESS_FALSE
-                        },
-                        error: Vec::new(),
-                    });
-                }
-                CountryGameScoreInputRow::AIR_PRESENT
-            };
-            scores.push(CountryGameScoreInputRow {
-                country: self.field(country, ccountry::ID)?,
-                army_count: Some(self.field(country, ccountry::DIVISIONS_COUNT)?),
-                land_count: Some(self.field(country, ccountry::CONTROLLED_PROVINCES_COUNT)?),
-                navy_count: Some(navy),
-                fleets,
-                first_sites,
-                air_state,
-                ..Default::default()
-            });
-        }
-        scores.sort_unstable_by_key(|row| row.country);
-        if scores
-            .windows(2)
-            .any(|pair| pair[0].country == pair[1].country)
-        {
-            return Err("duplicate country in native game score roster");
+            Ok(Some(air))
+        };
+        let reserved = Country {
+            id: 0,
+            canonical_slot: 0,
+            pointer: self.pointer(slots.data, 0)?,
+        };
+        let mut scores = Vec::with_capacity(countries.len() + 1);
+        let mut fleets = Vec::new();
+        let mut sites = Vec::new();
+        for country in std::iter::once(reserved).chain(countries.iter().copied()) {
+            let (row, _) =
+                native::read_country(self, layout, country, Buffer::Growing(&mut fleets));
+            let air = native::read_first_sites(
+                self,
+                layout,
+                country.canonical_slot,
+                owner(country),
+                Buffer::Growing(&mut sites),
+            );
+            scores.push(project::country(
+                &row,
+                air,
+                sites.get(..air.len),
+                fleets.get(..row.fleet_len),
+            ));
         }
         Ok(TableRows::CountryGameScoreInputs(scores))
     }
@@ -124,19 +136,7 @@ impl Game {
                 body.field(DEFAULT_AIR_SUPERIORITY)?,
             )),
         };
-        let score = game_score_inputs::read_wing(self, wing, &leaf);
-        let (planes, planes_error) = operand(score.planes);
-        let (stat_raw, stat_error) = operand(score.stat_raw);
-        let (mission_index, mission_error) = operand(score.mission_index);
-        Ok(AirWingGameScoreStatsRow {
-            id,
-            planes,
-            planes_error,
-            stat_raw,
-            stat_error,
-            mission_index,
-            mission_error,
-        })
+        Ok(project::wing(&native::read_wing(self, wing, &leaf)))
     }
 
     pub(super) fn registrations(

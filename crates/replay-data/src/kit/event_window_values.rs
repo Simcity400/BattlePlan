@@ -96,6 +96,36 @@ pub enum WindowKind {
 
 impl WindowKind {
     const ALL: [Self; 4] = [Self::Normal, Self::News, Self::Leader, Self::Operative];
+
+    pub fn from_chrome(news: bool, leader: bool, operative: bool) -> Self {
+        if news {
+            Self::News
+        } else if leader {
+            Self::Leader
+        } else if operative {
+            Self::Operative
+        } else {
+            Self::Normal
+        }
+    }
+
+    pub fn picture(self, key: Option<Recorded<Vec<u8>>>) -> Recorded<Option<Vec<u8>>> {
+        match (self, key) {
+            (Self::Normal | Self::News, Some(Recorded::Value(key))) => Recorded::Value(Some(key)),
+            (Self::Normal | Self::News, Some(Recorded::NotRecorded)) => Recorded::NotRecorded,
+            _ => Recorded::Value(None),
+        }
+    }
+}
+
+pub fn resolved_picture(
+    processed: Recorded<Vec<u8>>,
+    original: impl FnOnce() -> Recorded<Vec<u8>>,
+) -> Recorded<Vec<u8>> {
+    match processed {
+        Recorded::Value(key) if key.is_empty() => original(),
+        other => other,
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

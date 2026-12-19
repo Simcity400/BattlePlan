@@ -47,8 +47,6 @@ pub(super) const TABLES: &[TableId] = &[
     TableId::RaidAirSites,
     TableId::WingEquipment,
     TableId::AirWingGameScoreStats,
-    TableId::CountryGameScoreInputs,
-    TableId::GameScoreMultipliers,
 ];
 
 const MANAGER: Rva = Rva(0x4486e48);
@@ -352,9 +350,7 @@ impl Game {
         let sites = self.raid_air_sites(&owners, &country_slots, links, clock.row.hour, snapshot);
         snapshot.record(TableId::RaidAirSites, sites);
         snapshot.record(TableId::RaidAirScores, self.regional_power(regions, &roots));
-        if let Ok(fuel) = fuel::Fuel::read(self, state, countries) {
-            fuel.capture(&wings, &mut snapshot.tables);
-        }
+        fuel::Fuel::read(self, state, countries).capture(&wings, &mut snapshot.tables);
         snapshot.record(
             TableId::WingEquipment,
             equipment.map(|mut rows| {
@@ -377,11 +373,6 @@ impl Game {
                 TableRows::AirWingGameScoreStats(rows)
             }),
         );
-        snapshot.record(
-            TableId::CountryGameScoreInputs,
-            self.country_scores(&country_slots, &owners),
-        );
-        snapshot.record(TableId::GameScoreMultipliers, self.score_multipliers());
         snapshot
             .tables
             .extend([TableRows::AirBases(bases), TableRows::AirWings(wings)]);

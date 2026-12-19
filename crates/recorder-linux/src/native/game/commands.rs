@@ -94,7 +94,10 @@ enum Update {
     Charge(Result<Box<super::politics::power::Charge>>),
     Fuel(Box<super::progress::awards::FuelBatch>),
     Experience(Result<super::experience::Reset>),
-    Operations(Box<super::intel::completions::Batch>),
+    ScriptPass {
+        hour: i32,
+        operations: Box<super::intel::completions::Batch>,
+    },
     Attrition(Box<super::destruction::Batch>),
     CombatLosses(Box<super::destruction::Combat>),
     Disband(Result<Box<super::destruction::Disband>>),
@@ -111,6 +114,7 @@ enum Update {
 struct Shared {
     pending: Mutex<VecDeque<(u64, Update)>>,
     hour: Mutex<Option<HourBoundary>>,
+    hold_next_entry: AtomicBool,
     stop: AtomicBool,
     campaign_ended: AtomicBool,
     verify: AtomicBool,
@@ -118,6 +122,7 @@ struct Shared {
 }
 
 pub(in crate::native) struct HourBoundary {
+    pub(in crate::native) at_entry: bool,
     worker: thread::Thread,
     captured: Arc<AtomicBool>,
 }
@@ -142,9 +147,10 @@ impl Shared {
         }
     }
 
-    fn hold_hour(&self) {
+    fn hold_hour(&self, at_entry: bool) {
         let captured = Arc::new(AtomicBool::new(false));
         let boundary = HourBoundary {
+            at_entry,
             worker: thread::current(),
             captured: captured.clone(),
         };
@@ -173,6 +179,10 @@ pub(in crate::native) struct Observer {
 }
 
 impl Observer {
+    pub(in crate::native) fn request_entry(&self) {
+        self.shared.hold_next_entry.store(true, Ordering::Release);
+    }
+
     pub(in crate::native) fn lost(&self, epoch: Instant) {
         self.shared.lost(epoch);
     }
@@ -203,6 +213,7 @@ impl Observer {
                 eprintln!("Native player command observation stopped unexpectedly");
             }
             drop(self.hour_boundary());
+            self.shared.hold_next_entry.store(false, Ordering::Release);
         }
     }
 
@@ -488,6 +499,10 @@ impl Context {
         }
         self.expected_count = Some(count);
         let header = command_inputs::header(&self.game, command)?;
+        let hourly = header.vtable == self.game.site(engine_sites::linux::HOURLY_TICK_COMMAND)?;
+        if hourly && self.shared.hold_next_entry.swap(false, Ordering::AcqRel) {
+            self.shared.hold_hour(true);
+        }
         let descriptor = self.kinds.get(&header.vtable).unwrap_or(&self.unclassified);
         self.pending_commands.push(PendingCommand {
             roster: classes::ROSTER.contains(&descriptor.class),
@@ -526,7 +541,6 @@ impl Context {
         } else {
             (Origin::Unresolved, None)
         };
-        let hourly = header.vtable == self.game.site(engine_sites::linux::HOURLY_TICK_COMMAND)?;
         if hourly {
             let tick = super::market::events::Tick::read(&self.game, self.state, mode.hour);
             self.shared.push(self.epoch, Update::MarketTick(tick));

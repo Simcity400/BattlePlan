@@ -40,7 +40,7 @@ pub(in crate::native) struct ResearchHistory {
     pub(super) lexical_max: Option<u32>,
     research: Vec<Arc<Research>>,
     pub(super) projects: Vec<Arc<super::projects::Pool>>,
-    pub(super) designs: Option<super::equipment::DesignHistory>,
+    pub(super) designs: Option<super::equipment::DesignBaseline>,
     pub(super) division_mark: Option<super::equipment::DivisionMark>,
     pub(super) intel_sample: Recorded<Option<ReservedCountryIntelSample>>,
     pub(super) intel: super::intel::History,

@@ -11,8 +11,8 @@ use engine_sites::{
         NUCLEAR_IMPACT, NUCLEAR_NOTIFY, NUCLEAR_SUPPORT, NUCLEAR_SUPPORT_END, NUCLEAR_UNITS,
         NUCLEAR_UNITS_END, NUCLEAR_WING, NUCLEAR_WING_END, NUCLEAR_WINGS_END, OPERATION_COMPLETION,
         OPERATION_COUNT, OPERATION_ENTRY, OPERATION_TARGET, SCRIPT_ACCEPTED, SCRIPT_BEFORE,
-        SCRIPT_COUNTRY, SCRIPT_END, SCRIPT_OPEN, SCRIPT_PLAYER, SCRIPT_RETURN, SCRIPT_ROSTER,
-        SCRIPT_VIEWER,
+        SCRIPT_COUNTRY, SCRIPT_END, SCRIPT_OPEN, SCRIPT_PLAYER, SCRIPT_REQUEST_RETURN,
+        SCRIPT_RETURN, SCRIPT_ROSTER, SCRIPT_VIEWER, WINDOW_BUILD,
     },
 };
 use std::io;
@@ -104,7 +104,6 @@ impl Schedule {
                     return Err(io::Error::other("native script country skipped"));
                 }
                 if Self::active_country(game, regs.rdi as usize)? {
-                    events[2].execute(game, SCRIPT_BEFORE)?;
                     OPERATION_COUNT
                 } else {
                     self.next_script()
@@ -124,10 +123,14 @@ impl Schedule {
                 if game.image.which(events[2].watch.address) != Some(SCRIPT_BEFORE) {
                     return Err(io::Error::other("native event dispatch did not finish"));
                 }
-                events[2].retarget(self.normal[2])?;
                 self.next_script()
             }
-            SCRIPT_BEFORE | SCRIPT_ACCEPTED | SCRIPT_VIEWER | SCRIPT_PLAYER | SCRIPT_OPEN => {
+            SCRIPT_BEFORE
+            | SCRIPT_ACCEPTED
+            | SCRIPT_VIEWER
+            | SCRIPT_PLAYER
+            | SCRIPT_OPEN
+            | SCRIPT_REQUEST_RETURN => {
                 let previous = game
                     .image
                     .which(events[0].watch.address)
@@ -135,6 +138,22 @@ impl Schedule {
                 let (next, choices) =
                     self.dispatch
                         .hit(game, context.state, regs, site, previous)?;
+                if next == SCRIPT_REQUEST_RETURN {
+                    let slot = events
+                        .iter()
+                        .position(|slot| {
+                            game.image.which(slot.watch.address) == Some(SCRIPT_BEFORE)
+                        })
+                        .ok_or_else(|| io::Error::other("native event dispatch watch missing"))?;
+                    events[slot].execute(game, WINDOW_BUILD)?;
+                    self.window_slot = Some(slot);
+                } else if site == SCRIPT_REQUEST_RETURN {
+                    let slot = self
+                        .window_slot
+                        .take()
+                        .ok_or_else(|| io::Error::other("unpaired native event window request"))?;
+                    events[slot].execute(game, SCRIPT_BEFORE)?;
+                }
                 events[0].execute(game, next)?;
                 for choice in choices {
                     context.publish(Ok(Update::Choice(choice)));
@@ -142,13 +161,18 @@ impl Schedule {
                 return Ok(());
             }
             SCRIPT_END => {
-                if regs.r13 != context.state as u64 || !self.countries.is_empty() {
+                if regs.r13 != context.state as u64
+                    || !self.countries.is_empty()
+                    || game.image.which(events[2].watch.address) != Some(SCRIPT_BEFORE)
+                {
                     return Err(io::Error::other("native script roster incomplete"));
                 }
+                let hour = context.mode().map_err(io::Error::other)?.hour;
                 self.resume(context, events, Some(FUEL_ROSTER))?;
-                context.publish(Ok(Update::Operations(Box::new(std::mem::take(
-                    &mut self.operations,
-                )))));
+                context.publish(Ok(Update::ScriptPass {
+                    hour,
+                    operations: Box::new(std::mem::take(&mut self.operations)),
+                }));
                 return Ok(());
             }
             _ => return Err(io::Error::other("unexpected native script site")),
@@ -327,6 +351,7 @@ impl Schedule {
                 }
                 events[0].execute(game, NUCLEAR_END)?;
                 events[2].execute(game, NUCLEAR_IMPACT)?;
+                events[1].execute(game, SCRIPT_BEFORE)?;
             }
             NUCLEAR_END => {
                 if regs.r13 != context.state as u64 || self.strike_stack.take() != Some(regs.rsp) {
@@ -340,7 +365,7 @@ impl Schedule {
             NUCLEAR_NOTIFY => {
                 self.strikes.notify(game, regs);
                 events[0].execute(game, NUCLEAR_END)?;
-                events[1].retarget(self.normal[1])?;
+                events[1].execute(game, SCRIPT_BEFORE)?;
                 events[2].execute(game, NUCLEAR_IMPACT)?;
             }
             NUCLEAR_IMPACT | NUCLEAR_SUPPORT | NUCLEAR_SUPPORT_END | NUCLEAR_UNITS
@@ -364,11 +389,20 @@ impl Schedule {
         site: Rva,
     ) -> io::Result<()> {
         match site {
-            SCRIPT_ROSTER | SCRIPT_COUNTRY | SCRIPT_RETURN | SCRIPT_END | SCRIPT_BEFORE
-            | SCRIPT_ACCEPTED | SCRIPT_VIEWER | SCRIPT_PLAYER | SCRIPT_OPEN | OPERATION_COUNT
-            | OPERATION_ENTRY | OPERATION_TARGET | OPERATION_COMPLETION => {
-                self.scripts(context, events, regs, site)
-            }
+            SCRIPT_ROSTER
+            | SCRIPT_COUNTRY
+            | SCRIPT_RETURN
+            | SCRIPT_END
+            | SCRIPT_BEFORE
+            | SCRIPT_ACCEPTED
+            | SCRIPT_VIEWER
+            | SCRIPT_PLAYER
+            | SCRIPT_OPEN
+            | SCRIPT_REQUEST_RETURN
+            | OPERATION_COUNT
+            | OPERATION_ENTRY
+            | OPERATION_TARGET
+            | OPERATION_COMPLETION => self.scripts(context, events, regs, site),
             FUEL_ROSTER | FUEL_COUNTRY | FUEL_ENTER | FUEL_BEGIN | FUEL_DISTRIBUTE
             | COMBAT_SIDE_REFRESH | LAND_COMBAT_OPENED | ARMY_OVERRUN | ATTRITION_POSITIVE
             | ATTRITION_RETURN | FUEL_SETTLED | FUEL_EXIT | ATTRITION_REMOVE

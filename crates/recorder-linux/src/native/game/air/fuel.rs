@@ -13,9 +13,9 @@ use engine_native_parts::{
     air_fuel_defines::TRAINING_COST_INDEX, cair_base_layout, cair_wing_pool,
 };
 use engine_sites::Rva;
-use game_base::fuel_demand::{AirInputs, Modifier, capacity_gate};
+use game_base::fuel_demand::{AirInputs, Modifier};
 use replay_data::rows::FuelDemandContext;
-use std::collections::HashMap;
+use std::{cell::OnceCell, collections::HashMap};
 
 const WEIGHT: Rva = Rva(0x45b2758);
 const WEIGHT_TYPE: Rva = Rva(0x4463d80);
@@ -31,66 +31,59 @@ const THRESHOLDS: Rva = Rva(0x45b22c8);
 const THRESHOLDS_TYPE: Rva = Rva(0x4462e68);
 const SUBTYPE_CAPACITIES: usize = 0x5f0;
 
-struct Costs {
-    weight: i64,
-    missions: [i64; fuel::MAXIMUM_MISSIONS],
-    maximum: i64,
-}
-
 pub(in crate::native::game) struct Fuel<'a> {
     game: &'a Game,
     state: usize,
     countries: Array,
-    links: Array,
-    modifier: Operands,
-    costs: Costs,
+    links: Result<Array>,
+    modifier: Result<Operands>,
+    weight: OnceCell<Result<i64>>,
+    costs: OnceCell<Result<Array>>,
+    maximum: OnceCell<Result<i64>>,
     forecasts: HashMap<u32, Result<(u32, [i64; 24])>>,
 }
 
 impl<'a> Fuel<'a> {
-    pub(in crate::native::game) fn read(
-        game: &'a Game,
-        state: usize,
-        countries: Array,
-    ) -> Result<Self> {
-        let weight = game.site(WEIGHT)?;
-        game.check(
-            weight + 8,
-            WEIGHT_TYPE,
-            "native air fuel cost multiplier type mismatch",
-        )?;
-        let costs = game.site(COSTS)?;
-        game.check(
-            costs + 24,
-            COSTS_TYPE,
-            "native mission fuel costs type mismatch",
-        )?;
-        let array = game.array(costs, 0, 8)?;
-        if array.count < fuel::MAXIMUM_MISSIONS as u32 {
-            return Err("native air mission fuel costs incomplete");
-        }
-        let mut missions = [0_i64; fuel::MAXIMUM_MISSIONS];
-        for (index, cost) in missions.iter_mut().enumerate() {
-            *cost = game.field(array.data, index * 8)?;
-        }
-        let modifier = Modifiers::read(game)?.operands(
-            game,
-            AIR_FUEL_CONSUMPTION_FACTOR,
-            b"MODIFIER_AIR_FUEL_CONSUMPTION_FACTOR",
-        )?;
-        Ok(Self {
+    pub(in crate::native::game) fn read(game: &'a Game, state: usize, countries: Array) -> Self {
+        Self {
             game,
             state,
             countries,
-            links: game.array(state, cgame_state::COUNTRY_LINKS, 4)?,
-            modifier,
+            links: game.array(state, cgame_state::COUNTRY_LINKS, 4),
+            modifier: Modifiers::read(game).and_then(|modifiers| {
+                modifiers.operands(
+                    game,
+                    AIR_FUEL_CONSUMPTION_FACTOR,
+                    b"MODIFIER_AIR_FUEL_CONSUMPTION_FACTOR",
+                )
+            }),
             forecasts: HashMap::new(),
-            costs: Costs {
-                weight: game.field(weight, 0)?,
-                maximum: missions.iter().copied().fold(0, i64::max),
-                missions,
-            },
+            costs: OnceCell::new(),
+            weight: OnceCell::new(),
+            maximum: OnceCell::new(),
+        }
+    }
+
+    fn costs(&self) -> Result<Array> {
+        *self.costs.get_or_init(|| {
+            let costs = self.game.site(COSTS)?;
+            self.game.check(
+                costs + 24,
+                COSTS_TYPE,
+                "native mission fuel costs type mismatch",
+            )?;
+            self.game.array(costs, 0, 8)
         })
+    }
+
+    fn weight(&self) -> Result<i64> {
+        *self.weight.get_or_init(|| self.scalar(WEIGHT, WEIGHT_TYPE))
+    }
+
+    fn maximum_cost(&self) -> Result<i64> {
+        *self
+            .maximum
+            .get_or_init(|| fuel::maximum_mission_cost(self.game, self.costs()?))
     }
 
     fn scalar(&self, value: Rva, class: Rva) -> Result<i64> {
@@ -125,7 +118,7 @@ impl<'a> Fuel<'a> {
         inputs.ace_modifier = self.operand(
             ace + cace::MODIFIERS,
             AIR_FUEL_CONSUMPTION_FACTOR,
-            self.modifier,
+            self.modifier?,
         )?;
         inputs.ace_assigned_wing = game.field(ace, rosters::WING)?;
         inputs.ace_assigned_planes = game
@@ -140,7 +133,7 @@ impl<'a> Fuel<'a> {
             engine_native_parts::air_fuel_defines::FIXED_SCALE
         };
         let owner = game.pointer(ace, rosters::ACE_OWNER)?;
-        let slot = game.air_slot(self.links, game.field(owner, ccountry::ID)?)?;
+        let slot = game.air_slot(self.links?, game.field(owner, ccountry::ID)?)?;
         if game.air_country(self.countries, slot)? != owner {
             return Err("native carrier ace owner mismatch");
         }
@@ -165,12 +158,12 @@ impl<'a> Fuel<'a> {
         inputs.base_fuel = base;
         inputs.ace = wing.ace;
         let ace = self.ace_term(inputs)?;
-        let slot = self.game.air_slot(self.links, owner(wing))?;
+        let slot = self.game.air_slot(self.links?, owner(wing))?;
         let country = self.game.air_country(self.countries, slot)?;
         inputs.country_modifier = self.operand(
             country + COUNTRY_MODIFIERS,
             AIR_FUEL_CONSUMPTION_FACTOR,
-            self.modifier,
+            self.modifier?,
         )?;
         Ok(fuel::modified_base(
             base,
@@ -260,14 +253,10 @@ impl<'a> Fuel<'a> {
             THRESHOLDS_TYPE,
             "native training thresholds mismatch",
         )?;
-        let at = self
-            .game
-            .array(thresholds, 0, 8)?
-            .element(class as u32, 8)
-            .ok_or("native training threshold outside array")?;
-        inputs.capacity_threshold = self.game.field(at, 0)?;
+        let table = self.game.array(thresholds, 0, 8)?;
+        inputs.capacity_threshold = fuel::table_value(self.game, table, class)?;
         inputs.capacity_divisor = self.capacity(wing)?;
-        Ok(capacity_gate(
+        Ok(fuel::capacity_gate(
             inputs.planes,
             inputs.capacity_divisor,
             inputs.capacity_threshold,
@@ -297,12 +286,8 @@ impl<'a> Fuel<'a> {
         };
         inputs.reached = true;
         inputs.mission_selected = inputs.mission_first;
-        inputs.mission_cost = *self
-            .costs
-            .missions
-            .get(index)
-            .ok_or("native air fuel mission cost missing")?;
-        inputs.air_weight = self.costs.weight;
+        inputs.mission_cost = fuel::table_value(self.game, self.costs()?, index as i32)?;
+        inputs.air_weight = self.weight()?;
         let Recorded::Value(Some(mode)) = wing.fuel_context_mode else {
             return Err("native air fuel day and night mode unavailable");
         };
@@ -410,13 +395,13 @@ impl<'a> Fuel<'a> {
                     current = current
                         .zip(self.current(wing, modified))
                         .map(|(sum, term)| sum.wrapping_add(term));
-                    maximum = maximum.zip(modified).map(|(sum, base)| {
-                        sum.wrapping_add(fuel::maximum_term(
+                    maximum = maximum.zip(modified).and_then(|(sum, base)| {
+                        Some(sum.wrapping_add(fuel::maximum_term(
                             wing.planes,
                             base,
-                            self.costs.weight,
-                            self.costs.maximum,
-                        ))
+                            self.weight().ok()?,
+                            self.maximum_cost().ok()?,
+                        )))
                     });
                 }
                 pool.current_fuel_raw = current;

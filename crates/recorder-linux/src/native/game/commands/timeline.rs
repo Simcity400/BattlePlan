@@ -224,7 +224,10 @@ impl Timing {
             Update::Production(batch) => self.production.observe(*batch),
             Update::Fuel(batch) => self.fuel.observe(*batch),
             Update::Experience(reset) => self.experience.reset(reset),
-            Update::Operations(batch) => self.operations.observe(*batch),
+            Update::ScriptPass { hour, operations } => {
+                self.choices.watched_hour = Some(hour);
+                self.operations.observe(*operations);
+            }
             Update::Attrition(batch) => self.attrition.observe(*batch),
             Update::CombatLosses(batch) => self.attrition.combat(*batch),
             Update::Disband(result) => self.attrition.disband(result),

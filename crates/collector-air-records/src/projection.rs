@@ -85,7 +85,7 @@ mod tests {
             attributed_country: 9,
             damage: [2..2, 2..2],
             equipment: Ok(0..1),
-            ..own.clone()
+            ..own
         };
         let side = |record| Side {
             count: 1,

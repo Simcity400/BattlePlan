@@ -211,7 +211,9 @@ impl Journal {
             continuous,
             &mut self.operation_sequence,
         );
-        self.timing.choices.assemble(&mut snapshot, branch)?;
+        self.timing
+            .choices
+            .assemble(&mut snapshot, branch, continuous)?;
         self.timing
             .strikes
             .assemble(&mut snapshot, hour, continuous, &mut self.strike_sequence);
@@ -232,6 +234,11 @@ impl Journal {
         frame.tables[settlements] =
             TableInput::Sampled(self.timing.settlements(continuous || opening));
         frame.metrics.table_ns[settlements] = READ_TIME_NOT_RECORDED;
+        for rows in snapshot.shared_tables {
+            let index = rows.table().index();
+            frame.tables[index] = TableInput::SharedComplete(rows);
+            frame.metrics.table_ns[index] = READ_TIME_NOT_RECORDED;
+        }
         for (table, reason) in snapshot.unavailable {
             frame.tables[table.index()] = TableInput::Sampled(TableView::Unavailable {
                 reason: reason.into(),

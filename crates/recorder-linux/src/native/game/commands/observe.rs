@@ -429,7 +429,7 @@ pub(super) fn run(
             delivered += 1;
             if !detaching {
                 match child.capture(&mut context, events, marker) {
-                    Ok(true) => context.shared.hold_hour(),
+                    Ok(true) => context.shared.hold_hour(false),
                     Ok(false) => {}
                     Err(error) => failure = Some(error),
                 }

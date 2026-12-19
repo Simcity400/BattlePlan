@@ -187,6 +187,37 @@ fn game_score_country_counts_preserve_signed_values_and_fleet_occurrences() {
     assert_eq!(result.fleet_required, N * 3);
     assert_eq!(result.outcome, Outcome::Rows { len: N });
     assert!(countries[..N].iter().all(|row| row.navy_count.is_ok()));
+
+    let task_force_count = cfleet::TASK_FORCE_COUNT - size_of::<u64>();
+    let fleet_vtable = FLEET_B + 0x80;
+    let handle = (1_u64 << 32) | u64::from(cfleet::HANDLE_TYPE);
+    u64_at(&mut bytes, FLEET_A, fleet_vtable as u64);
+    u64_at(&mut bytes, FLEET_B, fleet_vtable as u64);
+    u64_at(&mut bytes, FLEET_A + cfleet::HANDLE, handle);
+    i32_at(&mut bytes, FLEET_A + task_force_count, -3);
+    let (row, required) = read_country(
+        &SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        },
+        Layout::Linux {
+            fleet_vtable: Some(fleet_vtable),
+            air_base_vtable: None,
+            task_force_count,
+        },
+        Country {
+            pointer: OBJECTS,
+            id: 1,
+            canonical_slot: 1,
+        },
+        Buffer::Growing(&mut fleets),
+    );
+    assert_eq!((row.army_count, row.land_count), (Ok(-1), Ok(1)));
+    assert_eq!((row.fleet_len, required), (3, 3));
+    assert_eq!(row.navy_count, Err("invalid referenced native game object"));
+    assert_eq!(fleets[0].task_forces, Ok(-3));
+    assert_eq!(fleets[1].task_forces, row.navy_count);
+    assert_eq!(fleets[2], fleets[0]);
 }
 
 #[test]

@@ -1441,6 +1441,7 @@ version = "0.1.0"
 dependencies = [
  "collector-air",
  "collector-air-histories",
+ "collector-air-records",
  "collector-air-sorties",
  "collector-certificates",
  "collector-extended-support",
@@ -1522,6 +1523,7 @@ dependencies = [
  "engine-air-history",
  "engine-allocation",
  "engine-executable",
+ "engine-native-air",
  "engine-native-intelligence",
  "engine-native-memory",
  "engine-native-naval",
@@ -5381,7 +5383,9 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-sites",
+ "game-air",
  "game-base",
+ "game-fuel",
  "test-unify",
 ]
 
@@ -5983,6 +5987,7 @@ version = "0.1.0"
 name = "game-fuel"
 version = "0.1.0"
 dependencies = [
+ "game-air",
  "game-base",
  "replay-data",
 ]
@@ -8503,6 +8508,7 @@ version = "0.1.0"
 dependencies = [
  "app-agent",
  "collector-air-records",
+ "collector-economy",
  "collector-fuel-awards",
  "collector-output",
  "collector-politics",
@@ -11228,6 +11234,7 @@ dependencies = [
  "dashboard-text",
  "engine-allocation",
  "engine-executable",
+ "game-air",
  "game-base",
  "job-priority",
  "map-display-data",

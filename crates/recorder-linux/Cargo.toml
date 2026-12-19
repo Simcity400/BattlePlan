@@ -27,6 +27,7 @@ replay-frame.workspace = true
 replay-journal = { workspace = true, features = ["recording"] }
 replay-recording.workspace = true
 collector-air-records.workspace = true
+collector-economy.workspace = true
 collector-fuel-awards.workspace = true
 collector-output.workspace = true
 collector-politics.workspace = true

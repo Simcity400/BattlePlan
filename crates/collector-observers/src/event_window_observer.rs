@@ -7,6 +7,7 @@ use engine_events::event_window_sites as native;
 use engine_native_memory::{Memory, msvc_string::Descriptor};
 use replay_data::event_feed_rows::{
     EventPresentation, EventWindows, OfferedOption, VerdictEntry, WindowKind, WindowVerdict,
+    resolved_picture,
 };
 use replay_data::rows::Recorded;
 use std::cell::Cell;
@@ -317,14 +318,12 @@ unsafe extern "system-unwind" fn presentation_tap(registers: &Registers, index: 
         1 => {
             let processed = frame_string(registers, native::PICTURE_RESOLVED_FROM_FRAME)
                 .map_or(Recorded::NotRecorded, |at| copy_string(&memory, at));
-            let picture = match processed {
-                Recorded::Value(key) if !key.is_empty() => Recorded::Value(key),
-                Recorded::Value(_) => registers
+            let picture = resolved_picture(processed, || {
+                registers
                     .rsp()
                     .checked_add(native::PICTURE_KEY_FROM_STACK)
-                    .map_or(Recorded::NotRecorded, |at| copy_string(&memory, at)),
-                Recorded::NotRecorded => Recorded::NotRecorded,
-            };
+                    .map_or(Recorded::NotRecorded, |at| copy_string(&memory, at))
+            });
             assembling(registers.r14, |assembly| assembly.picture = Some(picture));
         }
         2 | 3 => {
@@ -367,15 +366,11 @@ unsafe extern "system-unwind" fn presentation_tap(registers: &Registers, index: 
 }
 
 fn kind_of(memory: &impl Memory, event: usize) -> Result<WindowKind, &'static str> {
-    Ok(if field::<u8>(memory, event, cevent::NEWS_CHROME)? != 0 {
-        WindowKind::News
-    } else if field::<u8>(memory, event, cevent::LEADER_CHROME)? != 0 {
-        WindowKind::Leader
-    } else if field::<u8>(memory, event, cevent::OPERATIVE_CHROME)? != 0 {
-        WindowKind::Operative
-    } else {
-        WindowKind::Normal
-    })
+    Ok(WindowKind::from_chrome(
+        field::<u8>(memory, event, cevent::NEWS_CHROME)? != 0,
+        field::<u8>(memory, event, cevent::LEADER_CHROME)? != 0,
+        field::<u8>(memory, event, cevent::OPERATIVE_CHROME)? != 0,
+    ))
 }
 
 fn commit(memory: &impl Memory, registers: &Registers) {
@@ -405,11 +400,7 @@ fn commit(memory: &impl Memory, registers: &Registers) {
         } else {
             registers.rdx as u8
         };
-        let picture = match (kind, assembly.picture) {
-            (WindowKind::Normal | WindowKind::News, Some(Recorded::Value(key))) => Recorded::Value(Some(key)),
-            (WindowKind::Normal | WindowKind::News, Some(Recorded::NotRecorded)) => Recorded::NotRecorded,
-            _ => Recorded::Value(None),
-        };
+        let picture = kind.picture(assembly.picture);
         Ok::<_, &'static str>(EventPresentation {
             native_hour: engine_events::event_feed_sites::provenance::World::new(memory, base)
                 .and_then(|world| world.hour())

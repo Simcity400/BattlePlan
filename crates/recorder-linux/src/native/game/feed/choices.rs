@@ -4,7 +4,7 @@ use super::{
 };
 use engine_native::creference_registry::resolve_linux;
 use replay_data::event_feed_rows::random::{scope_counter, scope_seed, scoped_draw};
-use replay_data::event_feed_rows::{VerdictEntry, WindowVerdict};
+use replay_data::event_feed_rows::{EventPresentation, VerdictEntry, WindowVerdict};
 use std::io;
 
 const DECISION_ACTOR: usize = 0x24;
@@ -23,6 +23,7 @@ pub(in crate::native::game) struct Choice {
     pub(super) token: Vec<u8>,
     pub(super) scopes: Vec<Scope>,
     pub(super) verdict: Option<Result<WindowVerdict>>,
+    pub(super) presentation: Option<Result<Box<EventPresentation>>>,
 }
 
 impl Choice {
@@ -85,6 +86,7 @@ impl World<'_> {
             token,
             scopes: Vec::new(),
             verdict: None,
+            presentation: None,
         })
     }
 
@@ -127,12 +129,14 @@ impl World<'_> {
             token,
             scopes,
             verdict: None,
+            presentation: None,
         })
     }
 }
 
 #[derive(Default)]
 pub(in crate::native) struct Choices {
+    pub(in crate::native::game) watched_hour: Option<i32>,
     pending: Vec<Result<Choice>>,
     sequence: u64,
 }
@@ -146,6 +150,7 @@ impl Choices {
         &mut self,
         snapshot: &mut Snapshot,
         branch: u64,
+        continuous: bool,
     ) -> io::Result<()> {
         let row = snapshot
             .tables
@@ -158,6 +163,8 @@ impl Choices {
         let baseline = row.events.len();
         let mut verdicts = Vec::new();
         let mut withheld = None;
+        let mut presentations = Vec::new();
+        let mut presentation_failure = None;
         let ready = self
             .pending
             .iter()
@@ -167,6 +174,13 @@ impl Choices {
             match choice {
                 Ok(choice) => {
                     let event = choice.event;
+                    match choice.presentation {
+                        Some(Ok(presentation)) => presentations.push(*presentation),
+                        Some(Err(reason)) => {
+                            presentation_failure.get_or_insert(reason);
+                        }
+                        None => {}
+                    }
                     if let Some(verdict) = choice.verdict {
                         match verdict {
                             Ok(value) => verdicts.push((row.events.len() - baseline, value)),
@@ -200,8 +214,23 @@ impl Choices {
             event.generation = branch;
             event.sequence = self.sequence;
         }
+        let watched = self.watched_hour.take() == Some(row.read_hour) && continuous;
+        let observed_pass = watched && row.failure.is_none() && withheld.is_none();
         if let Recorded::Value(windows) = &mut row.windows {
-            if !verdicts.is_empty() {
+            if watched || !presentations.is_empty() || presentation_failure.is_some() {
+                let reason = presentation_failure.unwrap_or(
+                    "Native window capture covers synchronous requests during observed script passes only",
+                );
+                windows.presentations = presentations;
+                windows.presentations_unrecorded = Some(reason.as_bytes().to_vec());
+            }
+            if !verdicts.is_empty() || observed_pass {
+                if let Some(reason) = withheld {
+                    eprintln!(
+                        "Native event window decision unavailable at hour {}: {reason}",
+                        row.read_hour
+                    );
+                }
                 windows.verdicts = Ok(verdicts
                     .into_iter()
                     .map(|(index, verdict)| VerdictEntry {
