@@ -223,6 +223,9 @@ def release_link(args, environ):
         return args
     if any(key in environ for key in ("CARGO_BUILD_TARGET", "CARGO_PROFILE_RELEASE_DEBUG", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER")):
         return args
+    toolchain = environ.get("RUSTUP_TOOLCHAIN", "").lower()
+    if "-windows-" in toolchain and not toolchain.endswith("-windows-msvc"):
+        return args
     linker = Path(__file__).resolve().parent / "local" / "link-release.cmd"
     if not linker.is_file():
         return args

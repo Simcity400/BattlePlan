@@ -434,6 +434,9 @@ class Routing(unittest.TestCase):
                 self.assertEqual(cargo.release_link(other, {}), other)
         for key in ("CARGO_BUILD_TARGET", "CARGO_PROFILE_RELEASE_DEBUG", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"):
             self.assertEqual(cargo.release_link(local, {key: "custom"}), local)
+        for target in ("gnu", "gnullvm"):
+            self.assertEqual(cargo.release_link(local, {"RUSTUP_TOOLCHAIN": f"1.100.1-x86_64-pc-windows-{target}"}), local)
+        self.assertEqual(cargo.release_link(local, {"RUSTUP_TOOLCHAIN": "stable-x86_64-pc-windows-msvc"}), routed)
 
     def test_incremental_link_replaces_only_changed_objects_and_recovers_after_an_interruption(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
