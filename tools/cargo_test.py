@@ -452,6 +452,9 @@ class Routing(unittest.TestCase):
             return link_release.prepare([str(archive)], folder)
 
         self.assertEqual(update(b"old")[0], str(archive))
+        self.assertEqual(update(b"merge")[0], str(archive))
+        self.assertEqual(link_release.prepare([str(archive)], folder)[0], str(archive))
+        self.assertEqual(update(b"first edit")[0], str(archive))
         first, second = [folder / name for name in update(b"edited")[:2]]
         self.assertEqual(first.read_bytes(), b"first")
         self.assertEqual(second.read_bytes(), b"edited")
@@ -464,6 +467,7 @@ class Routing(unittest.TestCase):
         (folder / "inputs.json").replace(folder / "inputs.pending")
         second.write_bytes(b"incomplete")
         self.assertEqual(link_release.prepare([str(archive)], folder)[0], str(archive))
+        self.assertEqual(update(b"retrying")[0], str(archive))
         self.assertEqual(update(b"fixed")[:2], [first.name, second.name])
         self.assertEqual(second.read_bytes(), b"fixed")
         self.assertEqual(update(b"native", b"external.o")[0], str(archive))

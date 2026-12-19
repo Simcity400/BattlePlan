@@ -51,16 +51,20 @@ def write_changed(path, data):
 
 
 def expand(archive, folder, previous, current):
+    """Unpack libraries edited on successive links. A branch switch can rebuild most of the workspace once."""
     info = archive.stat()
     stamp = [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
     name = archive.stem
     cached = previous.get(name)
-    if cached is None:
+    changed = cached is not None and cached["stamp"] != stamp
+    if cached is None or "changed" not in cached:
         count = 0
-    elif cached["stamp"] == stamp:
+    elif not changed:
         count = cached["count"]
         if not isinstance(count, int) or count < 0:
             raise ValueError("invalid object count")
+    elif not cached["count"] and not cached["changed"]:
+        count = 0
     else:
         try:
             objects = list(rust_objects(archive))
@@ -69,7 +73,7 @@ def expand(archive, folder, previous, current):
         count = len(objects)
         for index, data in enumerate(objects):
             write_changed(folder / f"{name}-{index}.obj", data)
-    current[name] = {"stamp": stamp, "count": count}
+    current[name] = {"stamp": stamp, "count": count, "changed": changed}
     if not count:
         return [archive]
     return [f"{name}-{index}.obj" for index in range(count)]
