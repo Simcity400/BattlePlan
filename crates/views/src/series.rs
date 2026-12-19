@@ -53,8 +53,8 @@ pub enum Axis {
 
 pub const LABELS: crate::Read = crate::Read { dataset: &dataset::countries::COUNTRIES, params: &[] };
 pub const HOLDERS: crate::Read = crate::Read { dataset: &dataset::holders::HOLDERS, params: &[] };
-pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES];
-pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY];
+pub const OPTIONS: &[crate::OptionSpec] = &[TOP, FOLLOW, COUNTRIES, crate::chart::HIDDEN];
+pub const PART_OPTIONS: &[crate::OptionSpec] = &[COUNTRY, crate::chart::HIDDEN];
 
 fn paired_label(names: &Descriptor, part: u32) -> Option<String> {
     names.columns.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|c| if c.label.is_empty() { c.key.to_owned() } else { c.label.to_owned() })
@@ -494,7 +494,7 @@ pub fn mix(look: &MixLook, options: &Options, state: &State, beside: &Beside<'_>
         MixForm::Shares => BarsBuilder::shares(hour, look.measure, look.format.clone(), &specs),
         MixForm::Stacked => BarsBuilder::stacked(hour, look.measure, look.format.clone(), &specs),
     };
-    b.sorted(Direction::Descending).ranked().empty(&nothing_of(look.measure));
+    b.sorted(Direction::Descending).ranked().empty(&nothing_of(look.measure)).hidden(options.rows(crate::chart::HIDDEN.name));
     if chosen.is_empty()
         && let Some(top) = options.count(TOP.name)
     {

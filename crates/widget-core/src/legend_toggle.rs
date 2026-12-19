@@ -9,11 +9,8 @@ use crate::paint::LegendEntry;
 
 pub use widget_data::legend_toggle::*;
 
-pub fn intent(hidden: &[Arc<str>], ids: &[Arc<str>], id: &str) -> Option<Intent> {
-    if id == MORE_ID {
-        return None;
-    }
-    toggled(hidden, ids, id).map(|keys| Intent::Rows { option: OPTION.into(), keys })
+pub fn intent(hidden: &[Arc<str>], id: &str) -> Intent {
+    Intent::Rows { option: OPTION.into(), keys: toggled(hidden, id) }
 }
 
 pub fn node(key: Key, rect: Rect, label: &str, id: &str, hidden: bool) -> Node {
@@ -35,10 +32,6 @@ pub fn spoken(e: &LegendEntry) -> String {
     }
     let names = e.folded.iter().map(|row| row.label.as_str()).collect::<Vec<_>>();
     format!("{}: {}", e.label, names.join(", "))
-}
-
-pub fn ids(entries: &[LegendEntry]) -> Vec<Arc<str>> {
-    entries.iter().flat_map(|e| e.id.iter().chain(&e.folded_ids)).filter(|id| !is_more(id)).cloned().collect()
 }
 
 pub fn targets<T: Hash + Clone>(out: &mut Out<T>, key: Key, entries: &[LegendEntry], places: &[Rect], target: impl Fn(Arc<str>) -> T) {

@@ -841,7 +841,7 @@ pub fn layout(model: &TimelineModel, next: Option<&TimelineModel>, state: &Timel
     };
     let (named, alone, paired) = names_beside_flags(model, &lines, &geo, cx);
     let geo = Geometry { names: (named, paired), alone, ..geo.fitted(extent, cx) };
-    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series && p.layout.alike == alike).map(|p| Prior { model: p.model, layout: p.layout });
+    let mut prior = previous.filter(|p| p.body == body && p.layout.geo == geo && p.layout.series == series && p.layout.alike == alike && p.model.spec.0.hidden == model.spec.0.hidden).map(|p| Prior { model: p.model, layout: p.layout });
     let room = Room { width: geo.plot.1 - geo.plot.0, pad: cx.styles.timeline.event_size };
     let window = shown(model, state.zoom.as_ref(), room);
     let next_window = next.map(|n| shown(n, state.zoom.as_ref(), room));
@@ -1368,7 +1368,7 @@ fn place_runs(c: &Context<'_, '_>, line: &Line, lane: &LaneFacts<'_>, prior: Opt
         p.cache = caches;
         return;
     };
-    let items = items(&facts_list, scale, m_end(c));
+    let items = items(m, &facts_list, scale, m_end(c));
     let (done, live): (Vec<&Item<'_>>, Vec<&Item<'_>>) = items.iter().partition(|it| !it.open);
     let mut reach = i32::MIN;
     let mut before_end = Vec::with_capacity(items.len());
@@ -1534,7 +1534,7 @@ fn run_art(c: &Context<'_, '_>, line: &Line, it: &Item<'_>) -> Option<RunArt> {
 fn run_point(c: &Context<'_, '_>, line: &Line, lane: &RowKey, it: &Item<'_>) -> Option<RunPoint> {
     let cx = c.cx;
     let st = &cx.styles.timeline;
-    let first = it.facts.first().filter(|f| !hidden_paint(c.model, f.paint))?;
+    let first = it.facts.first()?;
     let mid = f32::midpoint(0.0, line.height);
     let half = st.event_size * std::f32::consts::FRAC_1_SQRT_2;
     let (fill, edge) = match drawn(c.series, first.paint) {
@@ -1621,9 +1621,12 @@ fn continues(c: &Context<'_, '_>, it: &Item<'_>) -> bool {
     c.next.is_none_or(|n| it.facts.first().is_some_and(|f| n.runs.row(f.key).and_then(|r| facts::run(n, r)).is_some_and(|g| facts::same_run(f, &g) && (g.end.is_none() || g.end == Some(n.hour)))))
 }
 
-fn items<'a>(runs: &[RunFacts<'a>], scale: Scale, now: i32) -> Vec<Item<'a>> {
+fn items<'a>(model: &TimelineModel, runs: &[RunFacts<'a>], scale: Scale, now: i32) -> Vec<Item<'a>> {
     let mut out: Vec<Item<'a>> = Vec::new();
     for (k, f) in runs.iter().enumerate() {
+        if hidden_paint(model, f.paint) {
+            continue;
+        }
         let end = f.end.map_or(now, |e| e.saturating_add(1));
         if let Some(prev) = out.last_mut()
             && !prev.open
@@ -1782,9 +1785,6 @@ fn item_marks(c: &Context<'_, '_>, scale: Scale, line: &Line, lane: &LaneFacts<'
     let y0 = (mid - f32::midpoint(bar_h, 0.0)).round();
     let y1 = y0 + bar_h;
     let first = it.facts.first().expect("an item holds a run");
-    if hidden_paint(c.model, first.paint) {
-        return;
-    }
     let last = it.facts.last().expect("an item holds a run");
     let subject: Arc<str> = Arc::from(lane.key.as_str());
     let ink = tone_ink(c, lane.kind, it, first);
@@ -1966,7 +1966,7 @@ fn edge_marks(c: &Context<'_, '_>, line: &Line, live: &[&Item<'_>]) -> Vec<Mark>
         if it.shape != Shape::Bar {
             continue;
         }
-        if !continues(c, it) || hidden_paint(c.model, it.facts.first().and_then(|f| f.paint)) {
+        if !continues(c, it) {
             continue;
         }
         let base = ink_of(drawn(c.series, it.facts.first().and_then(|f| f.paint)), cx);

@@ -5,7 +5,7 @@ use widget_core::ctx::{Ctx, baseline};
 use widget_core::states::{Nothing, nothing};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::paint::{LegendEntry, hatch, legend};
+use widget_core::paint::{LegendEntry, hatch, legend_at};
 use widget_core::out::Eased;
 use widget_core::{Drawn, Fade, Leader, Out, Projection, Shown, Stack, StackItem, Window};
 
@@ -401,7 +401,7 @@ fn readout(l: &ChartLayout, r: &crate::layout::Readout, cx: &Ctx<'_>, out: &mut 
 }
 
 pub(crate) fn says_nothing(l: &ChartLayout) -> bool {
-    l.panels.is_none() && l.lines.is_empty() && l.gaps.is_empty()
+    l.panels.is_none() && l.legend.is_none() && l.lines.is_empty() && l.gaps.is_empty()
 }
 
 fn area(l: &ChartLayout, out: &mut Out<ChartTarget>, target: ChartTarget, rect: Rect) {
@@ -829,18 +829,11 @@ fn label_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<Chart
 
 fn legend_entries(out: &mut Out<ChartTarget>, ns: &'static str, rect: Rect, entries: &[LegendEntry], placed: &[(ChartTarget, Rect)], at: widget_core::legend_at::LegendAt, cx: &Ctx<'_>) {
     let key = Key::of((ns, "legend"));
-    let reach = Reach::EXACT.at_least(cx.styles.legend.row_height);
-    for (i, ((target, r), entry)) in placed.iter().zip(entries).enumerate() {
-        out.owned(target.clone(), reach, |out| legend(out, key.child(i), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx));
+    legend_at(out, key, rect, entries, None, at, cx);
+    for ((target, r), entry) in placed.iter().zip(entries) {
+        out.area(target.clone(), *r);
         if let Some(id) = &entry.id {
             out.node(widget_core::legend_toggle::node(key.child(("toggle", &**id)), *r, &widget_core::legend_toggle::spoken(entry), id, entry.hidden));
-        }
-    }
-    let said = &entries[placed.len().min(entries.len())..];
-    if !said.is_empty() {
-        let at = widget_core::paint::legend_places(entries, rect, None, at, cx);
-        for (i, (entry, r)) in said.iter().zip(&at[placed.len().min(at.len())..]).enumerate() {
-            legend(out, key.child(("said", i)), Rect::new(r.x0, r.y0, rect.x1, r.y1), std::slice::from_ref(entry), None, cx);
         }
     }
 }
@@ -1307,7 +1300,7 @@ struct Columns {
 
 fn stacked_lines(model: &TimeChartModel) -> Vec<(usize, Trace<'_>)> {
     model
-        .keys()
+        .visible_keys()
         .enumerate()
         .filter(|(_, k)| model.role(k) != crate::model::Role::Ceiling)
         .filter_map(|(i, k)| Some((i, model.trace(k)?)))

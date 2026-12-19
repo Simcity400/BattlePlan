@@ -50,10 +50,7 @@ impl Family for Bars {
                     sort = layout::sort_after_click(&model.spec.0, &BarsState { list: state.list.clone(), sort, legend_open, expanded: state.expanded }, head);
                 }
                 ListEvent::Activate(BarTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
-                ListEvent::Activate(BarTarget::Legend(id)) => {
-                    let ids = layout.legend.as_ref().map(|(_, entries)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
-                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
-                }
+                ListEvent::Activate(BarTarget::Legend(id)) => intents.push(widget_core::legend_toggle::intent(&model.spec.0.hidden, &id)),
                 ListEvent::Activate(BarTarget::Part(_, part)) if drill_of(model, &part).is_some() => {
                     if let Some(into) = drill_of(model, &part) {
                         intents.push(Intent::Drill(into.clone()));
@@ -97,8 +94,8 @@ impl Family for Bars {
         layout.legend_stops.clone()
     }
 
-    fn empty(_: &BarsModel, layout: &BarsLayout) -> bool {
-        layout.visible.is_empty()
+    fn empty(model: &BarsModel, layout: &BarsLayout) -> bool {
+        layout.visible.is_empty() && (model.spec.0.hidden.is_empty() || layout.legend.is_none())
     }
 
     fn drillable(model: &BarsModel) -> Option<&widget_core::Drillable> {

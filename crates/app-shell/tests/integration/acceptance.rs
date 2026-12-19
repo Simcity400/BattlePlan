@@ -1296,6 +1296,71 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
 }
 
 #[test]
+fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment() {
+    app_shell::install();
+    let run = Run::new("legend-toggle");
+    let recording = run.dir.join("score.battleplan");
+    common::rich::recording(&recording, b"legend-toggle");
+    let recording = recording.to_str().unwrap();
+    pages_file(&run, &custom_page(vec![
+        place_view("game-score", "lines", 1, fixture::cell(0)),
+        place_view("factories", "country", 2, fixture::cell(1)),
+    ]));
+
+    fn nodes(snapshot: &Value, placement: u64) -> &[Value] {
+        widget(snapshot, placement)["semantics"].as_array().unwrap()
+    }
+
+    fn series(snapshot: &Value) -> Vec<&str> {
+        nodes(snapshot, 1).iter().filter(|node| node["role"] == "Series").map(|node| node["name"].as_str().unwrap()).collect()
+    }
+
+    fn legends(snapshot: &Value, placement: u64) -> Vec<&Value> {
+        nodes(snapshot, placement).iter().filter(|node| node["role"] == "Button" && matches!(node["value"].as_str(), Some("Shown" | "Hidden"))).collect()
+    }
+
+    fn click(entry: &Value) -> Vec<Value> {
+        let [left, top, right, _]: [f64; 4] = serde_json::from_value(entry["shown"].clone()).unwrap();
+        // The padding belongs to the button too.
+        vec![json!({ "click": { "x": left.midpoint(right), "y": top + 1.0 } }), json!("settle"), frames(5)]
+    }
+
+    let start = || [opened(recording), vec![frames(3), json!("settle"), frames(3)]];
+    let probe = run.play(script(start()), &[]);
+    assert_eq!(series(&probe), ["Zedland", "Bexmark"]);
+    let entries = legends(&probe, 1);
+    let parts = legends(&probe, 2);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(entries.len(), 2);
+    let steps = script(start().into_iter().chain([
+        click(entries[0]),
+        click(parts[0]),
+        vec![json!({ "snapshot": run.path("hidden.json") })],
+        click(entries[1]),
+        vec![json!({ "snapshot": run.path("all-hidden.json") })],
+        click(entries[1]),
+        click(entries[0]),
+        click(parts[0]),
+    ]));
+    let restored = run.play(steps, &[]);
+    let hidden = run.snapshot("hidden.json");
+    let all_hidden = run.snapshot("all-hidden.json");
+    assert_eq!(series(&hidden), ["Bexmark"]);
+    assert!(series(&all_hidden).is_empty());
+    assert_eq!(legends(&hidden, 2)[0]["value"], "Hidden");
+    assert_eq!(legends(&hidden, 2)[1]["value"], "Shown");
+    assert_eq!(legends(&all_hidden, 1).len(), entries.len());
+    for (entry, original) in legends(&all_hidden, 1).iter().zip(entries) {
+        assert_eq!(entry["value"], "Hidden");
+        assert_eq!(entry["name"], original["name"]);
+        assert_eq!(entry["shown"], original["shown"]);
+    }
+    assert_eq!(series(&restored), series(&probe));
+    assert_eq!(legends(&restored, 1), legends(&probe, 1));
+    assert_eq!(legends(&restored, 2), parts);
+}
+
+#[test]
 fn a_line_charts_hover_keeps_one_row_order_wherever_the_pointer_is() {
     use replay_data::rows::{CountryFactoriesRow, TableId, TableRows};
     use replay_frame::frame::TableView;

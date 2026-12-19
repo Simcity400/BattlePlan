@@ -211,7 +211,6 @@ pub struct LegendEntry {
     pub art: Option<crate::Art>,
     pub flag_name: Option<String>,
     pub folded: Vec<crate::TipRow>,
-    pub folded_ids: Vec<Arc<str>>,
 }
 
 impl LegendEntry {
@@ -287,8 +286,7 @@ pub fn legend_tip(entries: &[LegendEntry], id: &str, anchor: Rect) -> Option<cra
         return more_tip(entries, anchor);
     }
     let entry = entries.iter().find(|e| e.id.as_deref() == Some(id))?;
-    let shown = |e: &&LegendEntry| !e.hidden && e.id.as_deref().is_some_and(|other| other != id && !crate::legend_toggle::is_more(other));
-    let click = if entry.hidden { crate::tooltip::Click::Show } else if entries.iter().any(|e| shown(&e)) || entries.iter().any(|e| !e.folded_ids.is_empty()) { crate::tooltip::Click::Hide } else { return None };
+    let click = if entry.hidden { crate::tooltip::Click::Show } else { crate::tooltip::Click::Hide };
     Some(crate::Tooltip { click: Some(click), ..crate::Tooltip::new(String::new(), None, Vec::new(), anchor) })
 }
 
@@ -333,7 +331,12 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         return entries;
     }
     let mut rank: Vec<usize> = (0..n).collect();
-    rank.sort_by(|&a, &b| entries[b].size.unwrap_or(f64::NEG_INFINITY).total_cmp(&entries[a].size.unwrap_or(f64::NEG_INFINITY)));
+    // Bars and flows zero filtered values. Keep their restore buttons above the fold.
+    let priority = |e: &LegendEntry| match e.size {
+        Some(0.0) if e.hidden => f64::INFINITY,
+        size => size.unwrap_or(f64::NEG_INFINITY),
+    };
+    rank.sort_by(|&a, &b| priority(&entries[b]).total_cmp(&priority(&entries[a])));
     let with_more = |shown: usize| {
         let mut kept = vec![false; n];
         rank[..shown].iter().for_each(|&i| kept[i] = true);
@@ -374,8 +377,7 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
         let entry = &entries[i];
         legend_row(crate::legend_toggle::spoken(entry), Some(entry.sample(cx)), entry.art.clone())
     });
-    let folded_ids = hidden.iter().filter_map(|&i| entries[i].id.clone()).collect();
-    kept.push(LegendEntry { folded_ids, ..legend_more(hidden.len(), rows, named, cx) });
+    kept.push(legend_more(hidden.len(), rows, named, cx));
     kept
 }
 

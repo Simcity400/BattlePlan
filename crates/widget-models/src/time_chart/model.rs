@@ -348,6 +348,11 @@ impl TimeChartModel {
         self.series.lines().iter().map(|l| &l.key)
     }
 
+    // Keep readings for hidden lines so their legend values, colours and ranks stay stable.
+    pub fn visible_keys(&self) -> impl Iterator<Item = &RowKey> + Clone {
+        self.keys().filter(|key| !self.hidden(key))
+    }
+
     pub fn listed(&self) -> impl Iterator<Item = &RowKey> + Clone {
         self.looks.rows().iter().map(|r| &r.key)
     }
@@ -402,7 +407,7 @@ impl TimeChartModel {
         let gone = |flag: u8| Summary { flags: flag | breaks, ..Summary::EMPTY };
         let mut span = None;
         let mut col = Vec::with_capacity(self.keys().len());
-        for key in self.keys() {
+        for key in self.visible_keys() {
             if self.spec().form != Form::Lines && self.role(key) == Role::Ceiling {
                 continue;
             }
@@ -1632,13 +1637,8 @@ impl TimeChartBuilder {
         let mut all: Vec<(i32, usize, Value)> = Vec::new();
         let mut given: Vec<(RowKey, i32, Value)> = Vec::new();
         let mut windows = self.windows;
-        let hidden = self.spec.hidden.clone();
-        let mut li = 0;
         for (at, (key, readings)) in self.lines.into_iter().enumerate() {
             let window = windows.remove(&at);
-            if widget_data::legend_toggle::is_hidden(&hidden, key.as_str()) {
-                continue;
-            }
             match window {
                 Some((shift, first, sums, exact, enter)) => series.add_window(key.clone(), shift, first, sums, exact, enter.as_ref().map(|(h, v)| (*h, v))).map_err(BuildError::Series)?,
                 None => series.add_line(key.clone()).map_err(BuildError::Series)?,
@@ -1649,8 +1649,7 @@ impl TimeChartBuilder {
                 return Err(BuildError::TwoReadingsAtOneHour { key, hour: w[0].0 });
             }
             given.extend(readings.iter().map(|(h, v)| (key.clone(), *h, v.clone())));
-            all.extend(readings.into_iter().map(|(h, v)| (h, li, v)));
-            li += 1;
+            all.extend(readings.into_iter().map(|(h, v)| (h, at, v)));
         }
         invariants(&self.looks, &self.markers, &gaps, &marker_gaps, &Series::new(self.origin, self.hour).map_err(BuildError::Series)?, &self.spec.format, false, &given)?;
         all.sort_by_key(|(h, li, _)| (*h, *li));
@@ -1700,8 +1699,7 @@ impl ChartStep<'_> {
     }
 
     pub fn order(&mut self, keys: Vec<RowKey>) -> &mut Self {
-        let hidden = &self.model.spec().hidden;
-        self.series.order(keys.into_iter().filter(|k| !widget_data::legend_toggle::is_hidden(hidden, k.as_str())).collect());
+        self.series.order(keys);
         self
     }
 
@@ -1834,8 +1832,6 @@ impl ChartStep<'_> {
             shares(&model.series, &self.readings, false)?;
         }
         outside(&bands, &self.readings)?;
-        let hidden = &model.spec().hidden;
-        self.readings.retain(|(key, ..)| !widget_data::legend_toggle::is_hidden(hidden, key.as_str()));
         hourly_in_held(&model.spec().partly, &self.readings)?;
         self.readings.sort_by_key(|p| p.1);
         for (key, hour, value) in &self.readings {

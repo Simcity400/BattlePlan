@@ -340,7 +340,7 @@ fn alpha(c: Color, opacity: f32) -> Color {
 
 fn lens(state: &FlowState) -> Option<&FlowTarget> {
     let l = &state.list;
-    l.hover.as_ref().or(if l.keyboard { l.focus.as_ref() } else { None })
+    l.hover.as_ref().filter(|target| !matches!(target, FlowTarget::Legend(_))).or_else(|| focused(state))
 }
 
 fn focused<'a>(state: &'a FlowState) -> Option<&'a FlowTarget> {
@@ -894,7 +894,7 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], al
         entries.push(LegendEntry::new(crate::facts::UNACCOUNTED, ground));
     }
     let keyed = |e: &LegendEntry| e.label != crate::facts::UNACCOUNTED && (e.hidden || e.size != Some(0.0));
-    if entries.iter().filter(|e| keyed(e)).count() == 1 {
+    if spec.hidden.is_empty() && entries.iter().filter(|e| keyed(e)).count() == 1 {
         entries.retain(|e| !keyed(e));
     }
     entries

@@ -213,6 +213,21 @@ fn compared(golden: &str, now: &str) -> (BTreeSet<String>, Vec<String>) {
 }
 
 #[test]
+fn every_time_chart_accepts_its_legend_selection() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+
+    let given = BTreeMap::from([(views::chart::HIDDEN.name.to_owned(), OptionValue::Rows(vec!["first".to_owned()]))]);
+    for entry in &catalogue::build().views {
+        let Some(view) = catalogue::find(&entry.view) else { continue };
+        if view.family == views::Family::TimeChart {
+            let options = catalogue::options(view, &given).unwrap();
+            assert_eq!(options.rows(views::chart::HIDDEN.name), &[std::sync::Arc::from("first")], "{}", name(&entry.view));
+        }
+    }
+}
+
+#[test]
 fn the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_bars::{Bars, BarsBuilder, Mark, Who};

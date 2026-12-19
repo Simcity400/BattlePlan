@@ -1230,7 +1230,8 @@ impl<F: Family> Panel<F> {
             return None;
         }
         let target = F::pointed(model, &self.state, layout)?;
-        let tip = Tooltip { click: self.click, inside, ..F::tooltip(model, layout, &target, self.posed(&target))? };
+        let tip = F::tooltip(model, layout, &target, self.posed(&target))?;
+        let tip = Tooltip { click: self.click.or(tip.click), inside, ..tip };
         (tip.adds() || tip.click.is_some()).then_some(tip)
     }
 

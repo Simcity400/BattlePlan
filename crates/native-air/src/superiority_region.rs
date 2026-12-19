@@ -39,7 +39,7 @@ pub const READS: &[Read] = &[
     Read { dataset: &THEATRE_REGIONS, params: &[] },
 ];
 const VIEWPOINT_COUNTRY: OptionSpec = OptionSpec { kind: COUNTRY.kind.shown_when(views::When::equal(MODE.name, "viewpoint")), ..COUNTRY };
-pub const OPTIONS: &[OptionSpec] = &[MODE, SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, ORDER, VIEWPOINT_COUNTRY];
+pub const OPTIONS: &[OptionSpec] = &[MODE, SIDES_OPTION, THEATRES_OPTION, PICKED_REGIONS, ORDER, VIEWPOINT_COUNTRY, views::chart::HIDDEN];
 
 pub(crate) fn strategic_name(beside: &Beside<'_>, region: u32) -> Option<TextValue> {
     match beside.of(&STRATEGIC_REGIONS) {
@@ -310,7 +310,7 @@ fn project_viewpoint(options: &Options, state: &State, population: &Population, 
     let enemy_paint = if friendly_paint == Paint::Series(1) { Paint::Series(2) } else { Paint::Series(1) };
     let parts = [PartSpec::new(PART_FRIENDLY, viewer.label, friendly_paint), PartSpec::new(PART_ENEMY, ENEMIES, enemy_paint)];
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &parts);
-    b.unit("Air Score").empty(NO_AIR_REGIONS);
+    b.unit("Air Score").empty(NO_AIR_REGIONS).hidden(options.rows(views::chart::HIDDEN.name));
     b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(why) = &population.refused {
         b.unranked(why.as_str());
@@ -561,7 +561,7 @@ fn project_sides(options: &Options, beside: &Beside<'_>, hour: i32, theatres: Op
     });
 
     let mut b = BarsBuilder::shares(hour, "Air superiority score", Format::Number(NumberFormat::new(2)), &part_specs);
-    b.unit("Air Score").empty(NO_AIR_REGIONS);
+    b.unit("Air Score").empty(NO_AIR_REGIONS).hidden(options.rows(views::chart::HIDDEN.name));
     b.readout_header(SUPERIORITY_HEAD).noted().foot(scope(options, beside, entries.len()));
     if let Some(gone) = &kept.gone {
         b.warn(gone);

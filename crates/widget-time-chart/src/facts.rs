@@ -205,7 +205,7 @@ pub fn data_extent(model: &TimeChartModel, form: Form, window: (f32, f32), shift
     let ((w0, w1), (b0, b1), head) = measured(model, window, shift)?;
     let headf = head as f32;
     let (lo, hi) = (b0 << shift, ((b1 + 1) << shift).min(covered));
-    let lines: Vec<(&RowKey, Trace<'_>)> = model.keys().filter(|k| model.role(k) != Role::Part).filter_map(|k| Some((k, model.trace(k)?))).collect();
+    let lines: Vec<(&RowKey, Trace<'_>)> = model.visible_keys().filter(|k| model.role(k) != Role::Part).filter_map(|k| Some((k, model.trace(k)?))).collect();
     let ranges: Vec<Summary> = lines.iter().map(|(_, t)| t.range(lo, hi, shift)).collect();
     let valued = || ranges.iter().filter(|r| r.has_value());
     match form {
@@ -284,7 +284,7 @@ pub fn positive_extent(model: &TimeChartModel, window: (f32, f32), shift: u32) -
     let count = usize::try_from(last - first + 1).unwrap_or(0);
     let mut sums = Vec::with_capacity(count);
     let mut ext: Option<(f64, f64)> = None;
-    for key in model.keys().filter(|k| model.role(k) != Role::Part) {
+    for key in model.visible_keys().filter(|k| model.role(k) != Role::Part) {
         let Some(trace) = model.trace(key) else { continue };
         sums.clear();
         trace.buckets(shift, first, count, &mut sums);
@@ -390,9 +390,9 @@ pub fn glides(model: &TimeChartModel, next: &TimeChartModel, key: &RowKey) -> bo
 }
 
 pub fn bands_at(model: &TimeChartModel, share: bool, hour: i32, drawn: bool) -> Vec<Option<(f32, f32)>> {
-    let none = vec![None; model.keys().filter(|k| model.role(k) != Role::Part).count()];
+    let none = vec![None; model.visible_keys().filter(|k| model.role(k) != Role::Part).count()];
     let mut values: Vec<Option<f64>> = Vec::with_capacity(none.len());
-    for key in model.keys().filter(|k| model.role(k) != Role::Part) {
+    for key in model.visible_keys().filter(|k| model.role(k) != Role::Part) {
         if model.role(key) == Role::Ceiling {
             values.push(None);
             continue;
@@ -428,9 +428,9 @@ pub fn bands_at(model: &TimeChartModel, share: bool, hour: i32, drawn: bool) -> 
         .collect()
 }
 
-pub fn stacked_now(model: &TimeChartModel) -> Option<Vec<(RowKey, Fixed)>> {
+fn stacked_now<'a>(model: &TimeChartModel, keys: impl Iterator<Item = &'a RowKey>) -> Option<Vec<(RowKey, Fixed)>> {
     let mut out = Vec::new();
-    for key in model.keys().filter(|k| !matches!(model.role(k), Role::Part | Role::Ceiling)) {
+    for key in keys.filter(|k| !matches!(model.role(k), Role::Part | Role::Ceiling)) {
         match model.answer(key, model.hour()) {
             Some(Answer::At { value, .. }) => out.push((key.clone(), value.exact()?)),
             Some(Answer::Absent { .. }) | None => {}
@@ -442,12 +442,12 @@ pub fn stacked_now(model: &TimeChartModel) -> Option<Vec<(RowKey, Fixed)>> {
 
 pub fn stack_total(model: &TimeChartModel) -> Value {
     let unread = || Value::NotRecorded(Reason::new(STACK_UNREAD).expect("fixed reason"));
-    let Some(values) = stacked_now(model) else { return unread() };
+    let Some(values) = stacked_now(model, model.visible_keys()) else { return unread() };
     values.iter().try_fold(Fixed::ZERO, |sum, (_, v)| sum.checked_add(*v).ok()).map_or_else(unread, Value::known)
 }
 
-pub fn share_texts(model: &TimeChartModel) -> Vec<(RowKey, String)> {
-    let Some(values) = stacked_now(model) else { return Vec::new() };
+pub fn share_texts<'a>(model: &TimeChartModel, keys: impl Iterator<Item = &'a RowKey>) -> Vec<(RowKey, String)> {
+    let Some(values) = stacked_now(model, keys) else { return Vec::new() };
     if values.iter().any(|(_, v)| v.is_negative()) {
         return Vec::new();
     }

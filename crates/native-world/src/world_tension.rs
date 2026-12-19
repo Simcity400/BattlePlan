@@ -301,7 +301,7 @@ const HISTORY_READS: &[Read] = &[
     HOLDERS,
     Read { dataset: &crate::threat_events::THREAT_EVENTS, params: &[] },
 ];
-const HISTORY_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MARKERS];
+const HISTORY_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MARKERS, views::chart::HIDDEN];
 const RACE_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, LABELS];
 
 fn allowed_slots(options: &Options, labels: &Labels) -> Option<BTreeSet<u64>> {

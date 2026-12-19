@@ -61,10 +61,7 @@ impl Family for Timeline {
             match e {
                 ListEvent::Activate(TimelineTarget::Gap(..) | TimelineTarget::Blank(..)) => {}
                 ListEvent::Activate(TimelineTarget::Legend(id)) if widget_core::legend_toggle::is_more(id.as_str()) => next.legend_open = !next.legend_open,
-                ListEvent::Activate(TimelineTarget::Legend(id)) => {
-                    let ids = layout.legend.as_ref().map(|(_, entries, _)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
-                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, id.as_str()));
-                }
+                ListEvent::Activate(TimelineTarget::Legend(id)) => intents.push(widget_core::legend_toggle::intent(&model.spec.0.hidden, id.as_str())),
                 ListEvent::Activate(TimelineTarget::Toggle(lane)) => {
                     toggle(model, layout.every, &mut next, &lane);
                 }

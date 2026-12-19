@@ -122,6 +122,10 @@ impl Model for BarsModel {
     }
 }
 
+fn row_name(r: &Row) -> &str {
+    r.cells.first().and_then(Cell::text).and_then(TextValue::text).map_or("", |t| t.as_str())
+}
+
 fn check_parts(spec: &BarsSpec, columns: &[Column]) -> Result<(), BuildError> {
     match spec.hatched.iter().chain(spec.named_parts.iter()).find(|k| !k.starts_with(col::PART) || !columns.iter().any(|c| c.key == **k)) {
         Some(k) => Err(BuildError::UnknownPart(k.clone())),
@@ -977,6 +981,47 @@ impl BarsBuilder {
         Valid::new(self.finish()?).map_err(BuildError::Refused)
     }
 
+    fn hide_parts(&mut self, whole: usize) {
+        use super::parts;
+
+        let columns: Vec<_> = self.table.columns().iter().enumerate().filter_map(|(i, c)| c.key.starts_with(col::PART).then_some(i)).collect();
+        if columns.len() > parts::SHOWN + 1 {
+            // Resolve Other from the original leaders before the remaining values are ranked.
+            let mut rows: Vec<_> = (0..self.table.len()).collect();
+            if let Some(top) = self.spec.top {
+                if let Some(direction) = self.sort {
+                    let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
+                    let rank = |i: usize| {
+                        let row = &self.table.rows()[i];
+                        (row.cells[whole].value().unwrap_or(&empty), row_name(row), &row.key)
+                    };
+                    rows.sort_by(|&a, &b| compare_rows(rank(a), rank(b), direction));
+                }
+                rows.truncate(top as usize);
+                if let Some(i) = self.spec.followed.as_ref().and_then(|f| self.table.position(f)).filter(|i| !rows.contains(i)) {
+                    rows.push(i);
+                }
+            }
+            self.spec.named_parts = parts::largest(&self.table, rows.into_iter(), &columns).into_iter().map(|i| self.table.columns()[i].key.clone()).collect();
+        }
+        for column in columns {
+            let key = &self.table.columns()[column].key[col::PART.len()..];
+            if !parts::hidden(&self.spec.hidden, &self.spec.named_parts, key) {
+                continue;
+            }
+            for row in 0..self.table.len() {
+                let Some(total) = self.table.cell(row, whole).value() else { continue };
+                let Some(value) = self.table.cell(row, column).value() else { continue };
+                if matches!(value, Value::NotApplicable(_)) {
+                    continue;
+                }
+                let remaining = parts::subtract(total, value);
+                self.table.set(row, whole, Cell::Value(remaining));
+                self.table.set(row, column, Cell::Value(Value::Zero));
+            }
+        }
+    }
+
     pub fn finish(mut self) -> Result<BarsModel, BuildError> {
         self.place_facts();
         if let Some(e) = self.error {
@@ -986,13 +1031,14 @@ impl BarsBuilder {
         if self.split && self.spec.unsplit.is_none() && !self.table.columns().iter().any(|c| c.key.starts_with(col::PART)) {
             self.spec.unsplit = Some(NO_PARTS.into());
         }
-        if let (Some(direction), Some(v)) = (self.sort, self.table.column(col::VALUE).or_else(|| self.table.column(col::WHOLE))) {
+        let whole = self.table.column(col::VALUE).or_else(|| self.table.column(col::WHOLE));
+        if !self.spec.hidden.is_empty() && let Some(column) = whole {
+            self.hide_parts(column);
+        }
+        if let (Some(direction), Some(v)) = (self.sort, whole) {
             let empty = Value::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
             let section = self.table.column(col::SECTION).expect("section column");
             let has_sections = self.table.rows().iter().any(|r| !matches!(r.cells[section], Cell::Empty));
-            fn row_name(r: &Row) -> &str {
-                r.cells.first().and_then(Cell::text).and_then(TextValue::text).map_or("", |t| t.as_str())
-            }
             if has_sections {
                 let mut groups: HashMap<RowKey, (usize, bool)> = HashMap::with_capacity(self.table.len());
                 let mut group = 0usize;

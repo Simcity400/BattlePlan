@@ -49,10 +49,7 @@ impl Family for Flow {
         for e in events {
             match e {
                 ListEvent::Activate(FlowTarget::Legend(id)) if widget_core::legend_toggle::is_more(&id) => legend_open = !legend_open,
-                ListEvent::Activate(FlowTarget::Legend(id)) => {
-                    let ids = layout.fixed.legend.as_ref().map(|(_, entries, ..)| widget_core::legend_toggle::ids(entries)).unwrap_or_default();
-                    intents.extend(widget_core::legend_toggle::intent(&model.spec.0.hidden, &ids, &id));
-                }
+                ListEvent::Activate(FlowTarget::Legend(id)) => intents.push(widget_core::legend_toggle::intent(&model.spec.0.hidden, &id)),
                 ListEvent::Activate(FlowTarget::Node(End::Node(k))) => {
                     if let Some(into) = model.spec.0.drill.as_ref().and_then(|d| d.part(k.as_str())) {
                         intents.push(Intent::Drill(into.clone()));
