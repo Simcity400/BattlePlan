@@ -3,6 +3,7 @@ pub mod at_hour;
 pub mod combat;
 pub(crate) mod shown_vision;
 pub mod details;
+pub mod engaged_form;
 pub mod feed;
 pub mod fixed_turn;
 pub mod mirror;
@@ -12,7 +13,6 @@ pub mod timeline;
 pub mod views;
 
 pub use playhead::whole_picture_drawn;
-pub use viewer_engagements::engaged_form;
 
 use crate::layers::{Draw, Gpu, Inputs, Installs, Layer, Layers, Read, Settling, Stage, Upstream, View};
 use mirror::Mirrors;

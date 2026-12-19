@@ -19,8 +19,6 @@ replay-data.workspace = true
 replay-frame.workspace = true
 viewer-foundation.workspace = true
 viewer-runtime.workspace = true
-recording.workspace = true
-playback-frames.workspace = true
 
 [lints]
 workspace = true

@@ -5,7 +5,7 @@ pub fn language_of(identity: &replay_data::identity::Identity) -> String {
     language.strip_prefix("l_").unwrap_or(language).to_owned()
 }
 
-pub use recording_facts::check_verification;
+pub use recorded_content::check_verification;
 
 pub fn check_identities<'a>(
     recording: &replay_data::identity::Identity,

@@ -2,9 +2,12 @@ use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dashboard_live::core::{Content, Decision, Reading, SourceId};
-use dashboard_live::hosted::{Carried, Cost, DETACHED_JOBS, Detached, KEPT_JOBS, Hosted, Measure, Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work};
-use dashboard_live::hosted::{Handled, Input, Placement};
+use dashboard_contract::core::{Content, Decision, Reading, SourceId};
+use dashboard_contract::hosted::{
+    self, Carried, Cost, DETACHED_JOBS, Detached, Handled, Hosted, Input, KEPT_JOBS, Measure, Outstanding, Placement,
+    Presentation, Shown, Sided, Spawn, UNSIDED, WindowSided, Work,
+};
+use dashboard_contract::retire;
 use dataset::State;
 use scene_marks::{Fades, Key, Point, Rect};
 use views::stamp::Stamp;
@@ -538,9 +541,9 @@ where
                     && self.projected.is_some_and(|cost| cost.fits_inline(self.room))));
         let detached = self.spawn.as_ref().filter(|_| !fits).and_then(|spawn| self.projection.detached().map(|detached| (Arc::clone(spawn), detached)));
         let Some((spawn, detached)) = detached else {
-            let began = dashboard_live::hosted::now();
+            let began = hosted::now();
             let model = project_into(&self.placement, &self.options, &self.reads, &mut self.projection, &mut self.work, content, hour, &sides, &self.window_reads, &self.window_beside);
-            self.projected(dashboard_live::hosted::now().saturating_sub(began), content, hour);
+            self.projected(hosted::now().saturating_sub(began), content, hour);
             return model.map_err(Unmade::Refused);
         };
         if let Some(at) = self.jobs.iter().position(|job| job.is(content, hour, &sides)) {
@@ -573,9 +576,9 @@ where
             if job_cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let began = dashboard_live::hosted::now();
+            let began = hosted::now();
             let (model, work) = project_with(view, &options, (&reads, &job_sides), (&window_reads, &windows), steps, &job_content, hour, |options, content, beside, hour| detached(options, content, beside, hour));
-            let cost = dashboard_live::hosted::now().saturating_sub(began);
+            let cost = hosted::now().saturating_sub(began);
             if let (Some((m, panel)), Ok((model, _))) = (&measure, &model) {
                 m(&mut |cx| panel.measure(model, cx));
             }
@@ -799,7 +802,7 @@ where
         if self.off_frame() && self.stepped.or(self.projected).is_some_and(|cost| cost.over(hours) > self.room) {
             return Stepped::Off;
         }
-        let began = dashboard_live::hosted::now();
+        let began = hosted::now();
         let beside = Beside::with_windows(&self.reads, &self.beside, &self.window_reads, &self.window_beside).for_options(&self.options);
         let projection = &mut self.projection;
         let options = &self.options;
@@ -809,7 +812,7 @@ where
             work.rows_stepped += rows;
             Ok::<(), Blocked>(())
         });
-        self.stepped = Some(Cost::measured(self.stepped, dashboard_live::hosted::now().saturating_sub(began), hours));
+        self.stepped = Some(Cost::measured(self.stepped, hosted::now().saturating_sub(began), hours));
         match stepped {
             Ok(()) => {
                 self.retiring = self.drawn.as_ref().map(|(c, h, _)| (c.clone(), *h));
@@ -1056,7 +1059,7 @@ where
 
     fn set_presentation(&mut self, presentation: Presentation) {
         if self.presentation != presentation {
-            dashboard_live::hosted::controls().present(&mut self.panel, &self.presentation, &presentation);
+            hosted::controls().present(&mut self.panel, &self.presentation, &presentation);
             self.panel.set_zoom(presentation.zoom_scale());
             self.panel.set_footers(presentation.footers);
             if presentation.root != self.presentation.root {
@@ -1111,7 +1114,7 @@ where
                 && let Some((Side::Read(ref state), _)) = old_next
                 && Arc::strong_count(state) == 1
             {
-                dashboard_live::retire::drop_bg(old_next);
+                retire::drop_bg(old_next);
             }
             return;
         }
@@ -1124,7 +1127,7 @@ where
         let last_next = matches!(&old_next, Some((Side::Read(state), _)) if Arc::strong_count(state) == 1);
         let last_held = matches!(&old_held, Side::Read(state) if Arc::strong_count(state) == 1);
         if last_next || last_held || old_drawn.is_some() || old_spare.is_some() || old_kept_model.is_some() {
-            dashboard_live::retire::drop_bg((old_next, old_held, old_drawn, old_spare, old_spare_at, old_kept_model));
+            retire::drop_bg((old_next, old_held, old_drawn, old_spare, old_spare_at, old_kept_model));
         }
     }
 
@@ -1157,7 +1160,7 @@ where
             }
         }
         if matches!(&old_held, WindowSide::Read(_)) || old_drawn.is_some() {
-            dashboard_live::retire::drop_bg((old_held, old_drawn));
+            retire::drop_bg((old_held, old_drawn));
         }
     }
 
@@ -1456,8 +1459,7 @@ where
         }
     }
 
-    fn exact(&self, hour: i32, next: Option<i32>) -> Option<dashboard_live::hosted::Outstanding> {
-        use dashboard_live::hosted::Outstanding;
+    fn exact(&self, hour: i32, next: Option<i32>) -> Option<Outstanding> {
         if self.decision.as_ref().is_none_or(|decision| decision.hour != hour) {
             return Some(Outstanding::Picture(hour));
         }

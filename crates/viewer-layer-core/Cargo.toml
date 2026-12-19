@@ -20,7 +20,7 @@ foldhash = "0.2"
 job-priority.workspace = true
 map-display-data = { workspace = true }
 playhead = { path = "../playhead" }
-recording.workspace = true
+recording = { package = "recording-query", path = "../recording-query" }
 replay-journal.workspace = true
 replay-columnar = { workspace = true }
 replay-data = { workspace = true }

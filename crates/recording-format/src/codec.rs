@@ -4,6 +4,8 @@ use engine_allocation::zstd::{Compressor, Decompressor, Holder};
 
 use crate::refused::Refused;
 
+pub use recording_index::Codec;
+
 static ZSTD_READ: Holder = Holder::new("zstd: recording read");
 static ZSTD_WRITE: Holder = Holder::new("zstd: recording write");
 static ZSTD_FAST_HOLDER: Holder = Holder::new("zstd: recording fast");
@@ -221,21 +223,25 @@ fn zstd_into(stored: &[u8], out: &mut Vec<u8>) -> Result<(), Refused> {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Codec {
-    Packed,
-    Lz4,
-    Zstd,
-}
-
 pub const CHOSEN: Codec = Codec::Zstd;
 
 pub const ZSTD_LEVEL: i32 = 6;
 
 const ZSTD_WINDOW_LOG: u32 = 22;
 
-impl Codec {
-    pub fn tag(self) -> u8 {
+pub trait Compression {
+    fn tag(self) -> u8;
+    fn from_tag(tag: u8) -> Result<Codec, Refused>;
+    fn compress(self, raw: Vec<u8>) -> (Codec, Vec<u8>);
+    fn compress_settled(self, raw: Vec<u8>) -> (Codec, Vec<u8>);
+    fn compress_parts(self, parts: &[&[u8]]) -> (Codec, Vec<u8>);
+    fn compress_parts_settled(self, parts: &[&[u8]]) -> (Codec, Vec<u8>);
+    fn decompress(self, stored: Vec<u8>, raw: usize) -> Result<Vec<u8>, Refused>;
+    fn decompress_into(self, stored: &[u8], raw: usize, out: &mut Vec<u8>) -> Result<(), Refused>;
+}
+
+impl Compression for Codec {
+    fn tag(self) -> u8 {
         match self {
             Codec::Packed => 0,
             Codec::Lz4 => 1,
@@ -243,7 +249,7 @@ impl Codec {
         }
     }
 
-    pub fn from_tag(tag: u8) -> Result<Codec, Refused> {
+    fn from_tag(tag: u8) -> Result<Codec, Refused> {
         match tag {
             0 => Ok(Codec::Packed),
             1 => Ok(Codec::Lz4),
@@ -252,52 +258,23 @@ impl Codec {
         }
     }
 
-    pub fn compress(self, raw: Vec<u8>) -> (Codec, Vec<u8>) {
-        self.compress_at(raw, ZSTD_LEVEL)
+    fn compress(self, raw: Vec<u8>) -> (Codec, Vec<u8>) {
+        compress_at(self, raw, ZSTD_LEVEL)
     }
 
-    pub fn compress_settled(self, raw: Vec<u8>) -> (Codec, Vec<u8>) {
-        self.compress_at(raw, ZSTD_FINAL_LEVEL)
+    fn compress_settled(self, raw: Vec<u8>) -> (Codec, Vec<u8>) {
+        compress_at(self, raw, ZSTD_FINAL_LEVEL)
     }
 
-    fn compress_at(self, raw: Vec<u8>, level: i32) -> (Codec, Vec<u8>) {
-        let stored = match self {
-            Codec::Packed => return (Codec::Packed, raw),
-            Codec::Lz4 => lz4_flex::block::compress(&raw),
-            Codec::Zstd => {
-                if raw.len() < 48 {
-                    return (Codec::Packed, raw);
-                }
-                match zstd_compress_level(&raw, level) {
-                    Some(stored) => stored,
-                    None => return (Codec::Packed, raw),
-                }
-            }
-        };
-        if stored.len() < raw.len() { (self, stored) } else { (Codec::Packed, raw) }
+    fn compress_parts(self, parts: &[&[u8]]) -> (Codec, Vec<u8>) {
+        compress_parts_at(self, parts, ZSTD_LEVEL)
     }
 
-    pub fn compress_parts(self, parts: &[&[u8]]) -> (Codec, Vec<u8>) {
-        self.compress_parts_at(parts, ZSTD_LEVEL)
+    fn compress_parts_settled(self, parts: &[&[u8]]) -> (Codec, Vec<u8>) {
+        compress_parts_at(self, parts, ZSTD_FINAL_LEVEL)
     }
 
-    pub fn compress_parts_settled(self, parts: &[&[u8]]) -> (Codec, Vec<u8>) {
-        self.compress_parts_at(parts, ZSTD_FINAL_LEVEL)
-    }
-
-    fn compress_parts_at(self, parts: &[&[u8]], level: i32) -> (Codec, Vec<u8>) {
-        let total: usize = parts.iter().map(|p| p.len()).sum();
-        if self == Codec::Zstd && total > (256 << 10) && let Some(stored) = zstd_compress_parts_level(parts, total, level) && stored.len() < total {
-            return (Codec::Zstd, stored);
-        }
-        let mut raw = Vec::with_capacity(total);
-        for part in parts {
-            raw.extend_from_slice(part);
-        }
-        self.compress_at(raw, level)
-    }
-
-    pub fn decompress(self, stored: Vec<u8>, raw: usize) -> Result<Vec<u8>, Refused> {
+    fn decompress(self, stored: Vec<u8>, raw: usize) -> Result<Vec<u8>, Refused> {
         if self == Codec::Packed {
             return sized(stored, raw);
         }
@@ -306,7 +283,7 @@ impl Codec {
         Ok(out)
     }
 
-    pub fn decompress_into(self, stored: &[u8], raw: usize, out: &mut Vec<u8>) -> Result<(), Refused> {
+    fn decompress_into(self, stored: &[u8], raw: usize, out: &mut Vec<u8>) -> Result<(), Refused> {
         out.clear();
         match self {
             Codec::Packed => out.extend_from_slice(stored),
@@ -325,6 +302,35 @@ impl Codec {
         }
         Ok(())
     }
+}
+
+fn compress_at(codec: Codec, raw: Vec<u8>, level: i32) -> (Codec, Vec<u8>) {
+    let stored = match codec {
+        Codec::Packed => return (Codec::Packed, raw),
+        Codec::Lz4 => lz4_flex::block::compress(&raw),
+        Codec::Zstd => {
+            if raw.len() < 48 {
+                return (Codec::Packed, raw);
+            }
+            match zstd_compress_level(&raw, level) {
+                Some(stored) => stored,
+                None => return (Codec::Packed, raw),
+            }
+        }
+    };
+    if stored.len() < raw.len() { (codec, stored) } else { (Codec::Packed, raw) }
+}
+
+fn compress_parts_at(codec: Codec, parts: &[&[u8]], level: i32) -> (Codec, Vec<u8>) {
+    let total: usize = parts.iter().map(|p| p.len()).sum();
+    if codec == Codec::Zstd && total > (256 << 10) && let Some(stored) = zstd_compress_parts_level(parts, total, level) && stored.len() < total {
+        return (Codec::Zstd, stored);
+    }
+    let mut raw = Vec::with_capacity(total);
+    for part in parts {
+        raw.extend_from_slice(part);
+    }
+    compress_at(codec, raw, level)
 }
 
 fn sized(out: Vec<u8>, raw: usize) -> Result<Vec<u8>, Refused> {

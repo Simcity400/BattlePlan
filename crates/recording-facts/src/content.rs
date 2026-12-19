@@ -5,15 +5,15 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use content_reader_events::events::LazyEvents;
 use content_reader_key_names::characters::{self, StaticCharacters};
 use content_reader_layers::ResolvedLayers;
-use content_reader_layers::content::facts::{Pack, PackSource};
-use content_reader_layers::content::{Loading, ResolveOptions, ResolvedContent, playback_shared};
+use content_reader_layers::content::facts::{Pack, PackLayer, PackSource};
+use content_reader_layers::content::{LayerRole, Loading, ResolveOptions, ResolvedContent, playback_shared};
 use content_reader_politics::ideas::{CharacterCatalogue, IdeaCatalogue, IdeaContent, IdeaTags, StaticIdeas};
 use content_reader_politics::names::NameLists;
 use content_reader_localisation::localisation::{self, Localisation};
 use dataset::army::Groups;
 use dataset::Names;
 use engine_executable::executable_tables::{self, Tables};
-use recording::FactSlice;
+use recording::{FactSlice, Reader};
 use replay_data::identity::Identity;
 
 use crate::definitions::{HeldLayers, HeldTags, Holder};
@@ -38,6 +38,35 @@ impl PackSource for SlicePackSource {
     fn release(&self) {
         self.0.release();
     }
+}
+
+fn open_pack(slice: FactSlice) -> Result<Arc<Pack>, String> {
+    let key = slice.identity_key();
+    let length = slice.len();
+    Pack::open_shared(key, Arc::new(SlicePackSource(slice)), 0, length)
+        .map_err(|error| format!("the recording's game facts cannot be read: {error}"))
+}
+
+pub fn session_pack(reader: &Reader) -> Result<Arc<Pack>, String> {
+    let (format, slice) = reader.facts().slice(crate::SESSION_FACTS).ok_or_else(|| "Art cannot be drawn: the recording holds no content facts".to_owned())?;
+    if format != crate::SESSION_FACTS_FORMAT {
+        return Err(format!("Art cannot be drawn: the recording's content facts are in format {format}, which this build does not read"));
+    }
+    open_pack(slice).map_err(|why| format!("Art cannot be drawn: {why}"))
+}
+
+fn dlc_label(layers: &[PackLayer], id: &str, hash: [u8; 32]) -> String {
+    layers
+        .iter()
+        .find(|layer| layer.role == LayerRole::Dlc && layer.id == id && layer.hash == hash)
+        .and_then(|layer| layer.dlc_name.clone())
+        .unwrap_or_else(|| id.to_owned())
+}
+
+pub fn dlc_names(reader: &Reader, identity: &Identity) -> Vec<String> {
+    let pack = session_pack(reader).ok();
+    let layers = pack.as_deref().map_or(&[][..], |pack| pack.layers.as_slice());
+    identity.dlc.iter().map(|dlc| dlc_label(layers, &dlc.id, dlc.hash)).collect()
 }
 
 struct Opened {
@@ -233,10 +262,7 @@ impl Content {
 
     fn opened_in(&self, mounted: &Mounted) -> Result<Arc<Opened>, String> {
         let opened = mounted.opened.get_or_init(|| {
-            let key = self.pack.identity_key();
-            let length = self.pack.len();
-            let source: Arc<dyn PackSource> = Arc::new(SlicePackSource(self.pack.clone()));
-            let pack = Pack::open_shared(key, source, 0, length).map_err(|error| format!("the recording's game facts cannot be read: {error}"))?;
+            let pack = open_pack(self.pack.clone())?;
             if pack.is_install_backed() {
                 mounted.install_backed.store(true, Ordering::Release);
             }

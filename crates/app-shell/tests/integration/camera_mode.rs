@@ -125,6 +125,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
     let mods = app_shell::map_mods::Mods::default();
     let text = bundled_text();
     let shown = Shown {
+        open_failure: app_shell::io::open_failure,
         app,
         map: map.as_ref(),
         map_refused,

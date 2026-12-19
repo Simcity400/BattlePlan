@@ -1,4 +1,4 @@
-use crate::{Options, document::Document};
+use crate::Options;
 use replay_frame::cpu;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -74,7 +74,7 @@ pub(crate) fn frame_due(start: Instant, seconds: f64) -> io::Result<Instant> {
         .ok_or_else(|| invalid(format!("A frame {seconds} s after the start is past the clock's range")))
 }
 
-pub(crate) fn dispatch(args: &[OsString]) -> Option<io::Result<()>> {
+pub(crate) fn dispatch(args: &[OsString], open: crate::OpenCampaign) -> Option<io::Result<()>> {
     let given = |flag: &str| args.iter().any(|arg| arg == flag);
     if !["--visual-toggle", "--viewpoint-switch", "--playback-cost"].iter().any(|job| given(job)) {
         return None;
@@ -85,12 +85,12 @@ pub(crate) fn dispatch(args: &[OsString]) -> Option<io::Result<()>> {
     };
     let owned = args.to_vec();
     let job: Box<dyn FnOnce(Window) -> io::Result<()> + Send> = if given("--visual-toggle") {
-        Box::new(move |_| toggle::run(&owned))
+        Box::new(move |_| toggle::run(&owned, open))
     } else if given("--viewpoint-switch") {
-        Box::new(move |_| viewpoint::run(&owned))
+        Box::new(move |_| viewpoint::run(&owned, open))
     } else {
         let var = |name: &str| std::env::var_os(name);
-        match parse(args, var).and_then(|request| admit(request, var)) {
+        match parse(args, var, open).and_then(|request| admit(request, var)) {
             Ok(request) => Box::new(move |window| run(request, window)),
             Err(refused) => return Some(Err(refused)),
         }
@@ -281,7 +281,7 @@ fn labels(snapshot: &Value) -> BTreeMap<(String, String, String), u64> {
         .collect()
 }
 
-fn parse(args: &[OsString], var: impl Fn(&str) -> Option<OsString>) -> io::Result<Request> {
+fn parse(args: &[OsString], var: impl Fn(&str) -> Option<OsString>, open: crate::OpenCampaign) -> io::Result<Request> {
     if var("BATTLEPLAN_VIEWER_PROFILE")
         .is_some()
     {
@@ -576,7 +576,7 @@ fn parse(args: &[OsString], var: impl Fn(&str) -> Option<OsString>) -> io::Resul
             "--walk walks the viewing country's infantry through a paced run, by each frame's due time, and replaces --flight",
         ));
     }
-    let mut options = Options::parse(translated.into_iter())?;
+    let mut options = Options::parse(translated.into_iter(), open)?;
     if walk.is_some() && options.camera.is_some() {
         return Err(invalid(
             "--walk places its own camera behind the figure; give it or a camera",
@@ -665,10 +665,9 @@ fn run(request: Request, window: Window) -> io::Result<()> {
     let monitor = crate::app::playback_cost::Monitor::start()?;
     let setup = Instant::now();
     crate::render::probe_dump_device()?;
-    let document = Document::load(
+    let document = options.load(
         &recording,
         &resolve,
-        options.allow_unverified,
         &crate::document::InitialHour {
 
             branch: options.branch,

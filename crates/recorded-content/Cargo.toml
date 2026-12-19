@@ -1,0 +1,22 @@
+[package]
+name = "recorded-content"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+content-reader-layers.workspace = true
+content-reader-localisation.workspace = true
+dataset.workspace = true
+engine-executable.workspace = true
+replay-data.workspace = true
+
+[lints]
+workspace = true

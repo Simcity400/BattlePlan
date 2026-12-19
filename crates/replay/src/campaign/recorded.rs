@@ -127,7 +127,47 @@ pub struct Recorded {
     saved: Option<Revision>,
 }
 
+impl playback_reader::Campaign for Recorded {
+    fn reader(&self) -> &playback_reader::Reader {
+        &self.reader
+    }
+
+    fn identity(&self) -> &Identity {
+        &self.identity
+    }
+
+    fn sessions(&self) -> &[SessionStart] {
+        &self.sessions
+    }
+
+    fn session_for(&self, run: RunId) -> Option<&SessionStart> {
+        let span = self.index.iter().find(|span| span.run == run)?;
+        let branch = self.branches.iter().find(|branch| branch.id == span.branch)?;
+        self.sessions.iter().find(|session| session.id == branch.session)
+    }
+
+    fn campaign_id(&self) -> &[u8] {
+        &self.campaign_id
+    }
+
+    fn capture_mode(&self) -> CaptureMode {
+        self.capture_mode
+    }
+
+    fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    fn partial(&self) -> Option<&ControlRecord> {
+        self.partial()
+    }
+}
+
 impl Recorded {
+    pub fn open_for_playback(path: &Path) -> io::Result<Arc<dyn playback_reader::Campaign>> {
+        Ok(Arc::new(Self::open_path(path)?))
+    }
+
     pub fn open_path(path: &Path) -> io::Result<Self> {
         Self::open_as(path, Which::Saved)
     }

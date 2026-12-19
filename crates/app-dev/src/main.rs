@@ -5,12 +5,12 @@ use std::process::ExitCode;
 #[cfg(feature = "link")]
 extern crate dev_dylib_app as _;
 
-#[path = "../../dashboard-host/src/widgets.rs"]
-mod widgets;
+#[path = "../../dashboard-widgets/src/lib.rs"]
+mod dashboard_widgets;
 
 fn main() -> ExitCode {
     widget_frame::install();
-    widgets::install();
+    dashboard_widgets::install();
     app_details_ui::install();
     viewer_chrome::install();
     viewer_tooltip::install();

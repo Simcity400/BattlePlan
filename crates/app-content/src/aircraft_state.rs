@@ -7,12 +7,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aircraft_catalogue::{CatalogueIndex, DesignRows, PresentationInput, PresentedCatalogue, RecordedDesigns, RecordingIndex};
 use recording::{At, Cell, Choices, ColumnId, Field, Hour, Key, Keys, Moves, Scalar, Standing, Standings, Stood};
-use replay::campaign::recorded::Recorded;
+use playback_reader::Campaign;
 
 const CANCELLED: &str = "Aircraft catalogue cancelled";
 
 pub fn load_catalogue(
-    recorded: &Recorded,
+    recorded: &dyn Campaign,
     revision: &str,
     game: &Path,
     user: &Path,
@@ -25,7 +25,7 @@ pub fn load_catalogue(
 
 #[expect(clippy::too_many_arguments, reason = "the worker verifies one recording and one installed game scope")]
 pub fn load_picker_catalogue(
-    recorded: &Recorded,
+    recorded: &dyn Campaign,
     revision: &str,
     game: &Path,
     user: &Path,
@@ -43,7 +43,7 @@ pub fn load_picker_catalogue(
     dashboard_base::facts::in_scope(pack.as_deref(), || {
         let catalogue = played
             .and_then(|played| {
-                dashboard_base::catalogue::installed(played, &recorded.identity, recorded.sessions.iter().map(|session| &session.identity), &content).map_err(|error| error.to_string())
+                dashboard_base::catalogue::installed(played, recorded.identity(), recorded.sessions().iter().map(|session| &session.identity), &content).map_err(|error| error.to_string())
             })
             .map_err(|error| format!("Couldn’t read aircraft from the current game installation: {error}"))?;
         let loaded = presented(&catalogue, revision, cached_recording, || recorded_designs(recorded, revision, cancel), cancel)?;
@@ -187,16 +187,16 @@ fn both(left: &[(Hour, Hour)], right: &[(Hour, Hour)]) -> Vec<(Hour, Hour)> {
     out
 }
 
-fn recorded_designs(recorded: &Recorded, revision: &str, cancel: &AtomicBool) -> std::io::Result<RecordedDesigns> {
+fn recorded_designs(recorded: &dyn Campaign, revision: &str, cancel: &AtomicBool) -> std::io::Result<RecordedDesigns> {
     use replay_data::rows::TableId as Table;
     let cancelled = || std::io::Error::new(std::io::ErrorKind::Interrupted, CANCELLED);
     let refused = |refusal: recording::Refusal| std::io::Error::other(recording_facts::refused(refusal));
-    let mods: BTreeMap<String, String> = recorded.identity.mods.iter().map(|recorded| (recorded.id.clone(), recorded.display_name.clone())).collect();
+    let mods: BTreeMap<String, String> = recorded.identity().mods.iter().map(|recorded| (recorded.id.clone(), recorded.display_name.clone())).collect();
     let mut found = DesignRows::default();
     let columns = (|| Ok::<_, String>((design_column(Table::VariantDefinitions, "equipment_token")?, design_column(Table::VariantDefinitions, "explicit_entity")?, design_column(Table::LexicalTokens, "literal")?)))();
     let (equipment, entity, literal) = match columns {
         Ok(columns) => columns,
-        Err(why) => return Ok(found.designs(revision.to_owned(), mods, &recorded.identity.language, vec![format!("Recorded designs were not read: {why}")])),
+        Err(why) => return Ok(found.designs(revision.to_owned(), mods, &recorded.identity().language, vec![format!("Recorded designs were not read: {why}")])),
     };
     let read: Vec<ColumnId> = [Some(equipment), Some(entity), design_column(Table::VariantDefinitions, "display_name").ok(), design_column(Table::VariantDefinitions, "variant_name").ok()].into_iter().flatten().collect();
     let reader = recorded.reader();
@@ -271,5 +271,5 @@ fn recorded_designs(recorded: &Recorded, revision: &str, cancel: &AtomicBool) ->
             }
         }
     }
-    Ok(found.designs(revision.to_owned(), mods, &recorded.identity.language, Vec::new()))
+    Ok(found.designs(revision.to_owned(), mods, &recorded.identity().language, Vec::new()))
 }

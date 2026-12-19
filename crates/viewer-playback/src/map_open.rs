@@ -111,7 +111,7 @@ impl ForMap {
 pub fn reading_of(on: &crate::on_reader::OnReader, branch: replay_data::BranchId) -> io::Result<Reading> {
     let line = on.line(branch).cloned().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("branch {branch} is not one of this recording's histories")))?;
     let kinds: Vec<Vec<replay_columnar::state::Kind>> = replay_data::rows::TableId::ALL.iter().map(|table| replay_journal::column_kind::columns(table.schema()).unwrap_or_default()).collect();
-    Ok(Reading::new(on.reader().clone(), line, Arc::new(kinds), Some(on.recorded().capture_mode)))
+    Ok(Reading::new(on.reader().clone(), line, Arc::new(kinds), Some(on.recorded().capture_mode())))
 }
 
 fn on_reader(document: &Arc<Content>, on: &crate::on_reader::OnReader, weather: Box<dyn Draw<Products>>, branch: replay_data::BranchId, hour: Hour, at: Option<At>, view: View, policy: OrdersPolicy) -> io::Result<MapSide> {

@@ -14,10 +14,6 @@ bench = false
 [dependencies]
 dashboard-live.workspace = true
 dataset.workspace = true
-recording.workspace = true
-recording-facts.workspace = true
-recording-identities.workspace = true
-replay-data.workspace = true
 engine-allocation.workspace = true
 job-priority.workspace = true
 rayon.workspace = true

@@ -16,7 +16,7 @@ fn number<T: std::str::FromStr>(value: Option<&OsString>, flag: &str) -> io::Res
         .ok_or_else(|| invalid(format!("{flag} needs a number")))
 }
 
-pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
+pub(crate) fn run(args: &[OsString], open: crate::OpenCampaign) -> io::Result<()> {
     let mut translated = Vec::new();
     let mut countries = Vec::new();
     let mut run = crate::app::playback_cost::viewpoint::Switches {
@@ -55,7 +55,7 @@ pub(crate) fn run(args: &[OsString]) -> io::Result<()> {
         return Err(invalid("--play-speed needs a positive rate"));
     }
     run.countries = countries;
-    let options = Options::parse(translated.into_iter())?;
+    let options = Options::parse(translated.into_iter(), open)?;
     if options.hour.is_none() {
         return Err(invalid("--viewpoint-switch needs --hour H, the hour the switches are made at"));
     }

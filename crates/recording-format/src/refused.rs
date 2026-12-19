@@ -54,7 +54,14 @@ impl fmt::Display for Refused {
     }
 }
 
-impl std::error::Error for Refused {}
+impl std::error::Error for Refused {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Superseded { .. } => Some(&recording_index::revision::Superseded),
+            _ => None,
+        }
+    }
+}
 
 impl From<io::Error> for Refused {
     fn from(error: io::Error) -> Self {

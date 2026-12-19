@@ -17,7 +17,7 @@ link = ["dev-dylib-app/link"]
 app-details-ui.workspace = true
 app-runtime.workspace = true
 app-ui.workspace = true
-dashboard-engine.workspace = true
+dashboard-contract.workspace = true
 dashboard-host.workspace = true
 dataset.workspace = true
 dev-dylib-app = { path = "../dev-dylib-app", optional = true }

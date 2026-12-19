@@ -12,4 +12,4 @@ The timeline takes the parent's copy only when the recorded facts show that the 
 
 Joins are worked out when a recording is read, so recordings made before this rule take the parent's copy too, and their stored facts are not rewritten. Derived forms that carry state across the join use the same rule to take up the parent's reading of the hour (0904).
 
-Join evidence · [Timeline stitching](../../crates/recording/src/line.rs) · [The rule](../../crates/recording/src/links.rs)
+Join evidence · [Timeline stitching](../../crates/recording-query/src/line.rs) · [The rule](../../crates/recording/src/links.rs)

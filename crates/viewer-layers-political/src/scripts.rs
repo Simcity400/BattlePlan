@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use viewer_foundation::{perspective, tables::core};
-use viewer_foundation::trigger_content::TriggerContent;
+use viewer_unit_reads::trigger_content::TriggerContent;
 use viewer_raids::map::raids::{HourLayer, IconCache, RaidAssets, RaidIcons, RaidReport, cycle::Cycle, paths::HourPaths};
 use viewer_runtime::landed::{self, Landed};
 

@@ -1,25 +1,21 @@
 #![recursion_limit = "256"]
 
 pub mod agent;
-pub mod dashboard;
+pub use app_render::{dashboard, export, export_nv12, map, seen};
 pub mod data;
 pub mod entry;
-pub mod export;
-pub mod export_nv12;
 pub use export_nv12 as export_nv;
 pub mod gpu_startup;
 pub mod headless;
 pub mod instance;
-pub mod map;
 pub mod measure;
 pub mod overlay_window;
 pub mod passes;
 #[cfg(windows)]
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]
-pub mod reveal;
+pub use app_render::reveal;
 pub mod script;
-pub mod seen;
 pub mod shell;
 pub mod snapshot;
 pub mod update_host;
@@ -43,7 +39,7 @@ pub(crate) mod add_widgets {
 }
 pub(crate) mod arrange {
     pub use app_base::chrome_host::{editing, grid_width, inset};
-    pub use app_base::ui_types::{Grid, Lift, RowChoices, Spot, SpotControls};
+    pub use app_base::ui_types::{Grid, Lift, RowChoices};
 }
 pub(crate) mod components {
     pub use app_base::chrome_host::pixels;

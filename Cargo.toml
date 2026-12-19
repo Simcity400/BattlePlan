@@ -53,6 +53,7 @@ app-agent = { path = "crates/app-agent" }
 app-base = { path = "crates/app-base" }
 app-details = { path = "crates/app-details" }
 app-details-ui = { path = "crates/app-details-ui" }
+app-render = { path = "crates/app-render" }
 app-runtime = { path = "crates/app-runtime" }
 app-ui = { path = "crates/app-ui" }
 app-capture = { path = "crates/app-capture" }
@@ -70,6 +71,8 @@ timeline = { path = "crates/timeline" }
 dataset = { path = "crates/dataset" }
 fold-shapes = { path = "crates/fold-shapes" }
 recording-format = { path = "crates/recording-format" }
+recording-index = { path = "crates/recording-index" }
+recording-query = { path = "crates/recording-query" }
 recording-line = { path = "crates/recording-line" }
 recording-writer = { path = "crates/recording-writer" }
 recorder = { path = "crates/recorder" }
@@ -78,6 +81,7 @@ views = { path = "crates/views" }
 catalogue = { path = "crates/catalogue" }
 dashboard-engine = { path = "crates/dashboard-engine" }
 dashboard-live = { path = "crates/dashboard-live" }
+dashboard-contract = { path = "crates/dashboard-contract" }
 native-world = { path = "crates/native-world" }
 native-diplomacy = { path = "crates/native-diplomacy" }
 native-land = { path = "crates/native-land" }
@@ -144,6 +148,7 @@ collector-naval-management = { path = "crates/collector-naval-management" }
 replay-columnar = { path = "crates/replay-columnar" }
 replay-frame = { path = "crates/replay-frame" }
 recording = { path = "crates/recording" }
+recorded-content = { path = "crates/recorded-content" }
 recording-facts = { path = "crates/recording-facts" }
 recording-identities = { path = "crates/recording-identities" }
 replay-derive = { path = "crates/replay-derive" }
@@ -337,6 +342,7 @@ widget-timeline = { path = "crates/widget-timeline" }
 widget-flow = { path = "crates/widget-flow" }
 widget-frame = { path = "crates/widget-frame" }
 dashboard-host = { path = "crates/dashboard-host" }
+dashboard-widgets = { path = "crates/dashboard-widgets" }
 widget-card = { path = "crates/widget-card" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
@@ -501,6 +507,9 @@ opt-level = 0
 [profile.dev-app.package.app-shell]
 opt-level = 0
 
+[profile.dev-app.package.app-render]
+opt-level = 0
+
 [profile.dev-app.package.app-runtime]
 opt-level = 0
 
@@ -517,6 +526,9 @@ opt-level = 0
 opt-level = 0
 
 [profile.dev-app.package.dashboard-host]
+opt-level = 0
+
+[profile.dev-app.package.dashboard-widgets]
 opt-level = 0
 
 [profile.dev-app.package.dashboard-engine]

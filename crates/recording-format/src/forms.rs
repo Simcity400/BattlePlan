@@ -5,22 +5,14 @@ use crate::directory::{Refresh, TableSpec};
 use crate::ids::TableId;
 use crate::refused::Refused;
 
+pub use recording_index::{Carry, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FormKind {
     Totals,
     Log,
     Spans,
     Points,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Carry {
-    None,
-    Local,
-    Union,
-    Add,
-    Concatenate,
-    Continue,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,12 +31,6 @@ pub struct FormDecl {
     pub version: u32,
     pub derived: bool,
 }
-
-pub const SPAN_FROM: u16 = 0;
-
-pub const SPAN_BEGAN: u16 = 1;
-
-pub const SPAN_VALUES: u16 = 2;
 
 pub fn total_number(cell: u16) -> u16 {
     cell * 2

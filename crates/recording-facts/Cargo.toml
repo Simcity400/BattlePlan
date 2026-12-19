@@ -33,12 +33,12 @@ content-reader-script.workspace = true
 content-reader-states.workspace = true
 content-reader-wargoals.workspace = true
 dataset.workspace = true
+recorded-content.workspace = true
 recording-line.workspace = true
 engine-executable.workspace = true
-recording.workspace = true
+recording = { package = "recording-query", path = "../recording-query" }
 replay-capture-spool.workspace = true
 replay-data.workspace = true
-replay-frame.workspace = true
 replay-recording.workspace = true
 
 [lints]

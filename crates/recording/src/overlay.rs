@@ -4,7 +4,7 @@ use std::ops::{Range, RangeInclusive};
 use std::sync::Arc;
 
 use crate::file::File;
-use crate::plane::Plane;
+use crate::source::Plane;
 use crate::source::{Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Marks, RunInfo, Source, YearPage};
 use crate::{Cell, ColumnId, Facts, FormId, Hour, Key, LogRow, RecordingFile, Refused, Revision, RunId, TableId};
 
@@ -306,19 +306,25 @@ impl Source for OverlaySource {
         self.primary.marks(run)
     }
 
-    fn file(&self) -> Option<&RecordingFile> {
-        Some(self.primary.recording_file())
+    fn superseded(&self) -> bool {
+        self.primary.superseded()
     }
 
     fn form_declaration(&self, name: &str) -> Option<Option<(u32, bool)>> {
         Some(self.form_decls.get(name).copied())
+    }
+}
+
+impl crate::source::FileSource for OverlaySource {
+    fn file(&self) -> Option<&RecordingFile> {
+        Some(self.primary.recording_file())
     }
 
     fn overlays(&self) -> &[Arc<File>] {
         &self.overlays
     }
 
-    fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, Refused> {
+    fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn crate::source::FileSource>, Refused> {
         let reopened = Arc::new(File::open_from_previous(&self.primary, file)?);
         if reopened.revision().root == self.primary.revision().root && !self.overlays.is_empty() {
             Ok(Arc::new(OverlaySource::new(reopened, self.overlays.clone())))

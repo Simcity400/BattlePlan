@@ -160,12 +160,12 @@ pub struct Setup {
 }
 
 impl Setup {
-    pub fn open(recording: &Path) -> io::Result<Self> {
-        Self::parse([recording.as_os_str().to_owned()].into_iter())
+    pub fn open(recording: &Path, open: crate::OpenCampaign) -> io::Result<Self> {
+        Self::parse([recording.as_os_str().to_owned()].into_iter(), open)
     }
 
-    pub fn parse(args: impl Iterator<Item = OsString>) -> io::Result<Self> {
-        let options = Options::parse(args)?;
+    pub fn parse(args: impl Iterator<Item = OsString>, open: crate::OpenCampaign) -> io::Result<Self> {
+        let options = Options::parse(args, open)?;
         if options.compare.is_some() || options.headless_dump || options.window_dump || options.replay.is_none() {
             return Err(io::Error::other("A map view opens one recording, without dump or compare options"));
         }

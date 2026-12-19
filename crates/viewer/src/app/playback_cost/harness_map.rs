@@ -22,16 +22,18 @@ pub(crate) struct Source {
 }
 
 pub(crate) struct HarnessMap {
+    open: crate::OpenCampaign,
     settings: Mutex<Store>,
     sources: Mutex<Vec<Arc<Source>>>,
 }
 
 impl HarnessMap {
-    pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self {
+    pub(crate) fn new(options: &crate::Options) -> io::Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            open: options.opener()?,
             settings: Mutex::new(Store::open()),
             sources: Mutex::default(),
-        })
+        }))
     }
 
     pub(crate) fn settings(&self) -> MutexGuard<'_, Store> {
@@ -39,7 +41,7 @@ impl HarnessMap {
     }
 
     pub(crate) fn campaign_settings(&self, reader: &OnReader) -> ResolvedMapSettings {
-        self.settings().get(&campaign_key(&reader.recorded().campaign_id))
+        self.settings().get(&campaign_key(reader.recorded().campaign_id()))
     }
 
     pub(crate) fn open_map(&self, path: &Path, revision: &str) -> io::Result<Arc<Source>> {
@@ -55,7 +57,7 @@ impl HarnessMap {
             source_id: format!("source-{}", sources.len() + 1),
             revision: revision.to_owned(),
         };
-        let reader = OnReader::open(&path, None)?;
+        let reader = OnReader::from_campaign((self.open)(&path)?, None)?;
         let source = Arc::new(Source { key, path, reader });
         sources.push(Arc::clone(&source));
         Ok(source)

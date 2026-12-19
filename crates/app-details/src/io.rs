@@ -11,12 +11,38 @@ use dataset::Instance;
 
 use crate::pool::off_frame;
 
-pub use app_kit::recorded::WRONG_FILE_TYPE as NOT_A_RECORDING;
+pub use failure::{NOT_A_RECORDING, OpenFailure, open_failure};
 pub const GONE: &str = "isn’t there any more";
+
+mod failure {
+    pub use app_kit::recorded::{OpenFailure, WRONG_FILE_TYPE as NOT_A_RECORDING};
+    use recording_format::refused::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING as INVALID};
+
+    pub fn open_failure(why: &str) -> OpenFailure {
+        match why {
+            INVALID | NOT_A_RECORDING | DEVELOPMENT_BUILD => OpenFailure::WrongFile,
+            NEWER_FORMAT => OpenFailure::NewerFormat,
+            _ => OpenFailure::Unreadable,
+        }
+    }
+}
 
 fn campaign_start(live: &Live) -> Option<i32> {
     let on = live.reader();
     recording_facts::campaign::start(on.reader(), on.line(), &on.facts().definitions)
+}
+
+pub fn shared_folders(folders: &platform::Folders) -> std::io::Result<replay_settings::shared_folders::SharedFolders> {
+    replay_settings::shared_folders::Store::in_folders(folders)?.peek()
+}
+
+pub fn settings_of(folders: &platform::Folders) -> Result<app_state::settings::Settings, String> {
+    let config = folders.config().map_err(|error| error.to_string())?;
+    let mut settings = read::<app_state::settings::Settings>(&Documents::under(&config).settings)?.unwrap_or_default();
+    let shared = shared_folders(folders).map_err(|error| error.to_string())?;
+    settings.folders.user = shared.user;
+    settings.folders.recordings = shared.recordings;
+    Ok(settings)
 }
 
 pub fn recording_id(path: &Path) -> io::Result<RecordingId> {
@@ -403,7 +429,10 @@ pub fn attach_overlay_path(
 
 fn wrap_opened(path: &Path, crate::native::Opened { native, mut recording, identity, choices }: crate::native::Opened) -> (Recording, Reader) {
     recording.map_levels = Box::new(dashboard_base::stamps::span("open: map levels", || map_levels(&native, &recording)));
-    let dlc = dashboard_base::stamps::span("open: dlc names", || app_kit::recorded::dlc_names(native.recorded()));
+    let dlc = dashboard_base::stamps::span("open: dlc names", || {
+        let recorded = native.recorded();
+        recording_facts::dlc_names(recorded.reader(), &recorded.identity)
+    });
     let reader = Reader { id: recording.id.clone(), path: std::sync::RwLock::new(path.to_owned()), identity, choices, countries: Mutex::default(), idea_presets: Mutex::default(), feed_counts: Mutex::default(), content_generation: AtomicU64::new(0), unheld: Arc::default(), dlc, native };
     (recording, reader)
 }

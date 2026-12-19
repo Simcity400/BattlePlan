@@ -1,0 +1,53 @@
+[package]
+name = "app-render"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+app-base.workspace = true
+app-content.workspace = true
+app-capture.workspace = true
+app-details.workspace = true
+app-state.workspace = true
+catalogue.workspace = true
+content-reader-layers.workspace = true
+dashboard-base.workspace = true
+dashboard-core.workspace = true
+content-reader-settings.workspace = true
+dashboard-engine.workspace = true
+dataset.workspace = true
+egui.workspace = true
+game-model.workspace = true
+map-keys.workspace = true
+platform.workspace = true
+playback-clock.workspace = true
+playback-frames.workspace = true
+recorder-forms.workspace = true
+replay.workspace = true
+replay-data.workspace = true
+replay-frame.workspace = true
+scene-controls.workspace = true
+scene-marks.workspace = true
+scene-render.workspace = true
+scene-style.workspace = true
+scene-text.workspace = true
+timeline.workspace = true
+video-export.workspace = true
+video-plan.workspace = true
+viewer = { path = "../viewer" }
+viewer-runtime.workspace = true
+views.workspace = true
+wgpu = "30.0.1"
+widget-core.workspace = true
+widget-models.workspace = true
+
+[lints]
+workspace = true

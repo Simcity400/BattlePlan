@@ -6,12 +6,12 @@ use std::sync::Arc;
 use crate::bits::check;
 use crate::cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value, reason_of, reason_slot};
 use crate::close::{CloseRule, CloseRules};
-use crate::codec::{CHOSEN, Codec};
+use crate::codec::{CHOSEN, Codec, Compression};
 use crate::directory::{
     AmendEntry, ColumnDir, Continued, DirectoryPage, EpochEntry, EpochPart, EpochParts, FactRef, KeyBlockEntry, LogBlockEntry, Revision, Root, RunDir, RunRef, RunStart, Shape,
     TableDelta, TableDir, TableSpec, YearPage, encode_run_list,
 };
-use crate::envelope::{Extent, SectionKind, footer, root_digest, section};
+use crate::envelope::{Extent, ReadExtent, SectionKind, footer, root_digest, section};
 use crate::epoch::{CHUNK as SNAPSHOT_CHUNK, ChangeRun, EpochSink, SnapshotBuilder, decode_parts_streaming, encode_epoch, encode_epoch_owned, encode_part, head_snapshot_range, stored_run};
 use crate::forms::{FormDecl, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES};
 use crate::header::header;

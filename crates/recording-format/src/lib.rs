@@ -10,7 +10,7 @@ pub mod epoch;
 pub mod file;
 pub mod forms;
 pub mod header;
-pub mod ids;
+pub use recording_index::ids;
 pub mod keys;
 pub mod lexicon;
 pub mod log;
@@ -31,12 +31,12 @@ mod tests;
 
 pub use cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value};
 pub use close::{Class, CloseRule, CloseRules};
-pub use codec::Codec;
+pub use codec::{Codec, Compression};
 pub use directory::{
     AmendEntry, Candidate, Capture, ColumnDir, ColumnSpec, Continued, DirectoryPage, EpochEntry, EpochPart, EpochParts, Evidence, FactRef, Join, KeyBlockEntry, LogBlockEntry, Order, Refresh, Revision, Root,
     RunDir, RunRef, RunStart, Shape, StartReason, TableDir, TableSpec, YearPage,
 };
-pub use envelope::{Extent, SectionKind};
+pub use envelope::{Extent, ReadExtent, SectionKind};
 pub use epoch::{ALL_CHUNKS, ChunkRange, Column, Epoch, EpochCursor, EpochSink, chunks_of, decode_parts_into, number_cell};
 pub use file::RecordingFile;
 pub use forms::{Carry, FormDecl, FormKind, Seed};

@@ -12,14 +12,14 @@ test = false
 bench = false
 
 [features]
-recording = []
+recording = ["dep:replay", "dep:replay-data"]
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [dependencies]
-replay.workspace = true
-replay-data.workspace = true
+replay = { workspace = true, optional = true }
+replay-data = { workspace = true, optional = true }
 replay-settings.workspace = true
 
 [lints]

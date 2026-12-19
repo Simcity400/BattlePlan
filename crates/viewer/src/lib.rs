@@ -16,6 +16,8 @@ mod app;
 use viewer_combat as combat;
 mod compare;
 mod controls;
+mod open;
+pub use open::OpenCampaign;
 use viewer_corpus as corpus;
 use viewer_playback::document;
 use viewer_runtime::errors::invalid;
@@ -289,6 +291,7 @@ fn parse_fraction(value: &str) -> io::Result<f32> {
 
 #[derive(Clone, Default)]
 struct Options {
+    open_campaign: Option<OpenCampaign>,
     combat: Option<combat::Selector>,
     air_details: bool,
     air_range: usize,
@@ -364,12 +367,13 @@ impl Options {
         }
     }
 
-    fn parse(args: impl Iterator<Item = OsString>) -> io::Result<Self> {
-        Self::parse_profiled(args, viewer_runtime::profile_writer::profiling())
+    fn parse(args: impl Iterator<Item = OsString>, open: OpenCampaign) -> io::Result<Self> {
+        Self::parse_profiled(args, viewer_runtime::profile_writer::profiling(), open)
     }
 
-    fn parse_profiled(args: impl Iterator<Item = OsString>, profiling: bool) -> io::Result<Self> {
+    fn parse_profiled(args: impl Iterator<Item = OsString>, profiling: bool, open: OpenCampaign) -> io::Result<Self> {
         let mut options = Self {
+            open_campaign: Some(open),
             size: [2048, 1152],
             postfx: true,
             no_water: false,
@@ -1115,23 +1119,23 @@ fn run_compare(options: &Options, paths: &[PathBuf; 2]) -> io::Result<()> {
     Ok(())
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
+fn run(open: OpenCampaign) -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{USAGE}\n{}", corpus::USAGE);
         return Ok(());
     }
-    if let Some(result) = playback_cost::dispatch(&args) {
+    if let Some(result) = playback_cost::dispatch(&args, open) {
         return Ok(result?);
     }
     shader_pipeline::cache::persist_in(platform::process());
     if let Some(result) = corpus::dispatch(&args) {
         return Ok(result?);
     }
-    if let Some(result) = video_export::dispatch(&args) {
+    if let Some(result) = video_export::dispatch(&args, open) {
         return Ok(result?);
     }
-    let options = Options::parse(args.into_iter())?;
+    let options = Options::parse(args.into_iter(), open)?;
     if let Some(paths) = &options.compare {
         run_compare(&options, paths)?;
         return Ok(());
@@ -1166,10 +1170,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 content_reader_settings::map_settings::read_game(&config.user_dir)
             })?
             .graphics;
-        let mut document = document::Document::load(
+        let mut document = options.load(
             options.replay.as_ref().unwrap(),
             &config.resolve_options()?,
-            options.allow_unverified,
             &document::InitialHour {
 
                 branch: options.branch,
@@ -1185,9 +1188,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let on = document.playback.recording();
         let hour = document.playback.hour();
         if let Some(stretch) = on.line(document.playback.branch()).and_then(|line| line.stretches.iter().find(|stretch| stretch.first <= hour && hour <= stretch.last))
-            && let Some(span) = on.recorded().index.iter().find(|span| span.run == stretch.run)
-            && let Some(branch) = on.recorded().branches.iter().find(|branch| branch.id == span.branch)
-            && let Some(session) = on.recorded().sessions.iter().find(|session| session.id == branch.session)
+            && let Some(session) = on.recorded().session_for(stretch.run)
         {
             println!("Sample boundary: {} (session {})", session.sample_boundary, session.id);
         }
@@ -2270,11 +2271,11 @@ fn dump_preferences_error(error: Option<&str>, game_given: bool, user_given: boo
     }
 }
 
-pub fn cli() -> std::process::ExitCode {
+pub fn cli(open: OpenCampaign) -> std::process::ExitCode {
     engine_heap::return_freed_memory_promptly();
     viewer_runtime::parallel::name_shared_pool();
     viewer_runtime::frame_writer::initialize(Instant::now());
-    let result = run();
+    let result = run(open);
     viewer_runtime::frame_writer::flush();
     profile_flush();
     perf_log::finish();

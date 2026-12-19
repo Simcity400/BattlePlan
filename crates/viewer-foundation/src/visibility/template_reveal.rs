@@ -120,21 +120,19 @@ pub struct Entry {
     pub count_known: bool,
 }
 
-pub use dashboard_text::template_facts::display_name;
-
 fn resolve(
     frame: &DecodedFrame,
     links: &BTreeMap<u32, u32>,
     template: u64,
     target: u32,
-    loc: &content_reader_localisation::localisation::Localisation,
+    display_name: &dyn Fn(u64) -> Result<String, String>,
 ) -> Result<u64, String> {
     let icons = complete::<tables::DivisionTemplateIcons>(frame, "DivisionTemplateIcons")?;
     let source = icons
         .iter()
         .find(|row| row.template == template)
         .ok_or_else(|| format!("template {template} source country missing"))?;
-    let name = display_name(frame, template, loc)?;
+    let name = display_name(template)?;
     let effective = if source.foreign_country > 0 {
         source.foreign_country
     } else {
@@ -161,7 +159,7 @@ fn resolve(
         }
         candidates.sort_unstable_by_key(|&(ordinal, _)| ordinal);
         for (_, candidate) in candidates {
-            if display_name(frame, candidate, loc)? == name {
+            if display_name(candidate)? == name {
                 return Ok(candidate);
             }
         }
@@ -178,7 +176,7 @@ pub fn entries(
     raw_target: u32,
     fog: bool,
     defines: &Defines,
-    loc: &content_reader_localisation::localisation::Localisation,
+    display_name: &dyn Fn(u64) -> Result<String, String>,
 ) -> Result<Vec<Entry>, String> {
     let disclosure = Disclosure::read(frame, links, raw_viewer, raw_target, fog, defines)?;
     if !disclosure.basic {
@@ -218,7 +216,7 @@ pub fn entries(
     counts
         .into_iter()
         .map(|(source_template, count)| {
-            let template = resolve(frame, links, source_template, raw_target, loc)?;
+            let template = resolve(frame, links, source_template, raw_target, display_name)?;
             let (count, count_known) =
                 disclosure.count(template, count, clock.seed as u32, frame.hour);
             Ok(Entry {

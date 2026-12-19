@@ -10,6 +10,7 @@ import unittest
 from unittest import mock
 
 import cargo
+from local import link_release
 
 HERE = Path(__file__).resolve()
 ROOT = HERE.parents[1]
@@ -354,6 +355,150 @@ class Routing(unittest.TestCase):
             with self.subTest(normal=args):
                 self.assertIsNone(cargo.local_env(args, {"PATH": "x"}))
         self.assertIsNone(cargo.local_env(["build", "--release"], {"MBX_SCHEDULER_PRIORITY": "normal"}))
+
+    def test_incremental_release_defaults_apply_only_to_local_builds_and_runs(self):
+        target = self.enterContext(tempfile.TemporaryDirectory())
+        env = {"CARGO_TARGET_DIR": target}
+        for command in (["build", "--release"], ["b", "-r"], ["run", "--profile", "release"],
+                        ["r", "--profile=release", "--", "--config"]):
+            with self.subTest(command=command):
+                self.assertEqual(cargo.release_defaults(command, env, windows=False),
+                                 {"CARGO_INCREMENTAL": "1", "MBX_SHARED_INCREMENTAL": "1"})
+        for command in (["build"], ["build", "--profile", "dev-app"], ["build", "--profile=release-lto"],
+                        ["run", "--", "--release"], ["test", "--release"], ["build", "--release", "--config", "local.toml"]):
+            with self.subTest(command=command):
+                self.assertEqual(cargo.release_defaults(command, env, windows=True), {})
+        for name in ("GITHUB_ACTIONS", "CI", "BATTLEPLAN_VERSION", "CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL", "CARGO_PROFILE_RELEASE_INCREMENTAL",
+                     "MBX_INCREMENTAL", "MBX_LEARNED_INCREMENTAL", "MBX_EAGER_INCREMENTAL", "MBX_SHARED_INCREMENTAL"):
+            with self.subTest(name=name):
+                self.assertEqual(cargo.release_defaults(["build", "--release"], {**env, name: "0"}, windows=False), {})
+
+        Path(target, "release").mkdir()
+        Path(target, "release", "battleplan-cli.d").touch()
+        build = ["build", "--release", "-p", "app-shell"]
+        self.assertIn("MBX_SHARED_INCREMENTAL", cargo.release_defaults(build, env, windows=True))
+        Path(target, "release", "build", "app-shell").mkdir(parents=True)
+        Path(target, "release", "battleplan.d").touch()
+        warm = cargo.release_defaults(build, env, windows=True)
+        self.assertNotIn("MBX_SHARED_INCREMENTAL", warm)
+        self.assertEqual(warm["MBX_EAGER_INCREMENTAL"], "1")
+        self.assertEqual(warm["CARGO_INCREMENTAL"], "1")
+        self.assertEqual(warm["MBX_SCHEDULER_PRIORITY"], "normal")
+        self.assertEqual(warm["__CARGO_TEST_FORCE_ARGFILE"], "1")
+        self.assertEqual(warm["BATTLEPLAN_LOCAL_RELEASE"], "1")
+        for overrides in ({"CARGO_PROFILE_RELEASE_STRIP": "none"}, {"BATTLEPLAN_LOCAL_RELEASE": "0"},
+                          {"RUSTFLAGS": "-Cdebuginfo=1"}, {"CI": "true"}, {"BATTLEPLAN_VERSION": "1.0"}):
+            self.assertNotIn("BATTLEPLAN_LOCAL_RELEASE", cargo.release_defaults(build, {**env, **overrides}, windows=True))
+        custom = {**env, "MBX_SCHEDULER_PRIORITY": "low", "RUSTFLAGS": "@flags", "CARGO_INCREMENTAL": "0"}
+        self.assertEqual(cargo.release_defaults(build, custom, windows=True), {})
+        for wrapper in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER"):
+            self.assertNotIn("__CARGO_TEST_FORCE_ARGFILE", cargo.release_defaults(build, {**env, wrapper: "custom"}, windows=True))
+
+    def test_release_warmth_follows_the_selected_binaries_and_target(self):
+        target = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        env = {"CARGO_TARGET_DIR": str(target)}
+        triple = "x86_64-pc-windows-msvc"
+        build = ["build", "--release", "--bin=battleplan"]
+        (target / "release").mkdir()
+        (target / "release/battleplan-cli.d").touch()
+        for selection in ([], ["--bins"], ["--workspace"], ["--all"], ["--bins", "--bin=battleplan-cli"]):
+            with self.subTest(selection=selection):
+                defaults = cargo.release_defaults(["build", "--release", *selection], env, windows=False)
+                self.assertEqual(defaults, {"CARGO_INCREMENTAL": "1", "MBX_SHARED_INCREMENTAL": "1"})
+        self.assertFalse(cargo.release_built(build, env))
+        (target / "release/battleplan.d").touch()
+        self.assertTrue(cargo.release_built(build, env))
+        self.assertFalse(cargo.release_built([*build, "--target", triple], env))
+        self.assertFalse(cargo.release_built(build, {**env, "CARGO_BUILD_TARGET": triple}))
+        (target / triple / "release").mkdir(parents=True)
+        (target / triple / "release/battleplan.d").touch()
+        self.assertTrue(cargo.release_built([*build, f"--target={triple}"], env))
+        self.assertFalse(cargo.release_built([*build, "--target", triple, "--bin", "battleplan-cli"], env))
+        package = ["build", "--release", "-p", "app-shell"]
+        (target / "release/.fingerprint/app-shell-tools-0123456789abcdef").mkdir(parents=True)
+        self.assertFalse(cargo.release_built(package, env))
+        (target / "release/.fingerprint/app-shell-0123456789abcdef").mkdir()
+        self.assertTrue(cargo.release_built(package, env))
+
+    def test_incremental_link_is_specific_to_the_local_desktop_target(self):
+        build = ["build", "--release", "-p", "app-shell", "--bin", "battleplan"]
+        local = ["--local", *build, "--timings"]
+        routed = cargo.release_link(local, {})
+        self.assertEqual(routed[:-3], ["--local", "rustc", *build[1:], "--timings"])
+        self.assertEqual(routed[-3:-1], ["--", "-Clinker-flavor=msvc"])
+        self.assertTrue(routed[-1].endswith("link-release.cmd"))
+        for other in (build, ["--local", "build", "-r", "--bin=battleplan"], [*local, "--bins"],
+                      [*local, "--target=x86_64-unknown-linux-gnu"], [*local, "--bin", "battleplan-cli"],
+                      [*local, "--features=link"], [*local, "--lib"]):
+            with self.subTest(command=other):
+                self.assertEqual(cargo.release_link(other, {}), other)
+        for key in ("CARGO_BUILD_TARGET", "CARGO_PROFILE_RELEASE_DEBUG", "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER"):
+            self.assertEqual(cargo.release_link(local, {key: "custom"}), local)
+        for target in ("gnu", "gnullvm"):
+            self.assertEqual(cargo.release_link(local, {"RUSTUP_TOOLCHAIN": f"1.100.1-x86_64-pc-windows-{target}"}), local)
+        self.assertEqual(cargo.release_link(local, {"RUSTUP_TOOLCHAIN": "stable-x86_64-pc-windows-msvc"}), routed)
+
+    def test_incremental_link_replaces_only_changed_objects_and_recovers_after_an_interruption(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        archive = folder / "libapp_runtime-abcd.rlib"
+
+        def member(name, data):
+            header = f"{name:<16}{'':32}{len(data):<10}\x60\n".encode()
+            return header + data + (b"\n" if len(data) % 2 else b"")
+
+        def update(value, second=b"b.rcgu.o"):
+            names = member("//", b"a.rcgu.o\0" + second + b"\0")
+            archive.write_bytes(b"!<arch>\n" + names + member("/0", b"first") + member("/9", value))
+            return link_release.prepare([str(archive)], folder)
+
+        self.assertEqual(update(b"old")[0], str(archive))
+        first, second = [folder / name for name in update(b"edited")[:2]]
+        self.assertEqual(first.read_bytes(), b"first")
+        self.assertEqual(second.read_bytes(), b"edited")
+        os.utime(first, (100, 100))
+        stamp = first.stat().st_mtime_ns
+        update(b"old")
+        self.assertEqual(first.stat().st_mtime_ns, stamp)
+        self.assertEqual(second.read_bytes(), b"old")
+
+        (folder / "inputs.json").replace(folder / "inputs.pending")
+        second.write_bytes(b"incomplete")
+        self.assertEqual(link_release.prepare([str(archive)], folder)[0], str(archive))
+        self.assertEqual(update(b"fixed")[:2], [first.name, second.name])
+        self.assertEqual(second.read_bytes(), b"fixed")
+        self.assertEqual(update(b"native", b"external.o")[0], str(archive))
+
+    def test_incremental_link_keeps_native_objects_distinct_and_retries_unsupported_inputs(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        native = [str(folder / directory / "part.o") for directory in ("a", "b")]
+        self.assertEqual(link_release.prepare(native, folder)[:2], native)
+        response = folder / "link.rsp"
+        response.write_text(f'"/OUT:{folder / "battleplan.exe"}"\n"/DEBUG:NONE"\n"relative.o"\n', encoding="utf-16")
+        original = ["@" + str(response)]
+        with mock.patch.object(link_release.shutil, "which", return_value="link.exe"), \
+                mock.patch.object(link_release.subprocess, "call", return_value=7) as call, \
+                mock.patch.object(sys, "stderr"):
+            self.assertEqual(link_release.main(original), 7)
+            call.assert_called_once_with(["lld-link.exe", *original])
+
+    @mock.patch.dict(os.environ, {}, clear=True)
+    def test_release_settings_reach_an_installed_scheduler_for_only_one_command(self):
+        seen = []
+
+        def installed(args):
+            seen.append((args, os.environ.copy()))
+            return 7
+
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(cargo, "git_directory", return_value=Path(folder)), \
+                mock.patch.object(cargo, "load_installed", return_value=mock.Mock(main=installed)):
+            os.environ["CARGO_TARGET_DIR"] = folder
+            build = ["--local", "build", "-p", "collector", "--release"]
+            self.assertEqual(cargo.main(build), 7)
+            self.assertEqual(seen[0][0], build)
+            self.assertEqual(seen[0][1]["CARGO_INCREMENTAL"], "1")
+            self.assertEqual(seen[0][1]["MBX_SHARED_INCREMENTAL"], "1")
+            self.assertEqual(dict(os.environ), {"CARGO_TARGET_DIR": folder})
 
     def test_a_local_test_run_gets_the_pinned_shader_compiler_ci_gives_it(self):
         import ci

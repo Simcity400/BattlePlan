@@ -186,18 +186,7 @@ fn modified(path: &Path) -> Option<String> {
     std::fs::metadata(path).ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|at| sessions::iso(at.as_secs()))
 }
 
-fn shared_folders(folders: &platform::Folders) -> std::io::Result<replay_settings::shared_folders::SharedFolders> {
-    replay_settings::shared_folders::Store::in_folders(folders)?.peek()
-}
-
-pub(crate) fn settings_of(folders: &platform::Folders) -> Result<app_state::settings::Settings, String> {
-    let config = folders.config().map_err(|error| error.to_string())?;
-    let mut settings = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings)?.unwrap_or_default();
-    let shared = shared_folders(folders).map_err(|error| error.to_string())?;
-    settings.folders.user = shared.user;
-    settings.folders.recordings = shared.recordings;
-    Ok(settings)
-}
+use crate::io::{settings_of, shared_folders};
 
 fn library_folder(request: &Request) -> Result<PathBuf, Failure> {
     if let Some(folder) = request.path("folder") {

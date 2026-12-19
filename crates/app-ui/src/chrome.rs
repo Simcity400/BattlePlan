@@ -1600,7 +1600,7 @@ fn library_lines(ctx: &egui::Context, shown: &Shown<'_>, search: &str, archive: 
             _ => slot.path().and_then(|path| app.library().entries().iter().find(|entry| entry.path == *path)).map(|entry| entry.id.clone()),
         };
         let failed = match slot.state() {
-            Campaign::Failed { why, gone, .. } => Some((why.as_str(), crate::library_controls::Failure::of(app, why, *gone))),
+            Campaign::Failed { why, gone, .. } => Some((why.as_str(), crate::library_controls::Failure::of(app, (shown.open_failure)(why), *gone))),
             _ => None,
         };
         let edit = slot.path().map(|path| crate::library_controls::Row {
@@ -2666,7 +2666,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
         _ => None,
     });
     if let (Some((why, gone)), Location::Map | Location::Analytics, Some(role)) = (failed, app.page(), shown_role) {
-        let failure = crate::library_controls::Failure::of(app, why, gone);
+        let failure = crate::library_controls::Failure::of(app, (shown.open_failure)(why), gone);
         failure_plate(ui, kit, egui::Id::new("empty campaign failed"), &open_failure(why, failure), wrap, failure.act(role), acts);
         return;
     }

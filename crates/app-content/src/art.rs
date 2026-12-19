@@ -11,8 +11,7 @@ use dashboard_base::products::equipment_icon::Icon;
 use dashboard_base::products::resources::ResourceIcons;
 use dashboard_base::world::country_flags::ShieldStyle;
 use content_reader_layers::content::{ResolvedContent, facts::Pack};
-use replay::campaign::recorded::Recorded;
-use app_kit::recorded::session_pack;
+use playback_reader::Campaign;
 use dataset::art::EquipmentIcon;
 use scene_marks::{ArtId, ArtSize};
 use widget_data::{ArtAtlas, ArtLook};
@@ -379,15 +378,15 @@ fn installed(pack: Option<Arc<Pack>>, flags: Result<Flags, String>, build: Build
     Arc::new(Installed { pack, flags, build, caches: RwLock::new(Arc::new(InstalledCaches::default())) })
 }
 
-pub fn play(recorded: &Recorded, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
-    let pack = session_pack(recorded);
-    let played = pack.clone().and_then(|pack| content_reader_layers::playback_shared(&recorded.identity, Ok(pack), &content.options).map_err(|error| format!("Couldn’t read the art of the installation: {error}")));
+pub fn play(recorded: &dyn Campaign, content: &dashboard_base::products::ContentOptions) -> (Option<Arc<Pack>>, Result<Arc<ResolvedContent>, String>) {
+    let pack = recording_facts::session_pack(recorded.reader());
+    let played = pack.clone().and_then(|pack| content_reader_layers::playback_shared(recorded.identity(), Ok(pack), &content.options).map_err(|error| format!("Couldn’t read the art of the installation: {error}")));
     (pack.ok(), played)
 }
 
-pub fn catalogue_of(recorded: &Recorded, played: Result<Arc<ResolvedContent>, String>, content: dashboard_base::products::ContentOptions) -> Build {
-    let identity = recorded.identity.clone();
-    let sessions: Vec<replay_data::identity::Identity> = recorded.sessions.iter().map(|session| session.identity.clone()).collect();
+pub fn catalogue_of(recorded: &dyn Campaign, played: Result<Arc<ResolvedContent>, String>, content: dashboard_base::products::ContentOptions) -> Build {
+    let identity = recorded.identity().clone();
+    let sessions: Vec<replay_data::identity::Identity> = recorded.sessions().iter().map(|session| session.identity.clone()).collect();
     Box::new(move || {
         let played = played.clone().map_err(std::io::Error::other)?;
         let result = dashboard_base::catalogue::installed_art(Arc::clone(&played), &identity, &sessions, &content).map(Arc::new);
@@ -396,7 +395,7 @@ pub fn catalogue_of(recorded: &Recorded, played: Result<Arc<ResolvedContent>, St
     })
 }
 
-pub fn read_native(recorded: &Recorded, game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader> {
+pub fn read_native(recorded: &dyn Campaign, game: &Path, user: &Path, cache: &Path) -> Arc<dyn Loader> {
     let content = options(game, user, cache);
     let (pack, played) = dashboard_base::stamps::span("art: content", || play(recorded, &content));
     let flags = played.clone().and_then(|played| {

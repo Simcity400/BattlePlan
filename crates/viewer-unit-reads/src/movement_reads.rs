@@ -27,7 +27,7 @@ use dashboard_text::triggers::{Eval, Scope, Scopes, World};
 #[derive(Clone, Copy)]
 pub struct ReadOperands<'a> {
     pub moves: &'a Result<content_reader_unit_path::unit_path::MoveGraph, String>,
-    pub trigger_content: &'a viewer_foundation::trigger_content::TriggerContent,
+    pub trigger_content: &'a crate::trigger_content::TriggerContent,
     pub regions: &'a BTreeMap<u32, u32>,
     pub geometry: &'a content_reader_map::province_geometry::ProvinceGeometry,
     pub combat_minimum_time: i32,

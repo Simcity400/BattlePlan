@@ -18,8 +18,7 @@ pub const DISMISS: &str = "Dismiss";
 pub const CANCEL: &str = "Cancel";
 pub const RESET: &str = "Reset";
 pub const OPEN_RECORDING: &str = "Open A Recording…";
-pub use app_kit::recorded::WRONG_FILE_TYPE;
-pub use recording_format::refused::{DEVELOPMENT_BUILD, NEWER_FORMAT, NOT_A_RECORDING};
+pub use app_kit::recorded::OpenFailure;
 pub const RECORDING_GAPS: &str = "Recording Gaps";
 pub const IMPORT_THEME: &str = "Import A Theme…";
 pub const EXPORT_THEME: &str = "Export…";
@@ -146,6 +145,7 @@ pub struct RecordingMeta {
 
 pub struct Shown<'a> {
     pub app: &'a App,
+    pub open_failure: fn(&str) -> OpenFailure,
     pub map: Option<&'a app_state::map::MapView>,
     pub map_refused: Option<&'a str>,
     pub map_loading: Option<String>,

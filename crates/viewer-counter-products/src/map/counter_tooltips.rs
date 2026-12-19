@@ -307,6 +307,7 @@ impl<'a> Context<'a> {
                         .find(|(_, slot)| **slot == self.vision.ours())
                         .map(|(&raw, _)| raw)
                         .ok_or("viewing country link missing")?;
+                    let display_name = |template| dashboard_text::template_facts::display_name(self.frame, template, self.loc);
                     let entries = template_reveal::entries(
                         self.frame,
                         &links,
@@ -314,13 +315,13 @@ impl<'a> Context<'a> {
                         division.roster_owner,
                         self.vision.fog(),
                         defines,
-                        self.loc,
+                        &display_name,
                     )?;
                     let mut rendered =
                         dashboard_text::template_facts::Rendered::text("\nEnemy templates\n");
                     for entry in entries {
                         let name =
-                            template_reveal::display_name(self.frame, entry.template, self.loc)
+                            display_name(entry.template)
                                 .and_then(|name| displayable(self.icons, name))
                                 .unwrap_or_else(|reason| {
                                     rendered.refused.push((

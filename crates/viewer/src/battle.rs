@@ -467,7 +467,7 @@ impl Reader {
         content.combat.window_cache.at(EXTENT.map(|side| side as u32)).map_err(|error| format!("Could not lay out the battle window: {error}"))?;
         let tables = VISION_TABLES.to_vec();
         let frames = Arc::new(Frames::new(replay.reader(), replay.choices().clone()));
-        let source = Arc::new(Mutex::new(Reading::new(frames, &tables, replay.recorded().campaign_id.clone())));
+        let source = Arc::new(Mutex::new(Reading::new(frames, &tables, replay.recorded().campaign_id().to_vec())));
         Ok(Self {
             document,
             battle,

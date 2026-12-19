@@ -23,8 +23,8 @@ use viewer_foundation::{
     perspective,
     tables::{self, Limitations},
     visibility::FogContent,
-    trigger_content::TriggerContent,
 };
+use viewer_unit_reads::trigger_content::TriggerContent;
 use viewer_gpu::textures::{self, IntelMap};
 use viewer_gpu::profiling::BuilderSpans;
 use viewer_map_text::animated_map_text::events;

@@ -8,8 +8,8 @@ use recording_format::cell::OPTIONAL_NONE;
 use recording_format::ids::year_of;
 use recording_format::{AmendEntry, Birth, ColumnKind, FormDecl, FormKind, LogBlockEntry, RecordingFile, RunDir, Shape, TableDir};
 
-use crate::facts::{FactPack, Pack};
-use crate::plane::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Undo, VALUE, Words};
+use crate::{FactPack, Pack};
+use crate::source::{ABSENT, Changes, MISSING, Plane, UNRECORDED, Undo, VALUE, Words};
 use crate::source::{
     Amendment, Chunks, Cursor, Epoch, EpochEntry, Lexicon, LogRows, Mark, Marks, Parent, RunInfo, Segment, Source, TableInfo, YearPage, capture_of, kind_of,
 };
@@ -354,7 +354,7 @@ fn mark_rereads(file: &RecordingFile, runs: &mut [RunInfo], dirs: &[RunDir], at:
 
 struct SpilledFact {
     length: u64,
-    load: crate::facts::FactLoader,
+    load: crate::FactLoader,
     file: std::sync::OnceLock<Result<std::fs::File, String>>,
 }
 
@@ -1817,12 +1817,12 @@ impl Source for File {
         crate::file::marks(&self.file, self.dir(run)?)
     }
 
-    fn file(&self) -> Option<&RecordingFile> {
-        Some(&self.file)
+    fn superseded(&self) -> bool {
+        self.file.superseded()
     }
 
-    fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn Source>, Refused> {
-        Ok(Arc::new(File::open_from_previous(self, file)?))
+    fn form_declaration(&self, name: &str) -> Option<Option<(u32, bool)>> {
+        Some(self.file.root().forms.iter().find(|decl| decl.name == name).map(|decl| (decl.version, decl.derived)))
     }
 
     fn cache_bytes(&self) -> usize {
@@ -1869,4 +1869,14 @@ fn marks(file: &RecordingFile, dir: &RunDir) -> io::Result<Option<Marks>> {
         }
     }
     Marks::of_rows(rows).map(Some).map_err(damaged)
+}
+
+impl crate::source::FileSource for File {
+    fn file(&self) -> Option<&RecordingFile> {
+        Some(&self.file)
+    }
+
+    fn reopen(&self, file: Arc<dyn crate::ReadAt + Send + Sync>) -> Result<Arc<dyn crate::source::FileSource>, Refused> {
+        Ok(Arc::new(File::open_from_previous(self, file)?))
+    }
 }

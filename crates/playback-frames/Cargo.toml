@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-recording.workspace = true
+recording = { package = "recording-query", path = "../recording-query" }
 replay-data.workspace = true
 replay-frame.workspace = true
 

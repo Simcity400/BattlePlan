@@ -31,10 +31,10 @@ use viewer_native_gui::tooltip_state::TooltipPosition;
 use viewer_native_gui::tooltip_state::draw_registered as tooltip_painter_draw;
 use viewer_raids::map::raid_arrows;
 
-use recording_facts::check_verification;
+use recorded_content::check_verification;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs, io,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -147,8 +147,8 @@ impl Opening for crate::on_reader::OnReader {
 
     fn warnings(&self) -> Vec<String> {
         let recorded = self.recorded();
-        let mut warnings = dashboard_text::metadata::identity_build_warnings(&recorded.identity);
-        warnings.extend(recorded.warnings.iter().cloned());
+        let mut warnings = dashboard_text::metadata::identity_build_warnings(recorded.identity());
+        warnings.extend(recorded.warnings().iter().cloned());
         if let Some(replay_recording::control::ControlRecord::Partial { reason, .. }) = recorded.partial() {
             warnings.push(format!("Partial recording: {reason}"));
         }
@@ -1668,44 +1668,7 @@ impl Content {
 
 impl Document {
     pub fn capture_mode(&self) -> replay_data::scope::CaptureMode {
-        self.playback.recording().recorded().capture_mode
-    }
-
-    pub fn load(
-        path: &Path,
-        options: &ResolveOptions,
-        allow_unverified: bool,
-        initial: &InitialHour,
-        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
-        texture_quality: u8,
-    ) -> io::Result<Self> {
-        let path = fs::canonicalize(path)?;
-        let reader = crate::on_reader::OnReader::open(&path, initial.branch)?;
-        Self::load_reading(&path, &reader, options, allow_unverified, initial, visual_mods, texture_quality, None)
-    }
-
-    pub fn load_with_gpu(
-        path: &Path,
-        options: &ResolveOptions,
-        allow_unverified: bool,
-        initial: &InitialHour,
-        visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
-        texture_quality: u8,
-        prebuild_gpu: Option<ScenePrebuild>,
-    ) -> io::Result<Self> {
-        let path = fs::canonicalize(path)?;
-        let reader = crate::on_reader::OnReader::open(&path, initial.branch)?;
-        Self::load_reading_with_gpu(
-            &path,
-            &reader,
-            options,
-            allow_unverified,
-            initial,
-            visual_mods,
-            texture_quality,
-            None,
-            prebuild_gpu,
-        )
+        self.playback.recording().recorded().capture_mode()
     }
 
     #[expect(clippy::too_many_arguments, reason = "each argument is separate state the host lends for one draw or load")]
@@ -1750,7 +1713,7 @@ impl Document {
             && content.visual_mods.as_deref() == visual_mods
             && content.scene_textures.layers().generation_is_current()
             && content.scene_textures.layers().admit_generation().is_ok()
-            && visual_revision_now(options, &on.recorded().identity, visual_mods).is_none_or(|revision| revision == content.visual_revision)
+            && visual_revision_now(options, on.recorded().identity(), visual_mods).is_none_or(|revision| revision == content.visual_revision)
         {
             drop(scene);
             return Self::from_shared_content(content, Arc::clone(on), initial);
@@ -1835,7 +1798,7 @@ impl Document {
                 let _stage = viewer_runtime::load_record::stage("document.revision_after_load");
                 let current = resolved.borrow();
                 let _generation = current.layers.enter_generation();
-                visual_revision_now(options, &opening.recorded().identity, visual_mods)
+                visual_revision_now(options, opening.recorded().identity(), visual_mods)
             },
         )?;
         {
@@ -1898,11 +1861,11 @@ impl Document {
         })?);
         check_verification(
             "replay header",
-            &opening.recorded().identity.verification,
+            &opening.recorded().identity().verification,
             allow_unverified,
             &mut warnings,
         )?;
-        for session in &opening.recorded().sessions {
+        for session in opening.recorded().sessions() {
             check_verification(
                 &format!("session {}", session.id),
                 &session.identity.verification,
@@ -1910,7 +1873,7 @@ impl Document {
                 &mut warnings,
             )?;
         }
-        let language = &opening.recorded().identity.language;
+        let language = &opening.recorded().identity().language;
         let recorded_language = language.strip_prefix("l_").unwrap_or(language).to_owned();
         viewer_runtime::load_record::count("content loaded", 1, 0);
         let mut content = {
@@ -1925,7 +1888,7 @@ impl Document {
         let mut fallback = None;
         if let Some(selected) = visual_mods.filter(|selected| !selected.is_empty()) {
             let recorded: Vec<_> = opening
-                .recorded().identity
+                .recorded().identity()
                 .mods
                 .iter()
                 .map(|recorded| content_reader_layers::content::visual::RecordedMod {
@@ -2040,7 +2003,7 @@ impl Document {
         prebuild_gpu: Option<ScenePrebuild>,
     ) -> io::Result<Self> {
         let serial = viewer_runtime::load_record::stage("content.serial");
-        let game_version = opening.recorded().identity.game_version.clone();
+        let game_version = opening.recorded().identity().game_version.clone();
         let content = Arc::new(content);
         {
             content_reader_layers::stop::check()?;

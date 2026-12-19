@@ -93,8 +93,7 @@ impl Extras {
         if let Ok(path) = std::env::var("BATTLEPLAN_EXTRA_RECORDING")
             && !path.trim().is_empty()
         {
-            let other = Document::load(std::path::Path::new(path.trim()), &viewer.config.resolve_options()?,
-                viewer.options.allow_unverified, &crate::document::InitialHour { branch: None, hour: None, hour_fraction: 0.0 }, None, viewer.graphics.texture_quality)?;
+            let other = viewer.options.load(std::path::Path::new(path.trim()), &viewer.config.resolve_options()?, &crate::document::InitialHour { branch: None, hour: None, hour_fraction: 0.0 }, None, viewer.graphics.texture_quality)?;
             let at = crate::playhead_host::At { branch: other.playback.branch(), hour: other.playback.hour(), fraction: 0.0, playing: true, speed };
             let side = SideThread::new(viewer_playback::map_open::for_document_at(&other, Some(at), orders_policy)?, Arc::new(|| {}))?;
             extras.other = Some(side);
