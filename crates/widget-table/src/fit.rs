@@ -1384,7 +1384,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             _ => column_form(model, c, compacted.contains(&c)),
         };
         let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
-        let slot = if bars || matches!(look.kind, Kind::TwoWay | Kind::Track) || (choices.opened && progress(model, c)) { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
+        let slot = if bars || matches!(look.kind, Kind::TwoWay | Kind::Track | Kind::Skill) || (choices.opened && progress(model, c)) { figure_slot(model, c, placed, &form, sorted == Some(c), cx) } else { 0.0 };
         let reach = if choices.opened { f32::INFINITY } else { st.behind_bar_max_width };
         let notes = if bars && choices.opened { widest_note(model, c, placed, cx) } else { 0.0 };
         cols.push(Col { column: c, x, width, lead, trail, end: look.kind.numeric(), bars, pinned, country_who, names: named(c) && !flags_only.contains(&c), pad, set: set(c).is_some(), compact: compacted.contains(&c) || dated.contains(&c) || form.compacted(), form, slot, reach, notes, span: f32::INFINITY, least: Default::default() });

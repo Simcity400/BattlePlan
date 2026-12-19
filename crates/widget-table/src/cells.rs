@@ -131,7 +131,9 @@ impl CellCx<'_, '_> {
         self.partial |= !widget_core::format::same_figure(&shown, &f.unabbreviated) && !widget_core::format::same_figure(&shown, &f.exact);
         self.drawn_value = Some(shown.clone());
         let t = self.shape(&shown, role, None);
-        let x = right - t.width;
+        // A skill and its icon share one starting position down the column.
+        let width = if self.model.look(self.column).kind == Kind::Skill { self.col.slot.min(room).max(t.width) } else { t.width };
+        let x = right - width;
         self.text_at(x, t, ink);
         x
     }
@@ -514,7 +516,11 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let note_at = if right_edge == right { right } else { right_edge };
     let drawn_from = cc.marks.len();
     let value_x = if v.look.is_missing() {
-        cc.missing(Field::Value, v, cc.col.end, left, right_edge)
+        if kind == Kind::Skill {
+            cc.missing(Field::Value, v, false, (right_edge - cc.col.slot).max(left), right_edge)
+        } else {
+            cc.missing(Field::Value, v, cc.col.end, left, right_edge)
+        }
     } else {
         let ink = if v.look == Look::Zero && kind == Kind::Shaded { cc.ink(st.tertiary_ink) } else { cc.primary() };
         let role = cc.figure_font();

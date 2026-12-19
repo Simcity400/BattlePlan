@@ -519,6 +519,7 @@ fn commander_skill_icons_stay_next_to_their_own_values() {
     let skill = table.figure_as("skill", "Skill", Format::Integer, Kind::Skill).icon(Art::new("mod/skill", "Skill")).id();
     let attack = table.figure_as("attack", "Attack", Format::Integer, Kind::Skill).icon(Art::new("mod/attack", "Attack")).id();
     table.row("a").who(commander, Who::named("General")).value(skill, Value::known(Fixed::from(8))).value(attack, Value::known(Fixed::from(10)));
+    table.row("b").who(commander, Who::named("General B")).value(skill, Value::known(Fixed::from(10))).value(attack, Value::known(Fixed::from(8)));
     let model = table.build().unwrap();
     let text = scene_text::TextSystem::bundled_only();
     let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
@@ -527,8 +528,8 @@ fn commander_skill_icons_stay_next_to_their_own_values() {
     for width in [400.0, 1000.0] {
         let body = scene_marks::Rect::from_size(0.0, 0.0, width, 200.0);
         let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
-        let row = layout.placed(&"a".into()).unwrap();
-        for key in ["skill", "attack"] {
+        let pair = |row: &str, key: &str| {
+            let row = layout.placed(&row.into()).unwrap();
             let column = model.column(key).unwrap();
             let cell = row.outs.iter().find(|cell| cell.column == column).unwrap();
             let icon = cell.marks.iter().find_map(|mark| match mark {
@@ -540,6 +541,10 @@ fn commander_skill_icons_stay_next_to_their_own_values() {
                 _ => None,
             }).unwrap();
             assert_eq!(value_x - icon.x1, styles.table.icon_gap, "{key} at {width}");
+            (icon.x0, value_x)
+        };
+        for key in ["skill", "attack"] {
+            assert_eq!(pair("a", key), pair("b", key), "{key} at {width}");
         }
     }
 }
