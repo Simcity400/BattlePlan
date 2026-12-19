@@ -113,15 +113,12 @@ pub trait Host: Send + Sync + 'static {
 pub enum Build {
     Stable,
     Nightly,
-    Preview,
     Development,
 }
 
 impl Build {
     pub fn current() -> Self {
-        if VERSION.contains("-preview.") {
-            Self::Preview
-        } else if RELEASES.is_none() && test_feed().is_none() {
+        if RELEASES.is_none() && test_feed().is_none() {
             Self::Development
         } else if VERSION.contains("-nightly.") {
             Self::Nightly
@@ -132,7 +129,6 @@ impl Build {
 
     pub fn disabled(self) -> Option<&'static str> {
         match self {
-            Self::Preview => Some("Preview builds test the release pipeline and are never updated."),
             Self::Development => Some("Updates are off in builds made outside the release pipeline."),
             Self::Stable | Self::Nightly => None,
         }

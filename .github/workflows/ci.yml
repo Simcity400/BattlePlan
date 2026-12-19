@@ -6,7 +6,7 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: "0 14 * * *"
+    - cron: "0 0 * * *"
 
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.event_name == 'schedule' && 'nightly' || github.run_attempt == 1 && 'main' || format('main-retry-{0}', github.run_id) }}
@@ -316,3 +316,17 @@ jobs:
               *) [ "${!result}" = success ] || { echo "A planned $phase leg did not pass"; exit 1; } ;;
             esac
           done
+
+  nightly:
+    needs: check
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: gh workflow run release.yml --repo "$REPO" --ref main -f channel=nightly -f sha="$SHA" -f scheduled=true

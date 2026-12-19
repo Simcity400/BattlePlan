@@ -25,8 +25,7 @@
   },
   "channels": {
     "stable": ["windows-x86_64", "linux-deb-amd64", "linux-appimage-x86_64"],
-    "nightly": ["windows-x86_64", "linux-deb-amd64", "linux-appimage-x86_64"],
-    "preview": ["windows-x86_64", "linux-deb-amd64", "linux-appimage-x86_64"]
+    "nightly": ["windows-x86_64", "linux-deb-amd64", "linux-appimage-x86_64"]
   },
   "shared": [
     {

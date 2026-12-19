@@ -44,14 +44,13 @@ def signature_file(path, private, key_id, data, trusted):
 
 
 class Versions(unittest.TestCase):
-    def test_stable_is_the_next_patch_or_the_version_named_and_others_preview_it(self):
+    def test_stable_is_the_next_patch_or_the_version_named_and_nightlies_preview_it(self):
         day = datetime.datetime(2026, 11, 21, 23, 59, tzinfo=datetime.UTC)
         self.assertEqual(release.candidate_version("stable", "1.4.2", day, 900), "1.4.3")
         self.assertEqual(release.candidate_version("stable", "1.4.2", day, 900, "1.5.0"), "1.5.0")
         with self.assertRaisesRegex(release.Refused, "1.4.2 is not newer than 1.4.2"):
             release.candidate_version("stable", "1.4.2", day, 900, "1.4.2")
         self.assertEqual(release.candidate_version("nightly", "1.4.2", day, 900), "1.4.3-nightly.20261121.900")
-        self.assertEqual(release.candidate_version("preview", "1.4.2", day, 7), "1.4.3-preview.20261121.7")
 
     def test_candidates_built_in_mains_order_sort_in_it_and_before_the_stable_they_preview(self):
         first, second = (datetime.datetime(2026, 11, day, tzinfo=datetime.UTC) for day in (21, 22))
@@ -274,7 +273,6 @@ class Resolve(unittest.TestCase):
                         ci_state=mock.Mock(return_value=None), nightly_going=mock.Mock(return_value=None),
                          newest_release=mock.Mock(return_value=None),
                         newest_green=mock.Mock(return_value="b" * 40), whole_run_state=mock.Mock(return_value=None),
-                        feed_uploaded=mock.Mock(return_value="2000-01-01T00:00:00Z"),
                         find_candidate=mock.Mock(return_value=(None, "no candidate candidate-nightly-b was built")),
                         outputs=mock.Mock())
         settings.update(changes)
@@ -304,8 +302,12 @@ class Resolve(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PAUSE_NIGHTLY": "true"}):
             self.assertEqual(self.resolve()["due"], "false")
         broken = mock.Mock(return_value="main's last whole-workspace CI run, of cccccccccccc, ended failure")
-        self.assertEqual(self.resolve(whole_run_state=broken)["due"], "false")
-        self.assertEqual(self.resolve(draft=True, whole_run_state=broken)["due"], "true")
+        with self.assertRaisesRegex(release.Refused, "ended failure"):
+            self.resolve(scheduled=False, whole_run_state=broken)
+        self.assertEqual(self.resolve(scheduled=False, draft=True, whole_run_state=broken)["due"], "true")
+        going = mock.Mock(return_value="main's whole-workspace CI run of bbbbbbbbbbbb is still going")
+        self.assertEqual(self.resolve(sha="b" * 40, whole_run_state=going)["due"], "true",
+                         "the daily run starts its nightly as its last job, so it is still going")
 
     def test_a_scheduled_nightly_waits_for_a_change_besides_a_stable_releases_version_bump(self):
         bump = f"{release.BUMP_AUTHOR}\x00Release: v1.4.3 is the workspace version"
@@ -314,7 +316,9 @@ class Resolve(unittest.TestCase):
         self.assertEqual(self.resolve(git=landed(bump, f"{release.BUMP_AUTHOR}\x00Map: fog of war (#280)"))["due"], "true")
         self.assertEqual(self.resolve(git=landed("Someone\x00Release: v1.4.3 is the workspace version"))["due"], "true",
                          "only the release's own commit is passed over")
+        self.assertEqual(self.resolve(sha="b" * 40, git=landed(bump))["due"], "false", "nor when the daily run names its commit")
         self.assertEqual(self.resolve(scheduled=False, git=landed(bump))["due"], "true", "a nightly asked for by hand releases the bump")
+        self.assertEqual(self.resolve(sha="b" * 40, scheduled=False, git=landed(bump))["due"], "true")
 
     def test_a_failed_or_running_whole_workspace_run_bars_nightlies_until_one_passes(self):
         def listed(*conclusions):
@@ -343,26 +347,12 @@ class Resolve(unittest.TestCase):
                 with self.assertRaisesRegex(release.Refused, "ended failure; the candidate is kept"):
                     release.publish(args)
 
-    def test_a_scheduled_nightly_is_due_once_a_utc_day_and_a_dispatched_one_whenever_asked(self):
-        today = f"{datetime.datetime.now(datetime.UTC):%Y-%m-%d}"
-        stamped_yesterday = mock.Mock(return_value={"commit": "a" * 40, "version": "1.4.3-nightly.20000101.900",
-                                                    "pub_date": "2000-01-01T23:59:00Z"})
-        uploaded = mock.Mock(return_value=f"{today}T00:01:00Z")
-        self.assertEqual(self.resolve(read_feed=stamped_yesterday, feed_uploaded=uploaded)["due"], "false")
-        uploaded.assert_called_once_with("owner/repo", "nightly")
-        self.assertEqual(self.resolve(read_feed=stamped_yesterday, feed_uploaded=uploaded, scheduled=False)["due"], "true")
-        self.assertEqual(self.resolve(feed_uploaded=mock.Mock(return_value="2000-01-01T00:01:00Z"))["due"], "true")
-        self.assertEqual(self.resolve(read_feed=mock.Mock(return_value=None), feed_uploaded=mock.Mock(side_effect=AssertionError))["due"], "true")
-        with mock.patch.object(release, "run", answers("\n")):
-            with self.assertRaisesRegex(release.Refused, "no upload time"):
-                release.feed_uploaded("owner/repo", "nightly")
-        self.assertTrue(release.published_today("2026-11-22T00:01:00Z", datetime.datetime(2026, 11, 22, 0, 41)))
-        self.assertFalse(release.published_today("2026-11-22T00:01:00Z", datetime.datetime(2026, 11, 23)))
-
     def test_a_named_nightly_commit_needs_green_ci_and_changes_since_the_feeds(self):
         self.assertEqual(self.resolve(sha="b" * 40)["commit"], "b" * 40)
         with self.assertRaises(release.Refused):
             self.resolve(sha="b" * 40, scheduled=False, ci_state=mock.Mock(return_value="its CI run is still going"))
+        self.assertEqual(self.resolve(sha="b" * 40, ci_state=mock.Mock(return_value="its CI run is still going"))["due"], "true",
+                         "the daily whole-workspace run that passed is a scheduled nightly's CI, though its push's run is going")
         released = mock.Mock(return_value=mock.Mock(returncode=0))
         self.assertEqual(self.resolve(sha="b" * 40, run=released)["due"], "false")
 
@@ -426,13 +416,12 @@ class Resolve(unittest.TestCase):
             repair()
 
     def test_only_a_stable_candidate_is_prepared(self):
-        for channel in ("nightly", "preview"):
-            args = argparse.Namespace(channel=channel, sha="", version="", scheduled=False, draft=False, prepare=True,
-                                      github_output=False)
-            with mock.patch.multiple(release, repository=mock.DEFAULT, git=mock.DEFAULT, outputs=mock.DEFAULT):
-                with self.assertRaisesRegex(release.Refused, "Only a stable candidate is prepared"):
-                    release.resolve(args)
-                release.repository.assert_not_called()
+        args = argparse.Namespace(channel="nightly", sha="", version="", scheduled=False, draft=False, prepare=True,
+                                  github_output=False)
+        with mock.patch.multiple(release, repository=mock.DEFAULT, git=mock.DEFAULT, outputs=mock.DEFAULT):
+            with self.assertRaisesRegex(release.Refused, "Only a stable candidate is prepared"):
+                release.resolve(args)
+            release.repository.assert_not_called()
 
 
 class Finalize(unittest.TestCase):
@@ -799,14 +788,13 @@ class Publishing(package_release_test.Fixture):
             self.publish()
         self.store.events.clear()
         signed = len(self.signer_calls())
-        today = datetime.datetime.now(datetime.UTC).isoformat()
         artifacts = [{"expired": False, "created_at": f"2026-12-02T{run:02d}:00:00Z", "workflow_run": {"id": run}}
                      for run in (7, 9)]
 
         def resolve(sha=""):
             args = argparse.Namespace(channel="nightly", sha=sha, version="", scheduled=not sha, draft=False,
                                       prepare=False, github_output=False)
-            with mock.patch.multiple(release, nightly_going=mock.Mock(return_value=None), feed_uploaded=mock.Mock(return_value=today),
+            with mock.patch.multiple(release, nightly_going=mock.Mock(return_value=None),
                                      ci_state=mock.Mock(return_value=None), newest_green=mock.Mock(return_value=None),
                                      run=answers(json.dumps({"artifacts": artifacts})), produced=mock.Mock(return_value=None),
                                      outputs=mock.Mock()):

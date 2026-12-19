@@ -83,10 +83,10 @@ def parse_version(version: str, channel: str | None = None) -> tuple[str, str, s
     if not match:
         raise PackError(f"Invalid release version {version!r}: expected X.Y.Z or X.Y.Z-prerelease.")
     major, minor, patch, pre = match.groups()
-    inferred = "nightly" if pre and pre.startswith("nightly.") else "preview" if pre and pre.startswith("preview.") else "stable"
+    inferred = "nightly" if pre and pre.startswith("nightly.") else "stable"
     chosen = channel or inferred
-    if chosen not in ("stable", "nightly", "preview"):
-        raise PackError(f"Unsupported channel {chosen!r}: expected stable, nightly or preview.")
+    if chosen not in ("stable", "nightly"):
+        raise PackError(f"Unsupported channel {chosen!r}: expected stable or nightly.")
     if chosen == "nightly" and not (pre and pre.startswith("nightly.")):
         raise PackError(f"Nightly channel requires a -nightly.* version, got {version!r}.")
     if chosen == "stable" and pre is not None:
@@ -900,7 +900,7 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--version", required=True, help="Release semver (e.g. 0.1.1 or 0.1.1-nightly.20261202.1)")
     parser.add_argument("--out", required=True, type=Path, help="New or empty output scratch folder")
-    parser.add_argument("--channel", choices=("stable", "nightly", "preview"))
+    parser.add_argument("--channel", choices=("stable", "nightly"))
     parser.add_argument("--profile", default="release", choices=("release", "release-lto"))
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--nsi", type=Path, default=DEFAULT_NSI)

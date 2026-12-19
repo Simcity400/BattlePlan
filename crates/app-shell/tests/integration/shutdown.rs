@@ -633,10 +633,8 @@ fn windows_session_end_reports_unsaved_drafts_and_commits_cleanly_on_endsession(
 }
 
 #[test]
-fn preview_and_development_builds_explain_disabled_updates_by_name() {
+fn development_builds_explain_disabled_updates_by_name() {
     app_shell::install();
-    let preview = app_update::Build::Preview.disabled().unwrap();
-    assert!(preview.contains("Preview"), "{preview}");
     let dev = app_update::Build::Development.disabled().unwrap();
     assert!(dev.contains("release pipeline"), "{dev}");
     assert_eq!(app_update::Build::Stable.disabled(), None);

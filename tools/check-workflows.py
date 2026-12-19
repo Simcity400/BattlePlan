@@ -7,8 +7,8 @@ with no repeated key, and have the shape GitHub reads: a mapping with `on` and `
 a mapping that either runs on `runs-on` with a non-empty list of `steps`, or calls a reusable
 workflow with `uses` and has no `steps`; each step a mapping with exactly one of `run` or `uses`,
 a non-empty string. Only `true` and `false` are booleans, as in the YAML 1.2 GitHub reads, so `on` is a
-key. When `actionlint` is on PATH it also checks the files with the revision's
-`.github/actionlint.yaml`; it is skipped, and said so, when it is not. Exits 1 on any failure.
+key. When `actionlint` is on PATH it also checks the files, with the revision's
+`.github/actionlint.yaml` when it has one; it is skipped, and said so, when it is not. Exits 1 on any failure.
 """
 import argparse
 import re

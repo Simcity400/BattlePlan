@@ -10,7 +10,6 @@ on:
         options:
           - nightly
           - stable
-          - preview
       commit:
         description: The commit to build; by default the branch's head
         type: string
@@ -86,8 +85,8 @@ jobs:
           python tools/release.py version --channel "$CHANNEL" --sha HEAD ${VERSION:+--version "$VERSION"} --github-output
           {
             echo "commit=$(git rev-parse HEAD)"
-            if [[ "$CHANNEL" == preview ]]; then echo "profile=release"; else echo "profile=release-lto"; fi
-            if [[ "$CHANNEL" == preview ]]; then echo "feed=none"; else echo "feed=https://github.com/$REPOSITORY/releases"; fi
+            echo "profile=release-lto"
+            echo "feed=https://github.com/$REPOSITORY/releases"
           } >> "$GITHUB_OUTPUT"
 
   windows-sdk:

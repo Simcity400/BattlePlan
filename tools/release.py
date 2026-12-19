@@ -4,7 +4,7 @@ The steps of the release workflows (docs/adr/0001-release-channels.md). The rele
 (.github/workflows/release.yml) builds a candidate when a release is due and none is kept
 (.github/workflows/release-candidate.yml), then verifies, signs, smoke-tests and publishes it.
 
-  version   --channel stable|nightly|preview [--sha SHA] [--version V] [--github-output]
+  version   --channel stable|nightly [--sha SHA] [--version V] [--github-output]
   resolve   --channel C [--sha SHA] [--version V] [--scheduled] [--draft] [--prepare] [--github-output]
   publish   --channel C --candidate DIR --commit SHA --signer FILE [--version V] [--draft] [--public-key FILE]
   finalize  --version V
@@ -22,7 +22,7 @@ SHA256SUMS and notes.json and reads each back by digest, and only then moves the
 the packages were published takes the release up again, verifying every published package by hash
 and signature, and moves only the feeds that do not yet offer it.
 
-The workspace version in Cargo.toml is the last stable release. Nightly and preview candidates are
+The workspace version in Cargo.toml is the last stable release. Nightly candidates are
 its next patch with `-<channel>.<yyyymmdd>.<n>`: the UTC date of the build and the commit's position
 on main's first-parent line, so candidates built in main's order sort in it. Stable is that next
 patch, or `--version` for a larger step. The build passes the version as BATTLEPLAN_VERSION, which
@@ -32,13 +32,13 @@ as the workspace version, over SSH with the release deploy key the checkout carr
 
 `resolve` decides whether a release is due and from what. A nightly takes `--sha`, or the newest
 commit on main after the nightly feed's whose CI is green, and is due when there is one, unless
-PAUSE_NIGHTLY is true, another nightly release run is going or main's last whole-workspace CI run
-failed or is going; a scheduled one is also due at most once a UTC day, by the date its feed was
-published, and not for a stable release's version bump alone. When no new nightly is due, a run
-can finish publishing the current nightly's feeds from its original candidate. A stable
-takes the commit the nightly feed offers unless `--sha` names one. A preview, a draft with no feed,
-takes main's head or `--sha`. `resolve --prepare` builds a stable candidate ahead, so its release
-only promotes. `publish --draft` is the dry run: everything goes to a new draft
+another nightly release run is going. A `--scheduled` one comes from main's daily whole-workspace CI
+run once it passed, with the commit it tested as `--sha`: that run is its CI, and it is not due
+while PAUSE_NIGHTLY is true or for a stable release's version bump alone. A nightly asked for by
+hand is not due while main's last whole-workspace CI run failed or is going. When no new nightly is
+due, a run can finish publishing the current nightly's feeds from its original candidate. A stable
+takes the commit the nightly feed offers unless `--sha` names one. `resolve --prepare` builds a
+stable candidate ahead, so its release only promotes. `publish --draft` is the dry run: everything goes to a new draft
 release, its own latest.json included, and the channel's feed is left alone. `--public-key` stands
 in for the apps' key in a draft only.
 
@@ -93,8 +93,7 @@ Give a change a highlight only when it lets users do something they could not do
 Each highlight has a short feature name and one sentence of at most 20 words saying what users can now do or what now works. Use the names people see in the app and leave out implementation details. No headings, introductions, hype, pull request numbers or em dashes.
 
 Return JSON: {"highlights": [{"label": "<plain text, no final period>", "detail": "<one sentence>", "pulls": [<the bracketed number of every pull request it covers>]}], "others": [<the bracketed numbers of the remaining pull requests that change what users see or get, such as smaller fixes and speed-ups>]}. Leave internal work out of both lists."""
-CHANNELS = ("stable", "nightly", "preview")
-PUBLISHED = ("stable", "nightly")
+CHANNELS = ("stable", "nightly")
 AZURE = ("AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_SECRET", "AZURE_SIGNING_ENDPOINT",
          "AZURE_SIGNING_ACCOUNT", "AZURE_SIGNING_PROFILE")
 GB = 2**30
@@ -160,7 +159,7 @@ def workspace_version(text):
 def candidate_version(channel, base, built, position, stable=None):
     """The version of a candidate built on `built` (UTC) from the commit at `position` on main's
     first-parent line, whose workspace version, the last stable release, is `base`. Stable is
-    `stable`, by default the next patch, which the nightlies preview. Nightly and preview are that
+    `stable`, by default the next patch, which the nightlies preview. Nightly is that
     next patch prereleased on the build date and the position: built in main's order, they sort in it."""
     major, minor, patch = STABLE.match(base).groups()
     following = f"{major}.{minor}.{int(patch) + 1}"
@@ -175,7 +174,7 @@ def candidate_version(channel, base, built, position, stable=None):
 
 
 def release_name(channel, version):
-    label = {"stable": "", "nightly": " Nightly", "preview": " Preview (pipeline test, do not install)"}[channel]
+    label = {"stable": "", "nightly": " Nightly"}[channel]
     return f"BattlePlan{label} {version}"
 
 
@@ -683,8 +682,8 @@ def repository():
         ["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]).stdout.strip()
 
 
-def feed_url(channel, repo):
-    return f"https://github.com/{repo}/releases" if channel in PUBLISHED else None
+def feed_url(repo):
+    return f"https://github.com/{repo}/releases"
 
 
 def outputs(values, github_output):
@@ -695,13 +694,18 @@ def outputs(values, github_output):
     say("\n".join(lines))
 
 
-def on_main(commit, channel):
-    """`commit`, refused for a public channel unless it is on main's first-parent line, where each
-    commit's position, and so its version, is its own."""
+def full_commit(commit):
+    """`commit`'s full name, refused in a shallow checkout, where commits' positions, and so their versions, are wrong."""
     if git("rev-parse", "--is-shallow-repository") == "true":
         raise Refused("This checkout is shallow, so commits' positions on main, and so their versions, are wrong.")
-    commit = git("rev-parse", "--verify", f"{commit}^{{commit}}")
-    if channel in PUBLISHED and commit not in git("rev-list", "--first-parent", "origin/main").split():
+    return git("rev-parse", "--verify", f"{commit}^{{commit}}")
+
+
+def on_main(commit, channel):
+    """`commit`, refused unless it is on main's first-parent line, where each commit's position, and
+    so its version, is its own."""
+    commit = full_commit(commit)
+    if commit not in git("rev-list", "--first-parent", "origin/main").split():
         raise Refused(f"{commit} is not on main's first-parent line; {channel} releases come only from it.")
     return commit
 
@@ -726,7 +730,7 @@ def commit_version(channel, commit, stable=None):
 
 
 def version(args):
-    commit = on_main(args.sha or "HEAD", "preview")
+    commit = full_commit(args.sha or "HEAD")
     resolved = commit_version(args.channel, commit, args.version)
     outputs({"version": resolved, "tag": f"v{resolved}", "name": release_name(args.channel, resolved)}, args.github_output)
     return 0
@@ -838,21 +842,6 @@ def whole_run_state(repo):
     return None
 
 
-def feed_uploaded(repo, channel):
-    """When GitHub took the published channel feed's latest.json, which can be minutes after the
-    date it carries."""
-    uploaded = run(["gh", "api", f"repos/{repo}/releases/tags/{channel}", "--jq",
-                    '.assets[] | select(.name == "latest.json") | .updated_at']).stdout.strip()
-    if not uploaded:
-        raise Refused(f"The {channel} feed's latest.json has no upload time on its release, as while it is replaced.")
-    return uploaded
-
-
-def published_today(uploaded, today):
-    """Whether a feed GitHub took at `uploaded` was published on `today` (UTC)."""
-    return uploaded[:10] == f"{today:%Y-%m-%d}"
-
-
 def nightly_going(repo):
     runs = json.loads(run(["gh", "api", f"repos/{repo}/actions/workflows/{RELEASE_WORKFLOW}/runs?status=in_progress&per_page=100"]).stdout)["workflow_runs"]
     own = int(os.environ.get("GITHUB_RUN_ID") or 0)
@@ -916,33 +905,33 @@ def resolve(args):
             return outputs(found, args.github_output) or 0
         if not args.draft and (going := nightly_going(repo)):
             return not_yet(f"nightly release run {going} is going")
-        if not args.draft and (why := whole_run_state(repo)):
+        if not args.draft and not args.scheduled and (why := whole_run_state(repo)):
             return not_yet(why)
         feed = None if args.draft else read_feed(repo, "nightly")
         since = feed["commit"] if feed else None
-        today = args.scheduled and feed and published_today(feed_uploaded(repo, "nightly"), datetime.datetime.now(datetime.UTC))
         requested = on_main(args.sha, "nightly") if args.sha else None
-        green = None if requested or today else newest_green(repo, since)
-        bump = args.scheduled and since and green and only_bumps(since, green)
-        selected = requested or (None if bump else green)
-        partial = None if args.draft else partial_nightly(repo, feed, selected)
-        if today and not partial:
-            return not_yet(f"today's nightly, {feed['version']}, is out; the next is due tomorrow (UTC)")
-        if requested or partial:
-            commit = requested or on_main(partial[0], "nightly")
-            if since and not partial and run(["git", "merge-base", "--is-ancestor", commit, since], check=False).returncode == 0:
-                say(f"{commit[:12]} is already in the nightly of {since[:12]}.")
-                return outputs(found, args.github_output) or 0
+        green = None if requested else newest_green(repo, since)
+        chosen = requested or green
+        bump = args.scheduled and since and chosen and only_bumps(since, chosen)
+        partial = None if args.draft else partial_nightly(repo, feed, None if bump else chosen)
+        if partial:
+            commit = on_main(partial[0], "nightly")
             if why := ci_state(repo, commit):
                 return not_yet(f"{commit[:12]}'s CI is not green: {why}")
+        elif bump:
+            return not_yet(f"from the nightly of {since[:12]} to {chosen[:12]}, only a stable release's version bump landed")
+        elif chosen is None:
+            return not_yet("no commit on main" + (f" since the nightly of {since[:12]}" if since else "")
+                           + " has green CI and main's workflows")
+        elif requested:
+            commit = requested
+            if since and run(["git", "merge-base", "--is-ancestor", commit, since], check=False).returncode == 0:
+                say(f"{commit[:12]} is already in the nightly of {since[:12]}.")
+                return outputs(found, args.github_output) or 0
+            if not args.scheduled and (why := ci_state(repo, commit)):
+                return not_yet(f"{commit[:12]}'s CI is not green: {why}")
         else:
-            if green is None:
-                return not_yet("no commit on main" + (f" since the nightly of {since[:12]}" if since else "")
-                               + " has green CI and main's workflows")
             commit = on_main(green, "nightly")
-            if bump:
-                return not_yet(f"from the nightly of {since[:12]} to {commit[:12]}, main's newest green commit, "
-                               "only a stable release's version bump landed")
         name = artifact_name("nightly", commit)
         published = partial[1] if partial else None
         built, why = find_candidate(repo, name, published)
@@ -952,7 +941,7 @@ def resolve(args):
                 raise Refused(f"The feeds for {found['version']} are incomplete and its original candidate is unavailable: {why}.")
         found.update(due="true", commit=commit, artifact=name, candidate_run=str(built or ""),
                      build="false" if built else "true", publish="true")
-    elif args.channel == "stable":
+    else:
         if not args.sha:
             feed = read_feed(repo, "nightly")
             if not feed:
@@ -974,13 +963,6 @@ def resolve(args):
             return outputs(found, args.github_output) or 0
         found.update(due="true", commit=commit, version=resolved, artifact=name, candidate_run=str(built or ""),
                      build="false" if built else "true", publish="false" if args.prepare else "true")
-    else:
-        commit = on_main(args.sha or "origin/main", "preview")
-        git("fetch", "--quiet", "origin", "+refs/heads/*:refs/remotes/origin/*")
-        if not git("branch", "--remotes", "--contains", commit):
-            raise Refused(f"{commit[:12]} is on no branch, and GitHub releases only commits a branch holds.")
-        found.update(due="true", commit=commit, version=commit_version("preview", commit),
-                     artifact=artifact_name("preview", commit), build="true", publish="true")
     same_workflows(commit)
     say(f"A {args.channel} {'candidate' if args.prepare else 'release'} of {commit[:12]} is due.")
     outputs(found, args.github_output)
@@ -1024,7 +1006,7 @@ def release_order(repo, channel, version, commit, tag, draft, names=(WINDOWS_FEE
     a commit not after a feed's, a feed offering this commit as another version, and a tag on
     another commit."""
     on_main(commit, channel)
-    feeds = {name: read_feed(repo, channel, name) if channel in PUBLISHED else None for name in names}
+    feeds = {name: read_feed(repo, channel, name) for name in names}
     offered = {}
     for name, feed in feeds.items():
         previous = feed["commit"] if feed else ""
@@ -1157,7 +1139,7 @@ def verify_packages(folder, out, signed_setup):
 def publish(args):
     clock = Clock()
     channel = args.channel
-    draft = args.draft or channel == "preview"
+    draft = args.draft
     if args.public_key and not draft:
         raise Refused("--public-key stands in for the apps' key in a draft only.")
     folder = Path(args.candidate)
@@ -1185,8 +1167,8 @@ def publish(args):
     with clock.step("Candidate"):
         if chosen["channel"] != channel:
             raise Refused(f"The candidate is for {chosen['channel']}, not {channel}.")
-        if chosen["feed"] != feed_url(channel, repo):
-            raise Refused(f"The candidate's apps read the feed at {chosen['feed']}, not {feed_url(channel, repo)}.")
+        if chosen["feed"] != feed_url(repo):
+            raise Refused(f"The candidate's apps read the feed at {chosen['feed']}, not {feed_url(repo)}.")
         problems = pr.candidate_problems(folder, chosen, index)
         if problems:
             raise Refused("The candidate does not hold together:\n" + "\n".join(f"- {problem}" for problem in problems))
@@ -1198,7 +1180,7 @@ def publish(args):
                 raise Refused(f"{record['asset']['name']} is {record['asset']['size'] / GB:.1f} GB; GitHub takes release assets under 2 GB.")
         say(f"{version} of {commit[:12]}, built {chosen['built']}: {', '.join(path.name for path in packages.values())}.")
     stamp_now = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d-%H%M%S")
-    tag = f"dry-run-{version}-{stamp_now}" if args.draft else f"v{version}"
+    tag = f"dry-run-{version}-{stamp_now}" if draft else f"v{version}"
     names = feed_names(index)
     with clock.step("Release order"):
         feeds, existing, offered = release_order(repo, channel, version, commit, tag, draft, names)
@@ -1252,35 +1234,31 @@ def publish(args):
         name = release_name(channel, version)
         with clock.step("Publish the packages"):
             if draft:
-                title = name if channel == "preview" else f"Dry run, delete: {name}"
-                create_release(repo, tag, commit, title, work / "body.md", ["--draft", "--prerelease"], assets)
+                create_release(repo, tag, commit, f"Dry run, delete: {name}", work / "body.md", ["--draft", "--prerelease"], assets)
             else:
                 flags = ["--prerelease", "--latest=false"] if channel == "nightly" else ["--latest"]
                 create_release(repo, tag, commit, name, work / "body.md", flags, assets)
             verify_published(repo, tag, draft, assets)
             if not draft and tag_commit(repo, tag) != commit:
                 raise Refused(f"GitHub tagged {tag} on another commit than {commit[:12]}.")
-    if channel == "preview":
-        page = release_of(repo, tag, True)["html_url"]
-    else:
-        feed_release = tag if args.draft else channel
-        page = None
-        for feed_name in names:
-            if offered[feed_name]:
-                continue
-            with clock.step(f"Publish {feed_name}"):
-                if feeds[feed_name] != read_feed(repo, channel, feed_name):
-                    raise Refused(f"The {channel} feed's {feed_name} changed during this release; run it again to check against it.")
-                if not args.draft and not released(repo, channel):
-                    create_feed_release(repo, channel, commit)
-                upload(repo, feed_release, [written[feed_name]])
-                page = verify_published(repo, feed_release, args.draft, [written[feed_name]])
-        if not args.draft:
-            with clock.step("Feed check"):
-                feed_check(repo, channel, version, written)
-            if output_path := os.environ.get("GITHUB_OUTPUT"):
-                with open(output_path, "a", encoding="utf-8") as output:
-                    output.write(f"discord_release_tag={tag}\n")
+    feed_release = tag if draft else channel
+    page = None
+    for feed_name in names:
+        if offered[feed_name]:
+            continue
+        with clock.step(f"Publish {feed_name}"):
+            if feeds[feed_name] != read_feed(repo, channel, feed_name):
+                raise Refused(f"The {channel} feed's {feed_name} changed during this release; run it again to check against it.")
+            if not draft and not released(repo, channel):
+                create_feed_release(repo, channel, commit)
+            upload(repo, feed_release, [written[feed_name]])
+            page = verify_published(repo, feed_release, draft, [written[feed_name]])
+    if not draft:
+        with clock.step("Feed check"):
+            feed_check(repo, channel, version, written)
+        if output_path := os.environ.get("GITHUB_OUTPUT"):
+            with open(output_path, "a", encoding="utf-8") as output:
+                output.write(f"discord_release_tag={tag}\n")
     shutil.rmtree(work, ignore_errors=True)
     lines = [f"{step}: {seconds} s" for step, seconds in clock.steps]
     lines.append(f"{'Drafted' if draft else 'Published'} {version} in {clock.total()} s: {page}")

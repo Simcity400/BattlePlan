@@ -19,8 +19,7 @@
     "setup_mutex": "Local\\BattlePlan.Setup",
     "channels": {
       "stable": "Alpha",
-      "nightly": "Nightly",
-      "preview": "Alpha"
+      "nightly": "Nightly"
     },
     "icons": {
       "Alpha": "packaging/windows/assets/icon.ico",
