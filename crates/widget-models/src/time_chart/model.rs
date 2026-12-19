@@ -81,6 +81,7 @@ pub struct Threshold {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChartSpec {
     pub form: Form,
+    pub balance: bool,
     pub interpolation: Interpolation,
     pub measure: Arc<str>,
     pub format: Format,
@@ -1334,6 +1335,7 @@ impl TimeChartBuilder {
         Self {
             spec: ChartSpec {
                 form,
+                balance: false,
                 interpolation: Interpolation::Linear,
                 measure: measure.into(),
                 format,
@@ -1415,6 +1417,11 @@ impl TimeChartBuilder {
 
     pub fn step(&mut self) -> &mut Self {
         self.spec.interpolation = Interpolation::Step;
+        self
+    }
+
+    pub fn balance(&mut self) -> &mut Self {
+        self.spec.balance = true;
         self
     }
 

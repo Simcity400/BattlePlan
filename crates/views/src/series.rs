@@ -628,6 +628,7 @@ pub type Drawn = (u32, Role, &'static str);
 #[derive(Clone, Debug, Default)]
 pub struct Lines {
     pub labels: Labels,
+    balance: bool,
     chart: crate::chart::Asked,
     top: Option<u32>,
     follow: Option<Arc<str>>,
@@ -728,6 +729,7 @@ impl Lines {
         Lines {
             labels: Labels::of(beside),
             chart: crate::chart::Asked::of(options),
+            balance: false,
             top: options.count(TOP.name),
             follow: options.country(FOLLOW.name).map(Arc::from),
             chosen: options.countries(COUNTRIES.name).to_vec(),
@@ -818,6 +820,10 @@ impl Lines {
 
     pub fn banded(self, band: PartBand) -> Lines {
         Lines { band: Some(band), ..self }
+    }
+
+    pub fn balance(self) -> Lines {
+        Lines { balance: true, ..self }
     }
 
     pub fn broken_down(self, breakdown: Breakdown) -> Lines {
@@ -933,7 +939,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
+        Lines { labels, balance: false, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
     }
 
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
@@ -957,7 +963,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
+        Lines { labels, balance: false, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
     }
 
     fn check(&self) -> Result<(), crate::Blocked> {
@@ -2325,6 +2331,9 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     };
     if look.step {
         b.step();
+    }
+    if lines.balance {
+        b.balance();
     }
     match axis {
         Axis::Fitted => {}

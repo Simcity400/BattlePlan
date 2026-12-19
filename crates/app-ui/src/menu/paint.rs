@@ -357,6 +357,9 @@ impl Painter<'_> {
                     widget_core::icons::draw(out, key, rect, *icon, colour);
                 }
                 Kind::Art { art, radius } => widget_core::art::art_toned(out, key, rect, art, radius * self.s, widget_core::flag::Tone { opacity: at.opacity, ..widget_core::flag::Tone::FULL }, self.cx),
+                Kind::InlineArt(art) => {
+                    widget_core::art::trimmed_icon(out, key, rect, art, at.opacity, self.cx);
+                }
                 Kind::Fill { role, radius, opacity } => out.b.rect(key, rect, &RectStyle::fill(faded(at.ink(*role), *opacity)).radius(radius * self.s)),
                 Kind::Shape { fill, line, radius, corners } => {
                     let style = RectStyle::fill(fill.map_or(Color::TRANSPARENT, |role| at.ink(role))).radius(radius * self.s).corners(*corners);

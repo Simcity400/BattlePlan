@@ -464,23 +464,12 @@ fn subject_head(model: &TableModel, head: &crate::layout::Head, h: Rect, subject
 }
 
 fn trimmed_art(out: &mut Out<TableTarget>, key: Key, rect: Rect, art: &widget_core::Art, cx: &Ctx<'_>) {
-    use widget_core::art::{lift, pixels, snapped, trimmed};
-    let size = pixels(rect);
-    let sprite = cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
-    match sprite.filter(|&sprite| !cx.art.placeholder(sprite)) {
-        Some(sprite) => {
-            let white = Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX);
-            match cx.art.look(sprite) {
-                Some(seen) => {
-                    let lifted = lift(seen.luminance, widget_core::flag::panel_luminance(cx.tokens), scene_style::mark_floor()).unwrap_or(0.0);
-                    out.b.art_lifted(key, trimmed(snapped(rect), &seen), sprite, 0.0, white, lifted);
-                }
-                None => out.b.art(key, snapped(rect), sprite, 0.0, white),
-            }
+    if !widget_core::art::trimmed_icon(out, key, rect, art, 1.0, cx) {
+        if art.why_missing().is_some() {
+            widget_core::art::not_recorded(out, key, rect, cx);
+        } else {
+            widget_core::art::stand_in(out, key, rect, cx);
         }
-        None if sprite.is_none() && art.why_missing().is_none() => out.want_art(&art.handle, size),
-        None if art.why_missing().is_none() => widget_core::art::stand_in(out, key, rect, cx),
-        None => widget_core::art::not_recorded(out, key, rect, cx),
     }
 }
 

@@ -374,6 +374,10 @@ impl<'u> Menu<'u> {
         self.add(fixed(w, h), Kind::Art { art, radius });
     }
 
+    pub fn inline_art(&mut self, art: Art, w: f32, h: f32) {
+        self.add(fixed(w, h), Kind::InlineArt(art));
+    }
+
     pub fn flag(&mut self, art: Art, w: f32, h: f32) {
         let radius = widget_core::flag::radius(&self.kit.c);
         self.art(art, w, h, radius);

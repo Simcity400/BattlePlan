@@ -74,7 +74,10 @@ fn stockpile_table(options: &Options, state: &State, _: &Population, beside: &Be
                     (true, None) => who.sub(TextValue::from_option(Some(&id()), Reason::new(NO_NAME).expect("fixed reason"))),
                     (false, _) => who,
                 };
-                let tips = slot.map(|slot| TipLine::text(ORIGIN.label, labels.who(slot).0)).into_iter().collect();
+                let tips = slot.map(|slot| {
+                    let (name, _, art) = labels.who(slot);
+                    TipLine { art, ..TipLine::text(ORIGIN.label, name) }
+                }).into_iter().collect();
                 b.row(key).who(first, who).value(held, read(row, stored)).value(made, read(row, produced)).value(needed, by_type()).value(left, by_type()).parent(parent).tips(tips);
             }
             None => {
@@ -114,7 +117,7 @@ const PARTS: Parts = Parts::lines(Names::LabelsOr(&STOCKPILE, &TYPE_NAMES));
 fn measured(options: &Options, beside: &Beside<'_>) -> (&'static Look, Lines) {
     let lines = Lines::parts(options, beside, &PARTS);
     match options.choice(MEASURE.name) {
-        SHARE_OF_NEED => (&SHARE_LOOK, lines.banded(PartBand { mask: SHARE, value: SHARE })),
+        SHARE_OF_NEED => (&SHARE_LOOK, lines.balance().banded(PartBand { mask: SHARE, value: SHARE })),
         _ => (&STOCK_LOOK, lines.banded(PartBand { mask: SHARE, value: 0 })),
     }
 }

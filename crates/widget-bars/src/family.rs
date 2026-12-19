@@ -221,7 +221,7 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
         _ => false,
     };
     let mut rows: Vec<TipRow> = facts
-        .tip_rows(matches!(target, BarTarget::Opponent(..)), readout)
+        .tip_rows(matches!(target, BarTarget::Opponent(..)), readout, model.spec.0.balance)
         .into_iter()
         .map(|(about, row)| {
             let row = match &about {
@@ -257,7 +257,11 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     {
         rows.push(TipRow::new(&**label, TipValue::NotRecorded).strong());
     }
-    rows.extend(facts::fact_rows(t, i));
+    let mut details = facts::fact_rows(t, i, model.spec.0.balance);
+    if model.spec.0.balance && let Some(first) = details.next() {
+        rows.push(TipRow { divider: true, ..first });
+    }
+    rows.extend(details);
     let name = match (&facts.shape, target) {
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
         _ => facts.name,

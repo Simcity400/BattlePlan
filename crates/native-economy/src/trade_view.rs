@@ -236,10 +236,13 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
         .iter()
         .map(|&(at, col)| {
             let spec = &t.columns()[col];
-            (at, b.figure(&spec.key, &spec.label, signed_fmt.clone()).id())
+            let column = b.figure(&spec.key, &spec.label, signed_fmt.clone());
+            let column = if chosen.value == COL_DELIVERED { column.balance() } else { column };
+            (at, column.id())
         })
         .collect();
-    let net_id = b.figure("net", "Net", signed_fmt).unit(chosen.unit).keep().id();
+    let net = b.figure("net", "Net", signed_fmt).unit(chosen.unit).keep();
+    let net_id = if chosen.value == COL_DELIVERED { net.balance() } else { net }.id();
     b.sort(net_id, Direction::Descending);
     if let Some(why) = &population.refused {
         b.warn(why.as_str());

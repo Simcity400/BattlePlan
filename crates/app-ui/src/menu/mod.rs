@@ -105,6 +105,7 @@ pub enum Kind {
     Fading { text: String, role: TypeRole, ink: ColourRole, opacity: f32 },
     Icon { icon: Icon, ink: ColourRole, dim: bool },
     Art { art: Art, radius: f32 },
+    InlineArt(Art),
     Fill { role: ColourRole, radius: f32, opacity: f32 },
     Shape { fill: Option<ColourRole>, line: Option<ColourRole>, radius: f32, corners: scene_marks::Corners },
     Hatch { radius: f32 },

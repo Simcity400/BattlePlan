@@ -313,7 +313,7 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
 #[test]
 fn battle_hovers_keep_both_sides_and_only_show_distinct_times() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
-    use widget_core::{Ctx, Family, Fixed, Format, TipValue, Value};
+    use widget_core::{Ctx, Family, Fixed, Format, TipValue, Tone, Value};
     use widget_table::{TableBuilder, TableFamily, TableState, TableTarget, Who};
 
     let mut log = TableBuilder::log(100, None);
@@ -321,14 +321,14 @@ fn battle_hovers_keep_both_sides_and_only_show_distinct_times() {
     let date = log.date("date", "Date").keep().id();
     let end = log.date("end", "Ended").id();
     let sides = ("Attacker", "Defender");
-    let losses = log.pair("losses", "Casualties", Format::Integer, sides).id();
+    let losses = log.pair("losses", "Casualties", Format::Integer, sides).tone(widget_table::Tone::Negative).id();
     let divisions = log.pair("divisions", "Divisions", Format::Integer, sides).id();
     let count = |n: i32| Value::known(Fixed::from(n));
     log.row("a")
         .who(name, Who::named("Hannover"))
         .at(date, 82)
         .date(end, count(84))
-        .pair(losses, count(819), count(482), Vec::new())
+        .pair(losses, count(819), Value::Zero, Vec::new())
         .pair(divisions, count(4), count(2), Vec::new());
     let model = log.build().unwrap();
     let text = scene_text::TextSystem::bundled_only();
@@ -344,9 +344,9 @@ fn battle_hovers_keep_both_sides_and_only_show_distinct_times() {
     assert_eq!(tip.hour, Some(82));
     assert!(!lines.iter().any(|r| r.label == "Date"));
     assert!(lines.iter().any(|r| r.label == "Ended" && r.figure() == Some(widget_core::date::format_date_time(84).as_str())));
-    for (label, pair) in [("Casualties", ["819", "482"]), ("Divisions", ["4", "2"])] {
+    for (label, pair, expected) in [("Casualties", ["819", "0"], [Tone::Negative, Tone::Muted]), ("Divisions", ["4", "2"], [Tone::Default; 2])] {
         let row = lines.iter().find(|r| r.label == label).unwrap();
-        assert!(matches!(&row.value, TipValue::Comparison { heads, values } if heads == &["Attacker", "Defender"] && values == &pair));
+        assert!(matches!(&row.value, TipValue::Comparison { heads, values, tones } if heads == &["Attacker", "Defender"] && values == &pair && tones == &expected));
     }
 }
 
@@ -407,11 +407,11 @@ fn trait_dates_are_specific_to_the_icon_column() {
     let mut table = TableBuilder::new(0);
     let commander = table.who("commander", "Commander").pinned().id();
     let traits = table.icons("traits", "Traits").unsortable().id();
-    let icons = ["Engineer", "Organizer"].map(|name| Icon {
+    let icons = [("Engineer", "First observed 2 May"), ("Organizer", "First observed 2 May"), ("Ranger", "Gained 12 June")].map(|(name, date)| Icon {
         art: Art::new(name, name),
         name: Text::new(name).unwrap(),
         count: None,
-        detail: Some(TextValue::Known(Text::new("First observed 2 May").unwrap())),
+        detail: Some(TextValue::Known(Text::new(date).unwrap())),
     });
     table.row("a").who(commander, Who::named("Commander")).icons(traits, icons.to_vec());
     let model = table.build().unwrap();
@@ -425,9 +425,54 @@ fn trait_dates_are_specific_to_the_icon_column() {
     let row = hover("commander");
     assert!(row.iter().all(|line| line.label != "Engineer" && line.label != "Organizer"));
     let details = hover("traits");
-    assert_eq!(details.len(), 2);
-    assert_eq!(details[0].label, "Engineer");
-    assert_eq!(details[0].figure(), Some("First observed 2 May"));
+    assert_eq!(details.len(), 4);
+    assert_eq!(details[0].label, "Ranger");
+    assert_eq!(details[0].figure(), Some("Gained 12 June"));
+    assert!(details[1].divider && details[1].label == "First observed 2 May");
+    assert_eq!(details[2].label, "Engineer");
+    assert_eq!(details[2].label_icon.as_ref(), Some(&icons[0].art));
+    assert_eq!(details[3].label, "Organizer");
+}
+
+#[test]
+fn compact_hovers_keep_skill_art_and_colour_only_directional_figures() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, NumberFormat, Tone, Value};
+    use widget_table::{Choices, Kind, TableBuilder, TableFamily, TableState, TableTarget, Who};
+
+    let mut table = TableBuilder::new(0);
+    let name = table.who("commander", "Commander").pinned().id();
+    let icon = Art::new("mod/command", "Coordination");
+    let skill = table.figure_as("coord", "Coordination", Format::Integer, Kind::Skill).icon(icon.clone()).id();
+    let won = table.figure("won", "Won", Format::Integer).tone(widget_table::Tone::Positive).id();
+    let lost = table.figure("lost", "Lost", Format::Integer).tone(widget_table::Tone::Negative).id();
+    let signed = Format::Number(NumberFormat::new(0).signed());
+    let net = table.figure_as("net", "Balance", signed.clone(), Kind::TwoWay).id();
+    let other = table.figure("other", "Reading", signed).id();
+    for (key, balance) in [("a", -2), ("b", 2), ("c", 0)] {
+        let count = Value::known(Fixed::from(5));
+        let value = Value::known(Fixed::from(balance));
+        table.row(key).who(name, Who::named(key)).value(skill, count.clone()).value(won, count.clone()).value(lost, count).value(net, value.clone()).value(other, value);
+    }
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 300.0, 300.0);
+    let choices = ["coord", "won", "lost", "net", "other"].into_iter().fold(Choices::default(), |choices, key| choices.shown_as(&key.into(), false, false));
+    let state = TableState { choices: choices.into(), ..Default::default() };
+    let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+    for (key, expected) in [("a", Tone::Negative), ("b", Tone::Positive), ("c", Tone::Muted)] {
+        let rows = widget_table::tooltip(&model, &layout, &TableTarget::Row(key.into())).unwrap().lines();
+        let line = |label: &str| rows.iter().find(|r| r.label == label).unwrap();
+        assert_eq!(line("Coordination").label_icon.as_ref(), Some(&icon));
+        assert_eq!(line("Coordination").tone, Tone::Default);
+        assert_eq!(line("Won").tone, Tone::Positive);
+        assert_eq!(line("Lost").tone, Tone::Negative);
+        assert_eq!(line("Balance").tone, expected);
+        assert_eq!(line("Reading").tone, if key == "c" { Tone::Muted } else { Tone::Default });
+    }
 }
 
 #[test]

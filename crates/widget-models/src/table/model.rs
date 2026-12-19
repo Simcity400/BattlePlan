@@ -125,6 +125,7 @@ pub struct Look {
     pub widest: Arc<[Arc<str>]>,
     pub unit: Option<Arc<str>>,
     pub tone: Tone,
+    pub balance: bool,
     pub head: Option<HeadGroup>,
     pub narrow: Narrow,
     pub width: Width,
@@ -162,6 +163,7 @@ impl Look {
             widest: Arc::from([]),
             unit: None,
             tone: Tone::Plain,
+            balance: kind == Kind::TwoWay,
             head: None,
             narrow: Narrow::Keep,
             width: Width::Auto,
@@ -347,13 +349,7 @@ impl Default for TableSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TipTone {
-    Default,
-    Positive,
-    Negative,
-    Muted,
-}
+pub use widget_data::tooltip::Tone as TipTone;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TipFigure {

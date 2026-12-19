@@ -4,7 +4,7 @@ use views::common::{COUNTRIES, FOLLOW};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Format, NumberFormat, Value};
-use widget_models::table::{BarsMode, Kind, TableBuilder, TableModel};
+use widget_models::table::{BarsMode, Kind, TableBuilder, TableModel, Tone};
 
 use crate::territory_transfers::{GAINED, LOST, NET, PARTIAL, TERRITORY_TRANSFERS, VICTORY_POINTS};
 
@@ -65,10 +65,10 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     let country_id = b.who("country", "Country").pinned().priority(0).id();
-    let gained_id = b.figure(GAINED.key, GAINED.label, Format::Integer).short("Gained").priority(2).bars().absent(absent.clone()).id();
-    let lost_id = b.figure(LOST.key, LOST.label, Format::Integer).short("Lost").priority(3).bars().absent(absent.clone()).id();
+    let gained_id = b.figure(GAINED.key, GAINED.label, Format::Integer).short("Gained").priority(2).bars().tone(Tone::Positive).absent(absent.clone()).id();
+    let lost_id = b.figure(LOST.key, LOST.label, Format::Integer).short("Lost").priority(3).bars().tone(Tone::Negative).absent(absent.clone()).id();
     let net_id = b.figure_as(NET.key, NET_HEAD, signed.clone(), Kind::TwoWay).short(NET.label).priority(1).widest(&["+9,999"]).absent(absent.clone()).id();
-    let vp_id = b.figure(VICTORY_POINTS.key, "VP", signed).priority(4).widest(&["+9,999"]).absent(absent.clone()).id();
+    let vp_id = b.figure(VICTORY_POINTS.key, "VP", signed).balance().priority(4).widest(&["+9,999"]).absent(absent.clone()).id();
     b.bars(BarsMode::All);
 
     if partial {

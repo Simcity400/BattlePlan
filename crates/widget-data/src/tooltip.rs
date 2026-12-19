@@ -5,6 +5,7 @@ use scene_marks::Rect;
 use crate::art::Art;
 use crate::format::{Formatted, Look};
 use crate::model::Paint;
+use crate::value::Value;
 
 pub fn more(count: usize) -> String {
     format!("+{count} More")
@@ -224,9 +225,33 @@ impl Click {
 pub enum Tone {
     #[default]
     Default,
+    Accent,
+    Warning,
     Positive,
     Negative,
     Muted,
+}
+
+impl Tone {
+    /// Use only for a net gain or shortfall. A signed measurement need not be a balance.
+    pub fn balance(value: &Value) -> Self {
+        match value.exact() {
+            Some(n) if n.is_zero() => Self::Muted,
+            Some(n) if n.is_negative() => Self::Negative,
+            Some(_) => Self::Positive,
+            None => Self::Default,
+        }
+    }
+
+    /// Counts can be unsigned even when they describe losses. A lower bound of zero
+    /// gives no evidence of a loss, while a nonzero lower bound does.
+    pub fn for_amount(self, value: &Value) -> Self {
+        match value.measured() {
+            None => Self::Default,
+            Some(n) if n.is_zero() => Self::Muted,
+            Some(_) => self,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -238,7 +263,7 @@ pub enum TipValue {
     Text(String),
     List(Listed),
     Pair(Pair),
-    Comparison { heads: [String; 2], values: [String; 2] },
+    Comparison { heads: [String; 2], values: [String; 2], tones: [Tone; 2] },
 }
 
 impl TipValue {
@@ -267,7 +292,7 @@ impl TipValue {
             TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), false),
             TipValue::List(list) => (list.words(), false),
             TipValue::Pair(pair) => (pair.words(), false),
-            TipValue::Comparison { heads: [a, b], values: [x, y] } => (format!("{a} {x} / {b} {y}"), false),
+            TipValue::Comparison { heads: [a, b], values: [x, y], .. } => (format!("{a} {x} / {b} {y}"), false),
             TipValue::NotApplicable | TipValue::NotRecorded => (crate::missing::BLANK_VALUE.to_owned(), true),
             TipValue::Pending => (crate::missing::BUSY.to_owned(), true),
         }
@@ -310,6 +335,7 @@ pub struct TipRow {
     pub label: String,
     pub value: TipValue,
     pub swatch: Option<Swatch>,
+    pub label_icon: Option<Art>,
     pub art: Option<Art>,
     pub pair_art: Option<Art>,
     pub pair: Option<Pair>,
@@ -326,7 +352,7 @@ pub struct TipRow {
 
 impl TipRow {
     pub fn new(label: impl Into<String>, value: TipValue) -> Self {
-        Self { label: label.into(), value, swatch: None, art: None, pair_art: None, pair: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
+        Self { label: label.into(), value, swatch: None, label_icon: None, art: None, pair_art: None, pair: None, tone: Tone::Default, hour: None, indent: false, divider: false, strong: false, seen: false, of: None, date: None, aside: None }
     }
 
     pub fn about(self, of: Of) -> Self {
@@ -373,6 +399,10 @@ impl TipRow {
 
     pub fn swatch(self, swatch: impl Into<Swatch>) -> Self {
         Self { swatch: Some(swatch.into()), ..self }
+    }
+
+    pub fn label_icon(self, icon: Option<&Art>) -> Self {
+        Self { label_icon: icon.filter(|art| art.why_missing().is_none()).cloned(), ..self }
     }
 
     pub fn art(self, art: Option<Art>) -> Self {

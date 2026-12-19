@@ -5,7 +5,7 @@ use widget_core::fact::printed;
 use widget_core::format::{FormatOptions, format_text};
 use widget_core::model::RowKey;
 use widget_core::model::series::{Summary, flag};
-use widget_core::tooltip::{TipRow, TipValue};
+use widget_core::tooltip::{TipRow, TipValue, Tone};
 use widget_core::fixed::Ratio;
 use widget_core::format::format_share_ratio;
 use widget_core::{Fact, Fixed, Formatted, Shown, TextValue, Value};
@@ -39,6 +39,7 @@ pub struct Said<'a> {
     pub label: &'a str,
     pub text: Formatted,
     pub measured: Option<widget_core::Fixed>,
+    tone: Tone,
     pub gap: bool,
     pub range: bool,
 }
@@ -81,8 +82,14 @@ fn held_text(model: &TimeChartModel, sum: &Summary, exact: Option<(widget_core::
 pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option<Said<'a>> {
     let spec = model.spec();
     let value = |value: &Value| printed(value, &spec.format);
+    let mut tone = Tone::Default;
     let (at, span, text, measured, range) = match model.answer(key, hour)? {
-        Answer::At { hour, value: v } => (hour, None, value(&v), v.measured(), false),
+        Answer::At { hour, value: v } => {
+            if spec.balance {
+                tone = Tone::balance(&v);
+            }
+            (hour, None, value(&v), v.measured(), false)
+        }
         Answer::Listed { hour, value: v } => (hour, None, value(&v), None, false),
         Answer::Absent { onset: (a, z), reason } if a == z => (a, None, value(&Value::NotApplicable(reason)), None, false),
         Answer::Absent { onset: (a, z), reason } => {
@@ -93,7 +100,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             widget_core::missing::met_reason(&reason, Some(first));
             let words = format!("{} \u{b7} {}", kind.label(), widget_core::date::format_hour_span(first, last));
             let text = Formatted { look: widget_core::format::Look::NotRecorded, drawn: widget_core::missing::BLANK_VALUE.to_owned(), unabbreviated: widget_core::missing::BLANK_VALUE.to_owned(), exact: words.clone(), spoken: words };
-            return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, gap: true, range: false });
+            return Some(Said { name: name_of(model.name(key)), at: first, span: None, label: &spec.measure, text, measured: None, tone, gap: true, range: false });
         }
         Answer::Dark { first, reason, .. } => (first, None, value(&Value::NotRecorded(reason)), None, false),
         Answer::Held { first, last, sum, exact, partly } => {
@@ -101,7 +108,7 @@ pub fn said_at<'a>(model: &'a TimeChartModel, key: &RowKey, hour: i32) -> Option
             (first, Some((first, last)), text, None, range)
         }
     };
-    Some(Said { name: name_of(model.name(key)), at, span, label: &spec.measure, text, measured, gap: false, range })
+    Some(Said { name: name_of(model.name(key)), at, span, label: &spec.measure, text, measured, tone, gap: false, range })
 }
 
 pub fn said_hovered<'a>(model: &'a TimeChartModel, exact: Option<&'a Exactly>, key: &RowKey, hour: i32) -> Option<Said<'a>> {
@@ -109,7 +116,7 @@ pub fn said_hovered<'a>(model: &'a TimeChartModel, exact: Option<&'a Exactly>, k
         Some(Ok(read)) if read.has_line(key) => said_at(read, key, hour),
         Some(Err(why)) if model.has_line(key) => {
             let text = formatted(&Value::NotRecorded(why.clone()), model);
-            Some(Said { name: name_of(model.name(key)), at: hour, span: None, label: &model.spec().measure, text, measured: None, gap: false, range: false })
+            Some(Said { name: name_of(model.name(key)), at: hour, span: None, label: &model.spec().measure, text, measured: None, tone: Tone::Default, gap: false, range: false })
         }
         _ => said_at(model, key, hour),
     }
@@ -126,7 +133,7 @@ impl Said<'_> {
 
     pub fn row(&self) -> TipRow {
         let row = if self.gap { TipRow::new(self.name.drawn.clone(), TipValue::Text(self.text.spoken.clone())) } else { TipRow::of(self.name.drawn.clone(), &self.text) };
-        row.at(self.at)
+        row.at(self.at).tone(self.tone)
     }
 
     pub fn spoken(&self) -> String {

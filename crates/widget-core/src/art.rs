@@ -1,7 +1,7 @@
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{Key, Rect, RectStyle};
+use scene_marks::{Color, Key, Rect, RectStyle};
 
 use crate::ctx::Ctx;
 use crate::out::Out;
@@ -37,6 +37,34 @@ pub fn art<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, r
 pub fn art_toned<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, radius: f32, tone: crate::flag::Tone, cx: &Ctx<'_>) {
     let shown = crate::flag::art_in(&mut out.b, &look(cx), key, rect, art, radius, tone);
     wanted(out, shown);
+}
+
+/// Fit visible pixels into the icon slot. Callers choose the fallback for unavailable art.
+pub fn trimmed_icon<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, opacity: f32, cx: &Ctx<'_>) -> bool {
+    // The loader scales the entire sprite, including transparent margins. Sample
+    // at twice the slot resolution so trimming doesn't magnify a tiny thumbnail.
+    let size = pixels(rect).map(|edge| edge.saturating_mul(2));
+    let sprite = cx.art.sprite(&art.handle, size).filter(|_| art.why_missing().is_none());
+    match sprite.filter(|&sprite| !cx.art.placeholder(sprite)) {
+        Some(sprite) => {
+            let white = Color::rgba(u8::MAX, u8::MAX, u8::MAX, u8::MAX).with_alpha(opacity);
+            match cx.art.look(sprite) {
+                Some(seen) => {
+                    let lifted = lift(seen.luminance, crate::flag::panel_luminance(cx.tokens), scene_style::mark_floor()).unwrap_or(0.0);
+                    let fitted = trimmed(snapped(rect), &seen);
+                    out.b.art_lifted(key, fitted, sprite, 0.0, white, lifted);
+                    let [width, height] = pixels(fitted);
+                    if seen.size[0] < width || seen.size[1] < height {
+                        out.want_art(&art.handle, size);
+                    }
+                }
+                None => out.b.art(key, snapped(rect), sprite, 0.0, white),
+            }
+        }
+        None if sprite.is_none() && art.why_missing().is_none() => out.want_art(&art.handle, size),
+        None => return false,
+    }
+    true
 }
 
 pub fn flag<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, art: &Art, cx: &Ctx<'_>) {

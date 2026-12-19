@@ -608,6 +608,14 @@ fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) ->
         .collect()
 }
 
+fn series_row(row: TipRow, model: &TimeChartModel, l: &ChartLayout, key: &RowKey) -> TipRow {
+    let row = row.swatch(l.paints.line(model, key));
+    match model.art(key) {
+        Some(art) if art.is_flag() => row.art(Some(art.clone())),
+        icon => row.label_icon(icon),
+    }
+}
+
 fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour: i32) -> Option<Tooltip> {
     let s = m.slot_of(hour)?;
     let (first, last) = (&m.cols[s.cols.0], &m.cols[s.cols.1]);
@@ -626,14 +634,14 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
         for key in model.visible_keys() {
             if model.answer(key, at).is_some_and(|answer| months::earlier(&answer, last.last)) {
                 let name = crate::facts::name_of(model.name(key)).drawn;
-                rows.push(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)).swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned()));
+                rows.push(series_row(TipRow::of(name, &formatted(&unread(MONTH_PART_UNREAD), model)), model, l, key));
                 continue;
             }
             let Some(said) = said_at(model, key, at) else { continue };
             if said.measured == Some(Fixed::ZERO) && !crate::layout::drawn_in(model, key, l.window) {
                 continue;
             }
-            rows.push(said.row().swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned()));
+            rows.push(series_row(said.row(), model, l, key));
             rows.extend(fact_rows(model, key.as_str(), at, true));
         }
         rows.extend(fact_rows(model, "", at, false));
@@ -697,7 +705,7 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
                     None => s.row(),
                 };
                 let row = if s.span.is_some() { TipRow { hour: None, ..row } } else { row };
-                row.swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned())
+                series_row(row, model, l, key)
             })
             .collect();
         let read = lines.first().and_then(|r| r.hour).filter(|&at| lines.iter().all(|r| r.hour == Some(at)));

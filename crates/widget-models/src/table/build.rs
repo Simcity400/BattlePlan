@@ -195,6 +195,11 @@ impl<K> ColumnMut<'_, K> {
         self
     }
 
+    pub fn balance(mut self) -> Self {
+        self.look().balance = true;
+        self
+    }
+
     pub fn head(mut self, group: HeadGroup) -> Self {
         self.look().head = Some(group);
         self

@@ -6,7 +6,7 @@ use views::{Beside, Family, OptionKind, OptionSpec, Options, Param, Population, 
 use widget_data::date::format_date_time;
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Art, Direction, Format, Reason, Text, TextValue, Value};
-use widget_models::table::{Icon, Kind, TableBuilder, TableModel, Who};
+use widget_models::table::{Icon, Kind, TableBuilder, TableModel, Tone, Who};
 
 use crate::leader_career::{FOUGHT, LEADER_CAREER, LOST, WON};
 use crate::leaders::{LEADERS, PARENT, SKILL_PARENT, TRAIT_DATE, TRAIT_GAIN};
@@ -224,8 +224,8 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         skills.push((c, col.id()));
     }
     let strip = b.icons("traits", "Traits").unsortable().id();
-    let won_col = b.figure("won", "Battles Won", Format::Integer).short("Won").unit("Battles").absent(absent.clone()).id();
-    let lost_col = b.figure("lost", "Battles Lost", Format::Integer).short("Lost").unit("Battles").absent(absent.clone()).id();
+    let won_col = b.figure("won", "Battles Won", Format::Integer).short("Won").unit("Battles").tone(Tone::Positive).absent(absent.clone()).id();
+    let lost_col = b.figure("lost", "Battles Lost", Format::Integer).short("Lost").unit("Battles").tone(Tone::Negative).absent(absent.clone()).id();
     let rate = b.win_rate("win-rate", "Win rate").id();
     let fought_col = b.figure("fought", FOUGHT_LABEL, Format::Integer).absent(absent.clone()).hidden().id();
     let unresolved_col = b.figure("unresolved", UNRESOLVED_LABEL, Format::Integer).absent(absent).hidden().id();
