@@ -1,0 +1,45 @@
+[package]
+name = "viewer-window-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+doctest = false
+test = false
+bench = false
+
+[dependencies]
+content-art.workspace = true
+content-reader-defines.workspace = true
+content-reader-gui.workspace = true
+content-reader-image.workspace = true
+content-reader-key-names.workspace = true
+content-reader-layers.workspace = true
+content-reader-localisation.workspace = true
+content-reader-parser.workspace = true
+content-reader-settings.workspace = true
+dashboard-text.workspace = true
+dataset.workspace = true
+eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
+playback-frames.workspace = true
+png.workspace = true
+pollster.workspace = true
+replay-data.workspace = true
+replay-frame.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+shader-pipeline = { path = "../shader-pipeline" }
+viewer-foundation.workspace = true
+viewer-gpu.workspace = true
+viewer-native-gui.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }
+
+[lints]
+workspace = true

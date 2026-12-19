@@ -33,6 +33,8 @@ extern crate video_export as _;
 #[cfg(feature = "link")]
 extern crate viewer as _;
 #[cfg(feature = "link")]
+extern crate viewer_game_windows as _;
+#[cfg(feature = "link")]
 extern crate viewer_raids as _;
 #[cfg(feature = "link")]
 extern crate viewer_world as _;

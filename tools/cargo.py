@@ -519,7 +519,10 @@ def main(args):
         os.environ[ci.RECORDER_DIR_ENV] = str(folder)
     defaults = release_defaults(args[len(mode):], os.environ)
     if defaults.get("BATTLEPLAN_LOCAL_RELEASE") == "1":
-        args = release_link(args, os.environ)
+        linked = release_link(args, os.environ)
+        if linked != args and "MBX_EAGER_INCREMENTAL" in defaults and "MBX_GC_AUTO" not in os.environ:
+            defaults["MBX_GC_AUTO"] = "false"
+        args = linked
     os.environ.update(defaults)
     try:
         return schedule(root, args)

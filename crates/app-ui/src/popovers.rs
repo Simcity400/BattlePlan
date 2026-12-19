@@ -883,10 +883,10 @@ pub fn inherit(catalogue: &app_state::layout::Catalogue, placement: &Placement, 
 }
 
 fn in_chart(view: &ViewRef, option: &OptionEntry) -> bool {
-    let produced = native_production::produced_view::widget(&view.kind).is_some() && option.name == native_production::produced_view::SPLIT.name;
+    let chart = (catalogue::registry().chart_option)(&view.kind, &option.name);
     let breakdown = crate::catalogue::find(view).is_some_and(|found| found.family == views::Family::Breakdown) && views::breakdown::CHART.contains(&option.name.as_str());
     let look = [views::common::HIGHLIGHT.name, views::common::RANK_CHANGES.name, views::common::NAMES.name].contains(&option.name.as_str());
-    look || produced || breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
+    look || chart || breakdown || views::chart::CHART.contains(&option.name.as_str()) || views::table::LOOK.contains(&option.name.as_str())
 }
 
 fn sub_popover<R>(m: &mut Menu<'_>, config: PopoverConfig<'_>, add: impl FnOnce(&mut Menu<'_>) -> R) -> Option<R> {
@@ -1062,12 +1062,11 @@ fn settings(m: &mut Menu<'_>, app: &App, placement: &Placement, entry: &ViewEntr
         }
     }
     add_rows(m, placement, entry, acts);
-    let board = &native_wars::scoreboard_table::TABLE;
-    let scoreboard = placement.view.kind == board.kind && placement.view.view == board.view;
+    let grouped = catalogue::registry().grouped_measures.iter().any(|view| placement.view.kind == view.kind && placement.view.view == view.view);
     let mut measures = Vec::new();
     for option in data {
         let next = match option.kind {
-            OptionKind::Toggle { .. } if scoreboard => {
+            OptionKind::Toggle { .. } if grouped => {
                 measures.push(option);
                 continue;
             }
@@ -1140,12 +1139,12 @@ fn with_path(options: &std::collections::BTreeMap<String, OptionValue>, drilled:
     let mut chosen = options.clone();
     let path = drilled.map_or(root, |(path, _)| path.as_slice());
     let ids: Vec<&str> = path.iter().map(String::as_str).filter(|id| !id.starts_with(widget_core::drill::LABEL)).collect();
-    chosen.insert(native_production::produced_view::DRILL_PATH.to_owned(), OptionValue::Choice(ids.join("/")));
+    chosen.insert(views::common::DRILL_PATH.to_owned(), OptionValue::Choice(ids.join("/")));
     chosen
 }
 
 fn greyed(view: &ViewRef, option: &str, choice: Option<&str>, lookup: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {
-    [native_production::losses_view::greyed, native_wars::casualty_breakdown::greyed, native_production::produced_view::greyed].into_iter().find_map(|rule| rule(&view.kind, option, choice, lookup))
+    catalogue::registry().greyed.iter().find_map(|rule| rule(&view.kind, option, choice, lookup))
 }
 
 pub fn zoom_text(value: f64) -> String {
