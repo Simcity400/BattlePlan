@@ -435,12 +435,17 @@ impl Variants {
 
     pub fn fail(&mut self, reason: &'static str, hour: i32, force_full: bool) {
         self.reset();
-        if reason != replay_data::cadence::SKIPPED_REASON {
-            design_changes::refuse_census();
-        }
-        if replay_data::cadence::should_walk(TABLES[5], hour, force_full) {
+        let stats_due = replay_data::cadence::should_walk(TableId::VariantStats, hour, force_full);
+        if stats_due {
             self.organisations_complete = false;
-            self.liveness.refuse();
+        }
+        if reason == replay_data::cadence::SKIPPED_REASON {
+            self.liveness = design_changes::liveness::Observation::default();
+        } else {
+            design_changes::refuse_census();
+            if stats_due {
+                self.liveness.refuse();
+            }
         }
         for (outcome, table) in [
             (&mut self.definitions.outcome, TABLES[3]),
