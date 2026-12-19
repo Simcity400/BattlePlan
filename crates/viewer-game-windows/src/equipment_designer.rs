@@ -4848,9 +4848,6 @@ fn researched_technologies(frame: &DecodedFrame, definition: &VariantDefinitionR
 }
 
 fn recorded_modules<'a>(frame: &'a DecodedFrame, links: &[u32]) -> Result<Option<&'a CountryEquipmentModuleRow>, &'a str> {
-    if links.is_empty() {
-        return Ok(None);
-    }
     let rows = match &*frame.tables[TableId::CountryEquipmentModules.index()] {
         TableView::Complete(rows) => rows.rows::<tables::CountryEquipmentModules>()
             .ok_or("the unlocked equipment module view holds another table's rows")?,
