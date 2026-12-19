@@ -449,9 +449,10 @@ impl Context {
         }
     }
 
-    fn mode(&self) -> Result<Mode> {
+    fn check_campaign(&self) -> Result<()> {
         let game = &self.game;
         if game.pointer(game.site(super::CURRENT_GAME)?, 0)? != self.state
+            || !game.in_game(self.state)?
             || game.pointer(game.site(super::IDLER)?, 0)? != self.idler
             || game.field::<i64>(game.site(super::SESSION_STARTED)?, 0)? != self.start
             || game.pointer(self.application, APPLICATION_SESSION)? != self.session
@@ -460,13 +461,22 @@ impl Context {
             self.shared.stop.store(true, Ordering::Release);
             return Err("native command campaign changed");
         }
+        Ok(())
+    }
+
+    fn mode(&self) -> Result<Mode> {
+        self.check_campaign()?;
+        let game = &self.game;
         let speed = game.field(self.state, super::SPEED)?;
+        let hour = game.field(self.state, super::CURRENT_DATE + 8)?;
+        let paused = command_inputs::idler_paused(game, self.idler);
+        self.check_campaign()?;
         if !SPEEDS.contains(&speed) {
             return Err("native command speed invalid");
         }
         Ok(Mode {
-            hour: game.field(self.state, super::CURRENT_DATE + 8)?,
-            paused: command_inputs::idler_paused(game, self.idler)?,
+            hour,
+            paused: paused?,
             speed,
         })
     }

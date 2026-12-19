@@ -84,6 +84,7 @@ const SPEED: usize = 0x4b4;
 const TICK_BUSY: usize = 0x4b8;
 const CAMPAIGN_SEED: usize = 0x710;
 const CAMPAIGN_ID: usize = 0x718;
+const IN_GAME: usize = 0xa59;
 const COUNTRY_POLITICS: usize = 0xf68;
 const COUNTRY_PRODUCTION: usize = 0xf40;
 const LOCAL_PLAYER: usize = 0x518;
@@ -463,9 +464,13 @@ impl Game {
         engine_native_air::command_inputs::idler_paused(self, idler)
     }
 
+    fn in_game(&self, state: usize) -> Result<bool> {
+        Ok(self.field::<u8>(state, IN_GAME)? == 1)
+    }
+
     pub fn clock(&self) -> Result<Option<Clock>> {
         let state = self.pointer(self.site(CURRENT_GAME)?, 0)?;
-        if state == 0 || self.field::<u8>(state, TICK_BUSY)? != 0 {
+        if state == 0 || !self.in_game(state)? || self.field::<u8>(state, TICK_BUSY)? != 0 {
             return Ok(None);
         }
         self.check(state, GAME, "native campaign type mismatch")?;
@@ -492,9 +497,11 @@ impl Game {
             speed: self.field(state, SPEED)?,
             ..ClockRow::default()
         };
-        if self.field::<u8>(state, TICK_BUSY)? != 0
-            || self.pointer(self.site(CURRENT_GAME)?, 0)? != state
+        if self.pointer(self.site(CURRENT_GAME)?, 0)? != state
+            || self.field::<u8>(state, TICK_BUSY)? != 0
             || self.field::<i32>(state, CURRENT_DATE + 8)? != row.hour
+            || self.field::<i64>(self.site(SESSION_STARTED)?, 0)? != started
+            || !self.in_game(state)?
         {
             return Ok(None);
         }

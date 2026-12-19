@@ -131,6 +131,30 @@ fn equipment_losses_explain_missing_sources_after_a_partial_first_hour() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_command_clocks() {
+    let Some(path) = std::env::var_os("BATTLEPLAN_SHELL_RELOAD_RECORDING") else { return };
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-reload-{}", std::process::id())));
+    let output = common::recorder::command(&root.0).args(["dev", "inspect"]).arg(path).arg("--coverage").output().unwrap();
+    assert!(output.status.success(), "{}", common::recorder::envelope(&output));
+    let mut lines = output.stdout.split(|&b| b == b'\n').filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice::<serde_json::Value>(line).unwrap());
+    let header = lines.next().unwrap();
+    let branches = header["branches"].as_array().unwrap();
+    assert_eq!(branches.len(), 2, "{branches:?}");
+    assert_eq!(branches[0]["first"], branches[1]["first"]);
+    assert_eq!(header["problems"], serde_json::json!([]));
+    for branch in branches {
+        assert_eq!(branch["commands"]["recorded"], true, "{branch}");
+        assert_eq!(branch["commands"]["lost"], 0, "{branch}");
+        let start = lines.find(|frame| frame["branch"] == branch["id"]).unwrap();
+        assert_eq!(start["hour"], branch["first"]);
+        let targets = &start["tables"]["GlobalSavedEventTargets"];
+        assert_eq!(targets["missing"], 0, "{targets}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn inspect_reports_truncated_and_unavailable_hours_even_when_the_table_recovers() {
     use replay_data::event_feed_rows::{EventFeedCoverage, EventFeedHistoryRow};
     use replay_data::rows::{EquipmentDestructionCause, EquipmentDestructionCoverage, EquipmentDestructionRow, TableId, TableRows};
