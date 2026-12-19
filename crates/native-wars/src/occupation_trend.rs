@@ -48,7 +48,7 @@ pub static LINES: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
-    options: &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN],
+    options: &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LEGEND, views::chart::HIDDEN],
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: views::chart::trailing }),
 };
@@ -93,7 +93,7 @@ pub static MIX: View = View {
     label: "Mix",
     family: Family::TimeChart,
     reads: &[Read { dataset: &OCCUPIERS, params: &[] }, HOLDERS],
-    options: &[COUNTRY, MEASURE, RANK, DIGITS, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LINES_LEGEND, views::chart::HIDDEN],
+    options: &[COUNTRY, MEASURE, RANK, DIGITS, views::chart::WINDOW, views::chart::END_LABELS, views::chart::FROM, views::chart::TO, views::chart::LOG, views::chart::LEGEND, views::chart::HIDDEN],
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its occupation trend" }),
     program: Program::TimeChart(Stepping { project: mix, step: mix_step, trailing: views::chart::trailing }),
 };

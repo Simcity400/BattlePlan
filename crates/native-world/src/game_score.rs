@@ -111,7 +111,7 @@ pub const RANK_BY: OptionSpec = OptionSpec {
 const SPLIT: OptionSpec = OptionSpec { name: "split", label: "Show Score Parts", kind: OptionKind::Toggle { default: true } };
 const BY_FACTION: OptionSpec = OptionSpec { name: "factions", label: "Sort By Faction", kind: OptionKind::Toggle { default: false } };
 
-const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES, views::chart::HIDDEN];
+const LINE_OPTIONS: &[OptionSpec] = &[RANK_BY, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
 const RACE_OPTIONS: &[OptionSpec] = &[RANK_BY, SPLIT, TOP, FOLLOW, COUNTRIES, views::chart::legend_with(SPLIT.name), views::chart::HIDDEN];
 const TABLE_OPTIONS: &[OptionSpec] = &[RANK_BY, BY_FACTION, TOP, FOLLOW, COUNTRIES];
 

@@ -132,7 +132,7 @@ fn breakdown(o: &Options, state: &State, row: usize, under: Option<(Into, String
         })
         .collect();
     let mut b = BarsBuilder::race_with_parts(hour, UNIT, Format::Integer, &parts);
-    b.axis(AxisChoice::Off).hidden(o.rows(crate::chart::HIDDEN.name));
+    b.axis(AxisChoice::Off).legend(crate::chart::legend_at(o)).hidden(o.rows(crate::chart::HIDDEN.name));
     let named = |group: &str| TextValue::from_option(Some(&*group_name(group)).filter(|name| *name != BLANK_VALUE), Reason::new(ABSENT).expect("fixed reason"));
     let mut into = Vec::new();
     let mut section = "";
@@ -215,7 +215,7 @@ pub static RACE: View = View {
     label: "Race",
     family: Family::Bars,
     reads: READS,
-    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES, crate::chart::legend_with(SPLIT.name), crate::chart::HIDDEN],
+    options: &[MODE, TYPES, SPLIT, TOP, FOLLOW, COUNTRIES, crate::chart::LEGEND, crate::chart::HIDDEN],
     choose: None,
     program: Program::BarsAt(race_at),
 };
@@ -247,7 +247,7 @@ pub static COUNTRY_VIEW: View = View {
     label: "One Country",
     family: Family::Bars,
     reads: READS,
-    options: &[COUNTRY, crate::chart::HIDDEN],
+    options: &[COUNTRY, crate::chart::LEGEND, crate::chart::HIDDEN],
     program: Program::Stamped(crate::Stamped::Bars(one_country)),
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
 };
@@ -326,7 +326,7 @@ pub static SOURCES_OVER_TIME: View = View {
     label: "One Country Over Time",
     family: Family::TimeChart,
     reads: &[Read { dataset: &dataset::catalogue::FACTORIES, params: &[] }, series::HOLDERS],
-    options: &[COUNTRY, GROUP, SIDE, AREA[0], AREA[1], AREA[2], AREA[3], AREA[4], AREA[5], crate::chart::LINES_LEGEND, crate::chart::HIDDEN],
+    options: &[COUNTRY, GROUP, SIDE, AREA[0], AREA[1], AREA[2], AREA[3], AREA[4], AREA[5], crate::chart::LEGEND, crate::chart::HIDDEN],
     choose: Some(Choose { option: COUNTRY.name, prompt: NO_COUNTRY }),
     program: Program::TimeChart(crate::Stepping { project: sources_chart, step: sources_step, trailing: crate::chart::trailing }),
 };

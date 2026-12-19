@@ -455,16 +455,19 @@ pub fn axis_key() -> AxisKey {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plot {
     pub ns: &'static str,
-    pub dates: bool,
+    lower_plot_bottom: Option<f32>,
     pub shared_legend: bool,
     pub form: Option<Form>,
     pub margins: (f32, f32),
 }
 
 impl Plot {
-    pub const ONLY: Plot = Plot { ns: "tc", dates: true, shared_legend: false, form: None, margins: (0.0, 0.0) };
-    pub const ABOVE: Plot = Plot { dates: false, ..Self::ONLY };
+    pub const ONLY: Plot = Plot { ns: "tc", lower_plot_bottom: None, shared_legend: false, form: None, margins: (0.0, 0.0) };
     pub const UNDER: Plot = Plot { ns: "tc-under", form: Some(Form::Stacked), ..Self::ONLY };
+
+    pub fn dates(self) -> bool {
+        self.lower_plot_bottom.is_none()
+    }
 
     fn aligned(self, l: &ChartLayout, body: Rect) -> Self {
         Plot { margins: (l.plot.x0 - body.x0, body.x1 - l.plot.x1), ..self }
@@ -949,13 +952,16 @@ pub fn layout(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Cha
     let half = f32::midpoint(cx.styles.frame.body_pad_top, 0.0);
     let mid = (body.y0 + f32::midpoint(body.height(), 0.0)).round();
     let (high, low) = (Rect::new(body.x0, body.y0, body.x1, mid - half), Rect::new(body.x0, mid + half, body.x1, body.y1));
-    let mut above = layout_from(model, next, state, high, cx, previous, Plot::ABOVE);
+    let shares = Plot { lower_plot_bottom: Some(body.y1), ..Plot::ONLY };
+    let mut above = layout_from(model, next, state, high, cx, previous, shares);
+    // The upper plot reserves the shared legend. Move the counts into the space it freed.
+    let low = low.translate(0.0, above.body.y1 - high.y1);
     let counts = Plot { shared_legend: above.legend.is_some() && above.legend_hidden.is_none(), ..Plot::UNDER };
     let mut under = layout_from(model, next, state, low, cx, None, counts);
     let widest = |a: &ChartLayout, b: &ChartLayout| ((a.plot.x0 - body.x0).max(b.plot.x0 - body.x0), (body.x1 - a.plot.x1).max(body.x1 - b.plot.x1));
     let margins = widest(&above, &under);
-    if Plot::ABOVE.aligned(&above, body).margins != margins {
-        above = layout_from(model, next, state, high, cx, None, Plot { margins, ..Plot::ABOVE });
+    if shares.aligned(&above, body).margins != margins {
+        above = layout_from(model, next, state, high, cx, None, Plot { margins, ..shares });
     }
     if counts.aligned(&under, body).margins != margins {
         under = layout_from(model, next, state, low, cx, None, Plot { margins, ..counts });
@@ -1003,7 +1009,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let marker_gap_spans = model.marker_gap_spans();
     let lane_h = if marker_gap_spans.is_empty() && (markers_all.is_empty() || spec.ruled) { 0.0 } else if small { st.marker_lane_small } else { st.marker_lane };
     let columns = months::Columns::of(model, state.drill);
-    let axis_rows = if stacked.dates { spec.months.map_or(1, |_| months::rows(columns, cx)) } else { 0 };
+    let axis_rows = if stacked.dates() { spec.months.map_or(1, |_| months::rows(columns, cx)) } else { 0 };
     let axis_top = body.y1 - st.x_axis_height * f32::from(axis_rows);
     let bottom = axis_top - lane_h;
 
@@ -1127,7 +1133,11 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         }
     });
     let unread_key = false;
-    let placed = if compact_stack { LegendAt::Bottom } else { spec.placed.shown(widget_core::paint::wide(body, cx)) };
+    let placed = spec.placed.shown(widget_core::paint::wide(body, cx));
+    let legend_frame = match (placed, stacked.lower_plot_bottom) {
+        (LegendAt::Bottom, Some(bottom)) => body.with_y(body.y0, bottom),
+        _ => body,
+    };
     let side_w = cx.styles.legend.side_width.min(body.width());
     let side_gap = cx.styles.legend.entry_gap;
     let legend_space = if placed == LegendAt::Side { (side_w, body.height()) } else { (body.width(), body.height()) };
@@ -1204,7 +1214,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let keyed_alike = |e: &[LegendEntry]| e.iter().filter_map(|e| e.id.as_deref()).eq(listed.iter().filter(|k| model.role(k) != Role::Tail).map(RowKey::as_str));
     let carried = prior
         .as_mut()
-        .filter(|p| !compact_stack && shows_legend && p.extends && p.layout.body == body && legend_inputs(p.state) == legend_inputs(state) && p.layout.legend.as_ref().is_some_and(|(_, e, _)| e.iter().any(months::is_unread_entry) == unread_key && !e.iter().any(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more)) && keyed_alike(e)))
+        .filter(|p| !compact_stack && shows_legend && p.extends && p.layout.placed == placed && legend_inputs(p.state) == legend_inputs(state))
+        .filter(|p| p.layout.legend.as_ref().is_some_and(|(rect, entries, _)| {
+            p.layout.body.union(rect) == legend_frame
+                && entries.iter().any(months::is_unread_entry) == unread_key
+                && !entries.iter().any(|e| e.id.as_deref().is_some_and(widget_core::legend_toggle::is_more))
+                && keyed_alike(entries)
+        }))
         .and_then(|p| Some((p.layout.legend.take()?, p.layout.legend_hidden)));
     let (legend_keys, entries, legend_h, legend_hidden, mut carried) = match carried {
         Some(((rect, entries, hits), hidden)) => (Vec::new(), entries, rect.height(), hidden, Some(hits)),
@@ -1218,7 +1234,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let full = body;
     let (body, legend_rect) = match placed {
         LegendAt::Side if shown_legend => (Rect::new(full.x0, full.y0, (full.x1 - side_w - side_gap).max(full.x0), full.y1), Rect::new(full.x1 - side_w, full.y0 + lead, full.x1, full.y0 + lead + legend_h)),
-        LegendAt::Bottom if shown_legend => (Rect::new(full.x0, full.y0, full.x1, full.y1 - legend_h), Rect::new(full.x0, full.y1 - legend_h, full.x1, full.y1)),
+        LegendAt::Bottom if shown_legend => (full.with_y(full.y0, full.y1 - legend_h), legend_frame.with_y(legend_frame.y1 - legend_h, legend_frame.y1)),
         _ => (full, Rect::new(full.x0, full.y0, full.x1, full.y0 + legend_h)),
     };
     let lifted = full.y1 - body.y1;
@@ -1378,7 +1394,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let column = column_for(value_slot.1);
     let left = body.x0 + st.y_axis_min_width.max(widest + st.plot_gap).ceil().max(stacked.margins.0);
-    let right = (body.x1 - column.max(stacked.margins.1)).max(left + 1.0);
+    let right = (body.x1 - column).min(full.x1 - stacked.margins.1).max(left + 1.0);
     let plot = Rect::new(left, top, right, bottom.max(top + 1.0));
     let px_per_hour = plot.width() / span;
     let months = month_cols.map(|(cols, monthly)| months::place(model, columns, cols, monthly, month_colours, &months::Room { plot, narrow }, month_before.take(), cx));
@@ -1697,7 +1713,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
         let (a, b) = chip.clearance(cx);
         widget_core::date_axis::Chip { span: (a - plot.x0, b - plot.x0), hour: model.hour() }
     });
-    let (fresh_ticks, tick_widths) = if months.is_some() || !stacked.dates { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), (sliding, resting), cx, &measured) };
+    let (fresh_ticks, tick_widths) = if months.is_some() || !stacked.dates() { (Vec::new(), measured) } else { time_ticks(model.origin().saturating_add(window.0.floor() as i32), model.origin().saturating_add(window.1.ceil() as i32), plot.width(), (sliding, resting), cx, &measured) };
     let same_ticks = prior.as_ref().is_some_and(|p| p.layout.time_ticks.iter().map(|x| &x.0).eq(fresh_ticks.iter()));
     let time_ticks: Vec<(TimeTick, Option<ShapedText>)> = match prior.as_mut().filter(|_| same_ticks) {
         Some(p) => std::mem::take(&mut p.layout.time_ticks),

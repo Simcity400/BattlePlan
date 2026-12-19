@@ -65,7 +65,7 @@ pub fn months(options: &Options) -> Option<Months> {
 
 pub const LEGEND: OptionSpec = OptionSpec {
     name: widget_data::legend_at::OPTION,
-    label: "Legend",
+    label: "Legend Position",
     kind: OptionKind::Choice { choices: &[(widget_data::legend_at::TOP, "Top"), (widget_data::legend_at::BOTTOM, "Bottom"), (widget_data::legend_at::SIDE, "Side")], default: widget_data::legend_at::TOP },
 };
 
@@ -76,8 +76,6 @@ pub const fn legend_when(when: When) -> OptionSpec {
 pub const fn legend_with(split: &'static str) -> OptionSpec {
     legend_when(When::on(split))
 }
-
-pub const LINES_LEGEND: OptionSpec = legend_when(When::off_or_hidden(END_LABELS.name));
 
 pub fn legend_at(options: &Options) -> widget_data::legend_at::LegendAt {
     match options.get(LEGEND.name) {

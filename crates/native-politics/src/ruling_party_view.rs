@@ -24,7 +24,7 @@ pub const NOT_LISTED: &str = "This ideology was not recorded at this hour, so it
 pub const RULING: &str = "Ruling Party";
 const RESTEPPED: &str = "A government change enters the chosen country's chart, so the chart is projected again";
 
-const OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const OPTIONS: &[OptionSpec] = &[COUNTRY, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 
 const READS: &[Read] = &[
     Read { dataset: &PARTIES, params: &[] },

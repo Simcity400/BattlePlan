@@ -72,7 +72,7 @@ pub static GRAPH: View = View {
     label: "Graph",
     family: Family::TimeChart,
     reads: GRAPH_READS,
-    options: &[TOP, FOLLOW, COUNTRIES, TIME, INCLUDE_PAUSED, views::chart::HIDDEN],
+    options: &[TOP, FOLLOW, COUNTRIES, TIME, INCLUDE_PAUSED, views::chart::LEGEND, views::chart::HIDDEN],
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };

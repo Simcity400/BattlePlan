@@ -1297,14 +1297,26 @@ fn hovering_a_widget_draws_its_tooltip_from_the_data() {
 
 #[test]
 fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment() {
+    use app_state::layout::{Cell, OptionValue, Share};
+
     app_shell::install();
     let run = Run::new("legend-toggle");
     let recording = run.dir.join("score.battleplan");
     common::rich::recording(&recording, b"legend-toggle");
     let recording = recording.to_str().unwrap();
+    let shares = |id, cell, position: &str| {
+        let mut chart = place_view("factories", "sources", id, cell);
+        chart.options.insert("showAs".into(), OptionValue::Choice("share".into()));
+        chart.options.insert("legend".into(), OptionValue::Choice(position.into()));
+        chart
+    };
+    let mut side = shares(4, Cell { h: 22, w: Share::new(2, 3), ..fixture::cell(3) }, "side");
+    side.options.insert("endLabels".into(), OptionValue::Toggle(false));
     pages_file(&run, &custom_page(vec![
         place_view("game-score", "lines", 1, fixture::cell(0)),
         place_view("factories", "country", 2, fixture::cell(1)),
+        shares(3, Cell { h: 22, ..fixture::cell(2) }, "bottom"),
+        side,
     ]));
 
     fn nodes(snapshot: &Value, placement: u64) -> &[Value] {
@@ -1329,13 +1341,33 @@ fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment
         let [left, top, right, bottom]: [f64; 4] = serde_json::from_value(entry["shown"].clone()).unwrap();
         vec![json!({ "move": { "x": left.midpoint(right), "y": top.midpoint(bottom) } }), frames(8), json!({ "snapshot": run.path(file) })]
     };
-    let start = || [opened(recording), vec![frames(3), json!("settle"), frames(3)]];
+    let start = || [opened(recording), vec![json!({ "resize": [1280, 1200] }), frames(3), json!("settle"), frames(3)]];
     let probe = run.play(script(start()), &[]);
     assert_eq!(series(&probe), ["Zedland", "Bexmark"]);
     let entries = legends(&probe, 1);
     let parts = legends(&probe, 2);
     assert_eq!(parts.len(), 2);
     assert_eq!(entries.len(), 2);
+    let bounds = |node: &Value| serde_json::from_value::<[f64; 4]>(node["shown"].clone()).unwrap();
+    for id in [1, 2] {
+        let [_, top, _, bottom] = serde_json::from_value::<[f64; 4]>(widget(&probe, id)["rect"].clone()).unwrap();
+        assert!(legends(&probe, id).iter().all(|key| bounds(key)[3] < top.midpoint(bottom)), "top legend on widget {id}");
+    }
+    for id in [3, 4] {
+        let plots: Vec<_> = nodes(&probe, id).iter().filter(|node| node["role"] == "Chart").map(bounds).collect();
+        assert_eq!(plots.len(), 2, "shares and counts on widget {id}");
+        assert_eq!([plots[0][0], plots[0][2]], [plots[1][0], plots[1][2]], "the two time axes align");
+        let keys = legends(&probe, id);
+        assert!(!keys.is_empty());
+        for key in keys {
+            let [left, top, _, _] = bounds(key);
+            if id == 3 {
+                assert!(top >= plots[1][3], "the shared key sits below both plots");
+            } else {
+                assert!(left >= plots[0][2], "the shared key sits beside both plots");
+            }
+        }
+    }
     let steps = script(start().into_iter().chain([
         hover(entries[0], "flag-hover.json"),
         hover(parts[0], "label-hover.json"),

@@ -17,7 +17,7 @@ const READS: &[Read] = &[Read { dataset: &OCCUPIERS, params: &[] }, LABELS];
 
 pub const RANK: OptionSpec = OptionSpec { name: "rank", label: "Rank Both Measures By", kind: OptionKind::Choice { choices: &[("resistance", "Resistance"), ("compliance", "Compliance")], default: "resistance" } };
 pub const DIGITS: OptionSpec = OptionSpec { name: "digits", label: "Decimals In Chart Labels", kind: OptionKind::decimals(1) };
-const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS];
+const OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MEASURE, RANK, DIGITS, views::chart::legend_when(views::When::equal(MEASURE.name, "both"))];
 const OTHER: &str = "other";
 const HELD_STATES: &str = "held";
 

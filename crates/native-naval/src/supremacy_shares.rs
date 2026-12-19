@@ -24,7 +24,7 @@ pub const TOP_REGIONS: OptionSpec = OptionSpec {
 };
 
 pub const READS: &[Read] = &[Read { dataset: &SUPREMACY, params: &[] }, LABELS, Read { dataset: &SEA_REGIONS, params: &[] }];
-pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, TOP_REGIONS, views::chart::HIDDEN];
+pub const OPTIONS: &[OptionSpec] = &[COUNTRY, PICKED_SEA_REGIONS, TOP_REGIONS, views::chart::LEGEND, views::chart::HIDDEN];
 pub const CHOOSE_PROMPT: &str = "Choose a country to see its naval supremacy";
 pub const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so the chosen country cannot be resolved.";
 const UNRANKED_WHY: &str = "A region's naval scores are not recorded at this hour.";
@@ -280,7 +280,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
 
     let share = Format::Number(NumberFormat::new(widget_data::format::DEFAULT_PERCENT_DECIMALS).fixed().percent(Percent::Points));
     let mut b = BarsBuilder::shares(hour, "Dominance Share", share, &parts);
-    b.unit("Naval Dominance").readout_header(SHIPS).empty("No Active Sea Regions").status(CONTROL_LABEL).hidden(options.rows(views::chart::HIDDEN.name));
+    b.unit("Naval Dominance").readout_header(SHIPS).empty("No Active Sea Regions").status(CONTROL_LABEL).legend(views::chart::legend_at(options)).hidden(options.rows(views::chart::HIDDEN.name));
     if unranked {
         b.unranked(UNRANKED_WHY);
     }

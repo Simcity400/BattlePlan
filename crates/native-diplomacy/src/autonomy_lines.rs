@@ -24,7 +24,7 @@ pub static LINES: View = View {
     label: "Lines",
     family: Family::TimeChart,
     reads: &[Read { dataset: &AUTONOMY, params: &[] }, HOLDERS],
-    options: &[COUNTRIES, views::chart::HIDDEN],
+    options: &[COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN],
     choose: None,
     program: Program::TimeChart(Stepping { project, step, trailing: |_| None }),
 };

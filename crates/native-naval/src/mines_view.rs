@@ -23,7 +23,7 @@ pub const ORDER: OptionSpec = OptionSpec {
 };
 
 pub const READS: &[Read] = &[Read { dataset: &MINES, params: &[] }, LABELS, Read { dataset: &SEA_REGIONS, params: &[] }];
-pub const OPTIONS: &[OptionSpec] = &[ORDER, COUNTRIES, PICKED_SEA_REGIONS, views::chart::HIDDEN];
+pub const OPTIONS: &[OptionSpec] = &[ORDER, COUNTRIES, PICKED_SEA_REGIONS, views::chart::LEGEND, views::chart::HIDDEN];
 const NO_COUNTRIES_READ: &str = "This view reads no country names (world.countries), so mine owners cannot be named.";
 const UNRANKED_WHY: &str = "One or more sea regions have unrecorded mine totals at this hour.";
 const TOTAL_MISSING: &str = "Mine total was not recorded for this sea region";
@@ -223,7 +223,7 @@ pub fn project(options: &Options, state: &State, _population: &Population, besid
     });
 
     let mut b = BarsBuilder::shares(hour, "Mines", mines_format(), &part_specs);
-    b.unit("Mines").hidden(options.rows(views::chart::HIDDEN.name));
+    b.unit("Mines").legend(views::chart::legend_at(options)).hidden(options.rows(views::chart::HIDDEN.name));
     if entries.is_empty() {
         b.empty(NO_MINEFIELDS);
     }

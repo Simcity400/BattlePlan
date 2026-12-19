@@ -291,7 +291,7 @@ pub const SHARE_LOOK: Look = Look { measure: "Share Of World Tension", format: P
 pub const UNIT: &str = "World Tension";
 const FULL_TENSION: i128 = 100;
 
-const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LINES_LEGEND, views::chart::HIDDEN];
+const STACK_OPTIONS: &[OptionSpec] = &[views::common::SHOWN, FOLLOW, COUNTRIES, views::chart::AREA_CHART[0], views::chart::AREA_CHART[1], views::chart::LEGEND, views::chart::HIDDEN];
 const STACK_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, HOLDERS];
 
 pub const MARKERS: OptionSpec = OptionSpec { name: "markers", label: "Threat Markers", kind: OptionKind::Toggle { default: true } };
@@ -301,7 +301,7 @@ const HISTORY_READS: &[Read] = &[
     HOLDERS,
     Read { dataset: &crate::threat_events::THREAT_EVENTS, params: &[] },
 ];
-const HISTORY_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MARKERS, views::chart::HIDDEN];
+const HISTORY_OPTIONS: &[OptionSpec] = &[TOP, FOLLOW, COUNTRIES, MARKERS, views::chart::LEGEND, views::chart::HIDDEN];
 const RACE_READS: &[Read] = &[Read { dataset: &TENSION, params: &[] }, LABELS];
 
 fn allowed_slots(options: &Options, labels: &Labels) -> Option<BTreeSet<u64>> {
