@@ -2,7 +2,7 @@ use super::{BORDER_SIDE, CURRENT_DATE, Game, LAND_SIDE, LandResults, Result, com
 use engine_land_inputs::land_edges;
 use engine_native::carmy;
 use engine_native_memory::cpdx_array::Array;
-use replay_data::rows::{LandCombatEdgesRow as Row, LandCombatResultsRow};
+use replay_data::rows::{LandCombatEdgesRow as Row, LandCombatResultsRow, LandEventCoverageRow};
 use std::collections::HashSet;
 
 #[derive(Default)]
@@ -171,7 +171,7 @@ impl Edges {
         previous: &super::output::Census,
         current: &super::output::Census,
         results: &[LandCombatResultsRow],
-        hour: i32,
+        coverage: &LandEventCoverageRow,
         sequence: &mut u64,
     ) -> Result<Vec<Row>> {
         if let Some(reason) = self.failure {
@@ -193,7 +193,7 @@ impl Edges {
         let mut participants = previous.participants.clone();
         let mut next = *sequence;
         for row in &mut self.rows {
-            if row.hour != hour || !known.contains(&row.combat) {
+            if !coverage.contains_hour(row.hour) || !known.contains(&row.combat) {
                 return Err("native land edge outside combat interval");
             }
             if let Some(division) = row.division {

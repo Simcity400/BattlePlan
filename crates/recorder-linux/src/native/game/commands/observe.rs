@@ -79,8 +79,36 @@ impl Capture {
         if linux::clock::SITES.contains(&hit.site) {
             return self.clock(context, hit);
         }
+        if linux::COMBAT_SITES.contains(&hit.site) {
+            return self.daily.combat.combat_event(context, &hit.regs, hit.site);
+        }
+        if hit.site == linux::LEND_LEASE_CREATED {
+            let action = context
+                .pending_commands
+                .iter_mut()
+                .rev()
+                .find_map(|cmd| cmd.lease.as_mut());
+            match action {
+                Some(Ok(action)) => action.created(&context.game, hit.regs.rbx as usize),
+                Some(Err(_)) => {}
+                None => context.publish(Ok(Update::LeaseAction(Err(
+                    "native lend-lease creation outside a diplomatic command",
+                )))),
+            }
+            return Ok(());
+        }
         if linux::power::SITES.contains(&hit.site) {
             return self.daily.power_writer(context, &hit.regs, hit.site);
+        }
+        if hit.site == linux::BUILDING_DAMAGE_BEFORE {
+            context
+                .damage
+                .before(&context.game, &hit.regs, context.state);
+            return Ok(());
+        }
+        if hit.site == linux::BUILDING_DAMAGE_AFTER {
+            context.damage.after(&context.game, &hit.regs);
+            return Ok(());
         }
         if linux::destruction::SITES.contains(&hit.site) {
             context
@@ -157,6 +185,11 @@ pub(super) fn run(
         let _ = ready.send(None);
         return Ok(());
     }
+    capture
+        .daily
+        .combat
+        .land
+        .begin(&context.game, context.state);
     context.begin().map_err(io::Error::other)?;
     let _ = ready.send(Some(context.epoch.elapsed().as_nanos() as u64));
     let mut resumed = Instant::now();

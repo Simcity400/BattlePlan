@@ -18,7 +18,7 @@ use engine_native::ccountry;
 use engine_sites::{
     Rva,
     linux::{
-        BUILDING_DAMAGE_AFTER, BUILDING_DAMAGE_BEFORE, BUILDING_RESET, BUILDING_SPEND,
+        BUILDING_RESET, BUILDING_SPEND,
         COMBAT_REFRESH_ALL, CONSTRUCTION_END, CONSTRUCTION_LINE, CONSTRUCTION_RESULT,
         CONSTRUCTION_START, DAILY_COUNTRY_DISPATCH, DAILY_MARKET_ENTER, DAILY_MARKET_EXIT,
         DAILY_PP_CALCULATE, DAILY_PP_MIO_PRODUCTION, DAILY_PP_MIO_RESEARCH, DAILY_PP_MODIFIER,
@@ -27,9 +27,7 @@ use engine_sites::{
         GARRISON_DAMAGE_BEFORE, GOVERNMENT_CHANGED, HOURLY_AIR_END, HOURLY_AIR_START,
         HOURLY_COMBAT_END, HOURLY_COMBAT_START, HOURLY_SESSION_MODE, LINKED_COMPLETION,
         MARKET_DELIVERY, MARKET_PAYMENT, PRODUCTION_CREDIT, PRODUCTION_DELIVERY, PRODUCTION_ENTER,
-        PRODUCTION_EXIT, PRODUCTION_ROCKET, RAIL_PROGRESS, RESISTANCE_ACTIVITY,
-        RESISTANCE_ACTIVITY_RETURN, SCORCH_RETURN, SCRIPT_ROSTER, WEEKLY_BRANCH,
-        WEEKLY_STATES_ENTER, WEEKLY_STATES_EXIT, power,
+        PRODUCTION_EXIT, PRODUCTION_ROCKET, RAIL_PROGRESS, SCORCH_RETURN, SCRIPT_ROSTER, power,
     },
 };
 
@@ -43,7 +41,7 @@ pub(super) struct Schedule {
     countries: std::ops::Range<u64>,
     country: Option<usize>,
     batch: Batch,
-    combat: Combat,
+    pub(super) combat: Combat,
     pub(super) map_events: map_events::Batch,
     fuel: FuelBatch,
     attrition: destruction::Batch,
@@ -361,7 +359,7 @@ impl Schedule {
             return Ok(());
         }
         if site == SCORCH_RETURN {
-            self.combat
+            context
                 .damage
                 .scorch(game, context.state, regs.r12 as usize, regs.rax as i64);
             return Ok(());
@@ -405,7 +403,6 @@ impl Schedule {
                 }
                 events[0].execute(game, DAILY_RESISTANCE_EXIT)?;
                 events[1].execute(game, GARRISON_DAMAGE_BEFORE)?;
-                events[2].execute(game, RESISTANCE_ACTIVITY)?;
             }
             GARRISON_DAMAGE_BEFORE => {
                 self.combat
@@ -417,37 +414,11 @@ impl Schedule {
                 self.combat.losses.after_garrison(game, regs);
                 events[1].execute(game, GARRISON_DAMAGE_BEFORE)?;
             }
-            RESISTANCE_ACTIVITY => {
-                let caller = game
-                    .pointer(regs.rsp as usize, 0)
-                    .map_err(io::Error::other)?;
-                if game.image.which(caller) != Some(RESISTANCE_ACTIVITY_RETURN)
-                    || events[1].site != Some(GARRISON_DAMAGE_BEFORE)
-                {
-                    return Err(io::Error::other("unexpected native resistance activity"));
-                }
-                events[1].execute(game, BUILDING_DAMAGE_BEFORE)?;
-                events[2].execute(game, RESISTANCE_ACTIVITY_RETURN)?;
-            }
-            RESISTANCE_ACTIVITY_RETURN => {
-                if events[1].site != Some(BUILDING_DAMAGE_BEFORE) {
-                    self.combat
-                        .damage
-                        .fail("resistance building damage did not finish");
-                }
-                events[1].execute(game, GARRISON_DAMAGE_BEFORE)?;
-                events[2].execute(game, RESISTANCE_ACTIVITY)?;
-            }
             DAILY_RESISTANCE_EXIT => {
                 if events[1].site != Some(GARRISON_DAMAGE_BEFORE) {
                     self.combat
                         .losses
                         .fail_garrison("native garrison damage interrupted");
-                }
-                if events[2].site != Some(RESISTANCE_ACTIVITY) {
-                    self.combat
-                        .damage
-                        .fail("native resistance activity interrupted");
                 }
                 self.resume(context, events, Some(DAILY_COUNTRY_DISPATCH))?;
             }
@@ -511,44 +482,10 @@ impl Schedule {
                 if self.market_stack.take() != Some(regs.rsp) {
                     return Err(io::Error::other("unexpected native market return"));
                 }
-                self.resume(context, events, Some(WEEKLY_BRANCH))?;
+                self.resume(context, events, None)?;
                 context.publish(Ok(Update::Market(Box::new(std::mem::take(
                     &mut self.market,
                 )))));
-            }
-            WEEKLY_BRANCH => {
-                const CARRY_OR_ZERO: u64 = 1 | (1 << 6);
-                if regs.eflags & CARRY_OR_ZERO == 0 {
-                    self.resume(context, events, None)?;
-                } else {
-                    events[0].execute(game, WEEKLY_STATES_ENTER)?;
-                }
-            }
-            WEEKLY_STATES_ENTER => {
-                if regs.r15 != context.state as u64 {
-                    return Err(io::Error::other("native weekly campaign changed"));
-                }
-                events[0].execute(game, WEEKLY_STATES_EXIT)?;
-                events[1].execute(game, BUILDING_DAMAGE_BEFORE)?;
-            }
-            BUILDING_DAMAGE_BEFORE => {
-                self.combat.damage.before(game, regs, context.state);
-                events[1].execute(game, BUILDING_DAMAGE_AFTER)?;
-            }
-            BUILDING_DAMAGE_AFTER => {
-                self.combat.damage.after(game, regs);
-                events[1].execute(game, BUILDING_DAMAGE_BEFORE)?;
-            }
-            WEEKLY_STATES_EXIT => {
-                if regs.r15 != context.state as u64 {
-                    return Err(io::Error::other("unexpected native weekly state return"));
-                }
-                if events[1].site != Some(BUILDING_DAMAGE_BEFORE) {
-                    self.combat
-                        .damage
-                        .fail("weekly building damage did not finish");
-                }
-                self.resume(context, events, None)?;
             }
             PRODUCTION_ENTER => {
                 let production = game
@@ -584,13 +521,13 @@ impl Schedule {
                 }
             }
             CONSTRUCTION_RESULT => {
-                self.combat.damage.repair_finish(game);
+                context.damage.repair_finish(game);
                 self.batch.construction(game, regs, site);
                 Self::sites(game, events, CONSTRUCTION)?;
             }
             BUILDING_SPEND | LINKED_COMPLETION | RAIL_PROGRESS => {
                 if site == BUILDING_SPEND {
-                    self.combat
+                    context
                         .damage
                         .repair_start(game, regs.rdi as usize, context.state);
                 }

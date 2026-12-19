@@ -112,10 +112,15 @@ impl Census {
         Ok(())
     }
 
-    fn validate(&self, previous: &Self, batch: &LandResults, hour: i32) -> Result<()> {
+    fn validate(
+        &self,
+        previous: &Self,
+        batch: &LandResults,
+        coverage: &LandEventCoverageRow,
+    ) -> Result<()> {
         let mut accounted = self.battles.clone();
         for row in &batch.results {
-            if row.end_hour != hour || !accounted.insert(row.combat) {
+            if !coverage.contains_hour(row.end_hour) || !accounted.insert(row.combat) {
                 return Err("native land finalizer outside the hour or duplicated");
             }
         }
@@ -137,7 +142,7 @@ impl Census {
         if ordinary != expected {
             return Err("native land combat allocation missing from roster and finalizers");
         }
-        if batch.history_hour != Some(hour) {
+        if batch.history_hour != Some(coverage.to_hour) {
             return Err("native combat history does not cover this interval");
         }
         Ok(())
@@ -157,6 +162,7 @@ impl Output {
         &mut self,
         frame: &FrameInput,
         observed: Option<(&Census, &Census)>,
+        coverage: &LandEventCoverageRow,
     ) -> Result<TableRows> {
         let (previous, current) = observed.ok_or(UNKNOWN_INTERVAL)?;
         let batch = self
@@ -174,7 +180,7 @@ impl Output {
         current.validate_divisions(previous, retirements, &batch.destroyed)?;
         let mut sequence = self.destruction_sequence;
         for row in &mut batch.destroyed {
-            if row.hour != frame.hour {
+            if !coverage.contains_hour(row.hour) {
                 return Err("native division destruction outside the hour");
             }
             sequence = sequence
@@ -188,7 +194,12 @@ impl Output {
         )))
     }
 
-    fn interval(&mut self, hour: i32, previous: &Census, current: &Census) -> Result<Interval> {
+    fn interval(
+        &mut self,
+        coverage: &LandEventCoverageRow,
+        previous: &Census,
+        current: &Census,
+    ) -> Result<Interval> {
         let mut batch = self
             .batch
             .take()
@@ -199,7 +210,7 @@ impl Output {
         if batch.state == 0 || batch.pending() {
             return Err("native land finalizer observation incomplete");
         }
-        current.validate(previous, &batch, hour)?;
+        current.validate(previous, &batch, coverage)?;
         self.engagements.check_land(
             &previous.participants,
             &current.participants,
@@ -220,7 +231,7 @@ impl Output {
             previous,
             current,
             &batch.results,
-            hour,
+            coverage,
             &mut self.edge_sequence,
         );
         let damage = match &edges {
@@ -256,32 +267,31 @@ impl Output {
             .as_ref()
             .zip(current.as_ref())
             .filter(|_| active && follows);
-        let destroyed = self.destructions(frame, observed);
-        let accounted = destroyed.is_ok();
-        let interval = match observed {
-            Some((old, new)) => self.interval(frame.hour, old, new),
-            None => {
-                self.batch = None;
-                Err(UNKNOWN_INTERVAL)
-            }
-        };
-        self.previous = current;
-        let complete = interval.is_ok() && accounted;
-        if !complete {
-            self.epoch = self.epoch.saturating_add(1);
-        }
-        let coverage = LandEventCoverageRow {
-            id: 0,
-            epoch: self.epoch,
+        let mut coverage = LandEventCoverageRow {
             from_hour: if follows {
                 frame.hour.saturating_sub(1)
             } else {
                 frame.hour
             },
             to_hour: frame.hour,
-            complete,
             lost_events: self.lost,
+            ..Default::default()
         };
+        let destroyed = self.destructions(frame, observed, &coverage);
+        let accounted = destroyed.is_ok();
+        let interval = match observed {
+            Some((old, new)) => self.interval(&coverage, old, new),
+            None => {
+                self.batch = None;
+                Err(UNKNOWN_INTERVAL)
+            }
+        };
+        self.previous = current;
+        coverage.complete = interval.is_ok() && accounted;
+        if !coverage.complete {
+            self.epoch = self.epoch.saturating_add(1);
+        }
+        coverage.epoch = self.epoch;
         frame.record_read(
             TableId::LandEventCoverage,
             Ok(TableRows::LandEventCoverage(vec![coverage])),

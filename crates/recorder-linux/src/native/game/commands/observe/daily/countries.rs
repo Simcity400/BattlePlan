@@ -4,9 +4,9 @@ use engine_native::coperation_instance;
 use engine_sites::{
     Rva,
     linux::{
-        ARMY_OVERRUN, ATTRITION_POSITIVE, ATTRITION_REMOVE, ATTRITION_REMOVED, ATTRITION_RETURN,
-        COMBAT_SIDE_REFRESH, FUEL_BEGIN, FUEL_COUNTRY, FUEL_DISTRIBUTE, FUEL_ENTER, FUEL_EXIT,
-        FUEL_ROSTER, FUEL_SETTLED, HOURLY_COMBAT_START, LAND_COMBAT_OPENED, LEASE_FUEL,
+        ATTRITION_POSITIVE, ATTRITION_REMOVE, ATTRITION_REMOVED, ATTRITION_RETURN,
+        FUEL_BEGIN, FUEL_COUNTRY, FUEL_DISTRIBUTE, FUEL_ENTER, FUEL_EXIT,
+        FUEL_ROSTER, FUEL_SETTLED, HOURLY_COMBAT_START, LEASE_FUEL,
         LEASE_FUEL_END, NUCLEAR_BEGIN, NUCLEAR_BUILDING, NUCLEAR_BUILDING_END, NUCLEAR_END,
         NUCLEAR_IMPACT, NUCLEAR_NOTIFY, NUCLEAR_SUPPORT, NUCLEAR_SUPPORT_END, NUCLEAR_UNITS,
         NUCLEAR_UNITS_END, NUCLEAR_WING, NUCLEAR_WING_END, NUCLEAR_WINGS_END, OPERATION_COMPLETION,
@@ -148,8 +148,8 @@ impl Schedule {
         } else {
             ATTRITION_POSITIVE
         };
-        events[0].execute(game, next)?;
-        events[2].execute(game, COMBAT_SIDE_REFRESH)
+        events[2].clear();
+        events[0].execute(game, next)
     }
 
     fn attrition_only(&mut self, game: &Game, events: &mut [Event; 4]) -> io::Result<()> {
@@ -195,24 +195,11 @@ impl Schedule {
                 if !Self::active_country(game, country)? {
                     return events[0].execute(game, self.next_fuel());
                 }
-                events[1].execute(game, ARMY_OVERRUN)?;
                 let Ok(targets) = game.attrition_roster(country) else {
                     return self.attrition_only(game, events);
                 };
                 self.attrition_targets = targets.into_iter();
                 self.movement(game, events)?;
-            }
-            COMBAT_SIDE_REFRESH => {
-                if self.combat.engagements.refresh(game, context.state, regs) {
-                    events[1].execute(game, LAND_COMBAT_OPENED)?;
-                }
-            }
-            LAND_COMBAT_OPENED => {
-                self.combat.land.opening(game, regs);
-                events[1].execute(game, ARMY_OVERRUN)?;
-            }
-            ARMY_OVERRUN => {
-                self.combat.land.overrun(game, regs, context.state);
             }
             ATTRITION_POSITIVE => {
                 if self.attrition_targets.as_slice().first() != Some(&(regs.rdi as usize)) {
@@ -240,18 +227,7 @@ impl Schedule {
                 events[2].execute(game, ATTRITION_REMOVE)?;
             }
             FUEL_ENTER => {
-                if events[1].site != Some(ARMY_OVERRUN) {
-                    self.combat
-                        .land
-                        .edge_failure("native combat opening did not finish");
-                    self.combat
-                        .engagements
-                        .fail("native movement refresh observation incomplete");
-                }
-                if !matches!(
-                    events[2].site,
-                    Some(ATTRITION_REMOVE | COMBAT_SIDE_REFRESH)
-                ) {
+                if events[2].site.is_some_and(|site| site != ATTRITION_REMOVE) {
                     self.attrition
                         .fail("native attrition removal did not finish");
                 }
@@ -351,7 +327,7 @@ impl Schedule {
             | OPERATION_TARGET
             | OPERATION_COMPLETION => self.scripts(context, events, regs, site),
             FUEL_ROSTER | FUEL_COUNTRY | FUEL_ENTER | FUEL_BEGIN | FUEL_DISTRIBUTE
-            | COMBAT_SIDE_REFRESH | LAND_COMBAT_OPENED | ARMY_OVERRUN | ATTRITION_POSITIVE
+            | ATTRITION_POSITIVE
             | ATTRITION_RETURN | FUEL_SETTLED | FUEL_EXIT | ATTRITION_REMOVE
             | ATTRITION_REMOVED | LEASE_FUEL | LEASE_FUEL_END => {
                 self.fuel(context, events, regs, site)

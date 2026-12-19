@@ -191,17 +191,12 @@ impl Captured {
         let result = if d.complete {
             decode(&self.words[..d.words], d.first, d.to_hour).and_then(
                 |(results, destroyed, mut edges, observers)| {
-                    if results
-                        .iter()
-                        .any(|r| r.end_hour < d.from_hour || r.end_hour > d.to_hour)
-                        || destroyed
-                            .iter()
-                            .any(|r| r.hour < d.from_hour || r.hour > d.to_hour)
+                    if results.iter().any(|r| !coverage.contains_hour(r.end_hour))
+                        || destroyed.iter().any(|r| !coverage.contains_hour(r.hour))
                     {
                         return Err("land event timestamp outside observed interval");
                     }
-                    let edges = if edges.iter().any(|r| r.hour < d.from_hour || r.hour > d.to_hour)
-                    {
+                    let edges = if edges.iter().any(|r| !coverage.contains_hour(r.hour)) {
                         Err(EDGE_OUTSIDE_INTERVAL)
                     } else {
                         edges.sort_unstable_by_key(|row| (row.combat, row.id));

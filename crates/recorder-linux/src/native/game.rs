@@ -226,7 +226,6 @@ pub(super) struct Game {
 #[derive(Default)]
 pub(super) struct CaptureHistory {
     retries: cadence::Retries,
-    shared_counter: Option<u32>,
     lexical_max: Option<u32>,
     research: Vec<Arc<research::Research>>,
     projects: Vec<Arc<projects::Pool>>,
@@ -266,7 +265,6 @@ pub(super) struct Snapshot {
     pub history: CaptureHistory,
     pub(super) experience: Option<Result<experience::Census>>,
     pub(super) market: Option<Result<market::events::Census>>,
-    pub(super) shared_allocations: Vec<(u32, Rva)>,
     reads: Vec<SliceReadRow>,
 }
 
@@ -527,7 +525,6 @@ impl Game {
         };
         let state = clock.state;
         let counters = self.allocation_counters(clock);
-        let shared = counters.debug_current_ref_id;
         let mut snapshot = Snapshot {
             tables: vec![
                 TableRows::Clock(vec![counters]),
@@ -542,13 +539,6 @@ impl Game {
             ],
             ..capture.part()
         };
-        snapshot.history.shared_counter = shared;
-        if let Some((last, current)) = previous
-            .and_then(|history| history.shared_counter)
-            .zip(shared)
-        {
-            snapshot.shared_allocations = self.shared_allocations(last, current);
-        }
         snapshot.record(
             TableId::Players,
             self.players(state).map(TableRows::Players),

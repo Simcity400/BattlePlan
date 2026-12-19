@@ -259,6 +259,13 @@ pub struct LandEventCoverageRow {
     pub complete: bool,
     pub lost_events: u64,
 }
+
+impl LandEventCoverageRow {
+    pub fn contains_hour(&self, hour: i32) -> bool {
+        (self.from_hour..=self.to_hour).contains(&hour)
+    }
+}
+
 typed_codec!(
     LandEventCoverageRow,
     32,

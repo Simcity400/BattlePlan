@@ -203,7 +203,6 @@ type Agreements = BTreeMap<u64, LendLeaseAgreementRow>;
 pub(in crate::native) struct Census {
     book: Book,
     leases: Agreements,
-    shared: Option<u32>,
 }
 
 impl Census {
@@ -244,27 +243,7 @@ impl Census {
         Ok(Self {
             book,
             leases: agreements,
-            shared: None,
         })
-    }
-
-    fn check_allocations(&self, next: &Self, allocations: &[(u32, Rva)]) -> Result<()> {
-        let (Some(before), Some(after)) = (self.shared, next.shared) else {
-            return Err("native lend-lease allocation counter unavailable");
-        };
-        if before.checked_add(allocations.len() as u32) != Some(after) {
-            return Err("native shared allocations may hide a lend-lease exchange");
-        }
-        for &(serial, class) in allocations {
-            if class == super::LEND_LEASE {
-                let id = (u64::from(serial) << 32)
-                    | u64::from(engine_native::creference_registry::MID_TYPE_LIMIT);
-                if !next.leases.contains_key(&id) {
-                    return Err("unobserved native lend-lease creation");
-                }
-            }
-        }
-        Ok(())
     }
 }
 
@@ -605,20 +584,15 @@ impl Output {
         let fuel = std::mem::take(&mut self.fuel);
         let failure = self.failure.take();
         let result = (|| {
-            let mut current = snapshot
+            let current = snapshot
                 .market
                 .take()
                 .ok_or("native market census missing")??;
-            current.shared = snapshot.tables.iter().find_map(|table| match table {
-                TableRows::Clock(rows) => rows.first()?.debug_current_ref_id,
-                _ => None,
-            });
             let result = match (previous, failure) {
                 (_, Some(reason)) => Err(reason),
-                (Some(previous), None) if continuous => previous
-                    .check_allocations(&current, &snapshot.shared_allocations)
-                    .and_then(|()| {
-                        let tick = tick.ok_or("native market tick not observed")??;
+                (Some(previous), None) if continuous => tick
+                    .unwrap_or(Err("native market tick not observed"))
+                    .and_then(|tick| {
                         Self::interval(&previous, &current, *tick, batch, fuel, hour, actions)
                     }),
                 _ => Err(replay_data::events::PARTIAL_INTERVAL),

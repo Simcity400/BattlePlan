@@ -77,6 +77,8 @@ enum Update {
     Choice(Result<super::feed::Choice>),
     EventBoundary {
         hour: i32,
+        at_entry: bool,
+        damage: Box<super::air::BuildingDamage>,
         produced: u64,
         status: Result<()>,
         presentations: Vec<replay_data::event_feed_rows::EventPresentation>,
@@ -89,7 +91,6 @@ enum Update {
     NavalResults(Box<super::naval::sources::NavalResults>),
     LandResults(Box<super::land::LandResults>),
     Engagements(super::land::combat::engagements::Engagements),
-    BuildingDamage(Box<super::air::BuildingDamage>),
     MapEvents(super::map_events::Batch),
     Power(Box<super::politics::power::PowerBatch>),
     Government(Result<Option<Box<super::politics::power::Government>>>),
@@ -325,6 +326,8 @@ struct Context {
     feed: super::feed::Observer,
     #[cfg(target_arch = "x86_64")]
     destruction: super::destruction::Observer,
+    #[cfg(target_arch = "x86_64")]
+    damage: super::air::BuildingDamage,
 }
 
 impl Context {
@@ -414,6 +417,8 @@ impl Context {
             feed: Default::default(),
             #[cfg(target_arch = "x86_64")]
             destruction: Default::default(),
+            #[cfg(target_arch = "x86_64")]
+            damage: Default::default(),
         })
     }
 
@@ -425,14 +430,18 @@ impl Context {
             let mut losses = self.destruction.finish();
             if let Err(reason) = accounted {
                 losses.fail(reason);
+                self.damage.fail(reason);
             }
             self.publish(Ok(Update::Supplemental(Box::new(losses))));
             let status = accounted.and(settled);
             if let Err(reason) = status {
                 eprintln!("Native event feed at {}: {reason}", mode.hour);
             }
+            let damage = Box::new(std::mem::take(&mut self.damage));
             self.publish(Ok(Update::EventBoundary {
                 hour: mode.hour,
+                at_entry,
+                damage,
                 produced,
                 status,
                 presentations,

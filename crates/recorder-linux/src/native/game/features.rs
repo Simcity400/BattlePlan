@@ -1,5 +1,5 @@
 use super::{Block, Clock, Game, Result, commands::HUMAN_AI, modifiers::FEATURE_FLAGS, weather};
-use engine_native::{cgame_state, creference_registry, cweather_manager};
+use engine_native::{cgame_state, cweather_manager};
 use engine_native_memory::{memory::Raw, read};
 use engine_sites::{Rva, linux};
 use replay_data::rows::{
@@ -19,23 +19,6 @@ const DECISION_FAST_REMOVE: Rva = Rva(0x45a1793);
 impl Game {
     fn simulation_value<T: Raw>(&self, site: Rva) -> Option<T> {
         read(self, self.image.at(site)?)
-    }
-
-    pub(super) fn shared_allocations(&self, last: u32, current: u32) -> Vec<(u32, Rva)> {
-        (last..current)
-            .map_while(|previous| {
-                let serial = previous + 1;
-                let handle =
-                    (u64::from(serial) << 32) | u64::from(creference_registry::MID_TYPE_LIMIT);
-                let pointer =
-                    creference_registry::resolve_linux(self, &self.image, handle).ok()??;
-                if self.field::<u64>(pointer, 8).ok()? != handle {
-                    return None;
-                }
-                let class = self.image.which(self.pointer(pointer, 0).ok()?)?;
-                Some((serial, class))
-            })
-            .collect()
     }
 
     pub(super) fn allocation_counters(&self, clock: &Clock) -> ClockRow {

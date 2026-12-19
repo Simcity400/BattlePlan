@@ -91,7 +91,12 @@ impl Pending {
             .image
             .which(game.pointer(regs.rsp as usize, 0)?)
             .ok_or("unknown native building damage caller")?;
-        let cause = engine_events::building_damage_sites::linux_cause(caller)?;
+        let enclosing = if caller == engine_sites::linux::DISMANTLE_DAMAGE_RETURN {
+            game.image.which(game.pointer(regs.rbp as usize, 8)?)
+        } else {
+            None
+        };
+        let cause = engine_events::building_damage_sites::linux_cause(caller, enclosing)?;
         let building = regs.rdi as usize;
         let source = regs.rcx as usize;
         let body = Body::read(game, building)?;

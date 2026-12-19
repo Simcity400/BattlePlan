@@ -1,7 +1,7 @@
 use super::{Context, Event, Update};
 use crate::native::game::{
     Game,
-    air::{AIR_MANAGER, AirLosses, BuildingDamage},
+    air::{AIR_MANAGER, AirLosses},
     destruction,
     land::{
         LandResults,
@@ -13,15 +13,12 @@ use engine_sites::{
     Rva,
     linux::{
         AIR_LOSS_AFTER, AIR_LOSS_BEFORE, AIR_MISSION_BRANCH, AIR_MISSION_END, AIR_MISSIONS_BEGIN,
-        ARMY_EXIT_AFTER, ARMY_EXIT_BEFORE, ARMY_LOSS_AFTER, ARMY_LOSS_BEFORE, ARMY_SIDE_EXIT,
-        ARMY_SIDE_REMOVED, ARMY_WIPE, ARMY_WIPE_RETURN,
-        BORDER_TERMINATION_RESULT, BUILDING_DAMAGE_AFTER, BUILDING_DAMAGE_BEFORE,
-        COMBAT_ATTACK, COMBAT_ATTACK_RETURN, COMBAT_FINALIZE,
-        COMBAT_JOIN_BEGIN, COMBAT_JOIN_END, COMBAT_JOIN_PREVIOUS,
-        COMBAT_REENTRY_END, COMBAT_REENTRY_QUEUE, COMBAT_SIDE_REFRESH, COMBAT_TERMINATION_CHECK,
-        COMBAT_TERMINATION_END, COMBAT_TERMINATION_RESULT, COMBAT_UPDATE_END,
-        HOURLY_AIR_END, HOURLY_COMBAT_END, LAND_ATTACK_BEGIN, LAND_ATTACK_END,
-        LAND_CHECK_UNITS, LAND_COMBAT_OPENED, LAND_HIT, LAND_WITHDRAWALS, NAVAL_AA_BEGIN,
+        ARMY_EXIT_AFTER, ARMY_EXIT_BEFORE, ARMY_LOSS_AFTER, ARMY_LOSS_BEFORE, ARMY_OVERRUN,
+        ARMY_WIPE, BORDER_TERMINATION_RESULT, COMBAT_ATTACK, COMBAT_ATTACK_RETURN, COMBAT_FINALIZE,
+        COMBAT_SIDE_REFRESH_ADD, COMBAT_SIDE_REFRESH_REMOVE, COMBAT_SIDE_REFRESH_TRANSFER,
+        COMBAT_TERMINATION_CHECK, COMBAT_TERMINATION_END, COMBAT_TERMINATION_RESULT,
+        COMBAT_UPDATE_END, HOURLY_AIR_END, HOURLY_COMBAT_END, LAND_ATTACK_BEGIN, LAND_ATTACK_END,
+        LAND_COMBAT_OPENED, LAND_HIT, NAVAL_AA_BEGIN,
         NAVAL_AA_END, NAVAL_AIR_END, NAVAL_COMBAT_RETURN, NAVAL_RESULT_FINISH, NAVAL_RESULT_SELECT,
         NAVAL_STRIKE_FINALIZE, NAVAL_STRIKE_ROSTER, PARADROP_BEGIN, PARADROP_DAMAGE,
         PARADROP_DAMAGED, PARADROP_LANDING, STRIKE_AA_BEGIN, STRIKE_AA_END,
@@ -36,12 +33,9 @@ use std::io;
 pub(super) struct Combat {
     air: AirLosses,
     naval: NavalResults,
-    pub(super) damage: BuildingDamage,
     pub(super) land: LandResults,
     pub(super) engagements: Engagements,
     pub(super) losses: destruction::Combat,
-    exit_resume: Option<Rva>,
-    army_exits: bool,
     stack: Option<u64>,
     mission: Option<u64>,
     inner: Option<u64>,
@@ -56,7 +50,6 @@ impl Combat {
 
     pub(super) fn begin(&mut self, context: &Context) {
         self.naval.begin(&context.game, context.state);
-        self.land.begin(&context.game, context.state);
     }
 
     pub(super) fn enter(
@@ -100,58 +93,40 @@ impl Combat {
                 if self.inner.replace(regs.rsp).is_some() || regs.rdi != regs.rbx {
                     return Err(io::Error::other("unexpected native combat attack"));
                 }
+                events[0].execute(game, COMBAT_ATTACK_RETURN)?;
                 let start = match game.image.which(regs.rax as usize) {
-                    Some(LAND | BORDER) => LAND_WITHDRAWALS,
+                    Some(LAND | BORDER) => LAND_ATTACK_BEGIN,
                     Some(NAVAL) => {
                         events[1].execute(game, TRANSPORT_DAMAGE_BEFORE)?;
                         NAVAL_AA_BEGIN
                     }
                     _ => {
                         self.land.hit_failure("unknown native combat attack class");
-                        BUILDING_DAMAGE_BEFORE
+                        events[2].clear();
+                        return Ok(());
                     }
                 };
-                events[0].execute(game, COMBAT_ATTACK_RETURN)?;
                 events[2].execute(game, start)?;
             }
-            LAND_WITHDRAWALS => {
+            LAND_ATTACK_BEGIN => {
                 if self.land_attack.replace(regs.rsp).is_some() {
                     return Err(io::Error::other("nested native land attack"));
                 }
-                self.army_exits = true;
-                events[0].execute(game, LAND_CHECK_UNITS)?;
-                events[1].execute(game, ARMY_EXIT_BEFORE)?;
-                events[2].execute(game, ARMY_WIPE)?;
-            }
-            LAND_CHECK_UNITS => {
-                if self.land_attack != Some(regs.rsp) {
-                    return Err(io::Error::other("unexpected native withdrawal stack"));
-                }
-                self.finish_exits(game, events)?;
-                events[0].execute(game, LAND_ATTACK_BEGIN)?;
-                events[1].execute(game, ARMY_EXIT_BEFORE)?;
-                events[2].execute(game, COMBAT_SIDE_REFRESH)?;
-            }
-            LAND_ATTACK_BEGIN => {
-                if self.land_attack != Some(regs.rsp) {
-                    return Err(io::Error::other("unexpected native land attack stack"));
-                }
-                self.finish_exits(game, events)?;
                 events[0].execute(game, LAND_ATTACK_END)?;
                 events[1].execute(game, LAND_HIT)?;
-                events[2].execute(game, BUILDING_DAMAGE_BEFORE)?;
+                events[2].clear();
             }
             LAND_HIT => self.land.hit(game, regs),
             LAND_ATTACK_END => {
                 if self.land_attack.take() != Some(regs.rsp)
                     || events[1].site != Some(LAND_HIT)
-                    || events[2].site != Some(BUILDING_DAMAGE_BEFORE)
+                    || events[2].site.is_some()
                 {
                     return Err(io::Error::other("native land attack did not finish"));
                 }
                 events[0].execute(game, COMBAT_ATTACK_RETURN)?;
                 events[1].execute(game, AIR_LOSS_BEFORE)?;
-                events[2].execute(game, LAND_WITHDRAWALS)?;
+                events[2].execute(game, LAND_ATTACK_BEGIN)?;
             }
             NAVAL_AA_BEGIN => {
                 if self.naval_attack.replace(regs.rsp).is_some() {
@@ -168,12 +143,10 @@ impl Combat {
                     self.air.fail("native naval AA history interrupted");
                 }
                 events[1].execute(game, TRANSPORT_DAMAGE_BEFORE)?;
-                events[2].execute(game, BUILDING_DAMAGE_BEFORE)?;
+                events[2].clear();
             }
             NAVAL_AIR_END => {
-                if self.naval_attack.take() != Some(regs.rsp)
-                    || events[2].site != Some(BUILDING_DAMAGE_BEFORE)
-                {
+                if self.naval_attack.take() != Some(regs.rsp) || events[2].site.is_some() {
                     return Err(io::Error::other("native naval air attack did not finish"));
                 }
                 let end = if self.mission.is_some() {
@@ -187,10 +160,12 @@ impl Combat {
             COMBAT_ATTACK_RETURN => {
                 self.finish_transport(game, events)?;
                 if self.inner.take() != Some(regs.rsp)
+                    || self.land_attack.is_some()
+                    || self.naval_attack.is_some()
                     || events[1].site != Some(AIR_LOSS_BEFORE)
                     || !matches!(
                         events[2].site,
-                        Some(LAND_WITHDRAWALS | NAVAL_AA_BEGIN | BUILDING_DAMAGE_BEFORE)
+                        Some(LAND_ATTACK_BEGIN | NAVAL_AA_BEGIN) | None
                     )
                 {
                     return Err(io::Error::other("native combat attack did not finish"));
@@ -234,11 +209,6 @@ impl Combat {
                 "unexpected native combat subroutine return",
             ));
         }
-        if events[2].site == Some(BUILDING_DAMAGE_AFTER) {
-            self.damage
-                .fail("native building damage update did not finish");
-            events[1].execute(game, AIR_LOSS_BEFORE)?;
-        }
         if self.naval.pending() {
             self.naval
                 .fail("native naval result observation did not finish");
@@ -247,85 +217,43 @@ impl Combat {
             self.land
                 .fail("native land result observation did not finish");
         }
-        self.finish_exits(game, events)?;
         self.finish_transport(game, events)?;
         Self::outer(game, events, end)
     }
 
-    fn finish_exits(&mut self, game: &Game, events: &mut [Event; 4]) -> io::Result<()> {
-        if self.exit_resume.take().is_some() {
-            self.land.edge_failure("native army exit did not finish");
-            self.losses.fail("native combat removal interrupted");
-        }
-        if self.army_exits {
-            if events[2].site == Some(ARMY_SIDE_REMOVED) {
-                self.engagements
-                    .fail("native combat side removal interrupted");
-            }
-            if events[2].site == Some(ARMY_WIPE_RETURN) {
-                self.land
-                    .edge_failure("native combat retirement interrupted");
-            }
-            self.army_exits = false;
-            events[1].execute(game, AIR_LOSS_BEFORE)?;
-        }
-        Ok(())
-    }
-
-    fn army_exit(
+    pub(super) fn combat_event(
         &mut self,
         context: &Context,
-        events: &mut [Event; 4],
         regs: &libc::user_regs_struct,
         site: Rva,
     ) -> io::Result<()> {
         let game = &context.game;
         match site {
-            ARMY_EXIT_BEFORE => {
-                let resume = events[2].site
-                    .ok_or_else(|| io::Error::other("native army exit interrupted unknown site"))?;
-                self.exit_resume = Some(resume);
-                self.land.exit_before(game, regs);
-                events[1].execute(game, ARMY_EXIT_AFTER)?;
-                events[2].execute(game, ARMY_LOSS_BEFORE)?;
+            COMBAT_SIDE_REFRESH_ADD | COMBAT_SIDE_REFRESH_REMOVE | COMBAT_SIDE_REFRESH_TRANSFER => {
+                self.engagements.refresh(game, context.state, regs, site);
             }
-            ARMY_LOSS_BEFORE => {
-                self.losses.before_combat(game, regs);
-                events[2].execute(game, ARMY_LOSS_AFTER)?;
-            }
-            ARMY_LOSS_AFTER => {
-                self.losses.after(game, regs);
-                events[2].execute(game, ARMY_LOSS_BEFORE)?;
-            }
-            ARMY_EXIT_AFTER => {
-                if events[2].site != Some(ARMY_LOSS_BEFORE) {
-                    self.losses.fail("native combat removal interrupted");
+            LAND_COMBAT_OPENED => self.land.opening(game, regs),
+            ARMY_EXIT_BEFORE => self.land.exit_before(game, regs),
+            ARMY_EXIT_AFTER => self.land.exit_after(game, regs),
+            ARMY_LOSS_BEFORE => self.losses.before_combat(game, regs),
+            ARMY_LOSS_AFTER => self.losses.after(game, regs),
+            ARMY_WIPE => self.land.wipe(game, regs),
+            ARMY_OVERRUN => self.land.overrun(game, regs, context.state),
+            COMBAT_FINALIZE => {
+                let vtable = game.pointer(regs.rbx as usize, 0).map_err(io::Error::other)?;
+                match game.image.which(vtable) {
+                    Some(LAND | BORDER) => self.land.before(game, regs),
+                    Some(NAVAL) => {}
+                    _ => return Err(io::Error::other("unknown native combat finalizer")),
                 }
-                let resume = self
-                    .exit_resume
-                    .take()
-                    .ok_or_else(|| io::Error::other("native army exit without a matching entry"))?;
-                self.land.exit_after(game, regs);
-                let caller = game
-                    .pointer(regs.rsp as usize, 0)
-                    .map_err(io::Error::other)?;
-                if game.image.which(caller) == Some(ARMY_SIDE_EXIT) && resume == ARMY_WIPE {
-                    events[1].execute(game, COMBAT_SIDE_REFRESH)?;
-                    return events[2].execute(game, ARMY_SIDE_REMOVED);
+            }
+            BORDER_TERMINATION_RESULT => self.land.border(game, regs),
+            NAVAL_COMBAT_RETURN => {
+                if self.land.pending() {
+                    self.land.after(game, regs);
                 }
-                events[1].execute(game, ARMY_EXIT_BEFORE)?;
-                events[2].execute(game, resume)?;
             }
-            ARMY_SIDE_REMOVED => {
-                events[1].execute(game, ARMY_EXIT_BEFORE)?;
-                events[2].execute(game, ARMY_WIPE)?;
-            }
-            ARMY_WIPE => {
-                self.land.wipe(game, regs);
-                events[2].execute(game, ARMY_WIPE_RETURN)?;
-            }
-            ARMY_WIPE_RETURN => events[2].execute(game, ARMY_WIPE)?,
-            _ => return Err(io::Error::other("unexpected native army exit site")),
+            _ => return Err(io::Error::other("unexpected native combat event")),
         }
         Ok(())
     }
@@ -359,10 +287,10 @@ impl Combat {
             STRIKE_BUILDING_BRANCH => {
                 events[0].execute(game, STRIKE_RESOLVED)?;
                 if yes {
-                    BUILDING_DAMAGE_BEFORE
-                } else {
-                    STRIKE_NAVAL_BRANCH
+                    events[2].clear();
+                    return Ok(());
                 }
+                STRIKE_NAVAL_BRANCH
             }
             STRIKE_NAVAL_BRANCH => {
                 if yes {
@@ -373,18 +301,13 @@ impl Combat {
             }
             STRIKE_TARGET_BRANCH => {
                 if yes {
-                    BUILDING_DAMAGE_BEFORE
-                } else {
-                    NAVAL_STRIKE_ROSTER
+                    events[2].clear();
+                    return Ok(());
                 }
+                NAVAL_STRIKE_ROSTER
             }
             STRIKE_RESOLVED => {
                 self.finish_transport(game, events)?;
-                if events[2].site == Some(BUILDING_DAMAGE_AFTER) {
-                    self.damage
-                        .fail("native strike damage update did not finish");
-                    events[1].execute(game, AIR_LOSS_BEFORE)?;
-                }
                 events[0].execute(game, STRIKE_END)?;
                 WING_REMOVAL_BEFORE
             }
@@ -409,7 +332,8 @@ impl Combat {
         if site == COMBAT_TERMINATION_END
             || (site == COMBAT_TERMINATION_RESULT && regs.rax as u8 == 0)
         {
-            return self.restore(game, events, regs.rsp, COMBAT_REENTRY_QUEUE);
+            self.land.clear_prepared();
+            return self.restore(game, events, regs.rsp, HOURLY_COMBAT_END);
         }
         let object = regs.rbx as usize;
         let vtable = game.pointer(object, 0).map_err(io::Error::other)?;
@@ -425,81 +349,18 @@ impl Combat {
                 self.land.prepare(game, regs);
             }
             if regs.rcx as u8 == 0 {
-                events[0].execute(game, COMBAT_TERMINATION_RESULT)?;
-                if land {
-                    self.army_exits = true;
-                    events[1].execute(game, ARMY_EXIT_BEFORE)?;
-                    return events[2].execute(game, ARMY_WIPE);
-                }
-                return events[2].execute(game, COMBAT_SIDE_REFRESH);
+                events[2].clear();
+                return events[0].execute(game, COMBAT_TERMINATION_RESULT);
             }
         }
-        self.finish_exits(game, events)?;
         events[0].execute(game, COMBAT_TERMINATION_END)?;
         if land {
-            events[2].execute(game, COMBAT_FINALIZE)
+            events[2].clear();
+            Ok(())
         } else {
             events[1].execute(game, TRANSPORT_DAMAGE_BEFORE)?;
             events[2].execute(game, NAVAL_RESULT_SELECT)
         }
-    }
-
-    fn reentry(
-        &mut self,
-        game: &Game,
-        events: &mut [Event; 4],
-        regs: &libc::user_regs_struct,
-        site: Rva,
-    ) -> io::Result<()> {
-        match site {
-            COMBAT_REENTRY_QUEUE => {
-                if self.stack != regs.rbp.checked_add(16) || self.inner.is_some() {
-                    return Err(io::Error::other("unexpected native combat reentry queue"));
-                }
-                if events[1].site != Some(AIR_LOSS_BEFORE) {
-                    self.air
-                        .fail("native combat air loss observation did not finish");
-                }
-                if regs.r15 == 0 {
-                    return events[0].execute(game, HOURLY_COMBAT_END);
-                }
-            }
-            COMBAT_JOIN_BEGIN => {
-                self.inner = Some(regs.rsp);
-                if regs.rax as u8 != 0 {
-                    events[2].clear();
-                    return events[0].execute(game, COMBAT_REENTRY_END);
-                }
-                events[0].execute(game, COMBAT_JOIN_PREVIOUS)?;
-                return events[2].execute(game, COMBAT_SIDE_REFRESH);
-            }
-            COMBAT_JOIN_PREVIOUS | COMBAT_JOIN_END | COMBAT_REENTRY_END
-                if self.inner.is_some_and(|stack| regs.rsp < stack) =>
-            {
-                return Ok(());
-            }
-            COMBAT_JOIN_PREVIOUS if self.inner == Some(regs.rsp) => {
-                if events[1].site == Some(LAND_COMBAT_OPENED) {
-                    self.land
-                        .edge_failure("native combat reentry opening did not finish");
-                    self.engagements
-                        .fail("native combat reentry refresh interrupted");
-                }
-                events[0].execute(game, COMBAT_JOIN_END)?;
-                return events[1].execute(game, ARMY_EXIT_BEFORE);
-            }
-            COMBAT_JOIN_END if self.inner == Some(regs.rsp) => {
-                self.finish_exits(game, events)?;
-                events[1].clear();
-                events[2].clear();
-                return events[0].execute(game, COMBAT_REENTRY_END);
-            }
-            COMBAT_REENTRY_END if self.inner == Some(regs.rsp) => self.inner = None,
-            _ => return Err(io::Error::other("unexpected native combat reentry return")),
-        }
-        events[0].execute(game, HOURLY_COMBAT_END)?;
-        events[1].clear();
-        events[2].execute(game, COMBAT_JOIN_BEGIN)
     }
 
     pub(super) fn hit(
@@ -556,9 +417,8 @@ impl Combat {
                 }
                 Self::outer(game, events, HOURLY_AIR_END)?;
             }
-            COMBAT_ATTACK | COMBAT_ATTACK_RETURN | LAND_WITHDRAWALS | LAND_CHECK_UNITS
-            | LAND_ATTACK_BEGIN | LAND_HIT | LAND_ATTACK_END | NAVAL_AA_BEGIN | NAVAL_AA_END
-            | NAVAL_AIR_END => {
+            COMBAT_ATTACK | COMBAT_ATTACK_RETURN | LAND_ATTACK_BEGIN | LAND_HIT | LAND_ATTACK_END
+            | NAVAL_AA_BEGIN | NAVAL_AA_END | NAVAL_AIR_END => {
                 self.attack(game, events, regs, site)?;
             }
             COMBAT_UPDATE_END => {
@@ -567,11 +427,7 @@ impl Combat {
                 {
                     return Err(io::Error::other("native combat damage pass did not finish"));
                 }
-                Self::outer(game, events, COMBAT_REENTRY_QUEUE)?;
-            }
-            COMBAT_REENTRY_QUEUE | COMBAT_JOIN_BEGIN | COMBAT_JOIN_PREVIOUS | COMBAT_JOIN_END
-            | COMBAT_REENTRY_END => {
-                self.reentry(game, events, regs, site)?;
+                Self::outer(game, events, HOURLY_COMBAT_END)?;
             }
             STRIKE_AA_BEGIN
             | STRIKE_AA_END
@@ -584,46 +440,6 @@ impl Combat {
             }
             COMBAT_TERMINATION_CHECK | COMBAT_TERMINATION_RESULT | COMBAT_TERMINATION_END => {
                 self.termination(game, events, regs, site)?;
-            }
-            COMBAT_SIDE_REFRESH => {
-                if self.engagements.refresh(game, context.state, regs)
-                    && events[0].site == Some(COMBAT_JOIN_PREVIOUS)
-                {
-                    events[1].execute(game, LAND_COMBAT_OPENED)?;
-                }
-            }
-            LAND_COMBAT_OPENED => {
-                self.land.opening(game, regs);
-                events[1].clear();
-            }
-            ARMY_EXIT_BEFORE | ARMY_EXIT_AFTER | ARMY_LOSS_BEFORE | ARMY_LOSS_AFTER
-            | ARMY_SIDE_REMOVED | ARMY_WIPE | ARMY_WIPE_RETURN => {
-                self.army_exit(context, events, regs, site)?;
-            }
-            COMBAT_FINALIZE => {
-                self.land.before(game, regs);
-                let vtable = game
-                    .pointer(regs.rbx as usize, 0)
-                    .map_err(io::Error::other)?;
-                if game.image.which(vtable) == Some(LAND) {
-                    self.army_exits = true;
-                    events[1].execute(game, ARMY_EXIT_BEFORE)?;
-                }
-                let next = if self.land.border_pending() {
-                    BORDER_TERMINATION_RESULT
-                } else {
-                    NAVAL_COMBAT_RETURN
-                };
-                events[2].execute(game, next)?;
-            }
-            BORDER_TERMINATION_RESULT => {
-                self.land.border(game, regs);
-                events[2].execute(game, NAVAL_COMBAT_RETURN)?;
-            }
-            NAVAL_COMBAT_RETURN => {
-                self.finish_exits(game, events)?;
-                self.land.after(game, regs);
-                events[2].execute(game, COMBAT_FINALIZE)?;
             }
             AIR_LOSS_BEFORE => {
                 self.air.before(game, regs, context.state);
@@ -649,33 +465,6 @@ impl Combat {
             TRANSPORT_DAMAGE_AFTER => {
                 self.losses.after(game, regs);
                 events[1].execute(game, TRANSPORT_DAMAGE_BEFORE)?;
-            }
-            BUILDING_DAMAGE_BEFORE => {
-                if !matches!(
-                    events[1].site,
-                    Some(AIR_LOSS_BEFORE | TRANSPORT_DAMAGE_BEFORE | LAND_HIT)
-                ) {
-                    return Err(io::Error::other(
-                        "unexpected air loss during native building damage",
-                    ));
-                }
-                self.damage.before(game, regs, context.state);
-                events[1].clear();
-                events[2].execute(game, BUILDING_DAMAGE_AFTER)?;
-            }
-            BUILDING_DAMAGE_AFTER => {
-                self.damage.after(game, regs);
-                events[1].execute(
-                    game,
-                    if self.land_attack.is_some() {
-                        LAND_HIT
-                    } else if self.naval_attack.is_some() {
-                        TRANSPORT_DAMAGE_BEFORE
-                    } else {
-                        AIR_LOSS_BEFORE
-                    },
-                )?;
-                events[2].execute(game, BUILDING_DAMAGE_BEFORE)?;
             }
             NAVAL_STRIKE_ROSTER => {
                 self.engagements.strike(game, context.state, regs);
@@ -705,11 +494,10 @@ impl Combat {
                 {
                     return Err(io::Error::other("unexpected native combat update return"));
                 }
-                if site == HOURLY_AIR_END {
-                    if events[1].site != Some(AIR_LOSS_BEFORE) {
-                        self.air.fail("native air loss observation did not finish");
-                    }
-                } else {
+                if events[1].site != Some(AIR_LOSS_BEFORE) {
+                    self.air.fail("native air loss observation did not finish");
+                }
+                if site == HOURLY_COMBAT_END {
                     self.engagements.end(game, context.state);
                 }
             }
@@ -732,11 +520,9 @@ impl Combat {
         context.publish(Ok(Update::LandResults(Box::new(std::mem::take(
             &mut self.land,
         )))));
+        self.land.begin(&context.game, context.state);
         context.publish(Ok(Update::CombatLosses(Box::new(std::mem::take(
             &mut self.losses,
-        )))));
-        context.publish(Ok(Update::BuildingDamage(Box::new(std::mem::take(
-            &mut self.damage,
         )))));
     }
 }

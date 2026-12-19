@@ -158,8 +158,14 @@ fn reloading_the_same_save_once_starts_one_initialized_branch_and_keeps_both_com
         assert!(opening["reason"].is_null(), "{opening}");
         let mut hours = 0;
         while let Some(frame) = lines.next_if(|frame| frame["branch"] == branch["id"]) {
-            let destroyed = &frame["tables"]["DestroyedDivisions"];
-            assert_eq!(destroyed["missing"], 0, "hour {}: {destroyed}", frame["hour"]);
+            for table in [
+                "DestroyedDivisions", "LandCombatResults", "LandCombatResultObservers",
+                "LandCombatEdges", "LandDivisionDamage", "DivisionKills", "CombatEngagementRefreshes",
+                "BuildingBombingDamage",
+            ] {
+                let observed = &frame["tables"][table];
+                assert_eq!(observed["missing"], 0, "{table} at hour {}: {observed}", frame["hour"]);
+            }
             let feed = &frame["tables"]["EventFeedHistory"];
             assert_eq!(feed["rows"], 1, "{feed}");
             assert_eq!(feed["missing"], 0, "{feed}");
