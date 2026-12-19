@@ -389,7 +389,6 @@ pub fn picker(m: &mut Menu<'_>, config: PickerConfig<'_>, entries: &[PickerEntry
         });
         state.scroll_top = build::offset_of(&ctx, list_id);
     }
-    // Removing the last missing selection must not move the results under the pointer.
     if config.multi && !config.gone.is_empty() {
         unavailable(m);
     }

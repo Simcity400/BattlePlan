@@ -381,7 +381,6 @@ fn widget_popover(ctx: &egui::Context, kit: &Kit, app: &App, spot: &Spot, placem
         Popover::Settings => base.min_width(c.widget_settings_width),
         Popover::View => base.min_width(c.widget_menu_min_width),
         Popover::Countries => {
-            // The country chip can shrink or fold into Settings when the selection changes.
             let mut config = base.width(c.country_menu_width);
             config.anchor_origin = spot.rect.right_top();
             config
@@ -1785,7 +1784,6 @@ fn multi_countries(m: &mut Menu<'_>, catalogue: &app_state::layout::Catalogue, p
     }
     let adding = ctx.data(|data| data.get_temp::<bool>(adding_key)).unwrap_or(false);
     if adding {
-        // Anchor the expanded results, after the smaller mode selector has given way to search.
         m.scope.expand_in_place = switched.is_none() && !chooser.list.is_empty();
         m.space(m.kit.c.menu_item_gap);
         let (pending, error) = picker::countries_status(&ctx);

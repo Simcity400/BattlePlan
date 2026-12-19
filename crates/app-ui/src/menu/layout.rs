@@ -60,8 +60,6 @@ impl Laid {
             let view = self.shown(s.id).unwrap_or(s.view);
             let down = s.content - s.view.height();
             let across = s.across - s.view.width();
-            // The surface wraps the entire menu in the first scroll. Centre its rail in the
-            // outer padding so it clears the row highlights. Nested lists reserve their own gap.
             let edge = if at == 0 { f32::midpoint(view.x1 + f.rail_width, self.size.0).min(self.size.0) } else { view.x1 };
             let rows = Rect::new(view.x0, view.y0, edge - inset, if across > 0.0 { view.y1 - inset } else { view.y1 });
             let columns = Rect::new(view.x0, view.y0, if down > 0.0 { view.x1 - inset } else { view.x1 }, view.y1 - inset);
