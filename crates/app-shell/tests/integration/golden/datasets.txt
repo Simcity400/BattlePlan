@@ -10569,6 +10569,13 @@
         "kind": "value",
         "label": "Since",
         "unit": null
+      },
+      {
+        "decimals": 5,
+        "key": "once",
+        "kind": "value",
+        "label": "Agreed",
+        "unit": null
       }
     ],
     "dataset": "economy.lend-lease",
@@ -10608,7 +10615,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "0:1",
@@ -10634,7 +10642,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "0:18446744073709551615",
@@ -10662,7 +10671,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            -92233720368547.75808
           ],
           [
             "0:fuel",
@@ -10688,7 +10698,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:0",
@@ -10714,7 +10725,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:1",
@@ -10740,7 +10752,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:18446744073709551615",
@@ -10768,7 +10781,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            -92233720368547.75808
           ],
           [
             "1:fuel",
@@ -10794,7 +10808,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "79228162514264337593543950335:0",
@@ -10820,7 +10835,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "79228162514264337593543950335:1",
@@ -10846,7 +10862,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "79228162514264337593543950335:18446744073709551615",
@@ -10874,7 +10891,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            -92233720368547.75808
           ],
           [
             "79228162514264337593543950335:fuel",
@@ -10900,7 +10918,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ]
         ],
         "shownDate": null,
@@ -10913,7 +10932,7 @@
       "The last delivery date was not recorded, though deliveries were",
       "9,223,372,036,854,775%",
       "The design's own name is not UTF-8",
-      "−92,233,720,368,547 once",
+      "Once",
       "−281,474,976,710,656/day · −<0.01%",
       "This country is not known at this hour",
       "The recording does not name this design at this hour"
@@ -10923,7 +10942,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 4
+    "version": 5
   },
   "schemaVersion": 2
 }
@@ -11018,6 +11037,13 @@
         "kind": "value",
         "label": "Since",
         "unit": null
+      },
+      {
+        "decimals": 5,
+        "key": "once",
+        "kind": "value",
+        "label": "Agreed",
+        "unit": null
       }
     ],
     "dataset": "economy.lend-lease",
@@ -11055,7 +11081,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "0:1",
@@ -11083,7 +11110,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "0:18446744073709551615",
@@ -11111,7 +11139,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            -92233720368547.75808
           ],
           [
             "0:fuel",
@@ -11137,7 +11166,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:0",
@@ -11161,7 +11191,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:1",
@@ -11189,7 +11220,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:18446744073709551615",
@@ -11217,7 +11249,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            -92233720368547.75808
           ],
           [
             "1:fuel",
@@ -11243,7 +11276,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ]
         ],
         "shownDate": null,
@@ -11256,7 +11290,7 @@
       "The last delivery date was not recorded, though deliveries were",
       "9,223,372,036,854,775%",
       "The design's own name is not UTF-8",
-      "−92,233,720,368,547 once",
+      "Once",
       "−281,474,976,710,656/day · −<0.01%",
       "This country is not known at this hour",
       "The recording does not name this design at this hour"
@@ -11266,7 +11300,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 4
+    "version": 5
   },
   "schemaVersion": 2
 }
@@ -11361,6 +11395,13 @@
         "kind": "value",
         "label": "Since",
         "unit": null
+      },
+      {
+        "decimals": 5,
+        "key": "once",
+        "kind": "value",
+        "label": "Agreed",
+        "unit": null
       }
     ],
     "dataset": "economy.lend-lease",
@@ -11398,7 +11439,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "0:1",
@@ -11426,7 +11468,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "0:18446744073709551615",
@@ -11454,7 +11497,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            -92233720368547.75808
           ],
           [
             "0:fuel",
@@ -11480,7 +11524,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:0",
@@ -11504,7 +11549,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:1",
@@ -11532,7 +11578,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ],
           [
             "1:18446744073709551615",
@@ -11560,7 +11607,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            -92233720368547.75808
           ],
           [
             "1:fuel",
@@ -11586,7 +11634,8 @@
             {
               "notRecorded": 2
             },
-            -2147483648
+            -2147483648,
+            null
           ]
         ],
         "shownDate": null,
@@ -11599,7 +11648,7 @@
       "The last delivery date was not recorded, though deliveries were",
       "9,223,372,036,854,775%",
       "The design's own name is not UTF-8",
-      "−92,233,720,368,547 once",
+      "Once",
       "−281,474,976,710,656/day · −<0.01%",
       "This country is not known at this hour",
       "The recording does not name this design at this hour"
@@ -11609,7 +11658,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 4
+    "version": 5
   },
   "schemaVersion": 2
 }

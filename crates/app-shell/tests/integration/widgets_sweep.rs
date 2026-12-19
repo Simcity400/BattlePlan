@@ -228,7 +228,7 @@ fn every_time_chart_accepts_its_legend_selection() {
 }
 
 #[test]
-fn lend_lease_keeps_past_deliveries_without_printing_a_schedule_for_them() {
+fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
     use app_shell::catalogue;
     use widget_core::model::{Cell, Column, RowKey, Table};
     use widget_core::{Fixed, Value};
@@ -239,18 +239,44 @@ fn lend_lease_keeps_past_deliveries_without_printing_a_schedule_for_them() {
     let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
     let monthly = table.column("monthly").unwrap();
     let delivered = table.column("delivered").unwrap();
-    for (key, terms) in [("past", dataset::rows::reason("Delivery terms ended")), ("active", dataset::rows::label("25%"))] {
+    let once = table.column("once").unwrap();
+    let lost = table.column("lost").unwrap();
+    let ended = dataset::rows::reason("Delivery terms ended");
+    for (key, terms, count, agreed) in [
+        ("1:42", ended.clone(), 500, None),
+        ("1:77", dataset::rows::label("25%"), 300, None),
+        ("1:fuel", ended.clone(), 500, None),
+        ("1:terms", ended, 0, None),
+        ("1:81", dataset::rows::label("Once"), 0, Some(2000)),
+        ("1:82", dataset::rows::label("Once"), 400, Some(600)),
+    ] {
         let mut row = vec![Cell::Empty; table.columns().len()];
         row[monthly] = Cell::Value(Value::NotApplicable(terms));
-        row[delivered] = Cell::Value(Value::known(Fixed::from(500)));
+        row[delivered] = Cell::Value(Value::known(Fixed::from(count)));
+        row[lost] = Cell::Value(Value::Zero);
+        if let Some(amount) = agreed {
+            row[once] = Cell::Value(Value::known(Fixed::from(amount)));
+        }
         table.push(RowKey::from(key), row).unwrap();
     }
     let state = dataset::State::new(table);
     let model = project(&view.options([]).unwrap(), &state, &state.population, &views::Beside::NONE, 0).unwrap();
     let schedule = model.column("schedule").unwrap();
-    assert_eq!(exact_text(&model, 0, schedule), "");
+    assert_eq!(exact_text(&model, 0, schedule), "Once");
     assert_eq!(exact_text(&model, 1, schedule), "25%");
-    assert_eq!(exact_text(&model, 0, model.column("delivered").unwrap()), "500");
+    assert_eq!(exact_text(&model, 2, schedule), "");
+    assert_eq!(exact_text(&model, 3, schedule), "");
+    assert_eq!(exact_text(&model, 4, schedule), "Once");
+    let quantity = model.column("delivered").unwrap();
+    assert_eq!(exact_text(&model, 0, quantity), "500");
+    assert_eq!(exact_text(&model, 4, quantity), "2,000");
+    assert_eq!(exact_text(&model, 5, quantity), "400");
+    assert_eq!(state.table.cell(4, delivered).value(), Some(&Value::Zero));
+    let widget_models::table::TableCell::Figure(figure) = model.rows().cell(4, quantity) else { panic!("expected the one-off quantity") };
+    assert_eq!(figure.tip_label.as_deref(), Some("Agreed"));
+    assert_eq!(figure.tips.len(), 1);
+    assert_eq!(&*figure.tips[0].label, "Received");
+    assert!(matches!(figure.tips[0].figure, widget_models::table::TipFigure::Value(Value::Zero, _)));
 }
 
 #[test]

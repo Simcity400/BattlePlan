@@ -344,7 +344,7 @@ pub fn compose<'a>(model: &'a TableModel, row: usize, column: usize, unshown: Un
             let f: &'a Figure = f;
             tips = &f.tips;
             let format = f.format.as_ref().unwrap_or(format);
-            let mut value = Item::figure(Field::Value, label, &f.value, format).worded(word);
+            let mut value = Item::figure(Field::Value, f.tip_label.as_deref().unwrap_or(label), &f.value, format).worded(word);
             value.signed = matches!(look.kind, Kind::TwoWay | Kind::Shaded);
             let skill = (look.kind == Kind::Skill).then(|| f.art.as_ref().or(look.icon.as_ref())).flatten();
             art.extend(skill.and_then(unseen).map(|n| (Field::Art(0), n)));

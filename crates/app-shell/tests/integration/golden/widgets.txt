@@ -8631,7 +8631,7 @@ body: picture
   cell: From =  @24
   cell: To =  @24
   cell: Equipment =  @24
-  cell: Schedule = −92,233,720,368,547 once @24
+  cell: Schedule = Once @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 0 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8647,7 +8647,7 @@ body: picture
   cell: From =  @24
   cell: To =  @24
   cell: Equipment =  @24
-  cell: Schedule = −92,233,720,368,547 once @24
+  cell: Schedule = Once @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 0 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8713,7 +8713,7 @@ body: picture
   cell: From =  @48
   cell: To =  @48
   cell: Equipment =  @48
-  cell: Schedule = −92,233,720,368,547 once @48
+  cell: Schedule = Once @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 0 @48
   cell: Since = Hour -2,147,483,648 @48
@@ -8729,7 +8729,7 @@ body: picture
   cell: From =  @48
   cell: To =  @48
   cell: Equipment =  @48
-  cell: Schedule = −92,233,720,368,547 once @48
+  cell: Schedule = Once @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 0 @48
   cell: Since = Hour -2,147,483,648 @48

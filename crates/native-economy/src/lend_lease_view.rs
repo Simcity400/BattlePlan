@@ -1,11 +1,11 @@
 use dataset::State;
-use views::table::{Shown, TableLook, table};
+use views::table::{row_who, withheld};
 use views::common::COUNTRIES;
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
-use widget_data::model::{Cell, Column, Table, Valid};
+use widget_data::model::{Cell, Valid};
 use widget_data::value::Wording;
-use widget_data::{Direction, Format, NumberFormat, Text, TextValue, Value};
-use widget_models::table::TableModel;
+use widget_data::{Direction, Fixed, Format, NumberFormat, Text, TextValue, Value};
+use widget_models::table::{Figure, TableBuilder, TableModel, TipLine};
 
 use crate::lend_lease::LEND_LEASE;
 use crate::parties::{Party, kept};
@@ -37,37 +37,14 @@ fn parties(direction: &str) -> &'static [Party] {
     }
 }
 
-const LOOK: TableLook = TableLook {
-    who: "From",
-    countries: false,
-    shown: &[
-        Shown::Identity(&Shown::Who { name: "receiver", art: "receiver-art" }),
-        Shown::Identity(&Shown::Who { name: "equipment", art: "equipment-art" }),
-        Shown::Text(SCHEDULE),
-        Shown::Fixed { key: "delivered", decimals: AMOUNT_DECIMALS },
-        Shown::Fixed { key: "lost", decimals: AMOUNT_DECIMALS },
-        Shown::Date("last"),
-        Shown::Date("since"),
-    ],
-    sort: Some(("delivered", Direction::Descending)),
-    ranked: false,
-    absent: "This lend-lease agreement was not recorded at this hour",
-    missing: "The dataset holds no lend-lease agreements",
-    empty: "No Active Lend-Lease Agreements",
-    noun: Some(("Agreement", "Agreements")),
-    words: &[],
-    tones: &[],
-    every_bar: false,
-};
-
-const SCHEDULE: &str = "schedule";
-const SCHEDULE_LABEL: &str = "Schedule";
 const PER_MONTH: &str = "/mo";
 const UNSAID: &str = "The schedule could not be written";
 
-fn schedule(cell: &Cell) -> TextValue {
+fn schedule(cell: &Cell, completed_equipment: bool) -> TextValue {
     match cell.value() {
-        Some(Value::NotApplicable(why)) if why.wording() == Wording::Explanation => TextValue::NotApplicable(why.clone()),
+        Some(Value::NotApplicable(why)) if why.wording() == Wording::Explanation => {
+            if completed_equipment { crate::market::text("Once") } else { TextValue::NotApplicable(why.clone()) }
+        }
         Some(Value::NotApplicable(why)) => Text::new(why.as_str()).map_or_else(|_| TextValue::NotRecorded(dataset::rows::reason(UNSAID)), TextValue::Known),
         Some(Value::NotRecorded(why)) => TextValue::NotRecorded(why.clone()),
         Some(Value::Pending(why)) => TextValue::Pending(why.clone()),
@@ -80,28 +57,73 @@ fn schedule(cell: &Cell) -> TextValue {
     }
 }
 
-fn scheduled(state: &State) -> Result<State, String> {
-    let t = &state.table;
-    let Some(monthly) = t.column("monthly") else { return Ok(state.clone()) };
-    let mut columns = t.columns().to_vec();
-    if let Some(to) = t.column("receiver") {
-        columns[to].label = "To".into();
+fn delivery(delivered: Value, lost: &Value, once: Option<&Value>, format: &Format) -> Figure {
+    // Show the agreed amount until shipments start, with both figures on hover.
+    if delivered.is_zero() && lost.is_zero()
+        && let Some(amount) = once.and_then(Value::exact)
+        && amount > Fixed::integer(0)
+    {
+        let received = TipLine::value("Received", delivered, format.clone());
+        return Figure { tip_label: Some("Agreed".into()), tips: [received].into(), ..Figure::of(Value::known(amount)) };
     }
-    columns.push(Column::new(SCHEDULE, SCHEDULE_LABEL));
-    let mut out = Table::new(columns);
-    for row in t.rows() {
-        let mut cells = row.cells.to_vec();
-        cells.push(Cell::Text(schedule(&row.cells[monthly])));
-        out.push(row.key.clone(), cells).map_err(|e| format!("{e:?}"))?;
-    }
-    Ok(State { table: out, missing: state.missing.clone(), population: state.population.clone() })
+    Figure::of(delivered)
 }
 
 fn lend_lease_table(options: &Options, state: &State, population: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let direction = options.choice(DIRECTION.name);
     let shown = kept(state, options, beside, parties(direction));
-    let look = TableLook { empty: empty_title(direction), ..LOOK };
-    table(&look, options, &scheduled(&shown).map_err(views::not_recorded)?, population, beside, hour)
+    let t = &shown.table;
+    let column = |key: &str| t.column(key).ok_or_else(|| views::not_recorded(format!("The agreement has no {key} column")));
+    let monthly = column("monthly")?;
+    let delivered = column("delivered")?;
+    let lost = column("lost")?;
+    let once = t.column("once");
+    let last = column("last")?;
+    let since = column("since")?;
+    let format = Format::Number(NumberFormat::new(AMOUNT_DECIMALS).fixed());
+    let mut b = TableBuilder::new(hour);
+    let from = b.who("item", "From").pinned().id();
+    let to = b.who("receiver", "To").keep().id();
+    let equipment = b.who("equipment", "Equipment").keep().id();
+    let terms = b.text("schedule", "Schedule").id();
+    let amount = b.figure("delivered", "Delivered", format.clone()).bars().id();
+    let losses = b.figure("lost", "Lost On The Way", format.clone()).bars().id();
+    let latest = b.date("last", "Last").id();
+    let start = b.date("since", "Since").id();
+    b.sort(amount, Direction::Descending);
+    b.noun("Agreement", "Agreements");
+    if t.is_empty() {
+        b.empty(empty_title(direction));
+    }
+    if let Some(warning) = withheld(population) {
+        b.warn(&warning);
+    }
+
+    let (name, paint, art) = (t.column(dataset::NAME.key), t.column(dataset::PAINT.key), t.column(dataset::ART.key));
+    let receiver = column("receiver")?;
+    let design = column("equipment")?;
+    let receiver_art = t.column("receiver-art");
+    let design_art = t.column("equipment-art");
+    for (i, row) in t.rows().iter().enumerate() {
+        let value = |at: usize| row.cells[at].value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason("This agreement value was not recorded")));
+        let sent = value(delivered);
+        let sunk = value(lost);
+        // Only equipment rows have a numeric variant after the agreement key.
+        let is_design = row.key.as_str().split_once(':').is_some_and(|(_, variant)| variant.parse::<u64>().is_ok());
+        let shipped = [&sent, &sunk].iter().any(|v| v.measured().is_some_and(|n| !n.is_zero()));
+        let frequency = schedule(&row.cells[monthly], is_design && shipped);
+        let quantity = delivery(sent, &sunk, once.and_then(|at| row.cells[at].value()), &format);
+        b.row(row.key.as_str())
+            .who(from, row_who(t, i, name, paint, art, None))
+            .who(to, row_who(t, i, Some(receiver), None, receiver_art, None))
+            .who(equipment, row_who(t, i, Some(design), None, design_art, None))
+            .text(terms, frequency)
+            .figure(amount, quantity)
+            .value(losses, sunk)
+            .date(latest, value(last))
+            .date(start, value(since));
+    }
+    b.build().map_err(views::not_built)
 }
 
 pub static LEND_LEASE_VIEW: View = View {
