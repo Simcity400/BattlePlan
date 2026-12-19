@@ -1834,7 +1834,9 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let paired = spec.form == Form::Race && rows.iter().copied().any(|i| cell(t, i, cols.opp_art).art().is_some());
     let media_w = if paired { media_w + st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + st.flag_w } else { media_w };
     let media_gap = if media { st.flag_gap } else { 0.0 };
-    let media_x = left + rank_w;
+    // Leave the selection stripe clear on every row, even when ranks are hidden.
+    let media_inset = if media { st.selected_edge + cx.space(scene_style::SpaceRole::Xs) } else { 0.0 };
+    let media_x = left + rank_w.max(media_inset);
     let name_x = media_x + media_w + media_gap;
     let after_name = |width: f32, gap: f32| if width > 0.0 { name_x + width + gap } else { name_x };
     let any_readout = cols.readout.is_some_and(|c| rows.iter().copied().any(|i| !matches!(t.cell(i, c), Cell::Empty)));

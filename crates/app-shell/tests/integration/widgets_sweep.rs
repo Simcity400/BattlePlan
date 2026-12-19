@@ -213,6 +213,37 @@ fn compared(golden: &str, now: &str) -> (BTreeSet<String>, Vec<String>) {
 }
 
 #[test]
+fn the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{Bars, BarsBuilder, Mark, Who};
+    use widget_core::{Art, Ctx, Family, Fixed, Format, Value, model::Paint};
+
+    let mut chart = BarsBuilder::butterfly(0, "Industry Received", "Industry Sent", Format::Integer);
+    for tag in ["ZZA", "ZZB"] {
+        let country = Who::named(tag, Paint::Series(0)).art(Art::new(format!("flag-chain/1/{tag}"), tag));
+        chart.sides_row(tag, country, Value::known(Fixed::from(200)), Value::known(Fixed::from(80)));
+    }
+    chart.follow("ZZA");
+    let model = chart.finish().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for width in [281.0, 385.0] {
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 200.0);
+        let layout = Bars::layout(&model, None, &Default::default(), body, &cx, None);
+        let band = layout.visible.iter().find_map(|row| row.selected).expect("the followed row is highlighted");
+        for row in &layout.visible {
+            let flag = row.marks.iter().find_map(|mark| match mark {
+                Mark::Art { rect, .. } => Some(rect),
+                _ => None,
+            }).expect("each country has a flag");
+            assert!(flag.x0 > band.x0 + styles.bars.selected_edge, "the flag clears the full stripe at width {width}");
+        }
+    }
+}
+
+#[test]
 fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time() {
     let unplaced = app_shell::catalogue::unplaced();
     assert!(
