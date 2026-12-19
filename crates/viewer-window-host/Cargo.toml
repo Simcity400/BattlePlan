@@ -23,7 +23,6 @@ content-reader-parser.workspace = true
 content-reader-settings.workspace = true
 dashboard-text.workspace = true
 dataset.workspace = true
-eframe = { version = "0.36.2", default-features = false, features = ["wgpu", "default_fonts"] }
 playback-frames.workspace = true
 png.workspace = true
 pollster.workspace = true
@@ -37,9 +36,6 @@ viewer-foundation.workspace = true
 viewer-gpu.workspace = true
 viewer-native-gui.workspace = true
 wgpu.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-eframe = { version = "0.36.2", default-features = false, features = ["wayland", "x11"] }
 
 [lints]
 workspace = true

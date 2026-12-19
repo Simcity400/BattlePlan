@@ -11943,7 +11943,6 @@ dependencies = [
  "content-reader-settings",
  "dashboard-text",
  "dataset",
- "eframe",
  "playback-frames",
  "png",
  "pollster",

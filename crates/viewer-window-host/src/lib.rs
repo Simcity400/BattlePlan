@@ -5,7 +5,6 @@ use content_reader_localisation::localisation::{self, Localisation};
 use replay_data::rows::TableId;
 use replay_frame::frame::DecodedFrame;
 use playback_frames::{Framed, Frames};
-use eframe::wgpu;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},

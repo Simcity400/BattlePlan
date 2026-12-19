@@ -1,5 +1,4 @@
 use super::{Composition, GameWindowError, Tip, normalize_scale, refused_draws, surface_pixels};
-use eframe::wgpu;
 use std::sync::Arc;
 use viewer_native_gui::sprites::{IconTextures, Placed, SpritePass};
 
