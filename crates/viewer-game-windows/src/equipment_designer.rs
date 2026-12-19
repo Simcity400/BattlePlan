@@ -1001,50 +1001,26 @@ where
     T: TableSchema,
     K: Ord,
 {
-    match frame.tables[T::ID.index()].held() {
-        TableView::Complete(rows) => {
-            let slice = rows
-                .rows::<T>()
-                .ok_or_else(|| format!("{:?} rows do not match table schema", T::ID))?;
-            Ok(slice
-                .binary_search_by_key(&target_key, key_of)
-                .ok()
-                .map(|idx| &slice[idx]))
-        }
-        TableView::Truncated { rows, missing } => {
-            let slice = rows
-                .rows::<T>()
-                .ok_or_else(|| format!("{:?} rows do not match table schema", T::ID))?;
-            match slice.binary_search_by_key(&target_key, key_of) {
-                Ok(idx) => Ok(Some(&slice[idx])),
-                Err(_) => Err(format!(
-                    "{:?} is truncated ({missing} rows omitted) and does not witness this key",
-                    T::ID
-                )),
-            }
-        }
-        TableView::Unavailable { reason } => Err(reason.clone()),
-        TableView::NotRecorded { .. } => Err(format!("{:?} is not recorded at this hour", T::ID)),
+    let (rows, missing) = witnessed_rows::<T>(frame)?;
+    match (rows.binary_search_by_key(&target_key, key_of), missing) {
+        (Ok(index), _) => Ok(Some(&rows[index])),
+        (Err(_), None) => Ok(None),
+        (Err(_), Some(count)) => Err(format!(
+            "{:?} is truncated ({count} rows omitted) and does not witness this key",
+            T::ID
+        )),
     }
 }
 
-pub(super) fn witnessed_rows<'a, T: TableSchema>(frame: &'a DecodedFrame) -> Result<(&'a [T::Row], bool), String> {
-    match frame.tables[T::ID.index()].held() {
-        TableView::Complete(rows) => {
-            let slice = rows
-                .rows::<T>()
-                .ok_or_else(|| format!("{:?} rows do not match table schema", T::ID))?;
-            Ok((slice, true))
-        }
-        TableView::Truncated { rows, .. } => {
-            let slice = rows
-                .rows::<T>()
-                .ok_or_else(|| format!("{:?} rows do not match table schema", T::ID))?;
-            Ok((slice, false))
-        }
-        TableView::Unavailable { reason } => Err(reason.clone()),
-        TableView::NotRecorded { .. } => Err(format!("{:?} is not recorded at this hour", T::ID)),
-    }
+pub(super) fn witnessed_rows<T: TableSchema>(frame: &DecodedFrame) -> Result<(&[T::Row], Option<u32>), String> {
+    let (rows, missing) = match frame.tables[T::ID.index()].held() {
+        TableView::Complete(rows) => (rows, None),
+        TableView::Truncated { rows, missing } => (rows, Some(*missing)),
+        TableView::Unavailable { reason } => return Err(reason.clone()),
+        TableView::NotRecorded { .. } => return Err(format!("{:?} is not recorded at this hour", T::ID)),
+    };
+    let slice = rows.rows::<T>().ok_or_else(|| format!("{:?} rows do not match table schema", T::ID))?;
+    Ok((slice, missing))
 }
 
 fn extract_unresolved_residuals(
