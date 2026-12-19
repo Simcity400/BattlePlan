@@ -494,7 +494,7 @@ fn measure_columns(model: &CardModel, cols: &Cols, heads: &[Option<Arc<str>>], u
             |&i| {
                 cell(t, i, cols.figure).text().map_or(0.0, |_| {
                     let Some(f) = crate::facts::figure_shown(t, &cols, i, heads.get(i).cloned().flatten().is_some()) else { return 0.0 };
-                    if f.look.is_missing() { st.figure_min_width } else { cx.text.width(&f.drawn, &fig_style) }
+                    if f.look.is_missing() { 0.0 } else { cx.text.width(&f.drawn, &fig_style) }
                 })
             },
         )

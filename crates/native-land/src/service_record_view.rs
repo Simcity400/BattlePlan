@@ -218,6 +218,9 @@ pub fn service_record_table(options: &Options, page: &Page, beside: &Beside<'_>,
         if let Cell::Art(art) = &cells[service_record::ART] {
             who = who.art(art.clone());
         }
+        if let Some(place) = text_of(&cells[service_record::PLACE]).text() {
+            who = who.note(place.as_str());
+        }
         let is_removed = matches!(&cells[service_record::KIND], Cell::Text(TextValue::Known(k)) if k.as_str() == KIND_REMOVED);
         let owner_who = who_at(&labels, &cells[service_record::OWNER], o.born);
         let other_who = who_at(&labels, &cells[service_record::OTHER], o.born);

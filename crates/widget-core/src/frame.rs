@@ -86,7 +86,7 @@ pub struct FootPlaced {
 pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
     let says = |control: FrameControl| l.measure.iter().chain(&l.controls).find(|p| p.control == control).is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. } | Look::Chip { date: Some(_), .. }));
     let named_flag = content.measure_flag.is_some() && l.measure.is_some();
-    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && !named_flag && !says(FrameControl::Measure)).map(str::to_owned);
+    let measure = content.measure.as_deref().filter(|m| !m.is_empty() && *m != "All" && !named_flag && !says(FrameControl::Measure)).map(str::to_owned);
     let when = match content.time.map(widget_data::frame::TimeChip::unwrapped) {
         Some(widget_data::frame::TimeChip::Campaign) if content.exported.is_some() => Some(WHOLE_CAMPAIGN.to_owned()),
         Some(widget_data::frame::TimeChip::Pinned { hour: Some(hour) }) => Some(format!("{} {}", widget_data::frame::PINNED, widget_data::date::format_day(hour))),
@@ -100,9 +100,14 @@ pub fn dropped(content: &FrameContent, l: &FrameLayout) -> Option<Scope> {
     (!said.is_empty()).then(|| Scope::of(said.into_iter().map(Phrase::said)))
 }
 
-pub fn header_words(content: &FrameContent, l: &FrameLayout) -> Vec<String> {
-    let measure = content.measure.clone().filter(|_| l.measure.as_ref().is_some_and(|p| matches!(&p.look, Look::Chip { text: Some(_), .. })));
-    std::iter::once(content.title.clone()).chain(measure).chain(l.controls.iter().filter_map(|p| p.label.clone())).filter(|w| !w.is_empty()).collect()
+pub fn shown_measure<'a>(content: &'a FrameContent, l: &FrameLayout) -> Option<&'a str> {
+    let Look::Chip { text: Some(text), .. } = &l.measure.as_ref()?.look else { return None };
+    content.measure.as_deref().filter(|_| !text.truncated)
+}
+
+pub fn header_words(content: &FrameContent, l: &FrameLayout, body_heading: Option<&str>) -> Vec<String> {
+    let measure = shown_measure(content, l).map(str::to_owned);
+    std::iter::once(content.title.clone()).chain(body_heading.map(str::to_owned)).chain(measure).chain(l.controls.iter().filter_map(|p| p.label.clone())).filter(|w| !w.is_empty()).collect()
 }
 
 pub fn said_once(scope: Option<Scope>, header: &[String], unit: Option<&str>) -> Option<Scope> {

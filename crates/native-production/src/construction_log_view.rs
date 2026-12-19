@@ -215,6 +215,10 @@ pub fn construction_table(options: &Options, page: &Page, beside: &Beside<'_>, h
             Cell::Art(art) if artwork => Who::new(text(&cells[log::BUILDING])).art(art.clone()),
             _ => Who::new(text(&cells[log::BUILDING])),
         };
+        let item = match text(&cells[log::PLACE]).text() {
+            Some(place) => item.note(place.as_str()),
+            None => item,
+        };
         let (word, muted) = status(&cells[log::STATUS]);
         let r = t
             .row(&format!("{}-{}", o.born, o.id))

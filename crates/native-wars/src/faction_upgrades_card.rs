@@ -227,7 +227,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         for (key, cells) in rules {
             let item = b.item(key, named_or(&cells[name_col], UNNAMED_RULE));
             if let Some(since) = began.said(cells) {
-                item.figure_led("Since", since);
+                item.figure("Since", since);
             }
         }
     }
@@ -241,7 +241,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
     for upgrade in upgrades {
         let mut item = b.item(&upgrade.key, upgrade.title);
         if let Some(since) = upgrade.since {
-            item = item.figure_led("Since", since);
+            item = item.figure("Since", since);
         }
         if let Some(sub) = upgrade.sub {
             item = item.sub(sub);

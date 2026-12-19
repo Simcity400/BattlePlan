@@ -667,25 +667,21 @@ pub(crate) fn treed(model: &TableModel, placed: &[usize]) -> bool {
     placed.iter().any(|&row| model.rows.info(row).branch || model.rows.info(row).parent.is_some())
 }
 
-pub(crate) fn tree_offset(model: &TableModel, row: usize, column: usize, cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.table;
+pub(crate) fn tree_offset(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
     let rows = model.rows();
-    let pictured = |at: usize| matches!(rows.cell(at, column), TableCell::Who(w) if w.art.is_some());
-    let mut offset = 0.0;
     let mut parent = rows.info(row).parent.as_ref().and_then(|key| rows.position(key));
     let mut depth = 0;
     while let Some(at) = parent.filter(|_| depth < rows.len()) {
-        offset += st.tree_indent + if pictured(at) { who_art(model, st) + st.flag_gap } else { 0.0 };
         parent = rows.info(at).parent.as_ref().and_then(|key| rows.position(key));
         depth += 1;
     }
-    offset
+    depth as f32 * cx.styles.table.tree_indent
 }
 
 fn tree_lanes(model: &TableModel, (placed, shown): (&[usize], &[usize]), column: Option<usize>, cx: &Ctx<'_>) -> f32 {
-    let Some(column) = column.filter(|_| treed(model, placed)) else { return 0.0 };
+    let Some(_) = column.filter(|_| treed(model, placed)) else { return 0.0 };
     let lane = cx.styles.table.tree_indent;
-    shown.iter().map(|&row| tree_offset(model, row, column, cx) + lane).fold(lane, f32::max)
+    shown.iter().map(|&row| tree_offset(model, row, cx) + lane).fold(lane, f32::max)
 }
 
 fn give_way(sized: &mut [(usize, f32)], least: &[Option<f32>], over: f32) -> bool {
@@ -801,7 +797,7 @@ fn happened(model: &TableModel, column: usize) -> bool {
 }
 
 fn worded(model: &TableModel, column: usize) -> bool {
-    model.spec().log.is_some() && model.look(column).kind == Kind::Status
+    model.look(column).kind == Kind::Status
 }
 
 fn hides_before(model: &TableModel, (a, ia): (usize, usize), (b, ib): (usize, usize)) -> std::cmp::Ordering {
@@ -815,11 +811,12 @@ fn logged_name(model: &TableModel, candidates: &[usize]) -> Option<usize> {
 
 fn summary_columns(model: &TableModel, candidates: &[usize], sorted: Option<usize>, choices: &Choices) -> Option<[usize; 3]> {
     model.spec().log?;
-    let &[date, name, ref rest @ ..] = candidates else { return None };
-    if model.look(date).kind != Kind::Date || model.look(name).kind != Kind::Who || choices.order_changed(model) {
+    let date = *candidates.first()?;
+    let name = logged_name(model, candidates)?;
+    if model.look(date).kind != Kind::Date || choices.order_changed(model) {
         return None;
     }
-    let outcome = rest.iter().copied().find(|&c| happened(model, c) && !model.look(c).hideable)?;
+    let outcome = candidates.iter().copied().find(|&c| c != name && !model.look(c).hideable && (happened(model, c) || model.look(c).kind == Kind::Flags))?;
     let cols = [date, name, outcome];
     let customized = candidates.iter().any(|&c| choices.width(&model.columns()[c].key).is_some() || (!cols.contains(&c) && (!model.look(c).hideable || choices.kept(model, c) || Some(c) == sorted)));
     (!customized).then_some(cols)
@@ -1034,11 +1031,26 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     if let Some([date, name, outcome]) = summary {
         hidden = candidates.iter().copied().filter(|c| ![date, name, outcome].contains(c)).collect();
         let date_w = least_head(model, date, sorted, cx);
-        let outcome_w = least_head(model, outcome, sorted, cx) + crate::layout::more_room(model, choices, cx).1;
+        let outcome_w = least_head(model, outcome, sorted, cx) + if model.look(outcome).kind == Kind::Flags { 0.0 } else { crate::layout::more_room(model, choices, cx).1 };
         let name_w = (width - edges - date_w - outcome_w).max(least_head(model, name, sorted, cx));
         sized = vec![(date, date_w), (name, name_w), (outcome, outcome_w)];
     }
+    // Two identities linked by a transaction must survive as a pair, even
+    // when the country names themselves have to collapse to flags.
     let mut flags_only = Vec::new();
+    if !choices.opened && summary.is_none() && total(&sized) > width {
+        let countries: Vec<usize> = sized.iter().filter_map(|&(c, _)| {
+            (model.look(c).kind == Kind::Who && set(c).is_none() &&
+                placed.iter().any(|&r| matches!(model.rows.cell(r, c), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| a.is_flag())))).then_some(c)
+        }).collect();
+        if countries.len() >= 2 || countries.iter().any(|c| Some(*c) != identity && !model.look(*c).hideable) {
+            for (c, w) in &mut sized {
+                if countries.contains(c) {
+                    *w = least_head(model, *c, sorted, cx).max(st.flag_w + pad2 + lane(*c));
+                }
+            }
+        }
+    }
     let mut bare = Vec::new();
     let mut dated = Vec::new();
     if model.spec().narrow == NarrowMode::Hide && summary.is_none() {
@@ -1062,7 +1074,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let heads_least: Vec<Option<f32>> = sized
             .iter()
             .map(|&(c, _)| {
-                if shrinks(c) || set(c).is_some() {
+                if shrinks(c) || set(c).is_some() || Some(c) == sorted && model.look(c).kind == Kind::Figure {
                     None
                 } else if compacted.contains(&c) {
                     Some(cache.compact_width(model, c, sorted, placed, Measure::Least, cx))
@@ -1132,20 +1144,64 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         for c in flags_only.clone().into_iter().filter(|&c| cx.names && names(c)) {
             let Some(i) = sized.iter().position(|&(k, _)| k == c) else { continue };
             let named = shortest_named_width(model, c, placed, cx) + lane(c);
-            if named > sized[i].1 && total(&sized) - sized[i].1 + named <= width {
-                sized[i].1 = named;
+            if total(&sized) - sized[i].1 + named <= width {
+                sized[i].1 = sized[i].1.max(named);
                 flags_only.retain(|&k| k != c);
             }
         }
     }
+    // Protect the sorted heading and the complete reading, including qualifiers.
+    // Let the label use all remaining space before introducing horizontal scroll.
     if let [(name, _), (number, _)] = sized.as_slice()
-        && model.look(*name).kind == Kind::Who && model.look(*number).kind == Kind::TwoWay && set(*name).is_none() && set(*number).is_none()
+        && matches!(model.look(*name).kind, Kind::Who | Kind::Text)
+        && (model.look(*number).kind == Kind::TwoWay || (model.look(*number).kind == Kind::Figure && (!model.look(*number).bars || total(&sized) > width || treed(model, placed))))
+        && set(*name).is_none() && set(*number).is_none()
     {
         let value = figure_slot(model, *number, placed, &whole_form(model, *number), sorted == Some(*number), cx);
-        let number_w = (value + pad2).max(least_head(model, *number, sorted, cx));
+        let number_w = (value + pad2).max(whole_head(model, *number, cx)).ceil();
         let name_w = (width - edges - rank.get() - number_w).max(st.slim_width + lane(*name));
         sized[0].1 = name_w;
         sized[1].1 = number_w;
+    }
+    if let [(name, _), (owner, _), (value, _)] = sized.as_slice()
+        && model.look(*name).kind.text_like() && model.look(*owner).kind == Kind::Who && !model.look(*owner).hideable
+        && model.look(*value).kind == Kind::Figure && sized.iter().all(|&(c, _)| set(c).is_none())
+        && placed.iter().any(|&row| matches!(model.rows.cell(row, *owner), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| a.is_flag())))
+    {
+        let minimum = least_head(model, *owner, sorted, cx).max(st.flag_w + pad2);
+        let reading = widest_placed(model, *value, placed, cx).max(least_head(model, *value, sorted, cx));
+        let labels = width - rank.get() - edges - reading;
+        let named_w = cache.whole_names_width(model, *owner, placed, true, lane(*owner), cx);
+        // Split the text space evenly after reserving the occupier's flag.
+        let balanced = f32::midpoint(labels, st.flag_w + st.flag_gap);
+        let owner_w = if balanced >= minimum + st.slim_width { named_w.min(balanced).max(minimum) } else { minimum };
+        let left = labels - owner_w;
+        if left >= least_head(model, *name, sorted, cx) {
+            bare.retain(|c| c != owner);
+            sized[0].1 = left;
+            sized[1].1 = owner_w;
+            sized[2].1 = reading;
+        }
+    }
+    if let [(country, _), (amount, _), (date, _)] = sized.as_slice()
+        && model.look(*country).kind == Kind::Who && model.look(*amount).kind == Kind::Figure
+        && model.look(*date).kind == Kind::Date && sized.iter().all(|&(c, _)| set(c).is_none())
+    {
+        let reading = widest_placed(model, *amount, placed, cx).max(least_head(model, *amount, sorted, cx));
+        let date_w = (dates_width(model, *date, true, cx) + pad2).ceil().max(least_head(model, *date, sorted, cx));
+        let left = width - rank.get() - edges - reading - date_w;
+        if left > sized[0].1 || flags_only.contains(country) && left > st.slim_width {
+            dated.push(*date);
+            flags_only.retain(|c| c != country);
+            sized[0].1 = left;
+            sized[1].1 = reading;
+            sized[2].1 = date_w;
+        }
+    }
+    if let [(label, _)] = sized.as_slice()
+        && shrinks(*label) && matches!(model.look(*label).kind, Kind::Who | Kind::Text)
+    {
+        sized[0].1 = (width - edges - rank.get()).max(st.slim_width);
     }
     let grows = |c: usize| model.look(c).grow && set(c).is_none() && !flags_only.contains(&c);
     let raw = total(&sized);

@@ -1086,7 +1086,7 @@ impl TableModel {
         let look = self.look(column);
         let worded = matches!(look.kind, Kind::Text | Kind::Who | Kind::Date | Kind::Status | Kind::Pair | Kind::Flags);
         let counted = matches!(look.kind, Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share);
-        if column == INFO + 1 || look.pinned || !(worded || counted) {
+        if column == INFO + 1 || look.pinned || (look.kind == Kind::Flags && look.led && !look.hideable) || !(worded || counted) {
             return None;
         }
         let zero = |cell: &TableCell| cell.value().is_some_and(Value::is_zero);

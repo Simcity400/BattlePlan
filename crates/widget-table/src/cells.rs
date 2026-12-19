@@ -316,14 +316,21 @@ pub struct Placed {
     pub art: Vec<(Field, Arc<str>)>,
 }
 
-pub fn place(cc: &mut CellCx<'_, '_>) -> Placed {
+pub fn place(cc: &mut CellCx<'_, '_>, columns: &[Col]) -> Placed {
     let cx = cc.cx;
     let unseen = move |a: &Art| widget_core::art::unshown(a, cx);
     let facts = facts::compose(cc.model, cc.row, cc.column, Some(&unseen));
     let printed = match &facts.shape {
         Shape::Blank => String::new(),
         Shape::Figure(f) => figure(cc, &facts, f),
-        Shape::Text { value, note, who, status } => text(cc, &facts, value, note.as_ref(), *who, *status),
+        Shape::Text { value, note, who, status } => {
+            let note = note.as_ref().filter(|n| {
+                who.is_none() || cc.model.spec().log.is_none() || !columns.iter().any(|c| {
+                    matches!(cc.model.rows.cell(cc.row, c.column), crate::model::TableCell::Text(v, _) if v.text().is_some_and(|t| t.as_str() == n.text().drawn))
+                })
+            });
+            text(cc, &facts, value, note, *who, *status)
+        }
         Shape::List(l) => list(cc, &facts, l),
         Shape::Absent(i) => {
             let (left, right) = (cc.x0 + cc.indent, cc.x1);
@@ -604,7 +611,9 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let tag = country.filter(|_| !f.look.is_missing());
     let flagged = who.and_then(|w| w.art.as_ref()).is_some_and(|a| a.is_flag() || tag.is_some());
     let least = cc.col.least.get(&cc.row).copied().unwrap_or(f.drawn.len());
-    let flag_only = flagged && (!cc.col.names || !cc.cx.names || cc.cx.least_width(&f.drawn, least, role) > right - x);
+    let room = right - x;
+    let clipped_name = flagged && cc.col.names && cc.cx.names && cc.cx.least_width(&f.drawn, least, role) > room;
+    let flag_only = flagged && (!cc.col.names || !cc.cx.names || (clipped_name && room < st.slim_width));
     let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
     let sub_style = cc.cx.ty(st.sub_font);
     let name_h = cc.cx.ty(role).line_height;
@@ -630,7 +639,14 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
         return status_note(cc, f, n, x, right, role, ink);
     }
     let whole = !flag_only && cc.cx.text.width(&f.drawn, &cc.cx.ty(role)) <= right - x;
-    let end = if flag_only { x } else { cc.left_text(x, &f.drawn, role, ink, right - x) };
+    let end = if flag_only {
+        x
+    } else if clipped_name || (!whole && cc.cx.fit_words(&f.drawn, role, room).is_none()) {
+        cc.partial = true;
+        x + cc.text_at(x, cc.cx.fit_label(&f.drawn, role, room), ink)
+    } else {
+        cc.left_text(x, &f.drawn, role, ink, room)
+    };
     let mut printed = f.drawn.clone();
     if let Some(n) = note {
         let ink = cc.secondary();
@@ -849,7 +865,6 @@ fn list(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, l: &Listed<'_>) -> Strin
 }
 
 fn date(cc: &mut CellCx<'_, '_>, i: &Item<'_>, hour: &Value) -> String {
-    let st = &cc.cx.styles.table;
     let (left, right) = (cc.x0 + cc.indent, cc.x1);
     let f = i.text();
     if f.look.is_missing() {
@@ -859,8 +874,11 @@ fn date(cc: &mut CellCx<'_, '_>, i: &Item<'_>, hour: &Value) -> String {
     let short = cc.col.compact.then(|| hour.measured().and_then(|v| i32::try_from(v.trunc()).ok()).and_then(crate::fit::short_day)).flatten();
     cc.partial |= short.is_some();
     let day = short.or_else(|| day_of(hour)).unwrap_or_else(|| f.drawn.clone());
-    let ink = if cc.new_day { cc.secondary() } else { cc.ink(st.tertiary_ink) };
-    cc.left_text(left, &day, TypeRole::Label, ink, right - left);
+    if cc.new_day || cc.model.rows.info(cc.row).hour.is_none_or(|h| Some(i128::from(h)) != hour.measured().map(|n| n.trunc())) {
+        cc.left_text(left, &day, TypeRole::Label, cc.secondary(), right - left);
+    } else {
+        cc.partial = true;
+    }
     cc.shown(Field::Value, facts::shown(f));
     day
 }

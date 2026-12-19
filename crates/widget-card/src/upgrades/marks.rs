@@ -346,7 +346,9 @@ fn branch_row(model: &UpgradesModel, l: &UpgradesLayout, (row, branch): (&super:
         if let Some(f) = fraction {
             ring(out, uk.child("ring"), art, f, l, cx);
         }
-        level(out, uk.child("level"), art, upgrade, shown_state, cx);
+        if l.size == Size::Wide {
+            level(out, uk.child("level"), art, upgrade, shown_state, cx);
+        }
         if shown_state == State::Held {
             owned(out, uk.child("owned"), art, cx);
         }

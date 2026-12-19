@@ -77,6 +77,10 @@ impl Family for Bars {
         Some(layout.natural)
     }
 
+    fn body_heading(model: &BarsModel) -> Option<&str> {
+        Some(model.spec.0.caption.as_ref()?.text()?.as_str())
+    }
+
     fn foot(model: &BarsModel, _: &BarsState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot(model)
     }

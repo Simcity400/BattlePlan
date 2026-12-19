@@ -181,8 +181,9 @@ impl Pen<'_, '_> {
             return;
         }
         let f = &self.cx.styles.frame;
-        self.marks.push(Mark::Fill { rect, radius: f.art_plate_radius, ink: self.cx.ink(f.art_plate) });
-        self.art(widget_core::art::plate_inset(rect, self.cx), a, 0.0, "Picture", Field::Art, names);
+        let ink = widget_core::ctx::mix(self.cx.ink(f.art_plate), self.cx.ink(ColourRole::SurfaceCanvas), 0.65);
+        self.marks.push(Mark::Fill { rect, radius: f.art_plate_radius, ink });
+        self.art(rect, a, f.art_plate_radius, "Picture", Field::Art, names);
     }
 
     fn art(&mut self, rect: Rect, a: &Art, radius: f32, label: &'static str, field: Field, names: &mut Vec<(&'static str, Arc<str>)>) {
@@ -586,6 +587,11 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let block_h = slot.height - st.lead_pad_top - st.lead_pad_bottom - bar;
     let mid = st.lead_pad_top + f32::midpoint(block_h, 0.0);
     let mut x = slot.x0;
+    if let Some(flag) = i.flag {
+        let rect = Rect::from_size(x, (mid - f32::midpoint(st.item_flag_h, 0.0)).round(), st.item_flag_w, st.item_flag_h);
+        pen.art(rect, flag, widget_core::art::flag_radius(cx), "Flag", Field::RowFlag, &mut names);
+        x += st.item_flag_w + st.lead_gap;
+    }
     if let Some(a) = i.art {
         pen.picture(Rect::from_size(x, (mid - f32::midpoint(art, 0.0)).round(), art, art), a, spec.plate, &mut names);
         x += art + st.lead_gap;
@@ -702,10 +708,13 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         }
         right -= geo.state_w + st.gap;
     }
+    let date_below = geo.subs && i.sub.is_some() && spec.plate && geo.size <= Size::Compressed && i.meter.is_none();
     if geo.date_w > 0.0 {
         if let Some(d) = i.date {
             let text = if geo.date_short { d.short() } else { d.text() };
-            let _ = pen.figure(Rect::new(right - geo.date_w, 0.0, right, height), &text, (st.date_font, cx.ink(st.date_ink)), Field::Date, true);
+            let top = if date_below { mid + st.sub_down - f32::midpoint(sub_lh, 0.0) } else { 0.0 };
+            let bottom = if date_below { top + sub_lh } else { height };
+            let _ = pen.figure(Rect::new(right - geo.date_w, top, right, bottom), &text, (st.date_font, cx.ink(st.date_ink)), Field::Date, true);
         }
         right -= geo.date_w + st.gap;
     }
@@ -714,8 +723,8 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         if let Some(f) = i.figure_shown(head.is_some()) {
             let _ = pen.figure(Rect::new(right - geo.figure_w, 0.0, right, height), &f, (st.figure_font, cx.ink(st.figure_ink)), Field::Figure, true);
             printed = f.drawn;
+            right -= geo.figure_w + st.gap;
         }
-        right -= geo.figure_w + st.gap;
     }
     let title_x1 = if let Some(m) = i.meter.as_mut() {
         if stacked {
@@ -743,6 +752,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         right
     };
     let tw = (title_x1 - x).max(0.0);
+    let title_width = if date_below && geo.date_w > 0.0 { tw + geo.date_w + st.gap } else { tw };
     let ended = matches!(i.state, Some((StateMark::Ended, _)));
     let font = st.title_font;
     let ink = cx.ink(if ended { st.muted_ink } else { st.title_ink });
@@ -766,7 +776,7 @@ fn item(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         y0 + titles_h + st.wrap_line_gap + f32::midpoint(sub_lh, 0.0)
     } else {
         let ty = if two { mid - st.title_up } else { mid };
-        let _ = pen.words((x, tw, ty), &title_fmt, (font, ink), Field::Title, false);
+        let _ = pen.words((x, title_width, ty), &title_fmt, (font, ink), Field::Title, false);
         mid + st.sub_down
     };
     if two {

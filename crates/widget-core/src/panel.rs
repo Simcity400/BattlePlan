@@ -229,15 +229,15 @@ impl<F: Family> Measure<F> {
         };
         let laid_frame = frame::layout_in(&self.frame, self.size, true, crate::natural::column(&cx.styles.frame, self.size.0, self.natural), cx);
         let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&self.frame, &laid_frame).as_ref());
-        let header = frame::header_words(&self.frame, &laid_frame);
+        let header = frame::header_words(&self.frame, &laid_frame, F::body_heading(model));
         let full = laid_frame.body;
         let foot = parted(F::foot(model, &self.state, &within(&zoomed, cx)), counted.as_ref(), &header);
         let share = foot.share.as_deref().or_else(|| F::drillable(model).and_then(|d| d.share.as_deref()));
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = if self.footers { frame::foot_height(&content, cx) } else { 0.0 };
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - measured.min(full.height()));
-        let layout = F::layout(model, None, &self.state, body, &within(&zoomed, cx), None);
-        let body_cx = within(&zoomed, cx);
+        let body_cx = Ctx { header_measure: frame::shown_measure(&self.frame, &laid_frame), ..within(&zoomed, cx) };
+        let layout = F::layout(model, None, &self.state, body, &body_cx, None);
         let mut out = Out::new();
         F::marks(model, &layout, &self.state, &body_cx, &mut out);
         if !self.footers {
@@ -824,7 +824,7 @@ impl<F: Family> Panel<F> {
             let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, spans, shows), looks, cx);
             let full = fl.body;
             self.counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
-            self.header = frame::header_words(&presented, fl);
+            self.header = frame::header_words(&presented, fl, self.model.as_deref().and_then(F::body_heading));
             let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
             self.foot = match (&self.model, shows) {
                 (Some(model), true) => parted(F::foot(model, &self.state, &body_cx), self.counted.as_ref(), &self.header),
@@ -863,7 +863,7 @@ impl<F: Family> Panel<F> {
             let looks = (self.lifted(), self.keyed, self.lit(), self.reduced);
             let fl = lay_frame((&mut self.frame_layout, &mut self.frame_inputs, &mut self.frame_stamp), &presented, (self.size, column, spans, shows), looks, cx);
             let counted = frame::counted_scope(self.frame.counted.as_ref(), frame::dropped(&presented, fl).as_ref());
-            let header = frame::header_words(&presented, fl);
+            let header = frame::header_words(&presented, fl, self.model.as_deref().and_then(F::body_heading));
             if counted != self.counted || header != self.header {
                 self.header = header;
                 self.counted = counted;
@@ -999,7 +999,8 @@ impl<F: Family> Panel<F> {
 
     fn lay(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>, origin: Option<&mut Origin<F>>) -> Option<F::Layout> {
         let model: &F::Model = self.model.as_deref().filter(|_| shows)?;
-        let body_cx = bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx);
+        let header_measure = self.frame_layout.as_ref().and_then(|fl| frame::shown_measure(&self.frame, fl));
+        let body_cx = Ctx { header_measure, ..bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx) };
         let layout = match origin {
             Some(origin) => {
                 let (m, n) = match &origin.inputs {

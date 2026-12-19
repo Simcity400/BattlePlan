@@ -113,6 +113,7 @@ pub struct BreakdownLayout {
     pub dial: Option<Rect>,
     pub drilled: Option<Drilled>,
     pub fresh: bool,
+    pub context: Option<(Rect, String)>,
     pub missing_root: Option<String>,
     pub refused: Vec<Form>,
     pub tip_parts: usize,
@@ -522,7 +523,7 @@ pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) 
     let spec = &model.spec.0;
     let total = Total { value: drawn_whole(model, level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
     let drilled = state.path.len() > state.root && level.depth > state.root;
-    let scope = if drilled {
+    let scope = if drilled || (spec.form == Form::Parts && state.path.is_empty()) {
         None
     } else {
         level.skipped.first().map(|&i| Scope::said(level::plain_name(&model.rows, i)))
@@ -886,6 +887,7 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         dial: None,
         drilled: None,
         fresh: false,
+        context: None,
         missing_root: None,
         refused: Vec::new(),
         tip_parts: c.cx.styles.breakdown.tip_parts_count as usize,

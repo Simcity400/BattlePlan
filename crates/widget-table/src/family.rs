@@ -52,6 +52,11 @@ impl Family for TableFamily {
         reduce(model, layout, state, input, &tables(cx))
     }
 
+    fn body_heading(model: &TableModel) -> Option<&str> {
+        let [pane] = model.spec().panes.as_ref() else { return None };
+        Some(pane.title.text()?.as_str())
+    }
+
     fn foot(model: &TableModel, state: &TableState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot(model, state)
     }

@@ -719,12 +719,14 @@ fn place_link(c: &Ctxs<'_, '_>, l: usize, next: Option<(&FlowModel, &Cols)>) -> 
     let unfollowed = lens(c.state).is_none() && !c.followed.is_empty() && !c.followed.iter().any(|f| *f == &link.from || *f == &link.to);
     let opacity = if lit {
         st.ribbon_hover_opacity
-    } else if lens(c.state).is_some() || unfollowed {
+    } else if lens(c.state).is_some() {
         st.ribbon_opacity * st.unfollowed_opacity
+    } else if unfollowed {
+        st.ribbon_opacity
     } else if others {
         st.ribbon_opacity * st.others_opacity
     } else {
-        let weight = (g.band / st.flag_h).clamp(0.0, 1.0);
+        let weight = (1.0 - g.band / st.flag_h).clamp(0.0, 1.0);
         st.ribbon_opacity + (st.ribbon_hover_opacity - st.ribbon_opacity) * weight
     };
     let mut pen = Pen { cx, marks: Vec::new(), unshown: Vec::new(), said: widget_core::tooltip::Seen::new() };
@@ -1083,7 +1085,12 @@ pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, bo
     let unsure = |t: &widget_core::model::Table| t.rows().iter().any(|r| r.cells.iter().any(|c| c.value().is_some_and(|v| shown_of(v) != Shown::Exact)));
     let (head_l, head_r, head_u) = heads(model, size);
     let header_h = if !head_l.is_empty() || !head_r.is_empty() || head_u.is_some() { st.header_height } else { 0.0 };
-    let sizes = Sizes::of(cx, centred);
+    let compact_routes = !centred && body.width() < cx.styles.frame.compact_width;
+    let mut sizes = Sizes::of(cx, centred);
+    if compact_routes {
+        sizes.node_max = st.label_min + st.node_gap;
+        sizes.min = st.ribbon_min.max(st.node_bar_width);
+    }
     let top = if size == Size::Tiny || (parts && !centred && body.width() < cx.styles.frame.compact_width) {
         Some(model.spec.0.top.unwrap_or(st.tiny_top_count).min(st.tiny_top_count))
     } else {
@@ -1111,13 +1118,21 @@ pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, bo
             None => natural,
         };
         let now = read(&plan, model, &cols, &reads);
-        let geo = geometry(&plan, &now, viewport, &sizes);
+        let fit_routes = |plan: &Plan, reading: &Reading| {
+            let geo = geometry(plan, reading, viewport, &sizes);
+            // Dense networks still need the thinner ribbons to keep all routes in view.
+            if compact_routes && geo.extent > viewport + cx.styles.frame.fit_slack {
+                return geometry(plan, reading, viewport, &Sizes { min: st.ribbon_min, ..sizes });
+            }
+            geo
+        };
+        let geo = fit_routes(&plan, &now);
         let sparse = if geo.extent + 1.0 < viewport { geo.extent } else { f32::INFINITY };
         let columns = Columns::of_plan(plot, centred, size.named(), model, &cols, &plan, &now, sparse, cx);
         let next_geo = folded_next.map(|(n, nc, nreads, nplan)| {
             let nplan = in_order(nplan, &ends_of(&plan), n, &nc);
             let nread = read(&nplan, n, &nc, &nreads);
-            let ngeo = geometry(&nplan, &nread, viewport, &sizes);
+            let ngeo = fit_routes(&nplan, &nread);
             let (g, r) = aligned(&plan, &geo, &nplan, &ngeo, &nread);
             (g, nc, r)
         });
@@ -1129,7 +1144,7 @@ pub fn layout(model: &FlowModel, next: Option<&FlowModel>, state: &FlowState, bo
         let links: Vec<Placed> = (0..plan.links.len()).filter_map(|l| place_link(&c, l, next_pair)).collect();
         let nodes: Vec<Placed> = (0..plan.entries.len()).map(|i| place_node(&c, i)).collect();
         let side_w = cx.styles.legend.side_width;
-        let senders = if model.spec.0.tint == Tint::Sender { sender_keys(&c) } else { Vec::new() };
+        let senders = if model.spec.0.tint == Tint::Sender && !compact_routes { sender_keys(&c) } else { Vec::new() };
         let entries = legend_fit(legend(model, &cols, &nodes, &links, &alike, senders, cx), if at == LegendAt::Side { side_w } else { body.width() }, widget_core::paint::Fold { lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, None, at, cx);
         let band = if entries.is_empty() || at == LegendAt::Side { 0.0 } else { legend_height(&entries, body.width(), body.height(), None, cx) };
         let side = if entries.is_empty() || at != LegendAt::Side { 0.0 } else { side_w };

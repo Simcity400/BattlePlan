@@ -1025,7 +1025,9 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let carried_widths = prior.as_ref().map(|p| p.layout.figure_widths.clone()).unwrap_or_default();
     let mut figure_widths = Vec::new();
     let in_view = window.1 >= head;
-    let compact_stack = form == Form::Stacked && in_view && body.width() < cx.styles.frame.compact_width && (spec.ruled || spec.headline_fact.is_some());
+    let compact_stack = spec.months.is_none() && in_view && body.width() < cx.styles.frame.compact_width
+        && stacked.interactive() && (spec.end_labels || (form == Form::Stacked && (spec.ruled || spec.headline_fact.is_some())));
+    let compact_shares = if compact_stack && form == Form::Share { crate::facts::share_texts(model) } else { Vec::new() };
     let headline = spec.headline_fact.as_ref().filter(|_| in_view).and_then(|label| {
         let (fact, value) = model.fact_at("", model.hour()).into_iter().find(|(fact, _)| fact.label == *label)?;
         let text = widget_core::format::format_value(&value, &fact.format, &Default::default()).ok()?;
@@ -1146,14 +1148,15 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
                 let mut name = name_of(model.name(k)).drawn;
                 let mut flag_name = None;
                 if compact_stack && let Some(Answer::At { value, .. }) = model.answer(k, model.hour())
-                    && let Ok(text) = widget_core::format::format_value(&value, &spec.format, &Default::default())
+                    && let Ok(text) = widget_core::format::format_value(&value, &spec.format, &widget_core::format::FormatOptions { compact: true, ..Default::default() })
                     && !text.drawn.is_empty()
                 {
+                    let reading = compact_shares.iter().find(|(key, _)| key == *k).map_or(text.drawn, |(_, share)| share.clone());
                     if art.as_ref().is_some_and(|a| a.why_missing().is_none()) {
                         flag_name = Some(name);
-                        name = text.drawn;
+                        name = reading;
                     } else {
-                        name = format!("{name} {}", text.drawn);
+                        name = format!("{name} {reading}");
                     }
                 }
                 let entry = LegendEntry::new(name, paints.line(model, k).resolve(cx.tokens));

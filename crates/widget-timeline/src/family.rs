@@ -111,6 +111,14 @@ impl Family for Timeline {
         layout.empty.is_none().then_some(layout.natural)
     }
 
+    fn body_heading(model: &TimelineModel) -> Option<&str> {
+        let lane = model.lanes.rows().first()?;
+        if crate::model::kind_of(lane) != Some(crate::model::Kind::Heading) {
+            return None;
+        }
+        Some(facts::lane(&model.lanes, 0).name.text()?.as_str())
+    }
+
     fn drawn(_model: &TimelineModel, layout: &TimelineLayout) -> Vec<Drawn> {
         layout.drawn()
     }

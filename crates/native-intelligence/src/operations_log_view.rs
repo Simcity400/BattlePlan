@@ -153,7 +153,7 @@ pub fn operations_table(options: &Options, page: &Page, beside: &Beside<'_>, hou
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", SINCE).id();
-    let parties = t.flags("parties", "Owner And Target").led().keep().id();
+    let parties = t.flags("parties", "Owner And Target").short("Parties").led().keep().id();
     let operation = t.who("operation", "Operation").id();
     let progress = t.text("progress", "Duration").id();
     let state = t.status("status", "Status").keep().id();

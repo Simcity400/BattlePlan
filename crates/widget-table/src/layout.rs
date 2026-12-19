@@ -449,6 +449,11 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
 fn constant_facts(model: &TableModel, state: &TableState) -> Vec<String> {
     state.choices.visible(model).into_iter().filter(|_| !state.choices.opened).filter_map(|column| {
         let row = model.constant(column)?;
+        if model.look(column).kind == Kind::Figure && let [pane] = model.spec().panes.as_ref()
+            && pane.title.text().is_some_and(|title| Some(title.as_str()) == model.spec().title.as_deref())
+        {
+            return None;
+        }
         let facts = crate::facts::compose(model, row, column, None);
         let item = *facts.items().first()?;
         let said = crate::facts::said(item.text());
@@ -472,7 +477,7 @@ fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> boo
         let (a, b) = c.inner(st.cell_pad_x);
         rows.iter().any(|&row| {
             let Some((name, note, pictured)) = named(row) else { return false };
-            let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
+            let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, cx) + st.tree_indent } else { 0.0 };
             let art = if pictured && c.pictures { st.flag_w + st.flag_gap } else { 0.0 };
             let acts = if acting == Some(c.column) { resting_actions(model, row, fit.buttons_over, cx) } else { 0.0 };
             let role = if model.rows.info(row).total { TypeRole::BodyStrong } else { st.name_font };
@@ -985,7 +990,10 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         .filter_map(|line| order.lines.get(line).filter(|l| l.is_row()).map(|l| l.row as usize))
         .collect();
     let mut fitted = with_descendants(model, &measured);
-    let reusable = |fitted: &[usize], measured: &[usize]| same_model && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.fitted == fitted && (spec.log.is_none() || depth(model, &o.measured) == depth(model, measured)));
+    // A single pane needs its heading only when the selector cannot show it.
+    let has_title = !spec.panes.is_empty() && !matches!(spec.panes.as_ref(), [pane] if pane.title.text().is_some_and(|name| Some(name.as_str()) == cx.header_measure));
+    let same_title = old.as_ref().is_some_and(|o| o.panes.first().is_some_and(|p| p.title.is_some()) == has_title);
+    let reusable = |fitted: &[usize], measured: &[usize]| same_model && same_title && matches!((&before, &old), (Some(b), Some(o)) if b.body.width() == body.width() && o.sort.map(|(c, _)| c) == sort.map(|(c, _)| c) && o.fitted == fitted && (spec.log.is_none() || depth(model, &o.measured) == depth(model, measured)));
     let mut fit_reused = reusable(&fitted, &measured);
     let mut side_fit = None;
     let stacked = match old.as_ref() {
@@ -1010,7 +1018,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         let room = (body.width() - st.row_margin_x - st.row_margin_x - st.cell_pad_x - st.cell_pad_x).max(0.0);
         (r, cx.fit_whole(&words, st.missing_font, room), words)
     });
-    let title_row = (!spec.panes.is_empty() && !stacked).then(|| {
+    let title_row = (has_title && !stacked).then(|| {
         let r = Rect::new(body.x0, y, body.x1, y + st.pane_title_height);
         y += st.pane_title_height;
         r
@@ -1081,7 +1089,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
     let base = if fit.stacked_log || (feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx)) {
-        let two = if fit.stacked_log { base + cx.ty(TypeRole::Label).line_height + st.subject_gap } else { st.media_row_height.get(state.choices.density(model)) };
+        let two = if fit.stacked_log { st.row_height.get(state.choices.density(model)) + cx.ty(TypeRole::Label).line_height + st.subject_gap } else { st.media_row_height.get(state.choices.density(model)) };
         let two = widget_core::list::whole(two);
         for p in &mut panes {
             p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
@@ -1167,7 +1175,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let max_scroll_x = Some(fit.content - fit.room).filter(|over| *over >= 1.0).unwrap_or(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     let same_place = |o: &TableLayout| o.scroll_x == scroll_x && o.sort.map(|(c, _)| c) == sorted.and_then(|c| u16::try_from(c).ok());
-    let chrome_kept = fit_kept && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == notice.as_ref().map(|n| &n.2));
+    let chrome_kept = fit_kept && same_title && matches!((&before, &old), (Some(b), Some(o)) if b.body == body && o.sort == sort && same_place(o) && o.notice.as_ref().map(|n| &n.2) == notice.as_ref().map(|n| &n.2));
     let carry = fit_kept && old.as_ref().is_some_and(|o| same_place(o));
 
     let hidden = fit.hidden.len();
@@ -1195,7 +1203,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
                 .filter_map(|p| model.spec().panes.get(p.index).filter(|pane| pane.art.as_ref().is_some_and(Art::is_flag)).map(|pane| (cells::name_of(&pane.title).drawn, room(p.index, true) - cx.styles.table.flag_w - cx.styles.table.flag_gap)))
                 .collect();
             let names = cx.flag_set(titles.iter().map(|(t, r)| (t.as_str(), *r)), TypeRole::BodyStrong);
-            for p in &mut panes {
+            for p in panes.iter_mut().filter(|_| has_title) {
                 let beside = |terse: bool| pane_title(model, p.index, room(p.index, terse), names, cx);
                 p.title = beside(false);
                 if chip_row.is_some() && title_row.is_some() && p.index == last {
@@ -1560,7 +1568,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
                 let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
                 let art = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some())?;
                 let info = model.rows.info(row);
-                let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, c.column, cx) + st.tree_indent } else { 0.0 };
+                let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, cx) + st.tree_indent } else { 0.0 };
                 let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
                 let acts = if acting == Some(c.column) { resting_actions(model, row, over, cx) } else { 0.0 };
                 let facts = crate::facts::compose(model, row, c.column, None);
@@ -1961,7 +1969,7 @@ fn row_cx(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, height: f32, ghost: boo
     };
     let me_day = day(line);
     let span = g.order.panes.get(pane.index).map_or(0..g.order.lines.len(), |r| r.start as usize..r.end as usize);
-    let new_day = !(by_date && l.level == 1 && line > span.start && me_day.is_some() && day(line - 1) == me_day);
+    let new_day = line == g.first_visible || g.fit.stacked_log || !(by_date && l.level == 1 && line > span.start && me_day.is_some() && day(line - 1) == me_day);
     let after = g.order.lines[line + 1..span.end.max(line + 1)].iter().position(|x| x.level <= 1).map(|k| line + 1 + k);
     let day_end = me_day.is_some() && after.is_none_or(|n| day(n) != me_day);
     let rule = if by_date { day_end || info.live } else { true };
@@ -2213,7 +2221,7 @@ fn cell_rect(g: &Step<'_, '_>, r: &RowCx, c: &Col) -> Rect {
     let middle = f32::midpoint(r.height, 0.0).round();
     let date_end = (left + g.cx.text.width("30 May 1948", &g.cx.ty(TypeRole::Label)) + st.cell_pad_x + st.cell_pad_x + st.flag_gap).ceil().min(right);
     match g.model.look(c.column).kind {
-        Kind::Who => Rect::new(left, 0.0, right, middle),
+        Kind::Who | Kind::Text if g.fit.cols.get(1).is_some_and(|name| name.column == c.column) => Rect::new(left, 0.0, right, middle),
         Kind::Date => Rect::new(left, middle, date_end, r.height),
         _ => Rect::new(date_end, middle, right, r.height),
     }
@@ -2265,7 +2273,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     };
     if tree_cell {
         let lane = st.tree_indent;
-        let indent = fit::tree_offset(model, row, c.column, cx);
+        let indent = fit::tree_offset(model, row, cx);
         if r.open.is_some() {
             let cxp = cc.x0 + indent + f32::midpoint(lane, 0.0);
             let my = f32::midpoint(height, 0.0);
@@ -2288,7 +2296,10 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     if info.band.is_some() && kind != Kind::Who {
         return CellOut { column: c.column, pinned: c.pinned, marks: Vec::new(), areas: vec![(TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect)], spoken: None, art: Vec::new(), partial: true, sub_whole: false };
     }
-    if (kind == Kind::Who && info.total && !c.names) || (matches!(kind, Kind::Who | Kind::Text) && model.heading(row)) {
+    let beside_count = !g.fit.stacked_log && g.fit.content <= g.fit.room && kind == Kind::Who && !c.set && g.fit.cols.get(ci + 1).is_some_and(|next| {
+        !next.bars && !next.set && g.model.rows.cell(row, next.column).figure().is_some_and(|f| f.note.is_none()) && g.model.look(next.column).kind == Kind::Figure && g.model.look(next.column).subject.is_none()
+    });
+    if beside_count || (kind == Kind::Who && info.total && !c.names) || (matches!(kind, Kind::Who | Kind::Text) && model.heading(row)) {
         cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
     }
     if Some(ci) == g.acting {
@@ -2296,7 +2307,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
         let room = if g.fit.buttons_over && !(r.hovered || r.focused) { at_rest } else { actions_width(model, row, cx) };
         cc.x1 = (cc.x1 - room).max(cc.x0);
     }
-    let placed = cells::place(&mut cc);
+    let placed = cells::place(&mut cc, &g.fit.cols);
     let CellCx { mut marks, mut areas, partial, sub_whole, .. } = cc;
     if (!tree_cell || r.open.is_none()) && g.families.repeats(model, row, c.column) {
         marks.retain(Mark::is_shown);

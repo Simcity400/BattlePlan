@@ -617,7 +617,8 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             at = k;
             let Some(kid) = name_of(t, k).filter(|n| n.text().is_some()).map(|n| crate::breakdown::facts::name_of(n).drawn) else { continue };
             if !said.contains(&kid) {
-                p.name = format!("{} \u{b7} {kid}", p.name);
+                // A single-child chain is already available in the tooltip.
+                // Keep the row at the same level as its siblings.
                 p.full = format!("{} \u{b7} {kid}", p.full);
                 said.push(kid);
             }

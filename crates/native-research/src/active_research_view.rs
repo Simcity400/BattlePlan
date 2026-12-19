@@ -153,7 +153,9 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
     let _ = section;
 
     let hundred = Value::known(Fixed::integer(100));
-    for (_, key, cells) in slot_rows {
+    // Only combine idle slots whose banked time is known and identical.
+    let mut idle = std::collections::BTreeMap::new();
+    for (index, key, cells) in slot_rows {
         let banked = cells[c.banked].value();
         match cells[c.status].text() {
             Some(TextValue::Known(t)) if t.as_str() == STATUS_RESEARCHING => {
@@ -171,6 +173,10 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 }
             }
             Some(TextValue::Known(t)) if t.as_str() == STATUS_IDLE => {
+                if let Some(days) = banked.and_then(Value::exact) {
+                    idle.entry(days).or_insert_with(Vec::new).push((index, key, banked));
+                    continue;
+                }
                 let who = Who::new(known(STATUS_IDLE));
                 let na = Value::NotApplicable(label(IDLE_NOT_APPLICABLE));
                 b.meter(key, who, na.clone(), na).note(banked_days(banked));
@@ -183,6 +189,22 @@ pub fn project(options: &Options, state: &State, _: &Population, beside: &Beside
                 let why = reason("This research slot's status was not recorded");
                 b.meter(key, Who::new(TextValue::NotRecorded(why.clone())), Value::NotRecorded(why.clone()), Value::NotRecorded(why));
             }
+        }
+    }
+    // A section owns every row until the next heading. Keep single idle
+    // slots outside the collapsible groups, even with more time banked.
+    let mut idle: Vec<_> = idle.into_iter().collect();
+    idle.sort_by_key(|(_, slots)| slots.len() > 1);
+    for (days, slots) in idle {
+        let grouped = slots.len() > 1;
+        if grouped {
+            let title = format!("{} Idle Slots", slots.len());
+            b.collapsed_section(&format!("idle:{days}"), known(&title)).caption(banked_days(slots[0].2));
+        }
+        for (index, key, banked) in slots {
+            let label_text = if grouped { known(&format!("Slot {}", u64::from(index) + 1)) } else { known(STATUS_IDLE) };
+            let na = Value::NotApplicable(label(IDLE_NOT_APPLICABLE));
+            b.meter(key, Who::new(label_text), na.clone(), na).note(banked_days(banked));
         }
     }
     b.build().map_err(views::not_built)

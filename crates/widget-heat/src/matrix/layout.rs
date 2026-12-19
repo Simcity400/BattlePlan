@@ -1110,6 +1110,32 @@ fn drilled(model: &MatrixModel, state: &MatrixState, body: Rect, cx: &Ctx<'_>, p
     Some(Box::new(Drilled { model: m, layout }))
 }
 
+// Reclaim the label gutter in sparse country matrices. Only omit a target
+// when each row has a known zero or no applicable relationship and no
+// explicit reading, detail or drill names that target.
+fn active_targets(model: &MatrixModel) -> Option<MatrixModel> {
+    let absent = model.rows.column(col::ABSENT)?;
+    let mut targets = std::collections::HashSet::new();
+    for row in model.rows.rows() {
+        if !matches!(row.cells[absent].entry(), Some(crate::matrix::model::Entry::Value(Value::Zero | Value::NotApplicable(_)))) {
+            return None;
+        }
+        for cell in &row.cells {
+            targets.extend(cell.entries().iter().map(|(key, _)| key.as_ref()));
+            targets.extend(cell.facts().iter().map(|(key, _)| key.as_ref()));
+            targets.extend(cell.parts().iter().map(|(key, _)| key.as_ref()));
+        }
+    }
+    if targets.is_empty() || targets.len() >= model.columns.len() {
+        return None;
+    }
+    let mut columns = Table::new(model.columns.columns().to_vec());
+    for row in model.columns.rows().iter().filter(|r| targets.contains(r.key.as_str())) {
+        columns.push(row.key.clone(), row.cells.clone()).ok()?;
+    }
+    Some(MatrixModel { columns, ..model.clone() })
+}
+
 pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, HeatMatrix>>) -> MatrixLayout {
     let st = &cx.styles.heat_matrix;
     let mut previous = match previous {
@@ -1126,7 +1152,9 @@ pub fn layout(model: &MatrixModel, next: Option<&MatrixModel>, state: &MatrixSta
     let seen_rows: Option<std::collections::HashSet<RowKey>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.order.iter().cloned().collect());
     let seen_columns: Option<std::collections::HashSet<Arc<str>>> = previous.as_ref().filter(|p| !p.layout.order.is_empty()).map(|p| p.layout.model(p.model).columns.rows().iter().map(|r| r.key.0.clone()).collect());
     let held_order = state.order.as_ref().and_then(|o| reordered(model, o)).or_else(|| previous.as_ref().filter(|_| !state.dragging()).and_then(|p| held_ties(model, &p.layout.order, p.layout.geo.margin_compact, cx)));
-    let shown = held_order.map(Arc::new);
+    let sparse = (body.width() < cx.styles.frame.compact_width && model.spec.0.axes.is_some() && model.spec.0.margin.is_none())
+        .then(|| active_targets(held_order.as_ref().unwrap_or(model))).flatten();
+    let shown = sparse.or(held_order).map(Arc::new);
     let base = shown.as_deref().unwrap_or(model);
     let fresh = |m: &MatrixModel| (Sums::of(m, cx), false);
     let reuse = shown.is_none() && !state.dragging() && previous.as_ref().is_some_and(|p| p.layout.shown.is_none() && same_keys(&p.model.columns, &model.columns));

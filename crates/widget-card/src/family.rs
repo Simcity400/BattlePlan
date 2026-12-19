@@ -30,6 +30,18 @@ impl Family for Card {
         std::mem::replace(&mut state.every, on) != on
     }
 
+    fn body_heading(model: &CardModel) -> Option<&str> {
+        let rows = &model.rows;
+        if rows.is_empty() {
+            return None;
+        }
+        let cols = crate::facts::Cols::of(rows);
+        if crate::facts::look(rows, &cols, 0) != crate::model::ItemLook::Lead {
+            return None;
+        }
+        Some(crate::facts::cell(rows, 0, cols.title).text()?.text()?.as_str())
+    }
+
     fn foot(model: &CardModel, _: &CardState, _: &Ctx<'_>) -> widget_core::frame::Foot {
         let cols = crate::facts::Cols::of(&model.rows);
         let meter_cols = crate::meter::Cols::of(&model.meters.rows);

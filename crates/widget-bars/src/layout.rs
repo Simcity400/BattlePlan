@@ -1192,6 +1192,13 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     };
     let note = spec.readout_header.as_deref().filter(|_| !geo.share_detail && (keyed_race || keyed_parts && form == Form::Shares) && w >= st.readout_narrow_below);
     let fold_lines = widget_core::paint::legend_lines(if side { LegendAt::Side } else { LegendAt::Top }, if side { h - st.pad_top - st.pad_bottom } else { h }, cx);
+    let fold_lines = if keyed_race && !side && h >= cx.styles.legend.wrap_min_height {
+        let rows = drawn.len().min(st.axis_min_rows_count as usize);
+        let remaining = h - rows as f32 * st.row_height - st.pad_top - st.pad_bottom - caption_h;
+        fold_lines.max((remaining / cx.styles.legend.row_height).floor() as usize)
+    } else {
+        fold_lines
+    };
     let band_w = caption_width;
     let legend_entries = widget_core::paint::legend_fit(legend_entries, if side { cx.styles.legend.side_width } else { band_w }, widget_core::paint::Fold { lines: fold_lines, open: state.legend_open, named: usize::try_from(cx.styles.legend.fold_tip_count).unwrap_or(usize::MAX) }, if side { None } else { note }, legend_at, cx);
     let band: &[LegendEntry] = if side { &[] } else { &legend_entries };
@@ -1221,7 +1228,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let want_axis = match spec.axis {
         AxisChoice::On => true,
         AxisChoice::Off => false,
-        AxisChoice::Auto => form == Form::Race,
+        AxisChoice::Auto => form == Form::Race && (!keyed_race || rows_h <= room_beside(axis_full)),
     } && w >= st.axis_min_width
         && (rows_h <= room_beside(axis_full) || room_beside(axis_full) >= st.row_height * st.axis_min_rows_count as f32);
     let axis_h = if want_axis { axis_full } else { 0.0 };
@@ -2019,7 +2026,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             };
             let value_slot = |col| {
                 let measured = sample_value_width(t, col, rows, sample, g.short, st.value_font, cx).ceil();
-                if w < cx.styles.frame.compact_width { measured.max(cx.text.width("–", &cx.ty(st.value_font)).ceil()) } else { measured.max(column) }
+                if w < cx.styles.frame.compact_width { measured.max(cx.text.width("–", &cx.ty(st.value_font)).ceil()) + st.readout_pad } else { measured.max(column) }
             };
             g.gutter_left = value_slot(cols.left);
             g.gutter_right = value_slot(cols.right);
@@ -2035,7 +2042,9 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
                 [head(&named), head(crate::ratio::RATIO)].map(|w| drawn.max(w).ceil())
             });
             let names_at = |w: f32| label_beside(room(w, true), wanted(room(w, true)), least_plot.max(keep));
-            let ratio = widths.and_then(|[one, word]| [one, word].into_iter().find(|&w| room(w, false) >= least_plot && (w <= word || names_at(w) >= names_at(word))));
+            let ratio = widths.and_then(|[one, word]| {
+                [one, word].into_iter().find(|&w| room(w, true) >= st.paired_plot_least.max(keep) && (w <= word || names_at(w) >= names_at(word)))
+            });
             g.show_readout = ratio.is_some();
             g.readout_w = ratio.unwrap_or(0.0);
             let named_beside = |ratio_w: f32, pair: bool| {
@@ -2045,7 +2054,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
             };
             let ((paired_names, paired_plot), (names, _)) = (named_beside(g.readout_w, true), named_beside(g.readout_w, false));
             let enough_names = paired_names >= cx.styles.table.slim_width;
-            g.show_pair = (paired_plot >= st.paired_plot_least && (flag_names || paired_names >= names)) || (paired_plot >= keep && enough_names);
+            g.show_pair = (flag_names && paired_plot >= least_plot) || (paired_plot >= st.paired_plot_least && (flag_names || paired_names >= names)) || (paired_plot >= keep && enough_names);
             g.readout_x = right - g.readout_w;
             let end = if g.show_readout { g.readout_x - g.gap } else { right };
             if !g.show_pair {
@@ -2553,6 +2562,11 @@ fn place(
                 for (k, s) in spans.iter().enumerate() {
                     let (first, last) = (k == 0, k + 1 == count && !rest);
                     let pc = s.paint.map_or(colour, |p| p.resolve(cx.tokens));
+                    let pc = if !spec.counts && spec.readout_header.is_some() && count == 1 && !rest {
+                        widget_core::ctx::mix(pc, cx.ink(st.track_ground), 0.5)
+                    } else {
+                        pc
+                    };
                     let corners = match (first, last) {
                         (true, true) => Corners::ROUND,
                         (true, false) => Corners::ROUND_LEFT,
