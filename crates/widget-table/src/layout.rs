@@ -474,11 +474,12 @@ fn names_cut(model: &TableModel, fit: &Fit, rows: &[usize], cx: &Ctx<'_>) -> boo
             TableCell::Text(t, note) => t.text().map(|t| (t.as_str(), note.as_ref().map(|n| format!(" {}", n.as_str())), false)),
             _ => None,
         };
-        let (a, b) = c.inner(st.cell_pad_x);
+        let (a, b) = c.inner();
         rows.iter().any(|&row| {
             let Some((name, note, pictured)) = named(row) else { return false };
             let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, cx) + st.tree_indent } else { 0.0 };
-            let art = if pictured && c.pictures { st.flag_w + st.flag_gap } else { 0.0 };
+            let (art_width, _, gap) = c.artwork(model, st);
+            let art = if pictured { art_width + gap } else { 0.0 };
             let acts = if acting == Some(c.column) { resting_actions(model, row, fit.buttons_over, cx) } else { 0.0 };
             let role = if model.rows.info(row).total { TypeRole::BodyStrong } else { st.name_font };
             width(name, role) + note.map_or(0.0, |n| width(&n, st.note_font)) > b - a - indent - art - acts
@@ -750,7 +751,7 @@ fn heads_whole(model: &TableModel, fit: &Fit, sorted: Option<usize>, cx: &Ctx<'_
     let headed = |c: &Col| !matches!(model.look(c.column).kind, Kind::Icons | Kind::Mark | Kind::Action) && (c.names || model.look(c.column).kind != Kind::Who);
     fit.content <= fit.room
         && fit.cols.iter().filter(|c| headed(c)).all(|c| {
-            let (x0, x1) = c.inner(st.cell_pad_x);
+            let (x0, x1) = c.inner();
             let arrow = if sorted == Some(c.column) { st.sort_arrow_width } else { 0.0 };
             let room = (x1 - x0 - arrow).max(0.0);
             let label = fit::head_label(model, c.column, room, cx);
@@ -1432,7 +1433,7 @@ fn head_cell(model: &TableModel, c: &Col, pane_x: f32, h: Rect, sort: Option<(u1
     let look = model.look(c.column);
     let col = &model.columns()[c.column];
     let shift = if c.pinned { 0.0 } else { scroll_x };
-    let (x0, x1) = c.inner(st.cell_pad_x);
+    let (x0, x1) = c.inner();
     let (x0, x1) = (pane_x + x0 - shift, pane_x + x1 - shift);
     let sorted = sort.filter(|(s, _)| usize::from(*s) == c.column).map(|(_, d)| d);
     let sortable = order::sortable(model.spec(), c.column);
@@ -1525,7 +1526,7 @@ fn names_beside_flags(model: &TableModel, fit: Fit, (drawn, sorted): (&[usize], 
     out
 }
 
-fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
+pub(crate) fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
     let flag = |row: usize| match model.rows.cell(row, column) {
         TableCell::Who(w) => w.art.as_ref().map(|a| a.is_flag() || model.rows.info(row).country.as_deref() == Some(&*a.short)),
         TableCell::Flags(_) => Some(true),
@@ -1546,7 +1547,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
         if !matches!(kind, Kind::Who | Kind::Flags) || !c.names {
             continue;
         }
-        let (a, b) = c.inner(st.cell_pad_x);
+        let (a, b) = c.inner();
         if kind == Kind::Flags {
             let alone: Vec<(usize, &str)> = drawn
                 .iter()
@@ -1566,16 +1567,16 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
             .filter_map(|&row| {
                 let TableCell::Who(w) = model.rows.cell(row, c.column) else { return None };
                 let tag = c.country_who.then(|| fit::country_tag(model, row, w)).flatten();
-                let art = w.art.as_ref().filter(|a| a.is_flag() || tag.is_some())?;
+                w.art.as_ref().filter(|a| a.is_flag() || tag.is_some())?;
                 let info = model.rows.info(row);
                 let indent = if Some(ci) == tree && treed { fit::tree_offset(model, row, cx) + st.tree_indent } else { 0.0 };
-                let art_w = if c.pictures || art.is_flag() { (if model.spec().media { st.media_art_w } else { st.flag_w }) + st.flag_gap } else { 0.0 };
+                let (art_w, _, gap) = c.artwork(model, st);
                 let acts = if acting == Some(c.column) { resting_actions(model, row, over, cx) } else { 0.0 };
                 let facts = crate::facts::compose(model, row, c.column, None);
                 let named = widget_core::format::name_or_tag(facts.item(Field::Value)?.text().clone(), tag);
                 let strong = info.total || model.rows.cell(row, c.column).figure().is_some_and(|f| f.strong);
                 let role = if strong { TypeRole::BodyStrong } else { st.name_font };
-                Some((row, named.drawn, role, b - a - indent - art_w - acts))
+                Some((row, named.drawn, role, b - a - indent - art_w - gap - acts))
             })
             .collect();
         let ends = widget_core::ctx::unique_ends(flagged.iter().map(|(_, name, ..)| name.as_str()));
@@ -1615,10 +1616,9 @@ fn actions_end(g: &Step<'_, '_>, x0: f32) -> Option<(f32, bool)> {
     if g.fit.stacked_log {
         return Some((x0 + g.fit.content - g.scroll_x, false));
     }
-    let st = &g.cx.styles.table;
     let c = g.fit.cols.get(g.acting?)?;
     let shift = if c.pinned { 0.0 } else { g.scroll_x };
-    Some((x0 + c.inner(st.cell_pad_x).1 + st.cell_pad_x - shift, c.pinned))
+    Some((x0 + c.inner().1 + c.pad - shift, c.pinned))
 }
 
 fn collect_marks(key: &RowKey, end: f32, height: f32, collect: bool, (hot, pointed): (bool, Option<&TableTarget>), cx: &Ctx<'_>, marks: &mut Vec<(u16, Mark)>, areas: &mut Vec<(TableTarget, Rect)>) -> Rect {
@@ -2199,15 +2199,17 @@ impl Families {
 }
 
 fn label_reach(g: &Step<'_, '_>, row: usize, ci: usize, x0: f32) -> f32 {
-    let st = &g.cx.styles.table;
     let Some(n) = g.fit.cols.get(ci + 1) else { return x0 + g.fit.room };
     let shift = if n.pinned { 0.0 } else { g.scroll_x };
-    let (a, b) = n.inner(st.cell_pad_x);
+    let (a, b) = n.inner();
     if !n.end {
         return x0 + a - shift;
     }
     let facts = crate::facts::compose(g.model, row, n.column, None);
-    let drawn = facts.item(Field::Value).map_or(0.0, |v| g.cx.text.width(&v.text().drawn, &g.cx.ty(TypeRole::FigureStrong)));
+    let drawn = facts.item(Field::Value).map_or(0.0, |v| {
+        let value = fit::drawn(g.model, (row, n.column), v.text(), v.value(), &n.form);
+        g.cx.text.width(&value, &g.cx.ty(TypeRole::FigureStrong)).ceil()
+    });
     x0 + b - shift - drawn
 }
 
@@ -2240,7 +2242,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let tree_cell = Some(ci) == g.tree && g.treed;
     let open = r.open == Some(true);
     let (cx0, cx1) = (cell_rect.x0, cell_rect.x1);
-    let (x0c, x1c) = (cx0 + c.lead + st.cell_pad_x, cx1 - c.trail - st.cell_pad_x);
+    let (x0c, x1c) = (cx0 + c.lead + c.pad, cx1 - c.trail - c.pad);
     let next_row = g.next.and_then(|n| n.rows.position(&l.key));
     let next = g.next.zip(next_row).filter(|&(_, nr)| revealed(g.next_shown, Some(nr)) == Some(true)).and_then(|(n, nr)| next_column(model, n, c.column).map(|nc| (n, nr, nc, g.next_scales[c.column])));
     let mut cc = CellCx {
@@ -2299,7 +2301,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     let beside_count = !g.fit.stacked_log && g.fit.content <= g.fit.room && kind == Kind::Who && !c.set && g.fit.cols.get(ci + 1).is_some_and(|next| {
         !next.bars && !next.set && g.model.rows.cell(row, next.column).figure().is_some_and(|f| f.note.is_none()) && g.model.look(next.column).kind == Kind::Figure && g.model.look(next.column).subject.is_none()
     });
-    if beside_count || (kind == Kind::Who && info.total && !c.names) || (matches!(kind, Kind::Who | Kind::Text) && model.heading(row)) {
+    if (beside_count && Some(ci) != g.acting) || (kind == Kind::Who && info.total && !c.names) || (matches!(kind, Kind::Who | Kind::Text) && model.heading(row)) {
         cc.x1 = cc.x1.max(label_reach(g, row, ci, x0) - st.cell_pad_x);
     }
     if Some(ci) == g.acting {

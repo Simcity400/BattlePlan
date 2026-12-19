@@ -37,7 +37,7 @@ fn parties(direction: &str) -> &'static [Party] {
 }
 
 const LOOK: TableLook = TableLook {
-    who: "Giver",
+    who: "From",
     countries: false,
     shown: &[
         Shown::Identity(&Shown::Who { name: "receiver", art: "receiver-art" }),
@@ -61,7 +61,7 @@ const LOOK: TableLook = TableLook {
 
 const SCHEDULE: &str = "schedule";
 const SCHEDULE_LABEL: &str = "Schedule";
-const PER_MONTH: &str = "/Month";
+const PER_MONTH: &str = "/mo";
 const UNSAID: &str = "The schedule could not be written";
 
 fn schedule(cell: &Cell) -> TextValue {
@@ -82,6 +82,9 @@ fn scheduled(state: &State) -> Result<State, String> {
     let t = &state.table;
     let Some(monthly) = t.column("monthly") else { return Ok(state.clone()) };
     let mut columns = t.columns().to_vec();
+    if let Some(to) = t.column("receiver") {
+        columns[to].label = "To".into();
+    }
     columns.push(Column::new(SCHEDULE, SCHEDULE_LABEL));
     let mut out = Table::new(columns);
     for row in t.rows() {

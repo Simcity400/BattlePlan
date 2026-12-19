@@ -80,7 +80,7 @@ pub static GRAPH: View = View {
 const TABLE_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
-    shown: &[Shown::Figure(EAPM.key), Shown::Figure(ORDERS.key), Shown::Figure(PAUSED.key), Shown::Figure(PLAYED.key)],
+    shown: &[Shown::Figure(EAPM.key), Shown::Figure(ORDERS.key), Shown::Measured { key: PAUSED.key, unit: None, short: Some("Paused") }, Shown::Figure(PLAYED.key)],
     sort: Some((EAPM.key, Direction::Descending)),
     ranked: false,
     absent: "No player of this country was seen since this history's first hour.",
@@ -115,7 +115,7 @@ pub static TABLE: View = View {
 const PLAYER_LOOK: TableLook = TableLook {
     who: "Country",
     countries: true,
-    shown: &[Shown::Identity(&Shown::Text(PLAYER.key)), Shown::Figure(EAPM.key), Shown::Figure(ORDERS.key), Shown::Figure(PAUSED.key), Shown::Figure(PLAYED.key)],
+    shown: &[Shown::Identity(&Shown::Text(PLAYER.key)), Shown::Figure(EAPM.key), Shown::Figure(ORDERS.key), Shown::Measured { key: PAUSED.key, unit: None, short: Some("Paused") }, Shown::Figure(PLAYED.key)],
     sort: Some((EAPM.key, Direction::Descending)),
     ranked: false,
     absent: "This player was not seen since this history's first hour.",

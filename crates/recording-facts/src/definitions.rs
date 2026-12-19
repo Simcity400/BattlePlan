@@ -8,7 +8,7 @@ use content_reader_gfx::gfx::SpriteSet;
 use content_reader_key_names::characters::{Authored, Characters, PORTRAIT_ROLES, StaticAdvisor, StaticCharacters};
 use content_reader_key_names::equipment::Database as Equipment;
 use content_reader_key_names::unit_leader::{Leaders, Traits as LeaderTraits};
-use content_reader_key_names::unit_leader::needs::SubUnitNeeds;
+use content_reader_key_names::unit_leader::needs::{DesignerNeeds, counter_sprites};
 use content_reader_layers::ResolvedLayers;
 use content_reader_layers::content::ResolvedContent;
 use content_reader_localisation::localisation::Localisation;
@@ -299,7 +299,7 @@ pub struct Decoded {
     sprites: Loaded<SpriteSet>,
     equipment: Loaded<Arc<Equipment>>,
     sub_units: Loaded<SubUnits>,
-    sub_unit_needs: Loaded<SubUnitNeeds>,
+    sub_unit_needs: Loaded<DesignerNeeds>,
     naval_orders: Loaded<BTreeMap<String, u32>>,
     special_projects: Loaded<SpecialProjects>,
     faction_upgrades: Loaded<Arc<FactionUpgrades>>,
@@ -625,11 +625,11 @@ impl Decoded {
         })
     }
 
-    fn sub_unit_needs(&self, from: &dyn Holder) -> Result<&SubUnitNeeds, String> {
+    fn sub_unit_needs(&self, from: &dyn Holder) -> Result<&DesignerNeeds, String> {
         loaded(from, &self.sub_unit_needs, || {
             let layers = from.layers()?;
             let equipment = self.equipment(from)?;
-            scripted(from, || SubUnitNeeds::read(&layers, equipment))?.map_err(|error| format!("The recording's sub-unit equipment needs are unreadable: {error}"))
+            scripted(from, || DesignerNeeds::read(&layers, equipment))?.map_err(|error| format!("The recording's sub-unit equipment needs are unreadable: {error}"))
         })
     }
 
@@ -801,7 +801,7 @@ impl Decoded {
         let group = units.group(registered.as_bytes())?.map(str::to_owned);
         let naval = units.naval(registered.as_bytes());
         let naval_order = self.naval_orders(from).ok().and_then(|orders| orders.get(&registered.to_ascii_lowercase()).copied());
-        let requirements = self.sub_unit_needs(from)?.get(registered).map(<[_]>::to_vec).unwrap_or_default();
+        let requirements = self.sub_unit_needs(from)?.requirements.get(registered).map(<[_]>::to_vec).unwrap_or_default();
         let role = units.category(registered.as_bytes()).and_then(|mask| scoped(from, || role_of(mask)));
         Ok(Some(SubUnit { group, order, naval, naval_order, requirements, role }))
     }
@@ -1537,36 +1537,59 @@ impl Decoded {
         Ok(orders.get(&archetype.to_ascii_lowercase()).copied())
     }
 
+    fn division_counter(&self, from: &dyn Holder, archetype: &str, sprites: &SpriteSet) -> Result<Option<String>, String> {
+        let Ok(needs) = self.sub_unit_needs(from) else { return Ok(None) };
+        let counters = needs.counters_for(archetype);
+        if counters.is_empty() {
+            return Ok(None);
+        }
+        let units = self.sub_units(from)?;
+        let mut best = None;
+        let mut selected = None;
+        for counter in counters {
+            let Some(group) = units.group(counter.unit.as_bytes())? else { continue };
+            let mut found = None;
+            for sprite in counter_sprites(&counter.unit, &counter.sprite) {
+                if sprites.declared(&sprite)? {
+                    found = Some(sprite);
+                    break;
+                }
+            }
+            let Some(sprite) = found else { continue };
+            // Prefer the line battalion over its support company. When several
+            // units share a type, only use a counter that identifies it uniquely.
+            let line = units.support(counter.unit.as_bytes()) == Ok(false);
+            let rank = (line, counter.unit.eq_ignore_ascii_case(group), counter.unit.eq_ignore_ascii_case(&counter.sprite));
+            if Some(rank) > best {
+                best = Some(rank);
+                selected = Some(sprite);
+            } else if Some(rank) == best && selected.as_ref() != Some(&sprite) {
+                selected = None;
+            }
+        }
+        Ok(selected)
+    }
+
     pub fn equipment_type_icon(&self, from: &dyn Holder, archetype: &str, tag: Option<&str>) -> Result<Option<String>, String> {
         let sprites = self.sprites(from)?;
-        let tag = tag.filter(|tag| !tag.is_empty());
-        let probe = |name: &str| -> Result<Option<String>, String> {
-            if let Some(tag) = tag {
-                let candidate = format!("GFX_{tag}_{name}_medium");
-                if sprites.declared(&candidate)? {
-                    return Ok(Some(candidate));
-                }
-            }
-            let generic = format!("GFX_{name}_medium");
-            if sprites.declared(&generic)? {
-                return Ok(Some(generic));
-            }
-            Ok(None)
-        };
-        if let Some(found) = probe(archetype)? {
+        if let Some(found) = self.division_counter(from, archetype, sprites)? {
             return Ok(Some(found));
         }
-        let equipment = self.equipment(from)?;
-        if let Some(at) = equipment.get(archetype) {
-            for child in &equipment.equipment {
-                if child.is_archetype || child.archetype != Some(at) {
-                    continue;
-                }
-                if let Ok(name) = child.name_str()
-                    && let Some(found) = probe(name)?
-                {
-                    return Ok(Some(found));
-                }
+        // Equipment outside the division designer can have an explicit
+        // type or department icon in the recorded stack.
+        if let Some(tag) = tag.filter(|tag| !tag.is_empty()) {
+            let candidate = format!("GFX_{tag}_{archetype}_medium");
+            if sprites.declared(&candidate)? {
+                return Ok(Some(candidate));
+            }
+        }
+        for candidate in [
+            format!("GFX_{archetype}_medium"),
+            format!("GFX_archetype_{archetype}_medium"),
+            format!("GFX_military_industrial_organization_{archetype}"),
+        ] {
+            if sprites.declared(&candidate)? {
+                return Ok(Some(candidate));
             }
         }
         Ok(None)

@@ -65,8 +65,8 @@ pub fn transfers_table(options: &Options, state: &State, population: &Population
     let absent = reason(ABSENT);
     let mut b = TableBuilder::new(hour);
     let country_id = b.who("country", "Country").pinned().priority(0).id();
-    let gained_id = b.figure(GAINED.key, GAINED.label, Format::Integer).priority(2).bars().absent(absent.clone()).id();
-    let lost_id = b.figure(LOST.key, LOST.label, Format::Integer).priority(3).bars().absent(absent.clone()).id();
+    let gained_id = b.figure(GAINED.key, GAINED.label, Format::Integer).short("Gained").priority(2).bars().absent(absent.clone()).id();
+    let lost_id = b.figure(LOST.key, LOST.label, Format::Integer).short("Lost").priority(3).bars().absent(absent.clone()).id();
     let net_id = b.figure_as(NET.key, NET_HEAD, signed.clone(), Kind::TwoWay).short(NET.label).priority(1).widest(&["+9,999"]).absent(absent.clone()).id();
     let vp_id = b.figure(VICTORY_POINTS.key, "VP", signed).priority(4).widest(&["+9,999"]).absent(absent.clone()).id();
     b.bars(BarsMode::All);

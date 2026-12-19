@@ -174,7 +174,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let mut b = TableBuilder::new(hour);
     b.noun("Template", "Templates").media_rows();
     let who = b.who("template", "Template").pinned().id();
-    let badge = b.text("priority", "Priority").tone(Tone::Secondary).id();
+    let badge = b.text("priority", "Priority").priority(6).tone(Tone::Secondary).id();
     let stat_cols: Vec<_> = DESIGNER_STATS
         .iter()
         .zip(&designer)
@@ -187,17 +187,17 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             }
         })
         .collect();
-    let fielded_col = b.figure("fielded", "Fielded", Format::Integer).priority(FIELDED_PRIORITY).keep().absent(chosen::absent()).id();
-    let recorded = |b: &mut TableBuilder, key: &str, label: &str, format: Format, unit: Option<&str>, narrowing: u16| {
-        let mut col = b.figure(key, label, format).absent(chosen::absent());
+    let fielded_col = b.figure("fielded", "Fielded", Format::Integer).short("Divs").priority(FIELDED_PRIORITY).keep().absent(chosen::absent()).id();
+    let recorded = |b: &mut TableBuilder, key: &str, label: &str, short: &str, format: Format, unit: Option<&str>, narrowing: u16| {
+        let mut col = b.figure(key, label, format).short(short).absent(chosen::absent());
         if let Some(unit) = unit {
             col = col.unit(unit);
         }
         if designed { col.optional().id() } else { col.priority(narrowing).id() }
     };
-    let width_col = recorded(&mut b, "width", "Combat Width", Format::Width, None, RECORDED_NARROWING[0]);
-    let manpower_col = recorded(&mut b, "manpower", "Manpower", Format::Integer, None, RECORDED_NARROWING[1]);
-    let training_col = recorded(&mut b, "training-time", "Training Time", Format::Integer, Some("Days"), RECORDED_NARROWING[2]);
+    let width_col = recorded(&mut b, "width", "Combat Width", "CW", Format::Width, None, RECORDED_NARROWING[0]);
+    let manpower_col = recorded(&mut b, "manpower", "Manpower", "MP", Format::Integer, None, RECORDED_NARROWING[1]);
+    let training_col = recorded(&mut b, "training-time", "Training Time", "Training", Format::Integer, Some("Days"), RECORDED_NARROWING[2]);
     b.sort(fielded_col, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "template") {
         b.warn(&why);

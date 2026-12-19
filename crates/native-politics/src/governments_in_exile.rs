@@ -47,13 +47,13 @@ fn exiles_table(options: &Options, state: &State, population: &Population, _: &B
     let read = |row: usize, c: usize| t.cell(row, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(absent.clone()));
 
     let mut b = TableBuilder::new(hour);
-    let country_col = b.who("country", "Country").pinned().id();
+    let country_col = b.who("country", "Country").short("Flag").pinned().id();
     let host_col = b.who("host", &label(host)).id();
-    let legitimacy_col = b.figure_as("legitimacy", &label(legitimacy), t.columns()[legitimacy].format.clone(), Kind::Track).absent(absent.clone()).id();
+    let legitimacy_col = b.figure_as("legitimacy", &label(legitimacy), t.columns()[legitimacy].format.clone(), Kind::Track).short("Legit.").absent(absent.clone()).id();
     let manpower_col = b.figure("manpower", &label(manpower), Format::Integer).bars().absent(absent.clone()).id();
     let cap_col = b.figure("manpower-cap", CAP, Format::Integer).absent(absent.clone()).id();
     let air_col = b.figure("air-crews", &label(air), Format::Integer).absent(absent.clone()).id();
-    let leaders_col = b.figure("leaders", &label(leaders), Format::Integer).absent(absent.clone()).id();
+    let leaders_col = b.figure("leaders", &label(leaders), Format::Integer).short("Leaders").absent(absent.clone()).id();
     b.sort(manpower_col, Direction::Descending);
     if let Some(why) = withheld(population) {
         b.warn(&why);

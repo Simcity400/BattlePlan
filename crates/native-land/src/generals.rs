@@ -214,7 +214,7 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
     b.media_rows();
     b.noun("Commander", "Commanders");
     let who = b.who("commander", "Commander").pinned().id();
-    let flags = b.flags("country", "Country").id();
+    let flags = b.flags("country", "Country").short("Flag").id();
     let mut skills = Vec::with_capacity(figures.len());
     for c in figures {
         let c = c.map_err(views::not_recorded)?;
@@ -226,8 +226,8 @@ pub fn commanders(options: &Options, state: &State, population: &Population, bes
         skills.push((c, col.id()));
     }
     let strip = b.icons("traits", "Traits").unsortable().id();
-    let won_col = b.figure("won", "Battles Won", Format::Integer).unit("Battles").absent(absent.clone()).id();
-    let lost_col = b.figure("lost", "Battles Lost", Format::Integer).unit("Battles").absent(absent.clone()).id();
+    let won_col = b.figure("won", "Battles Won", Format::Integer).short("Won").unit("Battles").absent(absent.clone()).id();
+    let lost_col = b.figure("lost", "Battles Lost", Format::Integer).short("Lost").unit("Battles").absent(absent.clone()).id();
     let rate = b.win_rate("win-rate", "Win rate").id();
     let fought_col = b.figure("fought", FOUGHT_LABEL, Format::Integer).absent(absent.clone()).hidden().id();
     let unresolved_col = b.figure("unresolved", UNRESOLVED_LABEL, Format::Integer).absent(absent).hidden().id();

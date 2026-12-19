@@ -157,7 +157,6 @@ struct TypeAcc {
     daily_missing: Option<&'static str>,
     has_daily: bool,
     logistics: Vec<(i64, i64, Option<i64>)>,
-    first_variant: Option<u64>,
     variants: BTreeMap<u64, VariantAcc>,
 }
 
@@ -176,10 +175,6 @@ impl VariantAcc {
 }
 
 impl TypeAcc {
-    fn add_variant(&mut self, variant: u64) {
-        self.first_variant = Some(self.first_variant.map_or(variant, |v| v.min(variant)));
-    }
-
     fn has_activity(&self) -> bool {
         let stock_active = self.has_stock && (self.stock_sum != 0 || self.stock_missing.is_some());
         let daily_active = self.has_daily && (self.daily_sum != 0 || self.daily_missing.is_some());
@@ -511,7 +506,6 @@ impl Stockpile {
                 }
                 let token = archetype_of(variant);
                 let entry = by_country.entry(country_slot).or_default().entry(token).or_default();
-                entry.add_variant(variant);
                 entry.has_stock = true;
                 let design = entry.variants.entry(variant).or_default();
                 match stock.number(self.fields.stock_amount, slot_row) {
@@ -541,7 +535,6 @@ impl Stockpile {
                 let variant = lines.number(self.fields.line_variant, slot_row).unwrap_or(0) as u64;
                 let token = archetype_of(variant);
                 let entry = by_country.entry(country_slot).or_default().entry(token).or_default();
-                entry.add_variant(variant);
                 entry.has_daily = true;
                 let design = entry.variants.entry(variant).or_default();
                 match (lines.number(self.fields.line_speed, slot_row), lines.number(self.fields.line_cost, slot_row)) {
@@ -595,29 +588,16 @@ impl Stockpile {
                 continue;
             }
             for (&token, acc) in types {
-                if acc.has_activity() {
-                    if let Some(v) = acc.first_variant {
-                        batch_variants.push(v);
-                    }
-                    if token != 0 {
-                        for (&variant, design) in &acc.variants {
-                            if design.active() {
-                                batch_variants.push(variant);
-                            }
-                        }
-                    }
+                if token != 0 && acc.has_activity() {
+                    batch_variants.extend(acc.variants.iter().filter_map(|(&variant, design)| design.active().then_some(variant)));
                 }
             }
         }
-        let mut batch_art: std::collections::HashMap<u64, Cell> = std::collections::HashMap::new();
         if batch_variants.len() >= 128 {
             batch_variants.sort_unstable();
             batch_variants.dedup();
-            let resolved = self.designs.design_batch(at, holders, &batch_variants);
-            batch_art.reserve(batch_variants.len());
-            for (v, design) in batch_variants.into_iter().zip(resolved) {
-                batch_art.insert(v, design.art_cell());
-            }
+            // Warm the design cache in parallel for the individual rows below.
+            self.designs.design_batch(at, holders, &batch_variants);
         }
 
         let mut type_name_cache: std::collections::HashMap<u32, TextValue> = std::collections::HashMap::new();
@@ -702,19 +682,8 @@ impl Stockpile {
                 };
 
                 let name = type_name_cache.entry(token).or_insert_with(|| self.type_name(&lexical, token)).clone();
-                let art = match acc.first_variant {
-                    Some(v) => match batch_art.get(&v) {
-                        Some(cell) => cell.clone(),
-                        None => self.designs.design(at, holders, v).art_cell(),
-                    },
-                    None => {
-                        let tag = holder_tag(holders, country_slot);
-                        type_art_cache
-                            .entry((token, tag))
-                            .or_insert_with(|| self.type_art(&lexical, token, &name, tag))
-                            .clone()
-                    }
-                };
+                let tag = holder_tag(holders, country_slot);
+                let art = type_art_cache.entry((token, tag)).or_insert_with(|| self.type_art(&lexical, token, &name, tag)).clone();
                 let type_key = format!("{}/t#{token}", country.key.as_str());
                 shown_rows.push((
                     (country_slot, token, None),

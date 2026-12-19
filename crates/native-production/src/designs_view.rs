@@ -52,7 +52,7 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     b.media_rows().noun("Design", "Designs");
     let (mio, mio_art) = (column(MIO.key).map_err(views::not_recorded)?, column(MIO_ART.key).map_err(views::not_recorded)?);
     let who = b.who("item", "Design").pinned().id();
-    let company = b.mark(MIO.key, MIO.label).id();
+    let company = b.mark(MIO.key, MIO.label).short("MIO").id();
     let cost_col = b.figure(COST.key, COST.label, format(cost)).unit("IC").priority(1).absent(absent.clone()).id();
     let reliability_col = b.figure(RELIABILITY.key, RELIABILITY.label, format(reliability)).priority(2).absent(absent.clone()).id();
     let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("km/h").priority(3).absent(absent.clone()).id();

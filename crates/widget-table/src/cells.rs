@@ -403,21 +403,22 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     let now = fraction(f.bar, f.value.value(), kind, cc.scale);
     match kind {
         Kind::Track | Kind::Share => {
-            let show_track = kind == Kind::Track || (cc.sorted && room >= st.share_figure_slot + st.share_track_width + st.bar_gap);
+            let track = st.track_width.min(room - cc.col.slot - st.bar_gap);
+            let show_track = if kind == Kind::Track { track >= st.track_min_width } else { cc.sorted && room >= st.share_figure_slot + st.share_track_width + st.bar_gap };
             if show_track && let Some(n) = now {
                 let colour = match kind {
                     Kind::Share => cc.paint(f.paint).map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens)),
                     _ if f.alert => cc.ink(st.negative_mark),
                     _ => cc.fill_tone(cc.model.look(cc.column).tone),
                 };
-                let tw = if kind == Kind::Share { st.share_track_width } else { st.track_width.min((room - st.bar_gap).max(0.0)) };
+                let tw = if kind == Kind::Share { st.share_track_width } else { track };
                 let later = cc.later(n, f.bar.is_some());
                 cc.track(left, tw, n, later, colour);
             }
         }
         Kind::TwoWay => {
             let zero = measured.is_some_and(widget_core::Fixed::is_zero);
-            if room >= st.two_way_slot + st.bar_gap
+            if room >= st.two_way_slot + st.bar_gap + cc.col.slot
                 && let Some(m) = measured
                 && let Some(n) = now.or(zero.then_some(0.0))
             {
@@ -574,12 +575,8 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let mut x = left;
     if let Some(w) = who {
         if let Some(a) = &w.art {
-            if cc.col.pictures || a.is_flag() {
-                let (aw, ah) = if cc.model.spec().media { (st.media_art_w, st.media_art_h) } else { (st.flag_w, st.flag_h) };
-                x += cc.art(x, aw, ah, a, Field::Art(0), &facts.art) + st.flag_gap;
-            } else {
-                cc.partial = true;
-            }
+            let (aw, ah, gap) = cc.col.artwork(cc.model, st);
+            x += cc.art(x, aw, ah, a, Field::Art(0), &facts.art) + gap;
         } else if facts.kind == Kind::Who && w.paint.is_some() {
             let s = st.status_dot;
             let colour = cc.paint(w.paint).map_or(cc.ink(st.measure_mark), |p| p.resolve(cc.cx.tokens));
@@ -619,14 +616,12 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let name_h = cc.cx.ty(role).line_height;
     if let Some(sub) = sub.filter(|_| !flag_only && name_h + sub_style.line_height <= cc.height) {
         let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
-        if let Some(name) = cc.fits(&f.drawn, role, (right - x).max(0.0)) {
-            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
-        }
+        let name = cc.fits(&f.drawn, role, room).unwrap_or_else(|| cc.cx.fit_label(&f.drawn, role, room));
+        cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &name)), text: name, ink });
         cc.sub_whole = cc.cx.text.width(&sub.drawn, &sub_style) <= (right - x).max(0.0);
-        if let Some(under) = cc.fits(&sub.drawn, st.sub_font, (right - x).max(0.0)) {
-            let sub_ink = cc.ink(st.tertiary_ink);
-            cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });
-        }
+        let under = cc.fits(&sub.drawn, st.sub_font, room).unwrap_or_else(|| cc.cx.fit_label(&sub.drawn, st.sub_font, room));
+        let sub_ink = cc.ink(st.tertiary_ink);
+        cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top + name_h, sub_style.line_height, &under)), text: under, ink: sub_ink });
         cc.shown(Field::Sub, facts::shown(&sub));
         cc.partial |= note.is_some();
         return format!("{}, {}", f.drawn, sub.drawn);

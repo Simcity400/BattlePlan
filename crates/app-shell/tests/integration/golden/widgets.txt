@@ -8374,41 +8374,50 @@ body: picture
   button: Configure Lend-Lease Agreements
   label: 8 Agreements · Since Hour -2,147,483,648
   table: Table @24
-  column-header: Giver = sortable @24
-  column-header: Receiver = sortable @24
+  column-header: From = sortable @24
+  column-header: To = sortable @24
+  column-header: Equipment = sortable @24
   column-header: Delivered = sorted descending @24
-  button: +3 Columns: Lost On The Way, Schedule, Equipment @24
+  button: +2 Columns: Lost On The Way, Schedule @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
+  cell: Equipment = Fuel @24
   cell: Delivered = 281,474,976,710,655.999969482421875 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
+  cell: Equipment = Fuel @24
   cell: Delivered = 281,474,976,710,655.999969482421875 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
+  cell: Equipment =  @24
   cell: Delivered = 0 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
+  cell: Equipment =  @24
   cell: Delivered = 0 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
+  cell: Equipment =  @24
   cell: Delivered = 0 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
+  cell: Equipment =  @24
   cell: Delivered = 0 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
+  cell: Equipment =   @24
   cell: Delivered = −0.00001 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
+  cell: Equipment =   @24
   cell: Delivered = −0.00001 @24
 ## lend-lease-agreements/default | least | last
 title: Lend-Lease Agreements
@@ -8419,41 +8428,50 @@ body: picture
   button: Configure Lend-Lease Agreements
   label: 8 Agreements · Since Hour -2,147,483,648
   table: Table @48
-  column-header: Giver = sortable @48
-  column-header: Receiver = sortable @48
+  column-header: From = sortable @48
+  column-header: To = sortable @48
+  column-header: Equipment = sortable @48
   column-header: Delivered = sorted descending @48
-  button: +3 Columns: Lost On The Way, Schedule, Equipment @48
+  button: +2 Columns: Lost On The Way, Schedule @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
+  cell: Equipment = Fuel @48
   cell: Delivered = 281,474,976,710,655.999969482421875 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
+  cell: Equipment = Fuel @48
   cell: Delivered = 281,474,976,710,655.999969482421875 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
+  cell: Equipment =  @48
   cell: Delivered = 0 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
+  cell: Equipment =  @48
   cell: Delivered = 0 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
+  cell: Equipment =  @48
   cell: Delivered = 0 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
+  cell: Equipment =  @48
   cell: Delivered = 0 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
+  cell: Equipment =   @48
   cell: Delivered = −0.00001 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
+  cell: Equipment =   @48
   cell: Delivered = −0.00001 @48
 ## lend-lease-agreements/default | normal | middle
 title: Lend-Lease Agreements
@@ -8466,49 +8484,49 @@ body: picture
   button: Configure Lend-Lease Agreements
   label: 8 Agreements · Since Hour -2,147,483,648
   table: Table @24
-  column-header: Giver = sortable @24
-  column-header: Receiver = sortable @24
+  column-header: From = sortable @24
+  column-header: To = sortable @24
   column-header: Equipment = sortable @24
   column-header: Delivered = sorted descending @24
   button: +2 Columns: Lost On The Way, Schedule @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment = Fuel @24
   cell: Delivered = 281,474,976,710,655.999969482421875 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment = Fuel @24
   cell: Delivered = 281,474,976,710,655.999969482421875 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =  @24
   cell: Delivered = 0 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =  @24
   cell: Delivered = 0 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =  @24
   cell: Delivered = 0 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =  @24
   cell: Delivered = 0 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =   @24
   cell: Delivered = −0.00001 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =   @24
   cell: Delivered = −0.00001 @24
 ## lend-lease-agreements/default | normal | last
@@ -8522,49 +8540,49 @@ body: picture
   button: Configure Lend-Lease Agreements
   label: 8 Agreements · Since Hour -2,147,483,648
   table: Table @48
-  column-header: Giver = sortable @48
-  column-header: Receiver = sortable @48
+  column-header: From = sortable @48
+  column-header: To = sortable @48
   column-header: Equipment = sortable @48
   column-header: Delivered = sorted descending @48
   button: +2 Columns: Lost On The Way, Schedule @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment = Fuel @48
   cell: Delivered = 281,474,976,710,655.999969482421875 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment = Fuel @48
   cell: Delivered = 281,474,976,710,655.999969482421875 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =  @48
   cell: Delivered = 0 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =  @48
   cell: Delivered = 0 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =  @48
   cell: Delivered = 0 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =  @48
   cell: Delivered = 0 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =   @48
   cell: Delivered = −0.00001 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =   @48
   cell: Delivered = −0.00001 @48
 ## lend-lease-agreements/default | expanded | middle
@@ -8578,74 +8596,74 @@ body: picture
   button: Configure Lend-Lease Agreements
   label: 8 Agreements
   table: Table @24
-  column-header: Giver = sortable @24
-  column-header: Receiver = sortable @24
+  column-header: From = sortable @24
+  column-header: To = sortable @24
   column-header: Equipment = sortable @24
   column-header: Schedule = sortable @24
   column-header: Delivered = sorted descending @24
   column-header: Lost On The Way = sortable @24
   column-header: Since = sortable @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment = Fuel @24
   cell: Schedule = −281,474,976,710,656/Day · −<0.01% Of Production @24
   cell: Delivered = 281,474,976,710,655.999969482421875 @24
   cell: Lost On The Way = −281,474,976,710,656 @24
   cell: Since = Hour -2,147,483,648 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment = Fuel @24
   cell: Schedule = −281,474,976,710,656/Day · −<0.01% Of Production @24
   cell: Delivered = 281,474,976,710,655.999969482421875 @24
   cell: Lost On The Way = −281,474,976,710,656 @24
   cell: Since = Hour -2,147,483,648 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =  @24
   cell: Schedule = 9,223,372,036,854,775% Of Production @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 92,233,720,368,547.75807 @24
   cell: Since = Hour -2,147,483,648 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =  @24
   cell: Schedule = One Delivery Of −92,233,720,368,547 @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 0 @24
   cell: Since = Hour -2,147,483,648 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =  @24
   cell: Schedule = 9,223,372,036,854,775% Of Production @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 92,233,720,368,547.75807 @24
   cell: Since = Hour -2,147,483,648 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =  @24
   cell: Schedule = One Delivery Of −92,233,720,368,547 @24
   cell: Delivered = 0 @24
   cell: Lost On The Way = 0 @24
   cell: Since = Hour -2,147,483,648 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =   @24
-  cell: Schedule = −<0.01/Month @24
+  cell: Schedule = −<0.01/mo @24
   cell: Delivered = −0.00001 @24
   cell: Lost On The Way = 0 @24
   cell: Since = Hour -2,147,483,648 @24
   row:  =  @24
-  cell: Giver =  @24
-  cell: Receiver =  @24
+  cell: From =  @24
+  cell: To =  @24
   cell: Equipment =   @24
-  cell: Schedule = −<0.01/Month @24
+  cell: Schedule = −<0.01/mo @24
   cell: Delivered = −0.00001 @24
   cell: Lost On The Way = 0 @24
   cell: Since = Hour -2,147,483,648 @24
@@ -8660,74 +8678,74 @@ body: picture
   button: Configure Lend-Lease Agreements
   label: 8 Agreements
   table: Table @48
-  column-header: Giver = sortable @48
-  column-header: Receiver = sortable @48
+  column-header: From = sortable @48
+  column-header: To = sortable @48
   column-header: Equipment = sortable @48
   column-header: Schedule = sortable @48
   column-header: Delivered = sorted descending @48
   column-header: Lost On The Way = sortable @48
   column-header: Since = sortable @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment = Fuel @48
   cell: Schedule = −281,474,976,710,656/Day · −<0.01% Of Production @48
   cell: Delivered = 281,474,976,710,655.999969482421875 @48
   cell: Lost On The Way = −281,474,976,710,656 @48
   cell: Since = Hour -2,147,483,648 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment = Fuel @48
   cell: Schedule = −281,474,976,710,656/Day · −<0.01% Of Production @48
   cell: Delivered = 281,474,976,710,655.999969482421875 @48
   cell: Lost On The Way = −281,474,976,710,656 @48
   cell: Since = Hour -2,147,483,648 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =  @48
   cell: Schedule = 9,223,372,036,854,775% Of Production @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 92,233,720,368,547.75807 @48
   cell: Since = Hour -2,147,483,648 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =  @48
   cell: Schedule = One Delivery Of −92,233,720,368,547 @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 0 @48
   cell: Since = Hour -2,147,483,648 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =  @48
   cell: Schedule = 9,223,372,036,854,775% Of Production @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 92,233,720,368,547.75807 @48
   cell: Since = Hour -2,147,483,648 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =  @48
   cell: Schedule = One Delivery Of −92,233,720,368,547 @48
   cell: Delivered = 0 @48
   cell: Lost On The Way = 0 @48
   cell: Since = Hour -2,147,483,648 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =   @48
-  cell: Schedule = −<0.01/Month @48
+  cell: Schedule = −<0.01/mo @48
   cell: Delivered = −0.00001 @48
   cell: Lost On The Way = 0 @48
   cell: Since = Hour -2,147,483,648 @48
   row:  =  @48
-  cell: Giver =  @48
-  cell: Receiver =  @48
+  cell: From =  @48
+  cell: To =  @48
   cell: Equipment =   @48
-  cell: Schedule = −<0.01/Month @48
+  cell: Schedule = −<0.01/mo @48
   cell: Delivered = −0.00001 @48
   cell: Lost On The Way = 0 @48
   cell: Since = Hour -2,147,483,648 @48
@@ -10743,11 +10761,13 @@ body: picture
   label: 1 State
   table: Table @24
   column-header: State = sortable @24
+  column-header: Owner = sortable @24
   column-header: Occupier = sortable @24
   column-header: Resistance = sorted descending @24
-  button: +2 Columns: Compliance, Owner @24
+  button: +1 Column: Compliance @24
   row: State 1 =  @24
   cell: State = State 1 @24
+  cell: Owner = Zedland @24
   cell: Occupier = Bexmark @24
   cell: Resistance = −0.00001% @24
 ## occupied-states/default | least | last
@@ -10762,11 +10782,13 @@ body: picture
   label: 1 State
   table: Table @48
   column-header: State = sortable @48
+  column-header: Owner = sortable @48
   column-header: Occupier = sortable @48
   column-header: Resistance = sorted descending @48
-  button: +2 Columns: Compliance, Owner @48
+  button: +1 Column: Compliance @48
   row: State 1 =  @48
   cell: State = State 1 @48
+  cell: Owner = Zedland @48
   cell: Occupier = Bexmark @48
   cell: Resistance = −0.00001% @48
 ## occupied-states/default | normal | middle
@@ -12452,13 +12474,18 @@ body: picture
   table: Table @24
   column-header: Country = sortable @24
   column-header: Factories = sorted descending @24
-  button: +2 Columns: States, Fielded Manpower @24
+  column-header: Fielded Manpower = sortable @24
+  column-header: States = sortable @24
   row: Zedland = rank 1 @24
   cell: Country = Zedland @24
   cell: Factories = 15 @24
+  cell: Fielded Manpower = 1,000 @24
+  cell: States = 1 @24
   row: Bexmark = rank 2 @24
   cell: Country = Bexmark @24
   cell: Factories = 9 @24
+  cell: Fielded Manpower = 1,000 @24
+  cell: States = 1 @24
 ## scoreboard/default | least | last
 title: Scoreboard
 body: picture
@@ -12472,13 +12499,18 @@ body: picture
   table: Table @48
   column-header: Country = sortable @48
   column-header: Factories = sorted descending @48
-  button: +2 Columns: States, Fielded Manpower @48
+  column-header: Fielded Manpower = sortable @48
+  column-header: States = sortable @48
   row: Zedland = rank 1 @48
   cell: Country = Zedland @48
   cell: Factories = 16 @48
+  cell: Fielded Manpower = 1,000 @48
+  cell: States = 1 @48
   row: Bexmark = rank 2 @48
   cell: Country = Bexmark @48
   cell: Factories = 10 @48
+  cell: Fielded Manpower = 1,000 @48
+  cell: States = 1 @48
 ## scoreboard/default | normal | middle
 title: Scoreboard
 body: picture

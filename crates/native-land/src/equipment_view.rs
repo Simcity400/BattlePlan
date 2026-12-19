@@ -66,13 +66,13 @@ pub fn by_equipment(options: &Options, state: &State, population: &Population, h
     let c = columns(state, &["country", "parent", "name", "art", "designs", "held", "needed", "missing", "fill", "short", "unknown", "stock", "stock-hour"]).map_err(views::not_recorded)?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
-    b.noun("Equipment Type", "Equipment Types");
+    b.noun("Equipment Type", "Equipment Types").media_rows();
     let who = b.who("type", "Equipment").pinned().id();
-    let held = b.figure("held", "In Divisions", Format::Integer).absent(chosen::absent()).id();
+    let held = b.figure("held", "In Divisions", Format::Integer).short("Held").absent(chosen::absent()).id();
     let needed = b.figure("needed", "Needed", Format::Integer).absent(chosen::absent()).id();
     let missing = b.figure("missing", "Short", Format::Integer).absent(chosen::absent()).id();
     let fill = b.figure("fill", "Fill", Format::Progress).absent(chosen::absent()).bars().id();
-    let short = b.figure("short", "Divisions Short", Format::Integer).absent(chosen::absent()).id();
+    let short = b.figure("short", "Divisions Short", Format::Integer).short("Div. Short").absent(chosen::absent()).id();
     b.sort(missing, Direction::Descending);
     if let Some(why) = chosen::withheld(population, "country") {
         b.warn(&why);
@@ -114,10 +114,11 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
     let c = columns(state, &["country", "name", "counter", "divisions", "manpower", "strength", "fill", "short", "unknown"]).map_err(views::not_recorded)?;
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
-    b.noun("Template", "Templates");
+    b.noun("Template", "Templates").media_rows();
     let who = b.who("template", "Template").pinned().id();
-    let divisions = b.figure("divisions", "Divisions", Format::Integer).absent(chosen::absent()).id();
-    let shares = [("manpower", "Manpower"), ("strength", "Strength"), ("fill", "Equipment Fill")].map(|(key, label)| b.figure(key, label, Format::Progress).absent(chosen::absent()).bars().id());
+    let divisions = b.figure("divisions", "Divisions", Format::Integer).short("Divs").absent(chosen::absent()).id();
+    let shares = [("manpower", "Manpower", "MP"), ("strength", "Strength", "Str."), ("fill", "Equipment Fill", "Fill")]
+        .map(|(key, label, short)| b.figure(key, label, Format::Progress).short(short).absent(chosen::absent()).bars().id());
     let short = b.figure("short", "Types Short", Format::Integer).absent(chosen::absent()).id();
     b.sort(shares[2], Direction::Ascending);
     if let Some(why) = chosen::withheld(population, "template") {
