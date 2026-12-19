@@ -254,9 +254,30 @@ impl Tone {
     }
 }
 
+/// The count behind an average, shown alongside the reading it describes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SampleCount {
+    pub label: &'static str,
+    pub singular: &'static str,
+    pub plural: &'static str,
+}
+
+impl SampleCount {
+    pub fn attach(&self, row: &mut TipRow, detail: &TipRow) -> bool {
+        if detail.label != self.label {
+            return false;
+        }
+        let (TipValue::Figure(figure), TipValue::Figure(count)) = (&row.value, &detail.value) else { return false };
+        let unit = if count == "1" { self.singular } else { self.plural };
+        row.value = TipValue::WithCount { count: format!("{count} {unit}"), figure: figure.clone() };
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TipValue {
     Figure(String),
+    WithCount { count: String, figure: String },
     NotRecorded,
     NotApplicable,
     Pending,
@@ -290,6 +311,7 @@ impl TipValue {
     pub fn printed(&self) -> (String, bool) {
         match self {
             TipValue::Figure(text) | TipValue::Text(text) => (text.clone(), false),
+            TipValue::WithCount { count, figure } => (format!("{count} · {figure}"), false),
             TipValue::List(list) => (list.words(), false),
             TipValue::Pair(pair) => (pair.words(), false),
             TipValue::Comparison { heads: [a, b], values: [x, y], .. } => (format!("{a} {x} / {b} {y}"), false),
@@ -420,7 +442,7 @@ impl TipRow {
     pub fn figure(&self) -> Option<&str> {
         match &self.value {
             TipValue::Figure(text) | TipValue::Text(text) => Some(text),
-            TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending | TipValue::List(_) | TipValue::Pair(_) | TipValue::Comparison { .. } => None,
+            TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending | TipValue::List(_) | TipValue::Pair(_) | TipValue::Comparison { .. } | TipValue::WithCount { .. } => None,
         }
     }
 

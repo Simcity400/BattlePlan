@@ -9,6 +9,7 @@ use crate::occupation_trend_race::{DIGITS, RANK, format};
 use crate::occupiers::{ABSENT, COMPLIED, HELD, OCCUPIERS, RESISTANCE, RESISTED, STATES};
 
 pub const FACTS: &[series::Fact] = &[series::Fact { part: HELD, label: STATES.label, format: Format::Integer, decimals: 0 }];
+pub const STATE_COUNT: widget_data::tooltip::SampleCount = widget_data::tooltip::SampleCount { label: STATES.label, singular: "state", plural: "states" };
 
 pub const AVERAGE_RESISTANCE: &str = "Average Resistance";
 pub const AVERAGE_COMPLIANCE: &str = "Average Compliance";
@@ -29,7 +30,7 @@ fn lines(options: &Options, beside: &Beside<'_>) -> Lines {
         (first, Some(second)) => Lines::paired(options, beside, first, second, &OCCUPIERS),
         (first, None) => Lines::part(options, beside, first),
     }
-    .with_facts(FACTS)
+    .with_sample(FACTS, &STATE_COUNT)
 }
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
@@ -73,12 +74,16 @@ fn mix_look(options: &Options) -> Look {
     Look { format: format(options), ..MIX_LOOK }
 }
 
+fn mix_lines(options: &Options, beside: &Beside<'_>) -> Lines {
+    Lines::parts(options, beside, parts(options)).with_sample(FACTS, &STATE_COUNT)
+}
+
 fn mix(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    series::chart(&mix_look(options), &Lines::parts(options, beside, parts(options)).with_facts(FACTS), slice, hour)
+    series::chart(&mix_look(options), &mix_lines(options, beside), slice, hour)
 }
 
 fn mix_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    series::step(&mix_look(options), &Lines::parts(options, beside, parts(options)).with_facts(FACTS), slice, model, gains, hour)
+    series::step(&mix_look(options), &mix_lines(options, beside), slice, model, gains, hour)
 }
 
 pub static MIX: View = View {

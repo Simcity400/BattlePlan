@@ -73,6 +73,7 @@ fn race(options: &Options, state: &State, population: &Population, beside: &Besi
         format: Some(format(options)),
         label: Some(Arc::from(label(first))),
         facts: vec![Arc::from(HELD_STATES)],
+        sample: Some(&crate::occupation_trend::STATE_COUNT),
         ..views::common::countries(measure, options)
     };
     widget_models::bars::project_population(&views::common::followed(bind, options, beside), &filtered, population, hour).map_err(views::not_built)

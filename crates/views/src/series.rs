@@ -636,6 +636,7 @@ pub struct Lines {
     keys: Keys,
     overlay: Option<Overlay>,
     facts: &'static [Fact],
+    sample: Option<&'static widget_data::tooltip::SampleCount>,
     world: Option<u64>,
     named: Option<&'static Named>,
     family: Option<Arc<Family>>,
@@ -729,22 +730,10 @@ impl Lines {
         Lines {
             labels: Labels::of(beside),
             chart: crate::chart::Asked::of(options),
-            balance: false,
             top: options.count(TOP.name),
             follow: options.country(FOLLOW.name).map(Arc::from),
             chosen: options.countries(COUNTRIES.name).to_vec(),
-            keys: Keys::Countries,
-            overlay: None,
-            facts: &[],
-            world: None,
-            named: None,
-            family: None,
-            empty: None,
-            other: None,
-            point: None,
-            band: None,
-            breakdown: None,
-            owner_paint: None,
+            ..Lines::default()
         }
     }
 
@@ -766,6 +755,10 @@ impl Lines {
 
     pub fn with_facts(self, facts: &'static [Fact]) -> Lines {
         Lines { facts, ..self }
+    }
+
+    pub fn with_sample(self, facts: &'static [Fact], count: &'static widget_data::tooltip::SampleCount) -> Lines {
+        Lines { facts, sample: Some(count), ..self }
     }
 
     pub fn with_world_facts(self, slot: u64, facts: &'static [Fact]) -> Lines {
@@ -939,7 +932,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, balance: false, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Each { parts, names, countries }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
+        Lines { labels, keys: Keys::Each { parts, names, countries }, family, ..Lines::default() }
     }
 
     fn family_of(beside: &Beside<'_>, parts: &Parts) -> Option<Arc<Family>> {
@@ -963,7 +956,7 @@ impl Lines {
         };
         let names = parts.names.labels(beside).unwrap_or_default();
         let family = Self::family_of(beside, parts);
-        Lines { labels, balance: false, chart: crate::chart::Asked::default(), top: None, follow: None, chosen: Vec::new(), keys: Keys::Parts { parts, names, subject, lone }, overlay: None, facts: &[], world: None, named: None, family, empty: None, other: None, point: None, band: None, breakdown: None, owner_paint: None }
+        Lines { labels, keys: Keys::Parts { parts, names, subject, lone }, family, ..Lines::default() }
     }
 
     fn check(&self) -> Result<(), crate::Blocked> {
@@ -2334,6 +2327,9 @@ fn charted(asked: &Asked<'_>, opened: &Opened, mut closed: Closed<'_>) -> Result
     }
     if lines.balance {
         b.balance();
+    }
+    if let Some(count) = lines.sample {
+        b.sample(count);
     }
     match axis {
         Axis::Fitted => {}

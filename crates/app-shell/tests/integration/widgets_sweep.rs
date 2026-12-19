@@ -228,6 +228,35 @@ fn every_time_chart_accepts_its_legend_selection() {
 }
 
 #[test]
+fn trend_hover_keeps_equal_state_counts_with_their_own_percentages() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::Paint;
+    use widget_core::tooltip::SampleCount;
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_time_chart::{ChartState, ChartTarget, TimeChart, TimeChartBuilder, Who};
+
+    let mut chart = TimeChartBuilder::lines(0, 1, "Average Resistance", Format::RecordedPercent(1));
+    chart.step().sample(&SampleCount { label: "States", singular: "state", plural: "states" });
+    let number = |n: i32| Value::known(Fixed::from(n));
+    for (name, percent, states) in [("A", 14, 3), ("B", 7, 3), ("C", 0, 1)] {
+        chart.line(name, Who::named(name, Paint::Series(0))).reading(0, number(percent)).fact("States", Format::Integer, [(0, number(states))]);
+    }
+    chart.line("D", Who::named("D", Paint::Series(1))).reading(0, number(5));
+    let model = chart.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 320.0, 240.0);
+    let layout = TimeChart::layout(&model, None, &ChartState::default(), body, &cx, None);
+    let rows = widget_time_chart::tooltip(&model, &layout, &ChartTarget::Hour(0)).unwrap().lines();
+    assert_eq!(rows.len(), 4);
+    for (name, expected) in [("A", "3 states · 14%"), ("B", "3 states · 7%"), ("C", "1 state · 0%"), ("D", "5%")] {
+        assert_eq!(rows.iter().find(|row| row.label == name).unwrap().value.printed().0, expected);
+    }
+}
+
+#[test]
 fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
     use app_shell::catalogue;
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};

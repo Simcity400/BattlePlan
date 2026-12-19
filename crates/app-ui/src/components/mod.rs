@@ -1408,7 +1408,11 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
         _ => None,
     };
     let mut columns = [0.0_f32; 2];
+    let mut reading_width = 0.0_f32;
     for row in &lines {
+        if let TipValue::WithCount { figure, .. } = &row.value {
+            reading_width = reading_width.max(natural(figure, c.tooltip_value_font));
+        }
         if let TipValue::Comparison { heads, values, .. } = &row.value {
             for (i, width) in columns.iter_mut().enumerate() {
                 *width = width.max(natural(&heads[i], TypeRole::Label)).max(natural(&values[i], c.tooltip_value_font));
@@ -1629,7 +1633,10 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                             return;
                         }
                         let room = (inner - lead).max(0.0);
-                        let value = natural(&text, value_role);
+                        let value = match &row.value {
+                            TipValue::WithCount { count, .. } => spaced(&[natural(count, c.tooltip_font), natural("·", c.tooltip_font), reading_width], c.tooltip_mark_gap),
+                            _ => natural(&text, value_role),
+                        };
                         let hour = tip.row_hour(row).map(widget_core::date::format_date_time);
                         let crowded = label + value > room - c.tooltip_value_gap;
                         let first_word = row.label.split_whitespace().next().map_or(0.0, |word| natural(word, role));
@@ -1667,6 +1674,16 @@ pub fn tooltip(ctx: &egui::Context, kit: &Kit, id: egui::Id, tip: &Tooltip, anch
                                 m.row(c.tooltip_mark_gap, |m| {
                                     value_art(m, icon);
                                     m.text(&text, value_role, value_ink);
+                                });
+                            } else if let TipValue::WithCount { count, figure } = &row.value {
+                                m.row(c.tooltip_mark_gap, |m| {
+                                    m.text(count, c.tooltip_font, c.overlay_quiet_ink);
+                                    m.text("·", c.tooltip_font, c.overlay_quiet_ink);
+                                    m.boxed(taffy::Style {
+                                        size: taffy::Size { width: taffy::prelude::length(reading_width), height: taffy::prelude::auto() },
+                                        align_items: taffy::AlignItems::FLEX_END,
+                                        ..crate::menu::build::column(0.0)
+                                    }, |m| m.text(figure, value_role, value_ink));
                                 });
                             } else if counts {
                                 value_text(m, value_role, value_ink, 1);

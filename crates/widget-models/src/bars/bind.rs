@@ -53,6 +53,7 @@ pub struct Bind {
     pub only: Option<Vec<RowKey>>,
     pub detail: Option<Arc<str>>,
     pub facts: Vec<Arc<str>>,
+    pub sample: Option<&'static widget_data::tooltip::SampleCount>,
     pub readout: Option<Arc<str>>,
     pub readout_note: Option<Arc<str>>,
     pub readout_header: Option<Arc<str>>,
@@ -95,6 +96,7 @@ impl Bind {
             only: None,
             detail: None,
             facts: Vec::new(),
+            sample: None,
             readout: None,
             readout_note: None,
             readout_header: None,
@@ -712,6 +714,7 @@ pub fn project_population(bind: &Bind, table: &Table, population: &Population, h
         }
     }
     let mut model = builder.finish().map_err(BindError::Build)?;
+    model.spec.0.sample = bind.sample;
     // The bound table is already filtered before ranking.
     model.spec.0.hidden = Arc::from(bind.hidden.as_slice());
     model.spec.0.top = bind.top.filter(|&t| t > 0 && bind.only.is_none());

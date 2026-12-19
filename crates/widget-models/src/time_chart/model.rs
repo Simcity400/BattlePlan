@@ -101,6 +101,7 @@ pub struct ChartSpec {
     pub bands: Vec<RangeBand>,
     pub thresholds: Vec<Threshold>,
     pub facts: Vec<FactSpec>,
+    pub sample: Option<&'static widget_data::tooltip::SampleCount>,
     pub months: Option<Months>,
     pub ruled: bool,
     pub soft: bool,
@@ -1355,6 +1356,7 @@ impl TimeChartBuilder {
                 bands: Vec::new(),
                 thresholds: Vec::new(),
                 facts: Vec::new(),
+                sample: None,
                 months: None,
                 ruled: false,
                 soft: false,
@@ -1422,6 +1424,11 @@ impl TimeChartBuilder {
 
     pub fn balance(&mut self) -> &mut Self {
         self.spec.balance = true;
+        self
+    }
+
+    pub fn sample(&mut self, count: &'static widget_data::tooltip::SampleCount) -> &mut Self {
+        self.spec.sample = Some(count);
         self
     }
 

@@ -192,7 +192,7 @@ pub(super) fn labels_of(state: Result<Arc<State>, String>) -> Labels {
 pub(super) fn text_of_tip(value: &TipValue) -> String {
     match value {
         TipValue::Figure(text) | TipValue::Text(text) => text.clone(),
-        TipValue::List(_) | TipValue::Pair(_) | TipValue::Comparison { .. } => value.printed().0,
+        TipValue::List(_) | TipValue::Pair(_) | TipValue::Comparison { .. } | TipValue::WithCount { .. } => value.printed().0,
         TipValue::NotRecorded | TipValue::NotApplicable | TipValue::Pending => crate::missing::BLANK_VALUE.to_owned(),
     }
 }

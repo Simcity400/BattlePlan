@@ -261,7 +261,17 @@ pub fn tooltip(model: &BarsModel, l: &BarsLayout, target: &BarTarget) -> Option<
     if model.spec.0.balance && let Some(first) = details.next() {
         rows.push(TipRow { divider: true, ..first });
     }
-    rows.extend(details);
+    for detail in details {
+        if let Some(count) = model.spec.0.sample
+            && rows.iter_mut().any(|row| {
+                matches!(row.of.as_ref().map(|of| of.field), Some(facts::VALUE | facts::LEFT | facts::RIGHT))
+                    && count.attach(row, &detail)
+            })
+        {
+            continue;
+        }
+        rows.push(detail);
+    }
     let name = match (&facts.shape, target) {
         (facts::Shape::Split { theirs: Some((name, _)), .. }, BarTarget::Opponent(..)) => *name,
         _ => facts.name,

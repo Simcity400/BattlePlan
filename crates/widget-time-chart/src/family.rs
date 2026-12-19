@@ -719,13 +719,25 @@ fn hovered_tooltip(model: &TimeChartModel, l: &ChartLayout, h: i32, exact: Optio
             rows.push(TipRow::of(TOTAL, &formatted(&total, model)).unit(model.spec().unit.as_deref()).strong());
             rows.extend(wide.iter().cloned());
         }
+        let add_facts = |rows: &mut Vec<TipRow>, key: Option<&RowKey>| {
+            let source = exact_read.filter(|read| key.is_none_or(|k| read.has_line(k))).map_or(model, |read| &**read);
+            // A series count belongs only to that series. A chart-wide count is shared by the measures.
+            let start = if key.is_some() { rows.len() - 1 } else { 0 };
+            let readings = start..rows.len();
+            for detail in fact_rows(source, key.map_or("", RowKey::as_str), h, key.is_some()) {
+                if model.spec().sample.is_some_and(|count| rows[readings.clone()].iter_mut().any(|row| count.attach(row, &detail))) {
+                    continue;
+                }
+                rows.push(detail);
+            }
+        };
         for ((key, _), row) in said.iter().zip(lines) {
             let row = row.about(series_fact(key));
             rows.push(if !stacked && Some(*key) == on { row.strong() } else { row });
-            rows.extend(fact_rows(exact_read.filter(|read| read.has_line(key)).map_or(model, |read| &**read), key.as_str(), h, true));
+            add_facts(&mut rows, Some(key));
         }
         if !stacked {
-            rows.extend(fact_rows(exact_read.map_or(model, |read| &**read), "", h, false));
+            add_facts(&mut rows, None);
         }
         let tip = Tooltip::new(model.spec().measure.to_string(), Some(read.unwrap_or(h)), rows, Rect::new(px, l.plot.y0, px + 1.0, l.plot.y1));
         Tooltip { title_seen: true, ..tip }.beyond(&labelled)
