@@ -1,17 +1,17 @@
-
+use crate::{cair_base, cair_wing, cstrategic_air, cstrategic_air_manager};
+pub use engine_native::game_score_country::read_slot_zero;
+use engine_native::game_score_country::{field, vtable};
+use engine_native::{ccountry, cfleet};
 use engine_native_memory::{
     Memory,
+    country_identity::Country,
     cpdx_array::Array,
     memory::{RecordField, RecordLayout, RecordSources},
     read,
-    walk::Outcome,
+    walk::{Buffer, Outcome},
 };
-use crate::{cair_base, cair_wing, cstrategic_air, cstrategic_air_manager};
-use engine_native_parts::cair_wing_pool;
-use engine_native::{ccountry, cfleet};
+use engine_native_parts::{cair_base_layout, cair_wing_pool};
 use engine_sites::Rva;
-pub use engine_native::game_score_country::read_slot_zero;
-use engine_native::game_score_country::{field, vtable};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AirState {
@@ -127,64 +127,20 @@ fn walk_country_inputs_buffer(
                     .ok_or("game score country demand overflow")?;
                 continue;
             };
-            let army_count = field(
+            let (row, required) = read_country(
                 memory,
-                country.pointer,
-                ccountry::DIVISIONS_COUNT,
-                "game score army roster count unreadable",
+                Layout::Windows(base),
+                country,
+                fleets.suffix(fleet_len),
             );
-            let land_count = field(
-                memory,
-                country.pointer,
-                ccountry::CONTROLLED_PROVINCES_COUNT,
-                "game score controlled province count unreadable",
-            );
-            let start = fleet_len;
-            let navy_count = (|| {
-                let roster = country
-                    .pointer
-                    .checked_add(ccountry::FLEETS)
-                    .and_then(|at| Array::read(memory, at, 8))
-                    .ok_or("game score fleet roster unreadable or invalid")?;
-                fleet_required = fleet_required
-                    .checked_add(roster.count as usize)
-                    .ok_or("game score fleet demand overflow")?;
-                if !fleets.ensure(
-                    fleet_len
-                        .checked_add(roster.count as usize)
-                        .ok_or("game score fleet demand overflow")?,
-                )? {
-                    return Err("game score fleet witness arena exhausted");
-                }
-                let mut sum = 0_i32;
-                let mut failure = None;
-                let mut first = 0;
-                while first < roster.count {
-                    let count = ((roster.count - first) as usize).min(FLEET_BATCH);
-                    let rows = &mut fleets[fleet_len..fleet_len + count];
-                    read_fleet_batch(memory, base, roster, first, rows);
-                    for row in rows.iter() {
-                        match row.task_forces {
-                            Ok(count) => sum = sum.wrapping_add(count),
-                            Err(error) => {
-                                failure.get_or_insert(error);
-                            }
-                        }
-                    }
-                    fleet_len += count;
-                    first += count as u32;
-                }
-                failure.map_or(Ok(sum), Err)
-            })();
             *destination = CountryRow {
-                country: country.id,
-                canonical_slot: country.canonical_slot,
-                army_count,
-                navy_count,
-                land_count,
-                fleet_start: start,
-                fleet_len: fleet_len - start,
+                fleet_start: fleet_len,
+                ..row
             };
+            fleet_len += row.fleet_len;
+            fleet_required = fleet_required
+                .checked_add(required)
+                .ok_or("game score fleet demand overflow")?;
             country_len += 1;
         }
         Ok(if unread_rows == 0 {
@@ -204,6 +160,115 @@ fn walk_country_inputs_buffer(
         slot_zero_null,
         slot_zero_refusal,
     }
+}
+
+#[derive(Clone, Copy)]
+pub enum Layout {
+    Windows(usize),
+    Linux {
+        fleet_vtable: Option<usize>,
+        air_base_vtable: Option<usize>,
+        task_force_count: usize,
+    },
+}
+
+impl Layout {
+    fn fleet_vtable(self) -> Option<usize> {
+        match self {
+            Self::Windows(base) => engine_sites::at(base, cfleet::VTABLE_RVA),
+            Self::Linux { fleet_vtable, .. } => fleet_vtable,
+        }
+    }
+
+    fn air_base_vtable(self) -> Option<usize> {
+        match self {
+            Self::Windows(base) => engine_sites::at(base, cair_base_layout::VTABLE_RVA),
+            Self::Linux {
+                air_base_vtable, ..
+            } => air_base_vtable,
+        }
+    }
+
+    fn task_force_count(self) -> usize {
+        match self {
+            Self::Windows(_) => cfleet::TASK_FORCE_COUNT,
+            Self::Linux {
+                task_force_count, ..
+            } => task_force_count,
+        }
+    }
+
+    fn check_handle(self, handle: u64, kind: u32, null: &'static str) -> Result<(), &'static str> {
+        if handle == 0 {
+            return Err(null);
+        }
+        if matches!(self, Self::Linux { .. }) && (handle as u32 != kind || handle >> 32 == 0) {
+            return Err("invalid referenced native game object");
+        }
+        Ok(())
+    }
+}
+
+pub fn read_country(
+    memory: &impl Memory,
+    layout: Layout,
+    country: Country,
+    mut fleets: Buffer<'_, FleetCount>,
+) -> (CountryRow, usize) {
+    let army_count = field(
+        memory,
+        country.pointer,
+        ccountry::DIVISIONS_COUNT,
+        "game score army roster count unreadable",
+    );
+    let land_count = field(
+        memory,
+        country.pointer,
+        ccountry::CONTROLLED_PROVINCES_COUNT,
+        "game score controlled province count unreadable",
+    );
+    let mut fleet_len = 0;
+    let mut required = 0;
+    let navy_count = (|| {
+        let roster = country
+            .pointer
+            .checked_add(ccountry::FLEETS)
+            .and_then(|at| Array::read(memory, at, 8))
+            .ok_or("game score fleet roster unreadable or invalid")?;
+        required = roster.count as usize;
+        if !fleets.ensure(required)? {
+            return Err("game score fleet witness arena exhausted");
+        }
+        let mut sum = 0_i32;
+        let mut failure = None;
+        let mut first = 0;
+        while first < roster.count {
+            let count = ((roster.count - first) as usize).min(FLEET_BATCH);
+            let rows = &mut fleets[fleet_len..fleet_len + count];
+            read_fleet_batch(memory, layout, roster, first, rows);
+            for row in rows.iter() {
+                match row.task_forces {
+                    Ok(count) => sum = sum.wrapping_add(count),
+                    Err(error) => {
+                        failure.get_or_insert(error);
+                    }
+                }
+            }
+            fleet_len += count;
+            first += count as u32;
+        }
+        failure.map_or(Ok(sum), Err)
+    })();
+    let row = CountryRow {
+        country: country.id,
+        canonical_slot: country.canonical_slot,
+        army_count,
+        navy_count,
+        land_count,
+        fleet_start: 0,
+        fleet_len,
+    };
+    (row, required)
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -437,24 +502,25 @@ pub fn arena_demand(
 }
 
 const FLEET_BATCH: usize = 64;
-const FLEET_FIELDS: [RecordField; 2] = [
-    RecordField {
-        source_offset: 0,
-        destination_offset: 0,
-        len: 16,
-    },
-    RecordField {
-        source_offset: cfleet::TASK_FORCE_COUNT,
-        destination_offset: 16,
-        len: 4,
-    },
-];
-const FLEET_LAYOUT: RecordLayout<'static> =
-    RecordLayout::new(&FLEET_FIELDS, 20).expect("valid fleet layout");
+
+fn fleet_fields(task_force_count: usize) -> [RecordField; 2] {
+    [
+        RecordField {
+            source_offset: 0,
+            destination_offset: 0,
+            len: 16,
+        },
+        RecordField {
+            source_offset: task_force_count,
+            destination_offset: 16,
+            len: 4,
+        },
+    ]
+}
 
 fn read_fleet_batch(
     memory: &impl Memory,
-    base: usize,
+    layout: Layout,
     roster: Array,
     first: u32,
     output: &mut [FleetCount],
@@ -465,9 +531,9 @@ fn read_fleet_batch(
     };
     let count = output.len();
     let mut raw = [0_u8; FLEET_BATCH * 8];
-    let pointers_read = roster
-        .element(first, 8)
-        .is_some_and(|at| engine_native_memory::memory::read_slice(memory, at, &mut raw[..count * 8]));
+    let pointers_read = roster.element(first, 8).is_some_and(|at| {
+        engine_native_memory::memory::read_slice(memory, at, &mut raw[..count * 8])
+    });
     if !pointers_read {
         for (index, row) in output.iter_mut().enumerate() {
             *row = roster
@@ -475,7 +541,7 @@ fn read_fleet_batch(
                 .and_then(|at| read::<u64>(memory, at))
                 .and_then(|pointer| usize::try_from(pointer).ok())
                 .ok_or("game score fleet pointer unreadable")
-                .and_then(|pointer| read_fleet_count(memory, base, pointer))
+                .and_then(|pointer| fleet_count(memory, layout, pointer))
                 .unwrap_or_else(failed);
         }
         return;
@@ -484,23 +550,25 @@ fn read_fleet_batch(
     for (pointer, word) in pointers.iter_mut().zip(raw[..count * 8].chunks_exact(8)) {
         *pointer = u64::from_le_bytes(word.try_into().unwrap()) as usize;
     }
+    let fields = fleet_fields(layout.task_force_count());
+    let record_layout = RecordLayout::new(&fields, 20).expect("valid fleet layout");
     let mut records = [0_u8; FLEET_BATCH * 20];
     let mut gathered = [false; FLEET_BATCH];
     let mut start = 0;
     while start < count {
         let copied = memory.copy_records(
             RecordSources::Pointers(&pointers[start..count]),
-            &FLEET_LAYOUT,
+            &record_layout,
             &mut records[start * 20..count * 20],
         );
-        let whole = copied / FLEET_FIELDS.len();
+        let whole = copied / fields.len();
         gathered[start..start + whole].fill(true);
         start += whole + 1;
     }
-    let expected = engine_sites::at(base, cfleet::VTABLE_RVA);
+    let expected = layout.fleet_vtable();
     for (index, row) in output.iter_mut().enumerate() {
         if !gathered[index] || pointers[index] == 0 {
-            *row = read_fleet_count(memory, base, pointers[index]).unwrap_or_else(failed);
+            *row = fleet_count(memory, layout, pointers[index]).unwrap_or_else(failed);
             continue;
         }
         let record = &records[index * 20..index * 20 + 20];
@@ -509,8 +577,12 @@ fn read_fleet_batch(
             continue;
         }
         let fleet = u64::from_le_bytes(record[8..16].try_into().unwrap());
-        if fleet == 0 {
-            *row = failed("game score fleet handle is null");
+        if let Err(reason) = layout.check_handle(
+            fleet,
+            cfleet::HANDLE_TYPE,
+            "game score fleet handle is null",
+        ) {
+            *row = failed(reason);
             continue;
         }
         *row = FleetCount {
@@ -525,26 +597,35 @@ pub fn read_fleet_count(
     base: usize,
     pointer: usize,
 ) -> Result<FleetCount, &'static str> {
+    fleet_count(memory, Layout::Windows(base), pointer)
+}
+
+fn fleet_count(
+    memory: &impl Memory,
+    layout: Layout,
+    pointer: usize,
+) -> Result<FleetCount, &'static str> {
     if pointer == 0 {
         return Err("game score fleet pointer is null");
     }
     let identity =
         read::<[u8; 16]>(memory, pointer).ok_or("game score fleet identity unreadable")?;
-    if engine_sites::at(base, cfleet::VTABLE_RVA)
-        != Some(u64::from_le_bytes(identity[..8].try_into().unwrap()) as usize)
+    if layout.fleet_vtable() != Some(u64::from_le_bytes(identity[..8].try_into().unwrap()) as usize)
     {
         return Err("game score fleet vtable mismatch");
     }
     let fleet = u64::from_le_bytes(identity[8..].try_into().unwrap());
-    if fleet == 0 {
-        return Err("game score fleet handle is null");
-    }
+    layout.check_handle(
+        fleet,
+        cfleet::HANDLE_TYPE,
+        "game score fleet handle is null",
+    )?;
     Ok(FleetCount {
         fleet,
         task_forces: field(
             memory,
             pointer,
-            cfleet::TASK_FORCE_COUNT,
+            layout.task_force_count(),
             "game score task force count unreadable",
         ),
     })
@@ -578,18 +659,29 @@ pub fn read_first_sites_buffer(
     base: usize,
     canonical_slot: u32,
     entry: Option<usize>,
-    mut output: engine_native_memory::walk::Buffer<'_, AirSite>,
+    output: Buffer<'_, AirSite>,
 ) -> AirRead {
-    let Some(entry) = entry else {
-        return AirRead {
-            state: AirState::Absent,
-            error: "",
-            len: 0,
-            required: 0,
-        };
-    };
+    read_first_sites(
+        memory,
+        Layout::Windows(base),
+        canonical_slot,
+        Ok(entry),
+        output,
+    )
+}
+
+pub fn read_first_sites(
+    memory: &impl Memory,
+    layout: Layout,
+    canonical_slot: u32,
+    entry: Result<Option<usize>, &'static str>,
+    mut output: Buffer<'_, AirSite>,
+) -> AirRead {
     let mut required = 0;
     let result = (|| {
+        let Some(entry) = entry? else {
+            return Ok(AirState::Absent);
+        };
         let sites = entry
             .checked_add(cstrategic_air::FIRST_AIR_SITES)
             .and_then(|at| Array::read(memory, at, 8))
@@ -604,7 +696,7 @@ pub fn read_first_sites_buffer(
             let count = ((sites.count - first) as usize).min(SITE_BATCH);
             read_site_batch(
                 memory,
-                base,
+                layout,
                 canonical_slot,
                 sites,
                 first,
@@ -612,13 +704,13 @@ pub fn read_first_sites_buffer(
             );
             first += count as u32;
         }
-        Ok(required)
+        Ok(AirState::Present)
     })();
     match result {
-        Ok(len) => AirRead {
-            state: AirState::Present,
+        Ok(state) => AirRead {
+            state,
             error: "",
-            len,
+            len: required,
             required,
         },
         Err(error) => AirRead {
@@ -655,7 +747,7 @@ const ACCESS_LAYOUT: RecordLayout<'static> =
 
 fn read_site_batch(
     memory: &impl Memory,
-    base: usize,
+    layout: Layout,
     canonical_slot: u32,
     sites: Array,
     first: u32,
@@ -667,7 +759,7 @@ fn read_site_batch(
             .and_then(|at| read::<u64>(memory, at))
             .and_then(|pointer| usize::try_from(pointer).ok())
             .ok_or("game score air-site pointer unreadable")
-            .and_then(|pointer| read_air_site(memory, base, canonical_slot, pointer))
+            .and_then(|pointer| air_site(memory, layout, canonical_slot, pointer))
             .unwrap_or_else(|error| AirSite {
                 base: 0,
                 access: Err(error),
@@ -675,9 +767,9 @@ fn read_site_batch(
     };
     let count = output.len();
     let mut raw = [0_u8; SITE_BATCH * 8];
-    let pointers_read = sites
-        .element(first, 8)
-        .is_some_and(|at| engine_native_memory::memory::read_slice(memory, at, &mut raw[..count * 8]));
+    let pointers_read = sites.element(first, 8).is_some_and(|at| {
+        engine_native_memory::memory::read_slice(memory, at, &mut raw[..count * 8])
+    });
     if !pointers_read {
         for (index, site) in output.iter_mut().enumerate() {
             *site = alone(first + index as u32);
@@ -701,19 +793,18 @@ fn read_site_batch(
         gathered[start..start + whole].fill(true);
         start += whole + 1;
     }
-    let expected = engine_sites::at(base, engine_native_parts::cair_base_layout::VTABLE_RVA);
+    let expected = layout.air_base_vtable();
     let mut access_rows = [0_usize; SITE_BATCH];
     let mut access_at = [0_usize; SITE_BATCH];
     let mut accesses = 0;
     for (index, site) in output.iter_mut().enumerate() {
         let pointer = pointers[index];
         if !gathered[index] || pointer == 0 {
-            *site = read_air_site(memory, base, canonical_slot, pointer).unwrap_or_else(|error| {
-                AirSite {
+            *site =
+                air_site(memory, layout, canonical_slot, pointer).unwrap_or_else(|error| AirSite {
                     base: 0,
                     access: Err(error),
-                }
-            });
+                });
             continue;
         }
         let record = &records[index * 32..index * 32 + 32];
@@ -726,10 +817,14 @@ fn read_site_batch(
             continue;
         }
         let handle = word(8);
-        if handle == 0 {
+        if let Err(reason) = layout.check_handle(
+            handle,
+            cair_base_layout::TYPE,
+            "game score air-site handle is null",
+        ) {
             *site = AirSite {
                 base: 0,
-                access: Err("game score air-site handle is null"),
+                access: Err(reason),
             };
             continue;
         }
@@ -795,20 +890,31 @@ pub fn read_air_site(
     canonical_slot: u32,
     pointer: usize,
 ) -> Result<AirSite, &'static str> {
+    air_site(memory, Layout::Windows(base), canonical_slot, pointer)
+}
+
+fn air_site(
+    memory: &impl Memory,
+    layout: Layout,
+    canonical_slot: u32,
+    pointer: usize,
+) -> Result<AirSite, &'static str> {
     if pointer == 0 {
         return Err("game score air-site pointer is null");
     }
     let identity =
         read::<[u8; 16]>(memory, pointer).ok_or("game score air-site identity unreadable")?;
-    if engine_sites::at(base, engine_native_parts::cair_base_layout::VTABLE_RVA)
+    if layout.air_base_vtable()
         != Some(u64::from_le_bytes(identity[..8].try_into().unwrap()) as usize)
     {
         return Err("game score air-site vtable mismatch");
     }
     let handle = u64::from_le_bytes(identity[8..].try_into().unwrap());
-    if handle == 0 {
-        return Err("game score air-site handle is null");
-    }
+    layout.check_handle(
+        handle,
+        cair_base_layout::TYPE,
+        "game score air-site handle is null",
+    )?;
     let access = (|| {
         let count = field::<i32>(
             memory,
@@ -871,14 +977,8 @@ pub fn read_wing(memory: &impl Memory, pointer: usize, row: &cair_wing::ScoreLea
                 .map(|_| default_stat)
                 .ok_or("air wing mission stat address overflow")
         } else {
-            u32::try_from(index)
-                .map_err(|_| cair_wing::MissionStatError::IndexNegative.reason())
-                .and_then(|idx| {
-                    Array::from_header(header, cair_wing::mission_stat_stride())
-                        .ok_or(cair_wing::MissionStatError::HeaderInvalid.reason())?
-                        .element(idx, cair_wing::mission_stat_stride())
-                        .ok_or(cair_wing::MissionStatError::IndexOutsideArray.reason())
-                })
+            engine_native::air_wing_mission_stats::mission_stat_entry(header, index)
+                .map_err(cair_wing::MissionStatError::reason)
                 .and_then(|record| {
                     field(
                         memory,

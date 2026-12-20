@@ -1,38 +1,6 @@
 use super::*;
+use replay_data::economy::market_events::{contract_total, increments};
 
-fn increments(
-    previous: &MarketPool,
-    current: &MarketPool,
-    event: MarketEventRow,
-    kind: u8,
-    output: &mut Vec<MarketEventRow>,
-) {
-    let mut values = BTreeMap::<u64, (i64, i64)>::new();
-    for item in &previous.items {
-        values.entry(item.variant).or_default().0 = item.amount_raw;
-    }
-    for item in &current.items {
-        values.entry(item.variant).or_default().1 = item.amount_raw;
-    }
-    for (variant, (before, total)) in values {
-        let amount_raw = total.wrapping_sub(before);
-        if amount_raw != 0 {
-            output.push(MarketEventRow {
-                kind,
-                variant,
-                amount_raw,
-                total_raw: total,
-                lost_total_raw: if kind == LOST { total } else { 0 },
-                mode: 0,
-                ordinal: 0,
-                auxiliary_raw: 0,
-                date: 0,
-                flags: DERIVED_TOTAL,
-                ..event
-            });
-        }
-    }
-}
 pub(super) fn delivery_unavailable(
     state: &mut State,
     event: MarketEventRow,
@@ -106,36 +74,6 @@ fn agreement_totals(
     held.row.delivered = delivered.into();
     held.row.sunk = sunk.into();
     state.changed_agreements.insert(key);
-}
-fn contract_total(equipment: &MarketPool, progress: i64, cost: i64) -> MarketPool {
-    use replay_data::fixed_point::{fixed5_to_q15, q15_to_fixed5};
-    let progress = fixed5_to_q15(progress);
-    let cost = fixed5_to_q15(cost);
-    let mut items = Vec::with_capacity(equipment.items.len());
-    for item in &equipment.items {
-        if item.amount_raw == 0 && progress != cost {
-            continue;
-        }
-        let amount = if progress == cost {
-            item.amount_raw
-        } else if cost == 0 {
-            0
-        } else {
-            let product = fixed5_to_q15(item.amount_raw).wrapping_mul(progress) & !0x7fff;
-            q15_to_fixed5((i128::from(product) / i128::from(cost)) as i64)
-        };
-        if amount == 0 && progress != cost {
-            continue;
-        }
-        items.push(MarketEquipment {
-            variant: item.variant,
-            amount_raw: i64::from((amount / 100_000) as i32) * 100_000,
-        });
-    }
-    MarketPool {
-        allow_zero: progress == cost && equipment.allow_zero,
-        items,
-    }
 }
 pub(super) fn read_cost(
     memory: &impl Memory,
@@ -232,19 +170,16 @@ pub(super) fn read_contract_total(
         pointer,
         engine_production::cpurchase_contract::EQUIPMENT_PROGRESS,
     )?;
-    let completed: i32 = scalar(
+    let completed = scalar(
         memory,
         pointer,
         engine_production::cpurchase_contract::COMPLETED,
     )?;
-    if progress == 0 && completed == 0 {
-        return Ok((
-            MarketPool::default(),
-            read_cost(memory, base, pointer, row)?,
-        ));
-    }
     let cost = read_cost(memory, base, pointer, row)?;
-    Ok((contract_total(&row.equipment, progress, cost), cost))
+    Ok((
+        contract_total(&row.equipment, progress, completed, cost),
+        cost,
+    ))
 }
 fn finish_contract(
     state: &mut State,
@@ -273,19 +208,12 @@ fn finish_contract(
         if event.occurrence < held.cutoff {
             return;
         }
-        let next = if progress == 0 && event.ordinal == 0 {
-            MarketPool::default()
+        let cost = if event.flags & 1 != 0 {
+            cost
         } else {
-            contract_total(
-                &held.row.equipment,
-                progress,
-                if event.flags & 1 != 0 {
-                    cost
-                } else {
-                    held.cost
-                },
-            )
+            held.cost
         };
+        let next = contract_total(&held.row.equipment, progress, event.ordinal, cost);
         increments(&held.delivered, &next, event, CONTRACT_DELIVERED, output);
         held.delivered = next;
     }
@@ -763,7 +691,9 @@ mod tests {
                 },
             ],
         };
-        let half = contract_total(&equipment, 500_000, 1_000_000);
+        assert_eq!(contract_total(&equipment, 0, 0, 0), MarketPool::default());
+        assert_eq!(contract_total(&equipment, 0, 1, 0), equipment);
+        let half = contract_total(&equipment, 500_000, 1, 1_000_000);
         assert_eq!(
             half.items
                 .iter()
@@ -771,7 +701,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [100_000, 300_000]
         );
-        let all = contract_total(&equipment, 1_000_000, 1_000_000);
+        let all = contract_total(&equipment, 1_000_000, 2, 1_000_000);
         assert_eq!(all, equipment);
         let mut increments_out = Vec::new();
         increments(

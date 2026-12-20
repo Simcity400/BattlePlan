@@ -222,8 +222,19 @@ pub fn merge_armies(
     argument: usize,
     output: &mut [usize],
 ) -> Result<(usize, usize), &'static str> {
+    merge_armies_with(memory, argument, output, |army| {
+        army_identity(memory, base, army)
+    })
+}
+
+pub fn merge_armies_with(
+    memory: &impl Memory,
+    argument: usize,
+    output: &mut [usize],
+    identity: impl Fn(usize) -> Result<u64, &'static str>,
+) -> Result<(usize, usize), &'static str> {
     let survivor = pointer(memory, argument, 0)?;
-    army_identity(memory, base, survivor)?;
+    identity(survivor)?;
     let location = pointer(memory, survivor, engine_native::cunit::LOCATION)?;
     let (array_address, array) = merge_inputs(memory, argument)?;
     let first = output.first_mut().ok_or("merge army scratch too short")?;
@@ -241,7 +252,7 @@ pub fn merge_armies(
         )
         .map_err(|_| "merge input army pointer overflow")?;
         if pointer(memory, army, engine_native::cunit::LOCATION)? == location {
-            army_identity(memory, base, army)?;
+            identity(army)?;
             *output.get_mut(len).ok_or("merge army scratch too short")? = army;
             len += 1;
         }
@@ -281,6 +292,34 @@ pub fn canceled_delivery_pools(
     base: usize,
     army: usize,
     include_upgrades: bool,
+    visit: impl FnMut(usize) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    canceled_delivery_pools_with(
+        memory,
+        army,
+        include_upgrades,
+        RequestTables {
+            army: Rva(0x2a4bab0),
+            reinforcement: Rva(0x2a4b7f0),
+            upgrades: crate::carmy_upgrades_requests::VTABLE_RVA,
+        },
+        |key| engine_sites::at(base, key),
+        visit,
+    )
+}
+
+pub struct RequestTables {
+    pub army: Rva,
+    pub reinforcement: Rva,
+    pub upgrades: Rva,
+}
+
+pub fn canceled_delivery_pools_with(
+    memory: &impl Memory,
+    army: usize,
+    include_upgrades: bool,
+    tables: RequestTables,
+    locate: impl Fn(Rva) -> Option<usize>,
     mut visit: impl FnMut(usize) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let requests = pointer(memory, army, carmy::REQUESTS)?;
@@ -288,16 +327,16 @@ pub fn canceled_delivery_pools(
         return Ok(());
     }
     if field::<u64>(memory, requests, 0)?
-        != engine_sites::at(base, Rva(0x2a4bab0)).ok_or("merge requests vtable overflow")? as u64
+        != locate(tables.army).ok_or("merge requests vtable overflow")? as u64
         || pointer(memory, requests, 8)? != army
     {
         return Err("merge army requests identity mismatch");
     }
     for (offset, vtable, data, pool) in [
-        (0x10, Rva(0x2a4b7f0), 0x28, 0x38),
+        (0x10, tables.reinforcement, 0x28, 0x38),
         (
             crate::carmy_upgrades_requests::IN_ARMY_REQUESTS,
-            crate::carmy_upgrades_requests::VTABLE_RVA,
+            tables.upgrades,
             crate::carmy_upgrades_requests::DELIVERIES_DATA,
             crate::cupgrade_delivery::PRODUCED_EQUIPMENT_POOL,
         ),
@@ -309,7 +348,7 @@ pub fn canceled_delivery_pools(
             .checked_add(offset)
             .ok_or("merge requests child overflow")?;
         if field::<u64>(memory, child, 0)?
-            != engine_sites::at(base, vtable).ok_or("merge requests vtable overflow")? as u64
+            != locate(vtable).ok_or("merge requests vtable overflow")? as u64
             || pointer(memory, child, 0x20)? != army
         {
             return Err("merge delivery group identity mismatch");
@@ -710,27 +749,44 @@ pub fn pool(receiver: usize, site: SiteId) -> Result<usize, &'static str> {
 
 pub fn reserve_pool(manager: usize) -> Result<usize, &'static str> {
     manager
-        .checked_add(0x200)
+        .checked_add(engine_native::cproduction_status::STOCKPILE_POOL)
         .ok_or("destruction reserve pool address overflow")
 }
 
 pub fn reserve_owner(memory: &impl Memory, base: usize, pool: usize) -> Result<u32, &'static str> {
     use engine_native::{ccountry, cproduction_status};
+    reserve_owner_with(
+        memory,
+        pool,
+        engine_sites::at(base, cproduction_status::VTABLE_RVA),
+        engine_sites::at(base, ccountry::VTABLE_RVA),
+        ccountry::PRODUCTION_STATUS,
+    )
+}
+
+pub fn reserve_owner_with(
+    memory: &impl Memory,
+    pool: usize,
+    manager_table: Option<usize>,
+    country_table: Option<usize>,
+    production_status: usize,
+) -> Result<u32, &'static str> {
+    use engine_native::{ccountry, cproduction_status};
     let manager = pool
         .checked_sub(cproduction_status::STOCKPILE_POOL)
         .filter(|&manager| manager != 0)
         .ok_or("destruction reserve manager address invalid")?;
-    let expected_manager = engine_sites::at(base, cproduction_status::VTABLE_RVA)
-        .ok_or("destruction reserve manager vtable address overflow")?;
+    let expected_manager =
+        manager_table.ok_or("destruction reserve manager vtable address overflow")?;
     if field::<u64>(memory, manager, 0)? != expected_manager as u64 {
         return Err("destruction reserve manager identity mismatch");
     }
     let country = pointer(memory, manager, cproduction_status::COUNTRY)?;
-    let expected_country = engine_sites::at(base, ccountry::VTABLE_RVA)
-        .ok_or("destruction reserve country vtable address overflow")?;
+    let expected_country =
+        country_table.ok_or("destruction reserve country vtable address overflow")?;
     if country == 0
         || field::<u64>(memory, country, 0)? != expected_country as u64
-        || pointer(memory, country, ccountry::PRODUCTION_STATUS)? != manager
+        || pointer(memory, country, production_status)? != manager
     {
         return Err("destruction reserve country identity mismatch");
     }
@@ -805,16 +861,26 @@ pub fn variant_amount_with_demand(
     if cequipment_variant_pool::entries(memory, base, pool)? != array {
         return Err("destruction pool changed during variant read");
     }
-    let mut amount = 0i64;
-    for bytes in output.chunks_exact(equipment_entry::STRIDE) {
-        if u64::from_le_bytes(bytes[..8].try_into().unwrap()) == variant as u64 {
-            let quantity = i64::from_le_bytes(bytes[8..].try_into().unwrap());
-            amount = amount
-                .checked_add(quantity)
-                .ok_or("destruction variant quantity overflow")?;
-        }
+    let mut amount = 0;
+    for entry in output.as_chunks::<{ equipment_entry::STRIDE }>().0 {
+        amount = add_variant_quantity(amount, variant, entry)?;
     }
     Ok(amount)
+}
+
+pub fn add_variant_quantity(
+    amount: i64,
+    variant: usize,
+    entry: &[u8; equipment_entry::STRIDE],
+) -> Result<i64, &'static str> {
+    let pointer = &entry[equipment_entry::VARIANT..equipment_entry::AMOUNT];
+    if u64::from_le_bytes(pointer.try_into().unwrap()) != variant as u64 {
+        return Ok(amount);
+    }
+    let quantity = i64::from_le_bytes(entry[equipment_entry::AMOUNT..].try_into().unwrap());
+    amount
+        .checked_add(quantity)
+        .ok_or("destruction variant quantity overflow")
 }
 
 pub fn removals(

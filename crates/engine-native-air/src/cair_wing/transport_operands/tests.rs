@@ -179,10 +179,23 @@ fn generation_wrap_invalidates_prior_slots_and_matching_global_skips_duplicate_h
         1
     );
     scratch.generation = u32::MAX;
+    memory.dword(DATABASE + definition::DATABASE_VECTOR + 8, 3);
+    memory.dword(DATABASE + definition::DATABASE_VECTOR + 12, 3);
+    memory.qword(ENTRIES + 8, GLOBAL as u64);
+    memory.qword(ENTRIES + 16, DEFINITION as u64);
+    memory.dword(DEFINITION + definition::TOKEN, 901);
+    memory.dword(DEFINITION + definition::DATABASE_INDEX, 2);
     memory.dword(DEFINITION + definition::AIR_FLAGS, 0);
     row = Default::default();
-    Pass::new(0, 2, &mut scratch).capture(&memory, WING, POOL, &mut row);
-    assert_eq!(row.pool_subunit, Some(1));
+    Pass::new(0, 2, &mut scratch).capture_prefetched(
+        &memory,
+        WING,
+        POOL,
+        Some(DEFINITION),
+        None,
+        &mut row,
+    );
+    assert_eq!(row.pool_subunit, Some(2), "reload reused a definition address");
     assert_eq!(row.raid_reference, None);
     assert_eq!(scratch.generation, 1);
 }

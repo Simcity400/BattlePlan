@@ -54,7 +54,7 @@ pub(super) fn acquire(
 }
 
 #[test]
-fn daily_status_owned_ranges_carry_footer_and_xp_but_keep_ratio_hourly() {
+fn daily_status_owned_ranges_carry_the_footer_but_keep_xp_and_ratio_hourly() {
     let mut populated = Populated::new();
     let original = populated.census.unit_inputs().unwrap();
     let mut rows = original.seeds().to_vec();
@@ -119,10 +119,7 @@ fn daily_status_owned_ranges_carry_footer_and_xp_but_keep_ratio_hourly() {
                 &changes,
             );
         }
-        assert_eq!(
-            capture.attack.exercise_experience[0],
-            (hour != 2).then_some(i64::from(hour))
-        );
+        assert_eq!(capture.attack.experience[0], Some(i64::from(hour)));
         let owned = engine_allocation::shared(crate::division_census::UnitInputs::fixture(
             acquired_rows.to_vec(), outcome,
         )).unwrap();
@@ -142,7 +139,7 @@ fn daily_status_owned_ranges_carry_footer_and_xp_but_keep_ratio_hourly() {
             } else {
                 hour
             };
-            assert_eq!(row.experience, Recorded::Value(Some(i64::from(sample))));
+            assert_eq!(row.experience, Recorded::Value(Some(i64::from(hour))));
             let Recorded::Value(Some(ref footer)) = row.supply else {
                 panic!("owned footer");
             };

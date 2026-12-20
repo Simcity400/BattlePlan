@@ -7,6 +7,7 @@ use engine_events::event_window_sites as native;
 use engine_native_memory::{Memory, msvc_string::Descriptor};
 use replay_data::event_feed_rows::{
     EventPresentation, EventWindows, OfferedOption, VerdictEntry, WindowKind, WindowVerdict,
+    resolved_picture,
 };
 use replay_data::rows::Recorded;
 use std::cell::Cell;
@@ -48,27 +49,11 @@ impl Trace {
         if let Some(reason) = self.refused {
             return Err(reason);
         }
-        Ok(if !self.past_ai {
-            if hidden {
-                WindowVerdict::HiddenOrAiControlled
-            } else {
-                WindowVerdict::AiControlled
-            }
-        } else if !self.past_viewer {
-            WindowVerdict::NotViewingCountry
-        } else if self.sender_excluded {
-            WindowVerdict::SenderExcluded
-        } else if let Some(restricted) = self.player_restricted {
-            restricted
-        } else if !self.new_instance {
-            WindowVerdict::ExistingInstance
-        } else if !self.open_test {
-            return Err(SECTION_INCOMPLETE);
-        } else if !self.requested {
-            WindowVerdict::AlreadyOpen
-        } else {
-            WindowVerdict::Requested
-        })
+        WindowVerdict::control(self.past_ai, hidden)
+            .or_else(|| WindowVerdict::viewer(self.past_viewer, self.sender_excluded))
+            .or_else(|| WindowVerdict::player(self.player_restricted, self.new_instance))
+            .or_else(|| self.open_test.then(|| WindowVerdict::open(self.requested)))
+            .ok_or(SECTION_INCOMPLETE)
     }
 }
 
@@ -118,22 +103,22 @@ pub fn player_restriction(
     memory: &impl Memory,
     event: usize,
 ) -> Result<Option<WindowVerdict>, &'static str> {
-    if field::<u8>(memory, event, cevent::MAJOR)? == 0 {
-        return Ok(Some(WindowVerdict::PlayerRestrictedNotMajor));
-    }
-    let count = field::<i32>(memory, event, cevent::OPTION_COUNT)?;
-    let options = field::<u64>(memory, event, cevent::OPTIONS)? as usize;
-    for ordinal in 0..count.max(0) as usize {
-        let option = ordinal
-            .checked_mul(8)
-            .and_then(|offset| options.checked_add(offset))
-            .ok_or("event window option address overflow")?;
-        let option = field::<u64>(memory, option, 0)? as usize;
-        if field::<i32>(memory, option, cevent::OPTION_TRIGGER_COUNT)? != 0 {
-            return Ok(Some(WindowVerdict::PlayerRestrictedOptionTrigger));
+    let major = field::<u8>(memory, event, cevent::MAJOR)? != 0;
+    WindowVerdict::player_restriction(major, || {
+        let count = field::<i32>(memory, event, cevent::OPTION_COUNT)?;
+        let options = field::<u64>(memory, event, cevent::OPTIONS)? as usize;
+        for ordinal in 0..count.max(0) as usize {
+            let option = ordinal
+                .checked_mul(8)
+                .and_then(|offset| options.checked_add(offset))
+                .ok_or("event window option address overflow")?;
+            let option = field::<u64>(memory, option, 0)? as usize;
+            if field::<i32>(memory, option, cevent::OPTION_TRIGGER_COUNT)? != 0 {
+                return Ok(true);
+            }
         }
-    }
-    Ok(None)
+        Ok(false)
+    })
 }
 
 unsafe extern "system-unwind" fn verdict_tap(registers: &Registers, index: usize) {
@@ -333,14 +318,12 @@ unsafe extern "system-unwind" fn presentation_tap(registers: &Registers, index: 
         1 => {
             let processed = frame_string(registers, native::PICTURE_RESOLVED_FROM_FRAME)
                 .map_or(Recorded::NotRecorded, |at| copy_string(&memory, at));
-            let picture = match processed {
-                Recorded::Value(key) if !key.is_empty() => Recorded::Value(key),
-                Recorded::Value(_) => registers
+            let picture = resolved_picture(processed, || {
+                registers
                     .rsp()
                     .checked_add(native::PICTURE_KEY_FROM_STACK)
-                    .map_or(Recorded::NotRecorded, |at| copy_string(&memory, at)),
-                Recorded::NotRecorded => Recorded::NotRecorded,
-            };
+                    .map_or(Recorded::NotRecorded, |at| copy_string(&memory, at))
+            });
             assembling(registers.r14, |assembly| assembly.picture = Some(picture));
         }
         2 | 3 => {
@@ -383,15 +366,11 @@ unsafe extern "system-unwind" fn presentation_tap(registers: &Registers, index: 
 }
 
 fn kind_of(memory: &impl Memory, event: usize) -> Result<WindowKind, &'static str> {
-    Ok(if field::<u8>(memory, event, cevent::NEWS_CHROME)? != 0 {
-        WindowKind::News
-    } else if field::<u8>(memory, event, cevent::LEADER_CHROME)? != 0 {
-        WindowKind::Leader
-    } else if field::<u8>(memory, event, cevent::OPERATIVE_CHROME)? != 0 {
-        WindowKind::Operative
-    } else {
-        WindowKind::Normal
-    })
+    Ok(WindowKind::from_chrome(
+        field::<u8>(memory, event, cevent::NEWS_CHROME)? != 0,
+        field::<u8>(memory, event, cevent::LEADER_CHROME)? != 0,
+        field::<u8>(memory, event, cevent::OPERATIVE_CHROME)? != 0,
+    ))
 }
 
 fn commit(memory: &impl Memory, registers: &Registers) {
@@ -421,11 +400,7 @@ fn commit(memory: &impl Memory, registers: &Registers) {
         } else {
             registers.rdx as u8
         };
-        let picture = match (kind, assembly.picture) {
-            (WindowKind::Normal | WindowKind::News, Some(Recorded::Value(key))) => Recorded::Value(Some(key)),
-            (WindowKind::Normal | WindowKind::News, Some(Recorded::NotRecorded)) => Recorded::NotRecorded,
-            _ => Recorded::Value(None),
-        };
+        let picture = kind.picture(assembly.picture);
         Ok::<_, &'static str>(EventPresentation {
             native_hour: engine_events::event_feed_sites::provenance::World::new(memory, base)
                 .and_then(|world| world.hour())

@@ -12,6 +12,64 @@ pub enum EquipmentDestructionCoverage {
     PartialInterval = 2,
 }
 
+impl EquipmentDestructionRow {
+    pub fn removal(
+        country: u32,
+        cause: EquipmentDestructionCause,
+        variant: u64,
+        amount_raw: i64,
+    ) -> Self {
+        Self {
+            country,
+            cause,
+            variant,
+            amount_raw,
+            coverage: Recorded::Value(EquipmentDestructionCoverage::Complete),
+            unavailable_reason: Recorded::Value(String::new()),
+        }
+    }
+
+    pub fn aggregate(mut rows: Vec<Self>) -> Result<Vec<Self>, &'static str> {
+        rows.sort_unstable_by_key(Self::key);
+        let mut write = 0usize;
+        for read in 0..rows.len() {
+            if rows[read].amount_raw == 0 {
+                return Err("equipment destruction zero event");
+            }
+            if write > 0 && rows[write - 1].key() == rows[read].key() {
+                rows[write - 1].amount_raw = rows[write - 1]
+                    .amount_raw
+                    .checked_add(rows[read].amount_raw)
+                    .ok_or("equipment destruction hourly total overflow")?;
+            } else {
+                rows.swap(write, read);
+                write += 1;
+            }
+        }
+        rows.truncate(write);
+        rows.retain(|row| row.amount_raw != 0);
+        Ok(rows)
+    }
+
+    pub fn mark_incomplete(
+        rows: &mut Vec<Self>,
+        coverage: EquipmentDestructionCoverage,
+        reason: &str,
+    ) -> Result<(), &'static str> {
+        let reason = allocation::string(reason).map_err(|_| "collector allocation failed")?;
+        allocation::reserve_exact(rows, 1).map_err(|_| "collector allocation failed")?;
+        rows.insert(
+            0,
+            Self {
+                coverage: Recorded::Value(coverage),
+                unavailable_reason: Recorded::Value(reason),
+                ..Self::default()
+            },
+        );
+        Ok(())
+    }
+}
+
 impl NativeValue for EquipmentDestructionCoverage {
     fn heap_bytes(&self) -> usize {
         0
@@ -111,6 +169,25 @@ impl Default for DivisionEquipmentDeletionRow {
 }
 
 impl DivisionEquipmentDeletionRow {
+    pub fn aggregate(mut rows: Vec<(usize, Self)>) -> Result<Vec<Self>, &'static str> {
+        rows.sort_unstable_by_key(|(index, row)| (row.division_handle, *index));
+        let mut write = 0;
+        for read in 0..rows.len() {
+            if write > 0 && rows[write - 1].1.division_handle == rows[read].1.division_handle {
+                if !rows[write - 1].1.disposition.is_temporary_transfer() {
+                    return Err("equipment deletion division recorded twice in one hour");
+                }
+                rows.swap(write - 1, read);
+            } else {
+                rows.swap(write, read);
+                write += 1;
+            }
+        }
+        rows.truncate(write);
+        allocation::collect_vec(rows.into_iter().map(|(_, row)| row))
+            .map_err(|_| "collector allocation failed")
+    }
+
     pub const fn valid_disposition(&self) -> bool {
         match (self.disposition, self.cause) {
             (DivisionDeletionDisposition::Loss, Some(cause)) => cause.is_division_deletion(),

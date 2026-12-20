@@ -8,6 +8,7 @@ use std::io;
 
 mod combat_log;
 pub use combat_log::*;
+pub mod observer_projection;
 mod economy_construction;
 pub use economy_construction::*;
 mod equipment_destruction;
@@ -18,6 +19,7 @@ mod industrial_organisations;
 pub use industrial_organisations::*;
 mod market;
 pub use market::*;
+pub mod market_events;
 mod production_modifier_rows;
 pub use production_modifier_rows::*;
 #[cfg(test)]

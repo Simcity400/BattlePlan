@@ -1,15 +1,16 @@
-use engine_native_memory::{Memory, cpdx_array::Array, read};
-use engine_native::{ccountry, cgame_state};
-use engine_native::creference_registry::HeaderResolver;
 use engine_executable::executable_tables::commands::{Object, Source, Target};
+use engine_native::creference_registry::HeaderResolver;
+use engine_native::{ccountry, cgame_state};
+use engine_native_memory::{Memory, cpdx_array::Array, read};
 use engine_sites::{Rva, after_strength};
 use std::io;
 
-struct Building {
-    index: u32,
-    ordinal: u32,
-    pointer: usize,
-    enabled: bool,
+#[derive(Clone, Copy)]
+pub struct Building {
+    pub index: u32,
+    pub ordinal: u32,
+    pub pointer: usize,
+    pub enabled: bool,
 }
 
 #[derive(Default)]
@@ -21,10 +22,7 @@ pub struct Inputs {
 
 impl Inputs {
     pub fn new(memory: &impl Memory, base: usize) -> io::Result<Self> {
-        use engine_native_parts::{
-            cbuilding_database as database,
-            cbuilding_template as template,
-        };
+        use engine_native_parts::{cbuilding_database as database, cbuilding_template as template};
         let result = (|| {
             let building_database =
                 field::<u64>(memory, global(base, database::SINGLETON_RVA)?, 0)? as usize;
@@ -74,20 +72,148 @@ impl Inputs {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resolution {
-    Country(u32),
-    Automatic,
-    Unknown,
+pub use game_base::command_owner::Resolution;
+
+pub struct OwnerLayout {
+    pub country: Rva,
+    pub raid_status: Rva,
+    pub strategic_air: Rva,
+    pub province: Rva,
+    pub state: Rva,
+    pub building_status: Rva,
+    pub building: Rva,
+    pub organisation_owner: usize,
+    pub character_country: usize,
+    pub country_reference: usize,
+    pub country_token: usize,
+    pub diplomatic_sender: usize,
+    pub market_request_manual: usize,
+    pub fleet_country: usize,
+    pub ace_owner: usize,
+    pub conveyor_template: usize,
+    pub parent_conveyor: usize,
+    pub ship_task_force: usize,
+    pub wing_override: usize,
+    pub wing_pool: usize,
+    pub state_id: usize,
+    pub province_controller: usize,
+    pub building_owner: usize,
+    pub building_template: usize,
+    pub naval_attacker: usize,
+    pub naval_defender: usize,
 }
 
-struct Reader<'a, M, F> {
+pub trait OwnerAccess {
+    fn layout(&self) -> OwnerLayout;
+    fn site(&self, key: Rva) -> Option<usize>;
+    fn relative(&self, address: usize) -> Option<u32>;
+    fn resolve(&mut self, handle: u64) -> Result<Option<usize>, &'static str>;
+    fn canonical_slot(&mut self, country: u32) -> Result<u32, &'static str>;
+    fn autonomous(&self, country: u32) -> Result<bool, &'static str>;
+    fn definition(&self, index: u32) -> Result<Building, &'static str>;
+    fn check_side(&self, side: usize, combat: usize) -> Result<(), &'static str>;
+}
+
+struct Windows<'a, M: Memory> {
     memory: &'a M,
     base: usize,
     state: usize,
     inputs: &'a Inputs,
     registry: HeaderResolver,
-    object_identity: F,
+    countries: Option<ccountry::Reader<'a, M>>,
+}
+
+impl<M: Memory> OwnerAccess for Windows<'_, M> {
+    fn layout(&self) -> OwnerLayout {
+        OwnerLayout {
+            country: ccountry::VTABLE_RVA,
+            raid_status: crate::ccountry_raid_status::VTABLE_RVA,
+            strategic_air: crate::cstrategic_air::VTABLE_RVA,
+            province: engine_native::cprovince::VTABLE_RVA,
+            state: engine_native::cstate::VTABLE_RVA,
+            building_status: engine_native::cprovince::buildings::VTABLE_RVA,
+            building: engine_native::cbuilding::VTABLE_RVA,
+            organisation_owner: 0x120,
+            character_country: engine_native::ccharacter::COUNTRY,
+            country_reference: 0x18,
+            country_token: 0x1c,
+            diplomatic_sender: 0x14,
+            market_request_manual: 0x78,
+            fleet_country: engine_native::cfleet::OWNER,
+            ace_owner: crate::cace::OWNER_COUNTRY,
+            conveyor_template: 0x20,
+            parent_conveyor: 0x38,
+            ship_task_force: after_strength(engine_native::cship::TASK_FORCE),
+            wing_override: after_strength(crate::cair_wing::COUNTRY_OVERRIDE),
+            wing_pool: engine_native_parts::cair_wing_layout::POOL,
+            state_id: engine_native::cstate::ID,
+            province_controller: engine_native::cprovince::CONTROLLER,
+            building_owner: engine_native::cbuilding::BUILDING_STATUS,
+            building_template: engine_native::cbuilding::TEMPLATE,
+            naval_attacker: 0x98,
+            naval_defender: 0xa0,
+        }
+    }
+
+    fn site(&self, key: Rva) -> Option<usize> {
+        engine_sites::at(self.base, key)
+    }
+
+    fn relative(&self, address: usize) -> Option<u32> {
+        u32::try_from(address.checked_sub(self.base)?).ok()
+    }
+
+    fn resolve(&mut self, handle: u64) -> Result<Option<usize>, &'static str> {
+        self.registry.resolve(self.memory, self.base, handle)
+    }
+
+    fn canonical_slot(&mut self, country: u32) -> Result<u32, &'static str> {
+        let reader = match &self.countries {
+            Some(reader) => reader,
+            None => {
+                self.countries
+                    .insert(ccountry::Reader::new(self.memory, self.base, self.state)?)
+            }
+        };
+        Ok(reader.resolve(country)?.canonical_slot)
+    }
+
+    fn autonomous(&self, country: u32) -> Result<bool, &'static str> {
+        super::autonomous(self.memory, self.base, self.state, country)
+    }
+
+    fn check_side(&self, side: usize, combat: usize) -> Result<(), &'static str> {
+        engine_native::cnaval_combatant::side(self.memory, self.base, side, combat, false)?;
+        Ok(())
+    }
+
+    fn definition(&self, index: u32) -> Result<Building, &'static str> {
+        use engine_native_parts::cbuilding_database as database;
+        if field::<u64>(self.memory, global(self.base, database::SINGLETON_RVA)?, 0)? as usize
+            != self.inputs.building_database
+            || field::<[u8; 16]>(
+                self.memory,
+                self.inputs.building_database,
+                database::TEMPLATES,
+            )? != self.inputs.building_header
+        {
+            return Err("command building definitions changed");
+        }
+        let index = self
+            .inputs
+            .buildings
+            .binary_search_by_key(&index, |building| building.index)
+            .map_err(|_| "command building definition unsupported")?;
+        Ok(self.inputs.buildings[index])
+    }
+}
+
+pub struct Reader<'a, M, A> {
+    memory: &'a M,
+    state: usize,
+    layout: OwnerLayout,
+    access: A,
+    object_identity: fn(u32, Object) -> bool,
 }
 
 fn field<T: engine_native_memory::memory::Raw>(
@@ -110,12 +236,29 @@ fn vtable(base: usize, key: Rva) -> Option<u64> {
     engine_sites::at(base, key).map(|address| address as u64)
 }
 
-impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
+impl<'a, M: Memory, A: OwnerAccess> Reader<'a, M, A> {
+    pub fn new(memory: &'a M, state: usize, access: A) -> Self {
+        Self {
+            memory,
+            state,
+            layout: access.layout(),
+            access,
+            object_identity: |identity, object| {
+                engine_executable::executable_tables::commands()
+                    .is_ok_and(|commands| commands.object(identity, object))
+            },
+        }
+    }
+
+    fn vtable(&self, key: Rva) -> Option<u64> {
+        self.access.site(key).map(|address| address as u64)
+    }
+
     fn object(&self, pointer: usize, expected: Object) -> Result<u32, &'static str> {
         let vtable = field::<u64>(self.memory, pointer, 0)?;
-        let relative = vtable
-            .checked_sub(self.base as u64)
-            .and_then(|rva| u32::try_from(rva).ok())
+        let relative = self
+            .access
+            .relative(vtable as usize)
             .ok_or("command owner identity outside module")?;
         if !(self.object_identity)(relative, expected) {
             return Err("command owner object type unsupported");
@@ -132,12 +275,12 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         }
     }
 
-    fn resolve_reference(
+    pub fn resolve_reference(
         &mut self,
         handle: u64,
         expected: Object,
     ) -> Result<Option<usize>, &'static str> {
-        let Some(reference) = self.registry.resolve(self.memory, self.base, handle)? else {
+        let Some(reference) = self.access.resolve(handle)? else {
             return Ok(None);
         };
         let pointer = reference
@@ -151,10 +294,10 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
     }
 
     fn country_pointer(&self, pointer: usize) -> Result<u32, &'static str> {
-        if Some(field::<u64>(self.memory, pointer, 0)?) != vtable(self.base, ccountry::VTABLE_RVA) {
+        if Some(field::<u64>(self.memory, pointer, 0)?) != self.vtable(self.layout.country) {
             return Err("command country pointer identity mismatch");
         }
-        field(self.memory, pointer, 8)
+        field(self.memory, pointer, ccountry::ID)
     }
 
     fn owner(&mut self, pointer: usize, object: Object) -> Result<Option<u32>, &'static str> {
@@ -162,35 +305,44 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         let value = match object {
             Unit => field(self.memory, pointer, engine_native::cunit::ROSTER_OWNER)?,
             Group => field(self.memory, pointer, engine_native::corders_group::COUNTRY)?,
-            Theatre => field(self.memory, pointer, 0x48)?,
+            Theatre => field(self.memory, pointer, engine_native::ctheatre::OWNER)?,
             Leader => field(self.memory, pointer, engine_native::cunit_leader::OWNER)?,
-            IndustrialOrganisation => field(self.memory, pointer, 0x120)?,
-            Character => field(self.memory, pointer, engine_native::ccharacter::COUNTRY)?,
-            CountryReference => field(self.memory, pointer, 0x18)?,
-            CountryToken => field(self.memory, pointer, 0x1c)?,
-            DiplomaticAction | MarketAccessRequest => field(self.memory, pointer, 0x14)?,
-            Front | TheatreGroup => {
-                let theatre = field::<u64>(self.memory, pointer, 0x18)? as usize;
-                self.object(theatre, Theatre)?;
-                field(self.memory, theatre, 0x48)?
+            IndustrialOrganisation => field(self.memory, pointer, self.layout.organisation_owner)?,
+            Character => field(self.memory, pointer, self.layout.character_country)?,
+            CountryReference => field(self.memory, pointer, self.layout.country_reference)?,
+            CountryToken => field(self.memory, pointer, self.layout.country_token)?,
+            DiplomaticAction | MarketAccessRequest => {
+                field(self.memory, pointer, self.layout.diplomatic_sender)?
             }
-            Fleet => self.country_pointer(
-                field::<u64>(self.memory, pointer, engine_native::cfleet::OWNER)? as usize,
-            )?,
-            Ace => {
+            Front | TheatreGroup => {
+                let theatre = field::<u64>(
+                    self.memory,
+                    pointer,
+                    engine_native_parts::ctheater_group::THEATRE,
+                )? as usize;
+                self.object(theatre, Theatre)?;
+                field(self.memory, theatre, engine_native::ctheatre::OWNER)?
+            }
+            Fleet => {
                 self.country_pointer(
-                    field::<u64>(self.memory, pointer, crate::cace::OWNER_COUNTRY)? as usize,
+                    field::<u64>(self.memory, pointer, self.layout.fleet_country)? as usize,
                 )?
             }
+            Ace => self.country_pointer(
+                field::<u64>(self.memory, pointer, self.layout.ace_owner)? as usize,
+            )?,
             NavalTheatreGroup => {
-                self.country_pointer(field::<u64>(self.memory, pointer, 0x18)? as usize)?
+                const NAVAL_GROUP_COUNTRY: usize = 0x18;
+                self.country_pointer(
+                    field::<u64>(self.memory, pointer, NAVAL_GROUP_COUNTRY)? as usize
+                )?
             }
             Raid => {
                 use crate::ccountry_raid_status as status;
                 let owner = field::<u64>(self.memory, pointer, crate::craid_instance::OWNER_OBJECT)?
                     as usize;
                 if Some(field::<u64>(self.memory, owner, 0)?)
-                    != vtable(self.base, status::VTABLE_RVA)
+                    != self.vtable(self.layout.raid_status)
                 {
                     return Err("command raid status identity mismatch");
                 }
@@ -215,7 +367,8 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
                 engine_native::creferenced_division_template::COUNTRY_OPERAND_289A,
             )?,
             Conveyor => {
-                let template = field::<u64>(self.memory, pointer, 0x20)? as usize;
+                let template =
+                    field::<u64>(self.memory, pointer, self.layout.conveyor_template)? as usize;
                 self.object(template, DivisionTemplate)?;
                 field(
                     self.memory,
@@ -224,27 +377,31 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
                 )?
             }
             ConveyorLine => {
-                let conveyor = field::<u64>(self.memory, pointer, 0x38)? as usize;
+                let conveyor =
+                    field::<u64>(self.memory, pointer, self.layout.parent_conveyor)? as usize;
                 self.object(conveyor, Conveyor)?;
                 return self.owner(conveyor, Conveyor);
             }
             Ship => {
-                let unit = field::<u64>(self.memory, pointer, after_strength(engine_native::cship::TASK_FORCE))? as usize;
+                let unit =
+                    field::<u64>(self.memory, pointer, self.layout.ship_task_force)? as usize;
                 self.object(unit, Unit)?;
                 field(self.memory, unit, engine_native::cunit::ROSTER_OWNER)?
             }
             Wing => {
-                let direct =
-                    field::<i32>(self.memory, pointer, after_strength(crate::cair_wing::COUNTRY_OVERRIDE))?;
+                let direct = field::<i32>(self.memory, pointer, self.layout.wing_override)?;
                 if direct > 0 {
                     direct as u32
                 } else {
-                    let pool = field::<u64>(self.memory, pointer, engine_native_parts::cair_wing_layout::POOL)? as usize;
+                    let pool = field::<u64>(self.memory, pointer, self.layout.wing_pool)? as usize;
                     self.object(pool, WingPool)?;
-                    let strategic =
-                        field::<u64>(self.memory, pool, engine_native_parts::cair_wing_pool::OWNER)? as usize;
+                    let strategic = field::<u64>(
+                        self.memory,
+                        pool,
+                        engine_native_parts::cair_wing_pool::OWNER,
+                    )? as usize;
                     if Some(field::<u64>(self.memory, strategic, 0)?)
-                        != vtable(self.base, crate::cstrategic_air::VTABLE_RVA)
+                        != self.vtable(self.layout.strategic_air)
                     {
                         return Err("command air country identity mismatch");
                     }
@@ -252,17 +409,23 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
                 }
             }
             WingPool => {
-                if field::<u64>(self.memory, pointer, 0x68)? != 0 {
+                const POOL_SHIP: usize = 0x60;
+                const POOL_LAND_BASE: usize = 0x68;
+                if field::<u64>(self.memory, pointer, POOL_LAND_BASE)? != 0 {
                     return Ok(None);
                 }
-                let handle = field(self.memory, pointer, 0x60)?;
+                let handle = field(self.memory, pointer, POOL_SHIP)?;
                 let Some(ship) = self.reference(handle, Ship)? else {
                     return Ok(None);
                 };
                 return self.owner(ship, Ship);
             }
             AirGroup => {
-                let handle = field(self.memory, pointer, engine_native_parts::cair_group::THEATRE_HANDLE)?;
+                let handle = field(
+                    self.memory,
+                    pointer,
+                    engine_native_parts::cair_group::THEATRE_HANDLE,
+                )?;
                 let Some(theatre) = self.reference(handle, CountryReference)? else {
                     return Ok(None);
                 };
@@ -289,7 +452,6 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         if values.count == 0 {
             return Ok(None);
         }
-        let mut countries = None;
         let mut owner = None;
         let mut canonical = None;
         let mut buf = [0_u8; 64 * 8];
@@ -311,20 +473,7 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
                     if owner == Some(country) {
                         continue;
                     }
-                    let reader = match countries.as_ref() {
-                        Some(reader) => reader,
-                        None => countries.insert(ccountry::Reader::new(
-                            self.memory,
-                            self.base,
-                            self.state,
-                        )?),
-                    };
-                    if let Some(prev_owner) = owner
-                        && canonical.is_none()
-                    {
-                        canonical = Some(reader.resolve(prev_owner)?.canonical_slot);
-                    }
-                    let slot = reader.resolve(country)?.canonical_slot;
+                    let slot = self.access.canonical_slot(country)?;
                     if canonical.is_some_and(|previous| previous != slot) {
                         return Err("command has different acting countries");
                     }
@@ -338,11 +487,11 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
     }
 
     fn location(&self, id: u32, province: bool) -> Result<Option<usize>, &'static str> {
-        use engine_native::{cprovince, cstate};
+        use engine_native::cprovince;
         let (array, class, identity) = if province {
-            (cgame_state::PROVINCES, cprovince::VTABLE_RVA, cprovince::ID)
+            (cgame_state::PROVINCES, self.layout.province, cprovince::ID)
         } else {
-            (cgame_state::STATES, cstate::VTABLE_RVA, cstate::ID)
+            (cgame_state::STATES, self.layout.state, self.layout.state_id)
         };
         let locations = Array::read(self.memory, self.state + array, 8)
             .ok_or("command location table invalid")?;
@@ -353,7 +502,7 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         if pointer == 0 {
             return Ok(None);
         }
-        if Some(field::<u64>(self.memory, pointer, 0)?) != vtable(self.base, class)
+        if Some(field::<u64>(self.memory, pointer, 0)?) != self.vtable(class)
             || field::<u32>(self.memory, pointer, identity)? != id
         {
             return Err("command location identity mismatch");
@@ -362,25 +511,8 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
     }
 
     fn building(&self, index: u32, state: u32) -> Result<Option<u32>, &'static str> {
-        use engine_native::cbuilding;
-        use engine_native_parts::cbuilding_database as database;
         use engine_native::cprovince::buildings as status;
-        if field::<u64>(self.memory, global(self.base, database::SINGLETON_RVA)?, 0)? as usize
-            != self.inputs.building_database
-            || field::<[u8; 16]>(
-                self.memory,
-                self.inputs.building_database,
-                database::TEMPLATES,
-            )? != self.inputs.building_header
-        {
-            return Err("command building definitions changed");
-        }
-        let index = self
-            .inputs
-            .buildings
-            .binary_search_by_key(&index, |building| building.index)
-            .map_err(|_| "command building definition unsupported")?;
-        let definition = &self.inputs.buildings[index];
+        let definition = self.access.definition(index)?;
         if !definition.enabled {
             return Ok(None);
         }
@@ -390,7 +522,7 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         let status = location
             .checked_add(engine_native::cstate::BUILDING_STATUS)
             .ok_or("command building status overflow")?;
-        if Some(field::<u64>(self.memory, status, 0)?) != vtable(self.base, status::VTABLE_RVA) {
+        if Some(field::<u64>(self.memory, status, 0)?) != self.vtable(self.layout.building_status) {
             return Err("command building status identity mismatch");
         }
         let indices = Array::read(self.memory, status + status::BUILDING_INDICES, 4)
@@ -409,9 +541,9 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
             .ok_or("command building index outside instances")?;
         let building =
             read::<u64>(self.memory, slot).ok_or("command building instance unreadable")? as usize;
-        if Some(field::<u64>(self.memory, building, 0)?) != vtable(self.base, cbuilding::VTABLE_RVA)
-            || field::<u64>(self.memory, building, cbuilding::BUILDING_STATUS)? != status as u64
-            || field::<u64>(self.memory, building, cbuilding::TEMPLATE)?
+        if Some(field::<u64>(self.memory, building, 0)?) != self.vtable(self.layout.building)
+            || field::<u64>(self.memory, building, self.layout.building_owner)? != status as u64
+            || field::<u64>(self.memory, building, self.layout.building_template)?
                 != definition.pointer as u64
         {
             return Err("command building instance identity mismatch");
@@ -430,7 +562,7 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
             self.memory,
             location,
             if province {
-                engine_native::cprovince::CONTROLLER
+                self.layout.province_controller
             } else {
                 engine_native::cstate::CONTROLLER
             },
@@ -451,9 +583,16 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         let Some(combat) = self.reference(handle, Object::NavalCombat)? else {
             return Ok(Resolution::Unknown);
         };
-        let side = field::<u64>(self.memory, combat, if attacker { 0x98 } else { 0xa0 })? as usize;
-        engine_native::cnaval_combatant::side(self.memory, self.base, side, combat, false)?;
-        let countries = ccountry::Reader::new(self.memory, self.base, self.state)?;
+        let side = field::<u64>(
+            self.memory,
+            combat,
+            if attacker {
+                self.layout.naval_attacker
+            } else {
+                self.layout.naval_defender
+            },
+        )? as usize;
+        self.access.check_side(side, combat)?;
         let slots = field::<u32>(self.memory, self.state, cgame_state::COUNTRIES_COUNT)?;
         let count = field::<u32>(
             self.memory,
@@ -463,10 +602,7 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         if count > slots {
             return Err("command combat country count invalid");
         }
-        let actor_slot = (actor_country != 0)
-            .then(|| countries.resolve(actor_country))
-            .transpose()?
-            .map(|country| country.canonical_slot);
+        let actor_slot = self.access.canonical_slot(actor_country)?;
         let mut belongs = false;
         let mut automatic = false;
         let mut node = field::<u64>(
@@ -476,9 +612,9 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
         )? as usize;
         for _ in 0..count {
             let country = field::<u32>(self.memory, node, 0)?;
-            let slot = countries.resolve(country)?.canonical_slot;
-            belongs |= actor_slot == Some(slot);
-            automatic |= super::autonomous(self.memory, self.base, self.state, country)?;
+            let slot = self.access.canonical_slot(country)?;
+            belongs |= actor_slot == slot;
+            automatic |= self.access.autonomous(country)?;
             node = field::<u64>(self.memory, node, 16)? as usize;
         }
         if node != 0 {
@@ -519,7 +655,8 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
                     let identity = self.object(pointer, object)?;
                     if object == Object::DiplomaticAction
                         && (self.object_identity)(identity, Object::MarketAccessRequest)
-                        && field::<u8>(self.memory, pointer, 0x78)? == 0
+                        && field::<u8>(self.memory, pointer, self.layout.market_request_manual)?
+                            == 0
                     {
                         return Ok(Resolution::Automatic);
                     }
@@ -529,7 +666,7 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
             Source::Province(offset) => {
                 let id = field(self.memory, command, offset as usize)?;
                 self.location(id, true)?
-                    .map(|province| field(self.memory, province, engine_native::cprovince::CONTROLLER))
+                    .map(|province| field(self.memory, province, self.layout.province_controller))
                     .transpose()?
             }
             Source::Building { definition, state } => self.building(
@@ -566,32 +703,41 @@ impl<M: Memory, F: Fn(u32, Object) -> bool> Reader<'_, M, F> {
             .map_or(Resolution::Unknown, Resolution::Country))
     }
 
-    fn target(
+    pub fn target(
         &mut self,
         command: usize,
         target: Target,
         player: i32,
         actor_country: u32,
     ) -> Result<Resolution, &'static str> {
-        let source = match target {
-            Target::Unknown => return Ok(Resolution::Unknown),
-            Target::Country(offset) => Source::Country(offset),
-            Target::Group(offset) => Source::Reference(offset, Object::Group),
-            Target::Unit(offset) => Source::Reference(offset, Object::Unit),
-            Target::Units(offset) => Source::References(offset, Object::Unit),
-            Target::Wings(offset) => Source::References(offset, Object::Wing),
-            Target::Sources(sources) => {
-                for &source in sources {
-                    let result = self.source(command, source, player, actor_country)?;
-                    if result != Resolution::Unknown {
-                        return Ok(result);
-                    }
-                }
-                return Ok(Resolution::Unknown);
+        for source in target.sources() {
+            let result = self.source(command, source, player, actor_country)?;
+            if result != Resolution::Unknown {
+                return Ok(result);
             }
-        };
-        self.source(command, source, player, actor_country)
+        }
+        Ok(Resolution::Unknown)
     }
+}
+
+fn windows<'a, M: Memory>(
+    memory: &'a M,
+    base: usize,
+    state: usize,
+    inputs: &'a Inputs,
+) -> Reader<'a, M, Windows<'a, M>> {
+    Reader::new(
+        memory,
+        state,
+        Windows {
+            memory,
+            base,
+            state,
+            inputs,
+            registry: HeaderResolver::default(),
+            countries: None,
+        },
+    )
 }
 
 pub fn target(
@@ -604,25 +750,14 @@ pub fn target(
     player: i32,
     actor_country: u32,
 ) -> Result<Resolution, &'static str> {
-    let mut reader = Reader {
-        memory,
-        base,
-        state,
-        inputs,
-        registry: HeaderResolver::default(),
-        object_identity: |identity, object| {
-            engine_executable::executable_tables::commands()
-                .is_ok_and(|commands| commands.object(identity, object))
-        },
-    };
-    reader.target(command, target, player, actor_country)
+    windows(memory, base, state, inputs).target(command, target, player, actor_country)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine_native::{corders_group, ctheatre};
     use crate::craid_instance;
+    use engine_native::{corders_group, ctheatre};
     use engine_native_parts::ctheater_group;
     use std::collections::BTreeMap;
 
@@ -701,28 +836,20 @@ mod tests {
         }
     }
 
-    fn reader<'a>(
-        memory: &'a Bytes,
-        inputs: &'a Inputs,
-    ) -> Reader<'a, Bytes, impl Fn(u32, Object) -> bool> {
-        Reader {
-            memory,
-            base: BASE,
-            state: STATE,
-            inputs,
-            registry: HeaderResolver::default(),
-            object_identity: |identity, object| {
-                let expected = match object {
-                    Object::Group => corders_group::VTABLE_RVA.0,
-                    Object::Theatre => ctheatre::VTABLE_RVA.0,
-                    Object::TheatreGroup => ctheater_group::VTABLE_RVA.0,
-                    Object::Raid => craid_instance::VTABLE_RVA.0,
-                    Object::ProductionLine => PRODUCTION_LINE_IDENTITY,
-                    _ => return false,
-                };
-                identity as usize == expected
-            },
-        }
+    fn reader<'a>(memory: &'a Bytes, inputs: &'a Inputs) -> Reader<'a, Bytes, Windows<'a, Bytes>> {
+        let mut reader = windows(memory, BASE, STATE, inputs);
+        reader.object_identity = |identity, object| {
+            let expected = match object {
+                Object::Group => corders_group::VTABLE_RVA.0,
+                Object::Theatre => ctheatre::VTABLE_RVA.0,
+                Object::TheatreGroup => ctheater_group::VTABLE_RVA.0,
+                Object::Raid => craid_instance::VTABLE_RVA.0,
+                Object::ProductionLine => PRODUCTION_LINE_IDENTITY,
+                _ => return false,
+            };
+            identity as usize == expected
+        };
+        reader
     }
 
     #[test]
@@ -786,8 +913,8 @@ mod tests {
 
     #[test]
     fn production_line_lists_skip_absent_references_and_validate_present_objects() {
-        use engine_native_parts::cproduction_line as line;
         use engine_native::cproduction_status as status;
+        use engine_native_parts::cproduction_line as line;
         let inputs = Inputs::default();
         let target = Target::Sources(&[Source::References(0x28, Object::ProductionLine)]);
         let resolve = |memory: &Bytes| reader(memory, &inputs).target(COMMAND, target, 1, 1);
@@ -873,10 +1000,7 @@ mod tests {
 
     #[test]
     fn building_owners_use_definition_slots_and_their_independent_native_ordinals() {
-        use engine_native_parts::{
-            cbuilding_database as database,
-            cbuilding_template as template,
-        };
+        use engine_native_parts::{cbuilding_database as database, cbuilding_template as template};
         let base = 0x1_0000_0000usize;
         let mut memory = Bytes::default();
         memory.put(base + database::SINGLETON_RVA.0, &0x1000u64.to_le_bytes());
@@ -937,13 +1061,19 @@ mod tests {
         header.extend_from_slice(&0x9000u64.to_le_bytes());
         header.extend_from_slice(&6u32.to_le_bytes());
         header.extend_from_slice(&6u32.to_le_bytes());
-        memory.put(status + engine_native::cprovince::buildings::BUILDING_INDICES, &header);
+        memory.put(
+            status + engine_native::cprovince::buildings::BUILDING_INDICES,
+            &header,
+        );
         memory.put(0x9000 + 5 * 4, &0i32.to_le_bytes());
         header.clear();
         header.extend_from_slice(&0xa000u64.to_le_bytes());
         header.extend_from_slice(&1u32.to_le_bytes());
         header.extend_from_slice(&1u32.to_le_bytes());
-        memory.put(status + engine_native::cprovince::buildings::BUILDINGS, &header);
+        memory.put(
+            status + engine_native::cprovince::buildings::BUILDINGS,
+            &header,
+        );
         memory.put(0xa000, &0xb000u64.to_le_bytes());
         memory.put(
             0xb000,
@@ -961,17 +1091,40 @@ mod tests {
             status + engine_native::cprovince::buildings::COUNTRY,
             &7u32.to_le_bytes(),
         );
-        let reader = Reader {
-            memory: &memory,
-            base,
-            state: 0x6000,
-            inputs: &inputs,
-            registry: HeaderResolver::default(),
-            object_identity: |_, _| false,
-        };
+        let reader = windows(&memory, base, 0x6000, &inputs);
         assert_eq!(reader.building(2, 8).unwrap(), Some(7));
         assert_eq!(reader.building(1, 8).unwrap(), None);
         assert!(reader.building(37, 8).is_err());
+        use engine_native::cprovince::{self, buildings};
+        memory.u32(status + buildings::COUNTRY, 0);
+        memory.u32(status + buildings::ID, 2);
+        memory.u32(status + buildings::FLAGS, buildings::PROVINCE_FLAG);
+        memory.array(0x6000 + cgame_state::PROVINCES, 0xc000, 3);
+        memory.u64(0xc010, 0xd000);
+        memory.u64(0xd000, (base + cprovince::VTABLE_RVA.0) as u64);
+        memory.u32(0xd000 + cprovince::ID, 2);
+        memory.u32(0xd000 + cprovince::CONTROLLER, 6);
+        memory.u32(0x8000 + engine_native::cstate::CONTROLLER, 3);
+        memory.u32(COMMAND + 0x28, 2);
+        memory.u32(COMMAND + 0x2c, 8);
+        memory.u32(COMMAND + 0x30, 9);
+        let target = Target::Sources(&[
+            Source::Building {
+                definition: 0x28,
+                state: 0x2c,
+            },
+            Source::Country(0x30),
+        ]);
+        let resolve =
+            |memory: &Bytes| windows(memory, base, 0x6000, &inputs).target(COMMAND, target, 1, 1);
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(6)));
+        memory.u32(status + buildings::FLAGS, buildings::STATE_FLAG);
+        memory.u32(status + buildings::ID, 8);
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(3)));
+        memory.array(status + buildings::BUILDING_INDICES, 0x9000, 5);
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(9)));
+        memory.u32(COMMAND + 0x2c, 10);
+        assert_eq!(resolve(&memory), Ok(Resolution::Country(9)));
         memory.put(0x3000, &0u64.to_le_bytes());
         assert!(Inputs::new(&memory, base).is_err());
     }

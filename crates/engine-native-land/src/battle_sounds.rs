@@ -113,6 +113,22 @@ fn walk_buffer(
     rows: Buffer<'_, Row>,
     provinces: Buffer<'_, u32>,
 ) -> Walk {
+    walk_with_sites(
+        memory,
+        engine_sites::at(base, MANAGER_RVA),
+        || engine_sites::at(base, cprovince::VTABLE_RVA),
+        rows,
+        provinces,
+    )
+}
+
+pub fn walk_with_sites(
+    memory: &impl Memory,
+    manager_global: Option<usize>,
+    province_vtable: impl Fn() -> Option<usize> + Copy,
+    rows: Buffer<'_, Row>,
+    provinces: Buffer<'_, u32>,
+) -> Walk {
     let mut state = State {
         rows,
         provinces,
@@ -121,8 +137,8 @@ fn walk_buffer(
         required: Demand::default(),
         full: false,
     };
-    let outcome =
-        list(memory, base, &mut state).unwrap_or_else(|reason| Outcome::Unavailable { reason });
+    let outcome = list(memory, manager_global, province_vtable, &mut state)
+        .unwrap_or_else(|reason| Outcome::Unavailable { reason });
     Walk {
         outcome,
         provinces: state.used,
@@ -130,9 +146,13 @@ fn walk_buffer(
     }
 }
 
-fn list(memory: &impl Memory, base: usize, state: &mut State<'_>) -> Result<Outcome, &'static str> {
-    let global =
-        engine_sites::at(base, MANAGER_RVA).ok_or("battle sound manager address overflow")?;
+fn list(
+    memory: &impl Memory,
+    manager_global: Option<usize>,
+    province_vtable: impl Fn() -> Option<usize> + Copy,
+    state: &mut State<'_>,
+) -> Result<Outcome, &'static str> {
+    let global = manager_global.ok_or("battle sound manager address overflow")?;
     let manager = read::<u64>(memory, global).ok_or("battle sound manager pointer unreadable")?;
     if manager == 0 {
         return Ok(Outcome::Rows { len: 0 });
@@ -202,7 +222,7 @@ fn list(memory: &impl Memory, base: usize, state: &mut State<'_>) -> Result<Outc
             memory,
             battles,
             "battle sound battle pointer unreadable",
-            |_, battle| visit(memory, base, battle, state),
+            |_, battle| visit(memory, province_vtable, battle, state),
         )?;
         node = next_node(index, nodes.count);
     }
@@ -224,7 +244,7 @@ fn list(memory: &impl Memory, base: usize, state: &mut State<'_>) -> Result<Outc
 
 fn visit(
     memory: &impl Memory,
-    base: usize,
+    province_vtable: impl Fn() -> Option<usize> + Copy,
     battle: usize,
     state: &mut State<'_>,
 ) -> Result<(), &'static str> {
@@ -273,7 +293,7 @@ fn visit(
         members,
         "battle sound member pointer unreadable",
         |_, province| {
-            provinces[next] = province_id(memory, base, province)?;
+            provinces[next] = province_id(memory, province_vtable(), province)?;
             next += 1;
             Ok(())
         },
@@ -293,12 +313,16 @@ fn visit(
     Ok(())
 }
 
-fn province_id(memory: &impl Memory, base: usize, province: usize) -> Result<u32, &'static str> {
+fn province_id(
+    memory: &impl Memory,
+    province_vtable: Option<usize>,
+    province: usize,
+) -> Result<u32, &'static str> {
     if province == 0 {
         return Err("battle sound member province null");
     }
     let vtable = read::<u64>(memory, province).ok_or("battle sound member province unreadable")?;
-    if usize::try_from(vtable).ok() != engine_sites::at(base, cprovince::VTABLE_RVA) {
+    if Some(vtable) != province_vtable.map(|at| at as u64) {
         return Err("battle sound member is not a province");
     }
     let id = province

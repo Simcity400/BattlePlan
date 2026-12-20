@@ -72,6 +72,8 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc.workspace = true
+recorder-derive.workspace = true
+recorder-replay.workspace = true
 x11rb = { version = "0.14.0", default-features = false, features = ["xtest"] }
 
 [lints]

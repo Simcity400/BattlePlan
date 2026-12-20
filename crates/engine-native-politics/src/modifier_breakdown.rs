@@ -81,7 +81,17 @@ pub fn source_nodes(
 pub fn source_nodes_filtered(
     memory: &impl Memory,
     root: usize,
+    keep_key: impl FnMut(u32) -> bool,
+    visit: impl FnMut(u32, SourceNode) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    source_nodes_filtered_with(memory, root, keep_key, |address| text(memory, address), visit)
+}
+
+pub fn source_nodes_filtered_with(
+    memory: &impl Memory,
+    root: usize,
     mut keep_key: impl FnMut(u32) -> bool,
+    mut display: impl FnMut(usize) -> Result<Vec<u8>, &'static str>,
     mut visit: impl FnMut(u32, SourceNode) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     struct Frame {
@@ -126,8 +136,7 @@ pub fn source_nodes_filtered(
         values.sort_unstable_by_key(|value| value.key);
         let has_values = !values.is_empty();
         let name = if has_values {
-            text(
-                memory,
+            display(
                 address
                     .checked_add(DISPLAY)
                     .ok_or("division modifier source display overflow")?,

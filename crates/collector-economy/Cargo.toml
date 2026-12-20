@@ -14,6 +14,11 @@ doctest = false
 test-support = []
 
 [dependencies]
+engine-native.workspace = true
+engine-railways.workspace = true
+replay-data.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 engine-native-intelligence.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
@@ -22,11 +27,8 @@ engine-allocation.workspace = true
 engine-events.workspace = true
 engine-fuel.workspace = true
 engine-map-air.workspace = true
-engine-native.workspace = true
 engine-production.workspace = true
-engine-railways.workspace = true
 engine-resources.workspace = true
-replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 collector-memory.workspace = true
 collector-primitives.workspace = true
@@ -34,10 +36,12 @@ collector-projection.workspace = true
 collector-raw.workspace = true
 
 [dev-dependencies]
+collector-test-support.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
 game-fuel = { workspace = true, features = ["recorded"] }
 engine-native-air = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
-collector-test-support.workspace = true
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-primitives = { workspace = true, features = ["test-support"] }
 

@@ -19,6 +19,33 @@ pub struct EventFeedScope {
     pub country_names: Option<[EventFeedText; 3]>,
 }
 
+impl EventFeedScope {
+    pub fn capture(
+        scope: game_base::event_scope::Operands,
+        resolve: impl FnOnce(u32) -> Option<(u32, Option<[EventFeedText; 3]>)>,
+    ) -> Self {
+        let country = if scope.country as i32 > 0 {
+            resolve(scope.country)
+        } else {
+            None
+        };
+        Self {
+            country: scope.country,
+            random: scope.random,
+            bindings: scope.bindings,
+            state: scope.state,
+            references: scope.references,
+            strategic_region: scope.strategic_region,
+            combat_context_unrecorded: scope.combat_context_unrecorded,
+            target_storage_unrecorded: scope.target_storage_unrecorded,
+            tooltip_storage_unrecorded: scope.tooltip_storage_unrecorded,
+            country_attempted: true,
+            country_id: country.map(|(id, _)| id),
+            country_names: country.and_then(|(_, names)| names),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct EventFeedText {
     len: u16,

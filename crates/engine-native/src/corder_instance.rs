@@ -56,7 +56,7 @@ impl PlanRow {
     }
 }
 
-pub(crate) fn census_instance(
+pub fn census_instance(
     visits: &[Visit],
     pointer: usize,
     owner: usize,
@@ -1633,7 +1633,7 @@ pub fn walk_listing_successors_part(
     lists.begin();
     let part = walk_graph_census_part(
         memory,
-        base,
+        || engine_sites::at(base, VTABLE_RVA),
         output,
         geometry,
         groups,
@@ -1934,7 +1934,7 @@ fn walk_graph_census(
 ) -> Walk {
     walk_graph_census_part(
         memory,
-        base,
+        || engine_sites::at(base, VTABLE_RVA),
         output,
         geometry,
         groups,
@@ -1946,13 +1946,36 @@ fn walk_graph_census(
     .walk
 }
 
+#[cfg(target_os = "linux")]
+pub fn walk_native_orders(
+    memory: &impl Memory,
+    order_vtable: usize,
+    groups: &[corders_group::Root],
+    output: &mut Vec<Row>,
+    geometry: &mut Vec<u32>,
+    visits: &mut Vec<Visit>,
+) -> Walk {
+    walk_graph_census_part(
+        memory,
+        || Some(order_vtable),
+        output,
+        geometry,
+        groups,
+        Outcome::Rows { len: groups.len() },
+        None,
+        visits,
+        None,
+    )
+    .walk
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the groups, root outcome and range come from earlier walks, and the output, geometry, visits and lists are caller-owned"
 )]
 fn walk_graph_census_part(
     memory: &impl Memory,
-    base: usize,
+    order_vtable: impl Fn() -> Option<usize>,
     output: &mut Vec<Row>,
     geometry: &mut Vec<u32>,
     groups: &[corders_group::Root],
@@ -1993,7 +2016,7 @@ fn walk_graph_census_part(
     }
     let mut reader = Graph {
         memory,
-        base,
+        order_vtable,
         output,
         geometry,
         groups,
@@ -2069,9 +2092,9 @@ impl CensusPart<'_> {
     }
 }
 
-struct Graph<'a, M> {
+struct Graph<'a, M, V> {
     memory: &'a M,
-    base: usize,
+    order_vtable: V,
     output: &'a mut Vec<Row>,
     geometry: &'a mut Vec<u32>,
     groups: &'a [corders_group::Root],
@@ -2106,7 +2129,7 @@ const CENSUS_STRIDE: usize = packed_stride(CENSUS_SPANS);
 const CENSUS_LAYOUT: RecordLayout<'static> =
     RecordLayout::new(&CENSUS_FIELDS, CENSUS_STRIDE).expect("valid census layout");
 
-impl<M: Memory> Graph<'_, M> {
+impl<M: Memory, V: Fn() -> Option<usize>> Graph<'_, M, V> {
     fn run(&mut self) -> Result<(), &'static str> {
         for owner in self.range.clone() {
             let lists = self.groups[owner]
@@ -2285,7 +2308,7 @@ impl<M: Memory> Graph<'_, M> {
         } else {
             parent
         };
-        let expected = engine_sites::at(self.base, VTABLE_RVA)
+        let expected = (self.order_vtable)()
             .ok_or("module address overflow")? as u64;
         let at = |offset| {
             pointer

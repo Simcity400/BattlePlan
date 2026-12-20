@@ -1,4 +1,5 @@
 use crate::opinion_changes::Padded;
+pub use collector_primitives::table_capture::Drained;
 use collector_primitives::{
     asymmetric::{FlightGate, FlightGuard},
     spill_stack::SpillStack,
@@ -89,21 +90,6 @@ pub fn raise(value: &AtomicUsize, minimum: usize, order: Ordering) {
 
 pub struct Call<'a> {
     _guard: FlightGuard<'a>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Drained {
-    pub epoch: u64,
-    pub first: u64,
-    pub cursor: u64,
-    pub copied: usize,
-    pub pending: usize,
-}
-#[cfg(any(test, feature = "test-support"))]
-impl Drained {
-    pub fn complete(&self) -> bool {
-        self.first + self.copied as u64 >= self.cursor
-    }
 }
 
 pub struct DrainCounters<'a> {

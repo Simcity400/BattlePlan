@@ -579,6 +579,40 @@ fn a_map_refused_for_its_game_folder_is_a_named_failure_that_offers_the_folder_s
     assert!(!end["dashboard"]["widgets"].as_array().unwrap().is_empty());
 }
 
+#[test]
+fn low_graphics_draws_terrain_without_the_light_grid() {
+    use app_state::map_settings::Switch;
+
+    let (Some(_), Ok(game), Ok(user)) = (
+        std::env::var_os("BATTLEPLAN_SHELL_RECORDING"),
+        std::env::var("BATTLEPLAN_SHELL_GAME"),
+        std::env::var("BATTLEPLAN_SHELL_USER"),
+    ) else {
+        return;
+    };
+    app_shell::install();
+    let run = Run::new("low-graphics-terrain");
+    let recording = run.recording("campaign");
+    let mut settings = app_state::settings::Settings::default();
+    settings.map.fog = false;
+    settings.map.choices.switches = Switch::ALL.iter().map(|&switch| (switch, false)).collect();
+    let stored = serde_json::to_vec(&app_state::document::Stored(settings)).unwrap();
+    std::fs::write(config(&run).join("settings.json"), stored).unwrap();
+    let steps = json!([
+        { "draw": true },
+        "settle",
+        { "until-pictured": { "name": "map", "seconds": 120 } },
+        frames(30),
+        { "shot": run.path("terrain.png") }
+    ]);
+    let end = run.play(steps, &["--recording", &recording, "--game", &game, "--user", &user]);
+    assert!(end["map"]["showing"].is_object(), "the recording opened on the map: {}", end["map"]);
+    let shot = app_capture::Shot::read_png(&run.dir.join("terrain.png")).unwrap();
+    let middle = shot.crop(shot.width / 4, shot.height / 4, shot.width / 2, shot.height / 2).unwrap();
+    let canvas = &middle.rgba[..4];
+    assert!(middle.rgba.chunks_exact(4).any(|pixel| pixel != canvas), "the terrain in the middle of the map is a single colour: {canvas:?}");
+}
+
 #[cfg(windows)]
 #[test]
 fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_plate_and_a_map_panel_are_shown() {
@@ -3662,7 +3696,8 @@ fn windowed_until_reports_a_missing_label_at_its_frame_limit() {
     }
     let out = command.output().unwrap();
     let said = said(&out);
-    assert!(!out.status.success() && said.contains("did not appear within 5 frames"), "the windowed until stops at its limit by name: {said}");
+    assert_eq!(out.status.code(), Some(1), "the window must close cleanly after reporting the script failure: {said}");
+    assert!(said.contains("did not appear within 5 frames"), "the windowed until stops at its limit by name: {said}");
 }
 
 #[test]
@@ -5497,7 +5532,6 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     assert!(find(&start, app_shell::chrome::OPEN_REPLAY).is_some());
     assert!(find(&start, app_shell::chrome::TIMELINE).is_none());
     assert!(find(&start, app_shell::chrome::PLAY).is_none());
-    #[cfg(windows)]
     assert!(find(&start, app_shell::chrome::RECORD_CAMPAIGN).is_some());
     assert!(find(&start, DETECT_FOLDERS).is_none());
     assert!(find(&end, DETECT_FOLDERS).is_some(), "folder detection is available on request");
@@ -5696,7 +5730,10 @@ fn help_and_a_bad_argument_reach_a_pipe_with_their_exit_status() {
     let run = CommandLine::new("pipe");
     let help = run.command().arg("--help").output().unwrap();
     assert!(help.status.success(), "{:?}: {}", help.status, spoken(&help.stderr));
-    assert_eq!(spoken(&help.stdout).trim_end(), app_shell::args::USAGE, "the usage goes to stdout, whole");
+    let usage = app_shell::args::USAGE;
+    #[cfg(target_os = "linux")]
+    let usage = format!("{usage}\nbattleplan --recorder opens BattlePlan Recorder for Steam Proton or the native Linux game.");
+    assert_eq!(spoken(&help.stdout).trim_end(), usage, "the usage goes to stdout, whole");
     assert!(help.stderr.is_empty(), "{}", spoken(&help.stderr));
     let bad = run.command().arg("--no-such-flag").output().unwrap();
     assert_eq!(bad.status.code(), Some(2));

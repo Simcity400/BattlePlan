@@ -213,6 +213,57 @@ fn null_air_wing_and_nonair_or_unknown_sources_stay_null() {
 }
 
 #[test]
+fn scripted_sabotage_credits_damage_before_same_hour_repair() {
+    let mut bytes = fixture(false);
+    u32_at(&mut bytes, SOURCE, 0);
+    health_at(&mut bytes, 1, 1, 0);
+    let caller = CALLERS
+        .iter()
+        .find(|(_, cause)| *cause == Cause::Scripted)
+        .unwrap()
+        .0;
+    let before = capture(&bytes, caller.0).unwrap();
+    assert_eq!(before.cause, Cause::Scripted);
+    assert_eq!(before.attacker, None);
+    assert_eq!(before.native_cause, 0);
+    #[cfg(target_os = "linux")]
+    {
+        use engine_sites::linux::{
+            ABORT_DISMANTLE_RETURN, BUILDING_DAMAGE_AFTER, BUILDING_DAMAGE_BEFORE,
+            DISMANTLE_DAMAGE_RETURN, PROGRAM_TEARDOWN_RETURN, RESISTANCE_ACTIVITY,
+            SCRIPTED_BUILDING_DAMAGE_RETURN, event_sites, scheduled,
+        };
+        assert_eq!(linux_cause(SCRIPTED_BUILDING_DAMAGE_RETURN, None), Ok(before.cause));
+        assert!(linux_cause(RESISTANCE_ACTIVITY, None).is_err());
+        assert!(linux_cause(DISMANTLE_DAMAGE_RETURN, None).is_err());
+        for (caller, cause) in [
+            (ABORT_DISMANTLE_RETURN, Cause::AbortDismantle),
+            (PROGRAM_TEARDOWN_RETURN, Cause::ProgramTeardown),
+        ] {
+            assert_eq!(linux_cause(DISMANTLE_DAMAGE_RETURN, Some(caller)), Ok(cause));
+        }
+        for site in [BUILDING_DAMAGE_BEFORE, BUILDING_DAMAGE_AFTER] {
+            assert_eq!(event_sites().filter(|&key| key == site).count(), 1);
+            assert!(!scheduled::exclusive().any(|key| key == site));
+        }
+    }
+
+    health_at(&mut bytes, 1, 0, 5_000_000);
+    let damage = applied_damage(
+        &SliceMemory {
+            base: 0,
+            bytes: &bytes,
+        },
+        BASE,
+        &before,
+    )
+    .unwrap();
+    let repaired = health_raw(1, 0, 5_110_000).unwrap();
+    assert_eq!(damage, 5_000_000);
+    assert_eq!(before.health_raw - damage + 110_000, repaired);
+}
+
+#[test]
 fn post_read_uses_actual_health_delta_including_partial_level_and_clamp() {
     let mut bytes = fixture(false);
     let before = capture(&bytes, CALLERS[0].0.0).unwrap();

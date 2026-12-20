@@ -1,5 +1,5 @@
 use super::*;
-use replay_data::rows::CombatLogObserverKind as K;
+use replay_data::rows::{CombatLogObserverKind as K, CombatLogObserverRow};
 use std::collections::BTreeMap;
 
 fn row(kind: K, item: u64, values: [u64; 5]) -> CombatLogObserverRow {

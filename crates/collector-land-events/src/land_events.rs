@@ -363,7 +363,7 @@ impl Observer {
             return result;
         }
         if invalidating || old_epoch == 0 {
-            result.reason = "land events before first sample/load/gap unknown";
+            result.reason = native::UNKNOWN_INTERVAL;
             return result;
         }
         if from.checked_add(1) != Some(hour) {

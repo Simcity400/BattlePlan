@@ -305,6 +305,43 @@ fn read_header(
     base: usize,
     root: usize,
 ) -> Result<Option<Header>, &'static str> {
+    read_table(memory, root, ENTRIES, || engine_sites::at(base, STATIC_EMPTY_RVA))
+}
+
+#[cfg(target_os = "linux")]
+pub fn resolve_linux(
+    memory: &impl engine_native_memory::Memory,
+    image: &engine_sites::linux::Located,
+    handle: u64,
+) -> Result<Option<usize>, &'static str> {
+    const LOW_ROOTS: Rva = Rva(0x45be338);
+    const MID_ROOT: Rva = Rva(0x45be330);
+    const HIGH_ROOT: Rva = Rva(0x45be328);
+    const STATIC_EMPTY: Rva = Rva(0x45be690);
+    if handle == 0 {
+        return Ok(None);
+    }
+    let kind = handle as u32;
+    let root = if kind < LOW_ROOT_COUNT {
+        image.at(LOW_ROOTS).and_then(|address| address.checked_add(kind as usize * 8))
+    } else if kind < MID_TYPE_LIMIT {
+        image.at(MID_ROOT)
+    } else {
+        image.at(HIGH_ROOT)
+    }
+    .ok_or("native reference root overflow")?;
+    let Some(header) = read_table(memory, root, 0, || image.at(STATIC_EMPTY))? else {
+        return Ok(None);
+    };
+    probe(memory, header, handle)
+}
+
+fn read_table(
+    memory: &impl engine_native_memory::Memory,
+    root: usize,
+    entries_offset: usize,
+    static_empty: impl FnOnce() -> Option<usize>,
+) -> Result<Option<Header>, &'static str> {
     use engine_native_memory::read;
     use engine_native_parts::reference_bucket as bucket;
     let table = read::<u64>(memory, root).ok_or("reference root unreadable")? as usize;
@@ -312,7 +349,7 @@ fn read_header(
         return Ok(None);
     }
     let at = table
-        .checked_add(ENTRIES)
+        .checked_add(entries_offset)
         .ok_or("reference header overflow")?;
     let header = read::<[u8; 17]>(memory, at).ok_or("reference header unreadable")?;
     let entries = u64::from_le_bytes(header[..8].try_into().unwrap()) as usize;
@@ -327,8 +364,7 @@ fn read_header(
     {
         return Err("reference header invalid");
     }
-    let static_empty =
-        engine_sites::at(base, STATIC_EMPTY_RVA).ok_or("reference static empty overflow")?;
+    let static_empty = static_empty().ok_or("reference static empty overflow")?;
     let exponent = capacity.trailing_zeros();
     if count > capacity
         || if capacity == 1 {

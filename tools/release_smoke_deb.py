@@ -1,6 +1,6 @@
 """Check a built BattlePlan Debian package against its inventory and the approved manifest.
 
-usage: python tools/release_smoke_deb.py DEB [--inventory JSON] [--manifest JSON] [--dpkg] [--run]
+usage: python tools/release_smoke_deb.py DEB [--inventory JSON] [--manifest JSON] [--dpkg] [--run] [--recording FILE]
 
 Reads the package back without any Debian tool: its ar members, `control` and `md5sums`, and
 every data entry's path, type, mode, size, SHA-256 or link target and owner, and names each
@@ -10,12 +10,13 @@ entries of packaging/linux/deb/shipped.json. Exits 1 when anything differs.
 --dpkg  also has dpkg-deb read the control fields and file list, and apt resolve the declared
         dependencies on this host without installing anything (`apt-get --simulate install`).
 --run   extracts the package to a scratch folder, audits the dynamic dependencies of the
-        executable and DXC (`readelf -d`, `ldd`), and runs `usr/bin/battleplan --help` through
-        the packaged symlink.
+        packaged ELF files (`readelf -d`, `ldd`), and checks startup and recorder dispatch
+        through the packaged symlinks. With --recording it reads the main branch's first hour.
 """
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -202,14 +203,14 @@ def dpkg_problems(deb, inventory):
     return problems
 
 
-def run_problems(deb):
+def run_problems(deb, recording=None):
     """Extracts the package, audits its ELF dependencies and runs the packaged command."""
     problems = []
     with tempfile.TemporaryDirectory(prefix="battleplan-deb-") as folder:
         if run_tool(["dpkg-deb", "-x", str(deb), folder], problems, "dpkg-deb -x") is None:
             return problems
         root = Path(folder)
-        for elf in ("usr/lib/battleplan/battleplan", "usr/lib/battleplan/libdxcompiler.so"):
+        for elf in rl.PACKAGED_ELFS:
             dynamic = run_tool(["readelf", "-d", str(root / elf)], problems, f"readelf {elf}") or ""
             needed = [line.split("[", 1)[1].split("]", 1)[0] for line in dynamic.splitlines() if "(NEEDED)" in line]
             print(f"{elf} needs: {', '.join(needed)}")
@@ -223,6 +224,7 @@ def run_problems(deb):
         else:
             if "battleplan [" not in ran.stdout + ran.stderr:
                 problems.append(f"usr/bin/battleplan --help printed no usage (exit {ran.returncode}): {(ran.stderr or ran.stdout).strip()[:400]}")
+        problems += rl.recorder_problems(root / "usr/bin/battleplan-cli", root, os.environ, recording)
     return problems
 
 
@@ -233,13 +235,14 @@ def main(argv=None):
     parser.add_argument("--manifest", type=Path, default=MANIFEST)
     parser.add_argument("--dpkg", action="store_true")
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--recording", type=Path, help="optional .battleplan recording to read with the packaged CLI")
     args = parser.parse_args(argv)
     inventory = args.inventory or args.deb.with_name(args.deb.name + ".inventory.json")
     problems = check(args.deb, inventory, args.manifest)
     if args.dpkg:
         problems += dpkg_problems(args.deb, inventory)
     if args.run:
-        problems += run_problems(args.deb)
+        problems += run_problems(args.deb, args.recording)
     for problem in problems:
         print(f"release_smoke_deb: {problem}", file=sys.stderr)
     if not problems:

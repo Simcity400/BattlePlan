@@ -11,7 +11,9 @@ pub mod instance;
 pub mod measure;
 pub mod overlay_window;
 pub mod passes;
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+mod native_recorder;
+#[cfg_attr(target_os = "linux", path = "proton.rs")]
 pub mod recorder_launch;
 #[cfg(target_os = "linux")]
 pub use app_render::reveal;

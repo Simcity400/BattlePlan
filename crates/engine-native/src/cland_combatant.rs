@@ -36,18 +36,30 @@ pub fn capture_country_membership(
     raw: u32,
 ) -> Result<CountryMembership, &'static str> {
     use crate::ccountry;
-    use engine_native_memory::read;
     let countries = ccountry::Reader::new(memory, base, state)?;
+    membership(memory, side, raw, countries.count(), |id| {
+        countries.resolve(id).map(|country| country.canonical_slot)
+    })
+}
+
+pub fn membership(
+    memory: &impl engine_native_memory::Memory,
+    side: usize,
+    raw: u32,
+    country_count: u32,
+    resolve: impl Fn(u32) -> Result<u32, &'static str>,
+) -> Result<CountryMembership, &'static str> {
+    use engine_native_memory::read;
     let canonical = if raw == 0 {
         None
     } else {
-        Some(countries.resolve(raw)?.canonical_slot)
+        Some(resolve(raw)?)
     };
     let mut node = side
         .checked_add(COUNTRIES)
         .and_then(|p| read::<u64>(memory, p))
         .ok_or("combat country set unreadable")? as usize;
-    for _ in 0..=countries.count() {
+    for _ in 0..=country_count {
         if node == 0 {
             return Ok(CountryMembership::Absent);
         }
@@ -55,20 +67,15 @@ pub fn capture_country_membership(
         if tag == raw {
             return Ok(CountryMembership::Exact { raw });
         }
-        if tag != 0
-            && let Some(slot) = canonical
-            && countries
-                .resolve(tag)
-                .is_ok_and(|c| c.canonical_slot == slot)
-        {
-            return Ok(CountryMembership::Alias {
-                raw,
-                member: tag,
-                canonical_slot: slot,
-            });
-        }
         if tag != 0 {
-            countries.resolve(tag)?;
+            let slot = resolve(tag)?;
+            if Some(slot) == canonical {
+                return Ok(CountryMembership::Alias {
+                    raw,
+                    member: tag,
+                    canonical_slot: slot,
+                });
+            }
         }
         node = node
             .checked_add(0x10)
@@ -89,6 +96,7 @@ pub fn contains_country(
     Ok(capture_country_membership(memory, base, state, side, raw)?.contains_country())
 }
 pub const IS_ATTACKER: usize = 0xd8;
+pub const LINUX_IS_ATTACKER: usize = 0xd0;
 pub const COMMITTED: usize = 0xe8;
 pub const RESERVES: usize = 0x100;
 pub const TACTIC: usize = 0x130;

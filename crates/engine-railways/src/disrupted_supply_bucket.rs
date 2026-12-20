@@ -93,13 +93,24 @@ pub(crate) fn read_country_buffer(
     memory: &impl Memory,
     pointer: usize,
     country: u32,
+    output: engine_native_memory::walk::Buffer<'_, Row>,
+) -> Outcome {
+    let Some(header) = pointer
+        .checked_add(country_supply::DISRUPTED_BUCKETS)
+        .and_then(|p| read::<[u8; 17]>(memory, p))
+    else {
+        return Outcome::Unavailable { reason: "disrupted supply header unreadable" };
+    };
+    read_buckets(memory, header, country, output)
+}
+
+pub fn read_buckets(
+    memory: &impl Memory,
+    header: [u8; 17],
+    country: u32,
     mut output: engine_native_memory::walk::Buffer<'_, Row>,
 ) -> Outcome {
     let result = (|| {
-        let header = pointer
-            .checked_add(country_supply::DISRUPTED_BUCKETS)
-            .and_then(|p| read::<[u8; 17]>(memory, p))
-            .ok_or("disrupted supply header unreadable")?;
         let buckets = usize::try_from(u64::from_le_bytes(header[..8].try_into().unwrap()))
             .map_err(|_| "disrupted supply pointer overflow")?;
         let occupied = u32::from_le_bytes(header[8..12].try_into().unwrap());

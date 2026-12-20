@@ -1,49 +1,25 @@
 use crate::{
-    ccountry_resources, cresource_exchange, cstrategic_resource, cstrategic_resource_database,
-    cstrategic_resource_pool,
+    ccountry_resources, cresource_exchange, cstrategic_resource_database, cstrategic_resource_pool,
 };
-use engine_native_memory::{Memory, cpdx_array::Array, memory::Raw, read};
+use engine_native::cpolitical_party_layout as cpolitical_party;
+use engine_native::modifier_accumulator;
 use engine_native::{
-    ccountry,
-    cgame_state,
-    cprovince,
-    crelation::{
-        self,
-        status as crelation_status,
-        subject as csubject_relation,
-    },
+    ccountry, cgame_state, cprovince,
+    crelation::{self, status as crelation_status, subject as csubject_relation},
     cstate,
 };
-use engine_native::modifier_accumulator;
-use engine_native::cpolitical_party_layout as cpolitical_party;
+use engine_native_memory::{
+    Memory, country_identity::Country, cpdx_array::Array, memory::Raw, read,
+};
 use engine_native_parts::cpolitical_status_layout as cpolitical_status;
 use engine_sites::Rva;
 
 const ONE: i64 = 100_000;
-const BASE: Rva = Rva(0x33df638);
-const DISTANCE_FACTOR: Rva = Rva(0x33e5d40);
-const SUBJECT: Rva = Rva(0x33df388);
-const SUBJECT_OTHER: Rva = Rva(0x33df410);
-const IDEOLOGY_FACTOR: Rva = Rva(0x33df750);
-const OPINION_FACTOR: Rva = Rva(0x33e5dc8);
-const BORDER_FACTOR: Rva = Rva(0x33df7cc);
-const NAVY_FACTOR: Rva = Rva(0x33df868);
-const MONOPOLY_THRESHOLD: Rva = Rva(0x33df7e0);
-const MONOPOLY_VALUE: Rva = Rva(0x33df878);
-const OPINION_MIN: Rva = Rva(0x33e2e54);
-const OPINION_MAX: Rva = Rva(0x33e2db8);
-const OPINION_DATABASE: Rva = Rva(0x33dd408);
-const MAP: Rva = Rva(0x33e7700);
-const DLC_MASK: Rva = Rva(0x33dd698);
-const COUNTRY_POLITICS: usize = 0xf90;
-const COUNTRY_BORDERS: usize = 0x548;
 const BORDER_COUNTRIES: usize = 0x48;
 const BORDER_COUNTRY_STRIDE: usize = 0x40;
 const BORDER_OWN_PROVINCES: usize = 0x8;
 const BORDER_OTHER_PROVINCES: usize = 0x20;
-const PROVINCE_UNITS: usize = 0x110;
 const UNIT_OWNER: usize = 0x1e0;
-const FLEET_FORCES: usize = 0xb8;
 const FORCE_OWNER: usize = 0x1d8;
 const FORCE_LOCATION: usize = 0x1f0;
 const FORCE_COUNTRY_STATUS: usize = 0x278;
@@ -61,8 +37,6 @@ const MAP_WIDTH: usize = 0x40;
 const OPINION_MODIFIERS: usize = 0x100;
 const MODIFIER_DEFINITION: usize = 0x28;
 const MODIFIER_VALUE: usize = 0x30;
-const DEFINITION_TRADE: usize = 0x79;
-const DEFINITION_OPINION: usize = 0x70;
 const OPINION_FORWARD_DEFINITIONS: usize = 0x28;
 const OPINION_REVERSE_DEFINITIONS: usize = 0x40;
 const OPINION_DEFINITION_TYPE: usize = 8;
@@ -101,14 +75,12 @@ fn ptr(m: &impl Memory, p: usize, offset: usize) -> Result<usize, &'static str> 
     Ok(field::<u64>(m, p, offset)? as usize)
 }
 
-fn global<T: Raw>(m: &impl Memory, base: usize, key: Rva) -> Result<T, &'static str> {
-    engine_sites::at(base, key)
-        .and_then(|p| read(m, p))
-        .ok_or("trade influence operand unreadable")
+fn global<T: Raw>(m: &impl Memory, source: &impl Source, key: Rva) -> Result<T, &'static str> {
+    read(m, source.site(key)?).ok_or("trade influence operand unreadable")
 }
 
-fn global_ptr(m: &impl Memory, base: usize, key: Rva) -> Result<usize, &'static str> {
-    Ok(global::<u64>(m, base, key)? as usize)
+fn global_ptr(m: &impl Memory, source: &impl Source, key: Rva) -> Result<usize, &'static str> {
+    Ok(global::<u64>(m, source, key)? as usize)
 }
 
 fn times(a: i64, b: i64) -> i64 {
@@ -135,16 +107,146 @@ const UNIT_OWNER_LAYOUT: engine_native_memory::memory::RecordLayout<'static> =
         None => panic!("valid trade influence unit owner layout"),
     };
 
-struct Context<'a, M: Memory> {
+pub trait Source {
+    const BASE: Rva;
+    const DISTANCE_FACTOR: Rva;
+    const SUBJECT: Rva;
+    const SUBJECT_OTHER: Rva;
+    const IDEOLOGY_FACTOR: Rva;
+    const OPINION_FACTOR: Rva;
+    const BORDER_FACTOR: Rva;
+    const NAVY_FACTOR: Rva;
+    const MONOPOLY_THRESHOLD: Rva;
+    const MONOPOLY_VALUE: Rva;
+    const OPINION_MIN: Rva;
+    const OPINION_MAX: Rva;
+    const OPINION_DATABASE: Rva;
+    const MAP: Rva;
+    const DLC_MASK: Rva;
+    const COUNTRY_POLITICS: usize;
+    const COUNTRY_BORDERS: usize;
+    const PROVINCE_UNITS: usize;
+    const FLEET_FORCES: usize;
+    const DEFINITION_TRADE: usize;
+    const DEFINITION_OPINION: usize;
+    const DIPLOMACY: usize;
+    const COUNTRY_MODIFIERS: usize;
+    const SUBJECT_RELATION: usize;
+    const WAR_RELATION: usize;
+    const FACTION: usize;
+    const SUBJECT_OVERLORD: usize;
+    const SUBJECT_COUNTRY: usize;
+    const CAPITAL: usize;
+    const STATE_PROVINCES: usize;
+    const PROVINCE_DEFINITION: usize;
+    const PROVINCE_STATE: usize;
+    const CURRENT_AUTONOMY_STATUS: usize;
+    const IMPORTER: usize;
+    const REQUIRED_FACTORIES: usize;
+    const EXPORTER_RESOURCES: usize;
+    const SECOND_COUNTRY: usize;
+    const OPINION: usize;
+
+    fn resolve(&self, id: u32) -> Result<Country, &'static str>;
+    fn site(&self, key: Rva) -> Result<usize, &'static str>;
+    fn subject_type(&self) -> Result<u32, &'static str>;
+    fn modifier(&self, root: usize, key: u32) -> Result<i64, &'static str>;
+    fn resources(&self, owner: Country) -> Result<usize, &'static str>;
+    fn resource_costs(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<(u32, i64), &'static str>>, &'static str>;
+}
+
+struct Windows<'a, M: Memory> {
     memory: &'a M,
     base: usize,
-    game: usize,
     countries: &'a ccountry::Reader<'a, M>,
+}
+
+impl<M: Memory> Source for Windows<'_, M> {
+    const BASE: Rva = Rva(0x33df638);
+    const DISTANCE_FACTOR: Rva = Rva(0x33e5d40);
+    const SUBJECT: Rva = Rva(0x33df388);
+    const SUBJECT_OTHER: Rva = Rva(0x33df410);
+    const IDEOLOGY_FACTOR: Rva = Rva(0x33df750);
+    const OPINION_FACTOR: Rva = Rva(0x33e5dc8);
+    const BORDER_FACTOR: Rva = Rva(0x33df7cc);
+    const NAVY_FACTOR: Rva = Rva(0x33df868);
+    const MONOPOLY_THRESHOLD: Rva = Rva(0x33df7e0);
+    const MONOPOLY_VALUE: Rva = Rva(0x33df878);
+    const OPINION_MIN: Rva = Rva(0x33e2e54);
+    const OPINION_MAX: Rva = Rva(0x33e2db8);
+    const OPINION_DATABASE: Rva = Rva(0x33dd408);
+    const MAP: Rva = Rva(0x33e7700);
+    const DLC_MASK: Rva = Rva(0x33dd698);
+    const COUNTRY_POLITICS: usize = 0xf90;
+    const COUNTRY_BORDERS: usize = 0x548;
+    const PROVINCE_UNITS: usize = 0x110;
+    const FLEET_FORCES: usize = 0xb8;
+    const DEFINITION_TRADE: usize = 0x79;
+    const DEFINITION_OPINION: usize = 0x70;
+    const DIPLOMACY: usize = ccountry::DIPLOMACY_STATUS;
+    const COUNTRY_MODIFIERS: usize = engine_native_memory::country_identity::MODIFIER_ACCUMULATOR;
+    const SUBJECT_RELATION: usize = crelation_status::SUBJECT_RELATION;
+    const WAR_RELATION: usize = crelation_status::WAR_RELATION;
+    const FACTION: usize = engine_native_parts::cdiplomacy_status_layout::FACTION;
+    const SUBJECT_OVERLORD: usize = csubject_relation::OVERLORD;
+    const SUBJECT_COUNTRY: usize = csubject_relation::SUBJECT;
+    const CAPITAL: usize = ccountry::CAPITAL;
+    const STATE_PROVINCES: usize = cstate::PROVINCES;
+    const PROVINCE_DEFINITION: usize = cprovince::DEFINITION;
+    const PROVINCE_STATE: usize = cprovince::STATE;
+    const CURRENT_AUTONOMY_STATUS: usize =
+        engine_native_parts::cdiplomacy_status_layout::CURRENT_AUTONOMY_STATUS;
+    const IMPORTER: usize = cresource_exchange::IMPORTER;
+    const REQUIRED_FACTORIES: usize = cresource_exchange::REQUIRED_FACTORIES;
+    const EXPORTER_RESOURCES: usize = cresource_exchange::EXPORTER_RESOURCES;
+    const SECOND_COUNTRY: usize = crelation::SECOND_COUNTRY;
+    const OPINION: usize = crelation_status::OPINION;
+
+    fn resolve(&self, id: u32) -> Result<Country, &'static str> {
+        self.countries.resolve(id)
+    }
+
+    fn site(&self, key: Rva) -> Result<usize, &'static str> {
+        engine_sites::at(self.base, key).ok_or("trade influence global unavailable")
+    }
+
+    fn subject_type(&self) -> Result<u32, &'static str> {
+        Ok(engine_sites::fixed(
+            engine_sites::FixedToken::SubjectRelation,
+        ))
+    }
+
+    fn modifier(&self, root: usize, key: u32) -> Result<i64, &'static str> {
+        modifier_accumulator::lookup_effective_at(self.memory, self.base, root, key)
+            .map(|v| v.effective)
+    }
+
+    fn resources(&self, owner: Country) -> Result<usize, &'static str> {
+        ccountry_resources::resources(self.memory, self.base, self.countries, owner)
+    }
+
+    fn resource_costs(
+        &self,
+    ) -> Result<impl Iterator<Item = Result<(u32, i64), &'static str>>, &'static str> {
+        let database = cstrategic_resource_database::Reader::new(self.memory, self.base)?;
+        Ok((1..database.count()).map(move |index| {
+            let (_, row) = database.at(index)?;
+            Ok((index, row.factory_cost))
+        }))
+    }
+}
+
+struct Context<'a, M: Memory, S: Source> {
+    memory: &'a M,
+    game: usize,
+    reader: &'a S,
     canonical: std::cell::RefCell<Vec<(u32, u32)>>,
     friendly: std::cell::RefCell<Vec<((u32, u32), bool)>>,
 }
 
-impl<M: Memory> Context<'_, M> {
+impl<M: Memory, S: Source> Context<'_, M, S> {
     fn canonical(&self, raw: u32) -> Result<u32, &'static str> {
         if let Some(&(_, slot)) = self
             .canonical
@@ -154,7 +256,7 @@ impl<M: Memory> Context<'_, M> {
         {
             return Ok(slot);
         }
-        let slot = self.countries.resolve(raw)?.canonical_slot;
+        let slot = self.reader.resolve(raw)?.canonical_slot;
         self.canonical.borrow_mut().push((raw, slot));
         Ok(slot)
     }
@@ -164,13 +266,18 @@ impl<M: Memory> Context<'_, M> {
     }
 
     fn diplomacy(&self, p: usize) -> Result<usize, &'static str> {
-        ptr(self.memory, p, ccountry::DIPLOMACY_STATUS)
+        ptr(self.memory, p, S::DIPLOMACY)
     }
 
-    fn relation(&self, diplomacy: usize, other: engine_native_memory::country_identity::Country) -> Result<usize, &'static str> {
+    fn relation(&self, diplomacy: usize, other: Country) -> Result<usize, &'static str> {
         element::<u64>(
             self.memory,
-            array(self.memory, diplomacy, engine_native_parts::cdiplomacy_status_layout::RELATIONS, 8)?,
+            array(
+                self.memory,
+                diplomacy,
+                engine_native_parts::cdiplomacy_status_layout::RELATIONS,
+                8,
+            )?,
             other.canonical_slot,
             8,
         )
@@ -178,13 +285,12 @@ impl<M: Memory> Context<'_, M> {
     }
 
     fn modifier(&self, root: usize, key: u32) -> Result<i64, &'static str> {
-        modifier_accumulator::lookup_effective_at(self.memory, self.base, root, key)
-            .map(|v| v.effective)
+        self.reader.modifier(root, key)
     }
 
     fn country_modifier(&self, p: usize, key: u32) -> Result<i64, &'static str> {
         self.modifier(
-            p.checked_add(engine_native_memory::country_identity::MODIFIER_ACCUMULATOR)
+            p.checked_add(S::COUNTRY_MODIFIERS)
                 .ok_or("trade influence accumulator overflow")?,
             key,
         )
@@ -199,21 +305,17 @@ impl<M: Memory> Context<'_, M> {
     }
 
     fn subject_endpoint(&self, relation: usize, endpoint: usize) -> Result<bool, &'static str> {
-        let subject = ptr(self.memory, relation, crelation_status::SUBJECT_RELATION)?;
+        let subject = ptr(self.memory, relation, S::SUBJECT_RELATION)?;
         Ok(subject != 0
             && field::<u32>(self.memory, subject, csubject_relation::TYPE_ID)?
-                == engine_sites::fixed(engine_sites::FixedToken::SubjectRelation)
+                == self.reader.subject_type()?
             && self.equal(
                 field(self.memory, subject, endpoint)?,
                 field(self.memory, relation, crelation_status::TARGET_COUNTRY)?,
             )?)
     }
 
-    fn friendly(
-        &self,
-        owner: engine_native_memory::country_identity::Country,
-        other: engine_native_memory::country_identity::Country,
-    ) -> Result<bool, &'static str> {
+    fn friendly(&self, owner: Country, other: Country) -> Result<bool, &'static str> {
         let key = (owner.canonical_slot, other.canonical_slot);
         if let Some(&(_, verdict)) = self.friendly.borrow().iter().find(|(held, _)| *held == key) {
             return Ok(verdict);
@@ -223,39 +325,27 @@ impl<M: Memory> Context<'_, M> {
         Ok(verdict)
     }
 
-    fn friendly_uncached(
-        &self,
-        owner: engine_native_memory::country_identity::Country,
-        other: engine_native_memory::country_identity::Country,
-    ) -> Result<bool, &'static str> {
+    fn friendly_uncached(&self, owner: Country, other: Country) -> Result<bool, &'static str> {
         if owner.canonical_slot == other.canonical_slot {
             return Ok(true);
         }
         let diplomacy = self.diplomacy(owner.pointer)?;
         let relation = self.relation(diplomacy, other)?;
-        let war = ptr(self.memory, relation, crelation_status::WAR_RELATION)?;
+        let war = ptr(self.memory, relation, S::WAR_RELATION)?;
         if war != 0 && field::<u8>(self.memory, war, crelation::RETIRED)? == 0 {
             return Ok(false);
         }
-        let faction = ptr(self.memory, diplomacy, engine_native_parts::cdiplomacy_status_layout::FACTION)?;
-        if faction != 0
-            && faction
-                == ptr(
-                    self.memory,
-                    self.diplomacy(other.pointer)?,
-                    engine_native_parts::cdiplomacy_status_layout::FACTION,
-                )?
+        let faction = ptr(self.memory, diplomacy, S::FACTION)?;
+        if faction != 0 && faction == ptr(self.memory, self.diplomacy(other.pointer)?, S::FACTION)?
         {
             return Ok(true);
         }
-        Ok(
-            self.subject_endpoint(relation, csubject_relation::OVERLORD)?
-                || self.subject_endpoint(relation, csubject_relation::SUBJECT)?,
-        )
+        Ok(self.subject_endpoint(relation, S::SUBJECT_OVERLORD)?
+            || self.subject_endpoint(relation, S::SUBJECT_COUNTRY)?)
     }
 
     fn capital_province(&self, country: usize) -> Result<Option<u32>, &'static str> {
-        let id = field::<i32>(self.memory, country, ccountry::CAPITAL)?;
+        let id = field::<i32>(self.memory, country, S::CAPITAL)?;
         let states = array(self.memory, self.game, cgame_state::STATES, 8)?;
         if id < 1 || id as u32 >= states.count {
             return Ok(None);
@@ -264,13 +354,13 @@ impl<M: Memory> Context<'_, M> {
         if state == 0 {
             return Ok(None);
         }
-        let provinces = array(self.memory, state, cstate::PROVINCES, 8)?;
+        let provinces = array(self.memory, state, S::STATE_PROVINCES, 8)?;
         let province = element::<u64>(self.memory, provinces, 0, 8)? as usize;
         field(self.memory, province, cprovince::ID).map(Some)
     }
 
     fn distance(&self, source: usize, other: usize) -> Result<i64, &'static str> {
-        let distance = if field::<i32>(self.memory, source, ccountry::CAPITAL)? < 1 {
+        let distance = if field::<i32>(self.memory, source, S::CAPITAL)? < 1 {
             99_999_900_000
         } else if let (Some(a), Some(b)) = (
             self.capital_province(source)?,
@@ -279,7 +369,7 @@ impl<M: Memory> Context<'_, M> {
             if a == b {
                 0
             } else {
-                let map = global_ptr(self.memory, self.base, MAP)?;
+                let map = global_ptr(self.memory, self.reader, S::MAP)?;
                 let definitions = array(self.memory, map, MAP_DEFINITIONS, 8)?;
                 let position = |id| -> Result<[i32; 2], &'static str> {
                     let p = element::<u64>(
@@ -314,31 +404,47 @@ impl<M: Memory> Context<'_, M> {
             9_999_900_000
         };
         Ok(i64::from(
-            (distance.wrapping_mul(global::<i64>(self.memory, self.base, DISTANCE_FACTOR)?)
+            (distance.wrapping_mul(global::<i64>(self.memory, self.reader, S::DISTANCE_FACTOR)?)
                 / 10_000_000_000) as i32,
         ) * ONE)
     }
 
     fn ideology(&self, source: usize, other: usize) -> Result<i64, &'static str> {
-        let source = ptr(self.memory, source, COUNTRY_POLITICS)?;
-        let party = ptr(self.memory, source, engine_native_parts::cpolitical_status_layout::RULING_PARTY)?;
+        let source = ptr(self.memory, source, S::COUNTRY_POLITICS)?;
+        let party = ptr(
+            self.memory,
+            source,
+            engine_native_parts::cpolitical_status_layout::RULING_PARTY,
+        )?;
         if party == 0 {
             return Ok(0);
         }
-        let ideology = ptr(self.memory, party, engine_native::cpolitical_party_layout::IDEOLOGY_GROUP)?;
+        let ideology = ptr(
+            self.memory,
+            party,
+            engine_native::cpolitical_party_layout::IDEOLOGY_GROUP,
+        )?;
         let parties = array(
             self.memory,
-            ptr(self.memory, other, COUNTRY_POLITICS)?,
+            ptr(self.memory, other, S::COUNTRY_POLITICS)?,
             cpolitical_status::PARTIES,
             8,
         )?;
         for index in 0..parties.count {
             let party = element::<u64>(self.memory, parties, index, 8)? as usize;
-            if ptr(self.memory, party, engine_native::cpolitical_party_layout::IDEOLOGY_GROUP)? == ideology {
+            if ptr(
+                self.memory,
+                party,
+                engine_native::cpolitical_party_layout::IDEOLOGY_GROUP,
+            )? == ideology
+            {
                 let popularity = field::<i64>(self.memory, party, cpolitical_party::POPULARITY)?;
                 return Ok(whole(
-                    times(popularity, global(self.memory, self.base, IDEOLOGY_FACTOR)?)
-                        .wrapping_mul(1000)
+                    times(
+                        popularity,
+                        global(self.memory, self.reader, S::IDEOLOGY_FACTOR)?,
+                    )
+                    .wrapping_mul(1000)
                         / ONE,
                 ));
             }
@@ -353,7 +459,7 @@ impl<M: Memory> Context<'_, M> {
         let mut owners = [0_u8; BATCH * 4];
         for index in 0..provinces.count {
             let p = element::<u64>(self.memory, provinces, index, 8)? as usize;
-            let list = array(self.memory, p, PROVINCE_UNITS, 8)?;
+            let list = array(self.memory, p, S::PROVINCE_UNITS, 8)?;
             let mut first = 0;
             while first < list.count {
                 let len = ((list.count - first) as usize).min(BATCH);
@@ -385,12 +491,8 @@ impl<M: Memory> Context<'_, M> {
         Ok(count)
     }
 
-    fn borders(
-        &self,
-        source: engine_native_memory::country_identity::Country,
-        other: engine_native_memory::country_identity::Country,
-    ) -> Result<i64, &'static str> {
-        let holders = array(self.memory, source.pointer, COUNTRY_BORDERS, 8)?;
+    fn borders(&self, source: Country, other: Country) -> Result<i64, &'static str> {
+        let holders = array(self.memory, source.pointer, S::COUNTRY_BORDERS, 8)?;
         let mut counts = [0i32; 2];
         for index in 0..holders.count {
             let holder = element::<u64>(self.memory, holders, index, 8)? as usize;
@@ -414,27 +516,24 @@ impl<M: Memory> Context<'_, M> {
         }
         let difference = counts[1].wrapping_sub(counts[0]);
         Ok(if difference > 0 {
-            i64::from(difference.wrapping_mul(global(self.memory, self.base, BORDER_FACTOR)?)) * ONE
+            i64::from(difference.wrapping_mul(global(self.memory, self.reader, S::BORDER_FACTOR)?))
+                * ONE
         } else {
             0
         })
     }
 
-    fn navies(
-        &self,
-        source: engine_native_memory::country_identity::Country,
-        other: engine_native_memory::country_identity::Country,
-    ) -> Result<i64, &'static str> {
+    fn navies(&self, source: Country, other: Country) -> Result<i64, &'static str> {
         let fleets = array(self.memory, other.pointer, ccountry::FLEETS, 8)?;
         let provinces = array(self.memory, self.game, cgame_state::PROVINCES, 8)?;
         let mut count = 0i32;
         for index in 0..fleets.count {
             let fleet = element::<u64>(self.memory, fleets, index, 8)? as usize;
-            let forces = array(self.memory, fleet, FLEET_FORCES, 8)?;
+            let forces = array(self.memory, fleet, S::FLEET_FORCES, 8)?;
             for index in 0..forces.count {
                 let force = element::<u64>(self.memory, forces, index, 8)? as usize;
                 let owner = self
-                    .countries
+                    .reader
                     .resolve(field(self.memory, force, FORCE_OWNER)?)?;
                 let mut status = if self.friendly(owner, source)? { 3 } else { 0 };
                 if status == 0 {
@@ -464,7 +563,7 @@ impl<M: Memory> Context<'_, M> {
                 if location == 0 {
                     return Err("trade influence task force location unavailable");
                 }
-                let definition = ptr(self.memory, location, cprovince::DEFINITION)?;
+                let definition = ptr(self.memory, location, S::PROVINCE_DEFINITION)?;
                 let area = array(
                     self.memory,
                     definition,
@@ -477,11 +576,11 @@ impl<M: Memory> Context<'_, M> {
                         .ok_or("trade influence naval area extent invalid")?;
                     let id = field::<u32>(self.memory, p, NAVAL_AREA_PROVINCE)?;
                     let province = element::<u64>(self.memory, provinces, id, 8)? as usize;
-                    let definition = ptr(self.memory, province, cprovince::DEFINITION)?;
+                    let definition = ptr(self.memory, province, S::PROVINCE_DEFINITION)?;
                     if field::<u8>(self.memory, definition, DEFINITION_FLAGS)? & 1 == 0 {
                         continue;
                     }
-                    let state = ptr(self.memory, province, cprovince::STATE)?;
+                    let state = ptr(self.memory, province, S::PROVINCE_STATE)?;
                     let owner = if state == 0 {
                         0
                     } else {
@@ -496,36 +595,27 @@ impl<M: Memory> Context<'_, M> {
             }
         }
         Ok(if count > 0 {
-            i64::from(count.wrapping_mul(global(self.memory, self.base, NAVY_FACTOR)?)) * ONE
+            i64::from(count.wrapping_mul(global(self.memory, self.reader, S::NAVY_FACTOR)?)) * ONE
         } else {
             0
         })
     }
 
-    fn autonomy(
-        &self,
-        country: engine_native_memory::country_identity::Country,
-        other: engine_native_memory::country_identity::Country,
-    ) -> Result<bool, &'static str> {
+    fn autonomy(&self, country: Country, other: Country) -> Result<bool, &'static str> {
         let diplomacy = self.diplomacy(country.pointer)?;
         Ok(self.equal(
-            field(self.memory, diplomacy, engine_native_parts::cdiplomacy_status_layout::OVERLORD)?,
+            field(
+                self.memory,
+                diplomacy,
+                engine_native_parts::cdiplomacy_status_layout::OVERLORD,
+            )?,
             other.id,
-        )? && ptr(
-            self.memory,
-            diplomacy,
-            engine_native_parts::cdiplomacy_status_layout::CURRENT_AUTONOMY_STATUS,
-        )? != 0
-            && global::<u32>(self.memory, self.base, DLC_MASK)? & 0xe != 0)
+        )? && ptr(self.memory, diplomacy, S::CURRENT_AUTONOMY_STATUS)? != 0
+            && global::<u32>(self.memory, self.reader, S::DLC_MASK)? & 0xe != 0)
     }
 
-    fn monopoly(
-        &self,
-        source: engine_native_memory::country_identity::Country,
-        other: engine_native_memory::country_identity::Country,
-    ) -> Result<i64, &'static str> {
-        let resources =
-            ccountry_resources::resources(self.memory, self.base, self.countries, other)?;
+    fn monopoly(&self, source: Country, other: Country) -> Result<i64, &'static str> {
+        let resources = self.reader.resources(other)?;
         let relation = self.relation(self.diplomacy(other.pointer)?, source)?;
         let mut allowance = self.relation_modifier(relation, TRADE_TO_TARGET_FACTOR)?;
         if self.autonomy(other, source)? {
@@ -542,7 +632,7 @@ impl<M: Memory> Context<'_, M> {
                     .ok_or("trade influence resource extent overflow")?,
             )
         };
-        let definitions = cstrategic_resource_database::Reader::new(self.memory, self.base)?;
+        let definitions = self.reader.resource_costs()?;
         let buckets = array(
             self.memory,
             resources,
@@ -551,8 +641,8 @@ impl<M: Memory> Context<'_, M> {
         )?;
         let mut total = 0i64;
         let mut count = 0i64;
-        for index in 1..definitions.count() {
-            let (descriptor, _) = definitions.at(index)?;
+        for definition in definitions {
+            let (index, cost) = definition?;
             let mut available = pool(
                 ccountry_resources::BASE_EXPORT_POOL + cstrategic_resource_pool::VALUES,
                 index,
@@ -581,25 +671,12 @@ impl<M: Memory> Context<'_, M> {
             let exchanges = array(self.memory, bucket, 0, 8)?;
             for index in 0..exchanges.count {
                 let exchange = element::<u64>(self.memory, exchanges, index, 8)? as usize;
-                if !self.equal(
-                    field(self.memory, exchange, cresource_exchange::IMPORTER)?,
-                    source.id,
-                )? {
+                if !self.equal(field(self.memory, exchange, S::IMPORTER)?, source.id)? {
                     continue;
                 }
-                let factories = field::<i32>(
-                    self.memory,
-                    exchange,
-                    cresource_exchange::REQUIRED_FACTORIES,
-                )?;
-                let cost =
-                    field::<i64>(self.memory, descriptor, cstrategic_resource::FACTORY_COST)?;
-                let exporter_resources = ptr(
-                    self.memory,
-                    exchange,
-                    cresource_exchange::EXPORTER_RESOURCES,
-                )?;
-                let exporter = self.countries.resolve(field(
+                let factories = field::<i32>(self.memory, exchange, S::REQUIRED_FACTORIES)?;
+                let exporter_resources = ptr(self.memory, exchange, S::EXPORTER_RESOURCES)?;
+                let exporter = self.reader.resolve(field(
                     self.memory,
                     exporter_resources,
                     ccountry_resources::OWNER,
@@ -636,27 +713,26 @@ impl<M: Memory> Context<'_, M> {
         }
         Ok(
             if count != 0
-                && quotient(total, count) > global(self.memory, self.base, MONOPOLY_THRESHOLD)?
+                && quotient(total, count) > global(self.memory, self.reader, S::MONOPOLY_THRESHOLD)?
             {
-                whole(global(self.memory, self.base, MONOPOLY_VALUE)?)
+                whole(global(self.memory, self.reader, S::MONOPOLY_VALUE)?)
             } else {
                 0
             },
         )
     }
 
-    fn scripted(&self, source: engine_native_memory::country_identity::Country, relation: usize) -> Result<i64, &'static str> {
-        let database = global_ptr(self.memory, self.base, OPINION_DATABASE)?;
+    fn scripted(&self, source: Country, relation: usize) -> Result<i64, &'static str> {
+        let database = global_ptr(self.memory, self.reader, S::OPINION_DATABASE)?;
         let limits = [
-            global::<i32>(self.memory, self.base, OPINION_MIN)?,
-            global::<i32>(self.memory, self.base, OPINION_MAX)?,
+            global::<i32>(self.memory, self.reader, S::OPINION_MIN)?,
+            global::<i32>(self.memory, self.reader, S::OPINION_MAX)?,
         ];
         let relations = array(self.memory, relation, crelation_status::SUBRELATIONS, 8)?;
         let mut total = 0i64;
         for index in 0..relations.count {
             let p = element::<u64>(self.memory, relations, index, 8)? as usize;
-            let reverse =
-                self.equal(source.id, field(self.memory, p, crelation::SECOND_COUNTRY)?)?;
+            let reverse = self.equal(source.id, field(self.memory, p, S::SECOND_COUNTRY)?)?;
             let definitions = array(
                 self.memory,
                 database,
@@ -680,10 +756,14 @@ impl<M: Memory> Context<'_, M> {
                 Some(p) => p,
                 None => element::<u64>(self.memory, definitions, 0, 8)? as usize,
             };
-            if field::<u8>(self.memory, definition, DEFINITION_TRADE)? != 0 {
-                let value = i32::from(field::<i16>(self.memory, definition, DEFINITION_OPINION)?)
-                    .max(limits[0])
-                    .min(limits[1]);
+            if field::<u8>(self.memory, definition, S::DEFINITION_TRADE)? != 0 {
+                let value = i32::from(field::<i16>(
+                    self.memory,
+                    definition,
+                    S::DEFINITION_OPINION,
+                )?)
+                .max(limits[0])
+                .min(limits[1]);
                 total = total.wrapping_add(i64::from(value) * ONE);
             }
         }
@@ -691,7 +771,7 @@ impl<M: Memory> Context<'_, M> {
         for index in 0..modifiers.count {
             let modifier = element::<u64>(self.memory, modifiers, index, 8)? as usize;
             let definition = ptr(self.memory, modifier, MODIFIER_DEFINITION)?;
-            if field::<u8>(self.memory, definition, DEFINITION_TRADE)? != 0 {
+            if field::<u8>(self.memory, definition, S::DEFINITION_TRADE)? != 0 {
                 total = total.wrapping_add(
                     i64::from((field::<i64>(self.memory, modifier, MODIFIER_VALUE)? / ONE) as i32)
                         * ONE,
@@ -755,8 +835,24 @@ pub fn read_current<M: Memory>(
     other: u32,
     operative_influence: i64,
 ) -> Result<i64, &'static str> {
-    let source = countries.resolve(source)?;
-    let other = countries.resolve(other)?;
+    let reader = Windows {
+        memory,
+        base,
+        countries,
+    };
+    read_with(memory, game, &reader, source, other, operative_influence)
+}
+
+pub fn read_with<M: Memory, S: Source>(
+    memory: &M,
+    game: usize,
+    reader: &S,
+    source: u32,
+    other: u32,
+    operative_influence: i64,
+) -> Result<i64, &'static str> {
+    let source = reader.resolve(source)?;
+    let other = reader.resolve(other)?;
     if field::<i32>(memory, other.pointer, ccountry::OWNED_STATE_COUNT)? < 1
         || source.canonical_slot == other.canonical_slot
     {
@@ -764,34 +860,37 @@ pub fn read_current<M: Memory>(
     }
     let c = Context {
         memory,
-        base,
         game,
-        countries,
+        reader,
         canonical: Default::default(),
         friendly: Default::default(),
     };
     let diplomacy = c.diplomacy(source.pointer)?;
     let relation = c.relation(diplomacy, other)?;
-    let subject = c.subject_endpoint(relation, csubject_relation::SUBJECT)?;
-    let mut total = whole(global::<i64>(memory, base, BASE)?);
+    let subject = c.subject_endpoint(relation, S::SUBJECT_COUNTRY)?;
+    let mut total = whole(global::<i64>(memory, reader, S::BASE)?);
     total = total.wrapping_add(c.distance(source.pointer, other.pointer)?);
     total = total.wrapping_add(if subject {
-        whole(global(memory, base, SUBJECT)?)
-    } else if field::<i32>(memory, diplomacy, engine_native_parts::cdiplomacy_status_layout::OVERLORD)? > 0
+        whole(global(memory, reader, S::SUBJECT)?)
+    } else if field::<i32>(
+        memory,
+        diplomacy,
+        engine_native_parts::cdiplomacy_status_layout::OVERLORD,
+    )? > 0
         || field::<i32>(
             memory,
             c.diplomacy(other.pointer)?,
             engine_native_parts::cdiplomacy_status_layout::OVERLORD,
         )? > 0
     {
-        whole(global(memory, base, SUBJECT_OTHER)?)
+        whole(global(memory, reader, S::SUBJECT_OTHER)?)
     } else {
         0
     });
     total = total.wrapping_add(c.ideology(source.pointer, other.pointer)?);
-    let mut opinion = i64::from(field::<i32>(memory, relation, crelation_status::OPINION)?)
-        .wrapping_mul(global::<i64>(memory, base, OPINION_FACTOR)?);
-    let faction = ptr(memory, diplomacy, engine_native_parts::cdiplomacy_status_layout::FACTION)?;
+    let mut opinion = i64::from(field::<i32>(memory, relation, S::OPINION)?)
+        .wrapping_mul(global::<i64>(memory, reader, S::OPINION_FACTOR)?);
+    let faction = ptr(memory, diplomacy, S::FACTION)?;
     if faction != 0 {
         let members = array(memory, faction, engine_native::cfaction::MEMBERS, 8)?;
         for index in 0..members.count {

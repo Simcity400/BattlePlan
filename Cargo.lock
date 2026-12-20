@@ -514,7 +514,9 @@ dependencies = [
  "platform",
  "playback-clock",
  "playback-frames",
+ "recorder-derive",
  "recorder-forms",
+ "recorder-replay",
  "recording",
  "recording-facts",
  "recording-format",
@@ -582,7 +584,9 @@ dependencies = [
  "playback-clock",
  "recorder-derive",
  "recorder-forms",
+ "recorder-metrics",
  "recorder-replay",
+ "recorder-sizes",
  "recording",
  "recording-format",
  "replay",
@@ -591,6 +595,7 @@ dependencies = [
  "replay-data",
  "replay-files",
  "replay-frame",
+ "replay-journal",
  "replay-live",
  "replay-settings",
  "scene-marks",
@@ -643,6 +648,7 @@ dependencies = [
  "chrome-controls",
  "content-reader-layers",
  "dashboard-core",
+ "eframe",
  "egui",
  "egui-wgpu",
  "playback-clock",
@@ -1435,6 +1441,7 @@ version = "0.1.0"
 dependencies = [
  "collector-air",
  "collector-air-histories",
+ "collector-air-records",
  "collector-air-sorties",
  "collector-certificates",
  "collector-extended-support",
@@ -1516,6 +1523,7 @@ dependencies = [
  "engine-air-history",
  "engine-allocation",
  "engine-executable",
+ "engine-native-air",
  "engine-native-intelligence",
  "engine-native-memory",
  "engine-native-naval",
@@ -2446,6 +2454,15 @@ dependencies = [
  "serde",
  "test-unify",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "collector-linux"
+version = "0.1.0"
+dependencies = [
+ "engine-sites",
+ "iced-x86",
+ "libc",
 ]
 
 [[package]]
@@ -3471,6 +3488,7 @@ dependencies = [
  "collector-logistics",
  "collector-memory",
  "collector-observers",
+ "collector-output",
  "collector-primitives",
  "collector-projection",
  "collector-slow-tables",
@@ -5375,6 +5393,8 @@ dependencies = [
  "engine-native-parts",
  "engine-sites",
  "game-base",
+ "game-fuel",
+ "game-fuel-terms",
  "test-unify",
 ]
 
@@ -5636,6 +5656,7 @@ dependencies = [
  "engine-executable",
  "engine-reference-values",
  "engine-rva",
+ "libc",
  "test-unify",
 ]
 
@@ -5977,7 +5998,15 @@ name = "game-fuel"
 version = "0.1.0"
 dependencies = [
  "game-base",
+ "game-fuel-terms",
  "replay-data",
+]
+
+[[package]]
+name = "game-fuel-terms"
+version = "0.1.0"
+dependencies = [
+ "game-base",
 ]
 
 [[package]]
@@ -8243,15 +8272,8 @@ dependencies = [
 name = "recorder"
 version = "0.1.0"
 dependencies = [
- "content-reader-defines",
- "content-reader-key-names",
  "content-reader-layers",
  "content-reader-localisation",
- "content-reader-map",
- "content-reader-parser",
- "content-reader-politics",
- "content-reader-script",
- "content-reader-scripted-localisation",
  "engine-allocation",
  "engine-dlc",
  "engine-executable",
@@ -8498,6 +8520,69 @@ dependencies = [
 ]
 
 [[package]]
+name = "recorder-linux"
+version = "0.1.0"
+dependencies = [
+ "app-agent",
+ "collector-air-records",
+ "collector-economy",
+ "collector-fuel-awards",
+ "collector-output",
+ "collector-politics",
+ "content-reader-layers",
+ "engine-air-history",
+ "engine-allocation",
+ "engine-build",
+ "engine-characters",
+ "engine-decisions",
+ "engine-deployment",
+ "engine-events",
+ "engine-executable",
+ "engine-focus",
+ "engine-fuel",
+ "engine-intelligence",
+ "engine-land-inputs",
+ "engine-map-air",
+ "engine-native",
+ "engine-native-air",
+ "engine-native-intelligence",
+ "engine-native-land",
+ "engine-native-memory",
+ "engine-native-naval",
+ "engine-native-parts",
+ "engine-native-politics",
+ "engine-naval-history",
+ "engine-occupation",
+ "engine-power-balance",
+ "engine-production",
+ "engine-projects",
+ "engine-raid-inputs",
+ "engine-railways",
+ "engine-research",
+ "engine-resources",
+ "engine-scripts",
+ "engine-sites",
+ "engine-stability",
+ "engine-visibility",
+ "game-base",
+ "game-land",
+ "libc",
+ "rayon",
+ "recorder-derive",
+ "recorder-derive-framework",
+ "recorder-oracle",
+ "recorder-replay",
+ "replay",
+ "replay-capture-spool",
+ "replay-columnar",
+ "replay-data",
+ "replay-frame",
+ "replay-journal",
+ "replay-recording",
+ "serde_json",
+]
+
+[[package]]
 name = "recorder-metrics"
 version = "0.1.0"
 dependencies = [
@@ -8591,6 +8676,7 @@ dependencies = [
  "replay",
  "replay-data",
  "replay-frame",
+ "replay-settings",
 ]
 
 [[package]]
@@ -9171,10 +9257,17 @@ name = "recorder-replay"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "content-reader-defines",
+ "content-reader-key-names",
+ "content-reader-layers",
  "content-reader-localisation",
+ "content-reader-map",
+ "content-reader-parser",
+ "content-reader-politics",
+ "content-reader-script",
+ "content-reader-scripted-localisation",
  "engine-allocation",
  "recorder-derive-framework",
- "recorder-platform",
  "recording",
  "replay",
  "replay-capture-spool",
@@ -9187,9 +9280,9 @@ dependencies = [
  "replay-live",
  "replay-recording",
  "replay-settings",
+ "serde",
  "serde_json",
  "weather-period",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -11160,6 +11253,7 @@ dependencies = [
  "engine-allocation",
  "engine-executable",
  "game-base",
+ "game-fuel-terms",
  "job-priority",
  "map-display-data",
  "replay-country-names",

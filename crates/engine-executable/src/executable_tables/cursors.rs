@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
+mod native;
+
 const LOADING_CURSOR_LOG: Anchor = Anchor {
     what: "the cursor loading log message",
     text: Hashed {
@@ -184,6 +186,10 @@ fn verified_action_slots(identity: &ExecutableIdentity) -> io::Result<&'static [
 }
 
 impl CursorTable {
+    pub(super) fn decode_native(file: &[u8], layout: super::elf::CodeLayout) -> io::Result<Self> {
+        Ok(Self::from_slots(native::slots(file, layout)?, PINNED_ACTION_SLOTS))
+    }
+
     pub fn decode(image: &PeImage, identity: &ExecutableIdentity) -> io::Result<Self> {
         let anchors = Anchors {
             loading_log: LOADING_CURSOR_LOG,

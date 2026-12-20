@@ -1,6 +1,8 @@
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, io::{self, Read}};
 
+pub mod linux;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Build {
     pub version: &'static str,
@@ -11,6 +13,24 @@ pub struct Build {
 pub const PINNED_BUILD: Build = BUILD_1_19_5;
 pub const CURRENT_BUILD: Build = BUILD_1_20_2_1;
 pub const POSTERN_1_20_2: [Build; 2] = [BUILD_1_20_2, BUILD_1_20_2_1];
+
+pub const NATIVE_1_20_2: Build = Build {
+    version: "1.20.2.0",
+    exe_size: 72_663_240,
+    exe_sha256: [
+        0x3c, 0x0b, 0x4f, 0x5c, 0x3f, 0xe7, 0x64, 0xe1, 0xd2, 0xfa, 0x7b, 0x9e, 0xa2, 0x04, 0x00, 0x63,
+        0x79, 0xda, 0x5f, 0x26, 0x8e, 0xd7, 0xe4, 0x2d, 0x76, 0xc5, 0x33, 0x7b, 0x2d, 0xb4, 0x93, 0x4b,
+    ],
+};
+
+pub const NATIVE_1_20_2_1: Build = Build {
+    version: "1.20.2.1",
+    exe_size: 72_663_240,
+    exe_sha256: [
+        0xa8, 0x1f, 0x82, 0x33, 0x1a, 0x2b, 0x3a, 0x46, 0xe8, 0xd4, 0x75, 0x46, 0xde, 0xad, 0xff, 0xbc,
+        0x5f, 0x4f, 0xdb, 0x49, 0x90, 0xdf, 0xb3, 0xcc, 0xe7, 0xfe, 0x14, 0x58, 0x9e, 0xd7, 0xe2, 0x97,
+    ],
+};
 
 pub const BUILD_1_19_4_2: Build = Build {
     version: "1.19.4.2",
@@ -86,8 +106,12 @@ impl ExecutableIdentity {
         POSTERN_1_20_2.iter().any(|build| build.matches(self))
     }
 
+    pub fn native_postern_1_20_2(&self) -> bool {
+        linux::CodeLayout::for_build(self).is_some()
+    }
+
     pub fn recognised(&self) -> bool {
-        CURRENT_BUILD.matches(self) || PINNED_BUILD.matches(self)
+        CURRENT_BUILD.matches(self) || PINNED_BUILD.matches(self) || self.native_postern_1_20_2()
     }
 
     pub fn warning(&self, version: Option<&str>) -> Option<String> {
@@ -99,10 +123,9 @@ impl ExecutableIdentity {
             None => describe(self.size, &self.sha256),
         };
         Some(format!(
-            "Unrecognised game build: this release was made for version {} ({}), but the game is {found}. \
+            "Unrecognised game build: this release was made for version {}. The game is {found}. \
              Parts that fail their own checks on this build are withheld.",
             CURRENT_BUILD.version,
-            describe(CURRENT_BUILD.exe_size, &CURRENT_BUILD.exe_sha256),
         ))
     }
 }
@@ -131,7 +154,7 @@ impl RecordedBuild<'_> {
 }
 
 fn describe(size: u64, sha256: &[u8; 32]) -> String {
-    let mut text = format!("hoi4.exe of {size} bytes, SHA-256 ");
+    let mut text = format!("executable of {size} bytes, SHA-256 ");
     for byte in &sha256[..6] {
         let _ = write!(text, "{byte:02x}");
     }
@@ -184,7 +207,7 @@ mod tests {
 
     #[test]
     fn current_and_reference_builds_require_the_exact_executable() {
-        for build in [BUILD_1_19_5, BUILD_1_20_2_1] {
+        for build in [BUILD_1_19_5, BUILD_1_20_2_1, NATIVE_1_20_2, NATIVE_1_20_2_1] {
             let mut identity = ExecutableIdentity {
                 size: build.exe_size,
                 sha256: build.exe_sha256,
@@ -200,6 +223,7 @@ mod tests {
             let warning = identity.warning(Some(build.version)).unwrap();
             assert!(warning.contains("made for version 1.20.2.1"));
             assert!(warning.contains(build.version));
+            assert!(!warning.contains("hoi4.exe"), "an unknown executable may be native Linux");
         }
     }
 
@@ -209,6 +233,11 @@ mod tests {
             let mut identity = ExecutableIdentity { size: build.exe_size, sha256: build.exe_sha256 };
             assert!(identity.postern_1_20_2());
             identity.sha256[0] ^= 1;
+            assert!(!identity.postern_1_20_2());
+        }
+        for build in [NATIVE_1_20_2, NATIVE_1_20_2_1] {
+            let identity = ExecutableIdentity { size: build.exe_size, sha256: build.exe_sha256 };
+            assert!(identity.native_postern_1_20_2());
             assert!(!identity.postern_1_20_2());
         }
         for build in [BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1] {

@@ -6,6 +6,21 @@ const UNAVAILABLE: Outcome = Outcome::Unavailable {
     reason: "clock unavailable",
 };
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Drained {
+    pub epoch: u64,
+    pub first: u64,
+    pub cursor: u64,
+    pub copied: usize,
+    pub pending: usize,
+}
+
+impl Drained {
+    pub fn complete(&self) -> bool {
+        self.cursor.saturating_sub(self.first) <= self.copied as u64
+    }
+}
+
 pub fn bounded(outcome: Outcome, capacity: usize) -> Outcome {
     if outcome.len() > capacity {
         Outcome::Unavailable {

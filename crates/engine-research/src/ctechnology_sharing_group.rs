@@ -1,6 +1,11 @@
-
-use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
 use engine_native::{ccountry, cgame_state};
+use engine_native_memory::{
+    Memory,
+    country_identity::Country,
+    cpdx_array::Array,
+    read,
+    walk::{Buffer, Outcome},
+};
 
 pub use engine_native_parts::ctechnology_sharing_group_layout::{MEMBERS, VTABLE_RVA};
 pub const ID_TOKEN: usize = 0x08;
@@ -35,7 +40,7 @@ pub struct Walk {
 }
 
 pub fn count(memory: &impl Memory, base: usize, game_state: usize) -> Walk {
-    walk_buffer(memory, base, game_state, engine_native_memory::walk::Buffer::Count, engine_native_memory::walk::Buffer::Count)
+    walk_buffer(memory, base, game_state, Buffer::Count, Buffer::Count)
 }
 
 pub fn walk(
@@ -49,8 +54,8 @@ pub fn walk(
         memory,
         base,
         game_state,
-        engine_native_memory::walk::Buffer::Growing(groups),
-        engine_native_memory::walk::Buffer::Growing(members),
+        Buffer::Growing(groups),
+        Buffer::Growing(members),
     )
 }
 
@@ -58,9 +63,26 @@ pub fn walk_buffer(
     memory: &impl Memory,
     base: usize,
     game_state: usize,
-    mut groups: engine_native_memory::walk::Buffer<'_, Row>,
-    mut members: engine_native_memory::walk::Buffer<'_, MemberRow>,
+    groups: Buffer<'_, Row>,
+    members: Buffer<'_, MemberRow>,
 ) -> Walk {
+    walk_buffer_with(memory, game_state, groups, members, || {
+        let countries = ccountry::Reader::new(memory, base, game_state)?;
+        let expected = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")?;
+        Ok((expected, move |country| countries.resolve(country)))
+    })
+}
+
+pub fn walk_buffer_with<F>(
+    memory: &impl Memory,
+    game_state: usize,
+    mut groups: Buffer<'_, Row>,
+    mut members: Buffer<'_, MemberRow>,
+    resolve: impl FnOnce() -> Result<(usize, F), &'static str>,
+) -> Walk
+where
+    F: Fn(u32) -> Result<Country, &'static str>,
+{
     let result = (|| {
         let array = game_state
             .checked_add(cgame_state::TECH_SHARING_GROUPS)
@@ -73,7 +95,7 @@ pub fn walk_buffer(
             });
         }
         groups.ensure(array.count as usize)?;
-        let countries = ccountry::Reader::new(memory, base, game_state)?;
+        let (expected, country_by_link) = resolve()?;
         let mut group_len = 0;
         let mut member_len = 0_usize;
         let mut group_omitted = 0_u32;
@@ -85,7 +107,7 @@ pub fn walk_buffer(
                 .and_then(|p| usize::try_from(p).ok())
                 .filter(|&p| p != 0)
                 .ok_or("technology-sharing group pointer unreadable or null")?;
-            let header = header(memory, base, pointer)?;
+            let header = header(memory, expected, pointer)?;
             if groups[..group_len].iter().any(|row| row.id == header.id) {
                 return Err("duplicate technology-sharing group identity");
             }
@@ -116,7 +138,7 @@ pub fn walk_buffer(
                     .element(ordinal, MEMBER_STRIDE)
                     .and_then(|p| read::<u32>(memory, p))
                     .ok_or("technology-sharing member unreadable")?;
-                countries.resolve(country)?;
+                country_by_link(country)?;
                 let bonus = header
                     .bonuses
                     .element(ordinal, BONUS_STRIDE)
@@ -149,8 +171,7 @@ struct Header {
     bonuses: Array,
 }
 
-fn header(memory: &impl Memory, base: usize, pointer: usize) -> Result<Header, &'static str> {
-    let expected = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")?;
+fn header(memory: &impl Memory, expected: usize, pointer: usize) -> Result<Header, &'static str> {
     if read::<u64>(memory, pointer) != Some(expected as u64) {
         return Err("technology-sharing group vtable mismatch");
     }

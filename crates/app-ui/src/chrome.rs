@@ -29,7 +29,6 @@ pub const COVERED_BY_OVERLAY: &str = "an open menu or panel";
 pub const NOTICES: &str = "Notices";
 pub const NO_LIBRARY: &str = NO_LIBRARY_FOLDER;
 pub const OPEN_REPLAY: &str = "Open a replay…";
-#[cfg(windows)]
 pub const RECORD_CAMPAIGN: &str = "Record my campaign";
 pub const CHOOSE_FOLDER: &str = "Choose Folder";
 pub const PLAY: &str = "Play";
@@ -2573,14 +2572,9 @@ fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
 fn no_campaign(ui: &mut egui::Ui, kit: &Kit, salt: &str, acts: &mut Vec<Act>) {
     use crate::icons::Icon;
     let open = (Some(Icon::FolderOpen), OPEN_REPLAY);
-    #[cfg(windows)]
-    let (primary, secondary) = ((Some(Icon::Recorder), RECORD_CAMPAIGN), Some(open));
-    #[cfg(not(windows))]
-    let (primary, secondary) = (open, None);
-    let state = kit_ui::EmptyState { icon: Icon::Map, title: NO_CAMPAIGN, action: Some(primary) };
+    let state = kit_ui::EmptyState { icon: Icon::Map, title: NO_CAMPAIGN, action: Some((Some(Icon::Recorder), RECORD_CAMPAIGN)) };
     let hint = "Drop a .battleplan file here to replay a campaign.";
-    match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), &state, Some(hint), secondary) {
-        #[cfg(windows)]
+    match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), &state, Some(hint), Some(open)) {
         Some(kit_ui::EmptyPress::Primary) => acts.push(Act::OpenRecorder),
         Some(_) => acts.push(Act::PickRecording { replace_failed: None }),
         None => {}

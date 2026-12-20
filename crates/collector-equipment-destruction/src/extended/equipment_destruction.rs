@@ -8,8 +8,8 @@ use engine_allocation as allocation;
 use engine_native_memory::{Memory, walk::Outcome};
 use replay_data::{
     rows::DivisionDeletionDisposition, rows::DivisionEquipmentDeletionRow,
-    rows::EquipmentDestructionCoverage, rows::EquipmentDestructionRow, rows::Recorded,
-    rows::TableId, rows::TableRows,
+    rows::EquipmentDestructionCoverage, rows::EquipmentDestructionRow, rows::TableId,
+    rows::TableRows,
 };
 use replay_frame::frame::TableView;
 
@@ -92,17 +92,14 @@ impl Captured {
     }
     pub fn tables(&self) -> [TableView; N] {
         if let Some(reason) = self.partial_interval {
-            let Ok(marker_reason) = allocation::string(reason) else {
-                return std::array::from_fn(|_| unavailable("collector allocation failed"));
-            };
-            let Ok(mut rows) = allocation::vec(1) else {
-                return std::array::from_fn(|_| unavailable("collector allocation failed"));
-            };
-            rows.push(EquipmentDestructionRow {
-                coverage: Recorded::Value(EquipmentDestructionCoverage::PartialInterval),
-                unavailable_reason: Recorded::Value(marker_reason),
-                ..Default::default()
-            });
+            let mut rows = Vec::new();
+            if let Err(reason) = EquipmentDestructionRow::mark_incomplete(
+                &mut rows,
+                EquipmentDestructionCoverage::PartialInterval,
+                reason,
+            ) {
+                return std::array::from_fn(|_| unavailable(reason));
+            }
             return [
                 TableView::Complete(TableRows::EquipmentDestruction(rows)),
                 unavailable(reason),
@@ -120,20 +117,13 @@ impl Captured {
         {
             Ok((mut rows, deleted)) => {
                 let deletion_table = if let Some(reason) = self.deletion_unavailable {
-                    let marker_reason = allocation::string(reason);
-                    if allocation::reserve_exact(&mut rows, 1).is_err() || marker_reason.is_err() {
-                        return std::array::from_fn(|_| unavailable("collector allocation failed"));
+                    if let Err(reason) = EquipmentDestructionRow::mark_incomplete(
+                        &mut rows,
+                        EquipmentDestructionCoverage::SupplementalUnavailable,
+                        reason,
+                    ) {
+                        return std::array::from_fn(|_| unavailable(reason));
                     }
-                    rows.insert(
-                        0,
-                        EquipmentDestructionRow {
-                            coverage: Recorded::Value(
-                                EquipmentDestructionCoverage::SupplementalUnavailable,
-                            ),
-                            unavailable_reason: Recorded::Value(marker_reason.unwrap()),
-                            ..Default::default()
-                        },
-                    );
                     unavailable(reason)
                 } else {
                     TableView::Complete(TableRows::DivisionEquipmentDeletions(deleted))
@@ -152,37 +142,11 @@ impl Captured {
 }
 
 fn aggregate(events: &[producer::Entry]) -> Result<Vec<EquipmentDestructionRow>, &'static str> {
-    let mut rows =
-        allocation::collect_vec(events.iter().filter(|r| r.division_handle == 0).map(|r| {
-            EquipmentDestructionRow {
-                country: r.country,
-                cause: r.cause.into(),
-                variant: r.variant,
-                amount_raw: r.amount_raw,
-                coverage: Recorded::Value(EquipmentDestructionCoverage::Complete),
-                unavailable_reason: Recorded::Value(String::new()),
-            }
-        }))
-        .map_err(|_| "collector allocation failed")?;
-    rows.sort_unstable_by_key(EquipmentDestructionRow::key);
-    let mut write = 0usize;
-    for read in 0..rows.len() {
-        if rows[read].amount_raw == 0 {
-            return Err("equipment destruction zero event");
-        }
-        if write > 0 && rows[write - 1].key() == rows[read].key() {
-            rows[write - 1].amount_raw = rows[write - 1]
-                .amount_raw
-                .checked_add(rows[read].amount_raw)
-                .ok_or("equipment destruction hourly total overflow")?;
-        } else {
-            rows[write] = rows[read].clone();
-            write += 1;
-        }
-    }
-    rows.truncate(write);
-    rows.retain(|row| row.amount_raw != 0);
-    Ok(rows)
+    let rows = allocation::collect_vec(events.iter().filter(|r| r.division_handle == 0).map(|r| {
+        EquipmentDestructionRow::removal(r.country, r.cause.into(), r.variant, r.amount_raw)
+    }))
+    .map_err(|_| "collector allocation failed")?;
+    EquipmentDestructionRow::aggregate(rows)
 }
 
 fn deletion_rows(
@@ -229,26 +193,7 @@ fn deletion_rows(
             },
         ));
     }
-    rows.sort_unstable_by_key(|(index, row)| (row.division_handle, *index));
-    let mut write = 0;
-    for read in 0..rows.len() {
-        if write > 0 && rows[write - 1].1.division_handle == rows[read].1.division_handle {
-            if !matches!(
-                rows[write - 1].1.disposition,
-                DivisionDeletionDisposition::VolunteerTransferred
-                    | DivisionDeletionDisposition::ExileTransferred
-            ) {
-                return Err("equipment deletion division recorded twice in one hour");
-            }
-            rows[write - 1] = rows[read].clone();
-        } else {
-            rows[write] = rows[read].clone();
-            write += 1;
-        }
-    }
-    rows.truncate(write);
-    allocation::collect_vec(rows.into_iter().map(|(_, row)| row))
-        .map_err(|_| "collector allocation failed")
+    DivisionEquipmentDeletionRow::aggregate(rows)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use replay_data::codec::{Decoder, invalid_static as invalid, put_varint};
 use serde::{Deserialize, Serialize};
 use std::io;
 
+pub mod classes;
 mod codec;
 use codec::{decode_batch, encode_batch, narrow};
 
@@ -31,6 +32,10 @@ pub enum Category {
 }
 
 impl Category {
+    pub fn captured(self) -> bool {
+        !matches!(self, Self::System | Self::Session | Self::Automatic)
+    }
+
     pub fn counted(self) -> bool {
         !matches!(
             self,
@@ -101,6 +106,28 @@ pub enum Origin {
     AutonomousCountry,
 }
 
+impl Origin {
+    pub fn classify(
+        owner: game_base::command_owner::Resolution,
+        autonomous: impl FnOnce(u32) -> Result<bool, &'static str>,
+        manual: impl FnOnce(u32) -> Result<bool, &'static str>,
+    ) -> (Self, Option<u32>) {
+        use game_base::command_owner::Resolution;
+        match owner {
+            Resolution::Automatic => (Self::AutonomousCountry, None),
+            Resolution::Unknown => (Self::Unresolved, None),
+            Resolution::Country(country) => {
+                let origin = match autonomous(country) {
+                    Ok(true) => Self::AutonomousCountry,
+                    Ok(false) if manual(country).unwrap_or(false) => Self::PlayerOrder,
+                    _ => Self::Unresolved,
+                };
+                (origin, Some(country))
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
     pub qpc: u64,
@@ -158,6 +185,14 @@ pub struct Batch {
     pub spans: Vec<Span>,
     #[serde(default)]
     pub clock: Vec<ClockAction>,
+}
+
+impl Batch {
+    pub fn mark_incomplete(&mut self) {
+        for span in &mut self.spans {
+            span.complete = false;
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

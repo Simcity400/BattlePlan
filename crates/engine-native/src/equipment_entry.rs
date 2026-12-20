@@ -20,13 +20,25 @@ pub fn read(
     address: usize,
     source_ordinal: u32,
 ) -> Result<Row, &'static str> {
+    let variant = engine_sites::at(module_base, crate::equipment_variant_identity::VTABLE_RVA)
+        .ok_or("variant module address overflow")?;
+    read_located(memory, variant, address, source_ordinal)
+}
+
+pub fn read_located(
+    memory: &impl Memory,
+    variant_vtable: usize,
+    address: usize,
+    source_ordinal: u32,
+) -> Result<Row, &'static str> {
     let bytes = read_memory::<[u8; STRIDE]>(memory, address).ok_or("equipment entry unreadable")?;
     let variant_pointer = usize::try_from(u64::from_le_bytes(
         bytes[VARIANT..AMOUNT].try_into().unwrap(),
     ))
     .map_err(|_| "equipment variant pointer overflow")?;
     let amount_raw = i64::from_le_bytes(bytes[AMOUNT..STRIDE].try_into().unwrap());
-    let variant_handle = crate::equipment_variant_identity::identity(memory, module_base, variant_pointer)?;
+    let header = read_memory(memory, variant_pointer).ok_or("variant identity unreadable")?;
+    let variant_handle = crate::equipment_variant_identity::identity_header(variant_vtable, header)?;
     Ok(Row {
         source_ordinal,
         variant_handle,

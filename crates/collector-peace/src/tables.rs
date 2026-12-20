@@ -120,14 +120,7 @@ impl Captured {
         }
         let events = engine_allocation::owned_vec(self.convert());
         let rows = TableRows::PeaceSettlements(events);
-        [if self.omitted() == 0 {
-            TableView::Complete(rows)
-        } else {
-            TableView::Truncated {
-                rows,
-                missing: self.omitted().min(u32::MAX as u64) as u32,
-            }
-        }]
+        [TableView::with_omissions(rows, self.omitted())]
     }
     fn convert(&self) -> std::io::Result<Vec<rows::PeaceSettlementRow>> {
         use engine_allocation::{copy_vec, map_slice, vec};

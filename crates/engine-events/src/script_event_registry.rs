@@ -37,6 +37,15 @@ pub fn delayed_at(
     array: Array,
     ordinal: u32,
 ) -> Result<Delayed, &'static str> {
+    let vtable = engine_sites::at(base, DELAYED_VTABLE_RVA).ok_or("script registry address overflow")?;
+    delayed_entry(memory, array, ordinal, vtable)
+}
+pub fn delayed_entry(
+    memory: &impl Memory,
+    array: Array,
+    ordinal: u32,
+    vtable: usize,
+) -> Result<Delayed, &'static str> {
     let pointer = word::<u64>(
         memory,
         array
@@ -44,10 +53,7 @@ pub fn delayed_at(
             .ok_or("delayed-event ordinal outside native array")?,
         0,
     )? as usize;
-    if word::<u64>(memory, pointer, 0)?
-        != engine_sites::at(base, DELAYED_VTABLE_RVA).ok_or("script registry address overflow")?
-            as u64
-    {
+    if word::<u64>(memory, pointer, 0)? != vtable as u64 {
         return Err("delayed-event vtable differs");
     }
     Ok(Delayed {
@@ -125,13 +131,21 @@ pub fn pending_last(
 pub fn walk_pending(
     memory: &impl Memory,
     state: usize,
+    visit: impl FnMut(Pending) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    walk_pending_array(memory, at(state, cgame_state::PENDING_EVENTS)?, visit)
+}
+pub fn walk_pending_array(
+    memory: &impl Memory,
+    header: usize,
     mut visit: impl FnMut(Pending) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    let array = pending_array(memory, state)?;
+    let array = Array::read(memory, header, PENDING_STRIDE)
+        .ok_or("pending event array unreadable or invalid")?;
     for ordinal in 0..array.count {
         visit(pending_at(memory, array, ordinal)?)?;
     }
-    if pending_array(memory, state)? != array {
+    if Array::read(memory, header, PENDING_STRIDE) != Some(array) {
         return Err("pending event baseline changed during acquisition");
     }
     Ok(())
@@ -139,9 +153,15 @@ pub fn walk_pending(
 pub fn walk_fired(
     memory: &impl Memory,
     state: usize,
+    visit: impl FnMut(usize) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    walk_fired_set(memory, at(state, cgame_state::FIRED_EVENTS)?, visit)
+}
+pub fn walk_fired_set(
+    memory: &impl Memory,
+    set: usize,
     mut visit: impl FnMut(usize) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    let set = at(state, cgame_state::FIRED_EVENTS)?;
     let count = word::<u32>(memory, set, SET_COUNT)?;
     let buckets = word::<u32>(memory, set, SET_BUCKET_COUNT)?;
     let data = word::<u64>(memory, set, SET_BUCKETS)? as usize;

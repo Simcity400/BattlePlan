@@ -2557,6 +2557,19 @@ fn movement_rejects_a_null_next_province() {
 }
 
 #[test]
+fn linux_supply_bypass_ignores_the_windows_byte() {
+    use super::{NONCORE_SUPPLY_BYPASS, linux_noncore_supply_bypass};
+    const LINUX_GATE: usize = 0x2a;
+    let mut header = [0; NONCORE_SUPPLY_BYPASS + 1];
+    header[NONCORE_SUPPLY_BYPASS] = 1;
+    assert_eq!(linux_noncore_supply_bypass(&header), Ok(0));
+    header[NONCORE_SUPPLY_BYPASS] = 0;
+    header[LINUX_GATE] = 1;
+    assert_eq!(linux_noncore_supply_bypass(&header), Ok(1));
+    assert!(linux_noncore_supply_bypass(&header[..LINUX_GATE]).is_err());
+}
+
+#[test]
 fn division_seeds_gather_supply_days_bypass_and_fuel() {
     use super::*;
     const POINTER: usize = 0x100;

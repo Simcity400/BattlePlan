@@ -4,7 +4,7 @@ use crate::icons::{self, IconFold, IconHour, Kept};
 use crate::naval_icons::naval_icon_hour;
 use crate::read::{available, whole};
 use crate::sides::{self, recorded_bytes};
-use replay_data::{Hour, rows::{TableId, TableSchema, tables}};
+use replay_data::{Hour, rows::{CombatEngagementRefreshRow, RowCodec, TableId, TableSchema, tables}};
 use replay_derive::visibility::{Relations, ZeroVisibility};
 use replay_frame::codec::Decoder;
 use replay_frame::frame::{DecodedFrame, Tables};
@@ -109,7 +109,6 @@ fn push_unique(list: &mut Vec<u32>, value: u32) {
 }
 
 pub fn witness<F: Tables + ?Sized>(frame: &F) -> io::Result<Witness> {
-    use replay_data::rows::CombatEngagementRefreshRow;
     let read = available::<tables::CombatEngagementRefreshes, F>(frame)?;
     if !read.is_complete() {
         return Ok(Witness::Unavailable);
@@ -120,13 +119,13 @@ pub fn witness<F: Tables + ?Sized>(frame: &F) -> io::Result<Witness> {
     let mut local_viewers = Vec::new();
     let mut cache_written_viewers = Vec::new();
     for row in read.rows() {
+        if row.check_selected_fields(u64::MAX).is_err() {
+            return Ok(Witness::Unavailable);
+        }
         let recorded = (row.triggers & CombatEngagementRefreshRow::TRIGGER_RECORDED) != 0;
         let units = (row.triggers & CombatEngagementRefreshRow::TRIGGER_UNITS) != 0;
         match row.kind {
             CombatEngagementRefreshRow::LAND_SIDE | CombatEngagementRefreshRow::NAVAL_SIDE => {
-                if row.target == 0 || row.side > 1 || row.viewer > i32::MAX as u32 || row.triggers == 0 || (row.triggers & !3) != 0 {
-                    return Ok(Witness::Unavailable);
-                }
                 let sides = if row.kind == CombatEngagementRefreshRow::LAND_SIDE { &mut land } else { &mut naval };
                 let entry = sides.entry((row.target, row.side)).or_default();
                 entry.lists.recorded |= recorded;
@@ -139,20 +138,9 @@ pub fn witness<F: Tables + ?Sized>(frame: &F) -> io::Result<Witness> {
                 }
             }
             CombatEngagementRefreshRow::CONTROLLER_TARGET => {
-                if row.side != 0 || row.viewer != 0 || row.target == 0 || row.target > i32::MAX as u64 || row.triggers != CombatEngagementRefreshRow::TRIGGER_RECORDED {
-                    return Ok(Witness::Unavailable);
-                }
                 controller_targets.push(row.target as u32);
             }
             CombatEngagementRefreshRow::LOCAL_ALL_SIDES => {
-                if row.side != 0
-                    || row.viewer != 0
-                    || row.target > i32::MAX as u64
-                    || (row.triggers != CombatEngagementRefreshRow::TRIGGER_RECORDED
-                        && row.triggers != (CombatEngagementRefreshRow::TRIGGER_RECORDED | CombatEngagementRefreshRow::TRIGGER_CACHE_WRITE))
-                {
-                    return Ok(Witness::Unavailable);
-                }
                 let viewer = row.target as u32;
                 push_unique(&mut local_viewers, viewer);
                 if (row.triggers & CombatEngagementRefreshRow::TRIGGER_CACHE_WRITE) != 0 {
@@ -201,13 +189,7 @@ impl Viewer {
     pub fn recording<F: Tables + ?Sized>(frame: &F, inputs: &Arc<engaged::Snapshot>) -> (Self, Option<(Option<u32>, u32)>) {
         let local = whole::<tables::LocalPlayer, F>(frame).and_then(|rows| match rows {
             [player] => {
-                let raw = if (player.country as i32) > 0 {
-                    player.country
-                } else if (player.observer_country as i32) > 0 {
-                    player.observer_country
-                } else {
-                    0
-                };
+                let raw = CombatEngagementRefreshRow::local_viewer(player.country, player.observer_country);
                 let slot = if raw == 0 { Some(0) } else { inputs.links.get(&raw).copied() };
                 Some((slot, raw))
             }

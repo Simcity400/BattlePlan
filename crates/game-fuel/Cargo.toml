@@ -16,6 +16,7 @@ recorded = ["dep:replay-data"]
 
 [dependencies]
 game-base.workspace = true
+game-fuel-terms.workspace = true
 replay-data = { workspace = true, optional = true }
 
 [lints]

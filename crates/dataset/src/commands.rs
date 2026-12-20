@@ -705,6 +705,21 @@ impl Commands {
         self.inner().recorded
     }
 
+    pub fn orders_recorded(&self, hour: i32) -> bool {
+        if !self.recorded() {
+            return false;
+        }
+        let mut clock_only = false;
+        for timeline in &self.inner().timelines {
+            let Some(spans) = timeline.hour_spans(hour) else { continue };
+            if !timeline.actors.is_empty() || timeline.spans[spans.from..spans.to].iter().any(|span| span.complete) {
+                return true;
+            }
+            clock_only = true;
+        }
+        !clock_only
+    }
+
     pub fn covered_through(&self) -> Option<i32> {
         self.inner().timelines.iter().filter_map(|timeline| timeline.spans.last().map(|span| span.hour.min(timeline.hours.1))).max()
     }

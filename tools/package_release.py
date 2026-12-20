@@ -6,14 +6,14 @@
     verify    --candidate DIR --out NEW [--signed FILE...] [--seven-zip 7z]
 
 tools/shipped.json indexes the packages: each platform's approved manifest, its asset and listing
-names, the feed that offers it, the platforms each channel requires, the bytes the Linux packages
+names, the feed that offers it, the platforms each channel requires, the bytes the packages
 must share, and where the Linux notices are listed. `pack` validates its arguments,
 delegates to the platform's packer (tools/release_pack_windows.py, release_pack_deb.py,
 release_pack_appimage.py) and writes `package.json` beside the asset: its platform, version,
 commit, profile, feed, and the asset's and listing's names, sizes and SHA-256. `aggregate` takes one
 package folder per required platform, refuses any that is missing, extra, of another version,
 commit, profile or feed, or whose asset or listing departs from its record or approved manifest,
-checks the bytes the Linux packages share, and writes the candidate: the assets, their listings
+checks the bytes the packages share, and writes the candidate: the assets, their listings
 and `candidate.json` (schema 2). `verify` checks a candidate again, opening the Windows setup (or
 its Authenticode-signed copy) and comparing every installed file with its listing; the Linux
 packages, which signing leaves alone, are compared by hash with the listings their packing job
@@ -141,7 +141,7 @@ def pack(args, root=ROOT, index=None):
         fixture = bool(manifest.get("fixture_mode"))
     else:
         common = dict(version=args.version, app=Path(args.app), dxc_archive=Path(args.dxc_archive), dxc_library=None,
-                      out=out, commit=commit, source_date=source_date)
+                      out=out, commit=commit, source_date=source_date, prebuilt_dir=args.prebuilt_dir)
         try:
             if args.platform == "linux-deb-amd64":
                 import release_pack_deb
@@ -194,19 +194,21 @@ def listing_problems(index, platform, version, listing_path, asset_digest, root=
 
 
 def entry_digests(listing_path):
-    _, entries = rl.read_inventory(listing_path)
-    return {entry.path: (entry.type, entry.size, entry.sha256, entry.target) for entry in entries}
+    entries = json.loads(listing_path.read_text(encoding="utf-8"))["entries"]
+    return {entry["path"]: (entry["type"], entry.get("size"), entry.get("sha256"), entry.get("target"))
+            for entry in entries}
 
 
 def shared_problems(index, listings):
-    """The Linux packages carry the same executable, compiler and icon bytes."""
+    """Check that packages agree on shared files, including Windows recorder helpers shipped for Proton."""
     problems = []
+    digests = {platform: entry_digests(listing) for platform, listing in listings.items()}
     for rule in index["shared"]:
         seen = {}
         for platform, path in rule["entries"].items():
             if platform not in listings:
                 continue
-            found = entry_digests(listings[platform]).get(path)
+            found = digests[platform].get(path)
             if found is None:
                 problems.append(f"{platform} has no {path}, {rule['what']}")
             else:
@@ -287,8 +289,7 @@ def aggregate(args, root=ROOT, index=None):
         problems += [f"{named}: {problem}" for problem in listing_problems(
             index, platform, args.version, folder / record["listing"]["name"], record["asset"]["sha256"], root, args.allow_fixtures)]
         fixture = fixture or record.get("fixture", False)
-        if platform != "windows-x86_64":
-            listings[platform] = folder / record["listing"]["name"]
+        listings[platform] = folder / record["listing"]["name"]
     problems += shared_problems(index, listings)
     problems += notices_problems(index, root)
     if problems:
@@ -350,8 +351,7 @@ def candidate_problems(folder, candidate, index=None, root=ROOT, signed=None, al
             continue
         problems += [f"{platform}: {problem}" for problem in listing_problems(
             index, platform, candidate["version"], listing, record["asset"]["sha256"], root, allow_fixtures)]
-        if platform != "windows-x86_64":
-            listings[platform] = listing
+        listings[platform] = listing
     return problems + shared_problems(index, listings)
 
 
@@ -402,7 +402,7 @@ def main(argv=None):
     command.add_argument("--makensis", type=absolute)
     command.add_argument("--seven-zip", type=absolute)
     command.add_argument("--allow-unpinned-fixtures", action="store_true")
-    command.add_argument("--app", type=absolute)
+    command.add_argument("--app", type=absolute, help=rl.APP_HELP)
     command.add_argument("--maintainer")
     command.add_argument("--homepage")
     command.add_argument("--depends")

@@ -52,6 +52,16 @@ pub struct Counts {
     pub targeted: u32,
 }
 
+pub fn removal_edges(before: [u32; 3], after: [u32; 3]) -> Result<(u32, u32), &'static str> {
+    let mut removed = [0; 3];
+    for ((result, before), after) in removed.iter_mut().zip(before).zip(after) {
+        *result = before
+            .checked_sub(after)
+            .ok_or("decision removal container grew during its writer")?;
+    }
+    Ok((removed[0].max(removed[1]), removed[2]))
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {
     pub container: Container,
@@ -65,6 +75,44 @@ pub struct Row {
     pub numeric_target: u32,
     pub ignore: u8,
     pub description_seed: Option<Option<i32>>,
+}
+
+pub fn member(
+    memory: &impl Memory,
+    pointer: usize,
+    expected: usize,
+    container: Container,
+    ordinal: u32,
+) -> Result<(Row, usize), &'static str> {
+    let mut row = Row {
+        container,
+        ordinal,
+        ..Row::default()
+    };
+    let definition = match container {
+        Container::ReEnable | Container::Remove => {
+            let value = cdecision_cooldown::record(memory, expected, pointer)?;
+            row.days = value.days;
+            value.definition
+        }
+        Container::Timed => {
+            let value = ctimed_decision::record(memory, expected, pointer)?;
+            row.days = value.days;
+            row.lifecycle = value.lifecycle;
+            value.definition
+        }
+        Container::TargetedTimed | Container::Targeted => {
+            let value = ctargeted_decision::record(memory, expected, pointer)?;
+            row.days = value.days;
+            row.lifecycle = value.lifecycle;
+            row.ignore = value.ignore;
+            row.country_target = value.country_target;
+            row.numeric_target = value.numeric_target;
+            row.target_kind = TargetKind::from_country_reference(value.country_target);
+            value.definition
+        }
+    };
+    Ok((row, definition))
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -363,34 +411,13 @@ fn walk_inner(
                     .and_then(|value| usize::try_from(value).ok())
                     .filter(|&value| value != 0)
                     .ok_or("decision row pointer unreadable or null")?;
-                let mut row = Row {
-                    container,
-                    ordinal,
-                    ..Row::default()
+                let class = match container {
+                    Container::ReEnable | Container::Remove => cdecision_cooldown::VTABLE_RVA,
+                    Container::Timed => ctimed_decision::VTABLE_RVA,
+                    Container::TargetedTimed | Container::Targeted => ctargeted_decision::VTABLE_RVA,
                 };
-                let definition = match container {
-                    Container::ReEnable | Container::Remove => {
-                        let value = cdecision_cooldown::record(memory, base, pointer)?;
-                        row.days = value.days;
-                        value.definition
-                    }
-                    Container::Timed => {
-                        let value = ctimed_decision::record(memory, base, pointer)?;
-                        row.days = value.days;
-                        row.lifecycle = value.lifecycle;
-                        value.definition
-                    }
-                    Container::TargetedTimed | Container::Targeted => {
-                        let value = ctargeted_decision::record(memory, base, pointer)?;
-                        row.days = value.days;
-                        row.lifecycle = value.lifecycle;
-                        row.ignore = value.ignore;
-                        row.country_target = value.country_target;
-                        row.numeric_target = value.numeric_target;
-                        row.target_kind = TargetKind::from_country_reference(value.country_target);
-                        value.definition
-                    }
-                };
+                let expected = engine_sites::at(base, class).ok_or("module address overflow")?;
+                let (mut row, definition) = member(memory, pointer, expected, container, ordinal)?;
                 let token = cdecision::token(memory, base, definition)?;
                 required_bytes = required_bytes
                     .checked_add(token.len)

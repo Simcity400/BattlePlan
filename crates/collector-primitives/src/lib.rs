@@ -1,7 +1,9 @@
 
+#[cfg(windows)]
 pub mod asymmetric;
 pub mod build_gate;
 pub mod capacity;
+#[cfg(windows)]
 pub mod clock;
 pub mod country_slots;
 pub mod first_reason;

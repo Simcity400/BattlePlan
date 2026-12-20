@@ -1993,17 +1993,16 @@ fn bind_retained(
     }
     let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
     let mut top = 0usize;
-    let mut frames = Vec::with_capacity(views.len());
-    for _ in views {
-        let at = align(top, alignment);
-        top = at + reserved[Place::Frame as usize];
-        frames.push(at);
-    }
-    let grid = (mode != Mode::Receiver).then(|| {
-        let at = align(top, alignment);
-        top = at + reserved[Place::Grid as usize];
-        at
-    });
+    let mut allocate = |kind: Place| {
+        let size = reserved[kind as usize];
+        (size != 0).then(|| {
+            let at = align(top, alignment);
+            top = at + size;
+            at
+        })
+    };
+    let frames: Vec<_> = views.iter().filter_map(|_| allocate(Place::Frame)).collect();
+    let grid = allocate(Place::Grid);
     let mut laid = Vec::with_capacity(groups.len());
     let mut places = Vec::new();
     let mut view_blocks: Vec<std::ops::Range<usize>> = views.iter().map(|_| 0..0).collect();

@@ -292,8 +292,7 @@ impl<M: Memory> Shared<'_, M> {
 
     fn totals(&mut self, region: u32) -> Result<(i64, i64), &'static str> {
         let memory = self.memory;
-        let mut total = 0_i64;
-        let mut weighted = 0_i64;
+        let mut totals = MineTotals::default();
         let count = self.enemies()?.len();
         for index in 0..count {
             let enemy = match &self.enemies {
@@ -306,17 +305,9 @@ impl<M: Memory> Shared<'_, M> {
                 Ok(Enemy::Counted { weight, regions }) => (weight, regions),
             };
             let operand = self.cache.operand(memory, regions, region)?;
-            total = total.wrapping_add(operand);
-            weighted = weighted.wrapping_add(multiply(operand, weight));
+            totals.add(operand, weight);
         }
-        Ok((
-            total,
-            if total == 0 {
-                0
-            } else {
-                fraction(weighted, total)?
-            },
-        ))
+        totals.total_and_mean()
     }
 
     fn composed(&mut self, region: u32) -> Result<ComposedInputs, &'static str> {
@@ -328,14 +319,7 @@ impl<M: Memory> Shared<'_, M> {
         let maximum = memo(&mut self.maximum, || {
             global::<i64>(memory, base, MAXIMUM_TOTAL_RVA)
         })?;
-        let bounded = if total < 0 {
-            0
-        } else if total > maximum {
-            maximum
-        } else {
-            total
-        };
-        let first_fraction = fraction(bounded, maximum)?;
+        let first_fraction = mine_fraction(total, maximum)?;
         let reduction = if first_fraction != 0 {
             memo(&mut self.reduction, || {
                 Ok(modifier_accumulator::lookup_effective_at(

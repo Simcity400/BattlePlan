@@ -25,13 +25,40 @@ BattlePlan is in early alpha, so expect bugs.
 | Platform | Download | Included |
 | --- | --- | --- |
 | Windows x64 | Run the setup `.exe`, choose your shortcuts, then select **Finish** to open BattlePlan | BattlePlan and BattlePlan Recorder |
-| Linux x86-64 | Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay and analysis, plus the command-line tool |
+| Linux x86-64 | Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay, analysis, recorder and command-line tool |
 
 On first launch, check the detected game and Paradox user folders and the destination for recordings. Choose **Continue** to use them. You can change them later in **Settings → Folders**.
 
 You need your own copy of HOI4 to record and to see the map and game artwork. You can explore a shared recording in Analytics before setting up the game folders.
 
 ## Record a campaign
+
+### On Linux
+
+Choose your game, user folder and recordings folder in BattlePlan. Recordings default to `$XDG_DATA_HOME/battleplan/captures`, usually `~/.local/share/battleplan/captures`. Choose **Record my campaign** on the welcome screen, **Open BattlePlan Recorder** in the sidebar, or run `battleplan --recorder`. For the AppImage, use its filename in place of `battleplan` or `battleplan-cli`. Open **Archive** in the Linux app to watch the result.
+
+#### Native Linux game
+
+BattlePlan launches the native `hoi4` executable directly. On Ubuntu 24.04, the game needs the 64-bit packages `libx11-6`, `libopengl0`, `libglx0`, `libglu1-mesa` and `libatomic1` on the host, even if it already runs in Steam.
+
+1. Start the native game once from Steam. Set the language and mod playset, then exit the game and keep Steam running.
+2. Open BattlePlan Recorder. To resume your campaign, select **Continue last save**. Choose **Launch Hearts of Iron IV**.
+3. Wait for the first recorded date in the panel before unpausing. You can check progress with `battleplan-cli record status`. Closing the panel keeps recording.
+4. Choose **Stop and save** to keep playing, or exit the game. After an interruption, use **Recover recording** to save completed hours.
+
+BattlePlan supports the x86-64 Linux builds of Operation Postern 1.20.2.0 and 1.20.2.1. Both Linux packages include a collector that runs with your ordinary permissions. It installs temporary hooks in the game process BattlePlan launches to capture events between hourly reads. **Stop and save** disables the hooks. They stay inactive in memory until you exit the game.
+
+BattlePlan checks the loaded content against your chosen playset. Each time you load a campaign, the first recorded hour establishes a starting point and has partial event history. The panel and `battleplan-cli record status` report interruptions and missed hours. Use `battleplan-cli dev inspect "your recording.battleplan" --coverage` for details by table and hour.
+
+#### Steam Proton
+
+1. In Steam, open **Hearts of Iron IV → Properties → Compatibility**, enable the compatibility tool and select Proton. Steam downloads the Windows build of the game.
+2. Choose the language and mod playset in the Paradox launcher, then load a campaign. BattlePlan looks for the game's Proton prefix in the same Steam library.
+3. Open BattlePlan Recorder. Its **Open BattlePlan** button launches the Windows app through Proton.
+
+The first recording checks the game, DLC and mod files. Wait for the recorder to show that it's recording before advancing the game clock. If your desktop hides tray icons, run `battleplan --recorder` again to reopen the panel.
+
+### On Windows
 
 1. On Windows, choose **Record my campaign** in BattlePlan or open **BattlePlan Recorder** directly.
 2. Load a campaign in HOI4. **Auto Record** is on by default. Click the tray icon to check the campaign flag, in-game date and recording status. For a manual start, turn off **Auto Record** and press **Record** when ready.

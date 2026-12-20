@@ -50,7 +50,6 @@ pub struct Campaign {
 }
 
 impl Campaign {
-    #[cfg(windows)]
     pub fn new(root: &Path) -> Self {
         Self::built(root, false)
     }
@@ -112,12 +111,13 @@ impl Campaign {
         replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[self.records(hours)], self.pack.clone()).expect("the uninterrupted recording is written with its game facts in hand, as the recorder writes it");
     }
 
-    #[cfg(windows)]
     pub fn spool(&self, output: &Path, hours: Range<i32>, finished: bool) -> std::path::PathBuf {
         let session = output.join("sessions").join("session-1");
         replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[self.records(hours)], finished).expect("the collector's journal is written");
         let facts = replay::campaign::encode_session_facts(&self.identity, &self.pack).expect("the session's game facts encode");
         std::fs::write(session.join(replay::campaign::SESSION_FACTS_FILE), facts).unwrap();
+        #[cfg(target_os = "linux")]
+        std::fs::write(session.join("native"), b"").unwrap();
         let mut start = dashboard_base::test_fixtures::session(1);
         start.identity = self.identity.clone();
         let mut encoded = Vec::new();

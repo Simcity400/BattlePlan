@@ -795,12 +795,6 @@ fn state_attrition(
     state: usize,
     country: u32,
 ) -> [Result<i64, &'static str>; 3] {
-    use engine_executable::modifier_keys::{ATTRITION, ATTRITION_FOR_CONTROLLER, ENEMY_ATTRITION};
-    use engine_native_memory::modifier_cache::Value;
-    use engine_native::modifier_accumulator::lookup_many_at;
-    const KEYS: [u32; 3] = [ATTRITION, ATTRITION_FOR_CONTROLLER, ENEMY_ATTRITION];
-    let mut sorted = KEYS;
-    sorted.sort_unstable();
     let mut root = 0;
     let selected = engine_native::cstate::movement_modifier_with(
         memory,
@@ -808,37 +802,17 @@ fn state_attrition(
         game,
         state,
         country,
-        KEYS[0],
+        STATE_ATTRITION_KEYS[0],
         |at, _| {
             root = at;
             Ok(0)
         },
     );
-    let mut snapshot = None;
-    let mut values = [Err("state attrition unavailable"); 3];
-    for (value, key) in values.iter_mut().zip(KEYS) {
-        *value = selected.and_then(|_| {
-            let raw = match memory.modifier_accumulator_value(root, key) {
-                Some(raw) => raw?,
-                None => {
-                    let raws = *snapshot.get_or_insert_with(|| {
-                        let mut raws = [Value::default(); 3];
-                        lookup_many_at(memory, root, &sorted, &mut raws).map(|()| raws)
-                    });
-                    raws?[sorted.iter().position(|&sorted| sorted == key).unwrap()]
-                }
-            };
-            if raw.present {
-                engine_native::modifier_definition::effective(memory, base, key, raw.raw)
-            } else {
-                Ok(0)
-            }
-        });
-        if value.is_err() {
-            break;
-        }
-    }
-    values
+    engine_native_land::division_panel_operands::state_attrition(
+        memory,
+        selected.map(|_| root),
+        |key, raw| engine_native::modifier_definition::effective(memory, base, key, raw),
+    )
 }
 
 fn state_countries(seed: &DivisionSeed) -> impl Iterator<Item = u32> {

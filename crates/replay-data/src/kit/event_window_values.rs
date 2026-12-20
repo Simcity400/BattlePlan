@@ -35,6 +35,48 @@ impl WindowVerdict {
         code.checked_sub(1)
             .and_then(|index| Self::ALL.get(index as usize).copied())
     }
+
+    pub fn control(past_ai: bool, hidden: bool) -> Option<Self> {
+        if past_ai {
+            None
+        } else if hidden {
+            Some(Self::HiddenOrAiControlled)
+        } else {
+            Some(Self::AiControlled)
+        }
+    }
+
+    pub fn viewer(viewing_country: bool, sender_excluded: bool) -> Option<Self> {
+        if !viewing_country {
+            Some(Self::NotViewingCountry)
+        } else if sender_excluded {
+            Some(Self::SenderExcluded)
+        } else {
+            None
+        }
+    }
+
+    pub fn player_restriction(
+        major: bool,
+        has_trigger: impl FnOnce() -> Result<bool, &'static str>,
+    ) -> Result<Option<Self>, &'static str> {
+        if !major {
+            return Ok(Some(Self::PlayerRestrictedNotMajor));
+        }
+        Ok(has_trigger()?.then_some(Self::PlayerRestrictedOptionTrigger))
+    }
+
+    pub fn player(restriction: Option<Self>, new_instance: bool) -> Option<Self> {
+        restriction.or((!new_instance).then_some(Self::ExistingInstance))
+    }
+
+    pub fn open(requested: bool) -> Self {
+        if requested {
+            Self::Requested
+        } else {
+            Self::AlreadyOpen
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -54,6 +96,36 @@ pub enum WindowKind {
 
 impl WindowKind {
     const ALL: [Self; 4] = [Self::Normal, Self::News, Self::Leader, Self::Operative];
+
+    pub fn from_chrome(news: bool, leader: bool, operative: bool) -> Self {
+        if news {
+            Self::News
+        } else if leader {
+            Self::Leader
+        } else if operative {
+            Self::Operative
+        } else {
+            Self::Normal
+        }
+    }
+
+    pub fn picture(self, key: Option<Recorded<Vec<u8>>>) -> Recorded<Option<Vec<u8>>> {
+        match (self, key) {
+            (Self::Normal | Self::News, Some(Recorded::Value(key))) => Recorded::Value(Some(key)),
+            (Self::Normal | Self::News, Some(Recorded::NotRecorded)) => Recorded::NotRecorded,
+            _ => Recorded::Value(None),
+        }
+    }
+}
+
+pub fn resolved_picture(
+    processed: Recorded<Vec<u8>>,
+    original: impl FnOnce() -> Recorded<Vec<u8>>,
+) -> Recorded<Vec<u8>> {
+    match processed {
+        Recorded::Value(key) if key.is_empty() => original(),
+        other => other,
+    }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::Outcome};
-use engine_native::{allocation_equipment_row, cequipment_type};
+use engine_native::{allocation_equipment_row, cequipment_type, equipment_entry};
 use engine_native::cequipment_variant::pool as cequipment_variant_pool;
 use crate::{craid_instance, raid_speed_inputs::{self, Raid}};
 
@@ -63,6 +63,66 @@ pub fn recorded(raid: &Raid, hour: i32) -> bool {
 
 const HEADERS: usize = cequipment_variant_pool::COUNT + 4 - cequipment_variant_pool::ALLOCATIONS;
 
+pub fn pool_arrays(memory: &impl Memory, pool: usize) -> Result<(Array, Array), &'static str> {
+    let headers = pool
+        .checked_add(cequipment_variant_pool::ALLOCATIONS)
+        .and_then(|at| read::<[u8; HEADERS]>(memory, at))
+        .ok_or("raid pool headers unreadable")?;
+    let header = |field: usize| -> [u8; 16] {
+        let at = field - cequipment_variant_pool::ALLOCATIONS;
+        headers[at..at + 16].try_into().unwrap()
+    };
+    let items = Array::from_header(header(cequipment_variant_pool::ITEMS), equipment_entry::STRIDE)
+        .ok_or("raid pool header invalid")?;
+    let archetypes = Array::from_header(
+        header(cequipment_variant_pool::ALLOCATIONS),
+        allocation_equipment_row::STRIDE,
+    )
+    .ok_or("raid pool archetype header invalid")?;
+    Ok((items, archetypes))
+}
+
+pub fn item(memory: &impl Memory, items: Array, index: u32) -> Result<(u64, i64), &'static str> {
+    let entry = items
+        .element(index, equipment_entry::STRIDE)
+        .and_then(|at| read::<[u8; equipment_entry::STRIDE]>(memory, at))
+        .ok_or("raid pool entry unreadable")?;
+    let (pointer, amount) = entry.split_at(equipment_entry::AMOUNT);
+    Ok((
+        u64::from_le_bytes(pointer.try_into().unwrap()),
+        i64::from_le_bytes(amount.try_into().unwrap()),
+    ))
+}
+
+pub fn archetype(
+    memory: &impl Memory,
+    archetypes: Array,
+    index: u32,
+    archetype_vtable: usize,
+) -> Result<(u32, i64), &'static str> {
+    let entry = archetypes
+        .element(index, allocation_equipment_row::STRIDE)
+        .and_then(|at| read::<[u8; allocation_equipment_row::STRIDE]>(memory, at))
+        .ok_or("raid pool archetype total unreadable")?;
+    let archetype = allocation_equipment_row::ARCHETYPE;
+    let pointer = u64::from_le_bytes(entry[archetype..archetype + 8].try_into().unwrap());
+    let identity = usize::try_from(pointer)
+        .ok()
+        .filter(|&pointer| pointer != 0)
+        .and_then(|pointer| read::<[u8; 12]>(memory, pointer))
+        .ok_or("raid pool archetype null or unreadable")?;
+    if u64::from_le_bytes(identity[..8].try_into().unwrap()) != archetype_vtable as u64 {
+        return Err("raid pool archetype vtable mismatch");
+    }
+    let token = u32::from_le_bytes(
+        identity[cequipment_type::TOKEN..cequipment_type::TOKEN + 4]
+            .try_into()
+            .unwrap(),
+    );
+    let amount = i64::from_le_bytes(entry[allocation_equipment_row::AMOUNT..].try_into().unwrap());
+    Ok((token, amount))
+}
+
 pub fn walk(
     memory: &impl Memory,
     base: usize,
@@ -99,8 +159,7 @@ pub fn walk_buffer(
         mut archetype_tokens,
         mut archetype_amounts,
     } = arenas;
-    let archetype_vtable =
-        engine_sites::at(base, cequipment_type::VTABLE_RVA).map(|address| address as u64);
+    let archetype_vtable = engine_sites::at(base, cequipment_type::VTABLE_RVA);
     let (mut len, mut unread) = (0_usize, 0_u32);
     let result = raid_speed_inputs::each_raid(memory, base, game_state, |hour, raid| {
         if !recorded(&raid, hour) {
@@ -111,21 +170,7 @@ pub fn walk_buffer(
             .pointer
             .checked_add(craid_instance::EQUIPMENT)
             .ok_or("raid pool address overflow")?;
-        let headers = pool
-            .checked_add(cequipment_variant_pool::ALLOCATIONS)
-            .and_then(|at| read::<[u8; HEADERS]>(memory, at))
-            .ok_or("raid pool headers unreadable")?;
-        let header = |field: usize| -> [u8; 16] {
-            let at = field - cequipment_variant_pool::ALLOCATIONS;
-            headers[at..at + 16].try_into().unwrap()
-        };
-        let items = Array::from_header(header(cequipment_variant_pool::ITEMS), 16)
-            .ok_or("raid pool header invalid")?;
-        let archetypes = Array::from_header(
-            header(cequipment_variant_pool::ALLOCATIONS),
-            allocation_equipment_row::STRIDE,
-        )
-        .ok_or("raid pool archetype header invalid")?;
+        let (items, archetypes) = pool_arrays(memory, pool)?;
         let nukes = raid
             .pointer
             .checked_add(craid_instance::NUKES)
@@ -152,47 +197,20 @@ pub fn walk_buffer(
             && len < rows.len();
         if fits {
             for index in 0..items.count {
-                let entry = items
-                    .element(index, 16)
-                    .and_then(|at| read::<[u8; 16]>(memory, at))
-                    .ok_or("raid pool entry unreadable")?;
-                let pointer = u64::from_le_bytes(entry[..8].try_into().unwrap()) as usize;
+                let (pointer, amount) = item(memory, items, index)?;
                 let variant = if pointer == 0 {
                     0
                 } else {
-                    engine_native::equipment_variant_identity::identity(memory, base, pointer)?
+                    engine_native::equipment_variant_identity::identity(memory, base, pointer as usize)?
                 };
                 let at = start + index as usize;
                 variants[at] = variant;
-                amounts[at] = i64::from_le_bytes(entry[8..].try_into().unwrap());
+                amounts[at] = amount;
             }
             for index in 0..archetypes.count {
-                let entry = archetypes
-                    .element(index, allocation_equipment_row::STRIDE)
-                    .and_then(|at| read::<[u8; allocation_equipment_row::STRIDE]>(memory, at))
-                    .ok_or("raid pool archetype total unreadable")?;
-                let archetype = allocation_equipment_row::ARCHETYPE;
-                let pointer =
-                    u64::from_le_bytes(entry[archetype..archetype + 8].try_into().unwrap());
-                let identity = usize::try_from(pointer)
-                    .ok()
-                    .filter(|&pointer| pointer != 0)
-                    .and_then(|pointer| read::<[u8; 12]>(memory, pointer))
-                    .ok_or("raid pool archetype null or unreadable")?;
-                if u64::from_le_bytes(identity[..8].try_into().unwrap()) != archetype_vtable {
-                    return Err("raid pool archetype vtable mismatch");
-                }
                 let at = archetype_start + index as usize;
-                archetype_tokens[at] = u32::from_le_bytes(
-                    identity[cequipment_type::TOKEN..cequipment_type::TOKEN + 4]
-                        .try_into()
-                        .unwrap(),
-                );
-                archetype_amounts[at] = i64::from_le_bytes(
-                    entry[allocation_equipment_row::AMOUNT..allocation_equipment_row::STRIDE]
-                        .try_into()
-                        .unwrap(),
-                );
+                (archetype_tokens[at], archetype_amounts[at]) =
+                    archetype(memory, archetypes, index, archetype_vtable)?;
             }
             rows[len] = Row {
                 reference_type: raid.reference_type,

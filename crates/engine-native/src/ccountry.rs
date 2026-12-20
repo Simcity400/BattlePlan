@@ -712,6 +712,14 @@ pub fn observe_reserved_from_array(
     base: usize,
     countries: Array,
 ) -> ReservedCountryObservation {
+    observe_reserved(memory, countries, || engine_sites::at(base, VTABLE_RVA))
+}
+
+fn observe_reserved(
+    memory: &impl Memory,
+    countries: Array,
+    vtable: impl FnOnce() -> Option<usize>,
+) -> ReservedCountryObservation {
     let pointer = countries
         .element(0, 8)
         .and_then(|address| read::<u64>(memory, address))
@@ -722,8 +730,7 @@ pub fn observe_reserved_from_array(
         if pointer == 0 {
             return Err("reserved country slot is null");
         }
-        let expected =
-            engine_sites::at(base, VTABLE_RVA).ok_or("reserved country module address overflow")?;
+        let expected = vtable().ok_or("reserved country module address overflow")?;
         if read::<u64>(memory, pointer) != Some(expected as u64) {
             return Err("reserved country object identity mismatch");
         }
@@ -1744,8 +1751,7 @@ pub struct Reader<'a, M: Memory> {
     links: Array,
     vtable: usize,
     authenticated: Option<AuthenticatedRoster<'a>>,
-    base: usize,
-    game_state: usize,
+    cache_key: Option<(usize, usize)>,
     reserved: std::cell::Cell<Option<ReservedCountryObservation>>,
 }
 
@@ -1786,7 +1792,22 @@ impl<'a, M: Memory> Reader<'a, M> {
         memory: &'a M,
         base: usize,
         game_state: usize,
+        arrays: [Array; 2],
+    ) -> Result<Self, &'static str> {
+        let vtable = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")?;
+        let mut reader = Self::from_located_arrays(memory, arrays, vtable)?;
+        reader.authenticated = memory
+            .authenticated_countries(base, game_state)
+            .filter(|roster| roster.slots().len() == reader.countries.count as usize);
+        reader.cache_key = Some((base, game_state));
+        reader.reserved.set(cached_reserved_observation(memory, base, game_state));
+        Ok(reader)
+    }
+
+    pub fn from_located_arrays(
+        memory: &'a M,
         [countries, links]: [Array; 2],
+        vtable: usize,
     ) -> Result<Self, &'static str> {
         if countries.count < 2 {
             return Err("country table has no country slots");
@@ -1794,18 +1815,14 @@ impl<'a, M: Memory> Reader<'a, M> {
         if links.count == 0 {
             return Err("country links have no sentinel slot");
         }
-        let vtable = engine_sites::at(base, VTABLE_RVA).ok_or("module address overflow")?;
         Ok(Self {
             memory,
             countries,
             links,
             vtable,
-            authenticated: memory
-                .authenticated_countries(base, game_state)
-                .filter(|roster| roster.slots().len() == countries.count as usize),
-            base,
-            game_state,
-            reserved: std::cell::Cell::new(cached_reserved_observation(memory, base, game_state)),
+            authenticated: None,
+            cache_key: None,
+            reserved: std::cell::Cell::new(None),
         })
     }
 
@@ -1817,8 +1834,9 @@ impl<'a, M: Memory> Reader<'a, M> {
         if let Some(root) = self.reserved.get() {
             return root;
         }
-        let root = cached_reserved_observation(self.memory, self.base, self.game_state)
-            .unwrap_or_else(|| observe_reserved_from_array(self.memory, self.base, self.countries));
+        let root = self.cache_key
+            .and_then(|(base, state)| cached_reserved_observation(self.memory, base, state))
+            .unwrap_or_else(|| observe_reserved(self.memory, self.countries, || Some(self.vtable)));
         self.reserved.set(Some(root));
         root
     }
@@ -1847,14 +1865,21 @@ impl<'a, M: Memory> Reader<'a, M> {
     }
 
     pub fn resolve(&self, raw: u32) -> Result<Country, &'static str> {
-        let canonical_slot = self.canonical(raw)?;
+        self.resolve_link(raw)?
+            .ok_or("country link unreadable or outside country table")
+    }
+
+    pub fn resolve_link(&self, raw: u32) -> Result<Option<Country>, &'static str> {
+        let Some(canonical_slot) = self.link(raw)? else {
+            return Ok(None);
+        };
         let country = self
             .read_at(canonical_slot)?
             .ok_or("country link resolves to null country")?;
         if country.canonical_slot != canonical_slot {
             return Err("country link does not resolve to its canonical object");
         }
-        Ok(country)
+        Ok(Some(country))
     }
 
     pub fn verify_canonical_pointer(&self, pointer: usize, id: u32) -> Option<Country> {
@@ -2398,7 +2423,7 @@ fn movement_capital_area(
 }
 
 #[derive(Clone, Copy)]
-struct MovementHash {
+pub struct MovementHash {
     data: usize,
     mask: u32,
     sentinel: usize,
@@ -2425,6 +2450,10 @@ impl MovementHash {
                 movement_field::<u8>(memory, object, 0x38)? as usize,
             )
         };
+        Self::from_header(data, mask, max_probe, wide)
+    }
+
+    pub fn from_header(data: usize, mask: i32, max_probe: usize, wide: bool) -> Result<Self, &'static str> {
         if mask < 0 || !(mask as u32 + 1).is_power_of_two() || data == 0 {
             return Err("movement supply hash header invalid");
         }
@@ -2440,7 +2469,7 @@ impl MovementHash {
         })
     }
 
-    fn lookup(&self, memory: &impl Memory, key: u32) -> Result<Option<i64>, &'static str> {
+    pub fn lookup(&self, memory: &impl Memory, key: u32) -> Result<Option<i64>, &'static str> {
         let mut hash = (key ^ (key >> 16)).wrapping_mul(0x045d_9f3b);
         hash = (hash ^ (hash >> 16)).wrapping_mul(0x045d_9f3b);
         let index = ((hash ^ (hash >> 16)) & self.mask) as usize;
@@ -3408,7 +3437,7 @@ pub const MOVEMENT_MODIFIER_KEYS: [u32; 10] = [
     engine_executable::modifier_keys::ARMY_RETREAT_SPEED_FACTOR,
 ];
 
-const COUNTER_MODIFIER_KEYS: [u32; MOVEMENT_MODIFIER_KEYS.len()
+pub const COUNTER_MODIFIER_KEYS: [u32; MOVEMENT_MODIFIER_KEYS.len()
     + ATTACK_MODIFIER_KEYS.len()
     + AIR_MODIFIER_KEYS.len()
     + AIR_COMBAT_MODIFIER_KEYS.len()
@@ -3450,7 +3479,7 @@ const COUNTER_MODIFIER_KEYS: [u32; MOVEMENT_MODIFIER_KEYS.len()
     engine_executable::modifier_keys::ARMY_RETREAT_SPEED_FACTOR,
 ];
 
-fn counter_entries<const N: usize>(
+pub fn counter_entries<const N: usize>(
     values: &[Option<i64>; COUNTER_MODIFIER_KEYS.len()],
     keys: &[u32; N],
 ) -> [Option<i64>; N] {
@@ -5413,6 +5442,22 @@ mod tests {
         assert_eq!(reader.resolve(0), Err("country id is zero"));
         assert!(reader.at(3).is_err());
         assert!(reader.resolve(8).is_err());
+        let arrays = reader.arrays();
+        let mut other_image = bytes.clone();
+        let other_vtable = 0x9876_usize;
+        put(&mut other_image, 0x1000, &other_vtable.to_le_bytes());
+        put(&mut other_image, 0x500, &0x3800_u64.to_le_bytes());
+        put(&mut other_image, 0x2800, &other_vtable.to_le_bytes());
+        let other = SliceMemory {
+            base: 0x1000,
+            bytes: &other_image,
+        };
+        let located = Reader::from_located_arrays(&other, arrays, other_vtable).unwrap();
+        assert_eq!(located.resolve(2), Ok(expected));
+        assert_eq!(located.resolve_link(3), Ok(None));
+        assert_eq!(located.reserved().unwrap().pointer, 0x3800);
+        let wrong_image = Reader::from_located_arrays(&memory, arrays, other_vtable).unwrap();
+        assert_eq!(wrong_image.resolve(2), Err("country vtable mismatch"));
         put(&mut bytes, 0x510, &0_u64.to_le_bytes());
         let memory = SliceMemory {
             base: 0x1000,

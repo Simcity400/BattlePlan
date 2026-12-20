@@ -56,15 +56,29 @@ fn date(memory: &impl Memory, base: usize, pointer: usize) -> Result<i32, &'stat
 }
 
 fn deployment_days(memory: &impl Memory, base: usize, manpower: i32) -> Result<i32, &'static str> {
-    let days = define::<i32>(memory, base, DEPLOY_DAYS_RVA)?;
-    let minimum = define::<i32>(memory, base, DEPLOY_MIN_RVA)?;
+    hq_deployment_days(
+        manpower,
+        define(memory, base, DEPLOY_DAYS_RVA)?,
+        define(memory, base, DEPLOY_MIN_RVA)?,
+        || define(memory, base, REFERENCE_MANPOWER_RVA),
+        || define(memory, base, MANPOWER_EXPONENT_RVA),
+    )
+}
+
+pub fn hq_deployment_days(
+    manpower: i32,
+    days: i32,
+    minimum: i32,
+    reference: impl FnOnce() -> Result<i64, &'static str>,
+    exponent: impl FnOnce() -> Result<i64, &'static str>,
+) -> Result<i32, &'static str> {
     if days < 1 {
         return Ok(0);
     }
     if manpower <= 0 {
         return Ok(days);
     }
-    let reference = define::<i64>(memory, base, REFERENCE_MANPOWER_RVA)?;
+    let reference = reference()?;
     if reference <= 0 {
         return Ok(days);
     }
@@ -72,7 +86,7 @@ fn deployment_days(memory: &impl Memory, base: usize, manpower: i32) -> Result<i
         .wrapping_mul(10_000_000_000)
         .checked_div(reference)
         .ok_or("HQ cooldown manpower division traps")?;
-    let factor = fixed5::power(ratio, define(memory, base, MANPOWER_EXPONENT_RVA)?)?;
+    let factor = fixed5::power(ratio, exponent()?)?;
     let value = i64::from(days).wrapping_mul(factor);
     let rounded = value.wrapping_add(if value < 0 { -50_000 } else { 50_000 }) / fixed5::SCALE;
     Ok((rounded as i32).max(minimum))

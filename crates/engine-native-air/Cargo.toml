@@ -21,6 +21,8 @@ engine-native-memory.workspace = true
 engine-native-parts.workspace = true
 engine-sites.workspace = true
 game-base.workspace = true
+game-fuel.workspace = true
+game-fuel-terms.workspace = true
 
 [dev-dependencies]
 engine-allocation = { workspace = true, features = ["test-support"] }

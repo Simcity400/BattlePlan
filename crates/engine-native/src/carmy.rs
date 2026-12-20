@@ -29,6 +29,7 @@ pub const STRATEGIC_REDEPLOYMENT: usize = 0x2af;
 pub const EXILED: usize = 0x2ae;
 pub const NAVAL_TRANSFER_MEMBERSHIP: usize = 0x2f8;
 pub const NONCORE_SUPPLY_BYPASS: usize = 0x2e;
+const LINUX_NONCORE_SUPPLY_BYPASS: usize = 0x2a;
 pub const AIR_SUPPLY: usize = 0x58;
 pub const OUT_OF_SUPPLY_DAYS: usize = 0x498;
 pub const DEPLOYMENT_TYPE: usize = 0x32c;
@@ -61,6 +62,12 @@ pub const SEPARATE_COUNTER: usize = 0x630;
 pub const CONSTRUCTOR_RVA: Rva = Rva(0x00cc_a1b0);
 pub const HOURLY_UPDATE_RVA: Rva = Rva(0x00ce_4fc0);
 pub const UPDATE_ACTIVE_STATS_RVA: Rva = Rva(0x00ce_a3c0);
+
+pub fn linux_noncore_supply_bypass(army: &[u8]) -> Result<u8, &'static str> {
+    army.get(LINUX_NONCORE_SUPPLY_BYPASS)
+        .copied()
+        .ok_or("native division supply bypass unreadable")
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Row {

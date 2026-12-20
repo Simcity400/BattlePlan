@@ -1,6 +1,7 @@
 
 use engine_native_memory::{
     Memory,
+    country_identity::Country,
     cpdx_array::Array,
     memory::{RecordField, RecordLayout, RecordSources},
     read,
@@ -28,6 +29,18 @@ pub struct Root {
     pub address: usize,
     pub country: u32,
     pub canonical_slot: u32,
+}
+
+pub fn resolve_owner(
+    countries: &ccountry::Reader<'_, impl Memory>,
+    slot: u32,
+    owner: u32,
+) -> Result<Country, &'static str> {
+    let country = countries.resolve(owner)?;
+    if country.canonical_slot != slot {
+        return Err("strategic air owner differs from canonical country slot");
+    }
+    Ok(country)
 }
 
 pub fn visit(
@@ -137,9 +150,7 @@ pub fn visit_with_slots(
                 return Err("strategic air country reference unreadable or address overflow");
             }
             let country = u32::from_le_bytes(record[8..12].try_into().unwrap());
-            if countries.resolve(country)?.canonical_slot != slot {
-                return Err("strategic air owner differs from canonical country slot");
-            }
+            resolve_owner(&countries, slot, country)?;
             let root = Root {
                 address,
                 country,

@@ -20,18 +20,7 @@ pub const TARGET_STORAGE: usize = 0xa0;
 const ADDRESS_HASH_MULTIPLIER: usize = 0x9e37_79b9_7f4a_7c15;
 const TARGET_RECORD_BYTES: usize = 0x70;
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Operands {
-    pub country: u32,
-    pub random: [u32; 2],
-    pub bindings: [u32; 3],
-    pub state: i32,
-    pub references: [u64; 9],
-    pub strategic_region: Option<u32>,
-    pub combat_context_unrecorded: bool,
-    pub target_storage_unrecorded: bool,
-    pub tooltip_storage_unrecorded: bool,
-}
+pub use game_base::event_scope::Operands;
 
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Node {
@@ -56,6 +45,30 @@ pub struct Graph {
 pub fn copy_graph(
     memory: &impl engine_native_memory::Memory,
     base: usize,
+    root: usize,
+    nodes: &mut [Node],
+    index: &mut [IndexSlot],
+) -> Graph {
+    use engine_native::cstrategic_region;
+    let layout = Layout {
+        scope: VTABLE_RVA,
+        region: cstrategic_region::VTABLE_RVA,
+        region_id: cstrategic_region::ID,
+    };
+    copy_graph_with(memory, layout, |key| engine_sites::at(base, key), root, nodes, index)
+}
+
+#[derive(Clone, Copy)]
+pub struct Layout {
+    pub scope: Rva,
+    pub region: Rva,
+    pub region_id: usize,
+}
+
+pub fn copy_graph_with(
+    memory: &impl engine_native_memory::Memory,
+    layout: Layout,
+    locate: impl Fn(Rva) -> Option<usize>,
     root: usize,
     nodes: &mut [Node],
     index: &mut [IndexSlot],
@@ -99,8 +112,7 @@ pub fn copy_graph(
         };
         intern(root, nodes)?;
         let mut discovered = 1;
-        let vtable = engine_sites::at(base, VTABLE_RVA)
-            .ok_or("event scope vtable unreadable or differs")? as u64;
+        let vtable = locate(layout.scope).ok_or("event scope vtable unreadable or differs")? as u64;
         let mut raw_node = [0u8; SIZE];
         while len < discovered {
             let address = nodes[len].address;
@@ -207,15 +219,14 @@ pub fn copy_graph(
             let strategic_region = if region == 0 {
                 None
             } else {
-                use engine_native::cstrategic_region;
-                let vtable = engine_sites::at(base, cstrategic_region::VTABLE_RVA)
+                let vtable = locate(layout.region)
                     .ok_or("event scope strategic region vtable unreadable or differs")?;
                 if engine_native_memory::read::<u64>(memory, region) != Some(vtable as u64) {
                     return Err("event scope strategic region vtable unreadable or differs");
                 }
                 Some(
                     region
-                        .checked_add(cstrategic_region::ID)
+                        .checked_add(layout.region_id)
                         .and_then(|at| engine_native_memory::read(memory, at))
                         .ok_or("event scope strategic region identity unreadable")?,
                 )

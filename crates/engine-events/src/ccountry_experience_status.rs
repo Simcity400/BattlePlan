@@ -65,7 +65,7 @@ pub fn walk_buffer(
                 unread_rows += 1;
                 continue;
             }
-            output[len] = read_country(memory, vtable, country)?;
+            output[len] = read_country(memory, vtable, country, ccountry::EXPERIENCE_STATUS)?;
             len += 1;
         }
         Ok(if unread_rows != 0 {
@@ -77,14 +77,15 @@ pub fn walk_buffer(
     result.unwrap_or_else(|reason| Outcome::Unavailable { reason })
 }
 
-fn read_country(
+pub fn read_country(
     memory: &impl Memory,
     vtable: usize,
     country: engine_native_memory::country_identity::Country,
+    status_offset: usize,
 ) -> Result<Row, &'static str> {
     let status = country
         .pointer
-        .checked_add(ccountry::EXPERIENCE_STATUS)
+        .checked_add(status_offset)
         .and_then(|p| read::<u64>(memory, p))
         .and_then(|p| usize::try_from(p).ok())
         .filter(|&p| p != 0)

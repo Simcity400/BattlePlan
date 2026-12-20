@@ -52,7 +52,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 10,
+    version: 11,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -936,7 +936,7 @@ impl Losses {
                 let drain_state = cov.number(f.cov_drain_state, slot_row).and_then(|v| u8::try_from(v).ok());
                 let partial = drain_state == Some(EquipmentLossCoverageRow::DRAIN_STATE_PARTIAL_INTERVAL);
                 let issue = match (drain_state, drain_text) {
-                    _ if partial && self.uncounted.paused_at_a_taken_up_load(at.hour) => self.uncounted.reason().map(Hole::Said),
+                    _ if partial && self.uncounted.paused_at_a_taken_up_load(at.hour) => (!self.uncounted.is_empty()).then_some(Hole::From(at.hour)),
                     _ if partial => {
                         if self.uncounted.missed(at.hour) {
                             dirty.all = true;
@@ -951,8 +951,9 @@ impl Losses {
                     (None, None) => None,
                 };
                 let run = &mut self.run_cov;
-                if let Some(hole) = issue {
-                    run.drain_issue.get_or_insert(hole);
+                match (&run.drain_issue, issue) {
+                    (None, Some(hole)) | (Some(Hole::From(_)), Some(hole @ Hole::Said(_))) => run.drain_issue = Some(hole),
+                    _ => {}
                 }
                 if self.run_cov != before {
                     dirty.all = true;
@@ -1243,7 +1244,10 @@ impl Losses {
         let destruction_counting = run.counted_from.is_some_and(|c| hour >= c);
         let issue = run.drain_issue.as_ref().map(|hole| match hole {
             Hole::From(_) => self.uncounted.reason().unwrap_or_else(|| EQUIPMENT_DESTRUCTION_PARTIAL_WHY.to_owned()),
-            Hole::Said(why) => why.clone(),
+            Hole::Said(why) => match self.uncounted.reason() {
+                Some(missed) if missed != *why => format!("{missed}. {why}"),
+                _ => why.clone(),
+            },
         });
         let destruction_reason = if destruction_withheld {
             issue.or_else(|| Some("Equipment losses were not recorded in this part of the recording".to_owned()))

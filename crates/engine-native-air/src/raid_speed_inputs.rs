@@ -95,6 +95,33 @@ fn effective(
     effective_memo(memory, base, key, value.raw, memo)
 }
 
+pub fn each_transport(
+    memory: &impl Memory,
+    pool: usize,
+    pointer: impl Fn(u64) -> Result<usize, &'static str>,
+    mut visit: impl FnMut(usize, u64) -> Result<(), &'static str>,
+) -> Result<usize, &'static str> {
+    let items = pool
+        .checked_add(cequipment_variant_pool::ITEMS)
+        .and_then(|at| read::<[u8; 16]>(memory, at))
+        .and_then(|header| Array::from_header(header, engine_native::equipment_entry::STRIDE))
+        .ok_or("raid pool header unreadable or invalid")?;
+    let mut found = 0;
+    for index in 0..items.count {
+        let (raw, amount) = crate::raid_equipment::item(memory, items, index)?;
+        let variant = pointer(raw)?;
+        if amount == 0 || variant == 0 {
+            continue;
+        }
+        let flags: u64 = field(memory, variant, after_strength(cequipment_variant::CLASSIFIER_FLAGS))?;
+        if flags & AIR_TRANSPORT != 0 {
+            visit(variant, flags)?;
+            found += 1;
+        }
+    }
+    Ok(found)
+}
+
 fn transports(
     memory: &impl Memory,
     base: usize,
@@ -104,26 +131,7 @@ fn transports(
     required: &mut usize,
     witness: &impl cequipment_variant::StatWitness,
 ) -> Result<usize, &'static str> {
-    let items = pool
-        .checked_add(cequipment_variant_pool::ITEMS)
-        .and_then(|at| read::<[u8; 16]>(memory, at))
-        .and_then(|header| Array::from_header(header, 16))
-        .ok_or("raid pool header unreadable or invalid")?;
-    let mut found = 0;
-    for index in 0..items.count {
-        let entry = items
-            .element(index, 16)
-            .and_then(|at| read::<[u8; 16]>(memory, at))
-            .ok_or("raid pool entry unreadable")?;
-        let variant = u64::from_le_bytes(entry[..8].try_into().unwrap()) as usize;
-        let amount = i64::from_le_bytes(entry[8..].try_into().unwrap());
-        if amount == 0 || variant == 0 {
-            continue;
-        }
-        let flags: u64 = field(memory, variant, after_strength(cequipment_variant::CLASSIFIER_FLAGS))?;
-        if flags & AIR_TRANSPORT == 0 {
-            continue;
-        }
+    each_transport(memory, pool, |raw| Ok(raw as usize), |variant, _| {
         let stat = cequipment_variant::verified_cached_stat(memory, base, variant, 4, witness)?;
         if stat.classifier_flags & AIR_TRANSPORT == 0 {
             return Err("raid transport classifier changed during read");
@@ -139,9 +147,8 @@ fn transports(
             *slot = stat.value;
             *len += 1;
         }
-        found += 1;
-    }
-    Ok(found)
+        Ok(())
+    })
 }
 
 fn country(

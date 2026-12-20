@@ -3,6 +3,7 @@ use engine_mutations::{
     air_wing_equipment_mutations::ATTACHMENT_COVERAGE, air_wing_equipment_mutations::TRAINING_STOP,
 };
 use engine_native_memory::Memory;
+use engine_native_air::cair_wing;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Entry {
@@ -199,23 +200,17 @@ impl Store {
         observed_raid_pointer: Option<usize>,
         observed_raid_token: Option<(u64, u64)>,
     ) -> u32 {
-        let stop_mask = if self.stop_demand(row) { 0x800 } else { 0 };
-        let coverage = row.attached_group_pointer != 0
-            || (row.mission_mask != 0
-                && row.mission_mask & 0x800 == 0
-                && row.mission_region.is_none()
-                && row.eligibility_veto == 0
-                && row.eligibility_counter <= row.eligibility_limit);
-        let mut flags = self.capture_with_at(
+        let training_group = self.stop_demand(row);
+        let (stop, coverage) = self.capture_with_at(
             pointer,
             row.id,
-            stop_mask,
-            coverage,
+            training_group,
+            row.needs_attachment_coverage(),
             collector_observers::wing_changes::map_sequence_at,
             collector_observers::wing_changes::map_quiet,
             |at| engine_native_memory::read::<u8>(memory, at),
         );
-        if let Some(value) = self.raid.capture(
+        let raid = self.raid.capture(
             memory,
             base,
             pointer,
@@ -223,13 +218,11 @@ impl Store {
             observed_raid_raw,
             observed_raid_pointer,
             observed_raid_token,
-        ) {
-            flags |= (1 | (u32::from(value) << 1)) << 4;
-        }
-        flags
+        );
+        cair_wing::map_flags(stop, coverage, raid)
     }
     fn stop_demand(&mut self, row: &engine_native_air::cair_wing::Row) -> bool {
-        let training = row.mission_mask & 0x800 != 0;
+        let training = row.is_training();
         if !training && self.training_groups.is_empty() {
             return false;
         }
@@ -253,15 +246,16 @@ impl Store {
         quiet: impl FnMut() -> Option<(u64, u64)>,
         read: impl FnMut(usize) -> Option<u8>,
     ) -> u32 {
-        self.capture_with_at(
+        let (stop, coverage) = self.capture_with_at(
             pointer,
             wing,
-            mask,
+            mask & engine_native_air::air_mission::TRAINING_MASK != 0,
             attached,
             |at, _| certificate(at).map(|c| (c, usize::MAX)),
             quiet,
             read,
-        )
+        );
+        cair_wing::map_flags(stop, coverage, None)
     }
     #[expect(
         clippy::too_many_arguments,
@@ -271,28 +265,21 @@ impl Store {
         &mut self,
         pointer: usize,
         wing: u64,
-        mask: u32,
+        training_group: bool,
         attached: bool,
         mut certificate: impl FnMut(usize, usize) -> Option<((u64, u64), usize)>,
         mut quiet: impl FnMut() -> Option<(u64, u64)>,
         mut read: impl FnMut(usize) -> Option<u8>,
-    ) -> u32 {
-        let mut packed = 0;
-        for (demand, offset, bit) in [
-            (mask & 0x800 != 0, TRAINING_STOP, 0),
-            (attached, engine_sites::after_strength(ATTACHMENT_COVERAGE), 2),
-        ] {
-            if !demand {
-                continue;
-            }
-            if let Some(value) = pointer
-                .checked_add(offset)
-                .and_then(|at| self.flag_at(at, wing, &mut certificate, &mut quiet, &mut read))
-            {
-                packed |= (1 | (u32::from(value) << 1)) << bit;
-            }
-        }
-        packed
+    ) -> (Option<bool>, Option<bool>) {
+        let mut flag = |offset| {
+            let at = pointer.checked_add(offset)?;
+            self.flag_at(at, wing, &mut certificate, &mut quiet, &mut read)
+        };
+        let stop = training_group.then(|| flag(TRAINING_STOP)).flatten();
+        let coverage = attached
+            .then(|| flag(engine_sites::after_strength(ATTACHMENT_COVERAGE)))
+            .flatten();
+        (stop, coverage)
     }
     pub fn finish(&mut self) {
         self.raid.finish();

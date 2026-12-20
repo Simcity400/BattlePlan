@@ -6298,7 +6298,13 @@
       },
       "confirm": "never",
       "effect": "read",
-      "errors": [],
+      "errors": [
+        {
+          "class": "unavailable",
+          "code": "recorder.unreachable",
+          "meaning": "the recorder could not be reached"
+        }
+      ],
       "example": [
         "record",
         "status"
@@ -6307,6 +6313,12 @@
       "positional": [],
       "result": {
         "properties": {
+          "coverage": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
           "recorder": {
             "type": "string"
           },
@@ -6322,7 +6334,7 @@
         ],
         "type": "object"
       },
-      "summary": "Reads the tray app's recorder: whether it runs, the game, the current recording and its live size, set-aside sessions and settings.",
+      "summary": "Reports the recorder state and current recording. On native Linux it also reports the capture phase and coverage.",
       "unstable": false
     },
     {
@@ -6350,6 +6362,16 @@
           "meaning": "recording needs --confirm; ask the user first"
         },
         {
+          "class": "unavailable",
+          "code": "recorder.unconfigured",
+          "meaning": "choose the Steam game and Paradox user folders"
+        },
+        {
+          "class": "unavailable",
+          "code": "recorder.nativeLayout",
+          "meaning": "native Linux game layout checks failed"
+        },
+        {
           "class": "failed",
           "code": "recorder.refused",
           "meaning": "the tray app refused; the message gives its words"
@@ -6374,17 +6396,24 @@
       "positional": [],
       "result": {
         "properties": {
+          "coverage": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
           "recorder": {
             "type": "string"
           },
-          "recording": {}
+          "recording": {},
+          "settings": {}
         },
         "required": [
           "recorder"
         ],
         "type": "object"
       },
-      "summary": "Asks the tray app to record the loaded campaign (starting the tray app if needed) and waits until it records.",
+      "summary": "Starts recording and waits for a captured campaign. The native Linux recorder launches the game.",
       "unstable": false
     },
     {
@@ -6426,6 +6455,11 @@
           "meaning": "nothing is being recorded"
         },
         {
+          "class": "unavailable",
+          "code": "recorder.unreachable",
+          "meaning": "the recorder could not be reached"
+        },
+        {
           "class": "failed",
           "code": "recorder.refused",
           "meaning": "the tray app refused; the message gives its words"
@@ -6443,6 +6477,12 @@
           "discarded": {
             "type": "boolean"
           },
+          "missedHours": {
+            "type": "integer"
+          },
+          "phase": {
+            "type": "string"
+          },
           "recorder": {
             "type": "string"
           },
@@ -6454,7 +6494,7 @@
         ],
         "type": "object"
       },
-      "summary": "Stops the tray app's current recording; it saves by the tray app's rules, or --discard throws it away.",
+      "summary": "Stops the current recording. Native Linux saves on stop. Use --discard to throw away the unsaved recording.",
       "unstable": false
     },
     {
@@ -6536,7 +6576,7 @@
         ],
         "type": "object"
       },
-      "summary": "Records the running game standalone into --out only (for development, smoke tests, benchmarks and oracle cases).",
+      "summary": "Records a campaign into --out for development and testing. Native Linux launches the game. Windows and Proton use the running game.",
       "unstable": true
     },
     {
@@ -6658,7 +6698,7 @@
         ],
         "type": "object"
       },
-      "summary": "Asks a standalone recorder writing into --out to refresh its content.",
+      "summary": "Asks the recorder writing into --out to read every scheduled table on the next game hour.",
       "unstable": true
     },
     {
@@ -6780,7 +6820,7 @@
         ],
         "type": "object"
       },
-      "summary": "Prints a recording's raw header, identity, sessions and runs (or characters with --characters --hour --branch).",
+      "summary": "Prints a recording's header, identity, sessions and runs. Use --coverage for hourly table coverage as JSON lines or --characters with --hour and --branch for characters.",
       "unstable": true
     },
     {

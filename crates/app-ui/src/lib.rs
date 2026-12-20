@@ -17,6 +17,8 @@ pub mod map_rows;
 pub mod menu;
 pub mod overlay;
 pub mod popovers;
+#[cfg(target_os = "linux")]
+pub mod recorder;
 pub mod recording_diagnostics;
 pub mod settings_map;
 pub mod settings_keys;

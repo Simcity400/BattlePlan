@@ -1,7 +1,6 @@
 use crate::{
-    output_log::Drained,
-    table_capture::{grow_capacity, grow_vec},
-    table_conversion::unavailable,
+    table_capture::{Drained, grow_capacity, grow_vec},
+    unavailable,
 };
 use engine_allocation::{collect_vec, default_vec, owned_vec};
 use engine_native_memory::walk::Outcome;
@@ -21,6 +20,7 @@ collector_primitives::capacity_max!(Capacities { entries });
 pub trait Observation {
     type Entry: Copy + Default;
     const ASSEMBLED_BY_SPOOL: &'static str;
+    #[cfg(windows)]
     /// # Safety
     /// Only the admitted hour's sole observer boundary (or an isolated test holding the observer's
     /// test lock) may drain the live observer interval once while its storage remains live.
@@ -33,6 +33,23 @@ pub struct Captured<O: Observation, const N: usize = 1> {
     observation: PhantomData<O>,
 }
 impl<O: Observation, const N: usize> Captured<O, N> {
+    pub fn from_entries(drained: Result<Drained, &'static str>, entries: Vec<O::Entry>) -> Self {
+        let drained = drained.and_then(|d| {
+            if d.copied != entries.len()
+                || d.copied > d.pending
+                || d.cursor.checked_sub(d.first) != Some(d.pending as u64)
+            {
+                return Err("output drain bounds do not match its owned entries");
+            }
+            Ok(d)
+        });
+        Self {
+            entries,
+            drained: Some(drained),
+            observation: PhantomData,
+        }
+    }
+
     pub fn vacant() -> Self {
         Self::with_capacities(&Capacities { entries: 0 })
     }
@@ -66,6 +83,7 @@ impl<O: Observation, const N: usize> Captured<O, N> {
     pub fn tables(&self) -> [TableView; N] {
         std::array::from_fn(|_| unavailable(O::ASSEMBLED_BY_SPOOL))
     }
+    #[cfg(windows)]
     /// # Safety
     /// Only the admitted hour's sole observer boundary (or an isolated test holding the observer's
     /// test lock) may drain the live observer interval once while its storage remains live.

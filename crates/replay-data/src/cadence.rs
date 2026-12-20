@@ -2,7 +2,6 @@
 use crate::rows::TableId;
 
 pub const COMMANDER_PROGRESS_SLOT: u32 = 12;
-pub const COMBAT_LOG_NUMERIC_SLOT: u32 = 6;
 pub const DIVISION_STATUS_DAILY_SLOT: u32 = 18;
 
 pub const STAGGER_PERIOD: i32 = 24;
@@ -225,6 +224,27 @@ pub fn should_walk(table: TableId, hour: crate::Hour, force_full: bool) -> bool 
         && (force_full || is_refresh(table, hour))
 }
 
+pub fn retry_unavailable(table: TableId, reason: &str) -> bool {
+    reason != SKIPPED_REASON && cadence(table) == Cadence::Static
+}
+
+#[derive(Clone, Default)]
+pub struct Retries(Vec<TableId>);
+
+impl Retries {
+    pub fn after(unavailable: &[(TableId, &str)]) -> Self {
+        let tables = unavailable
+            .iter()
+            .filter_map(|&(table, reason)| retry_unavailable(table, reason).then_some(table))
+            .collect();
+        Self(tables)
+    }
+
+    pub fn should_walk(&self, table: TableId, hour: crate::Hour, force_full: bool) -> bool {
+        should_walk(table, hour, force_full || self.0.contains(&table))
+    }
+}
+
 pub fn refresh_text(table: TableId) -> &'static str {
     cadence(table).refresh_text()
 }
@@ -244,4 +264,20 @@ impl Cadence {
             Cadence::Static => "static",
         }
     }
+}
+
+#[test]
+fn a_failed_static_read_is_retried_without_refreshing_other_tables() {
+    let failed = TableId::ModifierDefinitions;
+    let held = TableId::StrategicRegionWeights;
+    assert!(should_walk(failed, 1, true));
+    let retry = Retries::after(&[
+        (failed, "unreadable registry"),
+        (held, SKIPPED_REASON),
+        (TableId::CountryIntel, "unreadable country"),
+    ]);
+    assert!(retry.should_walk(failed, 2, false));
+    assert!(!retry.should_walk(held, 2, false));
+    assert!(!retry.should_walk(TableId::CountryIntel, 2, false));
+    assert!(!Retries::after(&[]).should_walk(failed, 3, false));
 }

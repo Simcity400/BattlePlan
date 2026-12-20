@@ -81,6 +81,41 @@ pub struct Row {
     pub fuel_inputs: Option<fuel_inputs::Inputs>,
 }
 
+impl Row {
+    pub fn is_training(&self) -> bool {
+        self.mission_mask & air_mission::TRAINING_MASK != 0
+    }
+
+    fn eligible(&self) -> bool {
+        self.eligibility_veto == 0 && self.eligibility_counter <= self.eligibility_limit
+    }
+
+    pub fn eligible_idle(&self) -> bool {
+        self.mission_mask == 0 && self.eligible()
+    }
+
+    pub fn needs_attachment_coverage(&self) -> bool {
+        self.attached_group_pointer != 0
+            || (self.eligible()
+                && self.mission_mask != 0
+                && !self.is_training()
+                && self.mission_region.is_none())
+    }
+}
+
+pub fn needs_strategic_bombing_stat(mission_mask: u32) -> bool {
+    mission_mask & 8 != 0 && mission_mask & 0x202 == 0
+}
+
+pub fn map_flags(
+    training_stop: Option<bool>,
+    attachment_coverage: Option<bool>,
+    raid_resolved: Option<bool>,
+) -> u32 {
+    let flag = |value: Option<bool>| value.map_or(0, |set| 1 | (u32::from(set) << 1));
+    flag(training_stop) | (flag(attachment_coverage) << 2) | (flag(raid_resolved) << 4)
+}
+
 pub struct NameArena<'a> {
     pub bytes: &'a mut Vec<u8>,
     pub used: usize,
@@ -1499,12 +1534,9 @@ fn walk_projected(
                     }
                     country
                 } else {
-                    countries.resolve(owner)?
+                    cstrategic_air::resolve_owner(&countries, slot, owner)?
                 };
                 let owner_slot = owner_country.canonical_slot;
-                if owner_slot != slot {
-                    return Err("strategic air owner differs from canonical country slot");
-                }
                 queue!(Step::Owner {
                     slot,
                     entry: Some(owner_pointer),
@@ -2165,7 +2197,7 @@ impl<M: Memory> Reader<'_, M> {
             replacement_setting: None,
             map_flags: None,
             fuel_inputs: None,
-            strategic_bombing_raw: (mission_mask & 8 != 0 && mission_mask & 0x202 == 0)
+            strategic_bombing_raw: needs_strategic_bombing_stat(mission_mask)
                 .then(|| match strategic_bombing {
                     Some((-1, _, default)) => Ok(default),
                     Some((index, raw_header, _)) => {

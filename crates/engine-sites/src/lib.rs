@@ -3,6 +3,8 @@ mod fingerprint;
 mod generated;
 mod image;
 mod locate;
+#[cfg(target_os = "linux")]
+pub mod linux;
 mod postern;
 
 pub use image::{Image, OwnedImage};

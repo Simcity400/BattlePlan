@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [features]
+fact-writer = ["content-reader-layers/recording"]
 keep-journal = ["replay-journal/keep-journal"]
 memory-labels = ["replay-journal/memory-labels"]
 multiplied = ["replay-journal/multiplied"]
@@ -34,9 +35,17 @@ engine-allocation.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 recording.workspace = true
+serde.workspace = true
 serde_json.workspace = true
-recorder-platform.workspace = true
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+content-reader-key-names.workspace = true
+content-reader-layers.workspace = true
+content-reader-map.workspace = true
+content-reader-parser.workspace = true
+content-reader-script.workspace = true
+content-reader-defines.workspace = true
+content-reader-politics.workspace = true
+content-reader-scripted-localisation.workspace = true
 
 [lints]
 workspace = true

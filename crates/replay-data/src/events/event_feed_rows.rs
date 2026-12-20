@@ -8,11 +8,13 @@ use engine_allocation as allocation;
 pub use crate::kit::event_feed_values::{EventFeedScope, EventFeedText};
 pub use crate::kit::event_window_values::{
     EventPresentation, EventWindows, OfferedOption, VerdictEntry, WindowKind, WindowVerdict,
+    resolved_picture,
 };
 use crate::kit::event_feed_values::{compact_len, compact_read, compact_write, signed_value, signed_word};
 use std::io;
 pub mod columns;
 pub mod decisions;
+pub mod random;
 pub mod state;
 pub use state::{DelayedEvent, PendingEvent, ScriptEventState, ScriptIdentity};
 

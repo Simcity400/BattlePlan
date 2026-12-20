@@ -12,6 +12,8 @@ use std::{
     io,
 };
 
+pub(super) mod native;
+
 const DISPATCHER_TEXT: (usize, u64) = (29, 0x962d_6ca5_bde6_e20d);
 const CALLBACK_TYPE: u64 = 0xccac_759a_1467_1f98;
 const COUNTRY_SCOPE: (usize, u64) = (7, 0x9cf7_402f_e920_f7d1);
@@ -58,7 +60,7 @@ pub enum NumericIdentity {
         handler_rva: u32,
     },
     Callback {
-        vtable_rva: u32,
+        registration_rva: u32,
         value_reader_rva: u32,
         input_reader_rva: u32,
     },
@@ -539,7 +541,7 @@ fn decode_callbacks(
         properties.push(NumericProperty {
             name: leak_string(name),
             identity: NumericIdentity::Callback {
-                vtable_rva,
+                registration_rva: vtable_rva,
                 value_reader_rva,
                 input_reader_rva,
             },
@@ -735,7 +737,7 @@ mod tests {
             [0, 1].map(|index| (
                 ["synthetic_callback_0", "synthetic_callback_1"][index],
                 NumericIdentity::Callback {
-                    vtable_rva: vtables[index],
+                    registration_rva: vtables[index],
                     value_reader_rva: READER,
                     input_reader_rva: READER,
                 }

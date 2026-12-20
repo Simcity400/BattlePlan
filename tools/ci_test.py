@@ -1122,19 +1122,21 @@ class Pipeline(unittest.TestCase):
                 if path == "Cargo.toml":
                     self.assertEqual(decide("build-dependencies", ctx).state, "run")
 
-    def test_linux_builds_tests_and_lints_the_shell_and_never_the_windows_recording_crates(self):
+    def test_linux_builds_tests_and_lints_the_shell_and_native_recorder_without_the_windows_tray_or_hooks(self):
         pipeline = ci.load_pipeline((ROOT / "tools" / "ci.toml").read_text(encoding="utf-8"))
         workspace = ci.crates_from_manifests(ROOT)
         linux = pipeline.platforms["linux"]
         planned = ci.platform_crates(workspace, linux)
         self.assertEqual(sorted({name for name in workspace if ci.matcher(linux["roots"])(name)} - planned), [],
                          "every crate the Linux roots name is planned there")
-        windows = {"inputshim", "recorder", "recorder-app", "recorder-derived", "recorder-metrics", "recorder-movement-oracle",
-                   "recorder-oracle", "recorder-platform", "recorder-replay", "recorder-sizes",
-                   "engine-decisions", "engine-dlc", "engine-focus","engine-governance-tests", "engine-map-air", "engine-mutations", "engine-raid-inputs", "engine-visibility"}
-        windows |= {name for name in workspace if name.startswith(("collector", "recorder-oracle-"))}
+        self.assertTrue({"recorder-linux", "collector-linux", "recorder-metrics", "recorder-replay", "recorder-sizes", "recorder-oracle"} <= planned)
+        built = ci.library_reach(ci.platform_graph(workspace, linux), {"recorder-linux", "collector-linux"})
+        self.assertTrue({"recorder-oracle", "collector-output", "collector-politics"} <= built)
+        windows = {"inputshim", "recorder", "recorder-app", "recorder-derived", "recorder-movement-oracle",
+                   "recorder-platform", "engine-dlc", "engine-governance-tests", "engine-mutations",
+                   "collector", "collector-capture", "collector-hooks", "collector-session"}
         self.assertEqual(sorted(windows - set(workspace)), [], "the Windows crates named are workspace crates")
-        self.assertEqual(sorted(windows & planned), [])
+        self.assertEqual(sorted(windows & (planned | built)), [])
         jobs = [job for job in pipeline.jobs if job.platform == "linux"]
         definitions = {job.name: job.definition for job in pipeline.jobs}
         for path, expected in (("crates/app-shell/src/instance.rs", ["app-shell"]), ("crates/recorder-app/src/main.rs", None)):
@@ -1143,6 +1145,12 @@ class Pipeline(unittest.TestCase):
                 with self.subTest(path=path, job=job.name):
                     decision = ci.decide(job, ctx, "check")
                     self.assertEqual(decision.crates if decision.state == "run" else None, expected)
+        for crate, source in (("recorder-linux", "main.rs"), ("collector-linux", "lib.rs")):
+            path = f"crates/{crate}/src/{source}"
+            ctx = ci.Context({path}, {path}, workspace, pipeline, definitions, pipeline.frame)
+            for job in jobs:
+                with self.subTest(path=path, job=job.name):
+                    self.assertIn("app-shell" if ci.tested(job) else crate, ci.decide(job, ctx, "check").crates)
         self.assertEqual(sorted(job.name for job in jobs if "clippy" in job.command), ["rust-linux-clippy"])
         xvfb = next(part for job in jobs if "xvfb-run" in job.command for part in job.command if part.startswith("--server-args="))
         self.assertIn("-noreset", xvfb.split(), "the virtual display outlives its last window, so a window opening as another closes is not refused mid-reset")
@@ -1280,6 +1288,15 @@ class Pipeline(unittest.TestCase):
                 return 1 if tuple(command) in failing else 0
 
             with patch.object(runner, "execute", side_effect=ran):
+                linux = ci.load_pipeline(PIPELINE.replace('name = "test"', 'name = "rust-linux"'))
+                linux_job = next(job for job in linux.jobs if job.name == "rust-linux")
+                self.assertEqual(runner.run(ci.Decision(linux_job, "run", crates=["app-shell"])).state, "pass")
+                self.assertEqual(seen, [["cargo", "build", "-p", "recorder-linux", "-p", "collector-linux"], tests])
+                seen.clear()
+                failing.add(ci.LINUX_RECORDER_BUILD)
+                outcome = runner.run(ci.Decision(linux_job, "run", crates=["app-shell"]))
+                self.assertEqual((outcome.state, seen), ("fail", [list(ci.LINUX_RECORDER_BUILD)]))
+                self.assertIn("libbattleplan_collector.so", outcome.detail)
                 for shard, expected in [(["app-shell"], [build, tests]), (["other"], [tests])]:
                     with self.subTest(shard=shard):
                         seen.clear()
@@ -1293,7 +1310,7 @@ class Pipeline(unittest.TestCase):
                 outcome = runner.run(ci.Decision(job, "run", crates=["app-shell"]))
                 self.assertEqual((outcome.state, seen), ("fail", [build]), "the tests do not run without the recorder they start")
                 self.assertIn("battleplan-recorder.exe", outcome.detail)
-        self.assertEqual(ci.recorder_build(["cargo", "nextest", "archive", "--target", "some-target", "{packages}"]), [*build, "--target", "some-target"],
+        self.assertEqual(ci.recorder_build(job, ["app-shell"], ["cargo", "nextest", "archive", "--target", "some-target", "{packages}"]), [*build, "--target", "some-target"],
                          "it is built for the target the tests are built for, so it lands beside the app in the archive")
 
     def test_windows_and_linux_cover_every_workspace_crate_without_duplicating_portable_ones(self):

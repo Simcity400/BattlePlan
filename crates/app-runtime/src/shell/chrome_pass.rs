@@ -331,7 +331,6 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
                     |why| panicked("file picker", why, Done::PickedRecording { path: None, replace_failed: None }),
                 );
             }
-            #[cfg(windows)]
             Act::OpenRecorder => shell.pool.run(|| Done::RecorderPanel(crate::recorder_launch::open_panel()), |why| Done::RecorderPanel(Err(why))),
             Act::PickFolder(folder) => shell.pick_folder(folder),
             Act::PickEncoder => shell.pool.run(move || Done::EncoderPicked(crate::io::pick_program(crate::settings_page::FFMPEG_PATH)), |why| panicked("file picker", why, Done::EncoderPicked(None))),

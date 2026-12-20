@@ -116,6 +116,9 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
     }
     let dev = schema["commands"].as_array().unwrap().iter().find(|command| command["name"] == "dev inspect").unwrap();
     assert_eq!(dev["unstable"], true, "developer tools are marked unstable");
+    let features = program().args(["dev", "features"]).output().unwrap();
+    assert!(features.status.success(), "{}", String::from_utf8_lossy(&features.stdout));
+    assert!(features.stdout.starts_with(b"features: "));
     let one = ok(&root, &["schema", "data", "read"]);
     assert_eq!(one["commands"].as_array().unwrap().len(), 1);
     let help = program().args(["render", "--help"]).output().unwrap();
@@ -125,6 +128,128 @@ fn every_command_answers_its_help_and_the_schema_lists_it() {
     assert!(overview.contains("Developer (unstable"), "the overview lists the developer tools under their own heading");
     let (gone, reply) = cli(&root, &["export-video", "a.battleplan"]);
     assert_eq!((gone.status.code(), reply["error"]["code"].as_str()), (Some(2), Some("command.unknown")), "export-video is refused by name and points at export");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn record_status_finds_the_steam_tool_in_both_proton_prefix_layouts() {
+    let root = dir("proton-prefix");
+    let steam = root.path.join("snap/steam/common/.local/share/Steam");
+    let game = steam.join("steamapps/common/Hearts of Iron IV");
+    let tool = steam.join("steamapps/common/Proton test");
+    let prefix = steam.join("steamapps/compatdata/394360");
+    for folder in [&game, &tool, &prefix] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(game.join("hoi4.exe"), b"windows").unwrap();
+    std::fs::write(tool.join("proton"), b"").unwrap();
+    let status = |extra: &str| {
+        let config = format!("version\nfonts\n{}/files/lib/\n{extra}{}\n", tool.display(), steam.display());
+        std::fs::write(prefix.join("config_info"), config).unwrap();
+        let output = root.command().args(["record", "status"])
+            .env("HOME", &root.path)
+            .envs(platform::redirect(&root.path, &root.path))
+            .env_remove("STEAM_COMPAT_DATA_PATH")
+            .output().unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for extra in [String::new(), format!("{}/files/lib64/\n", tool.display())] {
+        let reply = status(&extra);
+        assert!(reply["error"]["message"].as_str().is_some_and(|text| text.contains("Z: mapping")), "{reply}");
+    }
+    let other = status(&format!("{}/files/lib64/\n", game.display()));
+    assert!(other["error"]["message"].as_str().is_some_and(|text| text.contains("installed Steam tools")), "{other}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_native_game_without_a_proton_prefix_reports_an_idle_recorder_and_explains_capture() {
+    let root = dir("native-game");
+    let game = root.path.join("Steam/steamapps/common/Hearts of Iron IV");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::write(game.join("hoi4"), b"native").unwrap();
+    let ask = |args: &[&str]| -> Value {
+        let output = root.command().args(args)
+            .env("HOME", &root.path)
+            .envs(platform::redirect(&root.path, &root.path))
+            .env_remove("STEAM_COMPAT_DATA_PATH")
+            .output().unwrap();
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{args:?}: {error}\n{}", String::from_utf8_lossy(&output.stderr)))
+    };
+    assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
+    assert_eq!(ask(&["record", "stop", "--confirm"])["error"]["code"], "recorder.notRunning");
+    let start = ask(&["record", "start", "--confirm"]);
+    assert!(start["error"]["message"].as_str().unwrap().contains("native Linux"), "{start}");
+    assert_eq!(ask(&["dev", "record", "--out", "--once", "--confirm"])["error"]["code"], "dev.outRequired");
+    let oracle = ask(&["dev", "oracle"]);
+    assert_eq!(oracle["error"]["code"], "dev.failed", "{oracle}");
+    assert!(oracle["error"]["message"].as_str().unwrap().contains("dev oracle"), "{oracle}");
+    let output = root.path.join("captures");
+    let output = output.to_str().unwrap();
+    for args in [
+        vec!["--game-dir", "--once"],
+        vec!["--user-dir", ""],
+        vec!["--cache-dir"],
+        vec!["--out", output],
+    ] {
+        let mut input = vec!["dev", "record", "--confirm", "--out", output];
+        input.extend(args);
+        let result = ask(&input);
+        assert_eq!(result["error"]["class"], "usage", "{result}");
+    }
+    let user = root.path.join("Paradox Interactive/Hearts of Iron IV");
+    std::fs::create_dir_all(&user).unwrap();
+    let standalone = ask(&["dev", "record", "--out", output, "--game-dir", game.to_str().unwrap(), "--user-dir", user.to_str().unwrap(), "--once", "--confirm"]);
+    assert_eq!(standalone["error"]["code"], "recorder.nativeLayout", "{standalone}");
+    assert!(std::fs::read_dir(std::path::Path::new(output).join("sessions")).unwrap().next().is_none(), "a failed launch leaves no session in the library");
+    let start = ask(&["record", "start", "--confirm"]);
+    assert!(start["error"]["message"].as_str().unwrap().contains("ELF"), "{start}");
+    assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
+
+    let library = platform::Folders::under(&root.path, &root.path).captures().unwrap();
+    let session = library.join("sessions/42");
+    std::fs::create_dir_all(&session).unwrap();
+    let lock = std::fs::File::create(library.join(".native-recorder.lock")).unwrap();
+    let mut status = json!({
+        "id": 42, "pid": std::process::id(), "state": "recording",
+        "session": session, "hour": 60759371, "missedHours": 2,
+    });
+    let path = library.join(".native-recorder.json");
+    std::fs::write(&path, serde_json::to_vec(&status).unwrap()).unwrap();
+    lock.try_lock_shared().unwrap();
+    assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning", "a concurrent status check is not a recording");
+    lock.unlock().unwrap();
+    lock.try_lock().unwrap();
+    let current = ask(&["record", "status"]);
+    assert_eq!(current["result"]["recording"]["last"]["date"], "1936.1.1.12", "{current}");
+    assert_eq!(current["result"]["recording"]["missedHours"], 2);
+    assert_eq!(current["result"]["coverage"], recorder_replay::native::COVERAGE);
+    status["coverage"] = json!("Command observation unavailable");
+    std::fs::write(&path, serde_json::to_vec(&status).unwrap()).unwrap();
+    assert_eq!(ask(&["record", "status"])["result"]["coverage"], status["coverage"]);
+    let target = library.to_str().unwrap();
+    std::thread::scope(|scope| {
+        let request = scope.spawn(|| ask(&["dev", "refresh", "--out", target]));
+        let mut requests = replay_capture_spool::refresh::Requests::default();
+        let mut accepted = 0;
+        while !request.is_finished() && accepted == 0 {
+            requests.poll(&session, || accepted += 1).unwrap();
+            std::thread::yield_now();
+        }
+        let reply = request.join().unwrap();
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(accepted, 1);
+        requests.poll(&session, || panic!("duplicate refresh")).unwrap();
+        assert!(std::fs::read_dir(session.join("refresh-requests")).unwrap().next().is_none());
+    });
+    assert_eq!(ask(&["dev", "detach", "--out", target])["ok"], true);
+    assert!(session.join("stop").is_file());
+    assert_eq!(ask(&["dev", "refresh", "--out", target])["error"]["code"], "recorder.refused");
+    let discard = ask(&["record", "stop", "--discard", "--confirm", "--timeout", "1"]);
+    assert_eq!(discard["error"]["code"], "recorder.refused", "{discard}");
+    assert!(!session.join("discard").exists(), "a second request cannot discard a session already stopping to save");
+    drop(lock);
+    assert_eq!(ask(&["record", "status"])["result"]["recorder"], "notRunning");
 }
 
 #[test]

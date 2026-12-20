@@ -1,0 +1,75 @@
+[package]
+name = "recorder-linux"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "battleplan-linux-recorder"
+path = "src/main.rs"
+test = false
+bench = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+app-agent.workspace = true
+content-reader-layers.workspace = true
+recorder-derive.workspace = true
+recorder-derive-framework.workspace = true
+recorder-oracle.workspace = true
+recorder-replay = { workspace = true, features = ["fact-writer"] }
+replay.workspace = true
+replay-capture-spool.workspace = true
+replay-columnar.workspace = true
+replay-data.workspace = true
+replay-frame.workspace = true
+replay-journal = { workspace = true, features = ["recording"] }
+replay-recording.workspace = true
+collector-air-records.workspace = true
+collector-economy.workspace = true
+collector-fuel-awards.workspace = true
+collector-output.workspace = true
+collector-politics.workspace = true
+engine-air-history.workspace = true
+engine-allocation.workspace = true
+engine-build.workspace = true
+engine-characters.workspace = true
+engine-decisions.workspace = true
+engine-deployment.workspace = true
+engine-events.workspace = true
+engine-executable.workspace = true
+engine-focus.workspace = true
+engine-fuel.workspace = true
+engine-intelligence.workspace = true
+engine-land-inputs.workspace = true
+engine-map-air.workspace = true
+engine-native.workspace = true
+engine-native-air.workspace = true
+engine-native-intelligence.workspace = true
+engine-native-land.workspace = true
+engine-native-memory.workspace = true
+engine-native-naval.workspace = true
+engine-native-parts.workspace = true
+engine-native-politics.workspace = true
+engine-naval-history.workspace = true
+engine-occupation.workspace = true
+engine-power-balance.workspace = true
+engine-production.workspace = true
+engine-projects.workspace = true
+engine-raid-inputs.workspace = true
+engine-railways.workspace = true
+engine-research.workspace = true
+engine-resources.workspace = true
+engine-scripts.workspace = true
+engine-sites.workspace = true
+engine-stability.workspace = true
+engine-visibility.workspace = true
+game-base.workspace = true
+game-land.workspace = true
+libc.workspace = true
+rayon.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

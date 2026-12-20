@@ -8,7 +8,6 @@ use replay::campaign::recorded::Recorded;
 const HOURS: i32 = 48;
 const STOPPED_AFTER: usize = 30;
 const LEAST_VALUED: usize = 20;
-const TRUNCATED: u64 = 3;
 
 struct Folder(PathBuf);
 
@@ -81,7 +80,19 @@ fn a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_
     };
     assert!(span.is_some_and(|(first, last)| first == 0 && last < HOURS - 1), "the recorder committed some hours, but not all, before it stopped: {span:?}");
 
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::create_dir(session.join("refresh-requests")).unwrap();
+        std::fs::write(session.join("stop"), []).unwrap();
+    }
     recovery::finalize(&root.0, &session, &output);
+    #[cfg(target_os = "linux")]
+    {
+        for name in ["native", "stop", "refresh-requests", replay::campaign::SESSION_FACTS_FILE, recorder::CAMPAIGN] {
+            assert!(!session.join(name).exists(), "the published native session left {name}");
+        }
+        assert!(session.join("bin/collector.json").is_file(), "recovery must preserve unrelated files");
+    }
     let recovered = the_one_published(&output);
     let located = recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the campaign's recording is found in --out");
     assert!(!recorder_replay::replay_io::is_unsaved_recording(&located), "the finished session's recording is published, not left unsaved: {}", located.display());
@@ -95,8 +106,10 @@ fn a_recorder_stopped_mid_session_is_taken_up_by_dev_finalize_and_the_published_
     answers_as_never_interrupted(&root.0, &campaign, &recovered);
 }
 
+#[cfg(windows)]
 #[test]
 fn a_session_whose_collector_counted_truncated_hours_says_how_many_and_in_which_tables_when_it_is_finalized() {
+    const TRUNCATED: u64 = 3;
     app_shell::install();
     let root = Folder::new("truncated");
     let output = root.recordings();

@@ -1,7 +1,6 @@
 mod game_facts;
 mod history_requests;
 mod progress_io;
-mod scripted_map_demand;
 use crate::{
     directories::{default_capture_directory, resolve_user_directory},
     replay_io,
@@ -12,6 +11,7 @@ use content_reader_layers::content::{GatherOptions, GatheredContent, gather_canc
 use content_reader_localisation::localisation::Localisation;
 use history_requests::HistoryRequest;
 use recorder_platform::games::{Discovery, GameProcess, OtherGames, choose_game};
+use recorder_replay::replay_io::hex;
 use replay_settings::{recorder_settings::RecorderSettings, shared_folders::Store as SharedFolders};
 use replay_data::identity::IdentityCodec;
 use replay_data::{identity::SessionStart, scope::CaptureMode};
@@ -1046,7 +1046,7 @@ battleplan-cli dev record [--out <directory>] [--user-dir <Paradox directory>] [
 battleplan-cli dev detach [--out <directory>]
 battleplan-cli dev refresh [--out <directory>]
 battleplan-cli dev finalize <session-directory> [--out <directory>]
-battleplan-cli dev inspect <campaign.battleplan>
+battleplan-cli dev inspect <campaign.battleplan> [--coverage]
 battleplan-cli dev commands <recording.battleplan> [--branch <id>] [--events]
 battleplan-cli dev inspect <campaign.battleplan> --characters <substring> --hour <n> --branch <id>
 {}
@@ -1146,18 +1146,15 @@ pub fn command(mut args: Vec<OsString>) -> Result<(), String> {
     } else {
         "record".into()
     };
-    if command == "inspect" && args.len() == 1 {
-        return replay_io::inspect(Path::new(&args[0]));
-    }
     if command == "commands" {
-        return crate::player_commands::command(args);
+        return recorder_replay::commands::player_commands(args);
     }
     if command == "features" {
         println!("features: {}", replay_journal::FEATURES.join(", "));
         return Ok(());
     }
     if command == "inspect" {
-        return inspect_characters(&args);
+        return recorder_replay::commands::inspect(&args, usage);
     }
     if command == "oracle" {
         let Some(oracle) = ORACLE.get() else { return Err("oracle requires the `recorder/oracle` feature".into()) };
@@ -1383,38 +1380,6 @@ fn complete_cli_finalization(
             .map_err(|error| failure_text(&session.join(WAITING_FILE), error))?;
     }
     Ok(())
-}
-
-fn inspect_characters(args: &[OsString]) -> Result<(), String> {
-    let (path, options) = args.split_first().ok_or_else(usage)?;
-    let (mut needle, mut hour, mut branch) = (None, None, None);
-    for pair in options.chunks(2) {
-        let [option, value] = pair else {
-            return Err(usage());
-        };
-        let value = value.to_str().ok_or_else(usage)?;
-        let slot = match option.to_str() {
-            Some("--characters") => &mut needle,
-            Some("--hour") => &mut hour,
-            Some("--branch") => &mut branch,
-            _ => return Err(usage()),
-        };
-        if slot.replace(value).is_some() {
-            return Err(usage());
-        }
-    }
-    let (Some(needle), Some(hour), Some(branch)) = (needle, hour, branch) else {
-        return Err(usage());
-    };
-    replay_io::inspect_characters(
-        Path::new(path),
-        needle,
-        hour.parse()
-            .map_err(|_| "--hour requires an engine i32 hour".to_string())?,
-        branch
-            .parse()
-            .map_err(|_| "--branch requires a u64 branch id".to_string())?,
-    )
 }
 
 pub(crate) const COLLECTOR_LOADED: &str =
@@ -2372,7 +2337,8 @@ pub(crate) fn capture(
             let [ready_name, detach_name, done_name, idle_name] = &names;
             let cancel_file = bin.join("collector.cancel");
             let expected_mounts = &content.expected_mounts;
-            let scripted_maps = scripted_map_capture(&content)?;
+            let scripted_maps = recorder_replay::scripted_map_demand::capture(&content)
+                .map_err(|error| error.to_string())?;
             create_failure_witness(&directory, session.id, session.process_start_time)?;
             let config = json!({"session_id":session.id,"output_dir":directory,"replay_dir":target,"session_start":session_bytes,"ready_event":ready_name,"detach_event":detach_name,"done_event":done_name,"idle_event":idle_name,"cancel_file":cancel_file,"content_order_notes":order_notes(&content),"expected_mounts":expected_mounts,"mount_layers":mount_layers(&content),"mod_descriptors":content.mod_descriptors,"game_score":game_score,"operation_outcomes":operation_outcomes,"politics_capture":politics_capture,"scripted_maps":scripted_maps,"without_history":Vec::<String>::new()});
             let sampler = match std::env::var("BATTLEPLAN_WORKER_SAMPLER") {
@@ -3784,19 +3750,6 @@ fn completed_detach(value: &Value) -> Result<bool, String> {
 }
 
 fn request_refresh(output: &Path) -> Result<(), String> {
-    request_refresh_with(output, |_, published| {
-        if published.elapsed() >= Duration::from_secs(30) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        true
-    })
-}
-
-fn request_refresh_with(
-    output: &Path,
-    mut wait: impl FnMut(&Path, Instant) -> bool,
-) -> Result<(), String> {
     let active: Value = serde_json::from_slice(
         &fs::read(output.join("active.json"))
             .map_err(|e| format!("no active recorder here: {e}"))?,
@@ -3807,45 +3760,9 @@ fn request_refresh_with(
             .as_str()
             .ok_or("active recorder has no session directory")?,
     );
-    refuse_failed_refresh(&session_dir, &active)?;
-    let token = format!(
-        "{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos()
-    );
-    let folder = session_dir.join("refresh-requests");
-    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let ack = folder.join(format!("{token}.ack"));
-    let request = folder.join(format!("{token}.request"));
-    let temporary = folder.join(format!("{token}.tmp"));
-    fs::write(&temporary, &token).map_err(|e| e.to_string())?;
-    if let Err(error) = fs::rename(&temporary, &request) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    let published = Instant::now();
-    let withdraw = || {
-        let _ = fs::remove_file(&request);
-        let _ = fs::remove_file(&ack);
-    };
-    loop {
-        if let Err(error) = refuse_failed_refresh(&session_dir, &active) {
-            withdraw();
-            return Err(error);
-        }
-        if fs::read_to_string(&ack).is_ok_and(|text| text.trim() == token) {
-            withdraw();
-            println!("Full refresh requested: the next hour's sample reads every scheduled table, taken as the following hourly update is entered.");
-            return Ok(());
-        }
-        if !wait(&request, published) {
-            withdraw();
-            return Err("the collector did not acknowledge the refresh request".into());
-        }
-    }
+    recorder_replay::refresh::request(&session_dir, || refuse_failed_refresh(&session_dir, &active))?;
+    println!("Full refresh requested: the next hour's sample reads every scheduled table, taken as the following hourly update is entered.");
+    Ok(())
 }
 
 fn signal_detach_request(
@@ -4286,17 +4203,6 @@ impl<'a> FinalizationProgress<'a> {
     }
 }
 
-fn scripted_map_capture(content: &GatheredContent) -> Result<Value, String> {
-    match scripted_map_demand::read(&content.layers, &content.language) {
-        Ok(demand) => Ok(demand),
-        Err(error) if !content.withheld.is_empty() => {
-            println!("Scripted map modes are captured in full, since a withheld mod keeps what they need from being read: {error}");
-            Ok(json!({"victory_point": true, "sharing_roster": true, "all_controllers": true, "controller_states": []}))
-        }
-        Err(error) => Err(format!("scripted map capture demand: {error}")),
-    }
-}
-
 fn order_notes(content: &GatheredContent) -> Value {
     let withheld = content.withheld.iter().map(|(index, reason)| {
         let layer = &content.layers.layers[*index];
@@ -4421,10 +4327,6 @@ fn print_status(path: &Path) {
 fn destruction_refusal(status: &Value) -> Option<(u64, &str)> {
     let refusal = &status["equipment_destruction"]["refusal"];
     Some((refusal["site_index"].as_u64()?, refusal["reason"].as_str()?))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn collector_present(process: &Process, dll: &Path, deadline: Instant) -> Result<bool, String> {

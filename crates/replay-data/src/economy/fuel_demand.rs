@@ -1074,6 +1074,70 @@ typed_codec!(FuelDemandPartRow, 115,
  |row| { if row.kind >= FuelDemandPart::KINDS || row.part.kind() != row.kind || row.part.ident() != row.ident { return Err(invalid("fuel demand part outside its key")); } Ok(()) });
 
 impl FuelDemandRead {
+    pub fn group_indices(
+        &mut self,
+        owned: impl Iterator<Item = u64>,
+        lookup: impl Fn(u64) -> Option<usize>,
+        parent: impl Fn(usize) -> u64,
+    ) -> io::Result<Vec<usize>> {
+        let mut seen = std::collections::HashSet::new();
+        let mut selected = Vec::new();
+        for mut handle in owned.chain(self.divisions.iter().filter_map(|unit| unit.group)) {
+            while handle != 0 && !seen.contains(&handle) {
+                engine_allocation::reserve_set(&mut seen, 1)?;
+                seen.insert(handle);
+                let Some(index) = lookup(handle) else {
+                    if self.group_reason.is_empty() {
+                        self.group_reason = engine_allocation::copy_vec(
+                            b"fuel demand referenced command or ancestor was not captured",
+                        )?;
+                    }
+                    break;
+                };
+                engine_allocation::reserve(&mut selected, 1)?;
+                selected.push(index);
+                handle = parent(index);
+            }
+        }
+        selected.sort_unstable();
+        Ok(selected)
+    }
+
+    pub fn attach(
+        rows: &mut [CountryFuelRow],
+        complete: bool,
+        hour: FuelDemandHour,
+        refusal: Option<&str>,
+        mut take: impl FnMut(u32) -> Option<Self>,
+    ) -> io::Result<Vec<FuelDemandPartRow>> {
+        let mut parts = Vec::new();
+        for row in rows {
+            let mut pack = match take(row.country) {
+                Some(pack) => pack,
+                None => Self {
+                    hour,
+                    country_instance: match row.country_instance {
+                        Recorded::Value(instance) => instance,
+                        Recorded::NotRecorded => None,
+                    },
+                    reason: engine_allocation::copy_vec(
+                        refusal.unwrap_or("fuel current demand country was not captured").as_bytes(),
+                    )?,
+                    ..Self::default()
+                },
+            };
+            if complete && pack.splittable() {
+                let (header, mut entries) = pack.split(row.country)?;
+                engine_allocation::reserve(&mut parts, entries.len())?;
+                parts.append(&mut entries);
+                pack = header;
+            }
+            row.demand = Recorded::Value(pack);
+        }
+        parts.sort_unstable_by_key(RowCodec::key);
+        Ok(parts)
+    }
+
     pub fn splittable(&self) -> bool {
         fn fits(mut idents: impl ExactSizeIterator<Item = u64>) -> bool {
             if u32::try_from(idents.len().saturating_sub(1)).is_err() {

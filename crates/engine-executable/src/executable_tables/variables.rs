@@ -54,8 +54,24 @@ impl VariableTables {
     }
 
     pub fn decode(game_dir: &Path, identity: &ExecutableIdentity) -> io::Result<Self> {
+        Self::decode_names(game_dir, unit_leader_digest(identity))
+    }
+
+    pub(super) fn decode_native(
+        game_dir: &Path,
+        layout: Option<super::elf::CodeLayout>,
+    ) -> io::Result<Self> {
+        use super::elf::CodeLayout;
+        let digest = match layout {
+            Some(CodeLayout::Initial | CodeLayout::Hotfix) => UNIT_LEADER_DIGEST_1_20,
+            None => UNIT_LEADER_DIGEST,
+        };
+        Self::decode_names(game_dir, digest)
+    }
+
+    fn decode_names(game_dir: &Path, leader_digest: &str) -> io::Result<Self> {
         let mut scopes = read_documentation(game_dir)?;
-        validate_documentation(&scopes, identity)?;
+        validate_documentation(&scopes, leader_digest)?;
         Ok(Self {
             global: publish_scope(&mut scopes, "global"),
             country: publish_scope(&mut scopes, "country"),
@@ -67,7 +83,7 @@ impl VariableTables {
     }
 
     pub fn verify(game_dir: &Path, identity: &ExecutableIdentity) -> io::Result<()> {
-        validate_documentation(&read_documentation(game_dir)?, identity)
+        validate_documentation(&read_documentation(game_dir)?, unit_leader_digest(identity))
     }
 }
 
@@ -94,13 +110,13 @@ fn publish_scope(scopes: &mut BTreeMap<String, Vec<String>>, scope: &str) -> Vec
 
 fn validate_documentation(
     scopes: &BTreeMap<String, Vec<String>>,
-    identity: &ExecutableIdentity,
+    leader_digest: &str,
 ) -> io::Result<()> {
     for (scope, expected) in [
         ("global", GLOBAL_DIGEST),
         ("country", COUNTRY_DIGEST),
         ("state", STATE_DIGEST),
-        ("unit_leader", unit_leader_digest(identity)),
+        ("unit_leader", leader_digest),
         (ORGANISATION_SCOPE, ORGANISATION_DIGEST),
         ("special_project", PROJECT_DIGEST),
     ] {
@@ -283,8 +299,7 @@ mod tests {
 
     #[test]
     fn required_scope_is_not_an_empty_fallback() {
-        let error = validate_documentation(&BTreeMap::new(), &ExecutableIdentity::of(b"test"))
-            .unwrap_err();
+        let error = validate_documentation(&BTreeMap::new(), UNIT_LEADER_DIGEST).unwrap_err();
         assert!(error.to_string().contains("missing variable scope global"));
     }
 
@@ -293,7 +308,7 @@ mod tests {
         let scopes =
             parse_documentation("## Dynamic variables for scope global\n### replacement\n")
                 .unwrap();
-        assert!(validate_documentation(&scopes, &ExecutableIdentity::of(b"test")).is_err());
+        assert!(validate_documentation(&scopes, UNIT_LEADER_DIGEST).is_err());
     }
 
     #[test]

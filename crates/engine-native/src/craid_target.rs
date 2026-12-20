@@ -69,6 +69,24 @@ pub fn row_from_arms(
     base: usize,
     arms: &[u8; ARMS_BYTES],
 ) -> Result<Row, &'static str> {
+    row_from_arms_located(
+        memory,
+        arms,
+        cbuilding::BUILDING_STATUS,
+        cstate::ID,
+        |site| engine_sites::at(base, site),
+        |handle| leader_captor(memory, base, handle),
+    )
+}
+
+pub fn row_from_arms_located(
+    memory: &impl Memory,
+    arms: &[u8; ARMS_BYTES],
+    building_status_offset: usize,
+    state_id_offset: usize,
+    locate: impl Fn(engine_sites::Rva) -> Option<usize>,
+    captor: impl FnOnce(u64) -> Result<Option<i32>, ()>,
+) -> Result<Row, &'static str> {
     let arm = |at: usize| -> [u8; 8] { arms[at..at + 8].try_into().unwrap() };
     let (building, province, state, secondary, leader) = (
         arm(BUILDING),
@@ -85,7 +103,7 @@ pub fn row_from_arms(
         if pointer == 0 {
             return Ok(0);
         }
-        let expected = engine_sites::at(base, vtable).ok_or("module address overflow")?;
+        let expected = locate(vtable).ok_or("module address overflow")?;
         let (mut identity, mut value) = ([0_u8; 8], [0_u8; 4]);
         let at = pointer.checked_add(id).ok_or(what)?;
         if memory.copy_scattered([pointer, at], &mut [&mut identity, &mut value]) != 2 {
@@ -108,15 +126,14 @@ pub fn row_from_arms(
             [
                 at(0)?,
                 at(cbuilding::TYPE_ID)?,
-                at(cbuilding::BUILDING_STATUS)?,
+                at(building_status_offset)?,
             ],
             &mut [&mut identity, &mut kind, &mut status],
         ) != 3
         {
             return Err(what);
         }
-        let expected =
-            engine_sites::at(base, cbuilding::VTABLE_RVA).ok_or("module address overflow")?;
+        let expected = locate(cbuilding::VTABLE_RVA).ok_or("module address overflow")?;
         if u64::from_le_bytes(identity) != expected as u64 {
             return Err(what);
         }
@@ -141,7 +158,7 @@ pub fn row_from_arms(
         if copied == 0 {
             return Err("raid target building status vtable mismatch");
         }
-        let expected = engine_sites::at(base, cbuilding_status::VTABLE_RVA)
+        let expected = locate(cbuilding_status::VTABLE_RVA)
             .ok_or("module address overflow")?;
         if u64::from_le_bytes(identity) != expected as u64 {
             return Err("raid target building status vtable mismatch");
@@ -165,11 +182,11 @@ pub fn row_from_arms(
     let state = identified(
         pointer(state)?,
         cstate::VTABLE_RVA,
-        cstate::ID,
+        state_id_offset,
         "raid target state unreadable or not a state",
     )?;
     let (leader_country, leader_refused) = if reads_leader(building != 0, province, state) {
-        match leader_captor(memory, base, leader_reference) {
+        match captor(leader_reference) {
             Ok(captor) => (captor, false),
             Err(()) => (None, true),
         }

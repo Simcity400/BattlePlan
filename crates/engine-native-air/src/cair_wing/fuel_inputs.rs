@@ -24,6 +24,18 @@ pub fn from_gathered(
     references: &mut ScopedResolver,
 ) -> Inputs {
     let expected_vtable = engine_sites::at(base, air_mission::VTABLE_RVA).map(|at| at as u64);
+    from_gathered_with(wing, row, gathered, expected_vtable, |reference| {
+        references.resolve(memory, reference).ok().map(|value| value.is_some())
+    })
+}
+
+pub fn from_gathered_with(
+    wing: usize,
+    row: &Row,
+    gathered: &Gathered,
+    expected_vtable: Option<u64>,
+    resolve: impl FnOnce(u64) -> Option<bool>,
+) -> Inputs {
     let mut out = Inputs {
         base_fuel: Some(gathered.base_fuel),
         ..Default::default()
@@ -37,18 +49,11 @@ pub fn from_gathered(
             out.effective_aircraft = Some(gathered.effective_aircraft);
             out.context_mode = Some(gathered.context_mode);
         }
-        0 if row.mission_mask & air_mission::TRAINING_MASK != 0
-            && row.eligibility_veto == 0
-            && row.eligibility_counter <= row.eligibility_limit
-            && row.planes > 0 =>
-        {
+        0 if row.is_training() && row.eligible() && row.planes > 0 => {
             out.override_resolved = if row.base_override == 0 {
                 Some(false)
             } else {
-                references
-                    .resolve(memory, row.base_override)
-                    .ok()
-                    .map(|value| value.is_some())
+                resolve(row.base_override)
             };
             if out.override_resolved == Some(false) && gathered.wing_backlink == wing as u64 {
                 out.capacity_class = Some(gathered.capacity_class);
@@ -150,12 +155,7 @@ pub fn capture(
                 }
             }
         }
-        Some(0)
-            if row.mission_mask & air_mission::TRAINING_MASK != 0
-                && row.eligibility_veto == 0
-                && row.eligibility_counter <= row.eligibility_limit
-                && row.planes > 0 =>
-        {
+        Some(0) if row.is_training() && row.eligible() && row.planes > 0 => {
             out.override_resolved = if row.base_override == 0 {
                 Some(false)
             } else {

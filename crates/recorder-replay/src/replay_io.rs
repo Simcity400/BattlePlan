@@ -25,8 +25,6 @@ use replay_frame::{
     frame::DecodedFrame, frame::TableView,
 };
 
-use crate::windows;
-
 mod ending;
 mod session;
 
@@ -43,9 +41,6 @@ use content_reader_localisation::localisation::Localisation;
 use replay_settings::recorder_settings::RecorderSettings;
 use replay_files::recording_files;
 use serde_json::{Value, json};
-use windows_sys::Win32::Storage::FileSystem::{
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -121,17 +116,10 @@ fn write_json_before_publish(
             .and_then(|file| file.sync_all())
             .map_err(|error| failure(&temporary, error))?;
         before_publish(&temporary)?;
-        let from = windows::wide(temporary.as_os_str());
-        let to = windows::wide(path.as_os_str());
-        if unsafe {
-            MoveFileExW(
-                from.as_ptr(),
-                to.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } == 0
+        if let Some(error) = replay_settings::publication::rename_replacing(&temporary, path)
+            .map_err(|error| failure(path, error))?
         {
-            return Err(std::io::Error::last_os_error().to_string());
+            return Err(failure(path, format!("published but could not sync the folder: {error}")));
         }
         Ok(())
     })();
@@ -2146,7 +2134,7 @@ fn character_lines(frame: &DecodedFrame, needle: &[u8]) -> Result<Vec<String>> {
         .collect())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {

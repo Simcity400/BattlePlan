@@ -41,6 +41,30 @@ pub const CALLER_KEYS: [Rva; CALLERS.len()] = {
 pub const AIR_SOURCE_KIND: u32 = 1;
 pub const SOURCE_WING: usize = 8;
 
+#[cfg(target_os = "linux")]
+pub fn linux_cause(caller: Rva, enclosing: Option<Rva>) -> Result<Cause, &'static str> {
+    use engine_sites::linux::{
+        ABORT_DISMANTLE_RETURN, BUILDING_DAMAGE_RETURNS, DISMANTLE_DAMAGE_RETURN,
+        PROGRAM_TEARDOWN_RETURN,
+    };
+
+    if caller == DISMANTLE_DAMAGE_RETURN {
+        return match enclosing {
+            Some(ABORT_DISMANTLE_RETURN) => Ok(Cause::AbortDismantle),
+            Some(PROGRAM_TEARDOWN_RETURN) => Ok(Cause::ProgramTeardown),
+            _ => Err("unknown native facility dismantle caller"),
+        };
+    }
+    match BUILDING_DAMAGE_RETURNS.iter().position(|&site| site == caller) {
+        Some(0) => Ok(Cause::AirNaval),
+        Some(1) => Ok(Cause::AirMission),
+        Some(2..=4) => Ok(Cause::LandCombat),
+        Some(5) => Ok(Cause::Weekly),
+        Some(6) => Ok(Cause::Scripted),
+        _ => Err("unknown native building damage caller"),
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[repr(C)]
 pub struct Snapshot {
@@ -120,14 +144,16 @@ fn health(memory: &impl Memory, building: usize) -> Result<(i16, i64), &'static 
     let total = i16::from_le_bytes(bytes[..2].try_into().unwrap());
     let healthy = i16::from_le_bytes(bytes[2..4].try_into().unwrap());
     let partial = i64::from_le_bytes(bytes[8..].try_into().unwrap());
-    let scale = cbuilding::PARTIAL_HEALTH_PER_LEVEL;
+    Ok((total, health_raw(total, healthy, partial)?))
+}
+
+pub fn health_raw(total: i16, healthy: i16, partial: i64) -> Result<i64, &'static str> {
     if total < 0 || healthy < 0 || healthy > total || partial < 0 {
         return Err("building damage health form unsupported");
     }
-    let value = (i64::from(healthy) * scale)
+    (i64::from(healthy) * cbuilding::PARTIAL_HEALTH_PER_LEVEL)
         .checked_add(partial)
-        .ok_or("building damage health overflow")?;
-    Ok((total, value))
+        .ok_or("building damage health overflow")
 }
 
 pub fn building_count(memory: &impl Memory, base: usize) -> Option<usize> {
@@ -600,12 +626,20 @@ pub fn applied_damage(
     {
         return Err("building damage identity changed during call");
     }
-    let (level, after) = health(memory, before.building)?;
-    if level != before.total_level {
+    damage_delta(
+        (before.total_level, before.health_raw),
+        health(memory, before.building)?,
+    )
+}
+
+pub fn damage_delta(
+    (before_level, before): (i16, i64),
+    (after_level, after): (i16, i64),
+) -> Result<i64, &'static str> {
+    if after_level != before_level {
         return Err("building damage total level changed during call");
     }
     before
-        .health_raw
         .checked_sub(after)
         .ok_or("building damage health delta overflow")
 }

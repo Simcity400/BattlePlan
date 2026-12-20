@@ -1,0 +1,435 @@
+mod air;
+mod combat;
+mod garrison;
+#[cfg(target_arch = "x86_64")]
+mod observe;
+pub(super) use air::WingInventory;
+pub(super) use combat::Inventory;
+#[cfg(target_arch = "x86_64")]
+pub(super) use observe::Observer;
+
+use super::{CURRENT_GAME, Game, Result};
+use engine_events::equipment_destruction::army_owner;
+use engine_native::{carmy, equipment_entry::FIXED_POINT_SCALE};
+use replay_data::rows::{
+    DivisionEquipmentDeletionRow, EQUIPMENT_DESTRUCTION_PARTIAL_REASON,
+    EquipmentDestructionCause as Cause, EquipmentDestructionCoverage as Coverage,
+    EquipmentDestructionRow as Loss, NuclearStrikePart, TableId, TableRows,
+};
+use replay_frame::frame::FrameInput;
+
+pub(in crate::native) type Batch = Measurements<Removal>;
+
+pub(in crate::native) struct Measurements<T> {
+    pending: Option<T>,
+    losses: Vec<Loss>,
+    failure: Option<&'static str>,
+}
+
+impl<T> Default for Measurements<T> {
+    fn default() -> Self {
+        Self {
+            pending: None,
+            losses: Vec::new(),
+            failure: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::native) struct Combat {
+    army: Batch,
+    air: Measurements<air::Removal>,
+    garrison: Measurements<garrison::Removal>,
+}
+
+impl Combat {
+    pub(in crate::native) fn fail(&mut self, reason: &'static str) {
+        self.army.fail(reason);
+    }
+
+    pub(in crate::native) fn fail_air(&mut self, reason: &'static str) {
+        self.air.fail(reason);
+    }
+
+    pub(in crate::native) fn fail_garrison(&mut self, reason: &'static str) {
+        self.garrison.fail(reason);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::native) fn before_combat(&mut self, game: &Game, regs: &libc::user_regs_struct) {
+        self.army
+            .begin(|| Removal::combat(game, regs, Cause::LandCombat));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::native) fn before_paradrop(
+        &mut self,
+        game: &Game,
+        regs: &libc::user_regs_struct,
+    ) {
+        self.army
+            .begin(|| Removal::combat(game, regs, Cause::ParadropDisruption));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::native) fn before_transport(
+        &mut self,
+        game: &Game,
+        regs: &libc::user_regs_struct,
+    ) {
+        self.army
+            .begin(|| Removal::combat(game, regs, Cause::NavalTransport));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::native) fn after(&mut self, game: &Game, regs: &libc::user_regs_struct) {
+        self.army.after(game, regs);
+    }
+}
+
+enum Source {
+    Attrition {
+        pointer: usize,
+        variant: u64,
+        before: i64,
+    },
+    Combat {
+        cause: Cause,
+        before: Option<Inventory>,
+    },
+}
+
+pub(in crate::native) struct Removal {
+    stack: u64,
+    army: usize,
+    division: u64,
+    owner: u32,
+    source: Source,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Removal {
+    fn quantity(game: &Game, pool: usize, pointer: usize) -> Result<i64> {
+        use super::equipment::{EQUIPMENT_POOL, visit_entries};
+        use engine_events::equipment_destruction::add_variant_quantity;
+        use engine_native::{cequipment_variant::pool::ITEMS, equipment_entry::STRIDE};
+
+        game.check(pool, EQUIPMENT_POOL, "native attrition pool type mismatch")?;
+        let entries = game.array(pool, ITEMS, STRIDE)?;
+        let mut total = 0;
+        visit_entries::<STRIDE>(game, entries, |_, entry| {
+            total = add_variant_quantity(total, pointer, &entry.0)?;
+            Ok(())
+        })?;
+        if game.array(pool, ITEMS, STRIDE)? != entries {
+            return Err("destruction pool changed during variant read");
+        }
+        Ok(total)
+    }
+
+    fn attrition(game: &Game, regs: &libc::user_regs_struct, state: usize) -> Result<Self> {
+        let army = regs.r13 as usize;
+        let pool = regs.rdi as usize;
+        let (division, class) = game.unit(army)?;
+        if class != 0
+            || army.checked_add(carmy::EQUIPMENT_POOL) != Some(pool)
+            || regs.rsi != regs.rbx
+            || regs.r15 == 0
+            || regs.r15.checked_mul(FIXED_POINT_SCALE as u64) != Some(regs.rdx)
+            || game.pointer(game.site(CURRENT_GAME)?, 0)? != state
+        {
+            return Err("native attrition removal arguments mismatch");
+        }
+        let pointer = regs.rsi as usize;
+        Ok(Self {
+            stack: regs.rsp,
+            army,
+            division,
+            owner: army_owner(game, army)?,
+            source: Source::Attrition {
+                pointer,
+                variant: game.variant(pointer)?,
+                before: Self::quantity(game, pool, pointer)?,
+            },
+        })
+    }
+
+    fn finish(
+        self,
+        game: &Game,
+        regs: &libc::user_regs_struct,
+        losses: &mut Vec<Loss>,
+    ) -> Result<()> {
+        if regs.rsp != self.stack
+            || game.unit(self.army)? != (self.division, 0)
+            || army_owner(game, self.army)? != self.owner
+        {
+            return Err("native division changed during equipment removal");
+        }
+        match self.source {
+            Source::Attrition {
+                pointer,
+                variant,
+                before,
+            } => {
+                if regs.r13 as usize != self.army
+                    || regs.rbx as usize != pointer
+                    || game.variant(pointer)? != variant
+                {
+                    return Err("native attrition removal operands changed");
+                }
+                let after = Self::quantity(game, self.army + carmy::EQUIPMENT_POOL, pointer)?;
+                let amount = before
+                    .checked_sub(after)
+                    .ok_or("destruction difference overflow")?;
+                if amount != 0 {
+                    losses.push(Loss::removal(self.owner, Cause::Attrition, variant, amount));
+                }
+            }
+            Source::Combat { cause, before } => {
+                if Self::receiver(regs, cause) != Some(self.army) {
+                    return Err("native combat equipment receiver changed");
+                }
+                if let Some(before) = before {
+                    before.removals(game, |variant, amount| {
+                        losses.push(Loss::removal(self.owner, cause, variant, amount));
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<T> Measurements<T> {
+    pub(in crate::native) fn fail(&mut self, reason: &'static str) {
+        self.failure.get_or_insert(reason);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn begin(&mut self, read: impl FnOnce() -> Result<T>) {
+        if self.pending.is_some() {
+            self.fail("nested native equipment removal");
+        }
+        if self.failure.is_none() {
+            match read() {
+                Ok(removal) => self.pending = Some(removal),
+                Err(reason) => self.fail(reason),
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn end(&mut self, record: impl FnOnce(T, &mut Vec<Loss>) -> Result<()>) {
+        if self.failure.is_some() {
+            return;
+        }
+        let Some(removal) = self.pending.take() else {
+            self.fail("native equipment removal start missing");
+            return;
+        };
+        if let Err(reason) = record(removal, &mut self.losses) {
+            self.fail(reason);
+        }
+    }
+
+    fn finish(self) -> Result<Vec<Loss>> {
+        if let Some(reason) = self.failure {
+            return Err(reason);
+        }
+        if self.pending.is_some() {
+            return Err("native equipment removal did not finish");
+        }
+        Ok(self.losses)
+    }
+}
+
+impl Batch {
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::native) fn before(
+        &mut self,
+        game: &Game,
+        regs: &libc::user_regs_struct,
+        state: usize,
+    ) {
+        self.begin(|| Removal::attrition(game, regs, state));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(in crate::native) fn after(&mut self, game: &Game, regs: &libc::user_regs_struct) {
+        self.end(|removal, losses| removal.finish(game, regs, losses));
+    }
+
+    fn rows(
+        self,
+        frame: &FrameInput,
+        supplemental: Result<Vec<Loss>>,
+        combat: Option<Combat>,
+    ) -> Result<Vec<Loss>> {
+        let mut losses = self.finish()?;
+        let mut missing = Vec::new();
+        match supplemental {
+            Ok(removed) => losses.extend(removed),
+            Err(reason) => missing.push(reason),
+        }
+        if let Some(combat) = combat {
+            for measured in [
+                combat.army.finish(),
+                combat.air.finish(),
+                combat.garrison.finish(),
+            ] {
+                match measured {
+                    Ok(removed) => losses.extend(removed),
+                    Err(reason) => missing.push(reason),
+                }
+            }
+        } else {
+            missing.push("native combat loss observation interrupted");
+        }
+        if let Some(TableRows::NuclearStrikes(strikes)) =
+            frame.sampled_rows(TableId::NuclearStrikes)
+        {
+            for strike in strikes {
+                if !strike.complete(NuclearStrikePart::Equipment) {
+                    missing.push("native nuclear strike equipment incomplete");
+                    continue;
+                }
+                for loss in strike.equipment.iter().filter(|loss| loss.wing) {
+                    losses.push(Loss::removal(
+                        loss.country,
+                        Cause::AirNuclear,
+                        loss.variant,
+                        loss.amount_raw,
+                    ));
+                }
+            }
+        } else {
+            missing.push("native nuclear strikes unavailable");
+        }
+        let mut rows = Loss::aggregate(losses)?;
+        if !missing.is_empty() {
+            let reason = format!(
+                "Native equipment losses are partial. {}.",
+                missing.join(". ")
+            );
+            Loss::mark_incomplete(&mut rows, Coverage::SupplementalUnavailable, &reason)?;
+        }
+        Ok(rows)
+    }
+}
+
+#[derive(Default)]
+pub(in crate::native) struct Supplemental {
+    deletions: Vec<DivisionEquipmentDeletionRow>,
+    losses: Vec<Loss>,
+    failure: Option<&'static str>,
+}
+
+impl Supplemental {
+    pub(in crate::native) fn fail(&mut self, reason: &'static str) {
+        self.failure.get_or_insert(reason);
+    }
+}
+
+#[derive(Default)]
+pub(in crate::native) struct Output {
+    batch: Option<Batch>,
+    combat: Option<Combat>,
+    supplemental: Option<Supplemental>,
+}
+
+impl Output {
+    pub(in crate::native) fn observe(&mut self, mut batch: Batch) {
+        if self.batch.is_some() {
+            batch.fail("multiple native attrition passes in one hour");
+        }
+        self.batch = Some(batch);
+    }
+
+    pub(in crate::native) fn combat(&mut self, mut batch: Combat) {
+        if self.combat.is_some() {
+            let reason = "multiple native combat passes in one hour";
+            batch.fail(reason);
+            batch.fail_air(reason);
+            batch.fail_garrison(reason);
+        }
+        self.combat = Some(batch);
+    }
+
+    pub(in crate::native) fn supplemental(&mut self, batch: Supplemental) {
+        let current = self.supplemental.get_or_insert_default();
+        if let Some(reason) = batch.failure {
+            current.fail(reason);
+        }
+        current.losses.extend(batch.losses);
+        if !batch.deletions.is_empty() {
+            let rows = std::mem::take(&mut current.deletions)
+                .into_iter()
+                .chain(batch.deletions)
+                .enumerate()
+                .collect();
+            match DivisionEquipmentDeletionRow::aggregate(rows) {
+                Ok(rows) => current.deletions = rows,
+                Err(reason) => current.fail(reason),
+            }
+        }
+    }
+
+    pub(in crate::native) fn interrupt(&mut self) {
+        self.batch
+            .get_or_insert_default()
+            .fail("native attrition pass interrupted");
+        self.supplemental
+            .get_or_insert_default()
+            .fail("native equipment observation interrupted");
+    }
+
+    pub(in crate::native) fn assemble(
+        &mut self,
+        frame: &mut FrameInput,
+        active: bool,
+        follows: bool,
+    ) {
+        let supplemental = self.supplemental.take();
+        let (deletions, extra) = match supplemental {
+            _ if !follows => (Err(EQUIPMENT_DESTRUCTION_PARTIAL_REASON), Ok(Vec::new())),
+            Some(batch) if active => {
+                let status = batch.failure.map_or(Ok(()), Err);
+                (
+                    status.map(|()| TableRows::DivisionEquipmentDeletions(batch.deletions)),
+                    status.map(|()| batch.losses),
+                )
+            }
+            _ => {
+                let reason = "native equipment observation unavailable";
+                (Err(reason), Err(reason))
+            }
+        };
+        let batch = self.batch.take();
+        let combat = self.combat.take();
+        let losses = if !follows {
+            let mut rows = Vec::new();
+            Loss::mark_incomplete(
+                &mut rows,
+                Coverage::PartialInterval,
+                EQUIPMENT_DESTRUCTION_PARTIAL_REASON,
+            )
+            .map(|()| rows)
+        } else {
+            batch
+                .filter(|_| active)
+                .ok_or("native attrition pass unavailable")
+                .and_then(|batch| batch.rows(frame, extra, combat))
+        };
+        for (id, result) in [
+            (
+                TableId::EquipmentDestruction,
+                losses.map(TableRows::EquipmentDestruction),
+            ),
+            (TableId::DivisionEquipmentDeletions, deletions),
+        ] {
+            frame.record_read(id, result);
+        }
+    }
+}

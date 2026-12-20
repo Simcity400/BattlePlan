@@ -1983,9 +1983,7 @@ impl Captured {
         self.resource_map.reset_selection(hour, force_full);
         self.country_stability.prepare_hour(hour, force_full);
         self.combat_log.prepare_hour(hour, force_full);
-        // SAFETY: Runs during admitted hour preparation before combat capture starts.
-        unsafe { self.combat_progress.prepare_hour(hour, force_full) };
-        self.characters.prepare_hour(hour, force_full);
+        self.characters.prepare_hour(force_full);
         self.naval_mission_inputs.reset_selection(hour, force_full);
         self.supply_trains.reset_selection(hour, force_full);
         self.hired_advisors.reset_selection(hour, force_full);
@@ -3443,7 +3441,7 @@ impl Captured {
 
     /// # Safety
     /// Only the admitted capture may create this adapter for its own frame and active image.
-    /// Complete or refuse its sole combat observer loan within the same hour before teardown.
+    /// Keep history-event storage live through combat observer sizing.
     pub(crate) unsafe fn sources<'a, M: Memory>(
         &'a mut self,
         memory: &'a M,
@@ -3912,8 +3910,7 @@ impl<M: Memory> Sources<'_, M> {
 impl<M: Memory> MapSources for Sources<'_, M> {
     fn begin_land(&mut self) -> u64 {
         let begin = qpc();
-        // SAFETY: Runs in the admitted hour's sole land-combat walk; `finish_land` settles it.
-        unsafe { self.captured.combat_progress.begin() };
+        self.captured.combat_progress.reset();
         self.attribute_overhead(TableId::LandCombatProgress, begin, 0)
     }
     fn land(&mut self, source: engine_native::cland_combat::Source) -> u64 {
@@ -3925,7 +3922,7 @@ impl<M: Memory> MapSources for Sources<'_, M> {
     }
     fn finish_land(&mut self, outcome: Outcome) -> u64 {
         let begin = qpc();
-        // SAFETY: Settles the admitted hour's land-combat baseline and reports observer demand.
+        // SAFETY: The admitted hour owns the land-event observers and keeps their storage live.
         unsafe {
             self.captured.combat_progress.finish(outcome);
             self.captured

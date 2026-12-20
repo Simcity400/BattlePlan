@@ -1,8 +1,10 @@
 use super::output_continuity::OutputMap;
 use super::output_continuity::{self, Progress, Reasons, State};
 pub use super::output_continuity::{Receipt, holds_publication};
-use crate::construction_ic::{Drained, Entry};
-use crate::table_conversion::unavailable;
+#[cfg(any(windows, test))]
+use crate::construction_ic::Drained;
+use crate::construction_ic::Entry;
+use crate::unavailable;
 use engine_allocation::{collect_vec, mul, owned_vec, reserve_map};
 use engine_production::construction_ic_sites::Identity;
 use replay_data::{
@@ -33,6 +35,7 @@ pub struct Observation;
 impl output_continuity::Observation for Observation {
     type Entry = Entry;
     const ASSEMBLED_BY_SPOOL: &'static str = ASSEMBLED_BY_SPOOL;
+    #[cfg(windows)]
     /// # Safety
     /// Only the admitted hour's sole observer boundary (or an isolated test holding
     /// `construction_ic::test_lock()`) may drain the live construction-IC interval once while its
@@ -1007,7 +1010,7 @@ mod tests {
             assert_eq!((rows[0].construction_raw, rows[0].since_hour), (0, 30));
         }
     }
-    const LOG_OVERFLOW: u64 = crate::output_log::CAPACITY as u64 + 1;
+    const LOG_OVERFLOW: u64 = u64::MAX;
 
     #[test]
     fn carries_and_zero_ic_repairs_do_not_invent_factory_output() {

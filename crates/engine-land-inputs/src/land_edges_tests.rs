@@ -183,6 +183,27 @@ fn a_hit_names_its_combat_attacker_target_and_the_attackers_army() {
 }
 
 #[test]
+fn a_damage_overflow_does_not_replace_or_mix_existing_attacker_totals() {
+    let mut pool = DamagePool::new();
+    let hit = Hit {
+        combat: BATTLE,
+        attacker: FIRST,
+        target: SECOND,
+        army: GROUP,
+        strength: i64::MAX,
+        withheld: 0,
+    };
+    pool.hit(hit).unwrap();
+    pool.hit(Hit { army: 0, strength: 3, ..hit }).unwrap();
+    assert_eq!(pool.hit(Hit { strength: 1, ..hit }), Err("division damage total overflow"));
+    let totals = pool.take(SECOND).unwrap();
+    assert_eq!(totals.len(), 2);
+    assert_eq!((totals[0].army, totals[0].strength), (GROUP, i64::MAX));
+    assert_eq!((totals[1].army, totals[1].strength), (0, 3));
+    assert_eq!(pool.open_targets(), 0);
+}
+
+#[test]
 fn a_hit_names_each_part_it_could_not_read() {
     let mut memory = hit_fixture();
     let observer = 0x3000 + side::STATS_OBSERVER;

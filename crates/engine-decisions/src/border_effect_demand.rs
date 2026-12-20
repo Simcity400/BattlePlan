@@ -13,6 +13,11 @@ use engine_native::{cgame_state, cland_combat, cland_combatant, cnaval_combat};
 use engine_native_parts::{cland_border_war_combat as combat, cland_border_war_combatant as side};
 use engine_native::creference_registry;
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::walk_linux;
+
 const EVENT_VTABLE: Rva = Rva(0x02a1_6008);
 const OPTION_VTABLE: Rva = Rva(0x02a1_5f68);
 const EVENT_TYPE: u32 = 0x32;
@@ -54,6 +59,66 @@ const DESCRIBED: &[Rva] = &[
     Rva(0x02a3_1e48),
     Rva(0x02a3_1fe8),
 ];
+
+trait Image: Copy {
+    const COMBATS: [Rva; 3];
+    const BODY: Rva;
+    const SIDE: Rva;
+    const IS_ATTACKER: usize;
+    const RESULTS: [usize; 2];
+    const NAMESPACES: Rva;
+    const EVENT: Rva;
+    const OPERATIVE: usize;
+    const OPTIONS: usize;
+    const OPTION: Rva;
+    const OPTION_EFFECT: usize;
+    const EFFECTS: &'static [Rva];
+    const REMOVE: Rva;
+    const CONDITIONAL: Rva;
+
+    fn at(self, key: Rva) -> Option<usize>;
+    fn valid(self, pointer: usize) -> bool;
+    fn class(self, address: usize, keys: &[Rva]) -> Result<Option<Rva>, &'static str>;
+    fn resolve(self, memory: &impl Memory, handle: u64) -> Result<Option<usize>, &'static str>;
+    fn text(self, memory: &impl Memory, address: usize) -> Result<Token, &'static str>;
+}
+
+impl Image for usize {
+    const COMBATS: [Rva; 3] = [cland_combat::VTABLE_RVA, cnaval_combat::VTABLE_RVA, combat::VTABLE_RVA];
+    const BODY: Rva = combat::BODY_VTABLE_RVA;
+    const SIDE: Rva = side::VTABLE_RVA;
+    const IS_ATTACKER: usize = cland_combatant::IS_ATTACKER;
+    const RESULTS: [usize; 2] = [side::WIN_EVENT, side::LOSE_EVENT];
+    const NAMESPACES: Rva = namespace::TABLE_RVA;
+    const EVENT: Rva = EVENT_VTABLE;
+    const OPERATIVE: usize = cevent::OPERATIVE_CHROME;
+    const OPTIONS: usize = cevent::OPTIONS;
+    const OPTION: Rva = OPTION_VTABLE;
+    const OPTION_EFFECT: usize = self::OPTION_EFFECT;
+    const EFFECTS: &'static [Rva] = DESCRIBED;
+    const REMOVE: Rva = REMOVE_VTABLE;
+    const CONDITIONAL: Rva = IF_VTABLE;
+
+    fn at(self, key: Rva) -> Option<usize> {
+        engine_sites::at(self, key)
+    }
+
+    fn valid(self, pointer: usize) -> bool {
+        pointer >= self
+    }
+
+    fn class(self, address: usize, keys: &[Rva]) -> Result<Option<Rva>, &'static str> {
+        engine_sites::classify(self, address, keys).map_err(|_| "border demand vtable withheld")
+    }
+
+    fn resolve(self, memory: &impl Memory, handle: u64) -> Result<Option<usize>, &'static str> {
+        creference_registry::resolve(memory, self, handle)
+    }
+
+    fn text(self, memory: &impl Memory, address: usize) -> Result<Token, &'static str> {
+        token(memory, address)
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
@@ -186,9 +251,20 @@ pub fn walk_buffer(
     stack: engine_native_memory::walk::Buffer<'_, Frame>,
     events: engine_native_memory::walk::Buffer<'_, u32>,
 ) -> Walk {
+    walk_image(memory, base, game_state, output, stack, events)
+}
+
+fn walk_image(
+    memory: &impl Memory,
+    image: impl Image,
+    game_state: usize,
+    output: engine_native_memory::walk::Buffer<'_, Token>,
+    stack: engine_native_memory::walk::Buffer<'_, Frame>,
+    events: engine_native_memory::walk::Buffer<'_, u32>,
+) -> Walk {
     let mut reader = Reader {
         memory,
-        base,
+        image,
         output,
         stack,
         events,
@@ -214,22 +290,18 @@ pub fn walk_buffer(
     reader.result
 }
 
-fn acquire(reader: &mut Reader<'_, impl Memory>, game_state: usize) -> Result<(), &'static str> {
+fn acquire<I: Image>(reader: &mut Reader<'_, impl Memory, I>, game_state: usize) -> Result<(), &'static str> {
     let memory = reader.memory;
     let combats = reader.array(at(game_state, cgame_state::COMBATS + 8)?)?;
     for ordinal in 0..combats.count {
         let pointer = reader.pointer(combats, ordinal)?;
         let vtable = reader.vtable(pointer)?;
-        match reader.class(
-            vtable,
-            &[cland_combat::VTABLE_RVA, cnaval_combat::VTABLE_RVA, combat::VTABLE_RVA],
-        )? {
-            Some(cland_combat::VTABLE_RVA | cnaval_combat::VTABLE_RVA) => continue,
-            Some(combat::VTABLE_RVA) => {}
-            _ => continue,
+        let [_, _, border] = I::COMBATS;
+        if reader.image.class(vtable, &I::COMBATS)? != Some(border) {
+            continue;
         }
         let identity = field::<[u8; 16]>(memory, pointer, cland_combat::BODY)?;
-        if word(&identity[..8]) != reader.key(combat::BODY_VTABLE_RVA)? as u64
+        if word(&identity[..8]) != reader.key(I::BODY)? as u64
             || word(&identity[8..]) == 0
         {
             return Err("border demand combat identity invalid");
@@ -241,15 +313,15 @@ fn acquire(reader: &mut Reader<'_, impl Memory>, game_state: usize) -> Result<()
         for (index, bytes) in sides.chunks_exact(8).enumerate() {
             let combatant =
                 usize::try_from(word(bytes)).map_err(|_| "border demand pointer overflow")?;
-            if reader.vtable(combatant)? != reader.key(side::VTABLE_RVA)?
+            if reader.vtable(combatant)? != reader.key(I::SIDE)?
                 || field::<u64>(memory, combatant, cland_combatant::COMBAT)? != pointer as u64
-                || field::<u8>(memory, combatant, cland_combatant::IS_ATTACKER)?
+                || field::<u8>(memory, combatant, I::IS_ATTACKER)?
                     != (1 - index) as u8
             {
                 return Err("border demand side identity invalid");
             }
-            for offset in [side::WIN_EVENT, side::LOSE_EVENT] {
-                let name = token(memory, at(combatant, offset)?)?;
+            for offset in I::RESULTS {
+                let name = reader.image.text(memory, at(combatant, offset)?)?;
                 if name.len != 0 {
                     reader.event(name)?;
                 }
@@ -290,9 +362,9 @@ pub fn matches(memory: &impl Memory, token: Token, bytes: &[u8]) -> Result<bool,
     }
 }
 
-struct Reader<'a, M> {
+struct Reader<'a, M, I> {
     memory: &'a M,
-    base: usize,
+    image: I,
     output: engine_native_memory::walk::Buffer<'a, Token>,
     stack: engine_native_memory::walk::Buffer<'a, Frame>,
     events: engine_native_memory::walk::Buffer<'a, u32>,
@@ -300,7 +372,7 @@ struct Reader<'a, M> {
     result: Walk,
 }
 
-impl<M: Memory> Reader<'_, M> {
+impl<M: Memory, I: Image> Reader<'_, M, I> {
     fn array(&self, address: usize) -> Result<Array, &'static str> {
         Array::read(self.memory, address, 8).ok_or("border demand array unreadable or invalid")
     }
@@ -321,21 +393,16 @@ impl<M: Memory> Reader<'_, M> {
         let vtable = read::<u64>(self.memory, pointer).ok_or("border demand vtable unreadable")?;
         usize::try_from(vtable)
             .ok()
-            .filter(|&p| p >= self.base)
+            .filter(|&p| self.image.valid(p))
             .ok_or("border demand vtable invalid")
     }
 
     fn key(&self, key: Rva) -> Result<usize, &'static str> {
-        engine_sites::at(self.base, key).ok_or("border demand vtable withheld")
-    }
-
-    fn class(&self, vtable: usize, candidates: &[Rva]) -> Result<Option<Rva>, &'static str> {
-        engine_sites::classify(self.base, vtable, candidates)
-            .map_err(|_| "border demand vtable withheld")
+        self.image.at(key).ok_or("border demand vtable withheld")
     }
 
     fn event(&mut self, name: Token) -> Result<(), &'static str> {
-        let Some(id) = event_id(self.memory, self.base, name)? else {
+        let Some(id) = event_id(self.memory, self.image, name)? else {
             return Ok(());
         };
         if self.events[..self.events_len].contains(&id) {
@@ -353,33 +420,33 @@ impl<M: Memory> Reader<'_, M> {
         *destination = id;
         self.events_len += 1;
         let handle = (u64::from(id) << 32) | u64::from(EVENT_TYPE);
-        let Some(event) = creference_registry::resolve(self.memory, self.base, handle)? else {
+        let Some(event) = self.image.resolve(self.memory, handle)? else {
             return Ok(());
         };
-        if self.vtable(event)? != self.key(EVENT_VTABLE)? {
+        if self.vtable(event)? != self.key(I::EVENT)? {
             return Err("border demand event class invalid");
         }
         if field::<u64>(self.memory, event, 8)? != handle {
             return Err("border demand event identity invalid");
         }
-        if field::<u8>(self.memory, event, cevent::OPERATIVE_CHROME)? != 0 {
+        if field::<u8>(self.memory, event, I::OPERATIVE)? != 0 {
             return Ok(());
         }
-        let options = self.array(at(event, cevent::OPTIONS)?)?;
+        let options = self.array(at(event, I::OPTIONS)?)?;
         if options.count >= 2 {
             return Ok(());
         }
         let immediate = at(event, IMMEDIATE)?;
-        if self.vtable(immediate)? != self.key(OPTION_VTABLE)? {
+        if self.vtable(immediate)? != self.key(I::OPTION)? {
             return Err("border demand immediate class invalid");
         }
-        self.effects(at(immediate, OPTION_EFFECT)?)?;
+        self.effects(at(immediate, I::OPTION_EFFECT)?)?;
         if options.count == 1 {
             let option = self.pointer(options, 0)?;
-            if self.vtable(option)? != self.key(OPTION_VTABLE)? {
+            if self.vtable(option)? != self.key(I::OPTION)? {
                 return Err("border demand option class invalid");
             }
-            self.effects(at(option, OPTION_EFFECT)?)?;
+            self.effects(at(option, I::OPTION_EFFECT)?)?;
         }
         Ok(())
     }
@@ -391,7 +458,7 @@ impl<M: Memory> Reader<'_, M> {
         {
             return Err("border demand effect cycle");
         }
-        let Some(vtable) = self.class(self.vtable(effect)?, DESCRIBED)? else {
+        let Some(vtable) = self.image.class(self.vtable(effect)?, I::EFFECTS)? else {
             return Ok(false);
         };
         let required = depth.checked_add(1).ok_or("border demand depth overflow")?;
@@ -400,8 +467,8 @@ impl<M: Memory> Reader<'_, M> {
         if depth == self.stack.len() {
             return Ok(false);
         }
-        if vtable == REMOVE_VTABLE {
-            let name = token(self.memory, at(effect, DECISION_NAME)?)?;
+        if vtable == I::REMOVE {
+            let name = self.image.text(self.memory, at(effect, DECISION_NAME)?)?;
             self.result.required_rows = self
                 .result
                 .required_rows
@@ -414,7 +481,7 @@ impl<M: Memory> Reader<'_, M> {
             }
         }
         let children = self.array(at(effect, 8)?)?;
-        let attached_else = if vtable == IF_VTABLE {
+        let attached_else = if vtable == I::CONDITIONAL {
             field::<u64>(self.memory, effect, ELSE)? as usize
         } else {
             0
@@ -491,7 +558,7 @@ fn token(memory: &impl Memory, address: usize) -> Result<Token, &'static str> {
     Ok(Token { address, len })
 }
 
-fn event_id(memory: &impl Memory, base: usize, name: Token) -> Result<Option<u32>, &'static str> {
+fn event_id<I: Image>(memory: &impl Memory, image: I, name: Token) -> Result<Option<u32>, &'static str> {
     let mut identifier = [0; 128];
     let buffered = name.len <= identifier.len();
     let mut dot = None;
@@ -530,7 +597,7 @@ fn event_id(memory: &impl Memory, base: usize, name: Token) -> Result<Option<u32
     if !prefix_ascii {
         return Err("border demand namespace comparison locale unavailable");
     }
-    let table = engine_sites::at(base, namespace::TABLE_RVA).ok_or("border demand address overflow")?;
+    let table = image.at(I::NAMESPACES).ok_or("border demand address overflow")?;
     let namespaces = Array::read(memory, table, namespace::STRIDE)
         .ok_or("border demand namespace array unreadable or invalid")?;
     for ordinal in 0..namespaces.count {
@@ -540,7 +607,7 @@ fn event_id(memory: &impl Memory, base: usize, name: Token) -> Result<Option<u32
         if field::<u32>(memory, row, namespace::NAME_HASH)? != prefix_hash {
             continue;
         }
-        let registered = token(memory, row)?;
+        let registered = image.text(memory, row)?;
         if registered.len != dot {
             continue;
         }

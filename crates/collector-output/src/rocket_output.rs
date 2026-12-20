@@ -1,5 +1,5 @@
 use super::output_continuity::{self, Progress, Reasons, State};
-use crate::output_log::Drained;
+use crate::table_capture::Drained;
 use engine_allocation::{collect_vec, mul, reserve_map};
 use engine_production::{
     line_output_sites::RocketFailure, line_output_sites::RocketTick, line_output_sites::UNIT_SCALE,

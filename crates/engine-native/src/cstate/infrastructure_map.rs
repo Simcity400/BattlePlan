@@ -22,7 +22,7 @@ const SHARES_SLOTS: usize = 0x2c0;
 const GROUP: usize = 0x2c4;
 const EXCLUSIVE: usize = 0x2c8;
 const ENABLE_TECHNOLOGIES: usize = 0x1ec;
-const FORT_WEIGHTS: [usize; 2] = [0x304, 0x308];
+const FORT_WEIGHTS: [usize; 2] = template::WEIGHTS.forts;
 const DEFAULT_MAXIMUM: Rva = Rva(0x033e_5274);
 const MAXIMUM_SHARED_SLOTS: Rva = Rva(0x033e_59cc);
 const GAME_RULES: usize = 0x440;
@@ -123,7 +123,7 @@ pub fn gather_queues(memory: &impl Memory, instances: &[usize], bytes: &mut [u8]
     gather_records(memory, instances, &QUEUE_LAYOUT, &mut bytes[..instances.len() * QUEUE_BYTES], &mut complete[..instances.len()]);
 }
 
-fn construction_of(memory: &impl Memory, headers: [Array; 2]) -> Result<(i16, i16), &'static str> {
+pub fn construction_of(memory: &impl Memory, headers: [Array; 2]) -> Result<(i16, i16), &'static str> {
     let mut ordinary = 0i16;
     let mut conversion = 0i16;
     for (entries, sum) in [(headers[0], false), (headers[1], true)] {
@@ -145,6 +145,10 @@ fn construction_of(memory: &impl Memory, headers: [Array; 2]) -> Result<(i16, i1
 fn category_limit(memory: &impl Memory, category: usize, token: u32, fallback: i32) -> Result<i32, &'static str> {
     if field::<u8>(memory, category, CATEGORY_HAS_OVERRIDES)? == 0 { return Ok(fallback); }
     let root = category.checked_add(CATEGORY_OVERRIDES).ok_or("infrastructure map category overflow")?;
+    category_limit_at(memory, root, token, fallback)
+}
+
+pub fn category_limit_at(memory: &impl Memory, root: usize, token: u32, fallback: i32) -> Result<i32, &'static str> {
     let data = field::<u64>(memory, root, CATEGORY_MAP_DATA)? as usize;
     let mask = field::<u32>(memory, root, CATEGORY_MAP_MASK)?;
     let overflow = field::<u8>(memory, root, CATEGORY_MAP_OVERFLOW)?;
@@ -195,18 +199,33 @@ fn grouped(memory: &impl Memory, base: usize, status: usize, definition: usize, 
     Ok(total)
 }
 
+pub fn building_slot_limit(
+    state_accumulator: usize,
+    country_accumulator: usize,
+    modifier: impl Fn(usize, u32) -> Result<i64, &'static str>,
+    limits: impl FnOnce() -> Result<(i32, i32), &'static str>,
+) -> Result<i32, &'static str> {
+    let mut slots = modifier(state_accumulator, LOCAL_BUILDING_SLOTS)?
+        .wrapping_add(modifier(country_accumulator, GLOBAL_BUILDING_SLOTS)?);
+    if slots > 0 {
+        let factor = 100_000_i64
+            .wrapping_add(modifier(state_accumulator, LOCAL_BUILDING_SLOTS_FACTOR)?)
+            .wrapping_add(modifier(country_accumulator, GLOBAL_BUILDING_SLOTS_FACTOR)?);
+        slots = slots.wrapping_mul(factor) / 100_000;
+    }
+    let (extra, cap) = limits()?;
+    Ok(((slots / 100_000) as i32).wrapping_add(extra).max(0).min(cap))
+}
+
 fn free_slots(memory: &impl Memory, base: usize, game: usize, state: usize, countries: &ccountry::Reader<'_, impl Memory>) -> Result<i32, &'static str> {
     let owner = field::<u32>(memory, state, cstate::OWNER)?;
     let country = countries.resolve(owner)?;
     let state_accumulator = cstate::country_modifier_accumulator(memory, game, state, owner)?;
     let country_accumulator = country.pointer.checked_add(engine_native_memory::country_identity::MODIFIER_ACCUMULATOR).ok_or("infrastructure map country accumulator overflow")?;
     let modifier = |root, key| modifier_accumulator::lookup_effective_at(memory, base, root, key).map(|value| value.effective);
-    let mut slots = modifier(state_accumulator, LOCAL_BUILDING_SLOTS)?.wrapping_add(modifier(country_accumulator, GLOBAL_BUILDING_SLOTS)?);
-    if slots > 0 {
-        let factor = 100_000i64.wrapping_add(modifier(state_accumulator, LOCAL_BUILDING_SLOTS_FACTOR)?).wrapping_add(modifier(country_accumulator, GLOBAL_BUILDING_SLOTS_FACTOR)?);
-        slots = factor.wrapping_mul(slots) / 100_000;
-    }
-    let maximum = ((slots / 100_000) as i32).wrapping_add(field::<i32>(memory, state, EXTRA_SLOTS)?).max(0).min(global(memory, base, MAXIMUM_SHARED_SLOTS)?);
+    let maximum = building_slot_limit(state_accumulator, country_accumulator, modifier, || {
+        Ok((field(memory, state, EXTRA_SLOTS)?, global(memory, base, MAXIMUM_SHARED_SLOTS)?))
+    })?;
     let mut occupied = 0i32;
     visit_buildings(memory, base, state + cstate::BUILDING_STATUS, |building, definition| {
         if field::<u8>(memory, definition, SHARES_SLOTS)? != 0 {

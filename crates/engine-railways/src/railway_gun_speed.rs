@@ -38,7 +38,7 @@ pub fn named_bonus_demand(memory: &impl Memory, variant: usize) -> Result<usize,
 }
 
 #[derive(Default)]
-struct Accumulator {
+pub struct Accumulator {
     add: i64,
     average: i64,
     average_count: i32,
@@ -46,7 +46,20 @@ struct Accumulator {
 }
 
 impl Accumulator {
-    fn speed(self) -> Result<i64, &'static str> {
+    pub fn new(add: i64, factor: i64) -> Self {
+        Self { add, factor, ..Self::default() }
+    }
+
+    pub fn group(&mut self, add: i64, average: Option<i64>, factor: i64) {
+        self.add = self.add.wrapping_add(add);
+        self.factor = self.factor.wrapping_add(factor);
+        if let Some(value) = average {
+            self.average = self.average.wrapping_add(value);
+            self.average_count = self.average_count.wrapping_add(1);
+        }
+    }
+
+    pub fn speed(self) -> Result<i64, &'static str> {
         let average = if self.average_count > 0 {
             fixed5::fraction(self.average, i64::from(self.average_count) * fixed5::SCALE)?
         } else {
@@ -212,21 +225,15 @@ fn group(
     sum: &mut Accumulator,
 ) -> Result<(), &'static str> {
     authenticate(memory, base, source, GROUP_VTABLE_RVA)?;
-    for (offset, mode) in [(0x08, 0), (0x48, 1), (0x28, 2)] {
+    let scaled = |offset| {
         let stats = at(source, offset)?;
         authenticate(memory, base, stats, STATS_VTABLE_RVA)?;
-        if let Some(value) = first_value(memory, array(memory, stats, 8, 16)?, speed_stat())? {
-            let value = value.wrapping_mul(level) / fixed5::SCALE;
-            match mode {
-                0 => sum.add = sum.add.wrapping_add(value),
-                1 => sum.factor = sum.factor.wrapping_add(value),
-                _ => {
-                    sum.average = sum.average.wrapping_add(value);
-                    sum.average_count = sum.average_count.wrapping_add(1);
-                }
-            }
-        }
-    }
+        let value = first_value(memory, array(memory, stats, 8, 16)?, speed_stat())?;
+        Ok::<_, &'static str>(value.map(|value| value.wrapping_mul(level) / fixed5::SCALE))
+    };
+    let add = scaled(0x08)?.unwrap_or(0);
+    let factor = scaled(0x48)?.unwrap_or(0);
+    sum.group(add, scaled(0x28)?, factor);
     Ok(())
 }
 
@@ -244,10 +251,7 @@ pub fn variant_speed(
     {
         return Err("railway speed equipment definition token mismatch");
     }
-    let mut sum = Accumulator {
-        add: field(memory, definition, TYPE_STATS + speed_stat() as usize * 8)?,
-        ..Accumulator::default()
-    };
+    let mut sum = Accumulator::new(field(memory, definition, TYPE_STATS + speed_stat() as usize * 8)?, 0);
     let direct = array(memory, variant, DIRECT_BONUSES, 8)?;
     engine_native_memory::cpdx_array::pointers(
         memory,

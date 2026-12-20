@@ -1,6 +1,6 @@
 #[path = "line_output/rocket_observer.rs"]
 mod rocket_observer;
-pub use crate::output_log::Drained;
+pub use crate::entries::line_output::{Drained, Entry, OutputKind};
 use crate::{
     opinion_changes::Padded,
     output_hooks,
@@ -240,31 +240,7 @@ pub fn refuse_sizing(reason: &'static str) {
     SIZING_REFUSALS.fetch_add(1, Ordering::Relaxed);
     let _ = FIRST_SIZING_REFUSAL.set(reason);
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Entry {
-    pub kind: OutputKind,
-    pub line: u64,
-    pub country: u32,
-    pub variant: u64,
-    pub mio: u64,
-    pub units: i32,
-    pub credit: i32,
-    pub spending: Option<(i64, i64)>,
-    pub exact: bool,
-    pub purpose: OutputPurpose,
-    pub conversion: Option<(ConversionSource, u64)>,
-}
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum OutputKind {
-    #[default]
-    Equipment,
-    Spending(engine_production::line_output_sites::RocketFailure),
-    Delivery {
-        units_known: bool,
-    },
-    UnknownDelivery,
-}
 impl OutputKind {
     fn raw(self) -> u8 {
         match self {
@@ -289,41 +265,6 @@ impl OutputKind {
     }
 }
 
-impl Entry {
-    pub fn rocket_event(&self) -> crate::rocket_output::Entry {
-        use crate::rocket_output::Entry as Rocket;
-        match self.kind {
-            OutputKind::Equipment => Rocket::Equipment,
-            OutputKind::Spending(mut failure) => {
-                if failure == engine_production::line_output_sites::RocketFailure::None
-                    && self.spending.is_none()
-                {
-                    failure = engine_production::line_output_sites::RocketFailure::Amount;
-                }
-                let (spent_raw, instant_raw) = self.spending.unwrap_or_default();
-                Rocket::Spending(engine_production::line_output_sites::RocketTick {
-                    country: self.country,
-                    variant: self.variant,
-                    spent_raw,
-                    instant_raw,
-                    failure,
-                })
-            }
-            OutputKind::Delivery { units_known } => Rocket::Delivery {
-                country: self.country,
-                variant: self.variant,
-                units: units_known.then_some(self.units),
-                coherent: self.exact,
-            },
-            OutputKind::UnknownDelivery => Rocket::Delivery {
-                country: 0,
-                variant: 0,
-                units: None,
-                coherent: false,
-            },
-        }
-    }
-}
 pub fn native_retention_required() -> bool {
     rocket_observer::retention_required()
 }

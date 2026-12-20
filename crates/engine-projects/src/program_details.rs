@@ -10,6 +10,7 @@ use engine_native::{
     cgame_state,
     cstate,
 };
+use engine_reference_values::modifier_keys;
 use engine_sites::Rva;
 
 pub const BYTES: usize = 36;
@@ -35,8 +36,6 @@ const PROJECT_RESOURCE_RATIO: usize = 0x130;
 const PROJECT_SPEED_KEYS: usize = 0x3c8;
 const SCIENTIST_MODIFIERS: usize = 0x58;
 const TRAIT_MODIFIERS: usize = 0x58;
-const BREAKTHROUGH_MODIFIER: u32 = 0x27b;
-const TECHNOLOGY_MODIFIER: u32 = 0x27a;
 const MINIMUM_SUPPLY_RVA: Rva = Rva(0x33e_46e8);
 const MINIMUM_RESOURCES_RVA: Rva = Rva(0x33e_4c18);
 const SUPPORT_FRACTION_RVA: Rva = Rva(0x33d_f328);
@@ -427,7 +426,7 @@ pub fn observe(
                     memory,
                     base,
                     at(scientist, SCIENTIST_MODIFIERS)?,
-                    BREAKTHROUGH_MODIFIER,
+                    modifier_keys::SCIENTIST_BREAKTHROUGH_BONUS_FACTOR,
                 )?;
                 mul(
                     mul(
@@ -444,7 +443,7 @@ pub fn observe(
                 memory,
                 base,
                 at(scientist, SCIENTIST_MODIFIERS)?,
-                TECHNOLOGY_MODIFIER,
+                modifier_keys::SCIENTIST_RESEARCH_BONUS_FACTOR,
             )?;
             let technology = mul(
                 mul(
