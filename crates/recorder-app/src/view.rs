@@ -444,8 +444,19 @@ impl Draw<'_> {
     fn waiting_row(&mut self, ui: &mut Ui) {
         let model = self.model;
         let snapshot = &model.snapshot;
+        let line = words::game_line(snapshot);
         ui.horizontal(|ui| {
-            ui.label(self.kit.strong(words::phase_name(snapshot.phase), TypeRole::Body, self.kit.c.overlay_ink));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = CARD_LINE_GAP;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = CARD_LINE_GAP * 2.0;
+                    self.dot(ui, line.dot);
+                    ui.label(self.kit.strong(line.title, TypeRole::Body, self.kit.c.overlay_ink));
+                });
+                if let Some(hint) = line.hint {
+                    ui.add(egui::Label::new(self.kit.text(hint, TypeRole::Label, ColourRole::TextSecondary)).wrap());
+                }
+            });
             if snapshot.phase == Phase::NotRecording {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if kit::record_button(ui, self.kit).clicked() {
@@ -965,7 +976,7 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
             other => other,
         };
         let again = problem.is(crate::fault::Problem::NotConnected).then_some(Act::Record);
-        let earlier = snapshot.phase == Phase::Waiting && problem.failure() && problem.quantity.is_none();
+        let earlier = snapshot.phase == Phase::NoGame && problem.failure() && problem.quantity.is_none();
         let quantity = if earlier { Some(words::LAST_SESSION.to_owned()) } else { problem.quantity.clone() };
         rows.push(("problem", Notice { fix, quantity, ..problem.clone() }, again));
     }

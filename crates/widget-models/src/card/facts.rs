@@ -284,7 +284,7 @@ impl DateFact<'_> {
 
     pub fn short(&self) -> Formatted {
         match self {
-            DateFact::Hour(h) => match widget_data::date::clock(*h) {
+            DateFact::Hour(h) => match widget_data::date::game_date(*h) {
                 Some(d) => Formatted { drawn: format!("{} {}", widget_data::date::short_month(d.month), widget_data::date::short_year(d.year)), ..self.text() },
                 None => self.text(),
             },

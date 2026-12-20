@@ -13,8 +13,10 @@ fn time(hour: Option<i32>) -> Value {
 
 fn phase(phase: Phase) -> &'static str {
     match phase {
-        Phase::Waiting => "waiting",
+        Phase::NoGame => "noGame",
         Phase::NotRecording => "notRecording",
+        Phase::Connecting => "connecting",
+        Phase::Connected => "connected",
         Phase::Recording => "recording",
         Phase::Saving => "saving",
         Phase::Saved => "saved",

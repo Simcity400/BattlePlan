@@ -920,7 +920,7 @@ pub(super) fn timeline(m: &mut Menu<'_>, f: &Form<'_>, width: f32, ready: bool, 
         } else {
             m.ctx().data_mut(|data| data.remove::<f64>(playing_key));
         }
-        let widest = m.width(&format!("{} · 00:00", widget_core::date::WIDEST_DAY), TypeRole::LabelFigure);
+        let widest = m.width(&format!("{} · 24:00", widget_core::date::WIDEST_DAY), TypeRole::LabelFigure);
         m.boxed(Style { size: Size { width: length(widest), height: auto() }, flex_shrink: 0.0, ..build::row(0.0) }, |m| m.text(&widget_core::date::format_date_time(at.round() as i32), TypeRole::LabelFigure, c.overlay_ink));
         m.add(Style { size: Size { width: length(c.control_stroke), height: length(c.menu_icon_size) }, flex_shrink: 0.0, ..Default::default() }, Kind::Rule);
         m.text(&year(from), TypeRole::Label, c.overlay_quiet_ink);

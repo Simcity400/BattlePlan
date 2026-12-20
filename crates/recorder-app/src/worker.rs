@@ -1124,7 +1124,7 @@ impl Recorder {
                 phase: if game_running {
                     Phase::NotRecording
                 } else {
-                    Phase::Waiting
+                    Phase::NoGame
                 },
                 problem: problem.or_else(|| inner.sticky.clone()),
                 automatic,
@@ -1234,17 +1234,14 @@ impl Recorder {
             inner.flag_keys = None;
             inner.flag_folders = flag_folders;
             inner.snapshot = Snapshot {
-                phase: Phase::Waiting,
+                phase: Phase::Connecting,
                 automatic,
                 ..Snapshot::default()
             };
             if let Some((loaded, recording, bytes)) = opening {
                 inner.earlier = Some((loaded.campaign.clone(), recording.clone(), bytes));
                 inner.snapshot.flag = inner.last_flags.get(&loaded.campaign).cloned();
-                inner.new_session();
                 let snapshot = &mut inner.snapshot;
-                snapshot.phase = Phase::Recording;
-                snapshot.started_at = Some(now_ms());
                 snapshot.campaign = Some(loaded.campaign);
                 snapshot.continued = recording.is_some();
                 snapshot.recording = recording.map(|path| path.display().to_string());
@@ -1680,6 +1677,9 @@ fn fold_live(
     }
     let snapshot = &mut inner.snapshot;
     snapshot.session = Some(session.display().to_string());
+    if live.campaign.is_none() && snapshot.phase == Phase::Connecting {
+        snapshot.phase = Phase::Connected;
+    }
     if let Some(campaign) = live.campaign {
         if snapshot.phase != Phase::Recording {
             snapshot.phase = Phase::Recording;

@@ -8,8 +8,10 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
     #[default]
-    Waiting,
+    NoGame,
     NotRecording,
+    Connecting,
+    Connected,
     Recording,
     Saving,
     Saved,
