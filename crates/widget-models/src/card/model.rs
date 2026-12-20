@@ -190,6 +190,7 @@ pub struct CardSpec {
     pub date: bool,
     pub flag: bool,
     pub art: Option<ArtShape>,
+    pub lead_placeholder: Option<Art>,
     pub place: bool,
     pub state: bool,
     pub gutter: bool,
@@ -200,7 +201,7 @@ pub struct CardSpec {
 
 impl Default for CardSpec {
     fn default() -> Self {
-        CardSpec { heroes: Vec::new(), change: Arc::from(CHANGE_LABEL), date: false, flag: false, art: None, place: false, state: false, gutter: false, strong: false, plate: false, empty: None }
+        CardSpec { heroes: Vec::new(), change: Arc::from(CHANGE_LABEL), date: false, flag: false, art: None, lead_placeholder: None, place: false, state: false, gutter: false, strong: false, plate: false, empty: None }
     }
 }
 
@@ -967,6 +968,11 @@ impl CardBuilder {
 
     pub fn art_shape(&mut self, shape: ArtShape) -> &mut Self {
         self.spec.art = Some(shape);
+        self
+    }
+
+    pub fn lead_placeholder(&mut self, art: Art) -> &mut Self {
+        self.spec.lead_placeholder = Some(art);
         self
     }
 

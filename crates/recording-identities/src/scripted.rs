@@ -3,7 +3,7 @@ use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 
-use dashboard_text::scripted_text::scoped::{self, Evaluation, Scope};
+use dashboard_text::scripted_text::scoped::{self, Evaluation, Request, Scope};
 use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, TextQuery};
 use dashboard_text::triggers::inputs::{Inputs, Key, Since, TableChange, TableChanges, TableRead};
 use dataset::ScriptedSource;
@@ -26,6 +26,7 @@ const HELD_FRAME_SPAN: i32 = 240;
 enum OwnedScope {
     Country(u32),
     Tag(String),
+    FocusIcon { tag: String, continuous: bool },
     Faction(u64),
     Occurrence(dataset::Occurrence),
 }
@@ -351,7 +352,8 @@ impl<'a> Scripted<'a> {
             }
             slot => &mut slot.insert((run, HeldFrame::unread(reader.revision(), hour))).1,
         };
-        expand_on(reader, line, scripting, content, held, (Scope::Country(slot), OwnedScope::Country(slot)), key, text, &[], None)
+        let request = Request::Text(Evaluation { localisation: &scripting.localisation, content, scope: Scope::Country(slot), key, text });
+        expand_on(reader, line, scripting, held, request, (OwnedScope::Country(slot), key.to_owned(), text.to_owned()), &[], None)
     }
 }
 
@@ -434,10 +436,9 @@ fn load_tables_masked(reader: &Reader, line: &Line, hour: i32, needed: &[(Record
     Ok(())
 }
 
-#[expect(clippy::too_many_arguments, reason = "scripted expansion needs the reader, line, scripting content, frame cache, scope, text and any pre-probed table needs")]
-fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &ScriptedContent, held: &mut HeldFrame, scope: (Scope<'_>, OwnedScope), key: &str, text: &str, pre_needed: &[Recorded], learned: Option<&Mutex<HashMap<Recorded, u64>>>) -> Result<String, String> {
-    let (scope, owned) = scope;
-    let cache_key: CacheKey = (owned, key.to_owned(), text.to_owned());
+#[expect(clippy::too_many_arguments, reason = "scripted expansion needs the reader, line, scripting content, frame cache, request and any pre-probed table needs")]
+fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, held: &mut HeldFrame, request: Request<'_>, cache_key: CacheKey, pre_needed: &[Recorded], learned: Option<&Mutex<HashMap<Recorded, u64>>>) -> Result<String, String> {
+    let key = &cache_key.1;
     if let Some(cached) = held.cache.get(&cache_key) {
         return cached.result.clone();
     }
@@ -478,8 +479,7 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, content: &Scri
             }
             Ok(())
         };
-        let evaluation = Evaluation { localisation: &scripting.localisation, content, scope, key, text };
-        let expanded = executable_tables::scope(scripting.tables, || scoped::expand_captured(&mut held.frame, evaluation, &mut read));
+        let expanded = executable_tables::scope(scripting.tables, || scoped::expand_captured(&mut held.frame, request, &mut read));
         held.loaded = loaded;
         if !held.loaded.is_empty() {
             held.branch = Some(held.frame.branch);
@@ -537,7 +537,7 @@ type ResultKey = (i32, OwnedScope, String, String);
 fn owned_scope_bytes(scope: &OwnedScope) -> usize {
     match scope {
         OwnedScope::Country(_) | OwnedScope::Faction(_) => 0,
-        OwnedScope::Tag(tag) => tag.capacity(),
+        OwnedScope::Tag(tag) | OwnedScope::FocusIcon { tag, .. } => tag.capacity(),
         OwnedScope::Occurrence(o) => {
             let mut total = o.scopes.capacity().saturating_mul(std::mem::size_of::<dataset::OccurrenceScope>());
             for held in &o.scopes {
@@ -806,22 +806,11 @@ impl OnLine {
             release_gen: AtomicU64::new(0),
         }
     }
-}
 
-impl ScriptedSource for OnLine {
-    fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
-        if let Some(plain) = scoped::unscripted(key, text) {
-            return plain;
-        }
+    fn resolve(&self, owned: OwnedScope, hour: i32, key: &str, text: &str) -> Result<String, String> {
         let gen_before = self.release_gen.load(Ordering::Acquire);
         let revision = self.reader.revision();
-        let owned = match scope {
-            dataset::Scope::Country(slot) => OwnedScope::Country(slot),
-            dataset::Scope::Tag(tag) => OwnedScope::Tag(tag.to_owned()),
-            dataset::Scope::Faction(faction) => OwnedScope::Faction(faction),
-            dataset::Scope::Occurrence(held) => OwnedScope::Occurrence(held.clone()),
-        };
-        let result_key: ResultKey = (hour, owned.clone(), key.to_owned(), text.to_owned());
+        let result_key: ResultKey = (hour, owned, key.to_owned(), text.to_owned());
         if let Some(cached) = self.results.lock().unwrap_or_else(PoisonError::into_inner).get(revision, &result_key) {
             return cached;
         }
@@ -847,51 +836,7 @@ impl ScriptedSource for OnLine {
                 done: false,
             }
         };
-        let scripting = match self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why)) {
-            Ok(s) => s,
-            Err(e) => {
-                let res = Err(e);
-                guard.finish(&res);
-                return res;
-            }
-        };
-        let content = match content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why)) {
-            Ok(c) => c,
-            Err(e) => {
-                let res = Err(e);
-                guard.finish(&res);
-                return res;
-            }
-        };
-        let occurrence;
-        let eval_scope = match scope {
-            dataset::Scope::Country(slot) => Scope::Country(slot),
-            dataset::Scope::Tag(tag) => Scope::Tag(tag),
-            dataset::Scope::Faction(faction) => Scope::Faction(faction),
-            dataset::Scope::Occurrence(held) => {
-                occurrence = occurrence_scopes(held);
-                Scope::Occurrence(&occurrence)
-            }
-        };
-        let evaluation = Evaluation { localisation: &scripting.localisation, content, scope: eval_scope, key, text };
-        let (needed, probed) = executable_tables::scope(scripting.tables, || scoped::probe_unread(hour, evaluation));
-        let answer = if needed.is_empty() {
-            probed
-        } else {
-            let slot = self.frames.lock().unwrap_or_else(PoisonError::into_inner).acquire(revision, hour);
-            let out = recording::run_inline(|| {
-                let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
-                held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
-                expand_on(&self.reader, &self.line, &scripting, content, &mut held, (eval_scope, owned), key, text, &needed, Some(&self.learned_fields))
-            });
-            let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.release_gen.load(Ordering::Acquire) != gen_before {
-                guard.clear();
-            } else {
-                guard.post_eval(&slot);
-            }
-            out
-        };
+        let answer = self.evaluate(&result_key, revision, gen_before);
         let mut results = self.results.lock().unwrap_or_else(PoisonError::into_inner);
         if self.release_gen.load(Ordering::Acquire) == gen_before {
             results.insert(revision, result_key, answer.clone());
@@ -899,6 +844,70 @@ impl ScriptedSource for OnLine {
         drop(results);
         guard.finish(&answer);
         answer
+    }
+
+    fn evaluate(&self, result_key: &ResultKey, revision: recording::Revision, gen_before: u64) -> Result<String, String> {
+        let (hour, scope, key, text) = result_key;
+        let hour = *hour;
+        let scripting = self.localised.scripting().map_err(|why| scoped::not_evaluated(key, &why))?;
+        let content = content_of(&self.content, &scripting).map_err(|why| scoped::not_evaluated(key, why))?;
+        let localisation = &scripting.localisation;
+        let occurrence;
+        let icons;
+        let expand = |scope| Request::Text(Evaluation { localisation, content, scope, key, text });
+        let request = match scope {
+            OwnedScope::Country(slot) => expand(Scope::Country(*slot)),
+            OwnedScope::Tag(tag) => expand(Scope::Tag(tag)),
+            OwnedScope::Faction(faction) => expand(Scope::Faction(*faction)),
+            OwnedScope::Occurrence(held) => {
+                occurrence = occurrence_scopes(held);
+                expand(Scope::Occurrence(&occurrence))
+            }
+            OwnedScope::FocusIcon { tag, continuous } => {
+                icons = self.localised.focus_icons(key, *continuous)?;
+                Request::FocusIcon { localisation, content, tag, icons: &icons }
+            }
+        };
+        let mut needed = Vec::new();
+        if let Request::Text(evaluation) = request {
+            let (tables, probed) = executable_tables::scope(scripting.tables, || scoped::probe_unread(hour, evaluation));
+            if tables.is_empty() {
+                return probed;
+            }
+            needed = tables;
+        }
+        let slot = self.frames.lock().unwrap_or_else(PoisonError::into_inner).acquire(revision, hour);
+        let out = recording::run_inline(|| {
+            let mut held = slot.lock().unwrap_or_else(PoisonError::into_inner);
+            held.advance(&self.reader, &self.line, hour).map_err(|why| scoped::not_evaluated(key, &why))?;
+            expand_on(&self.reader, &self.line, &scripting, &mut held, request, (scope.clone(), key.clone(), text.clone()), &needed, Some(&self.learned_fields))
+        });
+        let mut guard = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.release_gen.load(Ordering::Acquire) != gen_before {
+            guard.clear();
+        } else {
+            guard.post_eval(&slot);
+        }
+        out
+    }
+}
+
+impl ScriptedSource for OnLine {
+    fn expand(&self, scope: dataset::Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String> {
+        if let Some(plain) = scoped::unscripted(key, text) {
+            return plain;
+        }
+        let owned = match scope {
+            dataset::Scope::Country(slot) => OwnedScope::Country(slot),
+            dataset::Scope::Tag(tag) => OwnedScope::Tag(tag.to_owned()),
+            dataset::Scope::Faction(faction) => OwnedScope::Faction(faction),
+            dataset::Scope::Occurrence(held) => OwnedScope::Occurrence(held.clone()),
+        };
+        self.resolve(owned, hour, key, text)
+    }
+
+    fn focus_icon(&self, tag: &str, hour: i32, token: &str, continuous: bool) -> Result<String, String> {
+        self.resolve(OwnedScope::FocusIcon { tag: tag.to_owned(), continuous }, hour, token, "")
     }
 
     fn cache_bytes(&self) -> usize {

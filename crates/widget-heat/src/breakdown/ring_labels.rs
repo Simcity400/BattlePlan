@@ -2,7 +2,7 @@ use scene_marks::{Point, Rect, ShapedText};
 use widget_core::{Art, paint};
 
 use super::layout::{self, BreakdownLayout, Cx, Entry, Ink, Mark, key, text_mark};
-use super::level::Shown;
+use super::level::{Piece, Shown};
 use super::ring::caption;
 
 pub(super) struct Slice<'a> {
@@ -60,17 +60,29 @@ fn measure<'a>(c: &Cx<'_, '_>, slice: Slice<'a>, width: f32) -> Option<Label<'a>
     if lines.is_empty() {
         return None;
     }
-    let name_w = lines.iter().map(|t| t.width).fold(0.0, f32::max) + prefix + cue;
+    let name_w = lines.iter().map(|t| t.width).fold(0.0, f32::max) + prefix;
     let share = layout::share_drawn(s).filter(|_| !slice.has_share).map(|t| cx.shape(&t, st.share_font, None));
-    let available = width - share.as_ref().map_or(0.0, |t| st.art_gap + t.width);
+    let available = width - cue - share.as_ref().map_or(0.0, |t| st.art_gap + t.width);
     let full = cx.fit_entire(&c.amount_in(s, false).drawn, number, available);
     let exact = full.is_some();
-    let amount = full.or_else(|| cx.fit_entire(&c.amount_in(s, true).drawn, number, width))?;
+    let amount = full.or_else(|| cx.fit_entire(&c.amount_in(s, true).drawn, number, width - cue))?;
     let share = share.filter(|_| amount.width <= available);
     let value_w = amount.width + share.as_ref().map_or(0.0, |t| st.art_gap + t.width);
     let step = cx.ty(title).line_height;
     let height = step * lines.len() as f32 + cx.ty(number).line_height;
-    Some(Label { slice, lines, step, art, amount, exact, share, width: name_w.max(value_w), height })
+    Some(Label { slice, lines, step, art, amount, exact, share, width: name_w.max(value_w) + cue, height })
+}
+
+pub(super) fn toggle(s: &Shown, rect: Rect, cue: f32, marks: &mut Vec<Mark>) {
+    let mut rect = rect;
+    if s.drills && cue > 0.0 {
+        let arrow = rect.with_x((rect.x1 - cue).max(rect.x0), rect.x1);
+        marks.push(Mark::Area { piece: s.piece.clone(), rect: arrow });
+        rect.x1 = arrow.x0;
+    }
+    let id = widget_core::model::RowKey::new(layout::piece_key(&s.piece));
+    marks.push(Mark::Area { piece: Piece::Legend(id.clone()), rect });
+    marks.push(Mark::Toggle { key: key("label toggle", &s.piece), rect, name: s.full.clone(), id: id.0, hidden: false });
 }
 
 fn paint_label(c: &Cx<'_, '_>, label: Label<'_>, rect: Rect, dial: Rect, marks: &mut Vec<Mark>) {
@@ -101,7 +113,7 @@ fn paint_label(c: &Cx<'_, '_>, label: Label<'_>, rect: Rect, dial: Rect, marks: 
     marks.push(Mark::Band { key: key("dot", p), rect: Rect::from_size(origin.x - half, origin.y - half, dot, dot), colour: pin, radius: half });
     marks.push(Mark::Line { key: key("leader", p), from: edge, to: joint, width, colour });
     marks.push(Mark::Line { key: key("elbow", p), from: joint, to: end, width, colour });
-    marks.push(Mark::Area { piece: p.clone(), rect });
+    toggle(s, rect, paint::drill_cue_width(cx), marks);
     let mut x = rect.x0;
     let mut y = rect.y0;
     if let Some((art, w, h)) = label.art {
@@ -110,17 +122,15 @@ fn paint_label(c: &Cx<'_, '_>, label: Label<'_>, rect: Rect, dial: Rect, marks: 
         x += w + st.art_gap;
     }
     let title = if hover { accent } else if label.slice.parent { ink.primary } else { ink.secondary };
-    let mut right = x;
     let last = label.lines.len() - 1;
     for (i, line) in label.lines.into_iter().enumerate() {
-        right = right.max(x + line.width);
         let id = if i == last { key("name", p) } else { key("name", p).child(i) };
         marks.push(text_mark(id, x, y, label.step, line, title));
         y += label.step;
     }
     if s.drills {
         let (cue, colour) = paint::drill_cue(cx);
-        marks.push(text_mark(key("drill", p), right + paint::drill_cue_width(cx) - cue.width, rect.y0, label.step, cue, colour));
+        marks.push(text_mark(key("drill", p), rect.x1 - cue.width, rect.y0, label.step, cue, colour));
     }
     let x = rect.x0 + label.amount.width + st.art_gap;
     let amount = key(if label.exact { "amount" } else { "compact" }, p);

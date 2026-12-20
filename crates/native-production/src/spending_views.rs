@@ -5,8 +5,9 @@ use dataset::rows::reason;
 use views::breakdown::{self, IC_DECIMALS, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
-use widget_models::breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, PATH, Who};
+use widget_models::breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailRow, DetailTable, Form, PATH, Who};
 use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::tooltip::Tone;
 use widget_data::{OptionHold, TextValue, Value};
 
 use crate::civilian_use::{self, CIVILIAN_USE};
@@ -25,22 +26,21 @@ pub const SCOPE: OptionSpec = OptionSpec {
     kind: OptionKind::Measure { choices: &[("all", "All"), ("land", "Land"), ("air", "Air")], default: "all" },
 };
 pub const COUNT_CONVERSIONS: OptionSpec = OptionSpec { name: "refits", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
-pub const USE_DECIMALS: OptionSpec = OptionSpec { name: IC_DECIMALS.name, label: "Decimals", kind: IC_DECIMALS.kind };
 pub const COUNT_REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refits", kind: OptionKind::Toggle { default: true } };
 
-pub(crate) const FACTORY_CHOOSE: &str = "Choose a country to see its military factory spending.";
+pub(crate) const FACTORY_CHOOSE: &str = "Choose a country to see its military factory IC.";
 pub(crate) const DOCKYARD_CHOOSE: &str = "Choose a country to see its dockyard spending.";
-pub(crate) const BUILDING_CHOOSE: &str = "Choose a country to see where its civilian factories go.";
+pub(crate) const BUILDING_CHOOSE: &str = "Choose a country to see its civilian factory IC.";
 const REPAIR_NONE: &str = "The recording holds no dockyard repairs for";
 
-pub const FACTORY_TITLE: &str = "Military Factory Spending";
+pub const FACTORY_TITLE: &str = "Military Factory IC";
 pub const DOCKYARD_TITLE: &str = "Dockyard Spending";
-pub const BUILDING_TITLE: &str = "Civilian Factory Use";
+pub const BUILDING_TITLE: &str = "Civilian Factory IC";
 
-const FACTORY: Look = Look::country(FACTORY_TITLE, "Used", FACTORY_CHOOSE, "The recording holds no military factory spending for").unit("IC");
+const FACTORY: Look = Look::country(FACTORY_TITLE, "Used", FACTORY_CHOOSE, "The recording holds no military factory IC for").unit("IC");
 const DOCKYARD: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, "The recording holds no dockyard spending for").unit("IC");
 const REPAIR: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, REPAIR_NONE).unit("IC");
-const BUILDING: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no civilian factory use for").unit("Factory-Days");
+const BUILDING: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no civilian factory IC for").unit("IC");
 const CONSTRUCTION_IC: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no construction spending for").unit("IC");
 
 pub(crate) const FACTORY_READS: &[Read] = &[
@@ -76,8 +76,7 @@ pub const REFITS: &str = "Refits";
 pub const REPAIRS_NAME: &str = "Repairs";
 pub const PURPOSE_NOT_RECORDED: &str = widget_data::missing::BLANK_VALUE;
 pub const OTHER_PURPOSES: &str = "Other Purposes";
-pub const CONVERTED_FROM: &str = "Converted From";
-pub const CONVERTED_FROM_WHY: &str = "The recording holds the design converted to, not the one converted from.";
+const CONVERTED_FROM_WHY: &str = "No source design for this conversion";
 pub const LINES_NOW: &str = "Lines Running Now";
 pub const PROJECTS: &str = "Projects";
 pub const CONSTRUCTION_IC_TITLE: &str = "Construction IC";
@@ -354,7 +353,7 @@ fn whole_of(parts: &[Part], read: &Parts) -> Value {
 struct LineRow {
     design: String,
     ty: String,
-    cells: Vec<DetailCell>,
+    row: DetailRow,
 }
 
 fn line_rows(beside: &Beside<'_>, owner: &str) -> Vec<LineRow> {
@@ -367,16 +366,24 @@ fn line_rows(beside: &Beside<'_>, owner: &str) -> Vec<LineRow> {
         .iter()
         .enumerate()
         .filter(|(_, r)| r.key.as_str().split_once('/').is_some_and(|(o, _)| o == owner))
-        .filter_map(|(i, _)| {
+        .filter_map(|(i, row)| {
             let design = text(i, name)?;
             let efficiency = match value(i, eff).measured() {
                 Some(f) => widget_data::Fixed::new(f.units(), f.scale().saturating_add(2)).map_or_else(|_| value(i, eff), Value::known),
                 None => value(i, eff),
             };
             Some(LineRow {
-                design: design.clone(),
+                design,
                 ty: text(i, ty).unwrap_or_default(),
-                cells: vec![t.cell(i, name).text().cloned().map_or(DetailCell::Text(TextValue::Known(widget_data::Text::new(design).expect("a name"))), DetailCell::Text), DetailCell::Of(value(i, active), value(i, requested)), DetailCell::Efficiency(efficiency), DetailCell::Figure(value(i, out))],
+                row: DetailRow {
+                    key: row.key.clone(),
+                    cells: vec![
+                        DetailCell::Text(t.cell(i, name).text()?.clone()),
+                        DetailCell::Of(value(i, active), value(i, requested)),
+                        DetailCell::Efficiency(efficiency),
+                        DetailCell::Figure(value(i, out)),
+                    ],
+                },
             })
         })
         .collect()
@@ -389,28 +396,19 @@ fn lines_detail(lines: &[LineRow], type_name: &str, designs: &[&Part], naval: bo
             *names.entry(n).or_default() += 1;
         }
     }
-    let rows: Vec<Vec<DetailCell>> = lines.iter().filter(|l| l.ty == type_name && names.get(&l.design) == Some(&1)).map(|l| l.cells.clone()).collect();
+    let rows: Vec<_> = lines.iter().filter(|l| l.ty == type_name && names.get(&l.design) == Some(&1)).map(|l| l.row.clone()).collect();
     if rows.is_empty() {
         return None;
     }
-    let head = |h: &str, end: bool| DetailColumn { head: h.into(), end, unit: None };
-    Some(Detail::Table(DetailTable { title: LINES_NOW.into(), columns: vec![head("Production Now", false), head(if naval { "Dockyards" } else { "Factories" }, true), head("Efficiency", true), head("Per Week", true)], rows, note: None, roomy: true }))
-}
-
-fn converted_from() -> Detail {
-    Detail::Table(DetailTable {
-        title: CONVERTED_FROM.into(),
-        columns: vec![DetailColumn { head: "".into(), end: false, unit: None }],
-        rows: vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(CONVERTED_FROM_WHY)))]],
-        note: None,
-        roomy: false,
-    })
+    let columns = [LINES_NOW, if naval { "Dockyards" } else { "Factories" }, "Efficiency", "Per Week"]
+        .into_iter().map(|head| DetailColumn { head: head.into(), unit: None }).collect();
+    Some(Detail::Table(DetailTable { title: LINES_NOW.into(), columns, rows }))
 }
 
 fn arrow(from: &TextValue, to: &TextValue) -> TextValue {
-    let f = from.text().map_or(widget_models::breakdown::MISSING, |t| t.as_str());
-    let t = to.text().map_or(widget_models::breakdown::MISSING, |t| t.as_str());
-    widget_data::Text::new(format!("{f} \u{2192} {t}")).map_or_else(|_| to.clone(), TextValue::Known)
+    let Some(source) = from.text() else { return to.clone() };
+    let Some(target) = to.text() else { return from.clone() };
+    widget_data::Text::new(format!("{} \u{2192} {}", source.as_str(), target.as_str())).map_or_else(|_| to.clone(), TextValue::Known)
 }
 
 pub(crate) struct Moves {
@@ -488,9 +486,6 @@ fn attach(parts: &mut [Part], prefix: &str, naval: bool, lines: &[LineRow], move
                         g.children = found.clone();
                     }
                     continue;
-                }
-                if g.key == Group::Converted.key() {
-                    out.push((Some(key.clone()), converted_from()));
                 }
                 if (g.key == Group::New.key() || g.key == Group::Converted.key())
                     && let Some(d) = &lines_here
@@ -585,9 +580,11 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
 
 struct Project {
     building: Option<String>,
-    repair: bool,
-    build: bool,
-    order: (i32, u64),
+    repair: Option<Value>,
+    build: Option<Value>,
+    started: i32,
+    born: i32,
+    id: u64,
     cells: Vec<DetailCell>,
 }
 
@@ -607,22 +604,19 @@ fn project_figure(cell: &Cell) -> Value {
     }
 }
 
-fn owner_slot(owner: &str) -> Option<i64> {
-    owner.split_once('#')?.1.split(['.', '@']).next()?.parse().ok()
-}
-
-fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>, String> {
+fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> Vec<Project> {
     let page = match views::series::log_window(beside, &LOG, hour) {
-        views::series::LogWindow::None => return Ok(Vec::new()),
-        views::series::LogWindow::Without(why) => return Err(why.to_string()),
+        views::series::LogWindow::None => return Vec::new(),
+        views::series::LogWindow::Without(why) => {
+            widget_data::missing::met_as(PROJECTS, why.as_str(), None, Some(hour));
+            return Vec::new();
+        }
         views::series::LogWindow::Page(page) => page,
     };
-    let slot = owner_slot(owner);
-    Ok(page
-        .rows
+    page.rows
         .iter()
         .map(|row| &row.occurrence)
-        .filter(|o| matches!(o.cells.get(log::COUNTRY), Some(Cell::Int(at)) if Some(*at) == slot))
+        .filter(|o| matches!(o.cells.get(log::COUNTRY), Some(Cell::Int(at)) if u64::try_from(*at) == Ok(slot)))
         .map(|o| {
             let cells = &o.cells;
             let started = match cells[log::DATE] {
@@ -630,29 +624,60 @@ fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>,
                 _ => o.born,
             };
             let status = project_text(&cells[log::STATUS]);
-            let word = status.text().map(|t| t.as_str().to_owned());
-            let repair = matches!(word.as_deref(), Some(log::REPAIRING | log::REPAIRED | log::REPAIRED_AND_BUILT));
-            let build = !matches!(word.as_deref(), Some(log::REPAIRING | log::REPAIRED));
+            let tone = match status.text().map(|s| s.as_str()) {
+                Some(log::BUILT | log::REPAIRED | log::REPAIRED_AND_BUILT | log::COMPLETED) => Tone::Positive,
+                Some(log::BUILDING_NOW | log::REPAIRING) => Tone::Accent,
+                Some(log::REMOVED | log::LEFT) => Tone::Muted,
+                _ => Tone::Default,
+            };
+            let work = match cells.get(log::WORK) {
+                Some(Cell::Key(key)) => key.as_str(),
+                _ => "",
+            };
             Project {
                 building: project_text(&cells[log::BUILDING]).text().map(|t| t.as_str().to_owned()),
-                repair,
-                build,
-                order: (started, o.id),
+                repair: matches!(work, log::REPAIR_WORK | log::BOTH_WORK).then(|| project_figure(&cells[log::REPAIR_OUTPUT])),
+                build: matches!(work, log::NEW_WORK | log::BOTH_WORK).then(|| project_figure(&cells[log::CONSTRUCTION_OUTPUT])),
+                started,
+                born: o.born,
+                id: o.id,
                 cells: vec![
                     DetailCell::Text(project_text(&cells[log::PLACE])),
                     DetailCell::Text(project_text(&cells[log::LEVELS])),
                     DetailCell::Figure(project_figure(&cells[log::FACTORIES])),
-                    DetailCell::Text(status),
+                    DetailCell::Status(status, tone),
                     DetailCell::Text(TextValue::Known(widget_data::Text::new(widget_data::date::format_day(started)).expect("a date"))),
                 ],
             }
         })
-        .collect())
+        .collect()
 }
 
-fn projects_detail(rows: Vec<Vec<DetailCell>>) -> Detail {
-    let head = |h: &str, end: bool| DetailColumn { head: h.into(), end, unit: None };
-    Detail::Table(DetailTable { title: PROJECTS.into(), columns: vec![head("Place", false), head("Levels", false), head("Factories", true), head("Status", false), head("Started", true)], rows, note: None, roomy: true })
+fn projects_detail(listed: &[Project], building: &str, repairs: bool) -> Option<Detail> {
+    let mut projects: Vec<_> = listed.iter()
+        .filter(|p| p.building.as_deref() == Some(building))
+        .filter_map(|p| {
+            let amount = if repairs { p.repair.as_ref() } else { p.build.as_ref() }?;
+            Some((p, amount))
+        })
+        .collect();
+    if projects.is_empty() {
+        return None;
+    }
+    projects.sort_by_key(|(p, amount)| std::cmp::Reverse((amount.measured(), p.started, p.id)));
+    let mut rows: Vec<_> = projects.into_iter().map(|(p, amount)| {
+        let mut cells = p.cells.clone();
+        cells.insert(1, DetailCell::Amount(amount.clone()));
+        DetailRow { key: RowKey::new(format!("{}-{}", p.born, p.id)), cells }
+    }).collect();
+    let mut columns: Vec<_> = ["Place", "IC", "Levels", "Factories", "Status", "Started"].into_iter().map(|head| DetailColumn { head: head.into(), unit: None }).collect();
+    if rows.iter().all(|r| matches!(r.cells.get(3), Some(DetailCell::Figure(v)) if v.is_absent())) {
+        columns.remove(3);
+        for row in &mut rows {
+            row.cells.remove(3);
+        }
+    }
+    Some(Detail::Table(DetailTable { title: PROJECTS.into(), columns, rows }))
 }
 
 fn text_cell(t: &widget_data::model::Table, row: usize, column: Option<usize>) -> Option<String> {
@@ -662,7 +687,7 @@ fn text_cell(t: &widget_data::model::Table, row: usize, column: Option<usize>) -
     }
 }
 
-fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<(Parts, String), views::Blocked> {
+fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<(Parts, u64), views::Blocked> {
     use dataset::parts::{NAME, PAINT, PARENT, PART};
     let t = &state.table;
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
@@ -674,9 +699,11 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     let (to, part, parent, name, paint) = (t.column(views::pairs::TO), t.column(PART.key), t.column(PARENT.key), t.column(NAME.key), t.column(PAINT.key));
     let rows: Vec<usize> = (0..t.len()).filter(|&i| to.and_then(|c| t.cell(i, c).value()).and_then(Value::measured).is_some_and(|v| v.trunc() == i128::from(slot))).collect();
     if rows.is_empty() {
-        return Err(views::not_recorded(format!("The recording holds no civilian factory use for {tag} at this hour")));
+        return Err(views::not_recorded(format!("The recording holds no civilian factory IC for {tag} at this hour")));
     }
-    let held = format!("{tag}#{slot}");
+    if t.column(civilian_use::IC).is_none() || t.column(&views::totals::banked(civilian_use::IC)).is_none() {
+        return Err(views::not_recorded("The recording holds no civilian factory IC at this hour"));
+    }
     let who = |row: usize| {
         let named = match name.map(|c| t.cell(row, c)) {
             Some(Cell::Text(text)) => text.clone(),
@@ -690,7 +717,7 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     let mut whole = Value::NotRecorded(reason("The recording holds no whole for this country at this hour."));
     let mut by_parent: BTreeMap<String, Vec<(String, Part)>> = BTreeMap::new();
     for &row in &rows {
-        let value = civilian_use::used_at(state, row, hour);
+        let value = views::totals::ic_at(state, row, civilian_use::IC, hour);
         match text_cell(t, row, part) {
             None => whole = value,
             Some(key) if !matches!(value, Value::Zero) => {
@@ -706,29 +733,31 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         level.into_iter().map(|(path, part)| { let children = nest(&path, by_parent); part.children(children) }).collect()
     }
     let parts = nest("", &mut by_parent);
-    let mut out = Parts::new(breakdown::decimals(options, &USE_DECIMALS), whole);
+    let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole);
     out.parts = parts;
-    Ok((out, held))
+    Ok((out, slot))
 }
 
-fn construction_ic(options: &Options, beside: &Beside<'_>) -> Detail {
-    let head = |h: &str, end: bool, unit: Option<&str>| DetailColumn { head: h.into(), end, unit: unit.map(Into::into) };
-    let rows: Vec<Vec<DetailCell>> = match beside.of(&CONSTRUCTION) {
-        Some(views::Side::Read(state)) => match breakdown::read(&CONSTRUCTION_IC, options, state) {
-            Ok(read) => read
-                .parts
-                .iter()
-                .flat_map(|work| {
-                    let work_name = work.who.name.clone();
-                    work.children.iter().map(move |ty| vec![DetailCell::Text(ty.who.name.clone()), DetailCell::Text(work_name.clone()), DetailCell::Figure(ty.value.clone())])
-                })
-                .collect(),
-            Err(why) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(&why.to_string())))]],
-        },
-        Some(views::Side::Without(why)) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(why)))]],
-        None => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason("This view reads no construction spending at this hour")))]],
+fn construction_ic(parts: &mut Parts, options: &Options, beside: &Beside<'_>) {
+    let position = parts.parts.iter().position(|part| part.key == civilian_use::CONSTRUCTION);
+    let spending = match beside.of(&CONSTRUCTION) {
+        Some(Side::Read(state)) => breakdown::read(&CONSTRUCTION_IC, options, state).ok(),
+        _ => None,
     };
-    Detail::Table(DetailTable { title: CONSTRUCTION_IC_TITLE.into(), columns: vec![head("Building", false, None), head("Work", false, None), head("Used", true, Some("IC"))], rows, note: None, roomy: true })
+    let Some(spent) = spending.filter(|s| s.whole.exact().is_some() || s.whole.measured().is_some_and(|v| !v.is_zero())) else {
+        if let Some(index) = position {
+            parts.parts[index].who = Who::named("Construction (Allocated)", Paint::Series(0));
+        }
+        return;
+    };
+    let construction = Part::new(civilian_use::CONSTRUCTION, Who::named("Construction", Paint::Series(0)), spent.whole)
+        .title(CONSTRUCTION_IC_TITLE)
+        .children(spent.parts);
+    match position {
+        Some(index) => parts.parts[index] = construction,
+        None => parts.parts.insert(0, construction),
+    }
+    parts.whole = Value::sum(parts.parts.iter().map(|part| &part.value)).unwrap_or_else(|_| Value::NotRecorded(reason("The parts could not be added.")));
 }
 
 pub const SPLIT_NOT_RECORDED: &str = "This recording holds no split of these factories by line: it was made before the recorder read them";
@@ -742,28 +771,20 @@ fn unsplit(parts: &mut [Part]) {
 }
 
 pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
-    let (mut parts, owner) = civilian_parts(options, state, beside, hour)?;
+    let (mut parts, slot) = civilian_parts(options, state, beside, hour)?;
+    construction_ic(&mut parts, options, beside);
     unsplit(&mut parts.parts);
-    let mut listed = projects(beside, &owner, hour);
-    if let Ok(listed) = &mut listed {
-        listed.sort_by(|a, b| b.order.cmp(&a.order));
-    }
+    let listed = projects(beside, slot, hour);
     let mut details = Vec::new();
     if let Some(construction) = parts.parts.iter_mut().find(|top| top.key == civilian_use::CONSTRUCTION) {
-        details.push((Some(construction.key.clone()), construction_ic(options, beside)));
         for work in &mut construction.children {
             let repairs = work.key == civilian_use::REPAIR;
             for ty in &mut work.children {
-                let type_name = name_text(ty);
-                if let Some(name) = &type_name {
-                    ty.title = Some(format!("{name} Construction"));
-                }
-                let rows: Vec<Vec<DetailCell>> = match &listed {
-                    Ok(listed) => listed.iter().filter(|p| p.building.is_some() && p.building == type_name && if repairs { p.repair } else { p.build }).map(|p| p.cells.clone()).collect(),
-                    Err(why) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(why)))]],
-                };
-                if !rows.is_empty() {
-                    details.push((Some(format!("{}{PATH}{}{PATH}{}", construction.key, work.key, ty.key)), projects_detail(rows)));
+                let Some(name) = name_text(ty) else { continue };
+                let purpose = if repairs { "Repairs" } else { "Construction" };
+                ty.title = Some(format!("{name} {purpose}"));
+                if let Some(detail) = projects_detail(&listed, &name, repairs) {
+                    details.push((Some(format!("{}{PATH}{}{PATH}{}", construction.key, work.key, ty.key)), detail));
                 }
             }
         }
@@ -804,7 +825,7 @@ const FACTORY_BASE: View = View {
 };
 
 pub static FACTORY_PARTS: View = FACTORY_BASE;
-pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
+pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
 pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
 
 const DOCKYARD_BASE: View = View {
@@ -820,7 +841,7 @@ const DOCKYARD_BASE: View = View {
 };
 
 pub static DOCKYARD_PARTS: View = DOCKYARD_BASE;
-pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
+pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
 pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
 
 const BUILDING_BASE: View = View {
@@ -830,11 +851,11 @@ const BUILDING_BASE: View = View {
     label: "Parts",
     family: Family::Breakdown,
     reads: BUILDING_READS,
-    options: &[COUNTRY, USE_DECIMALS, LABELS_ON_BAR],
+    options: &[COUNTRY, IC_DECIMALS, LABELS_ON_BAR],
     choose: Some(Choose { option: COUNTRY.name, prompt: BUILDING_CHOOSE }),
     program: Program::Breakdown(building_parts),
 };
 
 pub static BUILDING_PARTS: View = BUILDING_BASE;
-pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, USE_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
-pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, USE_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };
+pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
+pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };

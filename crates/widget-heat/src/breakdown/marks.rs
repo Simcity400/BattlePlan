@@ -103,6 +103,11 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
         out.node(Node::new(Key::of(("breakdown", "context")), Role::Label, *rect).name(name.clone()));
     }
     out.clock(model.hour);
+    let order: Vec<_> = l.picture.iter().filter_map(|mark| match mark {
+        Mark::Sector { key, .. } | Mark::Fill { key, .. } | Mark::Hatch { key, .. } => Some(*key),
+        _ => None,
+    }).collect();
+    out.partition(Key::of(order));
     let picture = Key::of(("breakdown", "picture slot"));
     if l.dial.is_some() {
         let source = state.path.last().map(|step| {

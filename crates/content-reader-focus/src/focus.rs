@@ -58,7 +58,7 @@ impl std::fmt::Display for Unknown<'_> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StaticIcon {
     Chosen(Option<Box<str>>),
-    TriggerDependent,
+    TriggerDependent(std::sync::Arc<crate::scripted_keys::ScriptedKey>),
     Error(Box<str>),
 }
 
@@ -121,7 +121,7 @@ impl Focuses {
                 }
             }) {
                 Ok(chosen) => StaticIcon::Chosen(chosen.map(Box::from)),
-                Err(why) if why.is_empty() => StaticIcon::TriggerDependent,
+                Err(why) if why.is_empty() => StaticIcon::TriggerDependent(def.icons.clone().into()),
                 Err(why) => StaticIcon::Error(why.into_boxed_str()),
             };
             entries.push((

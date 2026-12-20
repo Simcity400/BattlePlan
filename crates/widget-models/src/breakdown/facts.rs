@@ -24,7 +24,7 @@ pub fn share_text(share: f64) -> String {
 }
 
 pub fn share_caption(figure: &str, parent: Option<&str>) -> String {
-    format!("{figure} of {}", parent.unwrap_or("total"))
+    format!("{figure} of {}", parent.unwrap_or(TOTAL))
 }
 
 pub fn quantity_caption(count: &str, label: &str, per_unit: Option<&str>) -> String {

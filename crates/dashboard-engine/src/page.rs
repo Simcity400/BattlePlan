@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 use scene_marks::{Fades, Patch, Rect};
 use dataset::{Instance, Shape};
 use views::{Options, Scope, Side, View, ViewError, WindowSide};
-use widget_core::body::{Action, Retry};
+use widget_core::body::{Action, Pick, Retry};
 use widget_core::{Body, Ctx, Intent};
 
 use crate::cadence::Clock;
@@ -132,8 +132,18 @@ pub struct Page {
     analytics_updating: Option<(Option<String>, String)>,
 }
 
-fn host(placement: Placement, source: SourceId) -> Box<dyn Hosted> {
-    crate::hosted::make_host(placement, source)
+fn back_pick(placement: &Placement, previous: Option<&dyn Hosted>) -> Option<Pick> {
+    let pick = placement.options.back_pick()?;
+    if let Some(old) = previous
+        && std::ptr::eq(old.placement().view, placement.view)
+        && let Body::Blocked { ask, .. } = old.view().body()
+        && ask.rows.iter().any(|row| row.pick.option == pick.option)
+        && let Some(key) = old.placement().options.row(&pick.option)
+        && old.placement().options.same_but(&placement.options, &pick.option)
+    {
+        return Some(Pick::new(&pick.option, key, &pick.label));
+    }
+    Some(pick)
 }
 
 pub fn scope(view: &View, options: &Options, instance: &Instance, rect: Rect) -> Option<Scope> {
@@ -309,6 +319,7 @@ impl Page {
             let same = old.iter_mut().find(|w| w.as_ref().is_some_and(|(w, _)| w.placement().key == placement.key)).and_then(Option::take);
             let switched = |w: &Box<dyn Hosted>| w.placement().view.kind == placement.view.kind && w.placement().view.view != placement.view.view;
             let carried = same.as_ref().filter(|(w, _)| switched(w)).map(|(w, _)| w.drilling()).filter(|d| !d.is_rooted() && !d.steps.is_empty());
+            let back = back_pick(&placement, same.as_ref().map(|(w, _)| w.as_ref()));
             let kept = same.filter(|(w, _)| std::ptr::eq(w.placement().view, placement.view) && w.placement().options.same_but(&placement.options, widget_core::legend_toggle::OPTION));
             let (mut widget, time) = match kept {
                 Some((mut widget, time)) => {
@@ -330,7 +341,8 @@ impl Page {
                     let time = TimeBind::Follow;
                     let source = self.engine.source_bound(instance, scope, time);
                     let hidden = self.hidden.contains(&placement.key);
-                    let mut widget = host(placement, source);
+                    let mut widget = crate::hosted::make_host(placement, source);
+                    widget.view_mut().set_back_pick(back);
                     if let Some(drilling) = carried {
                         widget.set_drilling(drilling);
                     }
@@ -970,7 +982,7 @@ impl Page {
     }
 
     fn update_in_pool(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: &dyn Fn(usize) -> bool, out: &mut dyn FnMut(usize, Patch)) -> FrameStats {
-        let Ctx { tokens, styles, revision, withheld, header_measure, country_history, collected, family, names, .. } = *cx;
+        let Ctx { tokens, styles, revision, withheld, header_measure, footer, country_history, collected, family, names, .. } = *cx;
         let look = cx.text.look;
         let Pool { text, art } = pool;
         let check_cx = Ctx { art, ..*cx };
@@ -980,7 +992,7 @@ impl Page {
         self.update_with(&check_cx, motion, dt, admit, out, |mut tasks, due, _| {
             let room = if playing { budget } else { u64::MAX };
             let run_one = |task: Task<'_>| {
-                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, header_measure, country_history, collected, family, names };
+                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, header_measure, footer, country_history, collected, family, names };
                 task.widget.set_room(room);
                 let fades = if task.snap { Fades::NONE } else { fades };
                 if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }

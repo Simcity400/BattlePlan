@@ -21,6 +21,7 @@ pub struct Item {
     pub flag: Option<Art>,
     pub tag: Option<Arc<str>>,
     pub country: Option<Arc<str>>,
+    pub detail: Option<widget_models::table::Detail>,
     pub present: bool,
 }
 
@@ -274,7 +275,14 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
     for (i, item) in sheet.items.iter().enumerate() {
         let label = if item.present { text(&item.name) } else { NOT_AT_THIS_DATE.to_owned() };
         let widest = lines.iter().map(|(_, line)| printed(&line.figures[i], &line.stat.shown())).max_by_key(|text| text.chars().count()).unwrap_or_default();
-        let subject = Subject { art: item.art.clone().filter(|_| item.present), flag: item.flag.clone(), sub: item.country.clone(), short: None, mark: (Some(i) == baseline && present.len() > 1).then(|| Arc::from(BASELINE)) };
+        let subject = Subject {
+            art: item.art.clone().filter(|_| item.present),
+            flag: item.flag.clone(),
+            sub: item.country.clone(),
+            short: item.tag.clone(),
+            mark: (Some(i) == baseline && present.len() > 1).then(|| Arc::from(BASELINE)),
+            detail: item.detail.clone(),
+        };
         let column = b.figure(&item.key, &label, Format::Amount).subject(subject).unsortable().grow().widest(&[&widest, &label]);
         columns.push(if bars { column.bars() } else { column }.id());
     }

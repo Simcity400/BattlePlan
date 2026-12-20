@@ -5,6 +5,91 @@ use content_reader_parser::parser::c_string;
 use replay_data::rows::LexicalTokenRow;
 use viewer_native_gui::native_gui::{self, Assets, lifecycle::Instance};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct DesignButtons {
+    pub draft: bool,
+    pub edited: bool,
+    pub choosing: bool,
+}
+
+impl DesignButtons {
+    fn actions(self) -> [(&'static str, &'static str, bool); 3] {
+        use viewer_window_host::facts::{DUPLICATE_DESIGN, RESET_DESIGN, SAVE_DESIGN};
+        [
+            ("duplicate_button", DUPLICATE_DESIGN, !self.draft && !self.choosing),
+            ("reset_button", RESET_DESIGN, self.draft || self.edited),
+            ("save_button", SAVE_DESIGN, self.draft && !self.choosing),
+        ]
+    }
+
+    pub fn configure(self, root: &Element, instance: &mut Instance, tips: &mut std::collections::BTreeMap<String, viewer_window_host::GameWindowTooltip>) {
+        for (name, _, enabled) in self.actions() {
+            if !enabled {
+                disable_by_name(instance, root, name);
+            }
+            if let Some(button) = find_direct(root, name) {
+                let (title, body) = match name {
+                    "duplicate_button" => ("Duplicate", Some("Create a custom draft from this design.")),
+                    "reset_button" => ("Reset", Some("Discard the current edits.")),
+                    _ if !self.draft => ("Save as a new custom design", Some("Duplicate this design first.")),
+                    _ => ("Save as a new custom design", None),
+                };
+                tips.insert(button.path.clone(), viewer_window_host::GameWindowTooltip {
+                    title: title.to_owned(), body: body.map(str::to_owned), detail: None, missing: Vec::new(),
+                });
+            }
+        }
+    }
+
+    pub fn name_field(self, root: &Element, layout: &native_gui::Layout, plan: &mut viewer_window_host::ComposedPlan, path: &str, name: String) {
+        if !self.draft || self.choosing {
+            return;
+        }
+        let Some(element) = find_direct(root, path) else { return };
+        let Fields::EditBox(field) = &element.fields else { return };
+        let parent = path.rsplit_once('/').map_or(Some(root), |(path, _)| find_direct(root, path));
+        let Some(parent) = parent else { return };
+        let holder = |at: &Element| viewer_window_host::container_holder(layout, &at.path);
+        let Some(panel) = holder(parent).or_else(|| match &parent.fields {
+            Fields::DropDown(drop) => holder(&drop.inner),
+            _ => None,
+        }) else { return };
+        let [x, y] = field.position();
+        let [w, h] = field.size();
+        plan.extra_regions.push(viewer_window_host::GameWindowRegion {
+            label: Some(name),
+            path: element.path.clone(),
+            rect: [panel.origin[0] + x as f32, panel.origin[1] + y as f32, w as f32, h as f32],
+            clip: None,
+            disabled: false,
+            close: false,
+            passthrough: false,
+            view: Some(viewer_window_host::facts::RENAME_DESIGN.to_owned()),
+            preview: None,
+            modified_views: Vec::new(),
+            tooltip: None,
+            alpha_mask: None,
+            scroll: None,
+        });
+    }
+
+    pub fn link(self, root: &Element, plan: &mut viewer_window_host::ComposedPlan) {
+        plan.design_edited = self.edited;
+        plan.needs_design_button = !self.choosing && find_direct(root, if self.draft { "reset_button" } else { "duplicate_button" }).is_none();
+        for (name, action, enabled) in self.actions() {
+            if enabled && let Some(element) = find_direct(root, name) {
+                plan.view_links.insert(element.path.clone(), action.to_owned());
+                let label = match name {
+                    "duplicate_button" => "Duplicate",
+                    "reset_button" => "Reset",
+                    _ => "Save as a new custom design",
+                };
+                plan.view_labels.insert(element.path.clone(), label.to_owned());
+            }
+        }
+    }
+}
+
 fn find_child<'a>(parent: &'a Element, segment: &str) -> Option<&'a Element> {
     if let Some(found) = parent
         .children

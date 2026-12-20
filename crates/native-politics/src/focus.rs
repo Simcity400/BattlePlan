@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::definitions::{Definitions, NOT_OPENED};
+use dataset::definitions::{Definitions, FocusIcon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
@@ -36,7 +36,7 @@ pub static FOCUS: Descriptor = Descriptor {
         ColumnSpec::new("paused", CellKind::Value, "1 where the focus in progress is paused, else 0; empty on a completed focus").label("Paused"),
         ColumnSpec::new("completed", CellKind::Value, "The game hour a completed focus was first seen in the completed list after the list was read at the hour before: the hour by which it was completed, kept across gaps and carried across loads; for a focus already complete when the branch's focuses were first read, at the campaign's start or later, that first hour, as of which it is shown; not recorded naming why when its completion was not seen").label("Completed"),
         ColumnSpec::new("listed", CellKind::Value, "On /current, the number of completed focuses; not recorded naming why where the completed list was not recorded whole, and then no /done rows are given").label("Completed Focuses"),
-        ColumnSpec::new("duration", CellKind::Value, "Duration of the national focus in progress in days from the recording's own focus cost and defines; not recorded naming why where absent; empty on a completed, continuous or empty focus").label("Duration").unit("Days").decimals(5),
+        ColumnSpec::new("duration", CellKind::Value, "Progress target in days from the recording's focus cost and defines. With no focus selected this is the maximum progress saved for the next focus. Empty on completed and continuous focuses.").label("Duration").unit("Days").decimals(5),
         ColumnSpec::new("gain", CellKind::Value, "Observed daily progress gain of the focus in progress in days from its last contiguous positive progress step, or zero once its progress has stood still through a whole day; not recorded naming why before the first step; empty on a completed, continuous or empty focus").label("Daily Gain").unit("Days").decimals(5),
         ColumnSpec::new("art", CellKind::Art, "The focus's sprite from the recording's own content; empty where no sprite is declared").label("Icon"),
     ],
@@ -147,14 +147,23 @@ fn focus_look_with_key(names: &Names, definitions: &Definitions, held: (&Scripte
                 Some(tag) => names.text_in(&details.name_key, scripted, Scope::Tag(tag), hour),
                 None => names.text(&details.name_key),
             };
-            let scripted = names.is_scripted(&details.name_key);
             let short = name.text().map(|t| t.as_str()).unwrap_or(token);
+            let sprite = |key: &str| dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite(key, short));
+            let dynamic = matches!(details.icon, Ok(FocusIcon::Scripted { .. }));
             let art = match details.icon {
-                Ok(Some(sprite)) => Some(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite(&sprite, short))),
-                Ok(None) => Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, short)),
-                Err(why) => Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why)),
+                Ok(FocusIcon::Sprite(key)) => sprite(&key),
+                Ok(FocusIcon::Scripted { fallback }) => {
+                    let chosen = tag.ok_or_else(|| format!("No country for focus {token}"))
+                        .and_then(|tag| scripted.focus_icon(tag, hour, token, continuous));
+                    match chosen {
+                        Ok(key) => sprite(&key),
+                        Err(why) => dataset::art::unknown(fallback.as_deref().unwrap_or(dataset::art::GOAL_UNKNOWN), short, &why),
+                    }
+                }
+                Err(why) => dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why),
             };
-            (FocusLook { name, scripted, duration: details.duration_fixed5, art }, Some(details.name_key))
+            let scripted = dynamic || names.is_scripted(&details.name_key);
+            (FocusLook { name, scripted, duration: details.duration_fixed5, art: Some(art) }, (!dynamic).then_some(details.name_key))
         }
         Ok(None) => (FocusLook { name: names.text(token), scripted: false, duration: Ok(None), art: Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, token)) }, None),
         Err(why) if !continuous && why == NOT_OPENED => {
@@ -213,7 +222,7 @@ pub fn resolve_focus(facts: &Facts, key: &NameKey, asked: i32) -> Option<(Vec<Ce
             }
             Some((vec![Cell::Text(look.name), art], look.scripted))
         }
-        [NameKey::Code(NONE_KEY)] => Some((vec![Cell::Text(TextValue::NotApplicable(reason(NONE_IN_PROGRESS))), Cell::Empty], false)),
+        [NameKey::Code(NONE_KEY)] => Some((vec![Cell::Text(TextValue::NotApplicable(reason(NONE_IN_PROGRESS))), Cell::Empty, saved_limit(&facts.definitions)], false)),
         [NameKey::Code(UNREAD_KEY)] => Some((vec![Cell::Text(TextValue::NotRecorded(reason(UNREAD))), Cell::Empty], false)),
         _ => None,
     }
@@ -291,6 +300,11 @@ fn fixed5(raw: Option<i64>, why: &str) -> Cell {
         Some(Ok(days)) => Value::known(days),
         _ => Value::NotRecorded(reason(why)),
     })
+}
+
+fn saved_limit(definitions: &Definitions) -> Cell {
+    let limit = definitions.define_fixed5("NFocus", "MAX_SAVED_FOCUS_PROGRESS");
+    duration_cell(&limit.map(Some))
 }
 
 fn duration_cell(duration: &Result<Option<i64>, String>) -> Cell {
@@ -567,7 +581,7 @@ impl Focuses {
                     let look = self.details(token, true, tag);
                     (look.name, CONTINUOUS, Cell::Empty, Cell::Empty, look.art.map_or(Cell::Empty, Cell::Art), focus_key(token, true, tag))
                 }
-                (Some(None), Some(None)) => (TextValue::NotApplicable(reason(NONE_IN_PROGRESS)), CURRENT, Cell::Empty, Cell::Empty, Cell::Empty, NameKey::Code(NONE_KEY)),
+                (Some(None), Some(None)) => (TextValue::NotApplicable(reason(NONE_IN_PROGRESS)), CURRENT, saved_limit(&self.definitions), Cell::Empty, Cell::Empty, NameKey::Code(NONE_KEY)),
                 _ => (TextValue::NotRecorded(reason(UNREAD)), CURRENT, Cell::Empty, Cell::Empty, Cell::Empty, NameKey::Code(UNREAD_KEY)),
             };
             let cells = vec![

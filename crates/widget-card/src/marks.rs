@@ -1,4 +1,4 @@
-use scene_marks::{AreaPaint, ClipId, Color, Key, Node, Point, Rect, RectStyle, Role};
+use scene_marks::{AreaPaint, ClipId, Color, Key, Node, Rect, RectStyle, Role};
 use widget_core::art::art;
 use widget_core::ctx::Ctx;
 use widget_core::out::{Eased, Moving, Out, Slide};
@@ -118,7 +118,7 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
     let inset = cx.hairline();
     out.members(model.rows.rows().iter().map(|r| Ids::row(&r.key).slot));
     for p in &l.visible {
-        let _ = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.slot.top), offset: Point::new(0.0, offset), enter: None, leave: None, opacity: 1.0 });
+        let _ = out.slide(Slide::row(p.ids.slot, p.slot.top, offset));
         out.group(p.ids.group, p.stamp, |out| {
             let row = Rect::new(p.slot.x0, 0.0, p.slot.x1, p.slot.height);
             if p.hovered && !p.focused {
@@ -127,6 +127,21 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             }
             if p.focused {
                 focus_ring(out, p.ids.marks.child("focus"), row, cx);
+            }
+            if p.index == 0 && let Some(placeholder) = &model.spec.0.lead_placeholder {
+                for mark in &p.marks {
+                    let Mark::Art { rect, art: picture, radius } = mark else { continue };
+                    if picture.is_flag() || picture.handle == placeholder.handle {
+                        continue;
+                    }
+                    let size = widget_core::art::pixels(*rect);
+                    if cx.art.sprite(&placeholder.handle, size).is_none() {
+                        out.want_art(&placeholder.handle, size);
+                    } else if cx.art.sprite(&picture.handle, size).is_none() && cx.art.shown(&placeholder.handle) {
+                        art(out, p.ids.marks.child("placeholder"), *rect, placeholder, *radius, cx);
+                    }
+                    break;
+                }
             }
             emit(out, p.ids.marks, &p.marks, p.ids.slot, cx);
             let s = &p.spoken;

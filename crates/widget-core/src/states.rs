@@ -1,3 +1,6 @@
+mod picker;
+pub(crate) use picker::Picker;
+
 use std::hash::Hash;
 use std::sync::Arc;
 

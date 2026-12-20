@@ -215,6 +215,8 @@ impl Occurrence {
 pub trait ScriptedSource: Send + Sync {
     fn expand(&self, scope: Scope<'_>, hour: i32, key: &str, text: &str) -> Result<String, String>;
 
+    fn focus_icon(&self, tag: &str, hour: i32, token: &str, continuous: bool) -> Result<String, String>;
+
     fn cache_bytes(&self) -> usize {
         0
     }
@@ -258,6 +260,10 @@ impl Scripted {
             Ok(source) => source.expand(scope, hour, key, text),
             Err(why) => Err(format!("localisation {key}: {why}")),
         }
+    }
+
+    pub fn focus_icon(&self, tag: &str, hour: i32, token: &str, continuous: bool) -> Result<String, String> {
+        self.0.as_ref().map_err(|why| why.to_string())?.focus_icon(tag, hour, token, continuous)
     }
 
     pub fn cache_bytes(&self) -> usize {

@@ -236,6 +236,7 @@ const UNPLACED_WHY: &str = "Some factory readings could not be placed on a count
 
 const NOT_READ: &str = "A count this figure is made from was not recorded at this hour";
 
+pub mod output;
 pub mod rule;
 pub(crate) use rule::Unknown as Missing;
 

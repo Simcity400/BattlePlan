@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::definitions::Definitions;
+use dataset::factories::output::{CivilianSpeed, Output, civilian_output};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts::{NAME, PAINT, PARENT, PART};
@@ -18,13 +19,14 @@ use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use crate::spending::stirred;
 
 pub const FACTORIES: &str = "factories";
+pub const IC: &str = "ic";
 const NAMED: [&str; 4] = [PART.key, PARENT.key, NAME.key, PAINT.key];
 const SCALE: u8 = 5;
 const ONE: i64 = 100_000;
 
 pub static CIVILIAN_USE: Descriptor = Descriptor {
     name: "production.civilian-use",
-    version: 3,
+    version: 4,
     title: "Civilian factory use",
     shape: Shape::Table,
     key: "?>slot>part: the holder slot of the country whose civilian factories are in use, and the part, 0 for the country's whole",
@@ -35,26 +37,30 @@ pub static CIVILIAN_USE: Descriptor = Descriptor {
         PARENT,
         NAME,
         PAINT,
-        ColumnSpec::new(SINCE, CellKind::Value, "The hour the part's factories last changed; the total below is counted up to it").label("Since"),
+        ColumnSpec::new(SINCE, CellKind::Value, "The hour the factory count or output rate last changed. Both totals count up to this hour").label("Since"),
         ColumnSpec::new(FACTORIES, CellKind::Value, "Civilian factories in the part since that hour, as the game's own In Use breakdown of the civilian factory tooltip gives them: construction, consumer goods, market contracts, national projects, licence imports, trade imports and factories given to the overlord or to other countries; construction split by the factories the game assigns to each construction line, national projects by the game's own civilian_factory_use sources").label("Factories").unit("Factories").decimals(SCALE),
+        ColumnSpec::new(IC, CellKind::Value, "Civilian factory capacity assigned to this use per day at this hour's power and output, before project-specific modifiers").label("IC Per Day").unit("IC").decimals(SCALE),
         ColumnSpec::new("banked:factories", CellKind::Value, "Civilian factory hours from the branch's first hour up to the since hour, across loads, in hundred-thousandths of a factory (each hour adds the part's factories); at least, naming why, after a gap, a load that missed hours or an hour whose factories were not recorded").label("Used").unit("Factory-Days"),
+        ColumnSpec::new("banked:ic", CellKind::Value, "Allocated civilian IC up to the since hour, in 24ths of a hundred-thousandth of IC, before project-specific modifiers").label("Allocated IC").unit("IC"),
     ],
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The sums run from the branch's first hour, across loads; an hour CountryFactories or the tag holders refuse, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why. A recording made before the civilian factory sinks were read holds no construction or national project split: those parts are absent there. A construction or national project split the game does not give, or the recording could not read, is one part named with the reason",
+    missing: "The sums run from the branch's first hour, across loads; an hour CountryFactories or the tag holders refuse, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why. Hours without power or output data leave the allocated IC at least what was counted. A recording made before the civilian factory sinks were read holds no construction or national project split: those parts are absent there. A construction or national project split the game does not give, or the recording could not read, is one part named with the reason",
 };
 
 const FIELDS: [&str; 9] = ["civilian_used", "consumer_goods", "contract_payments", "special_projects", "license_imports", "trade_imports", "civilian_to_overlord", "civilian_to_others", "civilian_unavailable"];
 const UNAVAILABLE: usize = 8;
-const INPUTS: [Input; 4] = [
+const INPUTS: [Input; 5] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::CountryFactories, columns: &["civilian_used", "consumer_goods", "contract_payments", "special_projects", "license_imports", "trade_imports", "civilian_to_overlord", "civilian_to_others", "civilian_unavailable", "sinks"], keyed: false },
     Input { table: TableId::LexicalTokens, columns: &["literal"], keyed: true },
+    Input { table: TableId::CountryProductionModifiers, columns: &["power_raw", "trees"], keyed: true },
 ];
 const FACTORY_INPUT: usize = 2;
 const LEXICAL: usize = 3;
+const MODIFIERS: usize = 4;
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &CIVILIAN_USE,
@@ -62,7 +68,7 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(Totals::new(Box::new(CivilianUse::new(facts)), Spec { measured: |key| key == FACTORIES, named: &NAMED, descriptor: &CIVILIAN_USE, gap: recording_line::GAP }), facts, DATASET.inputs),
+    open: |_, facts| fold::lent(Totals::new(Box::new(CivilianUse::new(facts)), Spec { measured: |key| matches!(key, FACTORIES | IC), named: &NAMED, descriptor: &CIVILIAN_USE, gap: recording_line::GAP }).independent_rates(), facts, DATASET.inputs),
 };
 
 pub const CONSTRUCTION: &str = "construction";
@@ -168,6 +174,9 @@ pub struct CivilianUse {
     fields: [usize; 9],
     sinks: usize,
     literal: usize,
+    speed: Result<CivilianSpeed, Arc<str>>,
+    output_fields: (usize, usize),
+    modifiers_complete: bool,
     readings: HashMap<u32, Reading>,
     emitted: HashMap<u32, Vec<Id>>,
     shown: Shown<Id>,
@@ -180,6 +189,7 @@ fn columns() -> Vec<Column> {
     let mut columns = vec![Column::new(FROM, "From").format(Format::Integer), Column::new(TO, "Country").format(Format::Integer)];
     columns.extend(NAMED.iter().map(|key| Column::new(*key, *key)));
     columns.push(Column::new(FACTORIES, "Factories").format(Format::Number(NumberFormat::new(SCALE))));
+    columns.push(Column::new(IC, "IC Per Day").format(Format::Number(NumberFormat::new(SCALE))));
     columns
 }
 
@@ -188,6 +198,14 @@ fn factories(raw: i64) -> Value {
         return Value::Zero;
     }
     Fixed::new(i128::from(raw), SCALE).map_or_else(|_| Value::NotRecorded(reason("The factory count is out of range")), Value::known)
+}
+
+fn allocated_ic(factories: &Value, output: &Output) -> Value {
+    let Some(count) = factories.measured().filter(|v| !v.is_zero()) else { return factories.clone() };
+    match output {
+        Ok(rate) => crate::tree::ic(count.units() * i128::from(*rate) / 10_i128.pow(u32::from(count.scale()))),
+        Err(why) => Value::NotRecorded(reason(why)),
+    }
 }
 
 fn text(name: &str) -> TextValue {
@@ -210,6 +228,9 @@ impl CivilianUse {
             fields: FIELDS.map(|field| fold::column(TableId::CountryFactories, field)),
             sinks: fold::column(TableId::CountryFactories, "sinks"),
             literal: fold::column(TableId::LexicalTokens, "literal"),
+            speed: CivilianSpeed::read(&facts.definitions).map_err(Arc::from),
+            output_fields: (fold::column(TableId::CountryProductionModifiers, "power_raw"), fold::column(TableId::CountryProductionModifiers, "trees")),
+            modifiers_complete: false,
             readings: HashMap::new(),
             emitted: HashMap::new(),
             shown: Shown::new(columns()),
@@ -345,16 +366,25 @@ impl CivilianUse {
         }
     }
 
-    fn emit_slot(&mut self, slot: u32, holders: &fold::Holders, lexical: &In<'_>) {
+    fn output(&self, mods: &In<'_>, id: u32) -> Output {
+        if !mods.complete() {
+            return Err(Arc::from(mods.refusal()));
+        }
+        let row = mods.find(u128::from(id)).ok_or_else(|| Arc::<str>::from("No production modifiers for this country at this hour"))?;
+        civilian_output(&self.speed, mods, row, self.output_fields, "country")
+    }
+
+    fn emit_slot(&mut self, slot: u32, holders: &fold::Holders, lexical: &In<'_>, mods: &In<'_>) {
         let old = self.emitted.remove(&slot).unwrap_or_default();
-        let reading = holders.holding().ids_of_slot(slot).find_map(|id| self.readings.get(&id));
-        let (Some(reading), Some(_)) = (reading, holders.country(slot)) else {
+        let reading = holders.holding().ids_of_slot(slot).find_map(|id| self.readings.get(&id).map(|reading| (id, reading)));
+        let (Some((id, reading)), Some(_)) = (reading, holders.country(slot)) else {
             self.pruned |= !old.is_empty();
             for id in old {
                 self.shown.remove(id);
             }
             return;
         };
+        let output = self.output(mods, id);
         let rows = self.rows(reading, lexical);
         let mut ids = Vec::with_capacity(rows.len());
         for row in rows {
@@ -365,6 +395,7 @@ impl CivilianUse {
                 self.keyed.set(&row_key, key.clone());
             }
             let opt = |text: Option<String>| text.map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(Text::new(t.as_str()).expect("a part key is never blank"))));
+            let ic = allocated_ic(&row.rate, &output);
             let cells = vec![
                 Cell::Empty,
                 Cell::Value(Value::known(Fixed::from(i64::from(slot)))),
@@ -373,6 +404,7 @@ impl CivilianUse {
                 name,
                 paint,
                 Cell::Value(row.rate),
+                Cell::Value(ic),
             ];
             self.shown.set(id, row_key, cells);
             ids.push(id);
@@ -441,12 +473,20 @@ impl Fold for CivilianUse {
                 }
             }
         }
+        let mods = at.input(MODIFIERS);
+        all |= mods.whole || mods.moved || self.modifiers_complete != mods.complete();
+        self.modifiers_complete = mods.complete();
+        if !all && !mods.quiet() {
+            for (_, key) in mods.touched().into_iter().chain(mods.deleted().iter().copied()) {
+                touched.extend(holding.slots_of_id(key as u32));
+            }
+        }
         if all {
             touched.extend(self.emitted.keys().copied());
             touched.extend(self.readings.keys().flat_map(|&id| holding.slots_of_id(id)));
         }
         for slot in touched {
-            self.emit_slot(slot, held, &lexical);
+            self.emit_slot(slot, held, &lexical, &mods);
         }
         self.shown.populate(Population::default());
     }

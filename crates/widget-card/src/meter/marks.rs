@@ -36,7 +36,7 @@ pub fn marks(model: &MeterModel, l: &MeterLayout, _state: &MeterState, cx: &Ctx<
     let divide = model.spec.0.height != Height::Compact;
     out.members(model.rows.rows().iter().map(|r| Ids::of(&r.key).slot));
     for p in &l.visible {
-        let slot = out.slide(Slide { key: p.ids.slot, at: Point::new(0.0, p.top), offset: Point::new(0.0, offset), enter: None, leave: None, opacity: 1.0 });
+        let slot = out.slide(Slide::row(p.ids.slot, p.top, offset));
         out.b.set_slot(slot);
         out.group(p.ids.group, p.stamp, |out| {
             let row = p.target(l.lane);

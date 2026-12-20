@@ -259,7 +259,7 @@ fn drawn(l: &ChartLayout, t: &ChartTarget) -> bool {
         ChartTarget::Legend(k) => legend(t) || l.panels.as_ref().is_some_and(|p| p.entries.iter().any(|e| e.id.as_deref() == Some(k.as_str()))),
         ChartTarget::LegendMore | ChartTarget::Unread => legend(t),
         ChartTarget::LabelMore => l.label_more.is_some(),
-        ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k),
+        ChartTarget::Label(k) => l.labels.iter().any(|e| &e.key == k || e.with.contains(k)),
         ChartTarget::Marker(k) => l.markers.iter().any(|m| &m.key == k),
         ChartTarget::MarkerGap(k) => l.marker_gaps.iter().any(|g| &g.key == k),
         ChartTarget::Gap(k) => l.gaps.iter().any(|g| &g.key == k),
@@ -310,7 +310,7 @@ fn tidied(model: &TimeChartModel, state: &ChartState) -> Option<ChartState> {
     });
     let zoom = state.zoom.map(|z| rebased(z, first, last));
     let drill = state.drill.filter(|year| model.spec().months.is_some_and(|m| m.yearly) && years_of(model).contains(year)).or(state.root);
-    let same = hover == state.hover && pointer == (state.pointer_x, state.pointer_y) && cursor == state.cursor && drag == state.drag && zoom == state.zoom && !gone(&state.line) && !gone(&state.focus) && drill == state.drill;
+    let same = hover == state.hover && pointer == (state.pointer_x, state.pointer_y) && cursor == state.cursor && drag == state.drag && zoom == state.zoom && !gone(&state.line) && drill == state.drill;
     (!same).then(|| ChartState {
         hover,
         pointer_x: pointer.0,
@@ -319,7 +319,6 @@ fn tidied(model: &TimeChartModel, state: &ChartState) -> Option<ChartState> {
         drag,
         zoom,
         line: state.line.clone().filter(|_| !gone(&state.line)),
-        focus: state.focus.clone().filter(|_| !gone(&state.focus)),
         drill,
         ..state.clone()
     })
@@ -408,10 +407,7 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
             let pressed = s.drag.take().and_then(|d| d.pressed);
             match over.as_ref().map(|h| &h.target) {
                 Some(ChartTarget::LegendMore) => s.legend_open = !s.legend_open,
-                Some(ChartTarget::Legend(k)) => intents.push(widget_core::legend_toggle::intent(&model.spec().hidden, k.as_str())),
-                Some(ChartTarget::Label(k)) => {
-                    s.focus = if s.focus.as_ref() == Some(k) { None } else { Some(k.clone()) };
-                }
+                Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) => intents.push(widget_core::legend_toggle::intent(&model.spec().hidden, k.as_str())),
                 Some(ChartTarget::Plot | ChartTarget::Gap(_)) => {
                     if let Some(hour) = pressed {
                         intents.extend(activate_hour(model, l, &mut s, hour));
@@ -476,7 +472,6 @@ pub fn reduce(model: &TimeChartModel, l: &ChartLayout, state: &ChartState, input
                 Nav::Escape => {
                     s.cursor = None;
                     s.line = None;
-                    s.focus = None;
                     s.zoom = None;
                 }
                 _ => {}

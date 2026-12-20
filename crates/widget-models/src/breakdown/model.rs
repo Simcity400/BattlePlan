@@ -43,6 +43,8 @@ pub struct Outside {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DetailCell {
     Text(TextValue),
+    Status(TextValue, widget_data::tooltip::Tone),
+    Amount(Value),
     Figure(Value),
     Of(Value, Value),
     Efficiency(Value),
@@ -51,17 +53,20 @@ pub enum DetailCell {
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailColumn {
     pub head: Arc<str>,
-    pub end: bool,
     pub unit: Option<Arc<str>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetailRow {
+    pub key: RowKey,
+    pub cells: Vec<DetailCell>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetailTable {
     pub title: Arc<str>,
     pub columns: Vec<DetailColumn>,
-    pub rows: Vec<Vec<DetailCell>>,
-    pub note: Option<Arc<str>>,
-    pub roomy: bool,
+    pub rows: Vec<DetailRow>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

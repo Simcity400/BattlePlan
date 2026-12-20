@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use dataset::designs::{self, Designs};
+use dataset::factories::output::{CivilianSpeed, Output, civilian_output};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
@@ -12,7 +13,6 @@ use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Text, TextValue, Value};
 
 use crate::lend_lease_balance::slot_of;
-use crate::trade::{CivilianSpeed, Output, civilian_output};
 
 pub const COL_DESIGN: &str = "design";
 pub const COL_ART: &str = "art";

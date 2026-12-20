@@ -617,6 +617,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
         printed.clone_from(&p.drawn);
         let top = slot.height - st.lead_pad_bottom - band;
         let span = (slot.x0, slot.x1);
+        let later = later.filter(|next| next.name == m.name);
         let mut row = place(m, later, span, &{ let centre = top + f32::midpoint(band, 0.0); Columns { height: centre + centre, open: geo.notes, ..columns(0.0, 0.0, 0.0) } }, meter_spec, cx);
         bar_only(&mut row);
         row.said = widget_core::tooltip::Seen::new();

@@ -134,6 +134,8 @@ pub struct Details {
 pub enum DetailsEvent {
     Open(Opening),
     Raise(DetailId),
+    #[serde(skip)]
+    Retarget { id: DetailId, subject: String },
     Drag { id: DetailId, dx: f32, dy: f32 },
     Resize { id: DetailId, rect: Area },
     Home(DetailId),
@@ -298,6 +300,14 @@ impl Machine for Details {
     fn step(&mut self, event: DetailsEvent) -> Outcome<DetailsEffect> {
         match event {
             DetailsEvent::Open(opening) => self.open(opening),
+            DetailsEvent::Retarget { id, subject } => {
+                if subject.is_empty() {
+                    return Outcome::refuse(NO_SUBJECT);
+                }
+                let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };
+                self.windows[at].subject = subject;
+                self.step(DetailsEvent::Raise(id))
+            }
             DetailsEvent::Raise(id) => {
                 let Some(at) = self.at(id) else { return Outcome::Ignored(Ignored::Stale) };
                 let window = self.windows.remove(at);

@@ -14,7 +14,7 @@ pub const CURRENCY: OptionSpec = OptionSpec {
 };
 
 const PARTS_OPTIONS: &[OptionSpec] = &[COUNTRY, CURRENCY, DECIMALS, LABELS_ON_BAR];
-const RING_OPTIONS: &[OptionSpec] = &[COUNTRY, CURRENCY, DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND];
+const RING_OPTIONS: &[OptionSpec] = &[COUNTRY, CURRENCY, DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN];
 const MOSAIC_OPTIONS: &[OptionSpec] = &[COUNTRY, CURRENCY, DECIMALS, views::chart::LEGEND, views::chart::HIDDEN];
 const READS: &[Read] = &[Read { dataset: &POWER_SPENDING, params: &[("currency", Param::Option("currency"))] }];
 const CHOOSE: &str = "Choose a country to see its political power spending.";

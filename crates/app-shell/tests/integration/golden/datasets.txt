@@ -49878,11 +49878,25 @@
         "unit": "Factories"
       },
       {
+        "decimals": 5,
+        "key": "ic",
+        "kind": "value",
+        "label": "IC Per Day",
+        "unit": "IC"
+      },
+      {
         "decimals": 0,
         "key": "banked:factories",
         "kind": "value",
         "label": "Used",
         "unit": "Factory-Days"
+      },
+      {
+        "decimals": 0,
+        "key": "banked:ic",
+        "kind": "value",
+        "label": "Allocated IC",
+        "unit": "IC"
       }
     ],
     "dataset": "production.civilian-use",
@@ -49908,6 +49922,8 @@
             null,
             0,
             0,
+            0,
+            0,
             0
           ],
           [
@@ -49918,6 +49934,8 @@
             null,
             null,
             null,
+            0,
+            0,
             0,
             0,
             0
@@ -49933,7 +49951,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -49995,11 +50013,25 @@
         "unit": "Factories"
       },
       {
+        "decimals": 5,
+        "key": "ic",
+        "kind": "value",
+        "label": "IC Per Day",
+        "unit": "IC"
+      },
+      {
         "decimals": 0,
         "key": "banked:factories",
         "kind": "value",
         "label": "Used",
         "unit": "Factory-Days"
+      },
+      {
+        "decimals": 0,
+        "key": "banked:ic",
+        "kind": "value",
+        "label": "Allocated IC",
+        "unit": "IC"
       }
     ],
     "dataset": "production.civilian-use",
@@ -50025,6 +50057,8 @@
             null,
             0,
             0,
+            0,
+            0,
             0
           ],
           [
@@ -50035,6 +50069,8 @@
             null,
             null,
             null,
+            0,
+            0,
             0,
             0,
             0
@@ -50050,7 +50086,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -50112,11 +50148,25 @@
         "unit": "Factories"
       },
       {
+        "decimals": 5,
+        "key": "ic",
+        "kind": "value",
+        "label": "IC Per Day",
+        "unit": "IC"
+      },
+      {
         "decimals": 0,
         "key": "banked:factories",
         "kind": "value",
         "label": "Used",
         "unit": "Factory-Days"
+      },
+      {
+        "decimals": 0,
+        "key": "banked:ic",
+        "kind": "value",
+        "label": "Allocated IC",
+        "unit": "IC"
       }
     ],
     "dataset": "production.civilian-use",
@@ -50142,6 +50192,8 @@
             null,
             0,
             0,
+            0,
+            0,
             0
           ],
           [
@@ -50152,6 +50204,8 @@
             null,
             null,
             null,
+            0,
+            0,
             0,
             0,
             0
@@ -50167,7 +50221,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -59463,7 +59517,7 @@
             {
               "notApplicable": 0
             },
-            1
+            0
           ],
           [
             "division/reconnaissance",
@@ -60444,7 +60498,7 @@
             {
               "notApplicable": 0
             },
-            1
+            0
           ],
           [
             "division/reconnaissance",
@@ -61425,7 +61479,7 @@
             {
               "notApplicable": 0
             },
-            1
+            0
           ],
           [
             "division/reconnaissance",

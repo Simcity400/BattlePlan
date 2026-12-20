@@ -5111,10 +5111,11 @@ impl Shell {
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let playhead = self.app.sample().map(|sample| sample.hour());
         let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
-        let clock = match source_time {
-            None | Some(app_state::layout::TimeMode::Follow) if !crate::details::keeps_its_hour(&endpoint) => app_state::details::Clock::Playhead,
+        let source_clock = match source_time {
+            None | Some(app_state::layout::TimeMode::Follow) => app_state::details::Clock::Playhead,
             _ => app_state::details::Clock::Fixed,
         };
+        let clock = crate::details::clock_for(&endpoint, source_clock);
         let pinned = match source_time {
             Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
             Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),
@@ -5126,6 +5127,12 @@ impl Shell {
             app_state::details::Clock::Fixed => open.hour.or(pinned).or(playhead),
         }
         .unwrap_or(branch.extent.first);
+        if endpoint == crate::details::game::DIVISION
+            && let Some(existing) = crate::details::game::open_template(self.app.details(), &subject, hour)
+        {
+            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            return;
+        }
         if endpoint == crate::details::leaders::DETAIL
             && let Some(p) = placement
             && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)
@@ -5167,14 +5174,16 @@ impl Shell {
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let mut opening = crate::details::child_opening_from(parent, from, &link, spec, shown, self.dashboard.generation());
         if let Some(above) = self.app.details().window(parent) {
-            opening.clock = above.clock;
-            if above.clock == app_state::details::Clock::Playhead {
+            opening.clock = crate::details::clock_for(link.endpoint, above.clock);
+            if opening.clock == app_state::details::Clock::Playhead {
                 opening.hour = above.hour;
             }
         }
         let hour = opening.hour;
         self.act(AppEvent::Details(DetailsEvent::Open(opening)));
-        if let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == hour) {
+        if crate::details::reader::hosted(link.endpoint)
+            && let Some(window) = self.app.details().windows().iter().find(|window| window.endpoint == link.endpoint && window.subject == link.subject && window.hour == hour)
+        {
             self.details.adopt(window.id, Arc::new(crate::details::reader::busy(&window.title, hour)));
         }
         self.redraw = true;
@@ -7513,6 +7522,7 @@ fn picked(set: &widget_core::body::Set, kind: Option<views::OptionKind>) -> Opti
     use widget_core::body::Set;
     Some(match (set, kind?) {
         (Set::Choice(choice), views::OptionKind::Choice { .. }) => OptionValue::Choice(choice.to_string()),
+        (Set::Choice(key), views::OptionKind::Row(_)) => OptionValue::Row(Some(key.to_string())),
         (Set::Toggle(on), views::OptionKind::Toggle { .. }) => OptionValue::Toggle(*on),
         (Set::Every, views::OptionKind::Country) => OptionValue::NoCountry,
         (Set::Every, views::OptionKind::Countries) => OptionValue::Countries(Vec::new()),
@@ -7605,7 +7615,11 @@ impl Shell {
         let frames = reading.map(|on| move || Arc::new(playback_frames::Frames::new(on.reader(), on.choices().clone())));
         let made = frames.as_ref().map(|made| made as &dyn Fn() -> Arc<playback_frames::Frames>);
         self.games.limit_designers(self.app.settings().value().windows.designers_unlocked_only);
-        let steps = self.games.follow(self.app.details(), &mut self.renderer, self.pixels_per_point, shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)), made);
+        let steps = self.games.follow(
+            self.app.details(), &mut self.renderer, self.pixels_per_point,
+            shown.as_ref().map(|(recording, revision, branch)| (recording.as_str(), revision.as_str(), *branch)),
+            made, &self.app.settings().value().windows.designs,
+        );
         for step in steps {
             match step {
                 Step::Close(id) => self.act(AppEvent::Details(DetailsEvent::Close(id))),
@@ -7666,6 +7680,17 @@ impl Shell {
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+            Press::Retarget(subject) => self.act(AppEvent::Details(DetailsEvent::Retarget { id, subject })),
+            Press::Organisation(link) => self.open_child(id, scene_marks::Key::of(&link.subject), link),
+            Press::Save(copy) => {
+                let mut next = self.app.settings().value().clone();
+                let index = next.windows.designs.len();
+                next.windows.designs.push(copy.clone());
+                self.act(AppEvent::Settings(next));
+                if self.app.settings().value().windows.designs.get(index) == Some(&copy) {
+                    self.games.design_saved(id, &copy);
+                }
+            }
             Press::Changed | Press::Nothing => self.act(AppEvent::Details(DetailsEvent::Raise(id))),
         }
         self.redraw = true;
@@ -7676,6 +7701,10 @@ impl Shell {
     }
 
     fn game_input(&mut self, id: app_state::details::DetailId, event: &egui::Event) {
+        if self.games.get_mut(id).is_some_and(|held| held.name_input(event)) {
+            self.redraw = true;
+            return;
+        }
         if matches!(event, egui::Event::PointerButton { pressed: true, .. })
             && let Some(held) = self.games.get_mut(id)
         {
@@ -7711,7 +7740,7 @@ impl Shell {
                     && hit == Some(down)
                     && *button == egui::PointerButton::Primary
                     && !thumb
-                    && matches!(down, Hit::Close | Hit::Region(_))
+                    && down != Hit::Body
                 {
                     self.press_game(id, down, at, *modifiers);
                 }
@@ -7751,10 +7780,14 @@ impl Shell {
         use egui::Key;
         let focus = self.games.get(id).and_then(|held| held.focus);
         let pressable = self.games.get(id).zip(focus).is_some_and(|(held, focus)| match focus {
-            Hit::Close => true,
+            Hit::Close | Hit::PreviousDesign | Hit::NextDesign | Hit::DesignButton => true,
             Hit::Region(at) => held.regions().get(at).is_some_and(|region| actionable(region) && region.scroll.as_ref().is_none_or(|scroll| scroll.control != viewer_window_host::GameWindowScrollControl::List)),
             Hit::Body => false,
         });
+        if key == Key::Escape && self.games.get_mut(id).is_some_and(|held| held.back()) {
+            self.redraw = true;
+            return;
+        }
         if !self.window_key(id, key, modifiers, |shell, back| shell.games.get_mut(id).is_some_and(|held| held.focus_next(back))) {
             match key {
                 Key::Enter | Key::Space if pressable => {

@@ -1,7 +1,7 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::hash::Hash;
 
-use scene_marks::{Color, GlassSource, Key, Node, Point, RadialStyle, Rect, RectStyle, Role, ShapedText};
+use scene_marks::{Color, GlassSource, Key, Node, Point, RadialStyle, Reach, Rect, RectStyle, Role, ShapedText};
 use scene_style::{FrameStyle, GlassSurface, PanelStyle, RadiusRole, TypeRole};
 use widget_core::art::{self, art};
 use widget_core::ctx::{Ctx, baseline, mix};
@@ -9,7 +9,7 @@ use widget_core::frame::{
     CountryChip, Exported, Form, FrameContent, FrameControl, FrameImpl, FrameLayout, Look, Mark, Placed, READING, TimeChip, shown_title,
 };
 use widget_core::icons::{self, Icon};
-use widget_core::out::{Out, Pulse};
+use widget_core::out::{Out, Pulse, Target};
 use widget_core::states;
 
 pub fn install() {
@@ -50,6 +50,7 @@ fn key_ring(l: &FrameLayout, stop: widget_core::frame::KeyStop, at: Option<Rect>
     let (rect, radius, inset) = match stop {
         KeyStop::Panel => (Rect::new(0.0, 0.0, l.width, l.height), cx.radius(cx.styles.frame.panel_radius), true),
         KeyStop::Control(FrameControl::Back) => match l.back_rect() {
+            Some(rect) if l.back_disc.is_some() => (rect, f32::midpoint(rect.height(), 0.0), true),
             Some(rect) => (rect, chip, false),
             None => return,
         },
@@ -455,7 +456,7 @@ fn laid(content: &FrameContent, (shown, short): (&str, bool), st: Stage, width: 
         grip,
         icon,
         back,
-        body_back: None,
+        back_disc: None,
         title: Some((left, title)),
         measure,
         summary,
@@ -470,7 +471,7 @@ fn exported_layout(content: &FrameContent, shown: Exported, width: f32, height: 
     let header = shown.title || shown.country;
     let top = if header { f.header_height + f.body_pad_top } else { f.body_pad_top };
     let body = Rect::new(f.body_pad_x, top, width - f.body_pad_x, height - f.body_pad_bottom);
-    let mut out = FrameLayout { width, height, stage: 0, body, grip: None, icon: None, back: None, body_back: None, title: None, measure: None, summary: None, controls: Vec::new(), folded: Vec::new() };
+    let mut out = FrameLayout { width, height, stage: 0, body, grip: None, icon: None, back: None, back_disc: None, title: None, measure: None, summary: None, controls: Vec::new(), folded: Vec::new() };
     if !header {
         return out;
     }
@@ -605,7 +606,7 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
         out.hit_frame(FrameControl::Grip, hit_of(g, f.hit_target, f.header_height));
         out.node(Node::new(node_of(FrameControl::Grip), Role::Button, g).name(format!("Move {}", content.title)));
     }
-    let icon = l.icon.or(l.back.filter(|_| l.body_back.is_some() && f.show_icon));
+    let icon = l.icon.or(l.back.filter(|_| l.back_disc.is_some() && f.show_icon));
     if let (Some(r), Some(a)) = (icon, &content.icon) {
         if let Some(icon) = Icon::from_handle(&a.handle) {
             let panel_bg: Color = material.flat_tint.into();
@@ -619,28 +620,19 @@ pub fn marks<T: Hash + Clone>(content: &FrameContent, l: &FrameLayout, hover: Op
     }
     if let (Some(r), Some(d)) = (l.back_rect(), &content.back) {
         let hovered = hover == Some(FrameControl::Back);
-        let plate = if hovered { f.back_hover_plate } else { f.back_plate };
         let radius = f32::midpoint(r.height(), 0.0);
-        let round = if l.body_back.is_some() { radius } else { chip_radius.min(radius) };
-        let mut style = RectStyle::fill(cx.ink(plate)).radius(round);
-        if l.body_back.is_some() {
-            style = style.stroke(cx.hairline(), cx.ink(f.header_rule));
+        if l.back_disc.is_some() {
+            let fill = if hovered { cx.ink(f.back_hover_plate) } else { Color::TRANSPARENT };
+            out.owned_target(Target::Frame(FrameControl::Back), Reach::EXACT, |out| {
+                out.b.rect(Key::of(("frame", "back", "disc")), r, &RectStyle::fill(fill).radius(radius));
+            });
+        } else {
+            let plate = if hovered { f.back_hover_plate } else { f.back_plate };
+            out.b.rect(Key::of(("frame", "back", "plate")), r, &RectStyle::fill(cx.ink(plate)).radius(chip_radius.min(radius)));
+            let ink = cx.ink(if hovered { f.title_ink } else { f.back_mark });
+            icons::draw(out, Key::of(("frame", "back", "mark")), r.centred(f.chevron_size, f.chevron_size), Icon::ChevronLeft, ink);
+            out.hit_frame(FrameControl::Back, hit_of(r, f.hit_target, f.header_height));
         }
-        out.b.rect(Key::of(("frame", "back", "plate")), r, &style);
-        let ink = cx.ink(if hovered { f.title_ink } else { f.back_mark });
-        let mut mark = r.centred(f.chevron_size, f.chevron_size);
-        if l.body_back.is_some()
-            && let Some(text) = cx.fit_entire(widget_core::frame::BACK, chip_slot.font, r.width() - f.chevron_size - f.measure_gap - f.measure_pad_x)
-        {
-            let width = f.chevron_size + f.measure_gap + text.width;
-            let left = (r.centre().x - f32::midpoint(width, 0.0)).round();
-            mark = Rect::from_size(left, mark.y0, f.chevron_size, f.chevron_size);
-            let at = Point::new(mark.x1 + f.measure_gap, baseline(r.y0, r.height(), &text));
-            out.b.text(Key::of(("frame", "back", "label")), at, &text, ink);
-        }
-        icons::draw(out, Key::of(("frame", "back", "mark")), mark, Icon::ChevronLeft, ink);
-        let hit = l.body_back.map_or_else(|| hit_of(r, f.hit_target, f.header_height), |b| b.hit);
-        out.hit_frame(FrameControl::Back, hit);
         out.node(Node::new(node_of(FrameControl::Back), Role::Button, r).name(d.back(&content.title)));
     }
     let line = l.title.as_ref().map(|(_, t)| baseline(header.0, header.1, t));

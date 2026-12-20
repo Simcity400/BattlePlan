@@ -92,7 +92,7 @@ pub fn item(designs: &State, labels: &Labels, key: &str) -> Item {
         _ => None,
     };
     let country = held.text().map_or_else(|| Arc::from(tag), |name| Arc::from(name.as_str()));
-    Item { key: Arc::from(key), name, art: art(DESIGN_ART.key), flag: flag.or_else(|| art(FLAG.key)), tag: Some(Arc::from(tag)), country: Some(country), present: row.is_some() }
+    Item { key: Arc::from(key), name, art: art(DESIGN_ART.key), flag: flag.or_else(|| art(FLAG.key)), tag: Some(Arc::from(tag)), country: Some(country), detail: None, present: row.is_some() }
 }
 
 fn comparison(options: &Options, stats: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {

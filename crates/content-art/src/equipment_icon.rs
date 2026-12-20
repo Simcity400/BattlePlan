@@ -1172,6 +1172,36 @@ impl IconHour {
         };
         dataset::variant_icons::query(self, &facts, spelling)
     }
+
+    pub fn models(&self, content: &IconContent, creator: u32, key: &str, exists: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
+        self.art_pool(content, creator, key, |context| {
+            let candidates = content.pools.lookup(&context, |dlc| Some(content.dlc.contains(dlc)), exists)?;
+            Ok(candidates.into_iter().map(|candidate| candidate.entity).collect())
+        })
+    }
+
+    pub fn pictures(&self, content: &IconContent, creator: u32, key: &str) -> Result<Vec<Icon>, String> {
+        self.art_pool(content, creator, key, |context| {
+            let plan = content.pools.lookup_icon_plan(&context, |dlc| Some(content.dlc.contains(dlc)))?;
+            if let Some(why) = plan.ambiguity {
+                return Err(why);
+            }
+            let mut icons = Vec::new();
+            for entry in plan.branches.into_iter().flat_map(|b| b.items) {
+                if let Some(icon) = content.existing(&entry)? && !icons.contains(&icon) {
+                    icons.push(icon);
+                }
+            }
+            Ok(icons)
+        })
+    }
+
+    fn art_pool<T>(&self, content: &IconContent, creator: u32, key: &str, read: impl FnOnce(Context<'_>) -> Result<T, String>) -> Result<T, String> {
+        let appearance = self.link(creator).and_then(|slot| self.ruling_and_culture(slot));
+        let (ideology, culture) = appearance.unwrap_or_default();
+        let place = self.place(creator);
+        with_pool(content, key, Some(&place), ideology.flatten(), culture, |context, _| read(context))
+    }
 }
 
 enum PoolMode<'a> {
@@ -1658,14 +1688,14 @@ fn fallback(
     pool(content, key, place, None, None, mode)
 }
 
-fn pool(
+fn with_pool<T>(
     content: &IconContent,
     key: &str,
     place: Option<&Place>,
     ideology: Option<&str>,
     culture: Option<&str>,
-    mode: &mut PoolMode<'_>,
-) -> Result<(), String> {
+    read: impl FnOnce(Context<'_>, Option<ContinentFact>) -> Result<T, String>,
+) -> Result<T, String> {
     let model = type_model(&content.units, key)?;
     let family = model
         .family
@@ -1694,6 +1724,22 @@ fn pool(
         faction_tags: place.map_or(&[], |place| place.faction_tags.as_slice()),
         capital_continent,
     };
+    read(context, continent_fact)
+}
+
+fn pool(
+    content: &IconContent,
+    key: &str,
+    place: Option<&Place>,
+    ideology: Option<&str>,
+    culture: Option<&str>,
+    mode: &mut PoolMode<'_>,
+) -> Result<(), String> {
+    with_pool(content, key, place, ideology, culture, |context, fact| icon_pool(content, context, fact, mode))
+}
+
+fn icon_pool(content: &IconContent, context: Context<'_>, continent_fact: Option<ContinentFact>, mode: &mut PoolMode<'_>) -> Result<(), String> {
+    let capital_continent = context.capital_continent;
     let has_dlc = |name: &str| Some(content.dlc.contains(name));
     match (continent_fact, capital_continent, mode) {
         (Some(fact), Err(why), PoolMode::Discover { unknowns, probes }) => {

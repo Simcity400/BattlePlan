@@ -32,11 +32,11 @@ fn content(pack: Option<(u32, FactSlice)>, identity: Option<&Identity>, withheld
     }
 }
 
-fn assemble(content: &Result<Arc<Content>, Arc<str>>, identities: Identities) -> Facts {
+fn assemble(content: &Result<Arc<Recorded>, Arc<str>>, identities: Identities) -> Facts {
     let (names, groups, definitions) = match content {
-        Ok(content) => {
-            let (named, grouped) = (Arc::clone(content), Arc::clone(content));
-            (Names::later(move || named.names()), Groups::later(move || grouped.groups()), Definitions::with_source(Arc::new(Recorded::new(Arc::clone(content)))))
+        Ok(recorded) => {
+            let (named, grouped) = (Arc::clone(&recorded.content), Arc::clone(&recorded.content));
+            (Names::later(move || named.names()), Groups::later(move || grouped.groups()), Definitions::with_source(recorded.clone()))
         }
         Err(why) => (Names::unavailable(Arc::clone(why)), Groups::default(), Definitions::unavailable(Arc::clone(why))),
     };
@@ -58,40 +58,48 @@ pub fn facts(pack: Option<(u32, Arc<Vec<u8>>)>, identity: Option<&Identity>, wit
 }
 
 pub fn facts_from_slice(pack: Option<(u32, FactSlice)>, identity: Option<&Identity>, withheld: Option<&str>) -> Facts {
-    Facts { show_hidden: true, ..assemble(&content(pack, identity, withheld).map(Arc::new), Identities::unavailable(NO_IDENTITIES)) }
+    Facts { show_hidden: true, ..assemble(&content(pack, identity, withheld).map(recorded), Identities::unavailable(NO_IDENTITIES)) }
+}
+
+fn recorded(content: Content) -> Arc<Recorded> {
+    Arc::new(Recorded::new(Arc::new(content)))
 }
 
 #[derive(Clone)]
-pub struct Localised(Result<Arc<Content>, Arc<str>>);
+pub struct Localised(Result<Arc<Recorded>, Arc<str>>);
 
 impl Localised {
     pub fn get(&self) -> Result<Arc<Localisation>, String> {
         match &self.0 {
-            Ok(content) => content.localisation(),
+            Ok(recorded) => recorded.content.localisation(),
             Err(why) => Err(why.to_string()),
         }
     }
 
     pub fn scripting(&self) -> Result<Scripting, String> {
         match &self.0 {
-            Ok(content) => content.scripting(),
+            Ok(recorded) => recorded.content.scripting(),
             Err(why) => Err(why.to_string()),
         }
     }
 
+    pub fn focus_icons(&self, token: &str, continuous: bool) -> Result<Arc<content_reader_script::scripted_keys::ScriptedKey>, String> {
+        self.0.as_ref().map_err(|why| why.to_string())?.focus_icons(token, continuous)
+    }
+
     pub fn scoped<T>(&self, work: impl FnOnce() -> T) -> T {
-        engine_executable::executable_tables::scope(self.0.as_ref().ok().and_then(|content| content.tables()), work)
+        engine_executable::executable_tables::scope(self.0.as_ref().ok().and_then(|recorded| recorded.content.tables()), work)
     }
 
     pub fn release_caches(&self) {
-        if let Ok(content) = &self.0 {
-            content.release_caches();
+        if let Ok(recorded) = &self.0 {
+            recorded.content.release_caches();
         }
     }
 }
 
 pub fn on_reader(reader: &Reader, line: &Line, session: Option<&Identity>, withheld: Option<&str>) -> (Facts, Localised) {
-    let content = content(reader.facts().slice(SESSION_FACTS), session, withheld).map(Arc::new);
+    let content = content(reader.facts().slice(SESSION_FACTS), session, withheld).map(recorded);
     let facts = Facts { tenures: Arc::new(crate::tenures(reader, line)), ..assemble(&content, Identities::unavailable(NO_IDENTITIES)) };
     (facts, Localised(content))
 }

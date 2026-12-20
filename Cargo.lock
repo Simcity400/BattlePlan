@@ -11292,6 +11292,7 @@ dependencies = [
  "content-reader-layers",
  "content-reader-localisation",
  "content-reader-map",
+ "content-reader-mesh",
  "content-reader-military",
  "content-reader-parser",
  "content-reader-script",
@@ -11312,7 +11313,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "viewer-foundation",
+ "viewer-gpu",
  "viewer-native-gui",
+ "viewer-unit-models",
  "viewer-window-host",
 ]
 

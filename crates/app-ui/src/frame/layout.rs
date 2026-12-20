@@ -838,6 +838,22 @@ fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
     content_width(items, left) + joined + content_width(items, right) + clear.max(0.0) + c.bar_left_gap - items[row].rect.width()
 }
 
+fn centred_left(items: &[Placed], row: usize, pill: Rect) -> f32 {
+    let bar = items[row].parent.map_or(items[row].rect, |at| items[at].rect);
+    super::mid(bar.x0, bar.x1) - super::half(pill.width())
+}
+
+fn pill_gaps(items: &[Placed], c: &ChromeStyle) -> Option<(f32, f32)> {
+    let row = region(items, 0, Region::BarRow)?;
+    let pill = items.iter().find(|p| p.kind == Kind::Joined && p.parent == Some(row))?;
+    let left = region(items, 0, Region::BarLeft)?;
+    let right = region(items, 0, Region::BarRight)?;
+    let clear = (c.caption_width * CAPTIONS as f32 - c.bar_pad_right).max(0.0);
+    let start = centred_left(items, row, pill.rect);
+    let end = start + pill.rect.width();
+    Some((start - items[left].rect.x0 - content_width(items, left), items[right].rect.x1 - clear - content_width(items, right) - end))
+}
+
 fn play_at(items: &[Placed], gap: f32) -> Option<Rect> {
     let mut items = items.to_vec();
     centre_joined(&mut items, gap);
@@ -862,28 +878,39 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         b.squeezed = true;
         (items, contents) = shell(&b, model, size, Fold::default());
     }
-    let mut folded = Vec::new();
-    let mut aircraft_folded = false;
     let mut fold = Fold::default();
     let list = model.bar.tools.as_ref().map(super::Tools::list).unwrap_or_default();
     if deficit(&items, c) >= 1.0 || words_move_play(&b, model, size, &items) {
         fold.bare = true;
         (items, contents) = shell(&b, model, size, fold);
     }
-    if deficit(&items, c) >= 1.0 && (list.len() > 1 || model.bar.aircraft.is_some()) {
-        fold.tools = list.len().saturating_sub(1);
-        (items, contents) = shell(&b, model, size, fold);
-        if deficit(&items, c) >= 1.0 && model.bar.aircraft.is_some() {
+    if list.len() > 1 || model.bar.aircraft.is_some() {
+        let crowded = |items: &[Placed]| pill_gaps(items, c).map_or_else(|| deficit(items, c) >= 1.0, |(_, right)| right < c.bar_left_gap);
+        for keep in (1..list.len()).rev() {
+            if keep > 1 && list[keep - 1].group() == list[keep].group() {
+                continue;
+            }
+            if !crowded(&items) {
+                break;
+            }
+            fold.tools = list.len() - keep;
+            (items, contents) = shell(&b, model, size, fold);
+        }
+        if model.bar.aircraft.is_some() && crowded(&items) {
             fold.aircraft = true;
             (items, contents) = shell(&b, model, size, fold);
         }
-        folded = list[list.len() - fold.tools..].to_vec();
-        aircraft_folded = fold.aircraft;
     }
-    while deficit(&items, c) >= 1.0 {
-        if !fold.history && model.bar.history.is_some() {
+    loop {
+        let history = !fold.history && model.bar.history.is_some();
+        let country = !fold.country && model.bar.country.is_some();
+        let crowded = (history || country) && pill_gaps(&items, c).is_some_and(|(left, _)| left < c.bar_left_gap);
+        if !crowded && deficit(&items, c) < 1.0 {
+            break;
+        }
+        if history {
             fold.history = true;
-        } else if !fold.country && model.bar.country.is_some() {
+        } else if country {
             fold.country = true;
         } else if !fold.transport && !model.narrow && model.bar.transport.is_some() {
             fold.transport = true;
@@ -894,7 +921,8 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         }
         (items, contents) = shell(&b, model, size, fold);
     }
-    let mut laid = Laid { size, folded, aircraft_folded, ..Laid::default() };
+    let folded = list[list.len() - fold.tools..].to_vec();
+    let mut laid = Laid { size, folded, aircraft_folded: fold.aircraft, ..Laid::default() };
     let side_box = docked.and_then(|_| region(&items, 0, Region::Side));
     if let (Some(side), Some(at)) = (docked, side_box) {
         let shown = docked_width(side);
@@ -977,11 +1005,10 @@ fn region(items: &[Placed], from: usize, region: Region) -> Option<usize> {
 
 fn centre_joined(items: &mut [Placed], gap: f32) {
     let Some(joined) = items.iter().position(|p| p.kind == Kind::Joined && p.zone == Zone::Bar) else { return };
-    let Some(play) = items.iter().position(|p| matches!(p.kind, Kind::Control(Ctl::Play, _))) else { return };
     let Some(row_at) = items[joined].parent.filter(|&row| items[row].kind == Kind::Region(Region::BarRow)) else { return };
     let row = items[row_at].rect;
-    let (j, p) = (items[joined].rect, items[play].rect);
-    let wanted = super::mid(row.x0, row.x1) - super::mid(p.x0, p.x1);
+    let j = items[joined].rect;
+    let wanted = centred_left(items, row_at, j) - j.x0;
     let shown: Vec<Rect> = items.iter().enumerate().filter(|(at, q)| *at != joined && !matches!(q.kind, Kind::Box | Kind::Region(_)) && ancestor(items, *at, row_at)).map(|(_, q)| q.rect).collect();
     let left_end = shown.iter().filter(|r| r.x1 <= j.x0).map(|r| r.x1).fold(row.x0, f32::max);
     let right_start = shown.iter().filter(|r| r.x0 >= j.x1).map(|r| r.x0).fold(row.x1, f32::min);

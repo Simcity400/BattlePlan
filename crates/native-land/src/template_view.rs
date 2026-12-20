@@ -5,7 +5,7 @@ use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Popu
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Direction, Format, TextValue, Value};
-use widget_models::table::{TableBuilder, TableModel, TipLine, Tone, Who};
+use widget_models::table::{Detail, TableBuilder, TableModel, TipLine, Tone, Who};
 
 use crate::chosen;
 use crate::template::known;
@@ -101,14 +101,22 @@ fn stat(t: &Table, row: usize, column: Option<usize>) -> Value {
     column.map_or_else(|| Value::NotRecorded(reason(NO_DESIGNER_STATS)), |column| chosen::value(t, row, column))
 }
 
-fn printed(value: &Value, format: &Format) -> Result<String, String> {
-    crate::template_stats::printed(value, format, NO_DESIGNER_STATS)
-}
-
 pub struct TemplateShown {
     pub template: u64,
     pub hour: i32,
     pub stats: Vec<(String, Result<String, String>)>,
+}
+
+pub(crate) fn designer(t: &Table, row: usize, hour: i32) -> Option<Detail> {
+    let template = t.rows()[row].key.as_str().parse().ok()?;
+    let stats = DESIGNER_STATS.iter().map(|&(key, _)| {
+        let column = t.column(key);
+        let format = column.map_or(&Format::Decimal1, |c| &t.columns()[c].format);
+        let value = crate::template_stats::printed(&stat(t, row, column), format, NO_DESIGNER_STATS);
+        (key.to_owned(), value)
+    }).collect();
+    let shown = TemplateShown { template, hour, stats };
+    Some(Detail { detail: DETAIL.into(), name: "Division Designer".into(), subject: shown.subject().into() })
 }
 
 const FIELD: char = '\u{1f}';
@@ -220,11 +228,6 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             who_cell = who_cell.art(art.clone());
         }
         let stats: Vec<Value> = designer.iter().map(|&column| stat(t, row, column)).collect();
-        let shown = key.parse().ok().map(|template| TemplateShown {
-            template,
-            hour,
-            stats: DESIGNER_STATS.iter().zip(&stats).zip(&designer).map(|(((key, _), value), &column)| ((*key).to_owned(), printed(value, &format_of(column)))).collect(),
-        });
         let mut r = b.row(key).who(who, who_cell).text(badge, chosen::text(t, row, priority));
         for (&col, value) in stat_cols.iter().zip(stats) {
             r = r.value(col, value);
@@ -239,8 +242,8 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
             .value(manpower_col, chosen::value(t, row, manpower))
             .value(training_col, chosen::value(t, row, training))
             .tips(tips(t, row, details));
-        if let Some(shown) = shown {
-            r = r.detail(DETAIL, "Division Designer", &shown.subject());
+        if let Some(detail) = self::designer(t, row, hour) {
+            r = r.detail(&detail.detail, &detail.name, &detail.subject);
         }
         if let Some(parent) = parent {
             r = r.parent(parent);

@@ -1228,7 +1228,17 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     };
     let rows_h: f32 = drawn.iter().map(|&i| height_of(&geo, i, st.row_height)).sum();
     let room_beside = |axis_h: f32| h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_h;
-    let unit_h = if form == Form::Race && spec.unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
+    let axis_unit = spec.unit.as_deref().filter(|&unit| {
+        use widget_core::frame::{FOOT_TOTAL, Phrase};
+        form == Form::Race && !cx.footer.is_some_and(|foot| {
+            foot.total.as_ref().is_some_and(|total| total.shown() && total.unit.as_deref() == Some(unit) && cx.offers(FOOT_TOTAL))
+                || foot.scope.as_ref().is_some_and(|scope| scope.phrases.iter().any(|phrase| match phrase {
+                    Phrase::Words(words) | Phrase::Ranked { by: Some(words), .. } => words.eq_ignore_ascii_case(unit),
+                    _ => false,
+                }))
+        })
+    });
+    let unit_h = if axis_unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
     let axis_full = st.axis_height + unit_h;
     let want_axis = match spec.axis {
         AxisChoice::On => true,
@@ -1244,7 +1254,8 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let rows_bottom = (body.y1 - st.pad_bottom - axis_h - if on_top { 0.0 } else { legend_h }).max(rows_top + 1.0);
     let viewport = rows_bottom - rows_top;
 
-    let row_h = if form == Form::Race && spec.ranks && spec.top.is_none() && !drawn.is_empty() {
+    let sectioned = state.expanded && drawn.iter().any(|&i| is_section(t, &cols, i));
+    let row_h = if form == Form::Race && (spec.ranks || sectioned) && spec.top.is_none() && !drawn.is_empty() {
         let spare = (viewport - rows_h).max(0.0);
         (st.row_height + (spare / drawn.len() as f32).floor()).min(cx.styles.table.row_height.comfortable).max(st.row_height)
     } else {
@@ -1414,7 +1425,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
             AxisTicks { top: rows_end, height: st.axis_height, ticks: list, every }
         })
     });
-    let axis_unit = ticks.as_ref().zip(spec.unit.as_deref()).filter(|_| unit_h > 0.0).map(|(_, unit)| {
+    let axis_unit = ticks.as_ref().zip(axis_unit).map(|(_, unit)| {
         let unit = cx.fit_whole(unit, TypeRole::Label, (geo.plot_right - geo.plot_left).max(0.0));
         let x = (f32::midpoint(geo.plot_left, geo.plot_right) - f32::midpoint(unit.width, 0.0)).max(geo.plot_left);
         (x.round(), unit)
@@ -1843,12 +1854,13 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let paired = spec.form == Form::Race && rows.iter().copied().any(|i| cell(t, i, cols.opp_art).art().is_some());
     let media_w = if paired { media_w + st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + st.flag_w } else { media_w };
     let media_gap = if media { st.flag_gap } else { 0.0 };
-    let media_inset = if media { st.selected_edge + cx.space(scene_style::SpaceRole::Xs) } else { 0.0 };
+    let inset = st.selected_edge + cx.space(scene_style::SpaceRole::Xs);
+    let media_inset = if media { inset } else { 0.0 };
     let media_x = left + indent + rank_w.max(media_inset);
     let name_x = media_x + media_w + media_gap;
     let after_name = |width: f32, gap: f32| if width > 0.0 { name_x + width + gap } else { name_x };
     let any_readout = cols.readout.is_some_and(|c| rows.iter().copied().any(|i| !matches!(t.cell(i, c), Cell::Empty)));
-    let mut g = Geo { left, right, rank_x: left, media_x, media_w, name_x, centre: (f32::midpoint(left, right)).round(), ranked, ..Geo::default() };
+    let mut g = Geo { left, right, rank_x: left + inset, media_x, media_w, name_x, centre: (f32::midpoint(left, right)).round(), ranked, ..Geo::default() };
     g.readout_x = right;
     g.right_plot_left = g.centre;
     g.right_plot_right = right;
@@ -2459,7 +2471,13 @@ fn place(
                     }
                 } else {
                     let rect = Tween::new(Rect::new(0.0, by, len(now) as f32, by + bar_h), Rect::new(0.0, by, len(then) as f32, by + bar_h));
+                    if spec.ranks {
+                        r.marks.push(Mark::Own(Some(BarTarget::Row(key.clone()))));
+                    }
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: bar_colour, corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
+                    if spec.ranks {
+                        r.marks.push(Mark::Own(None));
+                    }
                     if facts.withheld.is_some() {
                         r.shows_as(Field::Composition, Shown::Withheld);
                     }
@@ -2918,6 +2936,14 @@ fn place(
         r.shows_as(Field::Composition, Shown::Withheld);
     }
     let ids = Ids::of(&key);
+    let inspected = |t: &BarTarget| t.row() == Some(&key);
+    if state.list.hover.as_ref().is_some_and(inspected) || (state.list.keyboard && state.list.focus.as_ref().is_some_and(inspected)) {
+        for mark in &mut r.marks[head..] {
+            if let Mark::Text { text, .. } = mark {
+                text.number = false;
+            }
+        }
+    }
     let axes = axes_of(&r.marks);
     let opp_art = facts.opp_art.clone();
     let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);

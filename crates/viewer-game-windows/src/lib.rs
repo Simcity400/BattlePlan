@@ -4,6 +4,8 @@ use facts::{Reading, Subject};
 use viewer_window_host::*;
 
 mod compose;
+mod designer_menu;
+mod designer_preview;
 pub mod division_designer;
 pub mod equipment_designer;
 pub mod event_window;

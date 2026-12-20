@@ -222,7 +222,7 @@ pub fn read(look: &Look, options: &Options, state: &State) -> Result<Parts, crat
     let (rows, whole_missing, fallback): (Vec<usize>, &str, &str) = match look.scope {
         Scope::Country { none, .. } => {
             let tag = options.country(COUNTRY.name).ok_or_else(crate::common::choose_country)?;
-            let rows: Vec<usize> = (0..t.len()).filter(|&i| text(t, i, owner).is_some_and(|o| tag_of(o) == tag)).collect();
+            let rows: Vec<usize> = (0..t.len()).filter(|&i| text(t, i, owner).is_some_and(|o| o == tag || tag_of(o) == tag)).collect();
             let mut owners: Vec<&str> = rows.iter().filter_map(|&i| text(t, i, owner)).collect();
             owners.sort_unstable();
             owners.dedup();

@@ -1,5 +1,6 @@
 use super::{EquipmentDesignData, element_name};
-use crate::compose::{find_direct, hide_by_name, set_text_by_name};
+use crate::compose::{find_direct, hide_by_name, set_sprite_by_name, set_text_by_name};
+use viewer_native_gui::native_text::COLOR;
 use crate::{ComposedPlan, ComposedSubWindow, DEFAULT_VIEWPORT, GameWindowError, GameWindowTooltip, layout_window};
 use content_reader_gui::gui::native::{self, Element, Fields};
 use content_reader_key_names::equipment::{Assignment, Database, Equipment};
@@ -24,6 +25,21 @@ pub struct Role {
 
 pub(super) fn special_mask() -> u64 {
     SPECIAL.iter().filter_map(|name| category_mask(name)).fold(0, |all, mask| all | mask)
+}
+
+impl Role {
+    pub(super) fn sprite(&self) -> String {
+        format!("GFX_{}", self.key.trim_start_matches("tank_designer_"))
+    }
+
+    pub(super) fn set_icon(&self, instance: &mut Instance, root: &Element, name: &str, resources: &dyn Resources) {
+        let sprite = self.sprite();
+        if resources.sprite(sprite.as_bytes()).is_some() {
+            set_sprite_by_name(instance, root, name, &sprite);
+        } else {
+            hide_by_name(instance, root, name);
+        }
+    }
 }
 
 pub fn roles(flags: u64, archetype: &str, equipment: &Equipment, database: &Database, modules: &[(String, String)]) -> Vec<Role> {
@@ -121,8 +137,8 @@ impl Dropdown<'_> {
             let place = [0, index as i32 * slot_h];
             let name = text(localisation, &role.key).unwrap_or_else(|| role.key.clone());
             let layout = layout_window(entry, resources, viewport, |instance| {
-                set_text_by_name(instance, entry, "name", if role.allowed { name.clone() } else { format!("§R{name}§!") });
-                hide_by_name(instance, entry, "role");
+                set_text_by_name(instance, entry, "name", if role.allowed { name.clone() } else { format!("{COLOR}R{name}{COLOR}!") });
+                role.set_icon(instance, entry, "role", resources);
                 if role.allowed {
                     hide_by_name(instance, entry, "forbidden");
                 }
