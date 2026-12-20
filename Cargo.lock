@@ -5392,9 +5392,9 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-sites",
- "game-air",
  "game-base",
  "game-fuel",
+ "game-fuel-terms",
  "test-unify",
 ]
 
@@ -5997,9 +5997,16 @@ version = "0.1.0"
 name = "game-fuel"
 version = "0.1.0"
 dependencies = [
- "game-air",
  "game-base",
+ "game-fuel-terms",
  "replay-data",
+]
+
+[[package]]
+name = "game-fuel-terms"
+version = "0.1.0"
+dependencies = [
+ "game-base",
 ]
 
 [[package]]
@@ -11245,8 +11252,8 @@ dependencies = [
  "dashboard-text",
  "engine-allocation",
  "engine-executable",
- "game-air",
  "game-base",
+ "game-fuel-terms",
  "job-priority",
  "map-display-data",
  "replay-country-names",

@@ -8,8 +8,8 @@ use replay_data::{
 use std::{cell::OnceCell, collections::BTreeMap, io};
 use viewer_unit_reads::{air_detection, air_range};
 
-use game_air::fuel::{
-    self, MAXIMUM_MISSIONS, capacity_gate, current_term, maximum_term, modified_base, period_term,
+use game_fuel_terms::{
+    MAXIMUM_MISSIONS, capacity_gate, current_term, maximum_term, modified_base, period_term,
     region_average,
 };
 
@@ -147,7 +147,7 @@ impl<'a, 'b> Reader<'a, 'b> {
                     .command_power(ace.canonical_slot)?
                     .ace_effectiveness_factor
                     .ok_or("ace fuel effectiveness modifier unavailable")?;
-                ace_term = fuel::ace_term(raw, count, owner);
+                ace_term = game_fuel_terms::ace_term(raw, count, owner);
             }
         }
         Ok(modified_base(

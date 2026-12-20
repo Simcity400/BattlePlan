@@ -1,7 +1,7 @@
-pub use game_air::fuel::capacity_gate;
-use game_air::fuel::{ace_term, current_term, modified_base, period_term, region_average};
 use game_base::fixed5::SCALE as ONE;
 pub use game_base::fuel_demand::AirInputs;
+pub use game_fuel_terms::capacity_gate;
+use game_fuel_terms::{ace_term, current_term, modified_base, period_term, region_average};
 
 #[cfg(feature = "recorded")]
 pub mod recorded;
