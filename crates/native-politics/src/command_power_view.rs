@@ -3,7 +3,7 @@ use views::common::{COUNTRIES, COUNTRY};
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 use widget_data::{Format, NumberFormat};
-use widget_data::model::Valid;
+use widget_data::model::{Paint, Valid};
 use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::command_power::{ABSENT, CEILING_PART, COMMAND_POWER, POINTS, VALUE_PART};
@@ -13,10 +13,11 @@ pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind
 pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::decimals(0) };
 const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, chart::WINDOW, MAXIMUM, AREA, chart::END_LABELS, DECIMALS, chart::FROM, chart::TO, chart::LOG, chart::LEGEND, chart::HIDDEN];
 
-const BOTH_AREA: Parts = Parts { area: true, drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
-const BOTH_LINE: Parts = Parts { area: false, drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
-const VALUE_AREA: Parts = Parts { area: true, drawn: &[(VALUE_PART, Role::Primary)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
-const VALUE_LINE: Parts = Parts { area: false, drawn: &[(VALUE_PART, Role::Primary)], ..Parts::lines(Names::Columns(&COMMAND_POWER)) };
+const LINES: Parts = Parts::lines(Names::Arted(&COMMAND_POWER, &[("GFX_command_power", Paint::Series(0))]));
+const BOTH_LINE: Parts = Parts { drawn: &[(VALUE_PART, Role::Primary), (CEILING_PART, Role::Ceiling)], ..LINES };
+const BOTH_AREA: Parts = Parts { area: true, ..BOTH_LINE };
+const VALUE_LINE: Parts = Parts { drawn: &[(VALUE_PART, Role::Primary)], ..LINES };
+const VALUE_AREA: Parts = Parts { area: true, ..VALUE_LINE };
 
 fn look(options: &Options) -> Look {
     let decimals = options.count(DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0);

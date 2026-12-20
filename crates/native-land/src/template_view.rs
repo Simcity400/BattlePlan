@@ -164,7 +164,7 @@ pub fn templates(options: &Options, state: &State, population: &Population, hour
     let designed = rows.iter().any(|&row| designer.iter().flatten().any(|&column| t.cell(row, column).value().and_then(Value::measured).is_some()));
     let mut b = TableBuilder::new(hour);
     b.noun("Template", "Templates").media_rows();
-    let who = b.who("template", "Template").pinned().id();
+    let who = b.who("template", "Template").pinned().trim_art().id();
     let badge = b.text("priority", "Priority").priority(6).tone(Tone::Secondary).id();
     let stat_cols: Vec<_> = DESIGNER_STATS
         .iter()

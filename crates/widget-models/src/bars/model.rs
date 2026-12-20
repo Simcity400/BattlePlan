@@ -775,6 +775,10 @@ impl BarsBuilder {
     }
 
     pub fn section(&mut self, key: &str, label: &str) -> &mut Self {
+        self.section_with_art(key, label, None)
+    }
+
+    pub fn section_with_art(&mut self, key: &str, label: &str, art: Option<Art>) -> &mut Self {
         let Ok(text) = Text::new(label) else {
             self.fail(BuildError::BlankLabel);
             return self;
@@ -783,6 +787,7 @@ impl BarsBuilder {
         let at = |k: &str| self.table.column(k).expect("base column");
         cells[at(col::NAME)] = Cell::Text(TextValue::Known(text.clone()));
         cells[at(col::SECTION)] = Cell::Text(TextValue::Known(text));
+        cells[at(col::ART)] = art.map_or(Cell::Empty, Cell::Art);
         if self.table.push(RowKey::from(key), cells).is_err() {
             self.fail(BuildError::DuplicateKey(RowKey::from(key)));
         }

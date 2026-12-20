@@ -710,6 +710,10 @@ pub trait DefinitionSource: Send + Sync {
         Err(NOT_OPENED.to_owned())
     }
 
+    fn gui_icon_frame(&self, _window: &str, _containers: &[&str], _icon: &str) -> Result<(String, u32), String> {
+        Err(NOT_OPENED.to_owned())
+    }
+
     fn leader_trait_required(&self, _token: &str) -> Result<Option<i32>, String> {
         Err(NOT_OPENED.to_owned())
     }
@@ -1166,6 +1170,10 @@ impl Definitions {
 
     pub fn gui_icon_sprite(&self, window: &str, icon: &str) -> Result<Option<String>, String> {
         self.source()?.gui_icon_sprite(window, icon)
+    }
+
+    pub fn gui_icon_frame(&self, window: &str, containers: &[&str], icon: &str) -> Result<(String, u32), String> {
+        self.source()?.gui_icon_frame(window, containers, icon)
     }
 
     pub fn leader_trait_required(&self, token: &str) -> Result<Option<i32>, String> {

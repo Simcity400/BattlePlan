@@ -7,7 +7,7 @@ mod naming;
 pub static REGISTRY: Registry = Registry {
     grouped_measures: &[&native_wars::scoreboard_table::TABLE],
     chart_option: |kind, option| option == produced_view::SPLIT.name && produced_view::widget(kind).is_some(),
-    greyed: &[native_production::losses_view::greyed, native_wars::casualty_breakdown::greyed, produced_view::greyed],
+    greyed: &[native_wars::casualty_breakdown::greyed, produced_view::greyed],
     batches: BATCHES,
     namings: naming::NAMINGS,
     labels: naming::LABELS,

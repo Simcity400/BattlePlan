@@ -166,7 +166,7 @@ mod spill;
 pub mod sprites;
 mod windows;
 
-pub use windows::{kept_container_window, window_button_sprite, window_button_sprite_in_layers, window_button_tooltip, window_icon_sprite};
+pub use windows::{kept_container_window, window_button_sprite, window_button_sprite_in_layers, window_button_tooltip, window_icon_frame, window_icon_sprite};
 
 use content_reader_script::native::Token;
 pub use reader::{

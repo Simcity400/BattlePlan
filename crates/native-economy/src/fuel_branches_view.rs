@@ -42,6 +42,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
     let col = |key: &str| t.column(key).ok_or_else(|| format!("economy.fuel-consumers holds no {key} column"));
     let (name, paint, requested, received) = (col(dataset::NAME.key).map_err(views::not_recorded)?, col(dataset::PAINT.key).map_err(views::not_recorded)?, col(REQUESTED).map_err(views::not_recorded)?, col(RECEIVED).map_err(views::not_recorded)?);
     let priority = t.column(PRIORITY);
+    let art = t.column(dataset::ART.key);
     let format = fuel_format(options);
     let mut b = BarsBuilder::race(hour, "Received", format.clone());
     b.unit("Fuel Per Day").axis(AxisChoice::Off);
@@ -59,7 +60,10 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
             let every: Arc<str> = Arc::from(TIME_VIEW.label);
             over_time.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&every), title: every, view: Some(Sibling::new(TIME_VIEW.view, &[(COUNTRY.name, tag)])) }));
         }
-        let who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
+        let mut who = Who::new(named, t.cell(at, paint).paint().unwrap_or(Paint::Series(u8::try_from(index % 256).unwrap_or(0))));
+        if let Some(icon) = art.and_then(|c| t.cell(at, c).art()) {
+            who = who.art(icon.clone());
+        }
         let ranked = priority.and_then(|at| t.cell(consumer, at).value()).filter(|value| value.measured().is_some()).cloned();
         branches.push((consumer_key(slot, index), who, figure(state, consumer, requested), figure(state, consumer, received), ranked));
     }
@@ -80,7 +84,7 @@ fn branch_bars(options: &Options, state: &State, population: &Population, beside
             bar.target(need);
         }
     }
-    b.caption(country, (shown == 0).then_some(NONE_REQUESTED));
+    b.caption(country, (shown == 0).then_some(NONE_REQUESTED)).caption_flag(series::Labels::of(beside).who(slot).2);
     let mut model = b.finish().map_err(|e| e.to_string()).map_err(views::not_recorded)?;
     model.spec.0.drill = Some(Drillable { parts: over_time, ..Drillable::default() });
     Valid::new(model).map_err(|e| e.to_string()).map_err(views::not_recorded)

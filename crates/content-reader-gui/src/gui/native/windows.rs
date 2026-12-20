@@ -86,16 +86,28 @@ pub fn window_icon_sprite(
     icon: &str,
     warnings: &mut Vec<String>,
 ) -> io::Result<String> {
-    let (_, element) = kept_container_window(guis, window, warnings)?;
+    window_icon_frame(guis, window, &[], icon, warnings).map(|(sprite, _)| sprite)
+}
+
+pub fn window_icon_frame(
+    guis: &native::Guis,
+    window: &str,
+    containers: &[&str],
+    icon: &str,
+    warnings: &mut Vec<String>,
+) -> io::Result<(String, i32)> {
+    let (_, mut element) = kept_container_window(guis, window, warnings)?;
+    let mut refusals: Vec<_> = element.refusals().iter().map(ToString::to_string).collect();
+    for &container in containers {
+        element = element
+            .find_recursive(native::Kind::Container, container)
+            .ok_or_else(|| invalid(format!("{window} has no {container} container")))?;
+        refusals.extend(element.refusals().iter().map(ToString::to_string));
+    }
     let child = element
         .find_recursive(native::Kind::Icon, icon)
         .ok_or_else(|| invalid(format!("{window} has no {icon} icon")))?;
-    let refusals: Vec<_> = element
-        .refusals()
-        .iter()
-        .chain(child.refusals())
-        .map(ToString::to_string)
-        .collect();
+    refusals.extend(child.refusals().iter().map(ToString::to_string));
     if !refusals.is_empty() {
         return Err(invalid(format!(
             "{window}.{icon}: {} GUI refusals: {}",
@@ -103,16 +115,15 @@ pub fn window_icon_sprite(
             refusals.join("; ")
         )));
     }
-    let bytes = &child
+    let fields = child
         .icon()
-        .ok_or_else(|| invalid(format!("{window}.{icon}: icon fields unavailable")))?
-        .sprite;
-    let name = content_reader_parser::parser::text(bytes)
+        .ok_or_else(|| invalid(format!("{window}.{icon}: icon fields unavailable")))?;
+    let name = content_reader_parser::parser::text(&fields.sprite)
         .map_err(|why| invalid(format!("{window}.{icon}: sprite is {why}")))?;
     if name.is_empty() {
         return Err(invalid(format!("{icon} in {window} names no sprite")));
     }
-    Ok(name.to_owned())
+    Ok((name.to_owned(), fields.frame))
 }
 
 pub fn kept_container_window<'a>(

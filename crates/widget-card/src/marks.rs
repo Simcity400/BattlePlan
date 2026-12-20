@@ -90,18 +90,29 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             });
         }
         for h in &head.heroes {
+            let target = CardTarget::Hero(h.key.clone());
             out.group(h.ids.group, h.stamp, |out| {
-                if h.hovered && !h.focused {
+                if h.hovered && !h.focused && crate::tooltip(model, l, &target).is_some_and(|tip| tip.adds()) {
                     band(out, h.ids.marks.child("hover"), h.rect, cx.styles.card.hover_band, cx);
                 }
                 if h.focused {
                     focus_ring(out, h.ids.marks.child("focus"), h.rect, cx);
                 }
                 emit(out, h.ids.marks, &h.drawn.marks, head_slot(), cx);
-                out.area(CardTarget::Hero(h.key.clone()), h.rect);
+                out.area(target, h.rect);
                 let s = &h.drawn.spoken;
                 out.b.node_in(Node::new(h.ids.node, Role::ListItem, h.rect).name(s.name.clone()).value(s.printed.clone(), s.spoken.clone()), list_key());
             });
+        }
+        if let Some((track, share)) = head.playback {
+            let split = (track.x0 + track.width() * share).round().clamp(track.x0, track.x1);
+            let radius = f32::midpoint(track.height(), 0.0);
+            if split < track.x1 {
+                out.b.rect(head_slot().child("paused"), Rect::new(split, track.y0, track.x1, track.y1), &RectStyle::fill(cx.ink(st.label_ink)).radius(radius));
+            }
+            if split > track.x0 {
+                out.b.rect(head_slot().child("playing"), Rect::new(track.x0, track.y0, split, track.y1), &RectStyle::fill(cx.ink(st.running_mark)).radius(radius));
+            }
         }
     }
     let inset = cx.hairline();

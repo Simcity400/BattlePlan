@@ -103,6 +103,10 @@ impl Family for HeatMatrix {
     type Layout = MatrixLayout;
     type Target = MatrixTarget;
 
+    fn expanded(state: &mut MatrixState, on: bool) -> bool {
+        std::mem::replace(&mut state.expanded, on) != on
+    }
+
     fn retime(_: &MatrixModel, _: &MatrixLayout, hour: i32) -> Option<crate::matrix::model::MatrixDelta> {
         Some(crate::matrix::model::MatrixDelta { hour: Some(hour), ..crate::matrix::model::MatrixDelta::default() })
     }
@@ -307,7 +311,7 @@ impl Family for HeatMatrix {
         if marks::says_nothing(model, layout) || g.ch <= 0.0 || g.cw <= 0.0 {
             return None;
         }
-        let rows = (room.height() - (g.grid.y0 - g.body.y0)) / g.ch;
+        let rows = (room.height() - (g.grid.y0 - g.body.y0)) / g.min_row_height;
         let columns = (room.width() - (g.grid.x0 - g.body.x0) - g.margin.map_or(0.0, |m| m.width())) / g.cw;
         Some(rows.min(columns).floor().max(0.0) as u32)
     }

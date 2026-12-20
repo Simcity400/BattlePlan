@@ -316,6 +316,7 @@ fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut 
         case 5u: {
             let c = org + xf(s, r.b.xy);
             let ro = a.y;
+            o.c0.a = clamp(o.c0.a + s.shade, 0.0, 1.0);
             quad = vec4f(c - vec2f(ro + 1.0), c + vec2f(ro + 1.0));
             o.g0 = vec4f(c, a.x, ro);
             let turned = select(0.0, fract(u.clock / r.b.w) * 6.2831853, r.b.w > 0.0);

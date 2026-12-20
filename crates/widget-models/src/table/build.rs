@@ -270,6 +270,13 @@ impl<K> ColumnMut<'_, K> {
     }
 }
 
+impl ColumnMut<'_, kind::Who> {
+    pub fn trim_art(mut self) -> Self {
+        self.look().trim_art = true;
+        self
+    }
+}
+
 impl ColumnMut<'_, kind::Flags> {
     pub fn led(mut self) -> Self {
         self.look().led = true;
@@ -295,7 +302,7 @@ impl RowMut<'_> {
     }
 
     fn put(mut self, column: usize, cell: TableCell) -> Self {
-        if column == super::model::INFO || self.b.looks.get(column).is_none_or(|l| !cell.matches(l.kind)) {
+        if column == super::model::INFO || self.b.looks.get(column).is_none_or(|l| !cell.matches(l)) {
             if let Some(row) = self.pending().map(|p| p.key.clone()) {
                 self.b.fail(BuildError::ForeignColumn { row, column });
             }
@@ -320,6 +327,10 @@ impl RowMut<'_> {
 
     pub fn figure(self, col: Col<kind::Figure>, figure: Figure) -> Self {
         self.put(col.index(), TableCell::Figure(Box::new(figure)))
+    }
+
+    pub fn subject_text(self, col: Col<kind::Figure>, text: TextValue) -> Self {
+        self.put(col.index(), TableCell::Text(text, None))
     }
 
     pub fn text(self, col: Col<kind::Text>, text: TextValue) -> Self {

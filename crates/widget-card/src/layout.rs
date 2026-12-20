@@ -6,7 +6,7 @@ use widget_core::fit::sample_widest_with;
 use widget_core::model::{Cell, RowKey, Table};
 use widget_core::stamp::{At, at, row_stamp, unchanged};
 use widget_core::ctx::FlagSet;
-use widget_core::{Art, Ctx, ListState, Previous, Rows};
+use widget_core::{Art, Ctx, Format, Icon, ListState, Previous, Rows};
 
 use crate::draw::{self, HeroDrawn, Mark, Spoken};
 use crate::facts::{Cols, Meters, RowFacts, cell, compose, hero, kind, look, profile_of, text_of, words};
@@ -25,29 +25,44 @@ pub type CardState = Folding<CardTarget>;
 pub struct Folding<T> {
     pub list: ListState<T>,
     pub folded: Vec<RowKey>,
-    pub every: bool,
+    pub(crate) expanded_folds: Option<Vec<RowKey>>,
 }
 
 impl<T> Default for Folding<T> {
     fn default() -> Self {
-        Self { list: ListState::default(), folded: Vec::new(), every: false }
+        Self { list: ListState::default(), folded: Vec::new(), expanded_folds: None }
     }
 }
 
 impl<T: Clone> Folding<T> {
-    pub fn is_folded(&self, key: &RowKey) -> bool {
-        self.folded.contains(key)
+    pub(crate) fn expand(&mut self, on: bool) -> bool {
+        if self.expanded() == on {
+            return false;
+        }
+        self.expanded_folds = on.then(Vec::new);
+        true
     }
 
-    pub fn toggled(&self, key: &RowKey) -> Self {
-        let mut state = self.clone();
-        match state.folded.iter().position(|k| k == key) {
+    pub(crate) fn expanded(&self) -> bool {
+        self.expanded_folds.is_some()
+    }
+
+    pub(crate) fn folds(&self) -> &[RowKey] {
+        self.expanded_folds.as_deref().unwrap_or(&self.folded)
+    }
+
+    pub fn is_folded(&self, key: &RowKey) -> bool {
+        self.folds().contains(key)
+    }
+
+    pub(crate) fn toggle(&mut self, key: &RowKey) {
+        let folds = self.expanded_folds.as_mut().unwrap_or(&mut self.folded);
+        match folds.iter().position(|k| k == key) {
             Some(at) => {
-                state.folded.remove(at);
+                folds.remove(at);
             }
-            None => state.folded.push(key.clone()),
+            None => folds.push(key.clone()),
         }
-        state
     }
 
     pub fn saved(&self) -> Vec<String> {
@@ -141,19 +156,22 @@ pub fn art_size(shape: ArtShape, cx: &Ctx<'_>) -> (f32, f32) {
 }
 
 impl Geo {
-    fn of(spec: &CardSpec, body: Rect, has: (bool, bool), drawn: (bool, bool), figures: (f32, f32), measured: Measured, cx: &Ctx<'_>) -> Self {
+    fn of(spec: &CardSpec, body: Rect, has: (bool, bool), drawn: (bool, bool), expanded: bool, measured: Measured, cx: &Ctx<'_>) -> Self {
         let st = &cx.styles.card;
         let size = Size::card(body, cx);
         let x0 = (body.x0 + st.pad_x).min(body.x1);
         let x1 = (body.x1 - st.pad_x).max(x0).min(x0 + st.row_max_width);
         let total = (x1 - x0).max(0.0);
+        let open_icons = expanded && size.named() && drawn.1 && spec.art == Some(ArtShape::Icon);
         let item_height = match spec.art {
+            Some(ArtShape::Icon) if open_icons => st.item_short_height + (st.art_square - st.art_icon).max(0.0),
             Some(ArtShape::Icon) => st.item_short_height,
             Some(ArtShape::Portrait) => st.item_tall_height,
             _ => st.item_height,
         };
         let flag = spec.flag && drawn.0;
-        let art = spec.art.filter(|_| drawn.1 && size > Size::Tiny).map(|shape| art_size(shape, cx));
+        let art = spec.art.filter(|shape| drawn.1 && (size > Size::Tiny || *shape == ArtShape::Icon))
+            .map(|shape| art_size(if open_icons { ArtShape::Square } else { shape }, cx));
         let lead = (if flag { st.item_flag_w + st.gap } else { 0.0 }) + art.map_or(0.0, |(w, _)| w + st.gap);
         let mut room = (total - lead - st.title_min).max(0.0);
         let mut take = |on: bool, desired: f32| {
@@ -172,7 +190,7 @@ impl Geo {
         let date_short = date_short && date_w > 0.0;
         let figure_w = take(has.0 && size > Size::Tiny && measured.figure > 0.0, measured.figure.min(st.figure_width));
         let stacked = size < Size::Wide;
-        let meter_w = if has.1 && !stacked { take(true, st.item_meter_width + st.gap + figures.1) } else { 0.0 };
+        let meter_w = if has.1 && !stacked { take(true, st.item_meter_width + st.gap + st.item_meter_figure) } else { 0.0 };
         let gutter = (x0, if spec.gutter { (x0 + st.gutter_width).min(x1) } else { x0 });
         let span = (if spec.gutter { (x0 + st.gutter_width + st.gutter_gap).min(x1) } else { x0 }, x1);
         let lane_w = body.width().min(total + st.pad_x + st.pad_x);
@@ -195,12 +213,12 @@ impl Geo {
             gutter,
             span,
             meter_room,
-            meter_figure: figures.0,
+            meter_figure: st.meter_figure,
             meter_widths: crate::meter::row::Widths::default(),
-            item_meter_figure: figures.1,
+            item_meter_figure: st.item_meter_figure,
             tile_names: FlagSet::Named,
             meter_names: FlagSet::Named,
-            notes: false,
+            notes: expanded,
             cue: 0.0,
         }
     }
@@ -258,6 +276,7 @@ pub struct PlacedHero {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Head {
     pub height: f32,
+    pub playback: Option<(Rect, f32)>,
     pub flag: Option<(Rect, widget_core::Art)>,
     pub flag_marks: Vec<Mark>,
     pub flag_stamp: Stamp,
@@ -591,9 +610,18 @@ fn row_line(model: &CardModel, cols: &Cols, i: usize, geo: &Geo, cx: &Ctx<'_>) -
     Some(if shape.two { mid - st.title_up } else { mid })
 }
 
-fn lead_height(geo: &Geo, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn lead_art(geo: &Geo, has_art: bool, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.card;
-    let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
+    match geo.size {
+        Size::Tiny => st.lead_art_tiny,
+        Size::Medium | Size::Wide if geo.notes && has_art => st.lead_art_open,
+        _ => st.lead_art,
+    }
+}
+
+fn lead_height(geo: &Geo, has_art: bool, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.card;
+    let art = lead_art(geo, has_art, cx);
     let lines = cx.ty(st.lead_font).line_height + cx.ty(st.sub_font).line_height;
     (st.lead_pad_top + lines.max(art) + st.lead_bar_gap + draw::lead_bar(geo, cx) + st.lead_pad_bottom).ceil()
 }
@@ -652,11 +680,11 @@ fn hero_width(model: &CardModel, h: &crate::model::Hero, size: Size, cx: &Ctx<'_
     }
 }
 
-fn profile_parts(model: &CardModel, body: Rect, cx: &Ctx<'_>) -> HeadParts {
+fn profile_parts(model: &CardModel, body: Rect, width: f32, cx: &Ctx<'_>) -> HeadParts {
     let st = &cx.styles.card;
     let size = Size::card(body, cx);
     let left = (body.x0 + st.pad_x).min(body.x1);
-    let right = (body.x1 - st.pad_x).max(left).min(left + st.row_max_width);
+    let right = (body.x1 - st.pad_x).max(left).min(left + width);
     let profiled = profile_of(&model.head);
     let has_meter = profiled.as_ref().is_some_and(|p| p.meter.is_some());
     let heroes = &model.spec.0.heroes;
@@ -732,29 +760,54 @@ pub fn battles_origin(model: &CardModel, parts_heroes: &[Rect], narrow: bool, cx
     (!skills.is_empty()).then(|| (right, bottom + st.profile_row_gap + f32::midpoint(cx.ty(st.battle_font).line_height, 0.0)))
 }
 
-fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &CardState, prior: Option<&Prior<'_>>, cx: &Ctx<'_>) -> Head {
+fn playing_share(model: &CardModel) -> Option<f32> {
+    let spec = &model.spec.0;
+    let [total, playing, paused, ..] = spec.heroes.as_slice() else { return None };
+    if playing.look != HeroLook::Reading(Icon::Play) || paused.look != HeroLook::Reading(Icon::Pause) {
+        return None;
+    }
+    let seconds = |h: &crate::model::Hero| {
+        if h.format != Format::ClockSeconds {
+            return None;
+        }
+        hero(spec, &model.head, h).value.value().exact().map(|value| value.approx_f64()).filter(|&n| n >= 0.0)
+    };
+    let (total, playing, paused) = (seconds(total)?, seconds(playing)?, seconds(paused)?);
+    (total > 0.0 && playing + paused > 0.0).then(|| (playing / (playing + paused)) as f32)
+}
+
+fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &CardState, column: Option<f32>, prior: Option<&Prior<'_>>, cx: &Ctx<'_>) -> Head {
     let st = &cx.styles.card;
     let spec = &model.spec.0;
     let left = (body.x0 + st.pad_x).min(body.x1);
     let right = (body.x1 - st.pad_x).max(left).min(left + st.row_max_width);
     let profiled = profile_of(&model.head);
     let before = prior.map(|p| &p.head);
+    let mut playback = None;
     let parts = if profiled.is_some() {
-        profile_parts(model, body, cx)
+        let width = column.filter(|_| state.expanded()).map_or(st.row_max_width, |w| w + st.column_gap + w);
+        profile_parts(model, body, width, cx)
     } else if let Some((first, readings)) = spec.heroes.split_first()
         && matches!(first.look, HeroLook::Figure) && !readings.is_empty() && readings.iter().all(|h| matches!(h.look, HeroLook::Reading(_)))
     {
         let count = readings.len();
         let width = right - left;
-        let primary = st.hero_figure_y + f32::midpoint(cx.ty(st.hero_font).line_height, 0.0) + st.hero_gap;
+        let mut primary = st.hero_figure_y + f32::midpoint(cx.ty(st.hero_font).line_height, 0.0) + st.hero_gap;
+        if state.expanded() && width > 0.0 && let Some(share) = playing_share(model) {
+            let track = Rect::from_size(left, primary, width, st.lead_bar_height);
+            playback = Some((track, share));
+            primary = track.y1 + st.hero_gap;
+        }
+        let font = if state.expanded() { st.lead_figure_font } else { cx.styles.table.figure_font };
         let minimum = readings.iter().map(|h| {
             let value = hero(spec, &model.head, h);
-            let label = cx.text.width(value.label, &cx.ty(st.label_font));
-            let number = cx.text.width(&value.value.text().drawn, &cx.ty(cx.styles.table.figure_font));
+            let icon = if state.expanded() { st.chevron_size + st.gap } else { 0.0 };
+            let label = icon + cx.text.width(value.label, &cx.ty(st.label_font));
+            let number = cx.text.width(&value.value.text().drawn, &cx.ty(font));
             label.max(number) + st.gap
         }).fold(1.0, f32::max);
         let columns = ((width / minimum).floor() as usize).clamp(1, count);
-        let row = cx.ty(st.label_font).line_height + cx.ty(cx.styles.table.figure_font).line_height + st.gap;
+        let row = cx.ty(st.label_font).line_height + cx.ty(font).line_height + st.gap;
         let height = primary + row * count.div_ceil(columns) as f32;
         let mut heroes = vec![Rect::from_size(left, 0.0, width, primary)];
         for i in 0..count {
@@ -798,7 +851,7 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
             let battles = battles_origin(model, &parts.heroes, parts.narrow, cx);
             let mut drawn = draw::profile(&p, rect, battles, parts.portrait, Size::card(body, cx), cx);
             if let (Some(span), Some(key)) = (parts.meter, p.meter) {
-                drawn.marks.extend(draw::profile_meter(model, next, key, (span, state.every), cx));
+                drawn.marks.extend(draw::profile_meter(model, next, key, (span, state.expanded()), cx));
             }
             (Some((rect, drawn)), Stamp::fresh())
         }
@@ -818,11 +871,11 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
                 let same = b.rect == rect && b.focused == focused && b.hovered == hovered && p.model.head.get(&h.key) == model.head.get(&h.key) && p.model.head.get(&then) == model.head.get(&then);
                 same.then(|| (b.drawn.clone(), b.stamp))
             });
-            let (drawn, stamp) = reused.unwrap_or_else(|| (draw::hero(&hero(spec, &model.head, h), rect, size, cx), Stamp::fresh()));
+            let (drawn, stamp) = reused.unwrap_or_else(|| (draw::hero(&hero(spec, &model.head, h), rect, size, state.expanded(), cx), Stamp::fresh()));
             PlacedHero { key: h.key.clone(), rect, focused, hovered, drawn, ids: Ids::hero(&h.key), stamp }
         })
         .collect();
-    Head { height: parts.height, flag, flag_marks, flag_stamp, profile, profile_stamp, heroes }
+    Head { height: parts.height, playback, flag, flag_marks, flag_stamp, profile, profile_stamp, heroes }
 }
 
 fn tile_names(model: &CardModel, cols: &Cols, geo: &Geo, tops: &[Slot], meters: &Meters<'_>, cx: &Ctx<'_>) -> FlagSet {
@@ -870,8 +923,8 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
         let row_kind = kind(t, cols, i);
         if row_kind == RowKind::Section {
             close(&mut tile, &mut y);
-            folded = sole.is_none() && !state.every && state.is_folded(&t.rows()[i].key);
-            let first = y == start && tops.iter().all(|slot: &Slot| slot.height <= 0.0);
+            folded = sole.is_none() && state.is_folded(&t.rows()[i].key);
+            let first = !state.expanded() && y == start && tops.iter().all(|slot: &Slot| slot.height <= 0.0);
             let height = match (sole == Some(i), first) {
                 (true, _) => 0.0,
                 (false, true) => st.section_height - st.section_gap,
@@ -902,7 +955,7 @@ fn slots(model: &CardModel, cols: &Cols, state: &CardState, geo: &Geo, start: f3
         }
         close(&mut tile, &mut y);
         let h = match (row_kind, item_look) {
-            (RowKind::Item, ItemLook::Lead) => lead_height(geo, cx),
+            (RowKind::Item, ItemLook::Lead) => lead_height(geo, cell(t, i, cols.art).art().is_some(), cx),
             (RowKind::Item, _) => item_height(model, cols, i, geo, cx),
             (RowKind::List | RowKind::Meter, _) => st.meter_height,
             (RowKind::Section, _) => st.section_height,
@@ -949,24 +1002,25 @@ fn into_columns(tops: &mut [Slot], t: &Table, cols: &Cols, end: f32, shift: f32)
 pub fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Card>>) -> CardLayout {
     let st = &cx.styles.card;
     let t = &model.rows;
-    let folding = previous.as_ref().is_some_and(|p| p.state.folded != state.folded);
+    let folding = previous.as_ref().is_some_and(|p| p.state.folds() != state.folds());
     let prior = previous
-        .filter(|p| p.body == body && p.model.spec == model.spec && p.model.rows.columns() == t.columns() && p.model.meters.rows.columns() == model.meters.rows.columns() && p.model.meters.spec == model.meters.spec)
+        .filter(|p| p.body == body && p.state.expanded() == state.expanded() && p.model.spec == model.spec && p.model.rows.columns() == t.columns() && p.model.meters.rows.columns() == model.meters.rows.columns() && p.model.meters.spec == model.meters.spec)
         .map(|p| Prior { model: p.model, next: p.next, geo: p.layout.geo, rows: p.layout.visible, head: p.layout.head });
     let cols = Cols::of(t);
     let meter_cols = crate::meter::Cols::of(&model.meters.rows);
-    let head = head_layout(model, next, body, state, prior.as_ref(), cx);
-    let head_top = st.pad_top;
+    let column = two_column_width(model, &cols, body, cx);
+    let head = head_layout(model, next, body, state, column, prior.as_ref(), cx);
+    let summary = state.expanded() && t.is_empty() && head.profile.is_none() && head.flag.is_none();
+    let head_top = if summary { st.hero_gap } else { st.pad_top };
     let has_item = |c: Option<usize>| c.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && !matches!(t.cell(i, c), Cell::Empty)));
     let has_figure = has_item(cols.figure);
     let heads = crate::facts::figure_heads(t, &cols);
     let (dated_heads, undated, unfigured) = shared_dates(t, &cols, &heads);
     let measured = measure_columns(model, &cols, &heads, &undated, has_figure, cx);
-    let column = two_column_width(model, &cols, body, cx);
     let geo_body = column.map_or(body, |w| Rect::new(body.x0, body.y0, body.x0 + st.pad_x + w + st.pad_x, body.y1));
     let acting = cols.detail.is_some_and(|c| (0..t.len()).any(|i| plain_item(t, &cols, i) && t.cell(i, c).text().and_then(|v| v.text()).is_some_and(|d| cx.offers(d.as_str()))));
     let cue = if acting { widget_core::paint::drill_cue_width(cx) } else { 0.0 };
-    let base_geo = Geo { notes: state.every, cue, ..Geo::of(&model.spec.0, geo_body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), (st.meter_figure, st.item_meter_figure), measured, cx) };
+    let base_geo = Geo { cue, ..Geo::of(&model.spec.0, geo_body, (has_figure, has_item(cols.meter)), (has_item(cols.flag), has_item(cols.art)), state.expanded(), measured, cx) };
     let start = head_top + head.height;
     let (mut tops, end) = slots(model, &cols, state, &base_geo, start, cx);
     let lift = if head.height > 0.0 { 0.0 } else { opening_lift(model, &cols, &tops, start, &base_geo, cx) };
@@ -975,7 +1029,13 @@ pub fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, bo
     }
     let end = column.map_or(end - lift, |w| into_columns(&mut tops, t, &cols, end - lift, w + st.column_gap));
     let viewport = body.height().max(0.0);
-    let lanes = column.map_or(st.row_max_width, |_| st.two_column_min + st.column_gap + st.two_column_min);
+    let lanes = if column.is_some() {
+        st.two_column_min + st.column_gap + st.two_column_min
+    } else if summary || (state.expanded() && !t.is_empty() && look(t, &cols, 0) == ItemLook::Lead) {
+        st.two_column_min.min(st.row_max_width)
+    } else {
+        st.row_max_width
+    };
     let natural = widget_core::natural::Natural::size(st.pad_x + lanes + st.pad_x, end + st.pad_bottom);
     let extent = if column.is_some() {
         end + st.pad_bottom
@@ -1019,7 +1079,7 @@ pub fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, bo
         let key = &t.rows()[i].key;
         let slot = tops[i];
         let row_kind = kind(t, &cols, i);
-        let folded = row_kind == RowKind::Section && !state.every && state.is_folded(key);
+        let folded = row_kind == RowKind::Section && state.is_folded(key);
         let ruled = row_kind == RowKind::Section && (i > 0 || head.height > 0.0);
         let focused = state.list.keyboard && matches!(&state.list.focus, Some(CardTarget::Row(k)) if k == key);
         let hovered = matches!(&state.list.hover, Some(CardTarget::Row(k)) if k == key);

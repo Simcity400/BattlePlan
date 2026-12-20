@@ -395,6 +395,7 @@ const CATEGORIES: &[Category] = &[
         kinds: &[
             Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("air-force-size", Icon::Layers, Time::Range) },
             Kind { views: &[shown("butterfly"), shown("lines"), shown("breakdown")], ..kind("air-kills-losses", Icon::Target, Time::Range) },
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("air-equipment-losses", Icon::Sunburst, Time::Campaign) },
             Kind { views: &[shown("region").time(Time::Hour), shown("timeline"), shown("timeline-sides")], ..kind("air-superiority", Icon::Plane, Time::Range) },
             Kind { views: &[shown("default").switcher(Icon::ChartButterfly)], ..kind("bombing-damage", Icon::Target, Time::Range).rows(8) },
             Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("bombing-damage-breakdown", Icon::Sunburst, Time::Campaign) },
@@ -412,6 +413,7 @@ const CATEGORIES: &[Category] = &[
         kinds: &[
             Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("navy-size", Icon::Flows, Time::Range) },
             Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("naval-losses", Icon::Shield, Time::Range) },
+            Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("naval-equipment-losses", Icon::Sunburst, Time::Campaign) },
             kind("naval-battles", Icon::Anchor, Time::Range),
             kind("ships-sunk", Icon::Ship, Time::Range),
             Kind { views: &[shown("shares"), shown("timeline")], ..kind("naval-supremacy", Icon::Anchor, Time::Range) },

@@ -4,16 +4,18 @@ use dataset::State;
 use dataset::countries::COUNTRIES;
 use dataset::rows::reason;
 use dataset::stat_panels::{DIVISION_ROW, STAT_PANELS};
-use views::compare::{self, Item, Sheet, Shows, Stat};
+use views::compare::{self, Detail, Item, Presentation, Sheet, Shows, Stat};
 use views::series::Labels;
 use views::{Beside, Choices, Choose, Family, Followed, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
-use widget_data::model::{Cell, RowKey, Valid};
-use widget_data::{TextValue, Value};
+use widget_data::format::{NumberFormat, Percent};
+use widget_data::model::{Cell, RowKey, Table, Valid};
+use widget_data::{Format, TextValue, Value};
 use widget_models::table::TableModel;
 
 use crate::chosen;
-use crate::template_view::NO_DESIGNER_STATS;
-use crate::templates::{COUNTER, COUNTRY, FIELDED, NAME, ORDINAL, TEMPLATES};
+use crate::template::known;
+use crate::template_equipment as equipment;
+use crate::templates::{COUNTER, COUNTRY, FIELDED, LINE, MANPOWER, NAME, ORDINAL, PRIORITY, SUPPORT, TEMPLATES, TRAINING_TIME, WIDTH};
 use crate::leader_choices::base_tag;
 
 pub const KIND: &str = "template-comparison";
@@ -55,7 +57,12 @@ pub fn most_fielded_of(country: &str, state: &State, _: &Beside<'_>) -> Result<F
 
 pub const TEMPLATES_OPTION: OptionSpec = OptionSpec { name: "templates", label: "Templates", kind: OptionKind::Rows(&TEMPLATE_CHOICES) };
 
-const READS: &[Read] = &[Read { dataset: &STAT_PANELS, params: &[] }, Read { dataset: &TEMPLATES, params: &[] }, Read { dataset: &COUNTRIES, params: &[] }];
+const READS: &[Read] = &[
+    Read { dataset: &STAT_PANELS, params: &[] },
+    Read { dataset: &TEMPLATES, params: &[] },
+    Read { dataset: &COUNTRIES, params: &[] },
+    Read { dataset: &equipment::TEMPLATE_EQUIPMENT, params: &[] },
+];
 
 fn read<'s>(beside: &Beside<'s>) -> Result<&'s State, widget_data::missing::Missing> {
     match beside.of(&TEMPLATES) {
@@ -65,9 +72,17 @@ fn read<'s>(beside: &Beside<'s>) -> Result<&'s State, widget_data::missing::Miss
     }
 }
 
-pub fn item(templates: &State, labels: &Labels, key: &str) -> Item {
-    let t = &templates.table;
-    let row = t.position(&RowKey::from(key));
+fn owner(labels: &Labels, tag: &str) -> Option<u64> {
+    if let Some((_, slot)) = tag.rsplit_once('#') {
+        return slot.parse().ok();
+    }
+    match labels.slots(tag).as_slice() {
+        [slot] => Some(*slot),
+        _ => None,
+    }
+}
+
+fn item(t: &Table, row: Option<usize>, labels: &Labels, key: &str) -> (Item, Option<u64>) {
     let cell = |column: &str| row.and_then(|row| t.column(column).map(|c| t.cell(row, c)));
     let name = match cell(NAME.key) {
         Some(Cell::Text(text)) => text.clone(),
@@ -78,18 +93,34 @@ pub fn item(templates: &State, labels: &Labels, key: &str) -> Item {
         _ => None,
     };
     let country = match cell(COUNTRY.key) {
-        Some(Cell::Text(TextValue::Known(tag))) => Some(Arc::from(tag.as_str())),
+        Some(Cell::Text(TextValue::Known(tag))) => Some(tag.as_str()),
         _ => None,
     };
-    let tag = country.as_deref().map(|held: &str| held.split('#').next().unwrap_or(held));
-    let (held, flag) = tag.map_or((None, None), |tag| match labels.slots(tag).as_slice() {
-        [slot] => {
-            let (name, _, flag) = labels.who(*slot);
-            (name.text().map(|name| Arc::from(name.as_str())), flag)
-        }
-        _ => (None, None),
+    let slot = country.and_then(|tag| owner(labels, tag));
+    let tag = country.map(base_tag).map(Arc::from);
+    let (held, flag) = slot.map_or((None, None), |slot| {
+        let (name, _, flag) = labels.who(slot);
+        (name.text().map(|name| Arc::from(name.as_str())), flag)
     });
-    Item { key: Arc::from(key), name, art, flag, tag: tag.map(Arc::from), country: held.or_else(|| tag.map(Arc::from)), present: row.is_some() }
+    (Item { key: Arc::from(key), name, art, flag, country: held.or_else(|| tag.clone()), tag, present: row.is_some() }, slot)
+}
+
+fn stat(key: &str, name: &str, panel: &str, higher: Option<bool>, format: Format) -> Stat {
+    Stat { key: key.to_owned(), name: known(name), panel: known(panel), order: 0, higher, percent: format.is_percent(), format: Some(format) }
+}
+
+fn composition(t: &Table, rows: &[Option<usize>]) -> Vec<Detail> {
+    [PRIORITY, LINE, SUPPORT].into_iter().filter_map(|spec| {
+        let column = t.column(spec.key)?;
+        let values: Vec<_> = rows.iter().map(|row| match row {
+            None => TextValue::NotApplicable(reason(compare::NOT_AT_THIS_DATE)),
+            Some(row) => match chosen::text(t, *row, column) {
+                TextValue::NotApplicable(_) if spec.key != PRIORITY.key => known("None"),
+                value => value,
+            },
+        }).collect();
+        values.iter().any(|v| v.text().is_some()).then_some(Detail { key: spec.key, label: spec.label, values })
+    }).collect()
 }
 
 fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
@@ -97,18 +128,60 @@ fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside
     let labels = Labels::of(beside);
     let saved = options.rows(TEMPLATES_OPTION.name);
     let keys: Vec<Arc<str>> = if saved.is_empty() { views::choices::any(options, beside, &TEMPLATES_OPTION)?.keys.into_iter().map(Arc::from).collect() } else { saved.to_vec() };
-    let items: Vec<Item> = keys.iter().map(|key| item(templates, &labels, key)).collect();
     let t = &templates.table;
-    let rows: Vec<Stat> = compare::stats(panels, DIVISION_ROW).map_err(views::not_recorded)?.into_iter().map(|stat| Stat { format: t.column(&stat.key).map(|column| t.columns()[column].format.clone()), ..stat }).collect();
-    let keys: Vec<Arc<str>> = items.iter().map(|item| Arc::clone(&item.key)).collect();
-    let value = |i: usize, stat: &Stat| -> Value {
-        let Some(row) = t.position(&RowKey::from(&*keys[i])) else { return Value::NotRecorded(reason(NOT_READ)) };
-        match t.column(&stat.key) {
-            Some(column) => t.cell(row, column).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NOT_READ))),
-            None => Value::NotRecorded(reason(NO_DESIGNER_STATS)),
-        }
+    let equipment = match beside.of(&equipment::TEMPLATE_EQUIPMENT) {
+        Some(Side::Read(state)) if state.missing.is_none() => Some(&state.table),
+        _ => None,
     };
-    compare::build(&Sheet { hour, option: TEMPLATES_OPTION.name, noun: ("Template", "Templates"), choose: CHOOSE, items, stats: rows, shows: Shows::Every, value: &value })
+    let rows: Vec<_> = keys.iter().map(|key| t.position(&RowKey::from(&**key))).collect();
+    let (items, equipped): (Vec<_>, Vec<_>) = keys.iter().zip(&rows).map(|(key, &row)| {
+        let (item, slot) = item(t, row, &labels, key);
+        let position = slot.and_then(|slot| equipment?.position(&RowKey::new(format!("s{slot}/{key}"))));
+        (item, position)
+    }).unzip();
+    let mut stats = vec![
+        stat(WIDTH.key, "Combat Width", "Per Division", None, Format::Width),
+        stat(MANPOWER.key, MANPOWER.label, "Per Division", Some(false), Format::Integer),
+        stat(TRAINING_TIME.key, "Training Days", "Per Division", Some(false), Format::Integer),
+    ];
+    let mut designer = false;
+    for mut line in compare::stats(panels, DIVISION_ROW).map_err(views::not_recorded)? {
+        if [WIDTH.key, MANPOWER.key, TRAINING_TIME.key].contains(&line.key.as_str()) {
+            continue;
+        }
+        let Some(column) = t.column(&line.key) else { continue };
+        designer |= rows.iter().flatten().any(|&row| t.cell(row, column).value().and_then(Value::measured).is_some());
+        line.format = Some(t.columns()[column].format.clone());
+        stats.push(line);
+    }
+    let deployed = "Deployment";
+    stats.push(stat(FIELDED.key, "Divisions Fielded", deployed, None, Format::Integer));
+    for (spec, label) in [(equipment::STRENGTH, "Strength"), (equipment::MANPOWER, "Manpower Fill"), (equipment::FILL, "Equipment Fill"), (equipment::SHORT, "Types Short")] {
+        let shortage = spec.key == equipment::SHORT.key;
+        let format = if shortage { Format::Integer } else { Format::Number(NumberFormat::new(1).percent(Percent::Points)) };
+        stats.push(stat(&format!("fielded:{}", spec.key), label, deployed, Some(!shortage), format));
+    }
+    let value = |i: usize, stat: &Stat| -> Value {
+        if let Some(key) = stat.key.strip_prefix("fielded:") {
+            if let (Some(e), Some(row)) = (equipment, equipped[i])
+                && let Some(column) = e.column(key)
+            {
+                return chosen::value(e, row, column);
+            }
+            if rows[i].zip(t.column(FIELDED.key)).and_then(|(r, c)| chosen::number(t, r, c)) == Some(0) {
+                return Value::NotApplicable(reason("No fielded divisions"));
+            }
+            return Value::NotRecorded(chosen::absent());
+        }
+        let Some(row) = rows[i] else { return Value::NotRecorded(reason(NOT_READ)) };
+        t.column(&stat.key).map_or_else(|| Value::NotRecorded(chosen::absent()), |column| chosen::value(t, row, column))
+    };
+    let presentation = Presentation::Values {
+        heading: known("Composition"),
+        details: composition(t, &rows),
+        note: (!designer && rows.iter().any(Option::is_some)).then_some("Designer stats unavailable"),
+    };
+    compare::build(&Sheet { hour, option: TEMPLATES_OPTION.name, noun: ("Template", "Templates"), choose: CHOOSE, items, stats, presentation, shows: Shows::Every, value: &value })
 }
 
 pub static DEFAULT: View = View {

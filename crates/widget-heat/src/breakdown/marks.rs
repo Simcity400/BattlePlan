@@ -7,7 +7,7 @@ use widget_core::out::{Eased, Moving, Out, Ranked, Slide};
 use widget_core::paint::hatch;
 
 use crate::breakdown::layout::{self, BreakdownLayout, BreakdownState, Mark};
-use crate::breakdown::level::Piece;
+use crate::breakdown::level::{Piece, Step};
 use crate::breakdown::model::BreakdownModel;
 
 pub fn list_key() -> Key {
@@ -27,7 +27,11 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
             out.b.select_slot(within);
         }
         Mark::Sector { key, centre, radii, angles, gap, colour } => {
-            out.eased(Eased::sector(key.child("eased"), within, *radii, (*angles).into()));
+            let mut sector = Eased::sector(key.child("eased"), within, *radii, (*angles).into());
+            let inset = cx.styles.breakdown.ring_lift.min(f32::midpoint(radii.1 - radii.0, 0.0));
+            sector.enter = Some([radii.0 + inset, radii.1 - inset, angles.0, angles.1]);
+            sector.shade = (f32::from(colour.a()) / f32::from(u8::MAX)).into();
+            out.eased(sector);
             out.b.sector(*key, *centre, *radii, *angles, *gap, *colour);
             out.b.select_slot(within);
         }
@@ -37,7 +41,11 @@ fn emit<T: Hash + Clone>(m: &Mark, within: Key, cx: &Ctx<'_>, out: &mut Out<T>) 
         Mark::Band { key, rect, colour, radius } => out.b.rect(*key, *rect, &RectStyle::fill(*colour).radius(*radius)),
         Mark::Text { key, origin, text, ink } => out.b.text(*key, *origin, text, *ink),
         Mark::Line { key, from, to, width, colour } => out.b.line(*key, (*from, *to), *width, *colour),
-        Mark::Art { key, rect, art: a, radius } => art(out, *key, *rect, a, *radius, cx),
+        Mark::Art { key, rect, art: a, radius } => {
+            if a.is_flag() || !widget_core::art::trimmed_icon(out, *key, *rect, a, 1.0, cx) {
+                art(out, *key, *rect, a, *radius, cx);
+            }
+        }
         Mark::Said { key, rect, name, value, .. } => {
             out.b.node_in(Node::new(*key, Role::ListItem, *rect).name(name.clone()).value(value.clone(), value.clone()), list_key());
         }
@@ -80,7 +88,7 @@ pub fn bar_rect(l: &BreakdownLayout) -> Option<Rect> {
     })
 }
 
-pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, _state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<T>, wrap: &impl Fn(Piece) -> T, grow: Option<Rect>) {
+pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, state: &BreakdownState, cx: &Ctx<'_>, out: &mut Out<T>, wrap: &impl Fn(Piece) -> T, grow: Option<Rect>) {
     if let Some(text) = &l.missing_root {
         let said = widget_core::states::Nothing { said: Some(text), pick: None, ranked: false };
         widget_core::states::nothing("breakdown", model.hour, &said, l.body, cx, out);
@@ -95,8 +103,18 @@ pub fn marks_into<T: Hash + Clone>(model: &BreakdownModel, l: &BreakdownLayout, 
         out.node(Node::new(Key::of(("breakdown", "context")), Role::Label, *rect).name(name.clone()));
     }
     out.clock(model.hour);
-    out.node(Node::new(list_key(), Role::List, l.body).name(l.drilled.as_ref().map_or_else(|| model.spec.0.title.to_string(), |d| d.title.clone())).clocked());
     let picture = Key::of(("breakdown", "picture slot"));
+    if l.dial.is_some() {
+        let source = state.path.last().map(|step| {
+            let piece = match step {
+                Step::Row(key) => Piece::Row(key.clone()),
+                Step::Other { parent, from } => Piece::Other { parent: parent.clone(), from: *from },
+            };
+            ["arc", "outer"].map(|kind| layout::key(kind, &piece).child("eased"))
+        });
+        out.ring_level(Key::of(&state.path), source, picture);
+    }
+    out.node(Node::new(list_key(), Role::List, l.body).name(l.drilled.as_ref().map_or_else(|| model.spec.0.title.to_string(), |d| d.title.clone())).clocked());
     match grow.zip(bar_rect(l)) {
         Some((from, bar)) => {
             out.slide(Slide::growing(picture, from, bar));

@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
 use dataset::rows::{Population, reason};
-use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, Names, PAINT, Shape, Shown};
+use dataset::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, Shown};
 use replay_data::rows::TableId;
 use widget_data::model::{Cell, Column, Paint, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, TextValue, Value};
@@ -13,7 +12,7 @@ pub const HOURS_A_DAY: i128 = 24;
 pub const REQUESTED: &str = "requested";
 pub const RECEIVED: &str = "received";
 pub const PRIORITY: &str = "priority";
-pub const BRANCH_LABELS: [&str; 3] = ["TOPBAR_ARMY", "TOPBAR_AIR", "TOPBAR_NAVY"];
+const BRANCHES: [(&str, &str); 3] = [("TOPBAR_ARMY", "army_info"), ("TOPBAR_AIR", "air_info"), ("TOPBAR_NAVY", "navy_info")];
 pub const BEYOND: &str = "The game's fuel panel names only three fuel consumers, and this is not one of them";
 pub const UNREAD: &str = "The fuel this branch requested or received was not recorded at this hour";
 const OUT_OF_RANGE: &str = "The recorded fuel figure is out of range";
@@ -28,7 +27,7 @@ pub static FUEL_CONSUMERS: Descriptor = Descriptor {
     columns: &[
         ColumnSpec::new(NAME.key, CellKind::Text, "The branch's name from the recording's own localisation on a branch row; empty on a consumer row").label("Branch"),
         ColumnSpec::new(PAINT.key, CellKind::Paint, "The branch's series paint by its consumer index on a branch row; empty on a consumer row").label("Paint"),
-        ColumnSpec::new(ART.key, CellKind::Art, "Empty: the branch insignia comes from an interface window the recording does not describe").label("Icon"),
+        ColumnSpec::new(ART.key, CellKind::Art, "The branch icon and frame from the recording's logistics window, empty when unavailable or on a consumer row").label("Icon"),
         ColumnSpec::new(REQUESTED, CellKind::Value, "Fuel the branch requested a day, as the game's fuel panel shows it: the hourly request (recorded in hundred-thousandths) times 24; empty on a branch row").label("Requested").unit("Fuel Per Day").decimals(DECIMALS),
         ColumnSpec::new(RECEIVED, CellKind::Value, "Fuel the branch received a day, as the game's fuel panel shows it: the hourly receipt (recorded in hundred-thousandths) times 24; empty on a branch row").label("Received").unit("Fuel Per Day").decimals(DECIMALS),
         ColumnSpec::new(PRIORITY, CellKind::Value, "The consumer's fuel priority as the game holds it (CountryFuelConsumers.priority); empty on a branch row").label("Priority"),
@@ -72,7 +71,7 @@ fn amount(raw: Option<i64>) -> Cell {
 
 pub struct FuelConsumers {
     shown: Shown<u64>,
-    names: Arc<Names>,
+    branches: [(TextValue, Cell); BRANCHES.len()],
     columns: [usize; 3],
     seen: u64,
     refused: Option<String>,
@@ -90,19 +89,19 @@ impl FuelConsumers {
                 _ => Column::new(c.key, c.label),
             })
             .collect();
+        let branches = BRANCHES.map(|(label, container)| {
+            let name = facts.names.text(label);
+            let art = facts.definitions.gui_icon_frame("countrylogisticsview", &["fuel_info", container], "details_button")
+                .map(|(sprite, frame)| Cell::Art(dataset::art::sprite_frame(&sprite, frame, name.text().map_or(label, |t| t.as_str()))))
+                .unwrap_or(Cell::Empty);
+            (name, art)
+        });
         Self {
             shown: Shown::new(columns),
-            names: Arc::clone(&facts.names),
+            branches,
             columns: FIELDS.map(|f| fold::column(TableId::CountryFuelConsumers, f)),
             seen: u64::MAX,
             refused: None,
-        }
-    }
-
-    fn branch_name(&self, index: u32) -> TextValue {
-        match BRANCH_LABELS.get(index as usize) {
-            Some(key) => self.names.text(key),
-            None => TextValue::NotRecorded(reason(BEYOND)),
         }
     }
 
@@ -140,7 +139,7 @@ impl Fold for FuelConsumers {
         self.shown.refuse(None);
         let mut rows: BTreeMap<u64, Vec<Cell>> = BTreeMap::new();
         let mut keys: BTreeMap<u64, RowKey> = BTreeMap::new();
-        let mut indices: BTreeSet<u32> = (0..u32::try_from(BRANCH_LABELS.len()).unwrap_or(0)).collect();
+        let mut indices: BTreeSet<u32> = (0..u32::try_from(BRANCHES.len()).unwrap_or(0)).collect();
         let mut unheld = 0_u32;
         for (row, key) in consumers.rows() {
             let (id, index) = ((key >> 32) as u32, key as u32);
@@ -161,7 +160,8 @@ impl Fold for FuelConsumers {
         for index in indices {
             let id = branch_id(index);
             keys.insert(id, branch_key(index));
-            rows.insert(id, vec![Cell::Text(self.branch_name(index)), Cell::Paint(Paint::Series(u8::try_from(index % 256).unwrap_or(0))), Cell::Empty, Cell::Empty, Cell::Empty, Cell::Empty]);
+            let (name, art) = self.branches.get(index as usize).cloned().unwrap_or_else(|| (TextValue::NotRecorded(reason(BEYOND)), Cell::Empty));
+            rows.insert(id, vec![Cell::Text(name), Cell::Paint(Paint::Series(u8::try_from(index % 256).unwrap_or(0))), art, Cell::Empty, Cell::Empty, Cell::Empty]);
         }
         let gone: Vec<u64> = self.shown.ids().filter(|id| !rows.contains_key(id)).collect();
         for id in gone {

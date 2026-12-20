@@ -284,6 +284,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         playhead: None,
         hidden_ticks: Vec::new(),
         legend: None,
+        readings: Vec::new(),
         placed,
         legend_hidden: None,
         lines: Vec::new(),

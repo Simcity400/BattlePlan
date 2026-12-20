@@ -19,10 +19,11 @@ pub const AREA: OptionSpec = OptionSpec { name: "area", label: "Area Fill", kind
 pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Fuel Decimals", kind: OptionKind::decimals(0) };
 pub const OPTIONS: &[OptionSpec] = &[COUNTRIES, COUNTRY, CAPACITY, AREA, DECIMALS, views::chart::LEGEND, views::chart::HIDDEN];
 
-const PARTS_BOTH_AREA: Parts = Parts { area: true, drawn: &[(FUEL_PART, Role::Primary), (CAPACITY_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&FUEL)) };
-const PARTS_BOTH_LINE: Parts = Parts { area: false, drawn: &[(FUEL_PART, Role::Primary), (CAPACITY_PART, Role::Ceiling)], ..Parts::lines(Names::Columns(&FUEL)) };
-const PARTS_FUEL_AREA: Parts = Parts { area: true, drawn: &[(FUEL_PART, Role::Primary)], ..Parts::lines(Names::Columns(&FUEL)) };
-const PARTS_FUEL_LINE: Parts = Parts { area: false, drawn: &[(FUEL_PART, Role::Primary)], ..Parts::lines(Names::Columns(&FUEL)) };
+const LINES: Parts = Parts::lines(Names::Arted(&FUEL, &[("GFX_fuel", Paint::Series(0))]));
+const PARTS_BOTH_LINE: Parts = Parts { drawn: &[(FUEL_PART, Role::Primary), (CAPACITY_PART, Role::Ceiling)], ..LINES };
+const PARTS_BOTH_AREA: Parts = Parts { area: true, ..PARTS_BOTH_LINE };
+const PARTS_FUEL_LINE: Parts = Parts { drawn: &[(FUEL_PART, Role::Primary)], ..LINES };
+const PARTS_FUEL_AREA: Parts = Parts { area: true, ..PARTS_FUEL_LINE };
 
 fn look(options: &Options) -> Look {
     let format = match options.count(DECIMALS.name).and_then(|d| u8::try_from(d).ok()).unwrap_or(0) {
@@ -78,6 +79,12 @@ fn day(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, ho
     let table = &state.table;
     let row = table.position(&country_key(u32::try_from(slot).unwrap_or(u32::MAX))).ok_or(NO_DAY).map_err(views::not_recorded)?;
     let figure = |key: &str| table.column(key).and_then(|at| table.cell(row, at).value().cloned()).unwrap_or_else(|| Value::NotRecorded(reason(NOT_A_VALUE)));
+    let daily_gain = figure(fuel_day::GAINED);
+    if let Value::NotRecorded(why) = &daily_gain
+        && FUEL_DAY.columns.iter().all(|col| col.key == fuel_day::READ_HOUR || figure(col.key) == daily_gain)
+    {
+        return Err(views::not_recorded(why));
+    }
     let label = |key: &str| FUEL_DAY.columns.iter().find(|spec| spec.key == key).map_or("", |spec| spec.label);
     let format = look(options).format;
     let mut b = BarsBuilder::race(hour, FUEL_COL.label, format.clone());
@@ -100,7 +107,7 @@ fn day(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, ho
     }
     let net = figure(NET);
     let balance = net.measured().map(|_| format!("{} {}", label(NET), widget_data::fact::printed(&net, &format).drawn));
-    b.caption(country, balance.as_deref());
+    b.caption(country, balance.as_deref()).caption_flag(series::Labels::of(beside).who(slot).2);
     b.build().map_err(|e| e.to_string()).map_err(views::not_recorded)
 }
 

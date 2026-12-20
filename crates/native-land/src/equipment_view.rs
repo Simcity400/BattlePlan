@@ -116,7 +116,7 @@ pub fn by_template(options: &Options, state: &State, population: &Population, ho
     let rows = chosen::rows(t, c[0], tag)?;
     let mut b = TableBuilder::new(hour);
     b.noun("Template", "Templates").media_rows();
-    let who = b.who("template", "Template").pinned().id();
+    let who = b.who("template", "Template").pinned().trim_art().id();
     let divisions = b.figure("divisions", "Divisions", Format::Integer).short("Divs").absent(chosen::absent()).id();
     let shares = [("manpower", "Manpower", "MP"), ("strength", "Strength", "Str."), ("fill", "Equipment Fill", "Fill")]
         .map(|(key, label, short)| b.figure(key, label, Format::Progress).short(short).absent(chosen::absent()).bars().id());

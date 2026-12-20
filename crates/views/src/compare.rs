@@ -47,6 +47,17 @@ pub enum Shows {
     Every,
 }
 
+pub struct Detail {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub values: Vec<TextValue>,
+}
+
+pub enum Presentation {
+    Bars,
+    Values { heading: TextValue, details: Vec<Detail>, note: Option<&'static str> },
+}
+
 pub struct Sheet<'a> {
     pub hour: i32,
     pub option: &'static str,
@@ -54,6 +65,7 @@ pub struct Sheet<'a> {
     pub choose: &'static str,
     pub items: Vec<Item>,
     pub stats: Vec<Stat>,
+    pub presentation: Presentation,
     pub shows: Shows,
     pub value: &'a dyn Fn(usize, &Stat) -> Value,
 }
@@ -103,17 +115,17 @@ pub struct RowFacts {
 }
 
 pub fn row_facts(values: &[Value], higher: Option<bool>) -> RowFacts {
-    let known: Vec<Fixed> = values.iter().filter_map(Value::measured).collect();
+    let known: Vec<Fixed> = values.iter().filter_map(Value::exact).collect();
     let equal = known.len() == values.len() && known.windows(2).all(|pair| pair[0] == pair[1]);
     let target = match higher {
         Some(higher) if !equal && known.len() > 1 => known.iter().copied().reduce(|a, b| if (b.approx_f64() > a.approx_f64()) == higher { b } else { a }),
         _ => None,
     };
-    RowFacts { best: values.iter().map(|v| target.is_some() && v.measured() == target).collect(), equal }
+    RowFacts { best: values.iter().map(|v| target.is_some() && v.exact() == target).collect(), equal }
 }
 
 pub fn difference(value: &Value, baseline: &Value) -> Option<Fixed> {
-    value.measured()?.checked_sub(baseline.measured()?).ok().filter(|d| !d.is_zero())
+    value.exact()?.checked_sub(baseline.exact()?).ok().filter(|d| !d.is_zero())
 }
 
 pub fn signed(difference: Fixed, format: &Format) -> Option<String> {
@@ -149,11 +161,11 @@ struct Line<'s> {
     equal: bool,
 }
 
-fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Band>]) -> (Vec<Figure>, bool) {
+fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Band>], bars: bool) -> (Vec<Figure>, bool) {
     let facts = row_facts(&present.iter().map(|&i| values[i].clone()).collect::<Vec<_>>(), stat.higher);
     let equal = facts.equal && present.len() > 1;
     let baseline = present.first().copied();
-    let scale = largest(values).filter(|_| present.len() > 1 && !equal);
+    let scale = if bars && present.len() > 1 && !equal { largest(values) } else { None };
     let format = stat.shown();
     let figures = values
         .iter()
@@ -164,14 +176,14 @@ fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Ba
                 return figure.banded(band);
             }
             let Some(m) = value.measured() else { return figure };
-            if scale.is_none() {
+            if bars && scale.is_none() {
                 return figure.bar(Value::NotApplicable(widget_data::Reason::new(NOTHING_TO_COMPARE).expect("fixed reason")));
             }
             let best = present.iter().position(|&p| p == i).is_some_and(|at| facts.best[at]);
             if let Some(max) = scale {
                 figure = figure.bar(Value::known(Fixed::from_f64(m.approx_f64().abs() / max).unwrap_or(Fixed::ZERO)));
             }
-            if stat.higher.is_some() {
+            if bars && stat.higher.is_some() {
                 figure = figure.marked(if best { Tone::Accent } else { Tone::Grey });
             }
             if best {
@@ -181,7 +193,8 @@ fn figures(stat: &Stat, values: &[Value], present: &[usize], banded: &[Option<Ba
                 && let Some(d) = difference(value, &values[base])
                 && let Some(words) = signed(d, &format)
             {
-                figure = figure.toned_note(&words, tone(d, stat.higher));
+                let direction = if bars { stat.higher } else { stat.higher.or(Some(true)) };
+                figure = figure.toned_note(&words, tone(d, direction));
             }
             figure
         })
@@ -217,7 +230,10 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
     b.noun(sheet.noun.0, sheet.noun.1);
     b.picks(sheet.option);
     b.product_order();
-    b.bars(BarsMode::All);
+    let bars = matches!(sheet.presentation, Presentation::Bars);
+    if bars {
+        b.bars(BarsMode::All);
+    }
     b.scroll_when_narrow();
     let present: Vec<usize> = (0..sheet.items.len()).filter(|&i| sheet.items[i].present).collect();
     let mut panels: Vec<(TextValue, Vec<(&Stat, Vec<Value>)>)> = Vec::new();
@@ -246,7 +262,7 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
             let block = &rows[at..end];
             let banded = runs(block, &present, sheet.items.len());
             for (k, (stat, values)) in block.iter().enumerate() {
-                let (figures, equal) = figures(stat, values, &present, &banded[k]);
+                let (figures, equal) = figures(stat, values, &present, &banded[k], bars);
                 lines.push((p, Line { stat, figures, equal }));
             }
             at = end;
@@ -259,35 +275,53 @@ pub fn build(sheet: &Sheet<'_>) -> Result<Valid<TableModel>, crate::Blocked> {
         let label = if item.present { text(&item.name) } else { NOT_AT_THIS_DATE.to_owned() };
         let widest = lines.iter().map(|(_, line)| printed(&line.figures[i], &line.stat.shown())).max_by_key(|text| text.chars().count()).unwrap_or_default();
         let subject = Subject { art: item.art.clone().filter(|_| item.present), flag: item.flag.clone(), sub: item.country.clone(), short: None, mark: (Some(i) == baseline && present.len() > 1).then(|| Arc::from(BASELINE)) };
-        columns.push(b.figure(&item.key, &label, Format::Amount).subject(subject).unsortable().bars().grow().widest(&[&widest, &label]).id());
+        let column = b.figure(&item.key, &label, Format::Amount).subject(subject).unsortable().grow().widest(&[&widest, &label]);
+        columns.push(if bars { column.bars() } else { column }.id());
     }
     if sheet.items.is_empty() {
         b.empty(sheet.choose);
         return b.build().map_err(crate::not_built);
     }
-    let counted = lines.len();
+    let mut counted = lines.len();
     let (same, differing): (Vec<_>, Vec<_>) = lines.into_iter().partition(|(_, line)| line.equal);
     let mut groups = std::collections::BTreeMap::new();
     for (p, Line { stat, figures, .. }) in differing {
         let group = *groups.entry(p).or_insert_with(|| b.group(&format!("panel:{p}"), panels[p].0.clone(), p as i64));
         stat_row(&mut b, (who, &columns), group, stat, figures);
     }
+    if let Presentation::Values { heading, details, .. } = &sheet.presentation
+        && !details.is_empty()
+    {
+        let group = b.group("details", heading.clone(), panels.len() as i64);
+        for detail in details {
+            let mut row = b.row(detail.key).who(who, Who::named(detail.label)).group(group);
+            for (&column, value) in columns.iter().zip(&detail.values) {
+                row = row.subject_text(column, value.clone());
+            }
+        }
+        counted += details.len();
+    }
     if !same.is_empty() {
         let label = if present.len() == 2 { SAME_IN_BOTH } else { SAME_IN_ALL };
-        let group = b.group(SAME, TextValue::Known(widget_data::Text::new(label).expect("fixed label")), panels.len() as i64);
+        let group = b.group(SAME, TextValue::Known(widget_data::Text::new(label).expect("fixed label")), panels.len() as i64 + 1);
         for (_, Line { stat, figures, .. }) in same {
             stat_row(&mut b, (who, &columns), group, stat, figures).muted();
         }
     }
     let absent = sheet.items.len() - present.len();
-    let mut foot = format!("{} {}", sheet.items.len(), if sheet.items.len() == 1 { sheet.noun.0 } else { sheet.noun.1 });
+    let mut notes = Vec::new();
     if absent > 0 {
-        foot.push_str(&format!(" \u{b7} {absent} {NOT_AT_THIS_DATE}"));
+        notes.push(format!("{absent} {NOT_AT_THIS_DATE}"));
+    }
+    if let Presentation::Values { note: Some(note), .. } = &sheet.presentation {
+        notes.push(note.to_string());
+    }
+    if !notes.is_empty() {
+        b.end_note(&notes.join(" \u{b7} "));
     }
     if counted == 0 {
         b.empty(NO_STATS);
     }
-    b.end_note(&foot);
     b.build().map_err(crate::not_built)
 }
 

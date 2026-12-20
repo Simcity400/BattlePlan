@@ -885,7 +885,7 @@ fn legend(model: &FlowModel, cols: &Cols, nodes: &[Placed], links: &[Placed], al
             let label = r.cells[cols.part_name].text().map_or_else(|| r.key.as_str().to_owned(), |t| crate::facts::text_of(t, "Part").drawn);
             let colour = cols.part_paint(r).map_or_else(|| cx.ink(cx.styles.flow.ribbon_mark), |p| p.resolve(cx.tokens));
             let pattern = crate::facts::part_pattern(&r.key, alike);
-            let art = cols.part_art.and_then(|k| r.cells.get(k)?.art()).filter(|a| a.is_flag()).cloned();
+            let art = cols.part_art.and_then(|k| r.cells.get(k)?.art()).cloned();
             entries.push(LegendEntry { pattern, art, ..LegendEntry::new(label, colour) }.toggles(Arc::from(r.key.as_str()), &spec.hidden).sized(Some(size(c))));
         }
     }

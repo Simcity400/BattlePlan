@@ -2301,6 +2301,14 @@ mod source {
             self.found(super::INTERFACE, self.decoded().gui_icon_sprite(&*self.content, window, icon))
         }
 
+        fn gui_icon_frame(&self, window: &str, containers: &[&str], icon: &str) -> Result<(String, u32), String> {
+            self.withheld_key(super::INTERFACE, window)?;
+            let guis = self.decoded().gui_window(&*self.content, window)?;
+            let (sprite, frame) = content_reader_gui::gui::native::window_icon_frame(&guis, window, containers, icon, &mut Vec::new()).map_err(|error| error.to_string())?;
+            let frame = u32::try_from(frame).map_err(|_| format!("{window}.{icon} depends on the control state"))?;
+            Ok((sprite, frame.saturating_sub(1)))
+        }
+
         fn leader_trait_required(&self, token: &str) -> Result<Option<i32>, String> {
             self.withheld_key(super::LEADERS, token)?;
             self.found(super::LEADERS, self.decoded().leader_trait_required(&*self.content, token))
