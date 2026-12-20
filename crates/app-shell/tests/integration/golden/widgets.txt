@@ -13911,7 +13911,8 @@ body: not-here
 says: No Templates
 control: Choose Templates
   region: Template Comparison
-  button: Template Comparison: choose countries = Zedland
+  image: Template Comparison
+  button: Template Comparison: time, Live
   button: Expand Template Comparison
   button: Configure Template Comparison
   status: No Templates
@@ -13922,7 +13923,8 @@ body: not-here
 says: No Templates
 control: Choose Templates
   region: Template Comparison
-  button: Template Comparison: choose countries = Zedland
+  image: Template Comparison
+  button: Template Comparison: time, Live
   button: Expand Template Comparison
   button: Configure Template Comparison
   status: No Templates
@@ -13934,8 +13936,7 @@ says: No Templates
 control: Choose Templates
   region: Template Comparison
   image: Template Comparison
-  button: Template Comparison: measure, Templates = Templates
-  button: Template Comparison: choose countries = Zedland
+  button: Template Comparison: measure, Top Templates = Top Templates
   button: Template Comparison: time, Live
   button: Expand Template Comparison
   button: Configure Template Comparison
@@ -13948,8 +13949,7 @@ says: No Templates
 control: Choose Templates
   region: Template Comparison
   image: Template Comparison
-  button: Template Comparison: measure, Templates = Templates
-  button: Template Comparison: choose countries = Zedland
+  button: Template Comparison: measure, Top Templates = Top Templates
   button: Template Comparison: time, Live
   button: Expand Template Comparison
   button: Configure Template Comparison
@@ -13962,8 +13962,7 @@ says: No Templates
 control: Choose Templates
   region: Template Comparison
   image: Template Comparison
-  button: Template Comparison: measure, Templates = Templates
-  button: Template Comparison: choose countries = Zedland
+  button: Template Comparison: measure, Top Templates = Top Templates
   button: Template Comparison: time, Live
   button: Restore Template Comparison
   button: Configure Template Comparison
@@ -13976,8 +13975,7 @@ says: No Templates
 control: Choose Templates
   region: Template Comparison
   image: Template Comparison
-  button: Template Comparison: measure, Templates = Templates
-  button: Template Comparison: choose countries = Zedland
+  button: Template Comparison: measure, Top Templates = Top Templates
   button: Template Comparison: time, Live
   button: Restore Template Comparison
   button: Configure Template Comparison

@@ -81,6 +81,7 @@ pub(super) fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec
             widths[i] = widths[i].max(cx.text.width(text, &cx.ty(st.detail_figure_font)) + extra + unit);
         }
     }
+    widths[0] = widths[0].max(st.detail_name_min);
     let spare = (rect.width() - widths.iter().sum::<f32>() - st.value_gap * (ncols - 1) as f32).max(0.0);
     let gap = st.value_gap + (spare / (ncols - 1).max(1) as f32).floor();
     let mut right = rect.x1;

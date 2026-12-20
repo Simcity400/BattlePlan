@@ -8,6 +8,16 @@ pub const REGIMENTAL: u8 = 2;
 pub type Slot = (u8, u8, u8);
 pub type Unit = (u32, u8);
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Menu {
+    Equipment(Vec<u32>),
+    Symbols,
+    Niches,
+    Names,
+    Models { category: Option<u64>, expanded: bool },
+    Templates,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Edit {
     #[serde(default, rename = "e", skip_serializing_if = "Vec::is_empty")]
@@ -16,6 +26,24 @@ pub struct Edit {
     pub open: Option<(Slot, Option<u32>)>,
     #[serde(default, rename = "f", skip_serializing_if = "std::ops::Not::not")]
     pub fill: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<Menu>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub niche: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_new: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_foreign: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excluded: Option<Vec<u64>>,
 }
 
 impl Edit {
@@ -31,25 +59,25 @@ impl Edit {
     }
 
     pub fn edited(&self) -> bool {
-        !self.changes.is_empty()
+        self.closed() != Self::default()
     }
 
     pub fn opened(&self, slot: Slot, group: Option<u32>) -> Self {
-        Self { changes: self.changes.clone(), open: Some((slot, group)), fill: self.fill }
+        Self { open: Some((slot, group)), menu: None, ..self.clone() }
     }
 
     pub fn filling(&self, slot: Slot) -> Self {
-        Self { changes: self.changes.clone(), open: Some((slot, None)), fill: true }
+        Self { open: Some((slot, None)), menu: None, fill: true, ..self.clone() }
     }
 
     pub fn closed(&self) -> Self {
-        Self { changes: self.changes.clone(), open: None, fill: false }
+        Self { open: None, menu: None, fill: false, ..self.clone() }
     }
 
     pub fn picked(&self, slot: Slot, unit: Option<Unit>) -> Self {
-        let mut changes = self.changes.clone();
-        changes.push((slot, unit));
-        Self { changes, open: None, fill: false }
+        let mut next = self.closed();
+        next.changes.push((slot, unit));
+        next
     }
 
     pub fn filled(&self, (kind, column, from): Slot, unit: Unit, rows: u32, addable: impl Fn(&Self, u8) -> bool) -> Self {

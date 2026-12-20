@@ -12,7 +12,6 @@ use widget_data::format::{NumberFormat, Percent};
 use widget_data::model::Cell;
 use widget_data::{Fixed, Format, Value};
 
-pub mod clones;
 pub mod division;
 pub mod pick;
 
@@ -67,15 +66,15 @@ const STATS_SHOWN: [Stat; 26] = [
     stat(0x3e, "STAT_COMMON_MAXIMUM_SPEED", 1, false),
     stat(division::stat::MAX_STRENGTH, "STAT_COMMON_MAX_STRENGTH", 1, false),
     stat(0x3c, "STAT_COMMON_MAX_ORG", 1, false),
-    stat(0x00, "STAT_ARMY_DEFAULT_MORALE", 1, true),
+    stat(0x00, "STAT_ARMY_DEFAULT_MORALE", 2, false),
     stat(0x06, "STAT_ARMY_RECON", 1, false),
     stat(0x0c, "STAT_ARMY_SUPRESSION", 1, false),
     stat(0x43, "STAT_COMMON_WEIGHT", 1, false),
     stat(0x0b, "STAT_ARMY_SUPPLY_CONSUMPTION", 2, false),
     stat(0x41, "STAT_COMMON_RELIABILITY", 1, true),
     stat(0x42, "STAT_COMMON_RELIABILITY_FACTOR", 1, true),
-    stat(0x09, "STAT_ARMY_CASUALTY_TRICKLEBACK", 1, true),
-    stat(0x0e, "STAT_ARMY_EXPERIENCE_LOSS_FACTOR", 1, true),
+    stat(0x09, "STAT_ARMY_CASUALTY_TRICKLEBACK", 2, true),
+    stat(0x0e, "STAT_ARMY_EXPERIENCE_LOSS_FACTOR", 2, true),
     stat(0x03, "STAT_ARMY_HARDNESS", 1, true),
     stat(0x04, "STAT_ARMY_SOFT_ATTACK", 1, false),
     stat(0x05, "STAT_ARMY_HARD_ATTACK", 1, false),
@@ -84,9 +83,9 @@ const STATS_SHOWN: [Stat; 26] = [
     stat(0x02, "STAT_ARMY_BREAKTHROUGH", 1, false),
     stat(0x3f, "STAT_COMMON_ARMOR", 1, false),
     stat(0x40, "STAT_COMMON_PIERCING", 1, false),
-    stat(0x08, "STAT_ARMY_INITIATIVE", 1, true),
+    stat(0x08, "STAT_ARMY_INITIATIVE", 2, true),
     stat(0x07, "STAT_ARMY_ENTRENCHMENT", 1, false),
-    stat(0x0f, "STAT_ARMY_EQUIPMENT_CAPTURE_FACTOR", 1, true),
+    stat(0x0f, "STAT_ARMY_EQUIPMENT_CAPTURE_FACTOR", 0, true),
     stat(0x10, "STAT_ARMY_FUEL_CAPACITY", 1, false),
     stat(0x45, "STAT_COMMON_FUEL_CONSUMPTION", 2, false),
     stat(0x4d, "STAT_COMMON_BUILD_COST_IC", 2, false),
@@ -194,7 +193,6 @@ struct Ready {
     picks: HashMap<(u32, u32), Option<u64>>,
     best_picks: HashMap<(u32, u32), Option<u64>>,
     preferred_picks: HashMap<(u32, u32), Option<u64>>,
-    clones: clones::Holders,
 }
 
 pub struct Inputs<'a> {
@@ -385,7 +383,6 @@ pub struct Template<'t> {
     pub scope: u32,
     pub owner: u32,
     pub excluded: &'t [u64],
-    pub own: &'t [u32],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -473,11 +470,24 @@ pub fn grouped(layout: &TemplateLayout) -> Vec<TemplateSubunit> {
     grouped
 }
 
+// A local definition is keyed by the template's composition country and the
+// token. Other countries can have different designs for the same battalion.
+fn design_key(scope: u32, unit: &TemplateSubunit) -> Result<(u32, u32), String> {
+    if unit.local == 0 {
+        return Ok((SubunitDesignRow::GLOBAL, unit.token));
+    }
+    if scope == SubunitDesignRow::GLOBAL {
+        return Err("The recording does not identify the country for this local battalion".to_owned());
+    }
+    Ok((scope, unit.token))
+}
+
 pub fn needs(rows: &Rows<'_>, scope: u32, subunits: &[TemplateSubunit]) -> Result<Vec<(u32, i64)>, String> {
     let mut needs: Vec<(u32, i64)> = Vec::new();
     for unit in subunits {
-        let (key, local) = if unit.local != 0 { (scope, "country's own") } else { (SubunitDesignRow::GLOBAL, "global") };
-        let Some(row) = rows.design_row(key, unit.token) else {
+        let (country, token) = design_key(scope, unit)?;
+        let Some(row) = rows.design_row(country, token) else {
+            let local = if unit.local != 0 { "country's own" } else { "global" };
             return Err(format!("The recording holds no {local} stat block for sub-unit {}", spell(rows, unit.token)));
         };
         for need in &row.design.requirements {
@@ -504,7 +514,6 @@ impl<'a> Framed<'a> {
             rows.upgrades.iter().map(|row| (row.variant, row.level)),
             rows.modules.iter().map(|row| (row.variant, (row.slot, row.definition_token, row.definition_active != 0))),
             rows.rosters.iter().map(|row| (row.country, row.roster_kind, row.ordinal, row.variant)),
-            rows.designs.iter().map(|row| (row.scope, row.token)),
         ));
         Self { designer, rows }
     }
@@ -589,7 +598,6 @@ impl Designer {
                 ((key >> 32) as u64, (module(0) as u32, module(1) as u32, module(2) != 0))
             }),
             inputs.rosters.rows().into_iter().map(|(slot, key)| ((key >> 34) as u32, ((key >> 32) & 3) as u8, key as u32, number(&inputs.rosters, self.roster, slot) as u64)),
-            inputs.designs.rows().into_iter().map(|(_, key)| ((key >> 32) as u32, key as u32)),
         )
     }
 
@@ -599,7 +607,6 @@ impl Designer {
         upgrade_rows: impl Iterator<Item = (u64, u8)>,
         module_rows: impl Iterator<Item = (u64, (u32, u32, bool))>,
         roster_rows: impl Iterator<Item = (u32, u8, u32, u64)>,
-        clone_rows: impl Iterator<Item = (u32, u32)>,
     ) -> Result<Ready, String> {
         for (index, expected) in stat_labels() {
             let found = self.definitions.equipment_stat(index as u32)?.map(|stat| stat.label_key);
@@ -645,7 +652,7 @@ impl Designer {
         for roster in rosters.values_mut().chain(best.values_mut()) {
             roster.sort_unstable();
         }
-        Ok(Ready { defines, stat_count, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), preferred_picks: HashMap::new(), clones: clones::Holders::of(clone_rows) })
+        Ok(Ready { defines, stat_count, support_category, dlc_mask, designs: HashMap::new(), variants: HashMap::new(), upgrades, modules, rosters, best, ranks: HashMap::new(), groups: HashMap::new(), picks: HashMap::new(), best_picks: HashMap::new(), preferred_picks: HashMap::new() })
     }
 
     pub fn refresh(&mut self, inputs: &Inputs<'_>) {
@@ -666,7 +673,7 @@ impl Designer {
         };
         let cells = match self.template_of(icons, row) {
             Ok((subunits, scope, excluded)) => {
-                let template = Template { subunits: &subunits, scope, owner, excluded: &excluded, own: &[] };
+                let template = Template { subunits: &subunits, scope, owner, excluded: &excluded };
                 match self.calculate(&mut ready, &Fold { designer: self, inputs }, &template) {
                     Ok(figures) => figures.cells(),
                     Err(why) => refused(&why),
@@ -694,17 +701,10 @@ impl Designer {
     }
 
     fn designs(&self, ready: &mut Ready, source: &impl Source, template: &Template<'_>) -> Result<Vec<Placed>, String> {
-        let Template { subunits, scope, own, .. } = *template;
+        let Template { subunits, scope, .. } = *template;
         let mut designs = Vec::with_capacity(subunits.len());
         for subunit in subunits {
-            let key = if subunit.local != 0 {
-                if !own.contains(&subunit.token) && !ready.clones.attributed(scope, subunit.token) {
-                    return Err(clones::UNATTRIBUTED.to_owned());
-                }
-                (scope, subunit.token)
-            } else {
-                (SubunitDesignRow::GLOBAL, subunit.token)
-            };
+            let key = design_key(scope, subunit)?;
             let design = self.design(ready, source, key)?;
             let support_group = self.support_group(ready, source, design.group)?;
             let support = design.types & ready.support_category != 0;

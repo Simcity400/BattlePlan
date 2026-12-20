@@ -912,6 +912,9 @@ pub struct ComposedSubWindow {
 
 #[derive(Default)]
 pub struct ComposedPlan {
+    pub illustrations: Vec<([f32; 4], content_reader_image::dds::Texture)>,
+    pub back_view: Option<String>,
+    pub needs_design_button: bool,
     pub sub_windows: Vec<ComposedSubWindow>,
     pub extra_regions: Vec<GameWindowRegion>,
     pub warnings: Vec<String>,
@@ -1701,7 +1704,7 @@ pub fn regions_from_layout(
         if through && !has_override {
             continue;
         }
-        let close = !through
+        let close = !through && !views.contains_key(&region.path)
             && close_paths.iter().any(|candidate| {
                 region.path == *candidate
                     || region.path.ends_with(&format!(".{candidate}"))
@@ -2053,6 +2056,8 @@ pub struct RenderParams<'a> {
 }
 
 pub struct Composition {
+    pub back_view: Option<String>,
+    pub needs_design_button: bool,
     pub batch: Batch,
     pub logical_size: [u32; 2],
     pub extent_origin: [i32; 2],
@@ -2811,11 +2816,24 @@ impl Service {
         let art_label = plan.art_label.take().or_else(|| {
             art_from_current_install.then(|| ART_FROM_CURRENT_INSTALL.to_owned())
         });
+        let mut textures = cached.textures.clone();
+        if !plan.illustrations.is_empty() {
+            let start = textures.page_count();
+            let images = plan.illustrations.iter().map(|(_, image)| image);
+            textures = self.with_gpu(|gpu| textures.with_images(gpu.device(), gpu.queue(), images).map_err(|why| GameWindowError::failed(why.to_string())))?;
+            let assets = cached.gui_assets(physical_viewport);
+            for (index, ([x, y, w, h], _)) in plan.illustrations.into_iter().enumerate() {
+                let rect = [x - min_x as f32, y - min_y as f32, w, h];
+                native_gui::draw_image(start + index, rect, &assets, &mut batch).map_err(GameWindowError::failed)?;
+            }
+        }
         let composition = Composition {
+            back_view: plan.back_view,
+            needs_design_button: plan.needs_design_button,
             batch,
             logical_size,
             extent_origin: [min_x, min_y],
-            textures: cached.textures.clone(),
+            textures,
             lazy: Arc::clone(&cached.lazy),
             effects: cached.gui.effects().into_iter().collect(),
             title: plan.title.take(),
@@ -2837,7 +2855,16 @@ impl Service {
             Wanted::Panel => Composed::Panel(composition),
             Wanted::Bitmap => {
                 let output = self.with_gpu(|gpu| {
-                    render_batch_offscreen(gpu, &mut cached.pass, &composition.batch, logical_size, [min_x, min_y], scale)
+                    let original = cached.textures.clone();
+                    let extra = !composition.textures.same_pages(&original);
+                    if extra {
+                        cached.pass.rebind_textures(gpu.device(), &composition.textures);
+                    }
+                    let drawn = render_batch_offscreen(gpu, &mut cached.pass, &composition.batch, logical_size, [min_x, min_y], scale);
+                    if extra {
+                        cached.pass.rebind_textures(gpu.device(), &original);
+                    }
+                    drawn
                 })?;
                 let trimmed = [output.origin[0] - extent_origin[0], output.origin[1] - extent_origin[1]];
                 let Composition { mut regions, mut placeholders, title, read_hour, art_label, warnings, text, .. } = composition;

@@ -690,7 +690,12 @@ fn header_rows_menu(m: &mut Menu<'_>, placement: &Placement, chooser: &CountryCh
         entries.push(picker::unset_entry(follow, Icon::Globe, chosen.is_empty()));
     }
     for (row, label) in listed.iter().zip(&labels) {
-        entries.push(row_entry(row, label, choices.group, chosen.contains(&row.key.as_str())));
+        let position = chosen.iter().position(|key| *key == row.key);
+        let mut entry = row_entry(row, label, choices.group, position.is_some());
+        if spec.name == "templates" {
+            entry.ordinal = position.map(|index| index + 1);
+        }
+        entries.push(entry);
     }
     let height = m.kit.menu.picker_row_height * m.kit.c.picker_shown_rows_count as f32;
     let mut config = rows.config(Id::new(("header rows", placement.id.0, spec.name)), choices, height, multi);
@@ -1212,7 +1217,7 @@ fn rows_option(m: &mut Menu<'_>, placement: &Placement, option: &OptionEntry, un
         let position = chosen.iter().position(|key| *key == row.key);
         if chooser.offered(placement.id, &option.name, row, position.is_some()) {
             let mut entry = row_entry(row, label, choices.group, position.is_some());
-            if row_order(option) {
+            if row_order(option) || option.name == "templates" {
                 entry.ordinal = position.map(|at| at + 1);
             }
             entries.push(entry);

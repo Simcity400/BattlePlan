@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_state::details::{Area, DetailId, Details, Fit, Window};
+use app_state::settings::CustomDesign;
 use scene_marks::{Fades, Key, Rect, Scene, TextMeasure};
 use scene_render::{Layer, Placement, Renderer, WidgetId};
 use scene_style::{FamilyStyles, Tokens};
@@ -66,6 +67,9 @@ pub fn title(endpoint: &str) -> Option<&'static str> {
 pub enum Hit {
     Close,
     Body,
+    PreviousDesign,
+    NextDesign,
+    DesignButton,
     Region(usize),
 }
 
@@ -73,6 +77,9 @@ pub fn key(hit: Hit) -> Key {
     match hit {
         Hit::Close => Key::of("game close"),
         Hit::Body => Key::of("game body"),
+        Hit::PreviousDesign => Key::of("previous design"),
+        Hit::NextDesign => Key::of("next design"),
+        Hit::DesignButton => Key::of("design action"),
         Hit::Region(at) => Key::of(("game region", at)),
     }
 }
@@ -277,6 +284,8 @@ struct Thumb {
 
 pub struct Held {
     subject: String,
+    versions: Option<DesignVersions>,
+    original_name: Option<String>,
     target_hour: i32,
     view: View,
     epoch: u64,
@@ -311,12 +320,58 @@ pub enum Press {
     Nothing,
     Close,
     Changed,
+    Save(CustomDesign),
+    Organisation(super::projects::Link),
+}
+
+pub struct DesignVersions {
+    recording: String,
+    branch: u64,
+    source: String,
+    copies: Vec<CustomDesign>,
+    selected: usize,
+}
+
+impl DesignVersions {
+    pub fn new(endpoint: &str, subject: &str, recording: &str, branch: u64, designs: &[CustomDesign]) -> Option<Self> {
+        let source = match endpoint {
+            DIVISION => format!("template:{}", native_land::template_view::TemplateShown::of(subject)?.template),
+            DESIGNER => subject.to_owned(),
+            _ => return None,
+        };
+        let copies = designs.iter().filter(|design| {
+            design.recording == recording && design.branch == branch && design.source == source
+        }).cloned().collect();
+        Some(Self { recording: recording.to_owned(), branch, source, copies, selected: 0 })
+    }
+
+    pub fn selected(&self) -> Option<&CustomDesign> {
+        self.copies.get(self.selected.checked_sub(1)?)
+    }
+
+    pub fn step(&mut self, next: bool) {
+        let count = self.copies.len() + 1;
+        self.selected = if next { (self.selected + 1) % count } else { (self.selected + count - 1) % count };
+    }
+
+    pub fn save(&self, view: &View, hour: i32) -> Option<CustomDesign> {
+        view.draft.then(|| CustomDesign {
+            recording: self.recording.clone(),
+            branch: self.branch,
+            source: self.source.clone(),
+            hour,
+            edit: view.sub_view.clone().unwrap_or_else(|| "{}".to_owned()),
+            name: view.design_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned),
+        })
+    }
 }
 
 impl Held {
     fn new(subject: String, hour: i32, unlocked_only: bool) -> Self {
         Self {
             subject,
+            versions: None,
+            original_name: None,
             target_hour: hour,
             view: View { unlocked_only, ..View::default() },
             epoch: 0,
@@ -372,6 +427,115 @@ impl Held {
         &self.view
     }
 
+    pub fn design_version(&self) -> Option<(usize, usize)> {
+        let versions = self.versions.as_ref()?;
+        Some((versions.selected, versions.copies.len()))
+    }
+
+    pub fn back(&mut self) -> bool {
+        let Some(view) = self.composition().and_then(|c| c.back_view.clone()) else { return false };
+        self.show_view(&view)
+    }
+
+    pub fn needs_design_button(&self) -> bool {
+        self.versions.is_some() && self.composition().is_some_and(|c| c.needs_design_button)
+    }
+
+    fn select_design(&mut self, next: bool) {
+        if self.view.draft {
+            return;
+        }
+        let Some(versions) = self.versions.as_mut() else { return };
+        versions.step(next);
+        self.restore_design();
+    }
+
+    fn restore_design(&mut self) {
+        let selected = self.versions.as_ref().and_then(DesignVersions::selected);
+        self.view.sub_view = selected.map(|copy| copy.edit.clone());
+        self.view.saved_edit.clone_from(&self.view.sub_view);
+        self.view.design_name = selected.and_then(|copy| copy.name.clone());
+        self.view.name_caret = None;
+        self.original_name = None;
+        self.view.draft = false;
+        self.view.scroll.clear();
+        self.preview = None;
+        self.committing = true;
+        self.changed();
+    }
+
+    fn design_action(&mut self, action: &str) -> Press {
+        use games::facts::{DUPLICATE_DESIGN, RESET_DESIGN, SAVE_DESIGN};
+        let Some(versions) = &self.versions else { return Press::Nothing };
+        if self.committing || self.shown.as_ref().is_none_or(|shown| shown.epoch != self.epoch || shown.hour != self.target_hour) {
+            return Press::Nothing;
+        }
+        match action {
+            DUPLICATE_DESIGN if !self.view.draft => {
+                self.view.draft = true;
+                self.preview = None;
+                self.changed();
+                Press::Changed
+            }
+            SAVE_DESIGN => versions.save(&self.view, self.hour()).map_or(Press::Nothing, Press::Save),
+            RESET_DESIGN => {
+                self.restore_design();
+                Press::Changed
+            }
+            _ => Press::Nothing,
+        }
+    }
+
+    fn finish_name(&mut self, cancel: bool) {
+        if self.view.name_caret.take().is_none() {
+            return;
+        }
+        if cancel || self.view.design_name.as_deref().is_none_or(|name| name.trim().is_empty()) {
+            self.view.design_name = self.original_name.take();
+        }
+        self.original_name = None;
+        self.changed();
+    }
+
+    pub fn name_input(&mut self, event: &egui::Event) -> bool {
+        use egui::{Event, Key};
+        let Some(caret) = self.view.name_caret else { return false };
+        let Some(text) = self.view.design_name.as_mut() else { return false };
+        let mut chars: Vec<_> = text.chars().collect();
+        let mut at = caret.min(chars.len());
+        match event {
+            Event::Text(value) | Event::Paste(value) => {
+                let before = chars.len();
+                chars.splice(at..at, value.chars().filter(|ch| !ch.is_control()));
+                at += chars.len() - before;
+            }
+            Event::Key { key, pressed: true, modifiers, .. } => match key {
+                Key::Enter | Key::Escape | Key::Tab => {
+                    self.finish_name(*key == Key::Escape);
+                    return true;
+                }
+                Key::Home => at = 0,
+                Key::End => at = chars.len(),
+                Key::ArrowLeft => at = at.saturating_sub(1),
+                Key::ArrowRight => at = (at + 1).min(chars.len()),
+                Key::Backspace if at > 0 => {
+                    let from = if modifiers.command || modifiers.ctrl { 0 } else { at - 1 };
+                    chars.drain(from..at);
+                    at = from;
+                }
+                Key::Delete if at < chars.len() => {
+                    chars.remove(at);
+                }
+                _ => return true,
+            },
+            _ => return false,
+        }
+        *text = chars.into_iter().collect();
+        self.view.name_caret = Some(at);
+        self.changed();
+        true
+    }
+
     pub fn note(&self) -> Option<&str> {
         self.failed.as_deref().or(self.note.as_deref())
     }
@@ -408,7 +572,7 @@ impl Held {
                 Some(Control::Scroll(_)) => false,
                 Some(Control::Close | Control::View(_)) => region.disabled,
             }),
-            Hit::Close => false,
+            Hit::Close | Hit::PreviousDesign | Hit::NextDesign | Hit::DesignButton => false,
         }
     }
 
@@ -465,8 +629,27 @@ impl Held {
     }
 
     pub fn press(&mut self, hit: Hit, at: Option<[f32; 2]>, modifiers: Modifiers) -> Press {
+        let result = self.activate(hit, at, modifiers);
+        if self.view.name_caret.is_some()
+            && !matches!(hit, Hit::Region(at) if self.regions().get(at).and_then(|region| region.view.as_deref()) == Some(games::facts::RENAME_DESIGN)) {
+            self.finish_name(false);
+        }
+        result
+    }
+
+    fn activate(&mut self, hit: Hit, at: Option<[f32; 2]>, modifiers: Modifiers) -> Press {
         match hit {
             Hit::Close => Press::Close,
+            Hit::DesignButton => {
+                if !self.needs_design_button() {
+                    return Press::Nothing;
+                }
+                self.design_action(if self.view.draft { games::facts::RESET_DESIGN } else { games::facts::DUPLICATE_DESIGN })
+            }
+            Hit::PreviousDesign | Hit::NextDesign => {
+                self.select_design(hit == Hit::NextDesign);
+                Press::Changed
+            }
             Hit::Region(index) => {
                 let Some(region) = self.regions().get(index).cloned() else { return Press::Nothing };
                 if region.disabled {
@@ -476,6 +659,36 @@ impl Held {
                     Some(Control::Close) => Press::Close,
                     Some(Control::View(view)) => {
                         let view = pressed_view(&region, view, modifiers);
+                        if let Some(id) = view.strip_prefix(games::facts::OPEN_ORGANISATION).and_then(|id| id.parse::<u64>().ok()) {
+                            return Press::Organisation(super::projects::Link {
+                                endpoint: ORGANISATION,
+                                subject: format!("{}{id}", native_production::organisations_view::SUBJECT),
+                                title: title(ORGANISATION).unwrap_or("MIO").to_owned(),
+                                hour: self.hour(),
+                            });
+                        }
+                        if view == games::facts::RENAME_DESIGN {
+                            if self.view.draft && self.view.name_caret.is_none() {
+                                self.original_name.clone_from(&self.view.design_name);
+                                let name = self.view.design_name.get_or_insert_with(|| region.label.unwrap_or_default());
+                                self.view.name_caret = Some(name.chars().count());
+                                self.changed();
+                                return Press::Changed;
+                            }
+                            return Press::Nothing;
+                        }
+                        if let Some(id) = view.strip_prefix(games::facts::OPEN_TEMPLATE).and_then(|id| id.parse().ok()) {
+                            if self.view.draft || self.committing {
+                                return Press::Nothing;
+                            }
+                            self.subject = native_land::template_view::TemplateShown { template: id, hour: self.hour(), stats: Vec::new() }.subject();
+                            self.versions = None;
+                            self.restore_design();
+                            return Press::Changed;
+                        }
+                        if matches!(view.as_str(), games::facts::DUPLICATE_DESIGN | games::facts::SAVE_DESIGN | games::facts::RESET_DESIGN) {
+                            return self.design_action(&view);
+                        }
                         if self.show_view(&view) { Press::Changed } else { Press::Nothing }
                     }
                     Some(Control::Scroll(scroll)) => {
@@ -641,6 +854,12 @@ impl Held {
     pub fn focus_order(&self) -> Vec<Hit> {
         let own = self.own_close();
         let mut order = if own { vec![Hit::Close] } else { Vec::new() };
+        if !self.view.draft && self.design_version().is_some_and(|(_, copies)| copies > 0) {
+            order.extend([Hit::PreviousDesign, Hit::NextDesign]);
+        }
+        if self.needs_design_button() {
+            order.push(Hit::DesignButton);
+        }
         order.extend(self.regions().iter().enumerate().filter(|(_, region)| actionable(region) && !(own && region.close)).map(|(at, _)| Hit::Region(at)));
         order
     }
@@ -817,7 +1036,7 @@ impl Games {
         Arc::clone(&self.art)
     }
 
-    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>) -> Vec<Step> {
+    pub fn follow(&mut self, details: &Details, renderer: &mut Renderer, ppp: f32, shown: Option<(&str, &str, u64)>, frames: Option<&dyn Fn() -> Arc<Frames>>, designs: &[CustomDesign]) -> Vec<Step> {
         let mut steps = Vec::new();
         let open: Vec<&Window> = details.windows().iter().filter(|window| self.kind(&window.endpoint).is_some()).collect();
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !open.iter().any(|window| window.id == **id)).copied().collect();
@@ -841,8 +1060,18 @@ impl Games {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
             let unlocked_only = self.unlocked_only;
             let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour, unlocked_only));
-            if window.endpoint != EVENT && held.target_hour != window.hour {
-                held.target_hour = window.hour;
+            if held.versions.as_ref().is_some_and(|v| v.branch != branch || v.recording != recording) {
+                held.subject.clone_from(&window.subject);
+                held.frames = None;
+                held.versions = None;
+                held.restore_design();
+            }
+            if held.versions.is_none() && matches!(window.endpoint.as_str(), DIVISION | DESIGNER) {
+                held.versions = DesignVersions::new(&window.endpoint, &held.subject, recording, branch, designs);
+            }
+            let target = held.versions.as_ref().and_then(DesignVersions::selected).map_or(window.hour, |copy| copy.hour);
+            if window.endpoint != EVENT && !held.view.draft && held.target_hour != target {
+                held.target_hour = target;
                 held.drawn = None;
             }
             if window.endpoint != EVENT && held.frames.is_none()
@@ -876,6 +1105,21 @@ impl Games {
             })));
         }
         steps
+    }
+
+    pub fn design_saved(&mut self, id: DetailId, copy: &CustomDesign) {
+        for (window, held) in &mut self.held {
+            let Some(versions) = &mut held.versions else { continue };
+            if versions.recording != copy.recording || versions.branch != copy.branch || versions.source != copy.source {
+                continue;
+            }
+            versions.copies.push(copy.clone());
+            if *window == id {
+                versions.selected = versions.copies.len();
+                held.restore_design();
+            }
+            held.drawn = None;
+        }
     }
 
     pub fn composed(&mut self, reply: Reply) -> bool {
@@ -1032,7 +1276,7 @@ impl Games {
 
     pub fn hit_of(&self, id: DetailId, key: Key) -> Option<Hit> {
         let held = self.held.get(&id)?;
-        [Hit::Close, Hit::Body]
+        [Hit::Close, Hit::Body, Hit::PreviousDesign, Hit::NextDesign, Hit::DesignButton]
             .into_iter()
             .find(|hit| self::key(*hit) == key)
             .or_else(|| held.regions().iter().position(|region| region_key(region) == key).map(Hit::Region))

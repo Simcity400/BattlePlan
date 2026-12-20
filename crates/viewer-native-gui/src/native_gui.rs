@@ -4916,6 +4916,33 @@ pub fn draw(
     drawn
 }
 
+/// Draw a window-owned texture with the same shader as a regular GUI sprite.
+pub fn draw_image(
+    texture: usize,
+    rect: Rect,
+    assets: &(impl Resources + Sheets),
+    batch: &mut Batch,
+) -> Result<(), String> {
+    let effect = assets.effect(super::native_resources::DEFAULT_SPRITE_EFFECT)?;
+    let [_, _, w, h] = rect;
+    let part = Part {
+        path: "window illustration".into(),
+        child: None,
+        background_index: None,
+        kind: PartKind::Cell {
+            texture,
+            masking: None,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            geometry: Geometry { rect, rotation: 0.0, pivot: [0.0; 2], local: [0.0, 0.0, w, h] },
+        },
+        clip: None,
+        color: [1.0; 4],
+        shading: shading(&effect, "Up", 0.0),
+        native: None,
+    };
+    draw_part(&part, [0, 0], assets, batch, &mut None).map_err(|error| error.to_string())
+}
+
 fn draw_part(
     part: &Part,
     origin: [i32; 2],

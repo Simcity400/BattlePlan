@@ -414,6 +414,10 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
         }
         Piece::Legend(k) if widget_core::legend_toggle::is_more(k.as_str()) => widget_core::paint::more_tip(layout.more.as_slice(), anchor),
         Piece::Legend(k) => {
+            if layout.form == Form::Ring && let Some(piece) = layout::labelled(&layout.level, k.as_str()) {
+                let tip = tooltip(model, layout, piece)?;
+                return Some(Tooltip { anchor, click: Some(widget_core::tooltip::Click::Hide), ..tip });
+            }
             let rows = layout.list.iter().flat_map(|l| &l.rows).flat_map(|r| &r.marks);
             let toggles: Vec<widget_core::paint::LegendEntry> = layout.picture.iter().chain(rows).filter_map(|m| match m { layout::Mark::Toggle { id, hidden, .. } => Some(widget_core::paint::LegendEntry { id: Some(id.clone()), hidden: *hidden, ..widget_core::paint::LegendEntry::default() }), _ => None }).collect();
             widget_core::paint::legend_tip(&toggles, k.as_str(), anchor)

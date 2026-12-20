@@ -622,11 +622,25 @@ pub struct WindowViews {
     pub battle: BattleView,
     pub dossier_columns: DossierColumns,
     pub designers_unlocked_only: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub designs: Vec<CustomDesign>,
+}
+
+/// A local edit recipe, always evaluated against its original recorded frame.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomDesign {
+    pub recording: String,
+    pub branch: u64,
+    pub source: String,
+    pub hour: i32,
+    pub edit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Default for WindowViews {
     fn default() -> Self {
-        Self { battle: BattleView::default(), dossier_columns: DossierColumns::default(), designers_unlocked_only: true }
+        Self { battle: BattleView::default(), dossier_columns: DossierColumns::default(), designers_unlocked_only: true, designs: Vec::new() }
     }
 }
 

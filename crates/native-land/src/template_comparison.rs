@@ -1,3 +1,5 @@
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use dataset::State;
@@ -6,7 +8,7 @@ use dataset::rows::reason;
 use dataset::stat_panels::{DIVISION_ROW, STAT_PANELS};
 use views::compare::{self, Detail, Item, Presentation, Sheet, Shows, Stat};
 use views::series::Labels;
-use views::{Beside, Choices, Choose, Family, Followed, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
+use views::{Beside, Choices, Family, OptionKind, OptionSpec, Options, Population, Program, Read, Side, Unset, View};
 use widget_data::format::{NumberFormat, Percent};
 use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::{Format, TextValue, Value};
@@ -21,38 +23,33 @@ use crate::leader_choices::base_tag;
 pub const KIND: &str = "template-comparison";
 const CHOOSE: &str = "Choose Templates";
 const NOT_READ: &str = "The division templates were not read at this hour";
-pub const NONE_FIELDED: &str = "None of this country\u{2019}s templates fields a division at this hour";
-const LEADING: usize = 2;
 
-static TEMPLATE_CHOICES: Choices = Choices { dataset: &TEMPLATES, key: "", label: NAME.key, art: Some(COUNTER.key), group: Some(COUNTRY.key), choose: CHOOSE, find: "Find A Template", every: None, unset: Unset::Lead(most_fielded_of) };
+static TEMPLATE_CHOICES: Choices = Choices {
+    dataset: &TEMPLATES, key: "", label: NAME.key, art: Some(COUNTER.key), group: Some(COUNTRY.key),
+    choose: CHOOSE, find: "Find A Template", every: Some(("Top Templates", "Automatic")), unset: Unset::Every,
+};
 
-pub fn most_fielded_of(country: &str, state: &State, _: &Beside<'_>) -> Result<Followed<Vec<String>>, String> {
-    if let Some(why) = &state.missing {
-        return Err(why.to_string());
-    }
-    let t = &state.table;
-    let at = |key: &str| t.column(key).ok_or_else(|| format!("land.templates holds no {key} column"));
-    let (country_c, fielded_c, ordinal_c) = (at(COUNTRY.key)?, at(FIELDED.key)?, at(ORDINAL.key)?);
-    let wanted = base_tag(country);
-    let mut fielded = Vec::new();
+fn leaders(t: &Table, metric: &str) -> Vec<Arc<str>> {
+    let (Some(country), Some(value)) = (t.column(COUNTRY.key), t.column(metric)) else { return Vec::new() };
+    let ordinal = t.column(ORDINAL.key);
+    let mut ranked = Vec::new();
     for row in 0..t.len() {
-        if !matches!(t.cell(row, country_c), Cell::Text(TextValue::Known(tag)) if base_tag(tag.as_str()) == wanted) {
+        let Cell::Text(TextValue::Known(tag)) = t.cell(row, country) else { continue };
+        let Some(score) = t.cell(row, value).value().and_then(Value::exact) else { continue };
+        if metric == FIELDED.key && score.is_zero() {
             continue;
         }
-        let Some(count) = chosen::number(t, row, fielded_c) else {
-            let why = t.cell(row, fielded_c).value().and_then(Value::reason);
-            return Err(why.map_or(chosen::ABSENT, |why| why.as_str()).to_owned());
-        };
-        if count > 0 {
-            let ordinal = chosen::number(t, row, ordinal_c).unwrap_or(i128::MAX);
-            fielded.push((count, ordinal, t.rows()[row].key.as_str()));
-        }
+        let order = ordinal.and_then(|c| chosen::number(t, row, c)).unwrap_or(i128::MAX);
+        ranked.push((Reverse(score), order, tag.as_str(), t.rows()[row].key.as_str()));
     }
-    fielded.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
-    if fielded.is_empty() {
-        return Ok(Followed::Absent(widget_data::body::Why::sentence(NONE_FIELDED)));
-    }
-    Ok(Followed::Row(fielded.into_iter().take(LEADING).map(|(.., key)| key.to_owned()).collect()))
+    ranked.sort_unstable();
+    // The country column already disambiguates simultaneous holders as TAG#slot.
+    let mut seen = BTreeSet::new();
+    ranked.into_iter()
+        .filter(|(_, _, country, _)| seen.insert(*country))
+        .take(widget_data::family::TEMPLATE_COMPARISON_LIMIT)
+        .map(|(_, _, _, key)| Arc::from(key))
+        .collect()
 }
 
 pub const TEMPLATES_OPTION: OptionSpec = OptionSpec { name: "templates", label: "Templates", kind: OptionKind::Rows(&TEMPLATE_CHOICES) };
@@ -82,7 +79,7 @@ fn owner(labels: &Labels, tag: &str) -> Option<u64> {
     }
 }
 
-fn item(t: &Table, row: Option<usize>, labels: &Labels, key: &str) -> (Item, Option<u64>) {
+fn item(t: &Table, row: Option<usize>, labels: &Labels, key: &str, hour: i32) -> (Item, Option<u64>) {
     let cell = |column: &str| row.and_then(|row| t.column(column).map(|c| t.cell(row, c)));
     let name = match cell(NAME.key) {
         Some(Cell::Text(text)) => text.clone(),
@@ -102,7 +99,8 @@ fn item(t: &Table, row: Option<usize>, labels: &Labels, key: &str) -> (Item, Opt
         let (name, _, flag) = labels.who(slot);
         (name.text().map(|name| Arc::from(name.as_str())), flag)
     });
-    (Item { key: Arc::from(key), name, art, flag, country: held.or_else(|| tag.clone()), tag, present: row.is_some() }, slot)
+    let detail = row.and_then(|row| crate::template_view::designer(t, row, hour));
+    (Item { key: Arc::from(key), name, art, flag, country: held.or_else(|| tag.clone()), tag, detail, present: row.is_some() }, slot)
 }
 
 fn stat(key: &str, name: &str, panel: &str, higher: Option<bool>, format: Format) -> Stat {
@@ -127,15 +125,22 @@ fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside
     let templates = read(beside).map_err(views::not_recorded)?;
     let labels = Labels::of(beside);
     let saved = options.rows(TEMPLATES_OPTION.name);
-    let keys: Vec<Arc<str>> = if saved.is_empty() { views::choices::any(options, beside, &TEMPLATES_OPTION)?.keys.into_iter().map(Arc::from).collect() } else { saved.to_vec() };
     let t = &templates.table;
+    let mut keys = if saved.is_empty() { leaders(t, "soft-attack") } else { saved.to_vec() };
+    let by_deployment = keys.is_empty();
+    if by_deployment {
+        keys = leaders(t, FIELDED.key);
+        if keys.is_empty() {
+            return Err(views::choices::not_here(&TEMPLATES_OPTION));
+        }
+    }
     let equipment = match beside.of(&equipment::TEMPLATE_EQUIPMENT) {
         Some(Side::Read(state)) if state.missing.is_none() => Some(&state.table),
         _ => None,
     };
     let rows: Vec<_> = keys.iter().map(|key| t.position(&RowKey::from(&**key))).collect();
     let (items, equipped): (Vec<_>, Vec<_>) = keys.iter().zip(&rows).map(|(key, &row)| {
-        let (item, slot) = item(t, row, &labels, key);
+        let (item, slot) = item(t, row, &labels, key, hour);
         let position = slot.and_then(|slot| equipment?.position(&RowKey::new(format!("s{slot}/{key}"))));
         (item, position)
     }).unzip();
@@ -144,15 +149,24 @@ fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside
         stat(MANPOWER.key, MANPOWER.label, "Per Division", Some(false), Format::Integer),
         stat(TRAINING_TIME.key, "Training Days", "Per Division", Some(false), Format::Integer),
     ];
+    let panels = compare::stats(panels, DIVISION_ROW).map_err(views::not_recorded)?;
     let mut designer = false;
-    for mut line in compare::stats(panels, DIVISION_ROW).map_err(views::not_recorded)? {
-        if [WIDTH.key, MANPOWER.key, TRAINING_TIME.key].contains(&line.key.as_str()) {
+    for spec in crate::template_stats::COLUMNS {
+        let Some(column) = t.column(spec.key) else { continue };
+        if !rows.iter().flatten().any(|&row| t.cell(row, column).value().and_then(Value::measured).is_some()) {
             continue;
         }
-        let Some(column) = t.column(&line.key) else { continue };
-        designer |= rows.iter().flatten().any(|&row| t.cell(row, column).value().and_then(Value::measured).is_some());
-        line.format = Some(t.columns()[column].format.clone());
-        stats.push(line);
+        designer = true;
+        let format = t.columns()[column].format.clone();
+        let mut line = panels.iter().find(|line| line.key == spec.key).cloned()
+            .unwrap_or_else(|| stat(spec.key, spec.label, "Designer", None, format.clone()));
+        line.format = Some(format);
+        if spec.key == "soft-attack" {
+            line.panel = known("Per Division");
+            stats.insert(0, line);
+        } else {
+            stats.push(line);
+        }
     }
     let deployed = "Deployment";
     stats.push(stat(FIELDED.key, "Divisions Fielded", deployed, None, Format::Integer));
@@ -179,7 +193,7 @@ fn comparison(options: &Options, panels: &State, _: &Population, beside: &Beside
     let presentation = Presentation::Values {
         heading: known("Composition"),
         details: composition(t, &rows),
-        note: (!designer && rows.iter().any(Option::is_some)).then_some("Designer stats unavailable"),
+        note: if by_deployment { Some("Most fielded · Soft attack unavailable") } else { (!designer && rows.iter().any(Option::is_some)).then_some("Designer stats unavailable") },
     };
     compare::build(&Sheet { hour, option: TEMPLATES_OPTION.name, noun: ("Template", "Templates"), choose: CHOOSE, items, stats, presentation, shows: Shows::Every, value: &value })
 }
@@ -191,7 +205,7 @@ pub static DEFAULT: View = View {
     label: "Table",
     family: Family::Table,
     reads: READS,
-    options: &[views::common::COUNTRY, TEMPLATES_OPTION],
-    choose: Some(Choose { option: TEMPLATES_OPTION.name, prompt: CHOOSE }),
+    options: &[TEMPLATES_OPTION],
+    choose: None,
     program: Program::Stamped(views::Stamped::Table(comparison)),
 };

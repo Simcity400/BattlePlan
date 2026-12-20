@@ -50,6 +50,45 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
         let place = |[x, y, w, h]: [f32; 4]| Rect::new(ox + x * shown.scale, oy + y * shown.scale, ox + (x + w) * shown.scale, oy + (y + h) * shown.scale);
         let clip = f.clip(body);
         f.set_clip(clip);
+        if let Some((index, copies)) = held.design_version() {
+            let draft = held.view().draft;
+            let label = if draft { "Custom · Draft".to_owned() } else if index == 0 { "Recorded".to_owned() } else { format!("Custom {index}") };
+            let navigate = copies > 0 && !draft;
+            let side = chrome.icon_button_size.min(32.0 * shown.scale);
+            let top = oy + half(40.0 * shown.scale - side);
+            let start = ox + pad;
+            let x = if navigate { start + side } else { start + pad };
+            let space = (w * 0.30 - (x - ox) - side).max(0.0);
+            let shaped = text.shape(&label, &tokens.type_scale.get(TypeRole::Label), Some(space));
+            let rect = Rect::from_size(x, top, shaped.width, side);
+            let colour = if draft || index != 0 { ColourRole::AccentInk } else { chrome.quiet_ink };
+            let key = key(Hit::Body).child("design origin");
+            f.text(key, Point::new(x, widget_core::ctx::baseline(top, side, &shaped)), &shaped, ink(colour));
+            nodes.push(access::Node { key, parent: None, role: egui::accesskit::Role::Label, actionable: false, name: label, value: None, bounds: rect });
+            if held.needs_design_button() {
+                let label = if draft { "Reset" } else { "Duplicate" };
+                let left = rect.x1 + if navigate { side } else { pad };
+                let rect = Rect::from_size(left, top, text.shape(label, &tokens.type_scale.get(chrome.button_font), None).width + twice(pad), side);
+                let action = controls::Button { key: self::key(Hit::DesignButton), rect, label, name: label, face: controls::Face::Action, enabled: true, focused: held.ring(Hit::DesignButton) };
+                nodes.push(controls::button(&mut f, &kit, &action).0);
+                hits.push((rect, Hit::DesignButton));
+            }
+            if navigate {
+                for (hit, left, icon, name) in [
+                    (Hit::PreviousDesign, start, Icon::ChevronLeft, "Previous design"),
+                    (Hit::NextDesign, rect.x1, Icon::ChevronRight, "Next design"),
+                ] {
+                    let bounds = Rect::from_size(left, top, side, side);
+                    let key = self::key(hit);
+                    controls::glyph(&mut f, &kit, key, bounds, icon, chrome.quiet_ink);
+                    if held.ring(hit) {
+                        controls::ring(&mut f, &kit, key.child("focus"), bounds);
+                    }
+                    nodes.push(access::Node { key, parent: None, role: egui::accesskit::Role::Button, actionable: true, name: name.to_owned(), value: None, bounds });
+                    hits.push((bounds, hit));
+                }
+            }
+        }
         for (at, placeholder_art) in shown.composition.placeholders.iter().enumerate() {
             let rect = place(placeholder_art.rect);
             f.rect(Key::of(("game placeholder", at)), rect, &placeholder);

@@ -20,6 +20,7 @@ content-reader-key-names.workspace = true
 content-reader-layers.workspace = true
 content-reader-localisation.workspace = true
 content-reader-map.workspace = true
+content-reader-mesh.workspace = true
 content-reader-military.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
@@ -39,7 +40,9 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 viewer-foundation.workspace = true
+viewer-gpu.workspace = true
 viewer-native-gui.workspace = true
+viewer-unit-models.workspace = true
 viewer-window-host.workspace = true
 
 [lints]

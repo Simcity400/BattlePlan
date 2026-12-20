@@ -742,6 +742,18 @@ pub struct IconTextures {
 }
 
 impl IconTextures {
+    /// Extend a composed window without changing the pages used by other open windows.
+    pub fn with_images<'a>(&self, device: &wgpu::Device, queue: &wgpu::Queue, images: impl Iterator<Item = &'a dds::Texture>) -> io::Result<Self> {
+        if self.deferred.is_some() {
+            return Err(io::Error::other("A window illustration requires resident GUI pages"));
+        }
+        let mut pages: Vec<_> = self.bound.iter().map(GuiTexture::share).collect();
+        for image in images {
+            pages.push(GuiTexture::upload(device, queue, "window illustration", image, &self.unpack)?);
+        }
+        Ok(Self { bound: pages.into(), ..self.clone() })
+    }
+
     fn texture(&self, index: usize) -> Option<&GuiTexture> {
         self.bound.get(index).or_else(|| self.deferred.as_ref()?.get(index))
     }

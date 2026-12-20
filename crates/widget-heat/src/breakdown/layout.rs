@@ -252,6 +252,11 @@ pub fn text_mark(key: Key, x: f32, top: f32, height: f32, text: ShapedText, ink:
     Mark::Text { key, origin: Point::new(x.round(), y), text, ink }
 }
 
+pub(super) fn labelled<'a>(level: &'a Level, id: &str) -> Option<&'a Piece> {
+    level.parts.iter().flat_map(|p| std::iter::once(p).chain(&p.own))
+        .find(|p| piece_key(&p.piece) == id).map(|p| &p.piece)
+}
+
 pub fn piece_key(p: &Piece) -> String {
     match p {
         Piece::Row(k) => k.as_str().to_owned(),
@@ -302,8 +307,7 @@ impl Cx<'_, '_> {
     pub fn hover(&self) -> Option<&Piece> {
         let target = hovered(self.state, self.form)?;
         if self.form == Form::Ring && let Piece::Legend(id) = target {
-            return self.level.parts.iter().flat_map(|p| std::iter::once(p).chain(&p.own))
-                .find(|p| piece_key(&p.piece) == id.as_str()).map(|p| &p.piece);
+            return labelled(&self.level, id.as_str());
         }
         Some(target)
     }

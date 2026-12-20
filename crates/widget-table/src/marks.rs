@@ -144,7 +144,10 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     }
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, state.choices.opened, &head_clips, cx, out));
     let active = state.resize_column();
-    if let Some(h) = l.head
+    if let Some(drag) = state.dragging.as_ref().filter(|drag| drag.moved) {
+        let stamp = drawn_stamp((l.chrome, &drag.column, drag.start.x.to_bits(), drag.at.x.to_bits(), drag.at.y.to_bits()));
+        out.group(Key::of(("table", "drag subject")), stamp, |out| drag_subject(model, l, state.choices.opened, drag, cx, out));
+    } else if let Some(h) = l.head
         && (active.is_some() || matches!(state.list.hover, Some(TableTarget::Head(_) | TableTarget::HeadTool(..))))
     {
         let stamp = drawn_stamp((l.chrome, active, &state.list.hover));
@@ -298,7 +301,7 @@ fn chrome(model: &TableModel, l: &TableLayout, expanded: bool, head_clips: &[(Re
             let parts_h = cx.ty(TypeRole::Micro).line_height;
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
-                subject_head(head, expanded && model.look(head.column).bars, subject, key, cx, out);
+                subject_head(head, expanded && crate::layout::stacked_subjects(model), subject, key, cx, out);
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
@@ -427,6 +430,34 @@ fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More,
         out.area(TableTarget::Columns, more.rect);
         out.b.node_in(Node::new(key, Role::Button, more.rect).name(said.clone()), table_key());
     });
+}
+
+fn drag_subject(model: &TableModel, l: &TableLayout, expanded: bool, drag: &crate::SubjectDrag, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let Some(source) = l.heads.iter().find(|head| model.columns()[head.column].key == drag.column) else { return };
+    let Some(subject) = &model.look(source.column).subject else { return };
+    let Some(bounds) = l.head else { return };
+    let key = Key::of(("table", "lifted subject"));
+    let st = &cx.styles.table;
+    let accent = cx.ink(st.accent_mark);
+    let dx = (drag.at.x - drag.start.x).round();
+    let mut lifted = source.clone();
+    lifted.rect = lifted.rect.translate(dx, 0.0);
+    lifted.x += dx;
+    if let Some((icon, _)) = &mut lifted.icon {
+        *icon = icon.translate(dx, 0.0);
+    }
+    lifted.tools.clear();
+    let clip = out.b.clip(bounds);
+    out.b.set_clip(clip);
+    let card = RectStyle::fill(cx.ink(scene_style::ColourRole::MenuPlate)).radius(cx.radius(RadiusRole::Control)).stroke(cx.hairline(), accent);
+    out.b.rect(key.child("plate"), lifted.rect, &card);
+    subject_head(&lifted, expanded && crate::layout::stacked_subjects(model), subject, key, cx, out);
+    if let Some(target) = drag.destination(l, model).filter(|head| head.column != source.column) {
+        let x = if target.column < source.column { target.rect.x0 } else { target.rect.x1 - st.selected_edge };
+        let x = x.clamp(bounds.x0, (bounds.x1 - st.selected_edge).max(bounds.x0));
+        out.b.rect(key.child("insert"), Rect::from_size(x, bounds.y0, st.selected_edge, bounds.height()), &RectStyle::fill(accent));
+    }
+    out.b.set_clip(ClipId::WIDGET);
 }
 
 fn subject_head(head: &crate::layout::Head, art_above: bool, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {

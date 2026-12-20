@@ -449,6 +449,9 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
         }
     }
     let toggle = Piece::Legend("army".into());
+    let tip = Breakdown::tooltip(panel.model().unwrap(), layout, &toggle, None).unwrap();
+    assert_eq!(tip.click, Some(widget_core::tooltip::Click::Hide));
+    assert_eq!(tip.rows, Breakdown::tooltip(panel.model().unwrap(), layout, &army, None).unwrap().rows);
     let label = labels.iter().find(|(piece, _)| *piece == toggle).unwrap().1.centre();
     let arrow = layout.picture.iter().find_map(|m| match m {
         Mark::Area { piece, rect } if *piece == army => Some(rect.centre()),
@@ -556,8 +559,8 @@ fn expanded_ring_construction_uses_recorded_ic_only_inside_the_factory_day_branc
     ring.child(&new, "b", Who::plain("Building B"), amount(100));
     let building = child_key(&new, "a");
     ring.detail(Some(&building), Detail::Table(DetailTable {
-        title: "Projects".into(), columns: vec![DetailColumn { head: "Place".into(), end: false, unit: None }],
-        rows: (1..=50).map(|n| vec![DetailCell::Figure(amount(n))]).collect(), note: None, roomy: true,
+        title: "Projects".into(), columns: ["Place", "Levels", "Factories"].map(|head| DetailColumn { head: head.into(), end: false, unit: None }).to_vec(),
+        rows: (1..=50).map(|n| vec![DetailCell::Figure(amount(n)), DetailCell::Figure(amount(2)), DetailCell::Figure(amount(15))]).collect(), note: None, roomy: true,
     }));
     ring.child("construction", "repair", Who::plain("Repair"), amount(100));
     ring.part("other", Who::plain("Other Uses"), amount(40));
@@ -583,6 +586,8 @@ fn expanded_ring_construction_uses_recorded_ic_only_inside_the_factory_day_branc
     let projects = layout(&state);
     assert!(projects.level.parts.is_empty() && projects.dial.is_none());
     assert_eq!(projects.entries.len(), 50);
+    let levels = scene_marks::Key::of(("breakdown", "detail", "head")).child(1usize);
+    assert!(projects.picture.iter().any(|mark| matches!(mark, widget_heat::breakdown::Mark::Text { key, .. } if *key == levels)));
     let end = Input::Key { nav: Nav::End, mods: Default::default(), time_ms: 0 };
     let (mut state, _) = Breakdown::reduce(&model, &projects, &state, &end, &cx);
     state.list.scroll.snap();
@@ -1690,12 +1695,193 @@ fn template_comparison_pairs_recorded_details_with_exact_differences() {
     let foot = TableFamily::foot(&model, &TableState::default(), &cx);
     let dropped = widget_core::frame::Scope::said("Templates");
     let scope = widget_core::frame::counted_scope(foot.scope.as_ref(), Some(&dropped)).unwrap();
-    assert_eq!(scope.text(), "3 Templates · 1 Not At This Date · Designer stats unavailable");
+    assert_eq!(scope.text(), "3 Templates · 1 Not At This Date");
+    assert!(model.rows.position(&RowKey::from("stat:soft-attack")).is_some());
     let row = model.rows.position(&RowKey::from("stat:manpower")).unwrap();
     let cell = |column: &str| model.rows.cell(row, model.column(column).unwrap()).figure().unwrap();
     assert!(cell("absent").value.measured().is_none());
     assert!(cell("17").note.is_none());
     assert_eq!(cell("18").note_tone, Tone::Positive);
+}
+
+#[test]
+fn division_template_stats_use_the_composition_country_for_shared_local_battalions() {
+    use dataset::definitions::{Decision, DefinitionSource, Definitions, EquipmentStat, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, TokenOf};
+    use native_land::template_stats::{Framed, Rows, Template, division::stat, stat_labels};
+    use replay_data::rows::{SimulationFeatureRow, SubunitDesign, SubunitDesignRow, TemplateSubunit, VariantStatsRow};
+    use std::sync::Arc;
+
+    struct Source;
+    impl DefinitionSource for Source {
+        fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
+            Ok(stat_labels().find(|(i, _)| *i == index as usize).map(|(_, label)| EquipmentStat {
+                keyword: String::new(), label_key: label.to_owned(), higher_is_better: true,
+            }))
+        }
+        fn define_fixed5(&self, _: &str, _: &str) -> Result<i64, String> { Ok(0) }
+        fn unit_category_mask(&self, _: &str) -> Result<Option<u64>, String> { Ok(Some(1)) }
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn digest(&self, _: &mut Hasher) {}
+    }
+    let battalion = |scope, hp| {
+        let mut stats = vec![0; VariantStatsRow::BASE_STAT_COUNT];
+        stats[stat::MAX_STRENGTH] = hp;
+        SubunitDesignRow { scope, token: 17, design: SubunitDesign { stats, ..Default::default() }, ..Default::default() }
+    };
+    let designs = [battalion(SubunitDesignRow::GLOBAL, 100_000), battalion(2, 200_000), battalion(3, 300_000)];
+    let rows = Rows {
+        designs: &designs, features: &[SimulationFeatureRow::default()], variants: &[], lanes: &[], upgrades: &[],
+        modules: &[], rosters: &[], lexical: &[], links: &[],
+    };
+    let mut designer = Framed::new(Arc::new(Definitions::with_source(Arc::new(Source))), rows);
+    let mut hp = |scope, local| {
+        let units = [TemplateSubunit { token: 17, local, count: 1 }];
+        designer.figures(&Template { scope, owner: 2, subunits: &units, excluded: &[] }).and_then(|figures| figures.raw("hp").unwrap())
+    };
+    assert_eq!(hp(2, 1), Ok(200_000));
+    assert_eq!(hp(3, 1), Ok(300_000));
+    assert_eq!(hp(3, 0), Ok(100_000));
+    assert!(hp(4, 1).is_err());
+    assert!(hp(SubunitDesignRow::GLOBAL, 1).is_err());
+}
+
+#[test]
+fn division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_own_hour() {
+    use app_details::details::game::{DESIGNER, DIVISION, DesignVersions};
+    use app_state::settings::WindowViews;
+    use native_land::template_view::TemplateShown;
+    use viewer_game_windows::facts::View;
+
+    let template = |hour| TemplateShown { template: 51, hour, stats: Vec::new() }.subject();
+    let mut settings: WindowViews = serde_json::from_str("{}").unwrap();
+    assert!(settings.designs.is_empty());
+    for (endpoint, subject, later) in [(DIVISION, template(41), template(60)), (DESIGNER, "design:51".to_owned(), "design:51".to_owned())] {
+        let source = DesignVersions::new(endpoint, &subject, "Campaign", 1, &settings.designs).unwrap();
+        let mut view = View { sub_view: Some("{}".to_owned()), ..View::default() };
+        assert!(source.save(&view, 41).is_none());
+        view.draft = true;
+        view.design_name = Some("First".to_owned());
+        let first = source.save(&view, 41).unwrap();
+        settings.designs.push(first.clone());
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let reopened: WindowViews = serde_json::from_str(&encoded).unwrap();
+        let versions = |recording, branch| DesignVersions::new(endpoint, &later, recording, branch, &reopened.designs).unwrap();
+        for mut unrelated in [versions("Elsewhere", 1), versions("Campaign", 2)] {
+            unrelated.step(true);
+            assert!(unrelated.selected().is_none());
+        }
+        let mut copies = versions("Campaign", 1);
+        assert!(copies.selected().is_none());
+        copies.step(false);
+        assert_eq!(copies.selected(), Some(&first));
+        assert_eq!(copies.selected().unwrap().hour, 41);
+        view.draft = false;
+        assert!(copies.save(&view, 41).is_none());
+        view.draft = true;
+        view.design_name = Some("Second".to_owned());
+        settings.designs.push(copies.save(&view, 41).unwrap());
+        let mut copies = DesignVersions::new(endpoint, &later, "Campaign", 1, &settings.designs).unwrap();
+        copies.step(true);
+        assert_eq!(copies.selected(), Some(&first));
+        copies.step(true);
+        assert_eq!(copies.selected().unwrap().name.as_deref(), Some("Second"));
+        copies.step(true);
+        assert!(copies.selected().is_none());
+    }
+}
+
+#[test]
+fn template_comparison_ranks_six_countries_drags_the_baseline_and_opens_all_designer_stats() {
+    use native_land::{template_stats, template_view};
+    use scene_marks::{Fades, Rect};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::panel::PanelView;
+    use widget_core::{Body, Button, Clock, Ctx, Fixed, FrameContent, Intent, Panel, Subject, Text, TextValue, Value};
+    use widget_table::TableFamily;
+
+    app_shell::install();
+    let view = app_shell::catalogue::find(&ViewRef { kind: "template-comparison".into(), view: "default".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected template comparison") };
+    let table = |i: usize| Table::new(view.reads[i].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let word = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let panels = dataset::State::new(table(0));
+    let mut templates = table(1);
+    for (key, tag, attack) in [
+        ("1", "AAA", 90001), ("2", "AAA", 90002), ("3", "BBB#1", 95000), ("4", "BBB#2", 80000),
+        ("5", "CCC", 70000), ("6", "DDD", 60000), ("7", "EEE", 50000), ("8", "FFF", 40000),
+    ] {
+        let mut row = vec![Cell::Empty; templates.columns().len()];
+        for stat in template_stats::COLUMNS {
+            row[templates.column(stat.key).unwrap()] = number(1);
+        }
+        for (name, value) in [
+            ("country", word(tag)), ("name", word(&format!("Division {key}"))), ("width", number(18)), ("manpower", number(9000)),
+            ("training-time", number(90)), ("fielded", number(if key == "1" { 50 } else { 0 })),
+            ("soft-attack", Cell::Value(Value::known(Fixed::new(attack, 3).unwrap()))),
+        ] {
+            row[templates.column(name).unwrap()] = value;
+        }
+        templates.push(RowKey::from(key), row).unwrap();
+    }
+    let sides = [views::Side::Read(dataset::State::new(templates).into()), views::Side::Without("Unavailable".into()), views::Side::Without("Unavailable".into())];
+    let beside = views::Beside::new(&view.reads[1..], &sides);
+    let project = |options: views::Options| project(&options, &panels, &panels.population, &beside, 42).unwrap();
+    let model = project(view.options([]).unwrap());
+    let keys: Vec<_> = model.columns().iter().enumerate().filter(|(i, _)| model.look(*i).subject.is_some()).map(|(_, column)| column.key.as_ref()).collect();
+    assert_eq!(keys, ["3", "2", "4", "5", "6", "7"]);
+    for key in template_stats::COLUMNS.iter().map(|spec| spec.key).chain(["width", "manpower", "training-time"]) {
+        assert!(model.rows.position(&RowKey::new(format!("stat:{key}"))).is_some(), "{key}");
+    }
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let subject = Subject { subject: "Template Comparison".into(), things: "Templates".into(), loading_label: None, pinned: false };
+    let mut panel = Panel::<TableFamily>::new(FrameContent { title: subject.subject.clone(), ..Default::default() }, subject, (1200.0, 760.0));
+    panel.set_model(model, None);
+    panel.set_body(Body::Picture);
+    panel.set_plate(Some(widget_core::natural::Plate::Whole));
+    let draw = |panel: &mut Panel<TableFamily>| {
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+    };
+    draw(&mut panel);
+    let headers: Vec<Rect> = panel.layout().unwrap().heads.iter().map(|head| head.rect).collect();
+    assert_eq!(headers.len(), 7);
+    assert!(headers[6].x1 <= 1200.0);
+    let from = headers[6].centre();
+    let to = headers[1].centre();
+    panel.press(&cx, from, Button::Primary);
+    panel.pointer_move(&cx, to);
+    draw(&mut panel);
+    let intents = panel.release(&cx, to, Button::Primary);
+    let [Intent::Rows { option, keys }] = intents.as_slice() else { panic!("expected a reorder, got {intents:?}") };
+    assert_eq!(&**option, "templates");
+    assert_eq!(keys.iter().map(|k| &**k).collect::<Vec<_>>(), ["7", "3", "2", "4", "5", "6"]);
+    let changed = project(view.options([(option.to_string(), views::OptionValue::Rows(keys.clone()))]).unwrap());
+    assert_eq!(changed.look(changed.column("7").unwrap()).subject.as_ref().unwrap().mark.as_deref(), Some("Baseline"));
+    let attack = changed.rows.position(&RowKey::from("stat:soft-attack")).unwrap();
+    assert_eq!(changed.rows.cell(attack, changed.column("3").unwrap()).figure().unwrap().note.as_ref().unwrap().as_str(), "+45");
+    panel.set_model(changed, None);
+    draw(&mut panel);
+    let point = panel.layout().unwrap().heads[1].rect.centre();
+    panel.press(&cx, point, Button::Primary);
+    let intents = panel.release(&cx, point, Button::Primary);
+    let [Intent::OpenDetail(open)] = intents.as_slice() else { panic!("expected the designer, got {intents:?}") };
+    assert_eq!(&*open.endpoint.0, template_view::DETAIL);
+    let shown = template_view::TemplateShown::of(&open.subject.0).unwrap();
+    assert_eq!((shown.template, shown.hour), (7, 42));
+    assert_eq!(shown.stats.len(), template_stats::COLUMNS.len());
+    assert!(shown.stats.iter().all(|(_, value)| value.is_ok()));
 }
 
 #[test]
@@ -1707,7 +1893,7 @@ fn comparison_headers_keep_tools_at_the_trailing_edge() {
     let mut table = TableBuilder::new(0);
     table.picks("designs");
     let name = table.who("stat", "Stat").pinned().id();
-    let subject = Subject { art: Some(Art::new("mod/tank", "Tank")), flag: None, sub: None, short: None, mark: None };
+    let subject = Subject { art: Some(Art::new("mod/tank", "Tank")), flag: None, sub: None, short: None, mark: None, detail: None };
     let long = "Panzergrenadierdivision";
     let left = table.figure("a", long, Format::Integer).subject(subject.clone()).unsortable().bars().grow().widest(&[long]).id();
     let right = table.figure("b", "Cavalry", Format::Integer).subject(subject).unsortable().bars().grow().widest(&["Cavalry"]).id();

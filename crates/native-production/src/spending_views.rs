@@ -630,13 +630,14 @@ fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>,
                 _ => o.born,
             };
             let status = project_text(&cells[log::STATUS]);
-            let word = status.text().map(|t| t.as_str().to_owned());
-            let repair = matches!(word.as_deref(), Some(log::REPAIRING | log::REPAIRED | log::REPAIRED_AND_BUILT));
-            let build = !matches!(word.as_deref(), Some(log::REPAIRING | log::REPAIRED));
+            let work = match cells.get(log::WORK) {
+                Some(Cell::Key(key)) => key.as_str(),
+                _ => "",
+            };
             Project {
                 building: project_text(&cells[log::BUILDING]).text().map(|t| t.as_str().to_owned()),
-                repair,
-                build,
+                repair: matches!(work, log::REPAIR_WORK | log::BOTH_WORK),
+                build: matches!(work, log::NEW_WORK | log::BOTH_WORK),
                 order: (started, o.id),
                 cells: vec![
                     DetailCell::Text(project_text(&cells[log::PLACE])),

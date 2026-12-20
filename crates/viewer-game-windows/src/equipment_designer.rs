@@ -35,15 +35,20 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 use viewer_native_gui::native_gui::{
-    self, Assets, Layout, Resources, TextureFile, lifecycle::Instance,
+    self, Assets, Layout, Resources, lifecycle::Instance,
 };
 use viewer_native_gui::native_text::{COLOR, ICON};
 
+mod adjusters;
 mod company;
+mod conversion;
 mod designer_rules;
 pub mod edit;
+mod gallery;
+mod naval;
 mod picker;
 mod roles;
+mod teams;
 
 const FIXED5_SCALE: f64 = 100_000.0;
 const NOT_RECORDED_VALUE: &str = super::BLANK_VALUE;
@@ -52,6 +57,7 @@ const NOT_RECORDED_TOOLTIP: &str =
 
 pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::VariantDefinitions,
+    TableId::AvailableEquipmentVariants,
     TableId::VariantModules,
     TableId::VariantUpgrades,
     TableId::VariantStats,
@@ -72,6 +78,7 @@ pub(super) const REQUIRED_TABLES: &[TableId] = &[
     TableId::SubunitDesigns,
     TableId::VariantBonusSnapshots,
     TableId::ResearchTechnologies,
+    TableId::CompletedFocuses,
     TableId::TechnologyDefinitions,
     TableId::CountryEquipmentModules,
     TableId::CountryUnitBonuses,
@@ -134,6 +141,14 @@ impl DesignerKind {
 #[serde(rename_all = "camelCase")]
 struct Target {
     variant: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    design_name: Option<String>,
+    #[serde(default)]
+    name_caret: Option<usize>,
+    #[serde(default)]
+    saved_edit: Option<String>,
     #[serde(default)]
     unlocked_only: bool,
 }
@@ -326,13 +341,16 @@ struct EquipmentDesignData {
     naming_group: Option<String>,
     niche_frame: Option<i32>,
     mio: RecordedMio,
+    teams: Option<Vec<teams::Team>>,
     module_slots: Vec<(String, String)>,
     fitted_modules: RecordedModules,
+    mission_deltas: BTreeMap<u32, BTreeMap<usize, i64>>,
     upgrades: RecordedUpgrades,
     stats: RecordedStats,
     figures: Option<SubunitFigures>,
     manpower: Option<i32>,
     build_cost: Option<i64>,
+    conversion: Option<conversion::Cost>,
     build_resources: Option<Vec<RecordedResource>>,
     extra_warnings: Vec<String>,
     licensed: bool,
@@ -340,6 +358,7 @@ struct EquipmentDesignData {
     compared: Option<Compared>,
     sources: Result<StatSources, String>,
     ship_scale: Option<Result<ShipScale, String>>,
+    naval: Option<naval::Readings>,
     factory_speed: Result<i64, String>,
     subunit: Option<Result<SubunitPart, String>>,
     restricted: Option<Result<ProductionCostCap, String>>,
@@ -651,9 +670,9 @@ fn figure(label_key: &'static str, keyword: &str, figure: Option<i64>, format_va
     StatLine { label_key, stat: stat_index(keyword.as_bytes()), raw: figure, value: figure.map(format_value), detail: None, change: None }
 }
 
-const CHANGE_ICONS: [&str; 4] = ["increase_texticon", "decrease_texticon", "increase_reversed_texticon", "decrease_reversed_texticon"];
+pub(super) const CHANGE_ICONS: [&str; 4] = ["increase_texticon", "decrease_texticon", "increase_reversed_texticon", "decrease_reversed_texticon"];
 
-fn change_icon(positive: bool, change: i64) -> Option<&'static str> {
+pub(super) fn change_icon(positive: bool, change: i64) -> Option<&'static str> {
     const STILL: u64 = 100;
     if change.unsigned_abs() <= STILL {
         return None;
@@ -731,7 +750,7 @@ pub fn build_stat_columns(
                 residual_stat(stats, composed, "STAT_NAVY_SUB_DETECTION", Some("sub_detection"), fixed1),
                 residual_stat(stats, composed, "STAT_NAVY_MINES_PLANTING", Some("mines_planting"), fixed2),
                 residual_stat(stats, composed, "STAT_NAVY_MINES_SWEEPING", Some("mines_sweeping"), fixed2),
-                residual_stat(stats, composed, "STAT_NAVY_WEATHER_PENALTY", Some("weather_penalty"), pct1),
+                residual_stat(stats, composed, "STAT_NAVY_WEATHER_PENALTY", Some("naval_weather_penalty_factor"), |value| format_percent_fixed5(value, 0)),
                 residual_stat(stats, composed, "STAT_NAVY_HIT_PROFILE", None, fixed1),
             ],
         },
@@ -807,7 +826,7 @@ fn game_stat_order(count: usize) -> impl Iterator<Item = usize> {
     })
 }
 
-fn localised_stat(localisation: &Localisation, key: &str, value: Option<i64>) -> Option<String> {
+pub(super) fn localised_stat(localisation: &Localisation, key: &str, value: Option<i64>) -> Option<String> {
     localisation.get(key)?;
     let arguments: Vec<(&str, Argument<'_>)> = value.map(|value| ("VALUE", Argument::Fixed5(value))).into_iter().collect();
     localisation.localise_with_fallbacks(key.as_bytes(), &arguments).0.ok()
@@ -917,7 +936,7 @@ fn unit_bonus_stat_index(keyword: &[u8]) -> Option<usize> {
     content_reader_script::equipment_stats::unit_bonus_stat_index(keyword).ok().flatten()
 }
 
-fn stat_metadata() -> &'static [(&'static str, &'static str, bool)] {
+pub(super) fn stat_metadata() -> &'static [(&'static str, &'static str, bool)] {
     content_reader_script::equipment_stats::stat_metadata().unwrap_or_default()
 }
 
@@ -953,14 +972,15 @@ pub(crate) fn cached_resource_db(layers: &ResolvedLayers) -> Result<Arc<Resource
         .clone()
 }
 
-fn cached_ship_naming_groups(layers: &ResolvedLayers) -> Arc<HashMap<String, String>> {
+pub(super) fn cached_naming_groups<const DIVISIONS: bool>(layers: &ResolvedLayers) -> Arc<HashMap<String, String>> {
     #[derive(Default)]
-    struct Cached(
+    struct Cached<const DIVISIONS: bool>(
         content_reader_layers::content::diagnostics::Once<Arc<HashMap<String, String>>>,
     );
-    Arc::clone(layers.derived::<Cached>().0.get_or_init(|| {
+    Arc::clone(layers.derived::<Cached<DIVISIONS>>().0.get_or_init(|| {
         let mut map = HashMap::new();
-        if let Ok(files) = layers.directory_files("common/units/names_ships", ".txt") {
+        let directory = if DIVISIONS { "common/units/names_divisions" } else { "common/units/names_ships" };
+        if let Ok(files) = layers.directory_files(directory, ".txt") {
             for path in files {
                 let Ok(bytes) = path.read(layers) else {
                     continue;
@@ -1072,14 +1092,11 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
 
 pub const SUBJECT: &str = "design:";
 
-const EDITING_CONTROLS: [&str; 15] = [
-    "refit_cost",
+const EDITING_CONTROLS: [&str; 11] = [
     "save_to_file_button",
     "historical_design_button",
     "upgrade_assigned_industrial_org",
     "toggle_comparison_button",
-    "toggle_model_selector_button",
-    "select3d_button",
     "select_model_button",
     "import_preset_button",
     "export_to_clipboard_button",
@@ -1087,7 +1104,6 @@ const EDITING_CONTROLS: [&str; 15] = [
     "designer_note_button",
     "bin_button",
     "show_all_button",
-    "best_match_button",
 ];
 
 const STEPPERS: [(&str, &str); 2] = [("btn_dec", "btn_inc"), ("decrease_level", "increase_level")];
@@ -1133,7 +1149,11 @@ pub const DESIGNER: Designer = Designer;
 impl Window for Designer {
     fn compose(&self, service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &AtomicBool) -> Result<Composition, GameWindowError> {
         let variant = subject_of(facts, SUBJECT, "equipment design")?;
-        compose(service, context_of(service, art, facts)?, request_of(facts, view, serde_json::json!({ "variant": variant, "unlockedOnly": view.unlocked_only })), cancel)
+        let target = serde_json::json!({
+            "variant": variant, "unlockedOnly": view.unlocked_only, "draft": view.draft,
+            "designName": view.design_name, "nameCaret": view.name_caret, "savedEdit": view.saved_edit,
+        });
+        compose(service, context_of(service, art, facts)?, request_of(facts, view, target), cancel)
     }
 }
 
@@ -1175,7 +1195,10 @@ fn made(
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
 
-    let frame = service.frame_through(frames, &request, admitted_gen, branch_id, REQUIRED_TABLES)?;
+    let (mut edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
+    let needs_teams = matches!(edit.menu, Some(edit::Menu::Teams { .. })) || edit.team.is_some();
+    let tables = crate::designer_menu::tables(REQUIRED_TABLES, needs_teams);
+    let frame = service.frame_through(frames, &request, admitted_gen, branch_id, &tables)?;
 
     let definition = witnessed_single_key::<tables::VariantDefinitions, _>(&frame, variant_id, |row| row.id)
         .map_err(|error| {
@@ -1272,7 +1295,7 @@ fn made(
         (_, Err(why)) => Err(format!("the sub-unit the design fits, from sub-units missing at this hour ({why})")),
     };
     let figures = match (kind, &subunit_inputs) {
-        (DesignerKind::Tank | DesignerKind::Plane, Ok(inputs)) => subunit_figures(kind, *inputs, layers),
+        (DesignerKind::Tank | DesignerKind::Plane | DesignerKind::Ship, Ok(inputs)) => subunit_figures(kind, *inputs, layers),
         _ => None,
     };
     let subunit = match (kind, &subunit_inputs) {
@@ -1326,7 +1349,26 @@ fn made(
         data.restricted = production_cost_cap(&frame, lexical, definition);
     }
     data.experience = Some(country_experience(&frame, definition.creator_link, edit::Experience::of(definition.classifier_flags)));
-    let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
+    if kind.is_modular() && let Some(state) = design_state
+        && dlc_mask.as_ref().is_ok_and(|mask| mask & engine_executable::native_values::dlc_feature::ARMS_AGAINST_TYRANNY != 0) {
+        let facts = CompanyFacts { frame: &frame, lexical, layers, database: &equipment_db, equipment_key: &equipment_key };
+        data.teams = Some(if needs_teams {
+            teams::choices(&facts, definition.creator_link, &tag, content, language, &mut extra_warnings)
+        } else {
+            Vec::new()
+        });
+        if let Some(id) = edit.team && id == state.design_team
+            && (id == 0 || teams::selected(&data, id).is_ok_and(|team| team.matches_recorded(state, lexical)))
+        {
+            edit.team = None;
+        }
+        if let Some(id) = edit.team {
+            data.mio = match id {
+                0 => RecordedMio::None,
+                _ => RecordedMio::Resolved(teams::selected(&data, id).map_err(GameWindowError::refused)?.display.clone()),
+            };
+        }
+    }
     let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
     let (upgradeable, company) = if matches!(kind, DesignerKind::Upgrade(_)) {
         let upgradeable = raisable(&data, &equipment_db, &researched_technologies(&frame, definition));
@@ -1361,6 +1403,9 @@ fn made(
             }
         }
         data.editing = Editing { recorded: recorded_fit(&data.fitted_modules), recorded_levels, recorded_flags: data.category_mask, original: original.clone(), edit, unlocked_only: target.unlocked_only, ..Editing::default() };
+        data.niche_frame = data.editing.edit.niche.or(data.niche_frame);
+        data.append_version = data.editing.edit.version.unwrap_or(data.append_version);
+        data.auto_upgraded = data.editing.edit.automatic.or(data.auto_upgraded);
         if let Some(role) = data.editing.edit.role.filter(|_| kind == DesignerKind::Tank && !data.licensed) {
             data.category_mask = role;
         }
@@ -1416,6 +1461,12 @@ fn made(
             data.archetype_key = base.to_owned();
         }
         let design = role_equipment.as_ref().map(|_| ()).map_err(Clone::clone).and_then(|()| design_inputs(&data, &data.editing, &inputs));
+        if kind.is_modular() && let Ok(target) = &design {
+            match conversion::cost(&data, target, &inputs) {
+                Ok(cost) => data.conversion = cost,
+                Err(why) => data.extra_warnings.push(format!("Conversion cost: {why}")),
+            }
+        }
         data.sources = design.as_ref().map_err(Clone::clone).and_then(|design| stat_sources(design, &inputs));
         data.save = Some(role_equipment.as_ref().map_err(Clone::clone).and_then(|_| save_cost(&data, &inputs)));
         if let (DesignerKind::Upgrade(_), Some(cost)) = (kind, &data.save) {
@@ -1469,6 +1520,9 @@ fn made(
                 data.editing.steps.insert(lower, (down, up));
             }
         }
+        if kind == DesignerKind::Ship {
+            data.naval = Some(naval::readings(&data, &inputs));
+        }
         data
     };
     let mut data = match hover {
@@ -1493,7 +1547,7 @@ fn made(
     }
     data.factory_speed = factory_speed(layers, data.category_mask);
     if let Some(group_key) = data.naming_group.as_deref() {
-        let groups = cached_ship_naming_groups(layers);
+        let groups = cached_naming_groups::<false>(layers);
         if let Some(loc_key) = groups.get(&group_key.to_ascii_lowercase()) {
             data.naming_group = Some(loc_key.clone());
         }
@@ -1544,7 +1598,14 @@ fn made(
         data: &data,
         roles: if kind == DesignerKind::Tank { roles::roles(data.editing.recorded_flags, base_chassis, equipment, &equipment_db, &fitted_names) } else { Vec::new() },
     };
+    let edit = &data.editing.edit;
+    let buttons = super::compose::DesignButtons {
+        draft: target.draft,
+        edited: target.saved_edit.as_ref().map_or_else(|| edit.changed(), |saved| *saved != edit.view()),
+        choosing: edit.pick.is_some() || edit.roles_open || edit.menu.is_some() || data.editing.hover.is_some(),
+    };
     let window_name = kind.window_name();
+    let name_field = if kind.is_modular() { "equipments/name" } else { "variant_name" };
     let cache_key = WindowCacheKey {
         source_id: request.source_id.clone(),
         revision: request.revision.clone(),
@@ -1559,6 +1620,8 @@ fn made(
     #[derive(Hash)]
     struct ResolvedVisuals {
         equipment_icon: ResolvedEquipmentIcon,
+        gallery: gallery::Gallery,
+        adjusters: Vec<adjusters::Entry>,
         blueprint_name: Option<String>,
         mio_sprite: Option<String>,
         prep_warnings: Vec<String>,
@@ -1589,6 +1652,8 @@ fn made(
             let mut extra = Assets::default();
             let mut visuals = ResolvedVisuals {
                 equipment_icon: ResolvedEquipmentIcon::NoneExpected,
+                gallery: gallery::Gallery::default(),
+                adjusters: Vec::new(),
                 blueprint_name: None,
                 mio_sprite: None,
                 prep_warnings: Vec::new(),
@@ -1600,6 +1665,21 @@ fn made(
             add_sprite(&mut extra, "GFX_EMSI_empty");
             add_sprite(&mut extra, "GFX_EMI_unknown");
             add_sprite(&mut extra, "GFX_idea_unknown");
+            if matches!(edit.menu, Some(edit::Menu::Teams { .. })) {
+                teams::assets(guis, localisation, &data, &mut extra);
+            }
+            let entries = match kind {
+                DesignerKind::Ship => adjusters::sea(&data, &frame, layers, localisation, &mut visuals.prep_warnings),
+                DesignerKind::Plane => adjusters::air(&data, definition, &equipment_db, localisation),
+                _ => Ok(Vec::new()),
+            };
+            match entries {
+                Ok(entries) => {
+                    adjusters::assets(kind, &entries, guis, localisation, &mut extra);
+                    visuals.adjusters = entries;
+                }
+                Err(why) => visuals.prep_warnings.push(format!("Designer adjusters: {why}")),
+            }
             extra.add_text(&CHANGE_ICONS.map(|icon| format!("{ICON}{icon} ")).concat());
             extra.add_text(&format!("{ICON}{} ", edit::Experience::of(data.category_mask).icon()));
             if let Some(Err(why)) = &data.experience {
@@ -1632,7 +1712,15 @@ fn made(
                 Ok(icon_content) => {
                     match IconHour::read(&frame, &icon_content) {
                         Ok(icon_hour) => {
-                            match variant_icon(&icon_content, &icon_hour, definition, &equipment_key)
+                            if kind.is_modular() {
+                                visuals.gallery = gallery::Gallery::read(shared, layers, &icon_content, &icon_hour, definition, &data, &mut extra, &mut visuals.prep_warnings);
+                            }
+                            let picture = match &edit.picture {
+                                Some(edit::Picture::Artwork(icon)) => Ok(Some(icon.clone())),
+                                Some(edit::Picture::Automatic) => gallery::automatic(&icon_content, &icon_hour, definition, &data.equipment_key),
+                                None => variant_icon(&icon_content, &icon_hour, definition, &data.equipment_key),
+                            };
+                            match picture
                             {
                                 Ok(Some(selected)) => {
                                     match resolve_native_equipment_icon(
@@ -1829,7 +1917,7 @@ fn made(
                 );
             }
 
-            let fingerprint = fingerprint_frame(&data, &visuals);
+            let fingerprint = fingerprint_frame(&data, &(&visuals, buttons, &target.design_name, target.name_caret));
             Ok(Prepared {
                 assets: extra,
                 state: visuals,
@@ -1852,12 +1940,19 @@ fn made(
                 },
                 tooltips,
             );
+            buttons.configure(root, instance, tooltips);
+            if let Some(name) = &target.design_name
+                && let Some(field) = find_direct(root, name_field)
+                && let Ok(bound) = instance.control(root, field) {
+                bound.text = Some(name.clone());
+                bound.caret = target.name_caret;
+            }
+            visuals.gallery.configure(root, instance, &data);
         },
         |plan, main_layout, root, guis, resources, localisation, visuals| {
-            if data.editing.edit.edited()
-                && let Some(reset) = find_direct(root, "reset_button")
-            {
-                plan.view_links.insert(reset.path.clone(), edit::Edit::default().view());
+            buttons.link(root, plan);
+            if buttons.choosing {
+                plan.back_view = Some(edit::Edit { menu: None, pick: None, roles_open: false, hover: None, ..edit.clone() }.view());
             }
             compose_sub_windows(
                 plan,
@@ -1876,7 +1971,32 @@ fn made(
                     equipment_icon: &visuals.equipment_icon,
                 },
             )?;
-            plan.title = Some(resolve_full_title(&data, localisation));
+            plan.title = Some(target.design_name.clone().unwrap_or_else(|| resolve_full_title(&data, localisation)));
+            buttons.name_field(root, main_layout, plan, name_field, resolve_display_name(&data, localisation));
+            let mut menu = super::designer_menu::Menu { layers, decode, plan, layout: main_layout, root, guis, resources };
+            adjusters::show(&mut menu, kind, &visuals.adjusters)?;
+            if teams::show(&mut menu, &data, localisation)? {
+                return Ok(());
+            }
+            visuals.gallery.compose(&mut menu, &data, localisation)?;
+            let model_rect = match edit.menu {
+                Some(edit::Menu::Models) => menu.rect("equipment_select_model/border_container").map(square),
+                Some(edit::Menu::Pictures) => None,
+                _ => model_area(root, main_layout),
+            };
+            if kind.is_modular() && let Some(rect) = model_rect {
+                let key = super::designer_preview::Selection {
+                    model: visuals.gallery.current(&data),
+                    unit: &data.equipment_key,
+                    sprite: std::str::from_utf8(&equipment.sprite).ok().filter(|s| !s.is_empty()),
+                    owner: definition.creator_link,
+                    tag: &data.tag,
+                };
+                match super::designer_preview::image(layers, decode, &frame, key) {
+                    Ok(image) => plan.illustrations.push((rect, image)),
+                    Err(why) => plan.warnings.push(format!("Equipment model: {why}")),
+                }
+            }
             if let ResolvedEquipmentIcon::Ready { provenance, .. } = &visuals.equipment_icon {
                 plan.art_label = Some(provenance.label.clone());
             }
@@ -1884,6 +2004,23 @@ fn made(
             Ok(())
         },
     )
+}
+
+fn model_area(root: &Element, layout: &native_gui::Layout) -> Option<[f32; 4]> {
+    let [x, y, w, h] = if let Some(panel) = find_direct(root, "border_container") {
+        layout.regions.iter().find(|r| r.path == panel.path)?.rect
+    } else {
+        let button = find_direct(root, "toggle_model_selector_button")?.button()?;
+        let [x, y] = button.position.map(|n| n as f32);
+        let [w, h] = button.size.map(|n| n as f32);
+        [x, y, w, h]
+    };
+    Some(square([x, y, w, h]))
+}
+
+fn square([x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let side = w.min(h);
+    [x + (w - side) / 2.0, y + (h - side) / 2.0, side, side]
 }
 
 #[derive(Clone, Copy)]
@@ -1907,7 +2044,15 @@ fn subunit_figures(kind: DesignerKind, inputs: SubunitInputs<'_>, layers: &Resol
         fuel_factor: row.design.fuel_factor,
     });
     let state = design_state.filter(|state| !state.stat_cache.is_empty());
-    let composed: BTreeMap<usize, i64> = equipment_values(state, lanes).into_iter().map(|(index, value)| (index, designer_rules::designer_stat(subunit, index, value))).collect();
+    let mut composed: BTreeMap<usize, i64> = equipment_values(state, lanes).into_iter().map(|(index, value)| (index, designer_rules::designer_stat(subunit, index, value))).collect();
+    if kind == DesignerKind::Ship {
+        if let Ok(scale) = ShipScale::read(layers) {
+            for (&index, value) in &mut composed {
+                *value = scale.shown(index, *value);
+            }
+        }
+        return Some(SubunitFigures { max_strength: None, supply_consumption: None, composed });
+    }
     if kind == DesignerKind::Plane {
         let supply = || {
             let need_factor = defines::for_layers(layers).ok()?.fixed5("NAir", "SUPPLY_NEED_FACTOR").ok()?;
@@ -2169,6 +2314,13 @@ struct ExtractInputs<'a> {
     mio_lookup: Option<Result<Option<&'a IndustrialOrganisationRow>, String>>,
 }
 
+fn mio_display(row: &IndustrialOrganisationRow, lexical: &[LexicalTokenRow], trait_count: Option<i32>) -> ResolvedMio {
+    let token = spell(lexical, row.token).unwrap_or_default();
+    let text = |bytes: &[u8]| std::str::from_utf8(c_string(bytes)).ok().filter(|value| !value.is_empty()).map(str::to_owned);
+    let sprite = text(&row.icon).or_else(|| (!token.is_empty()).then(|| format!("GFX_idea_{token}")));
+    ResolvedMio { name: text(&row.name).unwrap_or(token), sprite, trait_count }
+}
+
 fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
     let ExtractInputs {
         kind,
@@ -2222,24 +2374,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         });
     let mio = match (mio_id, mio_lookup) {
         (None, _) => RecordedMio::None,
-        (Some(_), Some(Ok(Some(row)))) => {
-            let token = spell(lexical, row.token).unwrap_or_default();
-            let raw_name = std::str::from_utf8(c_string(&row.name))
-                .ok()
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| token.clone());
-            let icon = std::str::from_utf8(c_string(&row.icon))
-                .ok()
-                .filter(|text| !text.is_empty())
-                .map(str::to_owned)
-                .or_else(|| (!token.is_empty()).then(|| format!("GFX_idea_{token}")));
-            RecordedMio::Resolved(ResolvedMio {
-                name: raw_name,
-                sprite: icon,
-                trait_count: mio_trait_count,
-            })
-        }
+        (Some(_), Some(Ok(Some(row)))) => RecordedMio::Resolved(mio_display(row, lexical, mio_trait_count)),
         (Some(id), Some(Ok(None))) => RecordedMio::Unresolved {
             id,
             trait_count: mio_trait_count,
@@ -2420,13 +2555,16 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         naming_group,
         niche_frame,
         mio,
+        teams: None,
         module_slots,
         fitted_modules,
+        mission_deltas: design_state.map(adjusters::mission_deltas).unwrap_or_default(),
         upgrades,
         stats,
         figures,
         manpower: design_state.map(|state| state.manpower),
         build_cost,
+        conversion: None,
         build_resources,
         extra_warnings,
         licensed: definition.origin_link != 0,
@@ -2434,6 +2572,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         compared: None,
         sources: Err("The design's stat sources have not been worked out".to_owned()),
         ship_scale: None,
+        naval: None,
         factory_speed: Err("The factory speed defines have not been read".to_owned()),
         subunit: None,
         restricted: None,
@@ -2680,7 +2819,7 @@ pub fn resolve_tank_role_and_frame(
         .iter()
         .find_map(|name| loc_opt(localisation, &format!("tank_designer_{name}")))
         .or_else(|| loc_opt(localisation, &format!("tank_designer_{archetype_key}")))
-        .map(|label| (label, None))
+        .map(|label| (label, Some(roles::frame(category))))
 }
 
 pub fn resolve_plane_role(category: u64, localisation: &Localisation) -> Option<String> {
@@ -2762,43 +2901,12 @@ fn format_production_cost(kind: DesignerKind, build_cost: Option<i64>, cap: Opti
     shown.unwrap_or_else(|| format!("{key} {}", format_fixed5(cost, if naval { 0 } else { 2 })))
 }
 
-fn apply_equipment_icon(
-    instance: &mut Instance,
-    root: &Element,
-    control_name: &str,
-    icon: &ResolvedEquipmentIcon,
-    resources: &dyn Resources,
-) {
-    let Some(control) = find_direct(root, control_name) else {
-        return;
+fn apply_equipment_icon(instance: &mut Instance, root: &Element, control_name: &str, icon: &ResolvedEquipmentIcon, resources: &dyn Resources) {
+    let selected = match icon {
+        ResolvedEquipmentIcon::Ready { icon, .. } => Some(icon),
+        _ => None,
     };
-    match icon {
-        ResolvedEquipmentIcon::Ready { icon, .. } => {
-            let Ok(bound) = instance.control(root, control) else {
-                return;
-            };
-            match icon {
-                Icon::Sprite(name) => {
-                    bound.sprite = Some(name.as_bytes().to_vec());
-                }
-                Icon::Path(path) => {
-                    if let Some(TextureFile::Loaded(texture)) =
-                        resources.texture_file(path.as_bytes())
-                    {
-                        bound.texture = Some(texture);
-                    } else {
-                        let _ = instance.hide(root, control);
-                    }
-                }
-            }
-        }
-        ResolvedEquipmentIcon::Missing { .. }
-        | ResolvedEquipmentIcon::Failed { .. }
-        | ResolvedEquipmentIcon::Refused { .. }
-        | ResolvedEquipmentIcon::NoneExpected => {
-            let _ = instance.hide(root, control);
-        }
-    }
+    crate::designer_menu::set_icon(instance, root, control_name, selected, resources);
 }
 
 fn element_name(element: &Element) -> &str {
@@ -2831,16 +2939,13 @@ fn configure_main_window(
         mio_sprite,
     } = ctx;
     hide_every(instance, root, &EDITING_CONTROLS);
-    for name in ["duplicate_button", "auto_button", "auto_upgrade_button", SAVE_BUTTON] {
+    for name in ["auto_button", "auto_upgrade_button"] {
         disable_by_name(instance, root, name);
     }
     if let Some((label, _)) = shown_save_label(localisation, data) {
         if let Ok(label) = label {
             set_text_by_name(instance, root, SAVE_BUTTON, label);
         }
-    }
-    if !data.editing.edit.edited() {
-        disable_by_name(instance, root, "reset_button");
     }
     if !matches!(data.experience, Some(Ok(_))) {
         hide_by_name(instance, root, "experience");
@@ -2871,10 +2976,7 @@ fn configure_main_window(
     if data.kind.is_modular() {
         picking.header(root, resources, localisation, instance);
         for modal in [
-            "equipment_select_model",
-            "equipment_select_sprite",
             "historical_select_design",
-            "niche_icon_selector",
             "designer_intel_container",
             "referenced_info",
             "select_model",
@@ -2932,6 +3034,19 @@ fn configure_main_window(
             "production_value",
             format_production_cost(data.kind, data.build_cost, data.restricted.as_ref().and_then(|cap| cap.as_ref().ok()).map(|cap| cap.value), localisation),
         );
+        if let Some(cost) = &data.conversion {
+            let key = if data.kind == DesignerKind::Ship { "DIVISION_REFIT_COST_NAVAL" } else { "DIVISION_REFIT_COST_LAND" };
+            let label = localisation.localise_with_fallbacks(key.as_bytes(), &[("VALUE", Argument::Fixed5(cost.value))]).0
+                .unwrap_or_else(|_| format_fixed5(cost.value, if data.kind == DesignerKind::Ship { 0 } else { 2 }));
+            set_text_by_name(instance, root, "refit_cost", label.clone());
+            if let Some(field) = find_direct(root, "refit_cost") {
+                tooltips.insert(field.path.clone(), GameWindowTooltip {
+                    title: label, body: Some(format!("From {}", loc_or(localisation, &cost.source))), detail: None, missing: Vec::new(),
+                });
+            }
+        } else {
+            hide_by_name(instance, root, "refit_cost");
+        }
         if let Some(cost_el) = find_direct(root, "production_value") {
             let tooltip = if data.build_cost.is_none() {
                 GameWindowTooltip { title: loc_or(localisation, "STAT_COMMON_BUILD_COST_IC")
@@ -2952,14 +3067,14 @@ fn configure_main_window(
             && let Ok(bound) = instance.control(root, check)
         {
             bound.frame = Some(if data.append_version { 2 } else { 1 });
-            bound.enabled = Some(false);
+            bound.enabled = Some(!data.version_suffix.is_empty());
         }
         if let Some(check) = find_direct(root, "auto_upgraded_checkbox_button") {
             match data.auto_upgraded {
                 Some(checked) => {
                     if let Ok(bound) = instance.control(root, check) {
                         bound.frame = Some(if checked { 2 } else { 1 });
-                        bound.enabled = Some(false);
+                        bound.enabled = Some(true);
                     }
                 }
                 None => {
@@ -3057,17 +3172,18 @@ fn configure_main_window(
                     .unwrap_or_default();
                 set_text_by_name(instance, root, "equipment_names/name", group_label);
                 disable_by_name(instance, root, "equipment_names/expand_button");
-                set_text_by_name(
-                    instance,
-                    root,
-                    "info/ship_designer_naval_dominance_value",
-                    NOT_RECORDED_VALUE.to_owned(),
-                );
-                if let Some(dom) = find_direct(root, "info/ship_designer_naval_dominance_value") {
-                    tooltips.insert(
-                        dom.path.clone(),
-                        GameWindowTooltip { title: loc_or(localisation, "SHIP_DESIGNER_NAVAL_DOMINANCE_NAME"), body: None, detail: None, missing: vec![NOT_RECORDED_TOOLTIP.to_owned()] },
-                    );
+                if let Some(naval) = &data.naval {
+                    let field = "info/ship_designer_naval_dominance_value";
+                    let value = naval.dominance.as_ref().map(|&value| {
+                        localisation.localise_with_fallbacks(b"SHIP_DESIGNER_NAVAL_DOMINANCE_VALUE", &[("VALUE", Argument::Fixed5(value))])
+                            .0.unwrap_or_else(|_| format_fixed5(value, 0))
+                    });
+                    if let Err(why) = value && let Some(dom) = find_direct(root, field) {
+                        tooltips.insert(dom.path.clone(), GameWindowTooltip {
+                            title: loc_or(localisation, "SHIP_DESIGNER_NAVAL_DOMINANCE_NAME"), body: None, detail: None, missing: vec![why.clone()],
+                        });
+                    }
+                    set_text_by_name(instance, root, field, value.unwrap_or_else(|_| NOT_RECORDED_VALUE.to_owned()));
                 }
                 if let Some(preview_btn) = find_direct(root, "toggle_model_selector_button") {
                     tooltips.insert(
@@ -3272,7 +3388,7 @@ fn configure_main_window(
             }
         }
 
-        if !has_mio {
+        if !has_mio && data.teams.is_none() {
             hide_by_name(instance, root, "design_team_button");
         }
     } else {
@@ -3431,6 +3547,11 @@ fn compose_sub_windows(
             data.manpower,
             data.design_state_reason.as_deref(),
         );
+        if let Some(naval) = &data.naval && let Some(line) = columns.misc.iter_mut().find(|line| line.label_key == "STAT_NAVY_HIT_PROFILE") {
+            line.raw = naval.profile.as_ref().ok().copied();
+            line.value = line.raw.map(|value| format_fixed5(value, 1));
+            line.detail = naval.profile.as_ref().err().cloned();
+        }
         if let Some(compared) = &data.compared {
             let before = build_stat_columns(data.kind, &compared.stats, compared.figures.clone(), compared.manpower, data.design_state_reason.as_deref());
             mark_changes(&mut columns.base, &before.base);
@@ -4236,7 +4357,7 @@ struct CompanyFacts<'f> {
 }
 
 fn company_would_change(facts: &CompanyFacts<'_>, design: Option<&VariantDesignState>, open: impl FnOnce(u64, &[content_reader_parser::parser::Item], &[content_reader_parser::parser::Item]) -> Result<bool, String>) -> Result<bool, String> {
-    let CompanyFacts { frame, lexical, layers, database, equipment_key } = *facts;
+    let CompanyFacts { frame, lexical, .. } = *facts;
     let design = design.ok_or("the design's company, which is missing at this hour")?;
     let reference = design.design_team;
     if reference == 0 {
@@ -4249,6 +4370,24 @@ fn company_would_change(facts: &CompanyFacts<'_>, design: Option<&VariantDesignS
         Some(_) => {}
         None => return Err(named("whether the company still exists", ABSENT.to_owned())),
     }
+    let current = company_terms(facts, reference, open)?.bonuses;
+    let mut held = company::Bonuses::new();
+    for entry in &design.design_team_bonus {
+        let name = spell(lexical, entry.index).ok_or_else(|| named("the design's bonuses", format!("token {} has no recorded spelling", entry.index)))?;
+        let value = held.entry(name.to_ascii_lowercase()).or_insert(0);
+        *value = value.wrapping_add(entry.value);
+    }
+    Ok(held != current)
+}
+
+struct CompanyTerms {
+    bonuses: company::Bonuses,
+    change_xp: Result<i64, String>,
+}
+
+fn company_terms(facts: &CompanyFacts<'_>, reference: u64, open: impl FnOnce(u64, &[content_reader_parser::parser::Item], &[content_reader_parser::parser::Item]) -> Result<bool, String>) -> Result<CompanyTerms, String> {
+    let CompanyFacts { frame, lexical, layers, database, equipment_key } = *facts;
+    let named = |what: &str, why: String| format!("MIO {reference}: {what} ({why})");
     let organisation = witnessed_single_key::<tables::IndustrialOrganisations, _>(frame, reference, |row| row.organisation)
         .map_err(|why| named("the company", why))?
         .ok_or_else(|| named("the company", ABSENT.to_owned()))?;
@@ -4269,12 +4408,12 @@ fn company_would_change(facts: &CompanyFacts<'_>, design: Option<&VariantDesignS
         }
     }
     let organisations;
-    let policy = match details.state.policy {
-        0 => &[][..],
-        token => {
-            let name = spell(lexical, token).ok_or_else(|| named("the company's policy", format!("token {token} has no recorded spelling")))?;
+    let policy = match super::industrial_organisation::extract_details(details, &Ok(lexical)).policy {
+        None => None,
+        Some(super::industrial_organisation::Spelled::Unspelled { reason, .. }) => return Err(named("the company's policy", reason)),
+        Some(super::industrial_organisation::Spelled::Text(name)) => {
             organisations = super::industrial_organisation::cached_organisation_database(layers).map_err(|why| named("the recorded mod stack's policies", why))?;
-            organisations.policies.policy(name.as_bytes()).map_err(|why| named("the recorded mod stack's policies", why))?.groups.as_slice()
+            Some(organisations.policies.policy(name.as_bytes()).map_err(|why| named("the recorded mod stack's policies", why))?)
         }
     };
     let groups = content_reader_key_names::equipment::Groups::load(layers).map_err(|why| named("the recorded mod stack's equipment groups", why.to_string()))?;
@@ -4282,15 +4421,12 @@ fn company_would_change(facts: &CompanyFacts<'_>, design: Option<&VariantDesignS
         return Err(named("the recorded mod stack's equipment groups", why.clone()));
     }
     let at = database.get(equipment_key).ok_or_else(|| named("the design's equipment", format!("{equipment_key} is not in the recorded mod stack")))?;
-    let source = company::Company { equipment_types: tree.equipment_types, initial: tree.initial, unlocked, policy };
-    let current = source.bonuses(database, &groups, at, || open(reference, tree.visible, tree.available))?;
-    let mut held = company::Bonuses::new();
-    for entry in &design.design_team_bonus {
-        let name = spell(lexical, entry.index).ok_or_else(|| named("the design's bonuses", format!("token {} has no recorded spelling", entry.index)))?;
-        let value = held.entry(name.to_ascii_lowercase()).or_insert(0);
-        *value = value.wrapping_add(entry.value);
-    }
-    Ok(held != current)
+    let modifiers = tree.initial.into_iter().chain(unlocked.iter().copied()).map(|item| &item.organisation_modifiers)
+        .chain(policy.map(|item| &item.organisation_modifiers));
+    let change_xp = teams::change_xp(facts, details, modifiers);
+    let source = company::Company { equipment_types: tree.equipment_types, initial: tree.initial, unlocked, policy: policy.map_or(&[], |item| item.groups.as_slice()) };
+    let bonuses = source.bonuses(database, &groups, at, || open(reference, tree.visible, tree.available))?;
+    Ok(CompanyTerms { bonuses, change_xp })
 }
 
 fn upgrade_save_label(localisation: &Localisation, branch: edit::Experience, choice: &Result<edit::UpgradeSave, String>, cost: &Result<i64, String>) -> Result<String, String> {
@@ -4458,7 +4594,18 @@ fn save_cost(data: &EquipmentDesignData, inputs: &EditInputs<'_>) -> Result<i64,
     let facts = RecordedSaveFacts { frame, lexical, layers, country: definition.creator_link, equipment: [equipment_token, Some(definition.archetype_token).filter(|&token| token != 0)] };
     match data.kind {
         DesignerKind::Upgrade(_) => edit::upgrade_save_cost(&saving, &facts, inputs.dlc_mask.ok_or_else(|| "the recording's DLC is missing at this hour".to_owned())),
-        _ => edit::save_cost(&saving, &facts),
+        _ => {
+            let change_xp = match editing.edit.team {
+                None => 0,
+                Some(0) => {
+                    let company = CompanyFacts { frame, lexical, layers, database: equipment_db, equipment_key: &data.equipment_key };
+                    let id = inputs.design_state.ok_or("Missing original design team")?.design_team;
+                    company_terms(&company, id, |_, _, _| Ok(true))?.change_xp?
+                }
+                Some(id) => teams::selected(data, id)?.change_xp.clone()?,
+            };
+            edit::save_cost(&saving, &facts, change_xp)
+        }
     }
     .map_err(|why| format!("The experience saving this design costs is not known: {why}"))
 }
@@ -4951,8 +5098,7 @@ impl ShipScale {
 }
 
 fn design_inputs(data: &EquipmentDesignData, editing: &Editing, inputs: &EditInputs<'_>) -> Result<DesignInputs, String> {
-    let EditInputs { frame, design_state, lexical, .. } = *inputs;
-    let state = design_state.ok_or("The design's state is missing, so its stats cannot be worked out from their sources")?;
+    let state = inputs.design_state.ok_or("The design's state is missing, so its stats cannot be worked out from their sources")?;
     match &data.fitted_modules {
         RecordedModules::Unavailable(reason) => return Err(reason.clone()),
         RecordedModules::Available { unattributed_unresolved: Some(reason), .. } => return Err(reason.clone()),
@@ -4975,6 +5121,22 @@ fn design_inputs(data: &EquipmentDesignData, editing: &Editing, inputs: &EditInp
         RecordedUpgrades::Available { unresolved_reason: Some(why), .. } => return Err(why.clone()),
         RecordedUpgrades::Unavailable { reason, .. } => return Err(reason.clone()),
     };
+    let team = match editing.edit.team {
+        None => None,
+        Some(0) => Some(Vec::new()),
+        Some(id) => Some(teams::selected(data, id)?.stats.clone()),
+    };
+    design_parts(inputs, state, slots, upgrades, team)
+}
+
+fn design_parts(
+    inputs: &EditInputs<'_>,
+    state: &VariantDesignState,
+    slots: Vec<(String, String)>,
+    upgrades: Vec<(String, u8)>,
+    team: Option<Vec<(usize, i64)>>,
+) -> Result<DesignInputs, String> {
+    let EditInputs { frame, lexical, .. } = *inputs;
     let mut bonuses = Vec::new();
     let mut names = Vec::new();
     if !state.bonus_sources.is_empty() || !state.named_sources.is_empty() {
@@ -4992,12 +5154,17 @@ fn design_inputs(data: &EquipmentDesignData, editing: &Editing, inputs: &EditInp
             });
         }
     }
-    let mut organisation = Vec::new();
-    for entry in &state.design_team_bonus {
-        let name = spell(lexical, entry.index).ok_or_else(|| format!("The design team's bonus {} has no recorded spelling", entry.index))?;
-        let index = stat_index(name.to_ascii_lowercase().as_bytes()).ok_or_else(|| format!("The design team's bonus {name} is not an equipment stat"))?;
-        organisation.push((index, entry.value));
-    }
+    let organisation = if let Some(team) = team {
+        team
+    } else {
+        let mut organisation = Vec::new();
+        for entry in &state.design_team_bonus {
+            let name = spell(lexical, entry.index).ok_or_else(|| format!("The design team's bonus {} has no recorded spelling", entry.index))?;
+            let index = stat_index(name.to_ascii_lowercase().as_bytes()).ok_or_else(|| format!("The design team's bonus {name} is not an equipment stat"))?;
+            organisation.push((index, entry.value));
+        }
+        organisation
+    };
     let token = |name: &str| lexical.iter().find(|row| c_string(&row.literal).eq_ignore_ascii_case(name.as_bytes())).map(|row| row.token);
     let mut assigned: Vec<&(String, String)> = slots.iter().collect();
     assigned.sort_by_key(|(slot, _)| token(slot).unwrap_or(u32::MAX));
@@ -5154,6 +5321,7 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &Design
                 stats: group.stats.iter().map(|&(index, value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect(),
             })
             .collect();
+        data.mission_deltas = adjusters::mission_deltas(&edited);
         edited.module_mission_exclusions = composed
             .excluded
             .iter()
@@ -5167,15 +5335,11 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &Design
         match frame.complete::<tables::SubunitDesigns>() {
             Ok(designs) => {
                 let subunits = SubunitInputs { definition, design_state: Some(&edited), designs, modules: &rows, lexical, equipment_db, lanes: Some(VariantStatsRow::LANE_STATS.map(|index| Some(stats[index as usize]))) };
-                if sub_unit {
-                    data.figures = subunit_figures(data.kind, subunits, layers);
-                }
+                data.figures = subunit_figures(data.kind, subunits, layers);
                 data.subunit = subunit_part(&subunits, &SubunitSources { frame, layers, dlc_mask });
             }
             Err(why) => {
-                if sub_unit {
-                    data.figures = None;
-                }
+                data.figures = None;
                 data.subunit = Some(Err(format!("the sub-unit the design fits, from sub-units missing at this hour ({why})")));
             }
         }

@@ -164,6 +164,7 @@ pub struct TableState {
     pub seen: Option<u64>,
     pub choices: Arc<Choices>,
     pub resizing: Option<Resize>,
+    pub dragging: Option<SubjectDrag>,
     pub anchor: Option<Anchor>,
     pub forms: Arc<fit::Held>,
 }
@@ -196,7 +197,7 @@ impl TableState {
 
     pub fn with_saved(&self, saved: &crate::choices::Saved) -> TableState {
         let choices = if self.choices.opened == saved.choices.opened { saved.choices.clone() } else { Arc::new(crate::choices::Choices { opened: self.choices.opened, ..(*saved.choices).clone() }) };
-        TableState { choices, sort: saved.sort.clone(), resizing: None, ..self.clone() }
+        TableState { choices, sort: saved.sort.clone(), resizing: None, dragging: None, ..self.clone() }
     }
 }
 
@@ -206,6 +207,28 @@ pub struct Resize {
     pub from: f32,
     pub width: f32,
     pub before: Arc<Choices>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubjectDrag {
+    pub column: Arc<str>,
+    pub start: Point,
+    pub at: Point,
+    pub moved: bool,
+}
+
+impl SubjectDrag {
+    pub(crate) fn destination<'a>(&self, l: &'a TableLayout, model: &TableModel) -> Option<&'a Head> {
+        if !l.head?.contains(self.at) {
+            return None;
+        }
+        let mut subjects = l.heads.iter().filter(|head| model.look(head.column).subject.is_some());
+        if self.at.x < l.panes.first()?.x + l.fit.pinned_w {
+            // The pinned stat heading remains a baseline target even when scrolled.
+            return subjects.next();
+        }
+        subjects.find(|head| head.rect.contains(self.at))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -958,6 +981,11 @@ fn scaled(model: &TableModel, c: &Col) -> bool {
     c.bars || matches!(model.look(c.column).kind, Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded)
 }
 
+pub(crate) fn stacked_subjects(model: &TableModel) -> bool {
+    let subjects = model.spec().looks.iter().filter(|look| look.subject.is_some());
+    subjects.clone().any(|look| look.bars) || subjects.count() > 2
+}
+
 pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
     let st = &cx.styles.table;
     let spec = model.spec();
@@ -973,7 +1001,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
         let name = cx.ty(st.subject_name_font).line_height;
         let sub = cx.ty(st.subject_sub_font).line_height + st.subject_gap + st.cell_pad_x;
-        if state.choices.opened && !spec.looks.iter().any(|l| l.subject.is_some() && l.bars) {
+        if state.choices.opened && !stacked_subjects(model) {
             (st.cell_pad_x + (name + sub).max(st.subject_art_h + st.cell_pad_x)).ceil()
         } else if state.choices.opened {
             let top = st.cell_pad_x + st.subject_art_h.max(st.head_tool_size) + st.subject_gap;
@@ -1531,7 +1559,7 @@ fn head_cell(model: &TableModel, c: &Col, origin: f32, h: Rect, sort: Option<(u1
         let x = rect.x0 + st.cell_pad_x;
         let room = (rect.x1 - st.cell_pad_x - x).max(0.0);
         let beside = tools.first().map_or(room, |(_, tool)| (tool.x0 - st.action_gap - x).clamp(0.0, room));
-        let (x, room) = if expanded && !look.bars && let Some(art) = &subject.art {
+        let (x, room) = if expanded && !stacked_subjects(model) && let Some(art) = &subject.art {
             let (name, sub) = fit::subject_widths(&col.label, subject, cx);
             let available = (beside - name.max(st.slim_width)).min(room - sub) - st.flag_gap;
             let width = available.floor().min(st.subject_art_w);

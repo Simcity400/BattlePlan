@@ -103,7 +103,20 @@ pub struct View {
     pub sub_view: Option<String>,
     pub scroll: BTreeMap<String, f32>,
     pub unlocked_only: bool,
+    pub draft: bool,
+    pub design_name: Option<String>,
+    pub name_caret: Option<usize>,
+    pub saved_edit: Option<String>,
 }
+
+/// Designer actions belong to the desktop host. Ordinary subviews are the
+/// designer's serialized edits and are never persisted just by viewing them.
+pub const DUPLICATE_DESIGN: &str = "designer:duplicate";
+pub const RENAME_DESIGN: &str = "designer:rename";
+pub const SAVE_DESIGN: &str = "designer:save";
+pub const OPEN_TEMPLATE: &str = "designer:template:";
+pub const OPEN_ORGANISATION: &str = "designer:organisation:";
+pub const RESET_DESIGN: &str = "designer:reset";
 
 pub struct Art {
     pub source_id: String,

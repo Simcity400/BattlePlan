@@ -1,24 +1,27 @@
 pub(crate) mod cost;
 mod edit;
+mod equipment;
 mod picker;
+mod select;
+use super::designer_preview as preview;
 
 use viewer_foundation::tables::whole_rows;
 use super::{
     ComposedPlan, ComposedSubWindow, Composition, DEFAULT_VIEWPORT, GameWindowError, GameWindowRender, GameWindowTooltip, Made, Modifiers, Prepared, Service, Wanted,
     compose::{collect_template_assets, disable_by_name, find_direct, hide_by_name, set_frame_by_name, set_sprite_by_name, set_text_by_name, spell},
-    equipment_designer::{cached_resource_db, loc_or, witnessed_rows, witnessed_single_key},
+    equipment_designer::{self, cached_naming_groups, cached_resource_db, loc_or, localised_stat, witnessed_rows, witnessed_single_key},
     facts::{Art, Facts, Reads, View, Window, request_of},
     layout_window, missing_window_refusal,
 };
 use content_reader_gui::gui::native::{self, Element};
 use content_reader_key_names::{equipment::Database as EquipmentDatabase, resources::Resources as ResourceDatabase, unit_leader::needs::counter_sprites};
-use content_reader_localisation::localisation::{Argument, Localisation};
+use content_reader_localisation::localisation::{Argument, Localisation, plain_text};
 use dashboard_text::{
     catalogue::CachedResult,
     subunit_requirements::{Content as SubUnitSheets, Definition, Sheet, Sources},
 };
 use dataset::definitions::Definitions;
-use edit::{Edit, LINE, Limits, SUPPORT, State};
+use edit::{Edit, LINE, Limits, Menu, SUPPORT, State};
 use game_base::designer_panels::{DIVISION, DivisionSource, DivisionStat, Panel};
 use native_land::template_stats::{self, Figures, Framed, Ranged, Rows};
 use picker::{Entry, Know, Listed, Picker, Rules};
@@ -62,6 +65,14 @@ const TABLES: &[TableId] = &[
     TableId::SimulationFeatures,
     TableId::CountryLinks,
     TableId::Countries,
+    TableId::CountryAppearance,
+    TableId::ReservedCountryNaming,
+    TableId::PoliticalParties,
+    TableId::Politics,
+    TableId::Factions,
+    TableId::FactionMembers,
+    TableId::States,
+    TableId::CompletedFocuses,
     TableId::LogisticsEquipment,
     TableId::EquipmentAvailability,
     TableId::CountryExperience,
@@ -130,26 +141,14 @@ const UNIT_ICON_FRAME: i32 = 1;
 const NOT_READ: &str = "The template's composition was not read at this hour";
 const NO_SETTINGS: &str = "The template's settings were not read at this hour";
 const NO_WIDTH: &str = "The template's base combat width was not recorded at this hour";
-const HIDDEN: [&str; 17] = [
+const HIDDEN: [&str; 5] = [
     "select_model",
-    "toggle_model_selector_button",
-    "niche_icon_selector",
     "colonial_force_flag",
     "colonial_force_flag_frame",
-    "division_names",
-    "division_equipment_view",
-    "div_templ_custom_icon_view",
-    "div_template_select_model",
-    "non_hq_view/division_equipment_btn",
+    "division_names/expanded_window",
     "non_hq_view/equipment_warning",
-    "non_hq_view/niche_icon_bg",
-    "non_hq_view/niche_button",
-    "non_hq_view/niche_icon_disabled",
-    "non_hq_view/can_paradrop_icon",
-    "non_hq_view/special_forces_icon",
-    "non_hq_view/divisions/expand_button",
 ];
-const HQ_HIDDEN: [&str; 8] = ["division_title", "division_composition_label", "combat_width_view", "hq_view/division_equipment_btn", "hq_view/equipment_warning", "hq_view/can_paradrop_icon", "hq_view/special_forces_icon", "hq_view/divisions/expand_button"];
+const HQ_HIDDEN: [&str; 5] = ["division_title", "division_composition_label", "combat_width_view", "hq_view/equipment_warning", "division_names"];
 const DEPLOY_COST: &str = "hq_view/deploy_cost_container/hq_deploy_cost";
 const DEPLOY_TIME: &str = "hq_view/deploy_time_container/hq_deploy_time";
 const HEADLINE: [(&str, &str); 4] = [("hardness_stat/stat_text", "hardness"), ("org_stat/stat_text", "organisation"), ("strength_stat/stat_text", "hp"), ("speed_stat/stat_text", "speed")];
@@ -205,6 +204,9 @@ struct Grid {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Template {
     name: Result<String, String>,
+    model: Option<String>,
+    names_group: Option<String>,
+    niche: Option<i32>,
     hq: bool,
     priority: Option<i32>,
     custom_icon: i32,
@@ -222,6 +224,7 @@ struct Raw {
     scope: u32,
     owner: u32,
     excluded: Vec<u64>,
+    allowances: Option<[bool; 2]>,
     locked: bool,
     manpower: Option<i32>,
     training: Option<i32>,
@@ -281,6 +284,9 @@ fn read_template(frame: &DecodedFrame, id: u64) -> Result<(Template, Raw), GameW
     });
     let template = Template {
         name,
+        model: row.as_ref().ok().filter(|row| row.model_unreadable == 0).and_then(|row| std::str::from_utf8(&row.model_entity).ok()).map(str::to_owned),
+        names_group: settings.as_ref().ok().and_then(|s| s.names_group.as_deref()).and_then(|name| std::str::from_utf8(name).ok()).filter(|name| !name.is_empty()).map(str::to_owned),
+        niche: settings.as_ref().ok().map(|s| i32::from(s.equipment_niche as i8)),
         hq: settings.as_ref().is_ok_and(|settings| settings.is_army_hq != 0),
         priority: settings.as_ref().ok().map(|settings| settings.priority),
         custom_icon: row.as_ref().map_or(-1, |row| row.custom_icon),
@@ -297,6 +303,7 @@ fn read_template(frame: &DecodedFrame, id: u64) -> Result<(Template, Raw), GameW
         scope: row.as_ref().map_or(0, |row| row.country as u32),
         owner: roster.owner,
         excluded: row.as_ref().map(|row| row.excluded_variants.clone()).unwrap_or_default(),
+        allowances: settings.as_ref().ok().map(|s| [s.allow_new_equipment != 0, s.allow_foreign_equipment != 0]),
         locked: settings.as_ref().is_ok_and(|settings| settings.locked != 0),
         manpower: settings.as_ref().ok().map(|settings| settings.total_manpower),
         training: settings.as_ref().ok().map(|settings| settings.training_time),
@@ -317,14 +324,47 @@ struct Unit {
 }
 
 struct Drawn {
+    gear_icons: BTreeMap<u64, content_art::equipment_icon::Icon>,
+    choices: select::Choices,
     units: BTreeMap<String, Unit>,
     template_sprite: String,
+    names_group: Option<String>,
+    roles: Option<Roles>,
     declared: Vec<String>,
+}
+
+struct Roles {
+    paradrop: Option<bool>,
+    special: bool,
+    armor: Option<bool>,
+}
+
+fn roles(template: &Template, sheets: &SubUnitSheets, definitions: Option<&Definitions>) -> Option<Roles> {
+    let mut paradrop = Some(true);
+    let mut special = false;
+    let mut categories = 0;
+    let mut occupied = false;
+    for cell in template.grids.as_ref().ok()?.iter().flat_map(|g| &g.cells).flatten() {
+        let key = cell.as_ref().ok()?;
+        let unit = sheets.subunit(key)?;
+        occupied = true;
+        categories |= unit.category;
+        special |= word(sheets, key, "special_forces").is_some_and(|v| v.eq_ignore_ascii_case("yes"));
+        paradrop = match (paradrop, &unit.can_be_parachuted) {
+            (Some(false), _) | (_, Ok(false)) => Some(false),
+            (Some(true), Ok(true)) => Some(true),
+            _ => None,
+        };
+    }
+    let armor = definitions.and_then(|defs| defs.unit_category_mask("armor").ok()?).map(|mask| categories & mask != 0);
+    occupied.then_some(Roles { paradrop, special, armor })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Stats {
     values: Result<Vec<(String, Result<String, String>)>, String>,
+    raw: BTreeMap<&'static str, i64>,
+    arrows: BTreeMap<&'static str, &'static str>,
     width: Result<String, String>,
     manpower: Result<String, String>,
     training: Result<String, String>,
@@ -334,9 +374,52 @@ struct Stats {
 }
 
 impl Stats {
-    fn recorded(shown: &Shown, hour: i32, template: &Template) -> Self {
+    fn readings(figures: Option<&Figures>) -> BTreeMap<&'static str, i64> {
+        let Some(figures) = figures else { return BTreeMap::new() };
+        let mut raw = BTreeMap::from([("width", figures.width)]);
+        for spec in template_stats::COLUMNS {
+            if let Some(Ok(value)) = figures.raw(spec.key) {
+                raw.insert(spec.key, value);
+            }
+        }
+        raw
+    }
+
+    fn mark_changes(&mut self, before: &Figures) {
+        let was = Self::readings(Some(before));
+        let metadata = equipment_designer::stat_metadata();
+        for line in DIVISION {
+            let (Some(now), Some(then)) = (self.raw.get(line.key), was.get(line.key)) else { continue };
+            let positive = match line.source {
+                DivisionSource::Width => false,
+                _ => {
+                    let Some(&(_, _, positive)) = metadata.iter().find(|(_, label, _)| *label == line.label_key) else { continue };
+                    positive
+                }
+            };
+            if let Some(icon) = equipment_designer::change_icon(positive, now.wrapping_sub(*then)) {
+                self.arrows.insert(line.key, icon);
+            }
+        }
+    }
+
+    fn recorded(shown: &Shown, hour: i32, template: &Template, figures: Option<&Figures>) -> Self {
+        let mut values = if shown.hour == hour { shown.stats.clone() } else { Vec::new() };
+        if let Some(figures) = figures {
+            // A popup can outlive its source hour. Use only the validated layout
+            // and country designs from the frame currently open in the designer.
+            for (key, value) in figures.shown() {
+                match values.iter_mut().find(|(name, _)| *name == key) {
+                    Some((_, old)) if old.is_err() && value.is_ok() => *old = value,
+                    None => values.push((key, value)),
+                    _ => {}
+                }
+            }
+        }
         Self {
-            values: if shown.hour == hour { Ok(shown.stats.clone()) } else { Err(OTHER_HOUR.to_owned()) },
+            values: if shown.hour == hour || figures.is_some() { Ok(values) } else { Err(OTHER_HOUR.to_owned()) },
+            raw: Self::readings(figures),
+            arrows: BTreeMap::new(),
             width: template.width.clone(),
             manpower: template.manpower.clone(),
             training: template.training.clone(),
@@ -357,6 +440,20 @@ impl Stats {
             Some((_, value)) => value.clone(),
             None => Err(format!("The table holds no {key} for this template")),
         }
+    }
+
+    fn formatted(&self, localisation: &Localisation, line: &DivisionStat, headline: bool) -> Result<String, String> {
+        if let Some(&raw) = self.raw.get(line.key)
+            && let Some(text) = localised_stat(localisation, &format!("{}_VALUE", line.label_key), Some(raw))
+        {
+            if headline {
+                return Ok(text);
+            }
+            if let Ok(plain) = plain_text(&text) {
+                return Ok(plain);
+            }
+        }
+        self.get(line.key).map(|value| if headline { format!("{COLOR}H{value}{COLOR}!") } else { value })
     }
 }
 
@@ -388,13 +485,17 @@ fn native_deploy_days(cooldown: i32, least: i32, reference: i64, exponent: i64, 
     Ok((rounded as i32).max(least))
 }
 
-fn value(line: &DivisionStat, stats: &Stats) -> Result<String, String> {
-    match line.source {
-        DivisionSource::Listed | DivisionSource::Headline | DivisionSource::Production => stats.get(line.key),
+fn value(localisation: &Localisation, line: &DivisionStat, stats: &Stats) -> Result<String, String> {
+    let mut value = match line.source {
+        DivisionSource::Listed | DivisionSource::Headline | DivisionSource::Production => stats.formatted(localisation, line, false),
         DivisionSource::Manpower => stats.manpower.clone(),
         DivisionSource::Training => stats.training.clone(),
         DivisionSource::Width => stats.width.clone(),
+    }?;
+    if let Some(icon) = stats.arrows.get(line.key) {
+        value.push_str(&format!("{ICON}{icon} "));
     }
+    Ok(value)
 }
 
 fn label(localisation: &Localisation, key: &str) -> String {
@@ -493,9 +594,9 @@ struct Totals {
 
 struct Editing<'f> {
     framed: Framed<'f>,
+    excluded: &'f [u64],
     raw: &'f Raw,
     recorded: &'f TemplateLayout,
-    recorded_local: Vec<u32>,
     listed: Result<Vec<Listed>, String>,
     limits: Limits,
     sheets: Option<&'f SubUnitSheets>,
@@ -514,24 +615,16 @@ impl Editing<'_> {
         }
     }
 
-    fn picked(&self, edit: &Edit, extra: Option<u32>) -> Vec<u32> {
-        let mut own: Vec<u32> = edit.changes.iter().filter_map(|(_, unit)| unit.filter(|&(_, local)| local != 0).map(|(token, _)| token)).chain(extra).collect();
-        own.retain(|token| !self.recorded_local.contains(token));
-        own.sort_unstable();
-        own.dedup();
-        own
-    }
-
-    fn figures(&mut self, layout: &TemplateLayout, own: &[u32]) -> Result<Figures, String> {
+    fn figures(&mut self, layout: &TemplateLayout) -> Result<Figures, String> {
         let subunits = template_stats::grouped(layout);
         let raw = self.raw;
-        self.framed.figures(&template_stats::Template { subunits: &subunits, scope: raw.scope, owner: raw.owner, excluded: &raw.excluded, own })
+        self.framed.figures(&template_stats::Template { subunits: &subunits, scope: raw.scope, owner: raw.owner, excluded: self.excluded })
     }
 
-    fn ranged(&mut self, layout: &TemplateLayout, own: &[u32]) -> Result<Ranged, String> {
+    fn ranged(&mut self, layout: &TemplateLayout) -> Result<Ranged, String> {
         let subunits = template_stats::grouped(layout);
         let raw = self.raw;
-        self.framed.ranged(&template_stats::Template { subunits: &subunits, scope: raw.scope, owner: raw.owner, excluded: &raw.excluded, own })
+        self.framed.ranged(&template_stats::Template { subunits: &subunits, scope: raw.scope, owner: raw.owner, excluded: self.excluded })
     }
 
     fn content_totals(&self, layout: &TemplateLayout) -> Option<[i64; 3]> {
@@ -761,9 +854,9 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
     let base_totals = editing.totals(layout, base);
     let mut choices = Vec::with_capacity(picker.entries.len());
     for &entry in &picker.entries {
-        let (next, extra, current) = match entry {
-            Entry::Remove => (edit.picked(slot, None), None, false),
-            Entry::Group(at) => (edit.opened(slot, Some(listed[at].group)), None, false),
+        let (next, current) = match entry {
+            Entry::Remove => (edit.picked(slot, None), false),
+            Entry::Group(at) => (edit.opened(slot, Some(listed[at].group)), false),
             Entry::Unit(at) => {
                 let unit = &listed[at];
                 let picked = edit.picked(slot, Some((unit.token, unit.local)));
@@ -773,7 +866,7 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
                 } else {
                     picked
                 };
-                (next, (unit.local != 0).then_some(unit.token), picker.current.is_some_and(|(token, _)| token == unit.token))
+                (next, picker.current.is_some_and(|(token, _)| token == unit.token))
             }
         };
         let clashes = match entry {
@@ -785,8 +878,7 @@ fn opened(edit: &Edit, editing: &mut Editing<'_>, layout: &TemplateLayout, base:
         } else {
             let changed = editing.layout(&next);
             let cost = (!current).then(|| editing.edit_cost(Some(slot.0), layout, Some(&changed)));
-            let own = editing.picked(&next, extra);
-            let figures = editing.figures(&changed, &own);
+            let figures = editing.figures(&changed);
             let totals = editing.totals(&changed, figures.as_ref().ok());
             let pair = |before: Option<i64>, after: Option<i64>| before.zip(after);
             let after = match (&figures, base) {
@@ -816,14 +908,15 @@ fn content_checks(content: Option<[i64; 3]>, raw: &Raw) -> [Result<(), String>; 
     std::array::from_fn(|at| content.filter(|totals| Some(totals[at]) == recorded[at]).map(|_| ()).ok_or_else(|| reasons[at].to_owned()))
 }
 
-fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout, grouped: &Result<(), String>) -> (Stats, Result<Ranged, String>) {
-    let own = editing.picked(edit, None);
-    let ranged = grouped.clone().and_then(|()| editing.ranged(layout, &own));
+fn edited_stats(editing: &mut Editing<'_>, layout: &TemplateLayout, grouped: &Result<(), String>) -> (Stats, Result<Ranged, String>) {
+    let ranged = grouped.clone().and_then(|()| editing.ranged(layout));
     let figures = ranged.as_ref().map(|ranged| &ranged.figures);
     let totals = editing.totals(layout, figures.ok());
     let [manpower, training, command_power] = editing.content.clone();
     let stats = Stats {
         values: figures.map(Figures::shown).map_err(Clone::clone),
+        raw: Stats::readings(figures.ok()),
+        arrows: BTreeMap::new(),
         width: figures.map(|figures| fixed5(figures.width)).map_err(Clone::clone),
         manpower: manpower.and_then(|()| totals.manpower.map(|value| value.to_string()).ok_or_else(|| CONTENT_MANPOWER.to_owned())),
         training: training.and_then(|()| totals.training.map(|value| value.to_string()).ok_or_else(|| CONTENT_TRAINING.to_owned())),
@@ -834,7 +927,12 @@ fn edited_stats(editing: &mut Editing<'_>, edit: &Edit, layout: &TemplateLayout,
     let before = [editing.raw.manpower.map(i64::from), editing.raw.training.map(i64::from)];
     let shown = [stats.manpower.is_ok(), stats.training.is_ok()];
     let now = [totals.manpower, totals.training];
-    let stats = Stats { changes: std::array::from_fn(|at| now[at].zip(before[at]).filter(|_| shown[at])), ..stats };
+    let mut stats = Stats { changes: std::array::from_fn(|at| now[at].zip(before[at]).filter(|_| shown[at])), ..stats };
+    let raw = editing.raw;
+    let original = template_stats::Template { subunits: &raw.subunits, scope: raw.scope, owner: raw.owner, excluded: &raw.excluded };
+    if grouped.is_ok() && let Ok(before) = editing.framed.figures(&original) {
+        stats.mark_changes(&before);
+    }
     (stats, ranged)
 }
 
@@ -843,8 +941,21 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     let asked = facts.asked();
     let edit = Edit::of(view.sub_view.as_deref()).map_err(GameWindowError::refused)?;
     let request = request_of(facts, view, serde_json::json!({ "template": read.shown.template }));
-    let frame = service.frame_through(&read.frames.0, &request, service.capture_generation(&asked.recording), asked.branch, TABLES)?;
+    let tables = crate::designer_menu::tables(TABLES, edit.menu == Some(Menu::Names));
+    let frame = service.frame_through(&read.frames.0, &request, service.capture_generation(&asked.recording), asked.branch, &tables)?;
     let (mut template, raw) = read_template(&frame, read.shown.template)?;
+    if let Some(name) = &view.design_name {
+        template.name = Ok(name.clone());
+    }
+    template.priority = edit.priority.or(template.priority);
+    template.niche = edit.niche.or(template.niche);
+    template.custom_icon = edit.icon.unwrap_or(template.custom_icon);
+    if let Some(names) = &edit.names {
+        template.names_group = Some(names.clone());
+    }
+    if let Some(model) = &edit.model {
+        template.model = Some(model.clone());
+    }
     let sheets = art.layers.derived::<CachedResult<SubUnitSheets>>().get_or_init(|| SubUnitSheets::load(&art.layers)).map_err(|why| GameWindowError::refused(format!("Sub-unit definitions are not readable from the recorded mod stack: {why}")));
     let shown = &read.shown;
     let hour = asked.hour;
@@ -870,13 +981,12 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 .define_fixed5_array("NMilitary", "REGIMENTAL_SUPPORT_REQUIRED_BATTALIONS")
                 .ok()
                 .and_then(|needs| needs.into_iter().map(|need| (need % 100_000 == 0).then_some(need / 100_000).and_then(|whole| u32::try_from(whole).ok())).collect::<Option<Vec<u32>>>());
-            let limits = Limits { editable: !raw.locked, hq: template.hq, brigade_rows, regimental };
-            let recorded_local = raw.subunits.iter().filter(|unit| unit.local != 0).map(|unit| unit.token).collect();
+            let limits = Limits { editable: view.draft || !raw.locked, hq: template.hq, brigade_rows, regimental };
             let mut editing = Editing {
                 framed,
+                excluded: edit.excluded.as_deref().unwrap_or(&raw.excluded),
                 raw: &raw,
                 recorded,
-                recorded_local,
                 listed,
                 limits,
                 sheets: sheets.as_ref().ok().map(|sheets| &**sheets),
@@ -908,21 +1018,22 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     };
     let grouped = if template_stats::grouped(recorded.unwrap_or(&TemplateLayout::default())) == raw.subunits { Ok(()) } else { Err(NOT_GROUPED.to_owned()) };
     let save = match (&editing, &layout) {
-        _ if !edit.edited() => Ok(0),
+        _ if edit.changes.is_empty() => Ok(0),
         (Some(editing), Some(layout)) => editing.edit_cost(None, layout, None),
         _ => Err(refused.clone().unwrap_or_else(|| NOT_READ.to_owned())),
     };
     let (stats, ranged) = match (editing.as_mut(), &layout) {
-        (Some(editing), Some(layout)) if edit.edited() => edited_stats(editing, &edit, layout, &grouped),
+        (Some(editing), Some(layout)) if !edit.changes.is_empty() || edit.excluded.is_some() => edited_stats(editing, layout, &grouped),
         (Some(editing), Some(layout)) => {
-            let own = editing.picked(&edit, None);
-            (Stats::recorded(shown, hour, &template), grouped.clone().and_then(|()| editing.ranged(layout, &own)))
+            let ranged = grouped.clone().and_then(|()| editing.ranged(layout));
+            let stats = Stats::recorded(shown, hour, &template, ranged.as_ref().ok().map(|r| &r.figures));
+            (stats, ranged)
         }
-        _ => (Stats::recorded(shown, hour, &template), Err(refused.clone().unwrap_or_else(|| NOT_READ.to_owned()))),
+        _ => (Stats::recorded(shown, hour, &template, None), Err(refused.clone().unwrap_or_else(|| NOT_READ.to_owned()))),
     };
     let base = ranged.as_ref().ok().map(|ranged| &ranged.figures);
     let mut stats = stats;
-    if edit.edited() && editing.is_none() {
+    if !edit.changes.is_empty() && editing.is_none() {
         stats.command_power = Err(NO_EDIT_COMMAND_POWER.to_owned());
     }
     stats.deploy(read.definitions.0.as_deref());
@@ -935,7 +1046,12 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     let tag = country_tag(&frame, raw.owner);
     let panels = Panels {
         experience: army_experience(&frame, raw.owner),
-        edited: edit.edited(),
+        buttons: super::compose::DesignButtons {
+            draft: view.draft,
+            edited: view.saved_edit.as_ref().map_or_else(|| edit.edited(), |saved| *saved != edit.closed().view()),
+            choosing: opened.is_some() || edit.menu.is_some(),
+        },
+        equipment: equipment::Panel::new(&edit, &raw, editing.as_ref(), &art.layers),
         adjusters: adjusters_of(art, &template, layout.as_ref(), rows(&frame).map(|rows| (rows, raw.scope)), &sheets),
         resources: resources_of(&frame, layout.as_ref(), raw.scope, &sheets, cached_resource_db(&art.layers)),
         production: ranged.as_ref().map_err(Clone::clone).and_then(Ranged::production),
@@ -944,7 +1060,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         save,
         command_power: if template.hq {
             let cost = match (&editing, &layout) {
-                _ if !edit.edited() => template.command_power.clone(),
+                _ if edit.changes.is_empty() => template.command_power.clone(),
                 (Some(editing), Some(layout)) => editing.totals(layout, None).command_power.ok_or_else(|| CONTENT_COMMAND_POWER.to_owned()),
                 _ => Err(NO_EDIT_COMMAND_POWER.to_owned()),
             };
@@ -964,7 +1080,11 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
         |shared| {
             let mut assets = Assets::default();
             collect_template_assets(shared.guis.as_ref(), shared.localisation.as_ref(), &[REGIMENT_ENTRY, SUPPORT_ENTRY, STAT_ENTRY, CATEGORY_ENTRY, SUBUNIT_ENTRY, ADJUSTER_ENTRY], &mut assets);
-            assets.add_text(&format!("{ICON}increase_reversed_texticon {ICON}decrease_reversed_texticon {ICON}army_experience "));
+            if panels.equipment.open() {
+                collect_template_assets(&shared.guis, &shared.localisation, &equipment::ENTRIES, &mut assets);
+            }
+            assets.add_text(&equipment_designer::CHANGE_ICONS.map(|icon| format!("{ICON}{icon} ")).concat());
+            assets.add_text(&format!("{ICON}army_experience "));
             if let Ok(label) = save_label(shared.localisation.as_ref(), &panels.save, &panels.command_power) {
                 assets.add_text(&label);
             }
@@ -1007,14 +1127,57 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 }
             }
             let mut digest = std::collections::hash_map::DefaultHasher::new();
+            view.name_caret.hash(&mut digest);
             (&template, &stats, hour, &units.values().collect::<Vec<_>>(), &template_sprite, &edit, &plans, &opened, view.unlocked_only, &panels, &tag).hash(&mut digest);
             let mut fingerprint = facts.fingerprint();
             fingerprint[..8].copy_from_slice(&digest.finish().to_le_bytes());
-            Ok(Prepared { assets, state: Drawn { units, template_sprite, declared: kept }, fingerprint: Some(fingerprint) })
+            let names_group = template.names_group.as_ref().map(|key| {
+                if key.is_empty() {
+                    return shared.localisation.get("NONE").unwrap_or("None").to_owned();
+                }
+                let groups = cached_naming_groups::<true>(&art.layers);
+                loc_or(&shared.localisation, groups.get(&key.to_ascii_lowercase()).unwrap_or(key))
+            });
+            let roles = sheets.as_ref().ok().and_then(|sheets| roles(&template, sheets, read.definitions.0.as_deref()));
+            let source = select::Source { shared, art, frame: &frame, raw: &raw, template: &template, layout: layout.as_ref() };
+            let choices = source.prepare(&edit, roles.as_ref().and_then(|roles| roles.armor) == Some(true), &mut assets);
+            let gear_icons = panels.equipment.icons(&frame, art, shared, &mut assets);
+            Ok(Prepared { assets, state: Drawn { gear_icons, choices, units, template_sprite, names_group, roles, declared: kept }, fingerprint: Some(fingerprint) })
         },
-        |root, _, _, localisation, instance, tooltips, state| configure(root, localisation, instance, tooltips, &template, &stats, opened.is_some(), &panels, state),
+        |root, _, _, localisation, instance, tooltips, state| {
+            configure(root, localisation, instance, tooltips, &template, &stats, opened.is_some(), &panels, state);
+            let holder = if template.hq { "hq_view" } else { "non_hq_view" };
+            if let Some(field) = find_direct(root, &format!("{holder}/divisions/name"))
+                && let Ok(bound) = instance.control(root, field) {
+                bound.caret = view.name_caret;
+            }
+        },
         |plan, layout, root, guis, resources, localisation, state| {
             plan.title = Some(display_name(&template, localisation));
+            if let Some(slot) = find_direct(root, "toggle_model_selector_button").and_then(Element::button)
+                && let Some(model) = &template.model
+            {
+                let sprite = sheets.as_ref().ok().and_then(|s| s.subunit(&template.unit)).map(|unit| unit.sprite.as_str());
+                let key = preview::Selection { model, unit: &template.unit, sprite, owner: raw.owner, tag: &tag };
+                match preview::image(&art.layers, art.decode, &frame, key) {
+                    Ok(image) => {
+                        let [mut x, mut y] = slot.position.map(|v| v as f32);
+                        let [mut w, mut h] = slot.size.map(|v| v as f32);
+                        if matches!(edit.menu, Some(Menu::Models { .. }))
+                            && let Some(panel) = find_direct(root, "div_template_select_model/border_container")
+                            && let Some(region) = layout.regions.iter().find(|r| r.path == panel.path) {
+                            [x, y, w, h] = region.rect;
+                            if let Some(categories) = find_direct(root, "div_template_select_model/equipment_categories")
+                                && let content_reader_gui::gui::native::Fields::DropDown(drop) = &categories.fields {
+                                h = h.min(drop.position.y.value as f32);
+                            }
+                        }
+                        let side = w.min(h);
+                        plan.illustrations.push(([x + (w - side) / 2.0, y + (h - side) / 2.0, side, side], image));
+                    }
+                    Err(why) => plan.warnings.push(format!("Division model: {why}")),
+                }
+            }
             for why in [panels.save.as_ref().err(), panels.command_power.as_ref().err()].into_iter().flatten() {
                 plan.warnings.push(format!("{SAVE_BUTTON}: {why}"));
             }
@@ -1047,7 +1210,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                 let mut rows: Vec<StatRow> = DIVISION
                     .into_iter()
                     .filter(|line| line.panel == panel && line.listed())
-                    .map(|line| content_row(localisation, &line, &stats).unwrap_or_else(|| StatRow { label: label(localisation, line.label_key), value: value(&line, &stats), tooltip: None }))
+                    .map(|line| stat_row(localisation, &line, &stats))
                     .collect();
                 if panel == Panel::Cost {
                     match &panels.needs {
@@ -1066,11 +1229,20 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
                     plan.warnings.push(format!("{line} is not drawn: {why}"));
                 }
             }
-            if panels.edited
-                && let Some(reset) = find_direct(root, "reset_button")
-            {
-                plan.view_links.insert(reset.path.clone(), Edit::default().view());
+            panels.buttons.link(root, plan);
+            plan.back_view = panels.buttons.choosing.then(|| back.clone());
+            let holder = if template.hq { "hq_view" } else { "non_hq_view" };
+            panels.buttons.name_field(root, layout, plan, &format!("{holder}/divisions/name"), display_name(&template, localisation));
+            if !panels.buttons.choosing && let Ok(count) = panels.priorities {
+                for priority in 0..count {
+                    if let Some(button) = find_direct(root, &format!("{holder}/priority_button_{}", priority + 1)) {
+                        plan.view_links.insert(button.path.clone(), Edit { priority: Some(priority), ..edit.clone() }.view());
+                    }
+                }
             }
+            panels.equipment.compose(plan, layout, root, guis, resources, localisation, &edit, &tag, holder, &state.gear_icons)?;
+            let mut menu = super::designer_menu::Menu { layers: &art.layers, decode: art.decode, plan, layout, root, guis, resources };
+            state.choices.show(&mut menu, &edit, holder, view.draft)?;
             if let Some(opened) = &opened {
                 if let Some(element) = find_direct(root, PICKER_BACK) {
                     plan.view_links.insert(element.path.clone(), back.clone());
@@ -1129,23 +1301,23 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
         hide_by_name(instance, root, name);
     }
     hide_by_name(instance, root, "save_and_deploy_button");
-    for name in ["duplicate_button", SAVE_BUTTON] {
-        disable_by_name(instance, root, name);
-    }
+    panels.buttons.configure(root, instance, tooltips);
     if let Ok(text) = save_label(localisation, &panels.save, &panels.command_power) {
         set_text_by_name(instance, root, SAVE_BUTTON, text);
-    }
-    if !panels.edited {
-        disable_by_name(instance, root, "reset_button");
     }
     match &panels.experience {
         Ok(points) => set_text_by_name(instance, root, "experience", localised(localisation, "DESIGNER_ARMY_EXPERIENCE", &[("VALUE", Argument::Int32(i32::try_from(points / 100_000).unwrap_or(i32::MAX)))])),
         Err(_) => hide_by_name(instance, root, "experience"),
     }
+    let view = if template.hq { "hq_view" } else { "non_hq_view" };
+    if picking || panels.equipment.open() || state.choices.active == Some(Menu::Symbols) {
+        // These controls are later siblings of the battalion picker in the GUI.
+        // Hide their hit regions as well as their art while choosing a unit.
+        hide_by_name(instance, root, view);
+    }
     if !picking {
         hide_by_name(instance, root, PICKER);
     }
-    let view = if template.hq { "hq_view" } else { "non_hq_view" };
     let other = if template.hq { ["non_hq_view", "subunits"] } else { ["hq_view", "subunits_hq"] };
     for name in other {
         hide_by_name(instance, root, name);
@@ -1157,6 +1329,27 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     } else {
         for name in ["hq_overlay_images", "hq_title", "template_emblem_slot/hq_badge"] {
             hide_by_name(instance, root, name);
+        }
+    }
+    hide_by_name(instance, root, &format!("{view}/divisions/expanded_window"));
+    panels.equipment.configure(instance, root, view);
+    state.choices.configure(instance, root, template, panels.buttons.draft);
+    if !template.hq {
+        set_text_by_name(instance, root, "division_names/name", state.names_group.clone().unwrap_or_else(|| super::BLANK_VALUE.to_owned()));
+        if !state.choices.niches.available() {
+            disable_by_name(instance, root, "non_hq_view/niche_button");
+        }
+        set_frame_by_name(instance, root, "non_hq_view/niche_button", template.niche.unwrap_or_default().max(1));
+        if state.roles.as_ref().and_then(|roles| roles.armor) != Some(false) {
+            hide_by_name(instance, root, "non_hq_view/niche_icon_disabled");
+        }
+    }
+    let roles = state.roles.as_ref();
+    for (name, active) in [("can_paradrop_icon", roles.and_then(|r| r.paradrop)), ("special_forces_icon", roles.map(|r| r.special))] {
+        let path = format!("{view}/{name}");
+        match active {
+            Some(yes) => set_frame_by_name(instance, root, &path, if yes { 2 } else { 1 }),
+            None => hide_by_name(instance, root, &path),
         }
     }
     priority_buttons(root, localisation, instance, tooltips, view, template.priority, &panels.priorities);
@@ -1177,7 +1370,8 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
         }
     }
     for (path, key) in HEADLINE {
-        let shown_value = stats.get(key);
+        let Some(line) = DIVISION.iter().find(|line| line.key == key) else { continue };
+        let shown_value = stats.formatted(localisation, line, true);
         set_text_by_name(instance, root, path, shown_value.clone().unwrap_or_else(|_| no_stat.clone()));
         if let (Err(why), Some(element)) = (shown_value, find_direct(root, path)) {
             tooltips.insert(element.path.clone(), missing(&why));
@@ -1422,6 +1616,9 @@ fn slots(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &native
     for (index, ((_, cell, at), place)) in cells.iter().zip(places).enumerate() {
         let unit = cell.as_ref().map(|cell| cell.as_ref().map(|key| state.units.get(key)));
         let slot = ctx.plans.get(at).cloned().unwrap_or(SlotPlan { state: if cell.is_some() { State::Filled } else { State::Empty }, view: None, modified: Vec::new(), hint: Hint::Keys(Vec::new()) });
+        if cell.is_none() && slot.state == State::Empty {
+            continue;
+        }
         let item = format!("{path}:{index}");
         let layout = layout_window(entry, resources, viewport, |instance| {
             hide_by_name(instance, entry, "unit_icon_hq_remove");
@@ -1663,9 +1860,13 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
             }
             if !special {
                 hide_by_name(instance, entry, "special_forces_icon");
+            } else {
+                set_frame_by_name(instance, entry, "special_forces_icon", 2);
             }
             if !paradrop {
                 hide_by_name(instance, entry, "can_paradrop_icon");
+            } else {
+                set_frame_by_name(instance, entry, "can_paradrop_icon", 2);
             }
         })?;
         let item = format!("{PICKER}:{at}");
@@ -1698,7 +1899,8 @@ fn choices(plan: &mut ComposedPlan, layout: &Layout, root: &Element, guis: &nati
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Panels {
     experience: Result<i64, String>,
-    edited: bool,
+    buttons: super::compose::DesignButtons,
+    equipment: equipment::Panel,
     adjusters: Adjusters,
     resources: Result<String, String>,
     production: Result<[i64; 2], String>,
@@ -1871,7 +2073,7 @@ fn adjuster_sprite(name: &str) -> String {
     format!("GFX_adjuster_{name}_bg")
 }
 
-fn adjuster_frame(value: i64) -> i32 {
+pub(super) fn adjuster_frame(value: i64) -> i32 {
     match value.signum() {
         1 => 1,
         -1 => 2,
@@ -2055,42 +2257,38 @@ fn needs_of(frame: &DecodedFrame, raw: &Raw, layout: Option<&TemplateLayout>, te
     Ok(shown.into_iter().map(|(_, _, need)| need).collect())
 }
 
-fn change_icon(change: i64) -> Option<&'static str> {
-    match change {
-        101.. => Some("decrease_reversed_texticon"),
-        ..=-101 => Some("increase_reversed_texticon"),
-        _ => None,
-    }
-}
-
 fn with_icon(number: i32, change: i32) -> String {
-    let icon = change_icon(i64::from(change).wrapping_mul(100_000)).map(|icon| format!("{ICON}{icon} ")).unwrap_or_default();
+    let icon = equipment_designer::change_icon(false, i64::from(change).wrapping_mul(100_000)).map(|icon| format!("{ICON}{icon} ")).unwrap_or_default();
     format!("{number}{icon}")
 }
 
-fn content_row(localisation: &Localisation, line: &DivisionStat, stats: &Stats) -> Option<StatRow> {
-    let (at, desc) = match line.source {
-        DivisionSource::Manpower => (0, "DESIGNER_MANPOWER_DESC"),
-        DivisionSource::Training => (1, "DESIGNER_TRAINING_TIME_DESC"),
-        _ => return None,
+fn stat_row(localisation: &Localisation, line: &DivisionStat, stats: &Stats) -> StatRow {
+    let change = match line.source {
+        DivisionSource::Manpower => stats.changes[0],
+        DivisionSource::Training => stats.changes[1],
+        _ => None,
     };
-    let (value, body) = match stats.changes[at] {
+    let label = label(localisation, line.label_key);
+    let (value, body) = match change {
         Some((now, before)) => content_change(&loc_or(localisation, line.label_key), now, before),
-        None => (value(line, stats), None),
+        None => (value(localisation, line, stats), localised_stat(localisation, &format!("{}_DESC", line.label_key), None)),
     };
-    let tooltip = GameWindowTooltip { title: loc_or(localisation, desc), body, detail: None, missing: Vec::new() };
-    Some(StatRow { label: label(localisation, line.label_key), value, tooltip: Some(tooltip) })
+    let tooltip = Some(GameWindowTooltip { title: label.clone(), body, detail: None, missing: value.as_ref().err().cloned().into_iter().collect() });
+    StatRow { label, value, tooltip }
 }
 
 fn content_change(label: &str, now: i64, before: i64) -> (Result<String, String>, Option<String>) {
     let change = now.wrapping_sub(before);
-    let icon = |change: i64| change_icon(change.wrapping_mul(100_000)).map(|icon| format!("{ICON}{icon} ")).unwrap_or_default();
+    let icon = |change: i64| equipment_designer::change_icon(false, change.wrapping_mul(100_000)).map(|icon| format!("{ICON}{icon} ")).unwrap_or_default();
     let colour = if change > 0 { 'R' } else { 'G' };
     let body = (change != 0).then(|| format!("{label}{COLOR}{colour}{change}{}{COLOR}!", icon(change)));
     (Ok(format!("{now}{}", icon(change))), body)
 }
 
 fn need_value(need: &Need) -> String {
+    if need.now == need.then {
+        return need.now.to_string();
+    }
     let colour = if need.then < need.now { 'R' } else { 'G' };
     format!("{COLOR}{colour}{}{COLOR}!", with_icon(need.now, need.now.wrapping_sub(need.then)))
 }

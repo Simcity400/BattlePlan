@@ -265,6 +265,10 @@ impl std::ops::Deref for GuiTexture {
 }
 
 impl GuiTexture {
+    pub fn share(&self) -> Self {
+        Self { bound: self.bound.share(), array: self.array.clone() }
+    }
+
     pub fn binding(&self) -> shader_pipeline::gpu::TextureBinding {
         shader_pipeline::gpu::TextureBinding {
             view: self.bound.view.clone(),

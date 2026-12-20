@@ -695,6 +695,13 @@ impl Catalogue {
                 if !option.kind.holds(&value) {
                     return Err(Refusal::new(UNOFFERED));
                 }
+                if placement.view.kind == "template-comparison" && name == "templates"
+                    && let OptionValue::Rows(keys) = &value
+                    && keys.len() > widget_data::family::TEMPLATE_COMPARISON_LIMIT
+                    && !matches!(placement.options.get(&name), Some(OptionValue::Rows(previous)) if previous.len() >= keys.len())
+                {
+                    return Err(Refusal::new("Remove a template before adding another. You can compare up to six."));
+                }
                 if bound(option).is_some() && value == self.followed_default(option) {
                     next.options.remove(&name);
                 } else {
