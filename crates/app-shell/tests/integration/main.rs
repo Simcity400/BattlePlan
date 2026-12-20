@@ -1,5 +1,36 @@
 #![recursion_limit = "256"]
 
+#[cfg(feature = "link")]
+extern crate dev_dylib_app as _;
+
+extern crate self as app_shell;
+
+#[path = "../../src/startup.rs"]
+mod startup;
+pub use startup::install;
+
+pub use app_base::{args, catalogue, console, header, input, map_settings, missing, publish, style, theme_file};
+pub use app_content::{art, shield_flag};
+pub use app_details::{io, native};
+pub use app_runtime::{dashboard, export_nv12, headless, instance, map, script, shell, update_host};
+pub use app_ui::{
+    access, add_widgets, arrange, chrome, components, frame, kept, map_controls, map_gear, map_mods,
+    map_rows, menu, overlay, popovers, settings_page, theme_editor, theme_library,
+};
+
+pub mod details {
+    pub use app_details::details::*;
+    pub mod aircraft {
+        pub use app_content::aircraft_state::load_catalogue;
+        pub use app_ui::aircraft::*;
+    }
+}
+
+pub mod export {
+    pub use app_runtime::export::*;
+    pub use app_ui::export_dialog as dialog;
+}
+
 mod common;
 mod acceptance;
 mod agent_cli;

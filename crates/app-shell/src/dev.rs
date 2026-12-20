@@ -31,7 +31,7 @@ pub fn main(args: Vec<OsString>) -> ExitCode {
     let argv = std::iter::once(OsString::from("dev")).chain(args).collect::<Vec<_>>();
     let request = match request::parse(argv.clone(), &cwd) {
         Ok(Asked::Run(request)) if !request.command.args.iter().any(|arg| arg.kind == app_agent::registry::Kind::Rest) => {
-            crate::install();
+            crate::startup::install();
             return ExitCode::from(app_runtime::agent::cli(argv));
         }
         Ok(Asked::Run(request)) => request,
@@ -71,7 +71,7 @@ mod child;
 
 #[cfg(windows)]
 fn run(tool: &str, passed: Vec<String>, name: &str) -> ExitCode {
-    use crate::recorder_launch::{RECORDER, beside_replay};
+    use app_runtime::recorder_launch::{RECORDER, beside_replay};
     let recorder = match std::env::var_os("BATTLEPLAN_RECORDER_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => PathBuf::from(dir).join(RECORDER),
         None => match beside_replay() {
