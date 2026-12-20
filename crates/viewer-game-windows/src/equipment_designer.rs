@@ -1196,7 +1196,8 @@ fn made(
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
 
     let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
-    let needs_teams = matches!(edit.menu, Some(edit::Menu::Teams { .. })) || edit.team.is_some();
+    let saved = target.saved_edit.as_deref().map(|view| edit::Edit::read(Some(view))).transpose().map_err(GameWindowError::refused)?;
+    let needs_teams = matches!(edit.menu, Some(edit::Menu::Teams { .. })) || edit.team.is_some() || saved.as_ref().is_some_and(|edit| edit.team.is_some());
     let tables = crate::designer_menu::tables(REQUIRED_TABLES, needs_teams || edit.role.is_some() || !edit.fit.is_empty() || hover.is_some());
     let frame = service.frame_through(frames, &request, admitted_gen, branch_id, &tables)?;
 
@@ -1429,14 +1430,11 @@ fn made(
             } else {
                 Vec::new()
             });
-            let editing = &mut data.editing.edit;
-            if editing.team == Some(0) && state.design_team == 0 {
-                editing.team = None;
-            }
-            if !changed_role && editing.team == Some(state.design_team)
-                && teams::selected(&data, state.design_team).is_ok_and(|team| team.matches_recorded(state, lexical))
-            {
-                data.editing.edit.team = None;
+            if state.design_team == 0 || (!changed_role && teams::selected(&data, state.design_team).is_ok_and(|team| team.matches_recorded(state, lexical))) {
+                data.editing.unchanged_team = Some(state.design_team);
+                if data.editing.edit.team == data.editing.unchanged_team {
+                    data.editing.edit.team = None;
+                }
             }
             if let Some(id) = data.editing.edit.team.or_else(|| changed_role.then_some(state.design_team)) {
                 data.mio = match id {
@@ -1498,14 +1496,14 @@ fn made(
                     }
                 }
                 let plain = Editing { edit: edit::Edit::default(), ..base.editing.clone() };
-                if design_inputs(&base, &plain, &inputs).and_then(|design| apply_edit(&mut base, &plain, &design, &inputs)).is_ok()
+                if design_inputs(&base, &plain, &inputs).and_then(|design| apply_edit(&mut base, &design, &inputs)).is_ok()
                     && let RecordedStats::Available { residuals, .. } = base.stats
                 {
                     data.editing.original = residuals;
                 }
             }
-            let editing = data.editing.clone();
-            if let Err(why) = design.as_ref().map_err(Clone::clone).and_then(|design| apply_edit(&mut data, &editing, design, &inputs)) {
+            apply_modules(&mut data, &equipment_db);
+            if let Err(why) = design.as_ref().map_err(Clone::clone).and_then(|design| apply_edit(&mut data, design, &inputs)) {
                 data.stats = RecordedStats::Unavailable { reason: why.clone(), residuals: BTreeMap::new() };
                 data.figures = None;
                 data.build_cost = None;
@@ -1551,6 +1549,7 @@ fn made(
             let mut previewed = edited(data, previewing);
             previewed.compared = Some(Compared { stats: shown.stats, figures: shown.figures, manpower: shown.manpower });
             previewed.editing.edit = shown.editing.edit;
+            previewed.editing.unchanged_team = shown.editing.unchanged_team;
             previewed.editing.steps = shown.editing.steps;
             previewed.editing.unlocked = shown.editing.unlocked;
             previewed.editing.hover = Some(hover);
@@ -1618,7 +1617,12 @@ fn made(
     let edit = &data.editing.edit;
     let buttons = super::compose::DesignButtons {
         draft: target.draft,
-        edited: target.saved_edit.as_ref().map_or_else(|| edit.changed(), |saved| *saved != edit.design_view()),
+        edited: saved.map_or_else(|| edit.changed(), |mut saved| {
+            if saved.team == data.editing.unchanged_team {
+                saved.team = None;
+            }
+            saved.design_view() != edit.design_view()
+        }),
         choosing: edit.pick.is_some() || edit.roles_open || edit.menu.is_some() || data.editing.hover.is_some(),
     };
     let window_name = kind.window_name();
@@ -4934,6 +4938,7 @@ fn compose_stat_grid(
 #[derive(Clone, Debug, Default, Hash)]
 struct Editing {
     edit: edit::Edit,
+    unchanged_team: Option<u64>,
     recorded: BTreeMap<String, String>,
     recorded_levels: BTreeMap<String, u8>,
     recorded_flags: u64,
@@ -5271,7 +5276,27 @@ fn stat_sources(design: &DesignInputs, inputs: &EditInputs<'_>) -> Result<StatSo
         .collect()
 }
 
-fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &DesignInputs, inputs: &EditInputs<'_>) -> Result<(), String> {
+fn apply_modules(data: &mut EquipmentDesignData, equipment_db: &Database) {
+    if let RecordedModules::Available { slots, .. } = &mut data.fitted_modules {
+        for (slot, module) in &data.editing.edit.fit {
+            match module {
+                Some(module) => {
+                    let design = equipment_db.module_design(module);
+                    let lower = |bytes: Option<&[u8]>| bytes.map(|bytes| String::from_utf8_lossy(bytes).to_ascii_lowercase()).unwrap_or_default();
+                    slots.insert(
+                        slot.clone(),
+                        FittedSlot::Resolved(FittedModule { module: module.clone(), category: lower(design.map(|d| d.category.as_slice())), gui_category: lower(design.map(|d| d.gui_category.as_slice())) }),
+                    );
+                }
+                None => {
+                    slots.remove(slot);
+                }
+            }
+        }
+    }
+}
+
+fn apply_edit(data: &mut EquipmentDesignData, design: &DesignInputs, inputs: &EditInputs<'_>) -> Result<(), String> {
     let EditInputs { frame, definition, design_state, lexical, equipment, equipment_db, layers, dlc_mask, .. } = *inputs;
     let state = design_state.ok_or("The design's state is missing, so a changed design cannot be worked out")?;
     let DesignInputs { bonuses, organisation, upgrades, slots: modules, modules: names, .. } = design;
@@ -5319,23 +5344,6 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &Design
     let manpower = own_manpower.unwrap_or(Ok(0))?
         + modules.iter().filter_map(|(_, module)| equipment_db.module_design(module).and_then(|design| design.manpower.clone())).collect::<Result<Vec<i64>, String>>()?.iter().sum::<i64>();
     data.manpower = i32::try_from(manpower / 100_000).ok();
-    if let RecordedModules::Available { slots, .. } = &mut data.fitted_modules {
-        for (slot, module) in &editing.edit.fit {
-            match module {
-                Some(module) => {
-                    let design = equipment_db.module_design(module);
-                    let lower = |bytes: Option<&[u8]>| bytes.map(|bytes| String::from_utf8_lossy(bytes).to_ascii_lowercase()).unwrap_or_default();
-                    slots.insert(
-                        slot.clone(),
-                        FittedSlot::Resolved(FittedModule { module: module.clone(), category: lower(design.map(|d| d.category.as_slice())), gui_category: lower(design.map(|d| d.gui_category.as_slice())) }),
-                    );
-                }
-                None => {
-                    slots.remove(slot);
-                }
-            }
-        }
-    }
     if data.kind.is_modular() {
         let definition = &VariantDefinitionRow { classifier_flags: data.category_mask, ..definition.clone() };
         let mut edited = state.clone();

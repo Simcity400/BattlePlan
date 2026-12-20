@@ -1393,6 +1393,74 @@ fn expanded_clock_groups_the_readings_and_restores_the_custom_scale() {
 }
 
 #[test]
+fn national_focus_keeps_the_same_track_and_history_while_saving_days() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_card::{Card, CardState, Mark, meter::row::Mark as MeterMark, named};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Ctx, Family, Fixed, TextValue, Value};
+
+    let view = app_shell::catalogue::find(&ViewRef { kind: "national-focus".into(), view: "default".into() }).unwrap();
+    let views::Program::Card(project) = view.program else { panic!("expected a focus card") };
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let model = |active, days, limit| {
+        let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let mut row = vec![Cell::Empty; table.columns().len()];
+        let name = if active { named("Current focus") } else { TextValue::NotApplicable(dataset::rows::reason("None selected")) };
+        row[table.column("name").unwrap()] = Cell::Text(name);
+        row[table.column("role").unwrap()] = number(1);
+        row[table.column("listed").unwrap()] = number(1);
+        row[table.column("progress").unwrap()] = number(days);
+        row[table.column("duration").unwrap()] = limit;
+        if active {
+            row[table.column("art").unwrap()] = Cell::Art(dataset::art::sprite("mod_active", "Current focus"));
+        }
+        table.push(RowKey::from("ZZA#1/current"), row).unwrap();
+        let mut done = vec![Cell::Empty; table.columns().len()];
+        done[table.column("name").unwrap()] = Cell::Text(named("Past focus"));
+        done[table.column("role").unwrap()] = number(0);
+        done[table.column("completed").unwrap()] = number(24);
+        table.push(RowKey::from("ZZA#1/done/0"), done).unwrap();
+        let state = dataset::State::new(table);
+        project(&options, &state, &state.population, &views::Beside::NONE, 48).unwrap()
+    };
+    for (width, expanded) in [(320.0, false), (1200.0, true)] {
+        let mut state = CardState::default();
+        Card::expanded(&mut state, expanded);
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 380.0);
+        let geometry = |active, days, limit, caption: &str, expected: Option<f32>| {
+            let card = model(active, days, limit);
+            let layout = Card::layout(&card, None, &state, body, &cx, None);
+            let mut out = widget_core::Out::new();
+            Card::marks(&card, &layout, &state, &cx, &mut out);
+            let wants = &out.picture().wants.art;
+            assert!(wants.iter().any(|(handle, _)| handle.ends_with(dataset::art::GOAL_UNKNOWN)));
+            assert_eq!(wants.iter().any(|(handle, _)| handle.ends_with("mod_active")), active);
+            let lead = &layout.visible[0];
+            assert!(lead.spoken.spoken.contains(caption), "{}", lead.spoken.spoken);
+            let art = lead.marks.iter().find_map(|m| if let Mark::Art { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+            let meter = lead.marks.iter().find_map(|m| if let Mark::Meter(row) = m { Some(row) } else { None }).unwrap();
+            let track = meter.marks.iter().find_map(|m| if let MeterMark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+            let fill = meter.marks.iter().find_map(|m| if let MeterMark::Fill { rect, .. } = m { Some(rect.from.width()) } else { None });
+            assert_eq!(fill, expected.map(|fraction| track.width() * fraction));
+            (lead.key.clone(), art, track, layout.row_rect(1), layout.row_rect(2))
+        };
+        let active = geometry(true, 35, number(70), "Day 36 Of 70", Some(0.5));
+        for days in [0, 1, 2, 8] {
+            let caption = format!("{days} / 8 days");
+            assert_eq!(geometry(false, days, number(8), &caption, Some(days as f32 / 8.0)), active);
+        }
+        assert_eq!(geometry(false, 9, number(8), "8 / 8 days", Some(1.0)), active);
+        assert_eq!(geometry(false, 0, number(0), "0 days", Some(0.0)), active);
+        assert_eq!(geometry(false, 1, Cell::Empty, "1 / — days", None), active);
+    }
+}
+
+#[test]
 fn active_and_completed_focus_art_survives_narrow_and_expanded_cards() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_card::{ArtShape, Card, CardBuilder, CardState, ItemLook, Mark, named};

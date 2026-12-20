@@ -5127,6 +5127,12 @@ impl Shell {
             app_state::details::Clock::Fixed => open.hour.or(pinned).or(playhead),
         }
         .unwrap_or(branch.extent.first);
+        if endpoint == crate::details::game::DIVISION
+            && let Some(existing) = crate::details::game::open_template(self.app.details(), &subject, hour)
+        {
+            self.act(AppEvent::Details(DetailsEvent::Raise(existing)));
+            return;
+        }
         if endpoint == crate::details::leaders::DETAIL
             && let Some(p) = placement
             && let Some(existing) = self.leaders.find_for_widget(self.app.details(), p)

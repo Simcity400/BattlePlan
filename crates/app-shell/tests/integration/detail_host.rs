@@ -151,14 +151,23 @@ fn designers_keep_the_hour_they_opened_during_playback(bench: &mut Bench) {
 }
 
 fn switching_subjects_releases_the_original_open_target(bench: &mut Bench) {
+    use app_shell::details::game;
+    use native_land::template_view::TemplateShown;
+
     bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0), 1.5);
     let source = Area::new(100.0, 100.0, 40.0, 20.0);
-    let id = bench.open("A", source, 5);
-    bench.details.step(DetailsEvent::Retarget { id, subject: "B".to_owned() });
-    assert_eq!(bench.details.window(id).unwrap().subject, "B");
-    assert_eq!(bench.open("B", source, 5), id);
-    assert_ne!(bench.open("A", source, 5), id);
-    assert_eq!(bench.details.top().unwrap().subject, "A");
+    let dashboard = |template| TemplateShown { template, hour: 48, stats: vec![("soft_attack".into(), Ok("70".into()))] }.subject();
+    let mut first = opening(&dashboard(1), source);
+    first.endpoint = game::DIVISION.into();
+    bench.details.step(DetailsEvent::Open(first.clone()));
+    let id = bench.details.top().unwrap().id;
+    let roster = TemplateShown { template: 2, hour: 48, stats: Vec::new() }.subject();
+    bench.details.step(DetailsEvent::Retarget { id, subject: roster });
+    assert_eq!(game::open_template(&bench.details, &dashboard(2), 48), Some(id));
+    assert_eq!(game::open_template(&bench.details, &dashboard(2), 49), None);
+    assert_eq!(game::open_template(&bench.details, &dashboard(1), 48), None);
+    bench.details.step(DetailsEvent::Open(first));
+    assert_ne!(bench.details.top().unwrap().id, id);
 }
 
 fn a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testing(bench: &mut Bench) {

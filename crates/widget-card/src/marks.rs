@@ -128,6 +128,22 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             if p.focused {
                 focus_ring(out, p.ids.marks.child("focus"), row, cx);
             }
+            // Keep the lead icon in place while the next picture loads during playback.
+            if p.index == 0 && let Some(placeholder) = &model.spec.0.lead_placeholder {
+                for mark in &p.marks {
+                    let Mark::Art { rect, art: picture, radius } = mark else { continue };
+                    if picture.is_flag() || picture.handle == placeholder.handle {
+                        continue;
+                    }
+                    let size = widget_core::art::pixels(*rect);
+                    if cx.art.sprite(&placeholder.handle, size).is_none() {
+                        out.want_art(&placeholder.handle, size);
+                    } else if cx.art.sprite(&picture.handle, size).is_none() && cx.art.shown(&placeholder.handle) {
+                        art(out, p.ids.marks.child("placeholder"), *rect, placeholder, *radius, cx);
+                    }
+                    break;
+                }
+            }
             emit(out, p.ids.marks, &p.marks, p.ids.slot, cx);
             let s = &p.spoken;
             out.area(CardTarget::Row(p.key.clone()), row);

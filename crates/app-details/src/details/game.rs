@@ -40,6 +40,17 @@ pub const EVENT: &str = native_politics::feed_view::DETAIL;
 pub const DIVISION: &str = native_land::template_view::DETAIL;
 pub const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, EVENT, DIVISION];
 
+pub fn open_template(details: &Details, subject: &str, hour: i32) -> Option<DetailId> {
+    use native_land::template_view::TemplateShown;
+
+    // The roster and the dashboard can supply different cached stats for the same template.
+    let requested = TemplateShown::of(subject)?.template;
+    details.windows().iter().rev()
+        .find(|window| window.endpoint == DIVISION && window.hour == hour
+            && TemplateShown::of(&window.subject).is_some_and(|shown| shown.template == requested))
+        .map(|window| window.id)
+}
+
 pub const KINDS: &[Kind] = &[
     Kind { spec: spec_of(DESIGNER, (960.0, 720.0)), title: "Equipment Designer", subject: Subject::Equipment },
     Kind { spec: spec_of(ORGANISATION, (960.0, 720.0)), title: "Military Industrial Organisation", subject: Subject::Organisation },
