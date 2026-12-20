@@ -1,4 +1,5 @@
 pub mod commands;
+#[cfg(feature = "fact-writer")]
 pub mod game_facts;
 #[cfg(target_os = "linux")]
 pub mod native;

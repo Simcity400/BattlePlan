@@ -42,7 +42,7 @@ replay-data.workspace = true
 recorder-movement-oracle = { workspace = true, optional = true }
 recorder-derive.workspace = true
 recorder-derived.workspace = true
-recorder-replay.workspace = true
+recorder-replay = { workspace = true, features = ["fact-writer"] }
 recorder-sizes.workspace = true
 recorder-metrics.workspace = true
 recorder-platform.workspace = true

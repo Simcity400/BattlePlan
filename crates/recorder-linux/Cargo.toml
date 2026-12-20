@@ -18,7 +18,7 @@ content-reader-layers.workspace = true
 recorder-derive.workspace = true
 recorder-derive-framework.workspace = true
 recorder-oracle.workspace = true
-recorder-replay.workspace = true
+recorder-replay = { workspace = true, features = ["fact-writer"] }
 replay.workspace = true
 replay-capture-spool.workspace = true
 replay-columnar.workspace = true
