@@ -173,6 +173,11 @@ impl Drilling {
         let below: Vec<&Into> = if trail.is_empty() { self.steps.iter().collect() } else { trail };
         let last = below.last()?;
         let parent = below.iter().rev().nth(1).map(|s| s.title.to_string());
-        Some(Drill { title: Some(last.title.to_string()), suffix: String::new(), parent, path: below.iter().map(|s| s.name.to_string()).collect() })
+        let (title, suffix) = if last.view.is_some() {
+            (None, format!(" \u{b7} {}", last.title))
+        } else {
+            (Some(last.title.to_string()), String::new())
+        };
+        Some(Drill { title, suffix, parent, path: below.iter().map(|s| s.name.to_string()).collect() })
     }
 }

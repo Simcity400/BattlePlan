@@ -187,9 +187,9 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
                 marks.push(Mark::Fill { key: key("tile", q), rect: rr, colour: dimmed(f, c.dim(q), cx), radius: st.mosaic_child_radius, corners: Corners::ROUND });
                 marks.push(Mark::Own(None));
                 marks.push(Mark::Area { piece: q.clone(), rect: rr });
-                if !tile_label(c, o, rr, f, layout::drawn_over(fill, c.dim(p), layout::ground(cx), cx), marks) && cut.last() != Some(p) {
-                    cut.push(p.clone());
-                }
+                // An unlabelled sliver inside a named group does not make the
+                // group unreadable. Keep its siblings out of Other.
+                tile_label(c, o, rr, f, layout::drawn_over(fill, c.dim(p), layout::ground(cx), cx), marks);
                 continue;
             }
             marks.push(Mark::Own(None));

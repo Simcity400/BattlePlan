@@ -1254,7 +1254,8 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let rows_bottom = (body.y1 - st.pad_bottom - axis_h - if on_top { 0.0 } else { legend_h }).max(rows_top + 1.0);
     let viewport = rows_bottom - rows_top;
 
-    let row_h = if form == Form::Race && spec.ranks && spec.top.is_none() && !drawn.is_empty() {
+    let sectioned = state.expanded && drawn.iter().any(|&i| is_section(t, &cols, i));
+    let row_h = if form == Form::Race && (spec.ranks || sectioned) && spec.top.is_none() && !drawn.is_empty() {
         let spare = (viewport - rows_h).max(0.0);
         (st.row_height + (spare / drawn.len() as f32).floor()).min(cx.styles.table.row_height.comfortable).max(st.row_height)
     } else {

@@ -613,8 +613,11 @@ where
 
     fn sync_drill(&mut self) {
         let drilling = self.panel.drilling();
-        let drilled = views::Drilled { path: drilling.path(), root: drilling.root.len(), label: drilling.label.clone() };
-        let options = self.placement.options.drilled(Some(drilled)).remembering(&drilling.kept);
+        // A sibling carries its selection in its own options. Its navigation key
+        // belongs to the previous view (e.g. a country, not an equipment type).
+        let sibling = drilling.steps.last().and_then(|step| step.view.as_ref());
+        let drilled = sibling.is_none().then(|| views::Drilled { path: drilling.path(), root: drilling.root.len(), label: drilling.label.clone() });
+        let options = self.placement.options.drilled(drilled).remembering(&drilling.kept);
         if options == self.options {
             return;
         }

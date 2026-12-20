@@ -895,9 +895,9 @@ impl<F: Family> Panel<F> {
             presented
         };
         let fl = self.frame_layout.as_mut().expect("frame layout");
-        let back = fl.back.and_then(|_| laid.as_ref().and_then(F::body_back)).map(|b| b.fitted(cx));
-        if fl.body_back != back {
-            fl.body_back = back;
+        let back = fl.back.and_then(|_| laid.as_ref().and_then(F::back_disc));
+        if fl.back_disc != back {
+            fl.back_disc = back;
             self.frame_stamp = Stamp::fresh();
         }
         let fl = self.frame_layout.as_ref().expect("frame layout");
@@ -1247,7 +1247,7 @@ impl<F: Family> Panel<F> {
             && let Some(d) = self.drill()
         {
             let anchor = self.frame_layout.as_ref().and_then(|l| if control == FrameControl::Back {
-                l.back_rect().filter(|r| l.body_back.is_none() || r.width() <= r.height())
+                l.back_rect().filter(|_| l.back_disc.is_none())
             } else {
                 l.title.as_ref().map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0))
             })?;

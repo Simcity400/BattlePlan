@@ -5,8 +5,9 @@ use dataset::rows::reason;
 use views::breakdown::{self, IC_DECIMALS, LABELS_ON_BAR, LABELS_ON_RING, Look, Part, Parts, Setup};
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Population, Program, Read, Side, View};
-use widget_models::breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailTable, Form, PATH, Who};
+use widget_models::breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailRow, DetailTable, Form, PATH, Who};
 use widget_data::model::{Cell, Paint, RowKey, Valid};
+use widget_data::tooltip::Tone;
 use widget_data::{OptionHold, TextValue, Value};
 
 use crate::civilian_use::{self, CIVILIAN_USE};
@@ -75,8 +76,7 @@ pub const REFITS: &str = "Refits";
 pub const REPAIRS_NAME: &str = "Repairs";
 pub const PURPOSE_NOT_RECORDED: &str = widget_data::missing::BLANK_VALUE;
 pub const OTHER_PURPOSES: &str = "Other Purposes";
-pub const CONVERTED_FROM: &str = "Converted From";
-pub const CONVERTED_FROM_WHY: &str = "The recording holds the design converted to, not the one converted from.";
+pub const CONVERTED_FROM_WHY: &str = "The original design was not recorded for these conversions.";
 pub const LINES_NOW: &str = "Lines Running Now";
 pub const PROJECTS: &str = "Projects";
 pub const CONSTRUCTION_IC_TITLE: &str = "Construction IC";
@@ -353,7 +353,7 @@ fn whole_of(parts: &[Part], read: &Parts) -> Value {
 struct LineRow {
     design: String,
     ty: String,
-    cells: Vec<DetailCell>,
+    row: DetailRow,
 }
 
 fn line_rows(beside: &Beside<'_>, owner: &str) -> Vec<LineRow> {
@@ -366,16 +366,24 @@ fn line_rows(beside: &Beside<'_>, owner: &str) -> Vec<LineRow> {
         .iter()
         .enumerate()
         .filter(|(_, r)| r.key.as_str().split_once('/').is_some_and(|(o, _)| o == owner))
-        .filter_map(|(i, _)| {
+        .filter_map(|(i, row)| {
             let design = text(i, name)?;
             let efficiency = match value(i, eff).measured() {
                 Some(f) => widget_data::Fixed::new(f.units(), f.scale().saturating_add(2)).map_or_else(|_| value(i, eff), Value::known),
                 None => value(i, eff),
             };
             Some(LineRow {
-                design: design.clone(),
+                design,
                 ty: text(i, ty).unwrap_or_default(),
-                cells: vec![t.cell(i, name).text().cloned().map_or(DetailCell::Text(TextValue::Known(widget_data::Text::new(design).expect("a name"))), DetailCell::Text), DetailCell::Of(value(i, active), value(i, requested)), DetailCell::Efficiency(efficiency), DetailCell::Figure(value(i, out))],
+                row: DetailRow {
+                    key: row.key.clone(),
+                    cells: vec![
+                        DetailCell::Text(t.cell(i, name).text()?.clone()),
+                        DetailCell::Of(value(i, active), value(i, requested)),
+                        DetailCell::Efficiency(efficiency),
+                        DetailCell::Figure(value(i, out)),
+                    ],
+                },
             })
         })
         .collect()
@@ -388,22 +396,13 @@ fn lines_detail(lines: &[LineRow], type_name: &str, designs: &[&Part], naval: bo
             *names.entry(n).or_default() += 1;
         }
     }
-    let rows: Vec<Vec<DetailCell>> = lines.iter().filter(|l| l.ty == type_name && names.get(&l.design) == Some(&1)).map(|l| l.cells.clone()).collect();
+    let rows: Vec<_> = lines.iter().filter(|l| l.ty == type_name && names.get(&l.design) == Some(&1)).map(|l| l.row.clone()).collect();
     if rows.is_empty() {
         return None;
     }
-    let head = |h: &str, end: bool| DetailColumn { head: h.into(), end, unit: None };
-    Some(Detail::Table(DetailTable { title: LINES_NOW.into(), columns: vec![head("Production Now", false), head(if naval { "Dockyards" } else { "Factories" }, true), head("Efficiency", true), head("Per Week", true)], rows, note: None, roomy: true }))
-}
-
-fn converted_from() -> Detail {
-    Detail::Table(DetailTable {
-        title: CONVERTED_FROM.into(),
-        columns: vec![DetailColumn { head: "".into(), end: false, unit: None }],
-        rows: vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(CONVERTED_FROM_WHY)))]],
-        note: None,
-        roomy: false,
-    })
+    let columns = [LINES_NOW, if naval { "Dockyards" } else { "Factories" }, "Efficiency", "Per Week"]
+        .into_iter().map(|head| DetailColumn { head: head.into(), unit: None }).collect();
+    Some(Detail::Table(DetailTable { title: LINES_NOW.into(), columns, rows }))
 }
 
 fn arrow(from: &TextValue, to: &TextValue) -> TextValue {
@@ -489,7 +488,7 @@ fn attach(parts: &mut [Part], prefix: &str, naval: bool, lines: &[LineRow], move
                     continue;
                 }
                 if g.key == Group::Converted.key() {
-                    out.push((Some(key.clone()), converted_from()));
+                    out.push((Some(key.clone()), Detail::Note(CONVERTED_FROM_WHY.into())));
                 }
                 if (g.key == Group::New.key() || g.key == Group::Converted.key())
                     && let Some(d) = &lines_here
@@ -584,9 +583,10 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
 
 struct Project {
     building: Option<String>,
-    repair: bool,
-    build: bool,
-    order: (i32, u64),
+    repair: Option<Value>,
+    build: Option<Value>,
+    started: i32,
+    id: u64,
     cells: Vec<DetailCell>,
 }
 
@@ -606,22 +606,17 @@ fn project_figure(cell: &Cell) -> Value {
     }
 }
 
-fn owner_slot(owner: &str) -> Option<i64> {
-    owner.split_once('#')?.1.split(['.', '@']).next()?.parse().ok()
-}
-
-fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>, String> {
+fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> Result<Vec<Project>, String> {
     let page = match views::series::log_window(beside, &LOG, hour) {
         views::series::LogWindow::None => return Ok(Vec::new()),
         views::series::LogWindow::Without(why) => return Err(why.to_string()),
         views::series::LogWindow::Page(page) => page,
     };
-    let slot = owner_slot(owner);
     Ok(page
         .rows
         .iter()
         .map(|row| &row.occurrence)
-        .filter(|o| matches!(o.cells.get(log::COUNTRY), Some(Cell::Int(at)) if Some(*at) == slot))
+        .filter(|o| matches!(o.cells.get(log::COUNTRY), Some(Cell::Int(at)) if u64::try_from(*at) == Ok(slot)))
         .map(|o| {
             let cells = &o.cells;
             let started = match cells[log::DATE] {
@@ -629,20 +624,27 @@ fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>,
                 _ => o.born,
             };
             let status = project_text(&cells[log::STATUS]);
+            let tone = match status.text().map(|s| s.as_str()) {
+                Some(log::BUILT | log::REPAIRED | log::REPAIRED_AND_BUILT | log::COMPLETED) => Tone::Positive,
+                Some(log::BUILDING_NOW | log::REPAIRING) => Tone::Accent,
+                Some(log::REMOVED | log::LEFT) => Tone::Muted,
+                _ => Tone::Default,
+            };
             let work = match cells.get(log::WORK) {
                 Some(Cell::Key(key)) => key.as_str(),
                 _ => "",
             };
             Project {
                 building: project_text(&cells[log::BUILDING]).text().map(|t| t.as_str().to_owned()),
-                repair: matches!(work, log::REPAIR_WORK | log::BOTH_WORK),
-                build: matches!(work, log::NEW_WORK | log::BOTH_WORK),
-                order: (started, o.id),
+                repair: matches!(work, log::REPAIR_WORK | log::BOTH_WORK).then(|| project_figure(&cells[log::REPAIR_OUTPUT])),
+                build: matches!(work, log::NEW_WORK | log::BOTH_WORK).then(|| project_figure(&cells[log::CONSTRUCTION_OUTPUT])),
+                started,
+                id: o.id,
                 cells: vec![
                     DetailCell::Text(project_text(&cells[log::PLACE])),
                     DetailCell::Text(project_text(&cells[log::LEVELS])),
                     DetailCell::Figure(project_figure(&cells[log::FACTORIES])),
-                    DetailCell::Text(status),
+                    DetailCell::Status(status, tone),
                     DetailCell::Text(TextValue::Known(widget_data::Text::new(widget_data::date::format_day(started)).expect("a date"))),
                 ],
             }
@@ -650,15 +652,36 @@ fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>,
         .collect())
 }
 
-fn projects_detail(mut rows: Vec<Vec<DetailCell>>) -> Detail {
-    let mut columns: Vec<_> = ["Place", "Levels", "Factories", "Status", "Started"].into_iter().map(|head| DetailColumn { head: head.into(), end: false, unit: None }).collect();
-    if rows.iter().all(|r| matches!(r.get(2), Some(DetailCell::Figure(v)) if v.is_absent())) {
-        columns.remove(2);
+fn projects_detail(listed: &Result<Vec<Project>, String>, building: &str, repairs: bool) -> Option<Detail> {
+    let listed = match listed {
+        Ok(rows) => rows,
+        Err(why) => return Some(Detail::Note(why.as_str().into())),
+    };
+    let mut projects: Vec<_> = listed.iter()
+        .filter(|p| p.building.as_deref() == Some(building))
+        .filter_map(|p| {
+            let amount = if repairs { p.repair.as_ref() } else { p.build.as_ref() }?;
+            Some((p, amount))
+        })
+        .collect();
+    if projects.is_empty() {
+        return None;
+    }
+    // A long queue of recent, unfunded repairs can otherwise fill the entire view.
+    projects.sort_by_key(|(p, amount)| std::cmp::Reverse((amount.measured(), p.started, p.id)));
+    let mut rows: Vec<_> = projects.into_iter().map(|(p, amount)| {
+        let mut cells = p.cells.clone();
+        cells.insert(1, DetailCell::Amount(amount.clone()));
+        DetailRow { key: RowKey::new(p.id.to_string()), cells }
+    }).collect();
+    let mut columns: Vec<_> = ["Place", "IC", "Levels", "Factories", "Status", "Started"].into_iter().map(|head| DetailColumn { head: head.into(), unit: None }).collect();
+    if rows.iter().all(|r| matches!(r.cells.get(3), Some(DetailCell::Figure(v)) if v.is_absent())) {
+        columns.remove(3);
         for row in &mut rows {
-            row.remove(2);
+            row.cells.remove(3);
         }
     }
-    Detail::Table(DetailTable { title: PROJECTS.into(), columns, rows, note: None, roomy: true })
+    Some(Detail::Table(DetailTable { title: PROJECTS.into(), columns, rows }))
 }
 
 fn text_cell(t: &widget_data::model::Table, row: usize, column: Option<usize>) -> Option<String> {
@@ -668,7 +691,7 @@ fn text_cell(t: &widget_data::model::Table, row: usize, column: Option<usize>) -
     }
 }
 
-fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<(Parts, String), views::Blocked> {
+fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<(Parts, u64), views::Blocked> {
     use dataset::parts::{NAME, PAINT, PARENT, PART};
     let t = &state.table;
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
@@ -685,7 +708,6 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     if t.column(civilian_use::IC).is_none() || t.column(&views::totals::banked(civilian_use::IC)).is_none() {
         return Err(views::not_recorded("The recording holds no civilian factory IC at this hour"));
     }
-    let held = format!("{tag}#{slot}");
     let who = |row: usize| {
         let named = match name.map(|c| t.cell(row, c)) {
             Some(Cell::Text(text)) => text.clone(),
@@ -717,7 +739,7 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     let parts = nest("", &mut by_parent);
     let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole);
     out.parts = parts;
-    Ok((out, held))
+    Ok((out, slot))
 }
 
 // Construction spending includes project-specific modifiers. Replace its allocated
@@ -728,7 +750,7 @@ fn construction_ic(parts: &mut Parts, options: &Options, beside: &Beside<'_>) {
         Some(Side::Read(state)) => breakdown::read(&CONSTRUCTION_IC, options, state).ok(),
         _ => None,
     };
-    let Some(spent) = spending.filter(|s| s.whole.measured().is_some()) else {
+    let Some(spent) = spending.filter(|s| s.whole.exact().is_some() || s.whole.measured().is_some_and(|v| !v.is_zero())) else {
         if let Some(index) = position {
             parts.parts[index].who = Who::named("Construction (Allocated)", Paint::Series(0));
         }
@@ -755,28 +777,20 @@ fn unsplit(parts: &mut [Part]) {
 }
 
 pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
-    let (mut parts, owner) = civilian_parts(options, state, beside, hour)?;
+    let (mut parts, slot) = civilian_parts(options, state, beside, hour)?;
     construction_ic(&mut parts, options, beside);
     unsplit(&mut parts.parts);
-    let mut listed = projects(beside, &owner, hour);
-    if let Ok(listed) = &mut listed {
-        listed.sort_by(|a, b| b.order.cmp(&a.order));
-    }
+    let listed = projects(beside, slot, hour);
     let mut details = Vec::new();
     if let Some(construction) = parts.parts.iter_mut().find(|top| top.key == civilian_use::CONSTRUCTION) {
         for work in &mut construction.children {
             let repairs = work.key == civilian_use::REPAIR;
             for ty in &mut work.children {
-                let type_name = name_text(ty);
-                if let Some(name) = &type_name {
-                    ty.title = Some(format!("{name} Construction"));
-                }
-                let rows: Vec<Vec<DetailCell>> = match &listed {
-                    Ok(listed) => listed.iter().filter(|p| p.building.is_some() && p.building == type_name && if repairs { p.repair } else { p.build }).map(|p| p.cells.clone()).collect(),
-                    Err(why) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(why)))]],
-                };
-                if !rows.is_empty() {
-                    details.push((Some(format!("{}{PATH}{}{PATH}{}", construction.key, work.key, ty.key)), projects_detail(rows)));
+                let Some(name) = name_text(ty) else { continue };
+                let purpose = if repairs { "Repairs" } else { "Construction" };
+                ty.title = Some(format!("{name} {purpose}"));
+                if let Some(detail) = projects_detail(&listed, &name, repairs) {
+                    details.push((Some(format!("{}{PATH}{}{PATH}{}", construction.key, work.key, ty.key)), detail));
                 }
             }
         }

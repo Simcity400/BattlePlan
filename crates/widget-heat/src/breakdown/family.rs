@@ -185,7 +185,7 @@ impl Family for Breakdown {
         layout.centre_total
     }
 
-    fn body_back(layout: &BreakdownLayout) -> Option<widget_core::frame::BodyBack> {
+    fn back_disc(layout: &BreakdownLayout) -> Option<Rect> {
         layout.centre_back
     }
 
@@ -423,7 +423,9 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
             widget_core::paint::legend_tip(&toggles, k.as_str(), anchor)
         }
         _ => {
-            let s = layout.shown(target)?;
+            let Some(s) = layout.shown(target) else {
+                return if layout.shows_whole(target) { None } else { super::detail::tooltip(model, layout, target) };
+            };
             let seen = row_seen(model, layout, s);
             let mut rows = vec![figure_row(model, &s.value)];
             rows.extend(quantities(model, s));

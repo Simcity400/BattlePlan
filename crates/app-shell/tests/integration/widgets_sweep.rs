@@ -498,6 +498,13 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
     panel.key(&cx, Nav::Up, Mods::default(), 2);
     panel.key(&cx, Nav::Activate, Mods::default(), 3);
     assert_eq!(panel.state().path.len(), 1);
+    draw(&mut panel);
+    let hub = panel.layout().unwrap().centre_back.unwrap();
+    let back = panel.semantics().into_iter().find(|node| node.bounds == hub && node.name.starts_with("Back To ")).unwrap();
+    panel.activate(&cx, back.key);
+    draw(&mut panel);
+    assert!(panel.state().path.is_empty());
+    assert!(panel.layout().unwrap().centre_back.is_none());
 }
 
 #[test]
@@ -587,7 +594,7 @@ fn civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts()
 fn expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_drill() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Ctx, Family, Fixed, Format, Input, Nav, Value};
-    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Detail, DetailCell, DetailColumn, DetailTable, Form, Step, Who, child_key};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Detail, DetailCell, DetailColumn, DetailRow, DetailTable, Form, Step, Who, child_key};
 
     let text = scene_text::TextSystem::bundled_only();
     let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
@@ -603,41 +610,107 @@ fn expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_dr
     ring.child(&new, "b", Who::plain("Building B"), amount(100));
     let building = child_key(&new, "a");
     ring.detail(Some(&building), Detail::Table(DetailTable {
-        title: "Projects".into(), columns: ["Place", "Levels", "Factories"].map(|head| DetailColumn { head: head.into(), end: false, unit: None }).to_vec(),
-        rows: (1..=50).map(|n| vec![DetailCell::Figure(amount(n)), DetailCell::Figure(amount(2)), DetailCell::Figure(amount(15))]).collect(), note: None, roomy: true,
+        title: "Projects".into(), columns: ["Place", "IC", "Levels", "Factories"].map(|head| DetailColumn { head: head.into(), unit: None }).to_vec(),
+        rows: (1..=50).map(|n| DetailRow {
+            key: widget_core::RowKey::new(n.to_string()),
+            cells: vec![DetailCell::Figure(amount(n)), DetailCell::Amount(amount(6)), DetailCell::Figure(amount(2)), DetailCell::Figure(amount(15))],
+        }).collect(),
     }));
     ring.child("construction", "repair", Who::plain("Repair"), amount(100));
     ring.part("other", Who::plain("Other Uses"), amount(250));
-    let model = ring.build().unwrap();
+    let mut model = ring.build().unwrap().into_model();
     let body = scene_marks::Rect::from_size(0.0, 0.0, 1200.0, 600.0);
-    let mut state = BreakdownState { every: true, ..Default::default() };
-    let layout = |state: &BreakdownState| Breakdown::layout(&model, None, state, body, &cx, None);
-    let root = layout(&state);
-    assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
-    assert_eq!(root.level.parts[0].share, Some(2.0 / 3.0));
-    assert!(root.level.parts[0].drills);
-    state.path.push(Step::Row("construction".into()));
-    let costs = layout(&state);
-    assert_eq!(costs.level.total(&model), &amount(750));
-    assert_eq!(costs.level.whole, amount(500));
-    assert_eq!(costs.level.parts[0].share, Some(0.8));
-    state.path.push(Step::Row(new.as_str().into()));
-    let buildings = layout(&state);
-    assert_eq!(buildings.level.whole, amount(400));
-    assert_eq!(buildings.level.parts[0].share, Some(0.75));
-    assert_eq!(buildings.level.total(&model), &amount(750));
-    state.path.push(Step::Row(building.as_str().into()));
-    let projects = layout(&state);
-    assert!(projects.level.parts.is_empty() && projects.dial.is_none());
-    assert_eq!(projects.entries.len(), 50);
-    let levels = scene_marks::Key::of(("breakdown", "detail", "head")).child(1usize);
-    assert!(projects.picture.iter().any(|mark| matches!(mark, widget_heat::breakdown::Mark::Text { key, .. } if *key == levels)));
-    let end = Input::Key { nav: Nav::End, mods: Default::default(), time_ms: 0 };
-    let (mut state, _) = Breakdown::reduce(&model, &projects, &state, &end, &cx);
-    state.list.scroll.snap();
-    let last = layout(&state).list.unwrap();
-    assert!(last.scroll > 0.0);
-    assert_eq!(last.rows.last().unwrap().piece, projects.entries[49].piece);
+    for form in [Form::Ring, Form::Parts, Form::Mosaic] {
+        model.spec.0.form = form;
+        let mut state = BreakdownState { every: true, ..Default::default() };
+        let layout = |state: &BreakdownState| Breakdown::layout(&model, None, state, body, &cx, None);
+        let root = layout(&state);
+        assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
+        assert_eq!(root.level.parts[0].share, Some(2.0 / 3.0));
+        assert!(root.level.parts[0].drills);
+        state.path.push(Step::Row("construction".into()));
+        let costs = layout(&state);
+        assert_eq!(costs.level.total(&model), &amount(750));
+        assert_eq!(costs.level.whole, amount(500));
+        assert_eq!(costs.level.parts[0].share, Some(0.8));
+        state.path.push(Step::Row(new.as_str().into()));
+        let buildings = layout(&state);
+        assert_eq!(buildings.level.whole, amount(400));
+        assert_eq!(buildings.level.parts[0].share, Some(0.75));
+        assert_eq!(buildings.level.total(&model), &amount(750));
+        state.path.push(Step::Row(building.as_str().into()));
+        let projects = layout(&state);
+        assert!(projects.level.parts.is_empty() && projects.dial.is_none());
+        assert_eq!(projects.entries.len(), 50);
+        for i in 0..4usize {
+            let head = scene_marks::Key::of(("breakdown", "detail", "head")).child(i);
+            assert!(projects.picture.iter().any(|mark| matches!(mark, widget_heat::breakdown::Mark::Text { key, .. } if *key == head)));
+        }
+        let first = &projects.entries[0].piece;
+        assert!(Breakdown::tooltip(&model, &projects, first, None).is_none());
+        let narrow = Breakdown::layout(&model, None, &state, scene_marks::Rect::from_size(0.0, 0.0, 160.0, 200.0), &cx, None);
+        assert!(Breakdown::tooltip(&model, &narrow, first, None).is_some());
+        let end = Input::Key { nav: Nav::End, mods: Default::default(), time_ms: 0 };
+        let (mut state, _) = Breakdown::reduce(&model, &projects, &state, &end, &cx);
+        state.list.scroll.snap();
+        let last = layout(&state).list.unwrap();
+        assert!(last.scroll > 0.0);
+        assert_eq!(last.rows.last().unwrap().piece, projects.entries[49].piece);
+    }
+}
+
+#[test]
+fn drilled_headers_single_named_loss_stays_visible_through_a_chain_of_categories() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Mark, Who, child_key};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = Value::known(Fixed::from(1200));
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 840.0, 500.0);
+    for form in [Form::Ring, Form::Parts, Form::Mosaic] {
+        let mut builder = BreakdownBuilder::new(0, form, "Lost", Format::Integer);
+        builder.whole(amount.clone()).unit("Dockyard IC");
+        builder.part("navy", Who::plain("Navy"), amount.clone());
+        builder.child("navy", "sinkings", Who::plain("Sinkings"), amount.clone());
+        builder.child(&child_key("navy", "sinkings"), "convoys", Who::plain("Convoys"), amount.clone());
+        let model = builder.build().unwrap();
+        let layout = Breakdown::layout(&model, None, &BreakdownState::default(), body, &cx, None);
+        assert_eq!(layout.level.parts.len(), 1);
+        assert!(layout.picture.iter().any(|mark| matches!(mark, Mark::Said { name, value, .. } if name.ends_with("Convoys") && value.contains("Dockyard IC"))));
+    }
+}
+
+#[test]
+fn drilled_headers_months_use_a_fresh_scale_for_each_selected_year() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value, date::first_hour_of_month, model::Paint};
+    use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let hour = |year, month| first_hour_of_month(year, month).unwrap();
+    let mut builder = TimeChartBuilder::stacked(hour(1938, 1), hour(1940, 1), "Losses", Format::Integer);
+    builder.months(true).by_year(true);
+    let mut line = builder.line("army", Who::named("Army", Paint::Series(0)));
+    for year in [1938, 1939] {
+        for month in 1..=12 {
+            line = line.reading(hour(year, month), Value::known(Fixed::from(if year == 1938 { 10 } else { 300 })));
+        }
+    }
+    let model = builder.build().unwrap();
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 840.0, 500.0);
+    let axis = |drill| TimeChart::layout(&model, None, &ChartState { drill, ..Default::default() }, body, &cx, None).domain;
+    let annual = axis(None);
+    let quiet = axis(Some(1938));
+    assert!(quiet.target.1 < annual.target.1);
+    assert_ne!(quiet.key, annual.key);
+    assert_ne!(quiet.key, axis(Some(1939)).key);
 }
 
 #[test]
@@ -725,7 +798,7 @@ fn expanded_ring_detail_keeps_its_target_and_shows_both_shares_in_place() {
 
 #[test]
 fn expanded_ring_restores_its_scale_after_a_dense_drill_down() {
-    use scene_marks::Fades;
+    use scene_marks::{Fades, Point};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::natural::Plate;
     use widget_core::panel::PanelView;
@@ -775,14 +848,23 @@ fn expanded_ring_restores_its_scale_after_a_dense_drill_down() {
     for depth in [1, 0] {
         let layout = panel.layout().unwrap();
         let centre = layout.dial.unwrap().centre();
-        let button = layout.centre_back.unwrap().plate.centre();
-        assert_eq!(button.x, centre.x);
-        assert_eq!(panel.pick(centre).unwrap().target, Target::Frame(FrameControl::Back));
-        panel.pointer_move(&cx, button);
+        let disc = layout.centre_back.unwrap();
+        let inner = layout.picture.iter().find_map(|m| match m {
+            breakdown::Mark::SectorHit { radii, .. } => Some(radii.0),
+            _ => None,
+        }).unwrap();
+        assert!((disc.width() - inner * 2.0).abs() < 0.001);
+        let point = |x: f32, y: f32| Point::new(centre.x + inner * x, centre.y + inner * y);
+        for at in [centre, point(0.98, 0.0), point(-0.95, 0.0), point(0.0, -0.98), point(0.0, 0.98)] {
+            assert_eq!(panel.over(at), Some(Target::Frame(FrameControl::Back)));
+        }
+        assert!(matches!(panel.over(point(0.78, 0.78)), Some(Target::Body(_))), "the corner belongs to a slice");
+        let at = point(-0.6, 0.55);
+        panel.pointer_move(&cx, at);
         panel.rebuild(&cx, Fades::NONE);
-        assert_eq!(panel.layout().unwrap().centre_back.unwrap().plate.centre(), button);
-        panel.press(&cx, button, Button::Primary);
-        panel.release(&cx, button, Button::Primary);
+        assert_eq!(panel.layout().unwrap().centre_back, Some(disc));
+        panel.press(&cx, at, Button::Primary);
+        panel.release(&cx, at, Button::Primary);
         panel.rebuild(&cx, Fades::NONE);
         panel.pose(&cx, &Clock::still(0.0));
         assert_eq!(panel.state().path.len(), depth);

@@ -2,7 +2,6 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use scene_marks::{Key, Point, Rect, ShapedText};
 use scene_style::TypeRole;
-use widget_core::frame::BodyBack;
 use widget_core::tooltip::{Of, Seen};
 
 use crate::breakdown::{facts, family, mosaic, ring_labels};
@@ -61,39 +60,12 @@ struct Hub {
     centre: Point,
     radius: f32,
     width: f32,
-    back: Option<BodyBack>,
+    drilled: bool,
 }
 
 impl Hub {
-    fn new(c: &Cx<'_, '_>, centre: Point, inner: f32) -> Self {
-        let st = &c.cx.styles.breakdown;
-        let f = &c.cx.styles.frame;
-        let radius = (inner - st.ring_lift).max(0.0);
-        let width = (inner + inner) * st.hole_fill_ratio;
-        let mut hub = Self { centre, radius, width, back: None };
-        if c.level.depth <= c.state.root || c.state.path.len() <= c.state.root {
-            return hub;
-        }
-        let (w, h) = BodyBack::size(c.cx);
-        let y = f32::midpoint(radius, 0.0);
-        let plate = if w.hypot(radius + h) <= radius + radius {
-            Rect::from_size(centre.x - f32::midpoint(w, 0.0), centre.y + y - f32::midpoint(h, 0.0), w, h)
-        } else {
-            let edge = h.min(radius * std::f32::consts::SQRT_2);
-            if edge < f.back_size {
-                return hub;
-            }
-            let half = f32::midpoint(edge, 0.0);
-            Rect::from_size(centre.x - half, centre.y - half, edge, edge)
-        };
-        let hit = Rect::new(plate.x0, plate.y0.min(centre.y - st.art_gap), plate.x1, plate.y1);
-        hub.back = Some(BodyBack { plate, hit });
-        hub
-    }
-
-    fn top(&self, height: f32, gap: f32) -> f32 {
-        let centred = self.centre.y - f32::midpoint(height, 0.0);
-        self.back.map_or(centred, |b| (centred - f32::midpoint(b.plate.height(), 0.0)).min(b.plate.y0 - gap - height))
+    fn top(&self, height: f32) -> f32 {
+        self.centre.y - f32::midpoint(height, 0.0)
     }
 
     fn fits(&self, top: f32, height: f32, width: f32) -> bool {
@@ -120,8 +92,13 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
     let detail_start = r1 + st.outer_gap;
     let boundary = f32::midpoint(r1, detail_start);
     let hover = c.hover();
-    let hub = Hub::new(c, centre, r0);
-    layout.centre_back = hub.back;
+    let hub = Hub {
+        centre,
+        radius: (r0 - st.ring_lift).max(0.0),
+        width: (r0 + r0) * st.hole_fill_ratio,
+        drilled: c.level.depth > c.state.root && c.state.path.len() > c.state.root,
+    };
+    layout.centre_back = hub.drilled.then(|| rect.centred(r0 + r0, r0 + r0));
     let inner = spans(&parts, c.level.base, START, START + TAU);
     let mut labels = Vec::new();
     let mut slices = Vec::new();
@@ -205,9 +182,9 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
         if value.measured().is_some() {
             let full = facts::figure(&value, &spec.format, false);
             let compact = facts::figure(&value, &spec.format, true);
-            let section = hub.back.and_then(|_| {
+            let section = if hub.drilled {
                 if c.level.other.is_some() { Some(level::OTHER.to_owned()) } else { c.level.parent.map(|i| level::plain_name(&c.model.rows, i)) }
-            });
+            } else { None };
             let with_unit = |s: &str| c.model.spec.0.unit.as_deref().map_or_else(|| s.to_owned(), |unit| format!("{s} {unit}"));
             let total = if let Some(label) = section {
                 hole_text(c, &hub, &with_unit(&full.drawn), Some(&with_unit(&compact.drawn)), &label, marks)
@@ -283,7 +260,7 @@ fn focus_text(c: &Cx<'_, '_>, layout: &BreakdownLayout, s: &Shown, hub: &Hub, ma
     lines.insert(title, (figure, figure_h + gap + gap, accent));
     let height = lines.iter().map(|(_, h, _)| h).sum::<f32>();
     let fits = |extra: f32| {
-        let mut y = hub.top(height + extra, gap) + extra;
+        let mut y = hub.top(height + extra) + extra;
         lines.iter().all(|(line, step, _)| {
             let top = y;
             y += step;
@@ -296,12 +273,12 @@ fn focus_text(c: &Cx<'_, '_>, layout: &BreakdownLayout, s: &Shown, hub: &Hub, ma
     let art = layout::row_art(c, s).and_then(|(art, w, h)| {
         let edge = [w + w, figure_h, w].into_iter().find(|&e| {
             let art_h = e * h / w;
-            hub.fits(hub.top(height + art_h + gap, gap), art_h, e) && fits(art_h + gap)
+            hub.fits(hub.top(height + art_h + gap), art_h, e) && fits(art_h + gap)
         })?;
         Some((art, edge, edge * h / w))
     });
     let art_room = art.as_ref().map_or(0.0, |(_, _, h)| h + gap);
-    let mut top = hub.top(height + art_room, gap);
+    let mut top = hub.top(height + art_room);
     if let Some((art, w, h)) = art {
         let rect = Rect::from_size(centre.x - f32::midpoint(w, 0.0), top, w, h);
         marks.push(Mark::Art { key: key("centre art", &s.piece), rect, art, radius: widget_core::art::flag_radius(cx) });
@@ -321,7 +298,7 @@ fn hole_text(c: &Cx<'_, '_>, hub: &Hub, figure: &str, compact: Option<&str>, nam
     let centre = hub.centre;
     let ink = Ink::of(cx);
     let fonts = [st.hole_figure_font, TypeRole::FigureLarge, TypeRole::FigureStrong, st.value_font];
-    let heading = hub.back.is_some() && compact.is_some();
+    let heading = hub.drilled && compact.is_some();
     let role = if heading { st.open_name_font } else { st.hole_name_font };
     let lines = caption(c, name, role, hub.width).unwrap_or_default();
     let step = cx.ty(role).line_height;
@@ -329,7 +306,7 @@ fn hole_text(c: &Cx<'_, '_>, hub: &Hub, figure: &str, compact: Option<&str>, nam
     let fit = |text: &str| fonts.into_iter().find_map(|font| {
         let t = cx.fit_entire(text, font, hub.radius + hub.radius)?;
         let height = t.ascent + t.descent;
-        let top = hub.top(height + labels, st.art_gap);
+        let top = hub.top(height + labels);
         let mut label_y = if heading { top } else { top + height + st.art_gap };
         let figure_y = if heading { top + labels } else { top };
         let fits = !lines.is_empty() && hub.fits(figure_y, height, t.width) && lines.iter().all(|line| {
@@ -345,7 +322,7 @@ fn hole_text(c: &Cx<'_, '_>, hub: &Hub, figure: &str, compact: Option<&str>, nam
         for font in fonts {
             if let Some(t) = cx.fit_entire(figure, font, hub.width) {
                 let h = t.ascent + t.descent;
-                let y = hub.top(h, st.art_gap);
+                let y = hub.top(h);
                 if hub.fits(y, h, t.width) {
                     marks.push(layout::text_mark(Key::of(("breakdown", "hole", "share")), centre.x - f32::midpoint(t.width, 0.0), y, h, t, ink.primary));
                     break;
@@ -390,14 +367,6 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     }
     let details = layout::details_of(c);
     let has_parts = !c.level.parts.is_empty();
-    if !has_parts && c.level.hidden.is_empty()
-        && let [super::model::Detail::Table(table)] = details.as_slice()
-        && table.note.is_none()
-    {
-        super::detail::table(c, table, content, &mut marks, Some(&mut l));
-        l.picture = marks;
-        return l;
-    }
     let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), content.height(), !has_parts);
     let upper = Rect::new(content.x0, content.y0, content.x1, (content.y1 - detail_h).max(content.y0));
     if !details.is_empty() {

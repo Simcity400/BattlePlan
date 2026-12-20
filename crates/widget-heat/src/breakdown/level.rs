@@ -225,9 +225,15 @@ pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
 }
 
 fn skips_into(m: &BreakdownModel, tree: &Tree, parent: Option<usize>) -> Option<usize> {
-    match tree.under(parent) {
-        &[only] if kind_of(&m.rows, only) == Kind::Part && (!tree.kids[only].is_empty() || parent.is_some_and(|p| lone(m, tree, p) == Some(only))) => Some(only),
-        _ => None,
+    let &[only] = tree.under(parent) else { return None };
+    // Never descend past the last named amount. It has no children to
+    // reconcile, and would otherwise turn into an unaccounted remainder.
+    if tree.kids[only].is_empty() && !has_detail(m, only) {
+        return None;
+    }
+    match parent {
+        Some(p) => lone(m, tree, p),
+        None => (kind_of(&m.rows, only) == Kind::Part && !tree.kids[only].is_empty() && value_of(&m.rows, only) == m.spec.0.whole).then_some(only),
     }
 }
 

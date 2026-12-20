@@ -112,7 +112,7 @@ pub struct BreakdownLayout {
     pub anchors: HashMap<Piece, Rect>,
     pub dial: Option<Rect>,
     pub centre_total: Option<Rect>,
-    pub centre_back: Option<widget_core::frame::BodyBack>,
+    pub centre_back: Option<Rect>,
     pub(super) centre_seen: Option<(Piece, widget_core::tooltip::Seen)>,
     pub drilled: Option<Drilled>,
     pub fresh: bool,
@@ -487,6 +487,9 @@ fn outweighs(level: &Level, model: &BreakdownModel) -> bool {
 }
 
 fn form_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
+    if let Some(detail) = super::detail::standalone(c, body) {
+        return detail;
+    }
     match c.form {
         Form::Parts => crate::breakdown::parts::layout(c, body),
         Form::Ring => crate::breakdown::ring::layout(c, body),

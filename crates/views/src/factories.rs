@@ -137,20 +137,22 @@ fn breakdown(o: &Options, state: &State, row: usize, under: Option<(Into, String
     let mut into = Vec::new();
     let mut section = "";
     for (side, group) in rows.iter().copied() {
+        let section_name = if side == FROM { "Sources" } else { "Uses" };
         if side != section {
-            b.section(side, side);
+            b.section(side, section_name);
             section = side;
         }
         let held = held(side, group);
         let split: Vec<(Arc<str>, Value)> = parts.iter().map(|part| (Arc::clone(&part.key), if held.contains(&&*part.key) { value(group, &part.key) } else { Value::Zero })).collect();
         let key: Arc<str> = Arc::from(format!("{side}/{group}"));
         b.row(&key, Who::unpainted(named(group)), value(group, BUILT)).parts(split);
-        let name: Arc<str> = Arc::from(format!("{} \u{b7} {side}", group_name(group)));
+        let name: Arc<str> = Arc::from(format!("{} {section_name}", group_name(group)));
         let view = Sibling::new(SOURCES_VIEW, &[(COUNTRY.name, table.rows()[row].key.as_str()), (GROUP.name, group), (SIDE.name, side)]);
         into.push((Arc::clone(&key), Into { ids: vec![key], name: Arc::clone(&name), title: name, view: Some(view) }));
     }
     if let Some(Cell::Text(name)) = table.column("name").map(|at| table.cell(row, at)) {
-        b.caption(name.clone(), under.as_ref().map(|(_, measured)| measured.as_str()));
+        let flag = table.column("art").and_then(|art| table.cell(row, art).art()).cloned();
+        b.caption(name.clone(), under.as_ref().map(|(_, measured)| measured.as_str())).caption_flag(flag);
     }
     let under = under.map(|(into, _)| into);
     let mut model = b.finish().map_err(crate::not_built)?;
@@ -179,7 +181,8 @@ fn ranked(bind: Bind, o: &Options, state: &State, population: &crate::Population
         let key = step.strip_prefix(widget_data::drill::COUNTRY).unwrap_or(step);
         let row = state.table.position(&RowKey::from(key)).ok_or(ABSENT).map_err(crate::not_recorded)?;
         let name = country_name(state, row);
-        return breakdown(o, state, row, Some((Into { ids: vec![Arc::clone(step)], name: Arc::clone(&name), title: name, view: None }, measured(o, state, row))), hour);
+        let into = Into { ids: vec![Arc::clone(step)], name, title: Arc::from("Factory Breakdown"), view: None };
+        return breakdown(o, state, row, Some((into, measured(o, state, row))), hour);
     }
     let crate::Population { refused, unplaced, breakdown } = population.clone();
     let bind = crate::common::followed(bind, o, beside);

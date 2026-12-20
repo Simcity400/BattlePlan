@@ -682,7 +682,10 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn owned(&mut self, target: T, reach: Reach, draw: impl FnOnce(&mut Self)) -> Key {
-        let target = Target::Body(target);
+        self.owned_target(Target::Body(target), reach, draw)
+    }
+
+    pub fn owned_target(&mut self, target: Target<T>, reach: Reach, draw: impl FnOnce(&mut Self)) -> Key {
         let key = hit_key(&target);
         let before = self.b.own(Some((key, reach)));
         draw(self);

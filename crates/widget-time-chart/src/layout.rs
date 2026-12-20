@@ -1460,7 +1460,13 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let target = positive((axis.lo as f32, axis.hi as f32));
     let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((scale.y(a as f32), scale.y(b as f32))));
-    let domain = Domain { key: stacked.domain(), target, data: Tween::new(as32(data), as32(data_next.or(data))) };
+    // An annual total and one year's monthly readings have different scales.
+    // Keep the axis follower during playback within a level, never across it.
+    let key = match columns {
+        months::Columns::Year(year) => AxisKey(stacked.domain().0.child(year)),
+        _ => stacked.domain(),
+    };
+    let domain = Domain { key, target, data: Tween::new(as32(data), as32(data_next.or(data))) };
     let reach = span.max(window_next.1 - window_next.0).max(1.0) as u64;
     let grain = u64::from(BLOCK_HOURS).max(reach.next_power_of_two());
     let x_origin = ((window.0.max(0.0) as u64) / grain * grain) as f32;

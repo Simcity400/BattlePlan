@@ -6544,11 +6544,11 @@ body: picture
   button: Expand Factories
   button: Configure Factories
   list: Zedland @24
-  label: From @24
+  label: Sources @24
   list-item: Mill = 7, Own 7, Available 0 @24
   list-item: Arms Works = 6, Own 6, Available 0 @24
   list-item: Slipway = 2, Own 2, Available 0 @24
-  label: Used @24
+  label: Uses @24
   list-item: Mill = 7, Own 0, Available 7 @24
   button: Own = Shown
   button: Available = Shown
@@ -6563,11 +6563,11 @@ body: picture
   button: Expand Factories
   button: Configure Factories
   list: Zedland @48
-  label: From @48
+  label: Sources @48
   list-item: Arms Works = 7, Own 7, Available 0 @48
   list-item: Mill = 7, Own 7, Available 0 @48
   list-item: Slipway = 2, Own 2, Available 0 @48
-  label: Used @48
+  label: Uses @48
   list-item: Arms Works = 7, Own 0, Available 7 @48
   button: Own = Shown
   button: Available = Shown
@@ -6582,11 +6582,11 @@ body: picture
   button: Expand Factories
   button: Configure Factories
   list: Zedland @24
-  label: From @24
+  label: Sources @24
   list-item: Mill = 7, Own 7, Available 0 @24
   list-item: Arms Works = 6, Own 6, Available 0 @24
   list-item: Slipway = 2, Own 2, Available 0 @24
-  label: Used @24
+  label: Uses @24
   list-item: Mill = 7, Own 0, Available 7 @24
   list-item: Arms Works = 6, Own 0, Available 6 @24
   list-item: Slipway = 2, Own 0, Available 2 @24
@@ -6603,11 +6603,11 @@ body: picture
   button: Expand Factories
   button: Configure Factories
   list: Zedland @48
-  label: From @48
+  label: Sources @48
   list-item: Arms Works = 7, Own 7, Available 0 @48
   list-item: Mill = 7, Own 7, Available 0 @48
   list-item: Slipway = 2, Own 2, Available 0 @48
-  label: Used @48
+  label: Uses @48
   list-item: Arms Works = 7, Own 0, Available 7 @48
   list-item: Mill = 7, Own 0, Available 7 @48
   list-item: Slipway = 2, Own 0, Available 2 @48
@@ -6624,11 +6624,11 @@ body: picture
   button: Restore Factories
   button: Configure Factories
   list: Zedland @24
-  label: From @24
+  label: Sources @24
   list-item: Mill = 7, Own 7, Available 0 @24
   list-item: Arms Works = 6, Own 6, Available 0 @24
   list-item: Slipway = 2, Own 2, Available 0 @24
-  label: Used @24
+  label: Uses @24
   list-item: Mill = 7, Own 0, Available 7 @24
   list-item: Arms Works = 6, Own 0, Available 6 @24
   list-item: Slipway = 2, Own 0, Available 2 @24
@@ -6645,11 +6645,11 @@ body: picture
   button: Restore Factories
   button: Configure Factories
   list: Zedland @48
-  label: From @48
+  label: Sources @48
   list-item: Arms Works = 7, Own 7, Available 0 @48
   list-item: Mill = 7, Own 7, Available 0 @48
   list-item: Slipway = 2, Own 2, Available 0 @48
-  label: Used @48
+  label: Uses @48
   list-item: Arms Works = 7, Own 0, Available 7 @48
   list-item: Mill = 7, Own 0, Available 7 @48
   list-item: Slipway = 2, Own 0, Available 2 @48
@@ -14243,9 +14243,8 @@ body: picture
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
-  label: Bexmark
   list: Territory @24
-  list-item: Not Accounted For = 2 100% @24
+  list-item: Bexmark · Region Not Recorded = 2 States @24
 ## territory/share | least | last
 title: Territory
 body: picture
@@ -14256,9 +14255,8 @@ body: picture
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
-  label: Bexmark
   list: Territory @48
-  list-item: Not Accounted For = 2 100% @48
+  list-item: Bexmark · Region Not Recorded = 2 States @48
 ## territory/share | normal | middle
 title: Territory
 body: picture
@@ -14271,9 +14269,8 @@ body: picture
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
-  label: Bexmark
   list: Territory @24
-  list-item: Not Accounted For = 2 100% @24
+  list-item: Bexmark · Region Not Recorded = 2 States @24
 ## territory/share | normal | last
 title: Territory
 body: picture
@@ -14286,9 +14283,8 @@ body: picture
   button: Expand Territory
   button: Configure Territory
   label: Total = Total 2 States
-  label: Bexmark
   list: Territory @48
-  list-item: Not Accounted For = 2 100% @48
+  list-item: Bexmark · Region Not Recorded = 2 States @48
 ## territory/share | expanded | middle
 title: Territory
 body: picture
@@ -14301,9 +14297,8 @@ body: picture
   button: Restore Territory
   button: Configure Territory
   label: Total = Total 2 States
-  label: Bexmark
   list: Territory @24
-  list-item: Not Accounted For = 2 100% @24
+  list-item: Bexmark · Region Not Recorded = 2 States @24
 ## territory/share | expanded | last
 title: Territory
 body: picture
@@ -14316,9 +14311,8 @@ body: picture
   button: Restore Territory
   button: Configure Territory
   label: Total = Total 2 States
-  label: Bexmark
   list: Territory @48
-  list-item: Not Accounted For = 2 100% @48
+  list-item: Bexmark · Region Not Recorded = 2 States @48
 ## trade-flows/flow | least | middle
 title: Trade Flows
 body: picture
