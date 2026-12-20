@@ -586,6 +586,7 @@ struct Project {
     repair: Option<Value>,
     build: Option<Value>,
     started: i32,
+    born: i32,
     id: u64,
     cells: Vec<DetailCell>,
 }
@@ -639,6 +640,7 @@ fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> Result<Vec<Project>, S
                 repair: matches!(work, log::REPAIR_WORK | log::BOTH_WORK).then(|| project_figure(&cells[log::REPAIR_OUTPUT])),
                 build: matches!(work, log::NEW_WORK | log::BOTH_WORK).then(|| project_figure(&cells[log::CONSTRUCTION_OUTPUT])),
                 started,
+                born: o.born,
                 id: o.id,
                 cells: vec![
                     DetailCell::Text(project_text(&cells[log::PLACE])),
@@ -672,7 +674,7 @@ fn projects_detail(listed: &Result<Vec<Project>, String>, building: &str, repair
     let mut rows: Vec<_> = projects.into_iter().map(|(p, amount)| {
         let mut cells = p.cells.clone();
         cells.insert(1, DetailCell::Amount(amount.clone()));
-        DetailRow { key: RowKey::new(p.id.to_string()), cells }
+        DetailRow { key: RowKey::new(format!("{}-{}", p.born, p.id)), cells }
     }).collect();
     let mut columns: Vec<_> = ["Place", "IC", "Levels", "Factories", "Status", "Started"].into_iter().map(|head| DetailColumn { head: head.into(), unit: None }).collect();
     if rows.iter().all(|r| matches!(r.cells.get(3), Some(DetailCell::Figure(v)) if v.is_absent())) {

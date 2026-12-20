@@ -650,6 +650,15 @@ fn expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_dr
         assert!(Breakdown::tooltip(&model, &projects, first, None).is_none());
         let narrow = Breakdown::layout(&model, None, &state, scene_marks::Rect::from_size(0.0, 0.0, 160.0, 200.0), &cx, None);
         assert!(Breakdown::tooltip(&model, &narrow, first, None).is_some());
+        let home = Input::Key { nav: Nav::Home, mods: Default::default(), time_ms: 0 };
+        let (focused, _) = Breakdown::reduce(&model, &narrow, &state, &home, &cx);
+        assert_eq!(Breakdown::pointed(&model, &focused, &narrow).as_ref(), Some(first));
+        let second = narrow.entries[1].piece.clone();
+        let rect = narrow.anchor(&second);
+        let over = widget_core::Hit { target: second.clone(), rect, local: rect.centre() };
+        let moved = Input::Move { at: rect.centre(), over: Some(over) };
+        let (pointed, _) = Breakdown::reduce(&model, &narrow, &focused, &moved, &cx);
+        assert_eq!(Breakdown::pointed(&model, &pointed, &narrow), Some(second));
         let end = Input::Key { nav: Nav::End, mods: Default::default(), time_ms: 0 };
         let (mut state, _) = Breakdown::reduce(&model, &projects, &state, &end, &cx);
         state.list.scroll.snap();

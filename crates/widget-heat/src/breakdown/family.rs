@@ -100,7 +100,7 @@ impl Family for Breakdown {
             return (back(state), Vec::new());
         }
         let (mut list, events) = state.list.reduce(input, &layout.rows(), &ListRules::of(cx));
-        if layout.dial.is_some() && matches!(input, Input::Move { .. }) {
+        if layout.form == Form::Ring && matches!(input, Input::Move { .. }) {
             list.keyboard = false;
         }
         let mut next = BreakdownState { list, ..state.clone() };
