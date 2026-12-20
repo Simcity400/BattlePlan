@@ -432,7 +432,7 @@ mod tests {
     }
     #[test]
     fn an_observed_registry_without_a_table_reads_references_between_quiet_tokens() {
-        let registry = collector_certificates::watch_registry::WatchRegistry::new();
+        let registry = collector_hooks::watch_registry::WatchRegistry::new();
         registry.set_enabled(true);
         let mut store = Store::default();
         store.begin(3, true);
@@ -524,7 +524,7 @@ mod tests {
                 }
             }
         }
-        let registry = collector_certificates::watch_registry::WatchRegistry::new();
+        let registry = collector_hooks::watch_registry::WatchRegistry::new();
         registry.offer(8);
         registry.boundary(false);
         registry.set_enabled(true);

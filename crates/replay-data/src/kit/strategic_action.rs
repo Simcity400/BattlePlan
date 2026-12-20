@@ -1,7 +1,7 @@
 use super::*;
 use crate::kit::value::value_struct;
 
-pub use game_base::strategic_action::{
+pub use game_values::strategic_action::{
     StrategicAction, StrategicActionFailure, StrategicRedeploymentInputs,
 };
 

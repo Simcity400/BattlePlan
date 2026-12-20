@@ -22,7 +22,6 @@ pub use crate::land::naval_trees;
 pub use crate::weather::temperature;
 pub mod country_flags;
 pub mod format;
-pub mod identity;
 pub mod intel_estimates;
 #[doc(hidden)]
 pub mod measurement;

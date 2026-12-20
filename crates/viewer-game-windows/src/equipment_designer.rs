@@ -5312,20 +5312,20 @@ fn apply_edit(data: &mut EquipmentDesignData, editing: &Editing, design: &Design
     if data.kind.is_modular() {
         let definition = &VariantDefinitionRow { classifier_flags: data.category_mask, ..definition.clone() };
         let mut edited = state.clone();
-        edited.stat_cache = stats.iter().enumerate().map(|(index, &value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect();
+        edited.stat_cache = stats.iter().enumerate().map(|(index, &value)| game_values::equipment::VariantStatEntry { index: index as u32, value }).collect();
         edited.mission_stats = composed
             .missions
             .iter()
-            .map(|group| game_base::equipment::VariantMissionStats {
+            .map(|group| game_values::equipment::VariantMissionStats {
                 mask: group.mask,
-                stats: group.stats.iter().map(|&(index, value)| game_base::equipment::VariantStatEntry { index: index as u32, value }).collect(),
+                stats: group.stats.iter().map(|&(index, value)| game_values::equipment::VariantStatEntry { index: index as u32, value }).collect(),
             })
             .collect();
         data.mission_deltas = adjusters::mission_deltas(&edited);
         edited.module_mission_exclusions = composed
             .excluded
             .iter()
-            .map(|(module, mask)| game_base::equipment::VariantModuleMissionExclusion { module_token: token(module).unwrap_or(0), mask: *mask })
+            .map(|(module, mask)| game_values::equipment::VariantModuleMissionExclusion { module_token: token(module).unwrap_or(0), mask: *mask })
             .collect();
         let rows: Vec<VariantModuleRow> = modules
             .iter()

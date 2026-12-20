@@ -18,9 +18,7 @@ engine-allocation = { workspace = true, features = ["zstd"] }
 engine-native.workspace = true
 engine-research.workspace = true
 replay-data.workspace = true
-serde = { workspace = true, features = ["derive"] }
 collector-primitives.workspace = true
-collector-status.workspace = true
 
 [dev-dependencies]
 collector-test-support.workspace = true

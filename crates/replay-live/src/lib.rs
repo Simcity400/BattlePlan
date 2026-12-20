@@ -1,5 +1,6 @@
 use replay_recording::records::{CaptureStop, Cursor, Records, RecoveryNote};
-use replay_data::{BranchId, Hour, codec::{Decoder, invalid}, format::FormatVersion, identity::{Identity, IdentityCodec, SessionStart}, rows::TableId, scope::CaptureMode};
+use replay_data::{BranchId, Hour, codec::{Decoder, invalid}, format::FormatVersion, rows::TableId, scope::CaptureMode};
+use replay_recording::identity::{Identity, IdentityCodec, SessionStart};
 use replay_recording::branches::{BranchReason, BranchStart, Gap};
 use replay_journal::columnar_journal::{Record, Sections, Source, Witness};
 use replay_journal::capture::{Capture, Stop};
@@ -499,7 +500,7 @@ pub struct LiveWriter {
     spent: Spent,
     saved: Option<Revision>,
     defined: bool,
-    defined_with: Option<(recording_facts::FactSlice, Option<replay_data::identity::Loaded>)>,
+    defined_with: Option<(recording_facts::FactSlice, Option<replay_recording::identity::Loaded>)>,
     stale_forms: bool,
     pack: Option<recording_facts::FactSlice>,
     kept: Option<Revision>,

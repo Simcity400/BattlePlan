@@ -1387,13 +1387,13 @@ impl Store {
         kind: u8,
         owner: u64,
         ordinal: u32,
-        values: Vec<game_base::modifier_breakdown::SourceValue>,
+        values: Vec<game_values::modifier_breakdown::SourceValue>,
     ) -> Result<(), &'static str> {
         self.rows.insert(Arc::new(DivisionPanelSourceRow {
             kind,
             owner,
             ordinal,
-            node: Some(game_base::modifier_breakdown::SourceNode {
+            node: Some(game_values::modifier_breakdown::SourceNode {
                 children: 0,
                 name: Vec::new(),
                 values,
@@ -1402,7 +1402,7 @@ impl Store {
         }))
     }
     fn terrain_operand(&mut self, owner: u64, ordinal: u32, raw: i64) -> Result<(), &'static str> {
-        let value = game_base::modifier_breakdown::SourceValue { key: 0, raw };
+        let value = game_values::modifier_breakdown::SourceValue { key: 0, raw };
         if self.rows.get(key(3, owner, ordinal)).is_some_and(|row| {
             row.reason.is_empty()
                 && row.node.as_ref().is_some_and(|node| {
@@ -1716,7 +1716,7 @@ impl Store {
                             5,
                             seed.division,
                             ordinal,
-                            vec![game_base::modifier_breakdown::SourceValue {
+                            vec![game_values::modifier_breakdown::SourceValue {
                                 key: 0,
                                 raw: *handle as i64,
                             }],
@@ -1841,7 +1841,7 @@ impl Store {
                 }?;
                 engine_allocation::reserve(&mut values, 1)
                     .map_err(|_| "state attrition allocation failed")?;
-                values.push(game_base::modifier_breakdown::SourceValue { key, raw });
+                values.push(game_values::modifier_breakdown::SourceValue { key, raw });
             }
             self.operand(4, owner, 0, values)
         })();

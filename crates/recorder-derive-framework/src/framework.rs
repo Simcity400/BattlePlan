@@ -11,9 +11,9 @@ use replay_columnar::{
     },
 };
 use replay_data::{
-    identity::Identity,
     rows::{Fields, LOGS, TableId, column},
 };
+use replay_identity::Identity;
 use std::{
     collections::{BTreeMap, HashMap},
     io,

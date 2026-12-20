@@ -60,7 +60,6 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 unheld.workspace = true
 viewer-window-host.workspace = true
-viewer-playback.workspace = true
 views.workspace = true
 wgpu = "30.0.1"
 widget-core.workspace = true

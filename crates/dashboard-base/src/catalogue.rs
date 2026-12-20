@@ -38,8 +38,8 @@ fn assembled(
 
 pub fn installed<'a>(
     content: Arc<ResolvedContent>,
-    recording: &replay_data::identity::Identity,
-    sessions: impl IntoIterator<Item = &'a replay_data::identity::Identity>,
+    recording: &replay_recording::identity::Identity,
+    sessions: impl IntoIterator<Item = &'a replay_recording::identity::Identity>,
     options: &ContentOptions,
 ) -> io::Result<Catalogue> {
     let mut verification = Vec::new();
@@ -54,8 +54,8 @@ pub fn installed<'a>(
 
 pub fn installed_art<'a>(
     content: Arc<ResolvedContent>,
-    recording: &replay_data::identity::Identity,
-    sessions: impl IntoIterator<Item = &'a replay_data::identity::Identity>,
+    recording: &replay_recording::identity::Identity,
+    sessions: impl IntoIterator<Item = &'a replay_recording::identity::Identity>,
     options: &ContentOptions,
 ) -> io::Result<Catalogue> {
     let mut verification = Vec::new();

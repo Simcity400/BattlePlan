@@ -16,7 +16,7 @@ army_stat_changes = ["collector-observers/army_stat_changes"]
 attack_witness = ["collector-observers/attack_witness"]
 acquisition_profile = ["engine-native/acquisition_profile", "collector-memory/acquisition_profile"]
 province_unit_changes = []
-test-support = ["collector-certificates/test-support", "collector-extended-support/test-support", "collector-hooks/test-support", "collector-memory/test-support", "collector-orders/test-support", "collector-primitives/test-support", "collector-timing/test-support", "dep:engine-native-air", "engine-native-air/layout-fixtures", "dep:collector-test-support", "engine-native/layout-fixtures"]
+test-support = ["collector-extended-support/test-support", "collector-hooks/test-support", "collector-memory/test-support", "collector-orders/test-support", "collector-primitives/test-support", "collector-timing/test-support", "dep:engine-native-air", "engine-native-air/layout-fixtures", "dep:collector-test-support", "engine-native/layout-fixtures"]
 
 [dependencies]
 engine-native-intelligence.workspace = true
@@ -28,9 +28,8 @@ engine-deployment.workspace = true
 engine-land-inputs.workspace = true
 engine-native-politics.workspace = true
 foldhash = "0.2"
-game-base.workspace = true
+game-values.workspace = true
 collector-test-support = { workspace = true, optional = true }
-collector-certificates.workspace = true
 collector-combat.workspace = true
 collector-extended-support.workspace = true
 collector-hooks.workspace = true
@@ -63,7 +62,6 @@ engine-native-air = { workspace = true, features = ["test-support"] }
 engine-native-politics = { workspace = true, features = ["test-support"] }
 engine-native-intelligence = { workspace = true, features = ["test-support"] }
 replay-capture-spool.workspace = true
-collector-certificates = { workspace = true, features = ["test-support"] }
 collector-combat = { workspace = true, features = ["test-support"] }
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }

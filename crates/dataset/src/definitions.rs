@@ -540,8 +540,8 @@ pub fn game_start_hour(text: &str) -> Option<i32> {
         4 => number(3),
         _ => None,
     }?;
-    let date = game_base::calendar::GameDate { year: i32::try_from(number(0)?).ok()?, month: u8::try_from(number(1)?).ok()?, day: u8::try_from(number(2)?).ok()?, hour: u8::try_from(hour).ok()? };
-    game_base::calendar::engine_hour(date)
+    let date = game_values::calendar::GameDate { year: i32::try_from(number(0)?).ok()?, month: u8::try_from(number(1)?).ok()?, day: u8::try_from(number(2)?).ok()?, hour: u8::try_from(hour).ok()? };
+    game_values::calendar::engine_hour(date)
 }
 
 pub trait DefinitionSource: Send + Sync {

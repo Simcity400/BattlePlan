@@ -70,8 +70,8 @@ pub(crate) fn raise_for_countries(core: &mut [usize; 12], slots: usize) {
         collector_primitives::country_slots::raise(&mut core[index], rows);
     }
 }
-pub const SAMPLE_BOUNDARY: replay_data::identity::SampleBoundary =
-    replay_data::identity::SampleBoundary::AfterHourlyUpdate;
+pub const SAMPLE_BOUNDARY: replay_identity::SampleBoundary =
+    replay_identity::SampleBoundary::AfterHourlyUpdate;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placement {
@@ -955,7 +955,7 @@ pub struct Shared {
     pub(crate) refresh_next: AtomicBool,
     pub(crate) forget_families: std::sync::atomic::AtomicU32,
     pub(crate) lexical_max: AtomicI32,
-    pub(crate) fixed_layout: OnceLock<engine_fixed_layout::fixed_layout::Report>,
+    pub(crate) fixed_layout: OnceLock<engine_native::fixed_layout::Report>,
     pub(crate) fixed_layout_buffer: UnsafeCell<Vec<u8>>,
     pub(crate) modifier_table: [AtomicU64; 2],
     pub(crate) division_mark: AtomicU64,
@@ -1253,7 +1253,7 @@ impl Shared {
         frequency: u64,
         sizing: &crate::country_scale::Sizing,
     ) -> std::io::Result<Self> {
-        let fixed_layout_bytes = engine_fixed_layout::fixed_layout::longest_name();
+        let fixed_layout_bytes = engine_native::fixed_layout::longest_name();
         // SAFETY: The caller excludes competing observer boundaries, capture and detach.
         unsafe { Self::allocate(base, trampoline, frequency, sizing, fixed_layout_bytes) }
     }
@@ -3430,7 +3430,7 @@ unsafe fn acquire_with_memory(shared: &Shared, dispatch: Dispatch<'_>, memory: i
                     Some(report) => Ok(*report),
                     None => {
                         let buffer = unsafe { &mut *shared.fixed_layout_buffer.get() };
-                        let checked = engine_fixed_layout::fixed_layout::check(
+                        let checked = engine_native::fixed_layout::check(
                             &memory,
                             shared.base,
                             buffer,

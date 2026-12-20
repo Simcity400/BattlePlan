@@ -6,7 +6,7 @@ use dashboard_base::test_fixtures::{NamedCountry, named_frame};
 use serde_json::{Value, json};
 use replay_capture_spool::spool::Record;
 use replay_data::cadence::is_refresh;
-use replay_data::identity::Verification;
+use replay_recording::identity::Verification;
 use replay_data::rows::{
     AirSortieModifierMetadataRow, ArmyIconInputRow, CampaignRow, ClockRow, CountryCounterInputRow, CountryVisibilityRow, DivisionMovementRow, DivisionPanelStatsRow, DivisionRow, DivisionStatusRow, DivisionTemplateIconRow, DivisionTemplateRow,
     FleetCounterInputRow, FleetRow, LandCombatDetailsRow, LandCombatRow, LandCombatSideRow, LandUnitOrderRow, LexicalTokenRow, LocalPlayerRow, MapEventFamily, MapEventFamilyHealth, MapEventsRow, PacketHour,

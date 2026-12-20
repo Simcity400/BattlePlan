@@ -806,8 +806,8 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    fn session(id: u64) -> replay_data::identity::SessionStart {
-        use replay_data::identity::{
+    fn session(id: u64) -> replay_recording::identity::SessionStart {
+        use replay_recording::identity::{
             CaptureMode, Identity, SampleBoundary, SessionStart, Verification,
         };
         SessionStart {

@@ -25,7 +25,7 @@ recorder-derive-land.workspace = true
 recorder-derive-naval.workspace = true
 recorder-derive-politics.workspace = true
 recorder-derive-world.workspace = true
-replay-data.workspace = true
+replay-identity.workspace = true
 
 [lints]
 workspace = true

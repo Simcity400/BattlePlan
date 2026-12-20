@@ -1,3 +1,4 @@
+use content_reader_key_names::key_name_products::shared_key_names;
 use content_reader_politics::faction_templates::FactionTemplateProducts as _;
 
 use crate::scripted_text::EffectDescriberFactory;
@@ -711,7 +712,7 @@ impl Catalogue {
 
     pub fn event_index(&self) -> &content_reader_events::events::LazyEvents {
         self.events.get_or_init(|| {
-            content_reader_events::events::LazyEvents::from_content(Arc::clone(&self.content), content_reader_key_names::key_name_products::shared_key_names)
+            content_reader_events::events::LazyEvents::from_content(Arc::clone(&self.content), |layers| shared_key_names(layers, content_reader_defines::defines::read))
         })
     }
 

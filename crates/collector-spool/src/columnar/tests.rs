@@ -17,10 +17,10 @@ fn row() -> RowFrame<'static> {
     }
 }
 use replay_data::{
-    identity::{CaptureMode, Identity, SampleBoundary, Verification},
     rows::{CountryRow, TABLE_COUNT, TableId, TableRows},
     scope,
 };
+use replay_recording::identity::{CaptureMode, Identity, SampleBoundary, Verification};
 use replay_frame::frame::{Metrics, TableInput, TableView};
 
 struct Every;

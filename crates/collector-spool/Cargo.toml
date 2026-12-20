@@ -116,7 +116,6 @@ collector-status.workspace = true
 collector-workers.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
-engine-fixed-layout.workspace = true
 engine-native.workspace = true
 engine-sites.workspace = true
 engine-stability.workspace = true

@@ -37,6 +37,7 @@ dashboard-core.workspace = true
 dashboard-text.workspace = true
 engine-executable.workspace = true
 game-base.workspace = true
+game-values.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 stacker.workspace = true

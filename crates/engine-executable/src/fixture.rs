@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use engine_executable::availability::{Verified, Withheld};
-use engine_executable::build::ExecutableIdentity;
-use engine_executable::executable_tables::{
+pub const DEFAULT_EXECUTABLE: &[u8] = b"synthetic executable";
+
+use crate::availability::{Verified, Withheld};
+use crate::build::ExecutableIdentity;
+use crate::executable_tables::{
     self, Tables,
     auxiliary::{AIR_GRAPH_DISPLAYS, AuxiliaryTables},
     commands::{Kind, Target, Token},
@@ -50,7 +52,7 @@ pub struct Executable {
     keywords: BTreeMap<u32, &'static str>,
     modifiers: Vec<&'static str>,
     pinned: bool,
-    unproven: Vec<engine_executable::fixed_tokens::FixedToken>,
+    unproven: Vec<crate::fixed_tokens::FixedToken>,
     registries: RegistryTables,
     auxiliary: AuxiliaryTables,
     variables: VariableTables,
@@ -72,7 +74,7 @@ fn leak(text: &str) -> &'static str {
 impl Executable {
     pub fn empty() -> Self {
         Self {
-            identity: ExecutableIdentity::of(crate::DEFAULT_EXECUTABLE),
+            identity: ExecutableIdentity::of(DEFAULT_EXECUTABLE),
             version: "synthetic".to_owned(),
             keywords: BTreeMap::new(),
             modifiers: Vec::new(),
@@ -126,14 +128,14 @@ impl Executable {
         self
     }
 
-    pub fn fixed_layout(tokens: &[engine_executable::fixed_tokens::FixedToken]) -> Self {
+    pub fn fixed_layout(tokens: &[crate::fixed_tokens::FixedToken]) -> Self {
         tokens
             .iter()
             .fold(Self::empty(), |game, token| {
                 game.keyword(token.id(), &format!("synthetic_token_{}", token.id()))
             })
             .modifiers(
-                (0..engine_executable::build::FIXED_MODIFIER_GAP)
+                (0..crate::build::FIXED_MODIFIER_GAP)
                     .map(|index| format!("synthetic_modifier_{index}")),
             )
             .pinned()
@@ -200,7 +202,7 @@ impl Executable {
     }
 
     pub fn pinned_modifiers(mut self, names: impl IntoIterator<Item = (u32, &'static str)>) -> Self {
-        let count = engine_executable::build::FIXED_MODIFIER_GAP as usize;
+        let count = crate::build::FIXED_MODIFIER_GAP as usize;
         self.modifiers.extend(
             (self.modifiers.len()..count).map(|index| leak(&format!("synthetic_modifier_{index}"))),
         );
@@ -215,7 +217,7 @@ impl Executable {
         self
     }
 
-    pub fn unproven(mut self, token: engine_executable::fixed_tokens::FixedToken) -> Self {
+    pub fn unproven(mut self, token: crate::fixed_tokens::FixedToken) -> Self {
         self.unproven.push(token);
         self
     }

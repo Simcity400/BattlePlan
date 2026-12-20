@@ -53,7 +53,7 @@ SPEC = importlib.util.spec_from_file_location("check_label_case", Path(__file__)
 LABELS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(LABELS)
 
-SCANNED = ("crates/app-ui/src", "crates/app-base/src", "crates/app-content/src", "crates/app-kit/src", "crates/app-render/src/map.rs", "crates/chrome-controls/src", "crates/viewer/src/app/hud.rs")
+SCANNED = ("crates/app-ui/src", "crates/app-shell/src/card_rows.rs", "crates/app-base/src", "crates/app-content/src", "crates/app-kit/src", "crates/app-render/src/map.rs", "crates/chrome-controls/src", "crates/viewer/src/app/hud.rs")
 SINKS = {
     (".", "text"): (0,),
     (".", "label"): (0,),

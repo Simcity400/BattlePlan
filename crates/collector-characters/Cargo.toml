@@ -25,7 +25,6 @@ engine-native-memory.workspace = true
 engine-native-politics.workspace = true
 engine-native-intelligence.workspace = true
 collector-test-support = { workspace = true, optional = true }
-collector-certificates.workspace = true
 collector-extended-support.workspace = true
 collector-hooks.workspace = true
 collector-memory.workspace = true
@@ -48,7 +47,6 @@ serde = { workspace = true, features = ["derive"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_SystemServices"] }
 
 [dev-dependencies]
-collector-certificates = { workspace = true, features = ["test-support"] }
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }

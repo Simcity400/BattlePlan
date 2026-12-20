@@ -341,6 +341,76 @@ fn ruling_party(
     Ok(Some(party))
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LocalCountry {
+    pub name: String,
+    pub tag: String,
+    pub cosmetic: String,
+    pub original_or_own: String,
+    pub group: Option<String>,
+}
+
+pub fn local_country(
+    memory: &impl Memory,
+    base: usize,
+    game_state: usize,
+) -> Result<Option<LocalCountry>, &'static str> {
+    let [played, observed] = cgame_state::local_player(memory, game_state)?;
+    let raw = if (played as i32) > 0 { played } else { observed };
+    if (raw as i32) <= 0 {
+        return Ok(None);
+    }
+    let country = Reader::new(memory, base, game_state)?.resolve(raw)?;
+    let at = |object: usize, offset: usize| {
+        object
+            .checked_add(offset)
+            .ok_or("local country address overflow")
+    };
+    let expected =
+        engine_sites::at(base, VTABLE_RVA).ok_or("local country module address overflow")?;
+    if country.pointer == 0
+        || read::<u64>(memory, country.pointer) != Some(expected as u64)
+        || read::<u32>(memory, at(country.pointer, ID)?) != Some(country.id)
+    {
+        return Err("local country identity changed");
+    }
+    let text = |address: usize| -> Result<String, &'static str> {
+        let read = <engine_native_memory::capture_text::Owned as engine_native_memory::capture_text::Value>::read(memory, address, false)?;
+        String::from_utf8(read.as_bytes().to_vec()).map_err(|_| "local country text is not UTF-8")
+    };
+    let tags = original_tag_strings(memory, game_state)?;
+    let tag_text = |index: u32| {
+        tags.element(index, STRIDE)
+            .ok_or("local country tag outside live tag strings")
+            .and_then(text)
+    };
+    let tag = tag_text(country.id)?;
+    let original = read::<i32>(memory, at(country.pointer, ORIGINAL_TAG)?)
+        .ok_or("original tag unreadable")?;
+    let original_or_own = if original > 0 { tag_text(original as u32)? } else { tag.clone() };
+    let group = match ruling_party(memory, base, country.pointer)? {
+        Some(party) => {
+            let group = read::<u64>(memory, at(party, political_party_layout::IDEOLOGY_GROUP)?)
+                .and_then(|value| usize::try_from(value).ok())
+                .ok_or("local country ideology group unreadable")?;
+            if read::<u64>(memory, group)
+                != engine_sites::at(base, engine_native_parts::cideology_group::VTABLE_RVA).map(|v| v as u64)
+            {
+                return Err("local country ideology group identity mismatch");
+            }
+            Some(text(at(group, engine_native_parts::cideology_group::TOKEN)?)?)
+        }
+        None => None,
+    };
+    Ok(Some(LocalCountry {
+        name: text(at(country.pointer, NAME)?)?,
+        tag,
+        cosmetic: text(at(country.pointer, COSMETIC_TAG)?)?,
+        original_or_own,
+        group,
+    }))
+}
+
 fn first_party_leader(
     memory: &impl Memory,
     base: usize,

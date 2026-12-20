@@ -326,7 +326,7 @@ fn tidied(model: &TimeChartModel, state: &ChartState) -> Option<ChartState> {
 
 fn years_of(model: &TimeChartModel) -> std::ops::RangeInclusive<i32> {
     let (first, last) = (model.first(), model.hour());
-    game_base::calendar::month_year(game_base::calendar::month_index(first)).0..=game_base::calendar::month_year(game_base::calendar::month_index(last)).0
+    game_values::calendar::month_year(game_values::calendar::month_index(first)).0..=game_values::calendar::month_year(game_values::calendar::month_index(last)).0
 }
 
 fn change(model: &TimeChartModel, line: Option<&RowKey>, hour: i32, forward: bool) -> Option<i32> {
@@ -336,7 +336,7 @@ fn change(model: &TimeChartModel, line: Option<&RowKey>, hour: i32, forward: boo
 
 fn activate_hour(model: &TimeChartModel, l: &ChartLayout, s: &mut ChartState, hour: i32) -> Option<Intent> {
     if l.months.as_ref().is_some_and(MonthsPlace::drills) {
-        s.drill = Some(game_base::calendar::month_year(game_base::calendar::month_index(hour)).0);
+        s.drill = Some(game_values::calendar::month_year(game_values::calendar::month_index(hour)).0);
         s.cursor = None;
         s.hover = None;
         return None;

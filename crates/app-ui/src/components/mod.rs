@@ -1,5 +1,4 @@
 pub mod calendar;
-mod card_rows;
 pub mod picker;
 
 use std::f32::consts::FRAC_PI_2;
@@ -9,7 +8,6 @@ use scene_style::{ChromeStyle, ColourRole, FamilyStyles, RadiusRole, Tokens, Typ
 use widget_core::{TipRow, TipValue, Tone, Tooltip};
 
 use crate::icons::{self, Icon};
-use card_rows::card_lines;
 
 pub use app_base::chrome_host::pixels;
 
@@ -1271,6 +1269,11 @@ fn row_card_origin(c: &ChromeStyle, x: f32, anchor: egui::Rect, body: egui::Rect
 
 fn drawn_key() -> egui::Id {
     egui::Id::new("tooltip drawn lines")
+}
+
+fn card_lines(c: &ChromeStyle, tip: &Tooltip) -> Vec<TipRow> {
+    let rows = crate::CARD_ROWS.get().expect("call app_ui::install before drawing hover cards");
+    rows(tip, c.tooltip_rows_count as usize, c.tooltip_list_count as usize)
 }
 
 pub fn card_printed(ctx: &egui::Context, c: &ChromeStyle, tip: &Tooltip) -> Vec<(String, String)> {

@@ -29,6 +29,7 @@ dashboard-text.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
 game-base.workspace = true
+game-values.workspace = true
 native-land.workspace = true
 native-politics.workspace = true
 playback-frames.workspace = true

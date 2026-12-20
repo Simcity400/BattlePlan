@@ -1,3 +1,5 @@
+pub mod on_reader;
+
 use replay_data::{BranchId, Hour, rows::TableId};
 use replay_frame::frame::DecodedFrame;
 use std::{

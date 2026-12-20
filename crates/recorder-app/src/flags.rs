@@ -1,7 +1,7 @@
 use content_reader_layers::{ResolveOptions, ResolvedLayers};
 use content_reader_gui::flags::FlagSet;
 use content_reader_image::Rgba8Image;
-use replay_data::identity::Identity;
+use replay_identity::Identity;
 use std::io;
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
@@ -60,6 +60,21 @@ pub struct FlagContent {
 impl FlagContent {
     pub fn load(identity: &Identity, options: &ResolveOptions) -> io::Result<Self> {
         let content = content_reader_layers::resolve(identity, options)?.exact()?;
+        let defines = content_reader_defines::defines::read(&content.layers)?;
+        Ok(Self {
+            cell: FlagSet::Normal.cell(&defines)?,
+            layers: content.layers,
+        })
+    }
+
+    pub fn installed(game_dir: std::path::PathBuf, user_dir: std::path::PathBuf) -> io::Result<Self> {
+        let options = content_reader_layers::content::GatherOptions {
+            game_dir,
+            user_dir,
+            cache_dir: replay_settings::recorder_settings::cache_directory(),
+            dlc_order: None,
+        };
+        let content = content_reader_layers::content::gather_cancellable(&options, std::sync::Arc::default())?;
         let defines = content_reader_defines::defines::read(&content.layers)?;
         Ok(Self {
             cell: FlagSet::Normal.cell(&defines)?,

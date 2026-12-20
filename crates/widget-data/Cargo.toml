@@ -13,7 +13,7 @@ bench = false
 
 [dependencies]
 foldhash = "0.2"
-game-base.workspace = true
+game-values.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 unheld.workspace = true

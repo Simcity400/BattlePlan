@@ -360,7 +360,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use collector_certificates::watch_registry::WatchRegistry;
+    use collector_hooks::watch_registry::WatchRegistry;
     fn no_quiet() -> Option<(u64, u64)> {
         panic!("a certified flag took the quiet token")
     }

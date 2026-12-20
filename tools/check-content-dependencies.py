@@ -14,7 +14,7 @@ ROW_READERS = {
     "content-reader-save",
     "content-reader-weather",
 }
-LEAVES = {"engine-allocation", "engine-availability", "engine-build", "engine-executable", "engine-heap", "engine-reference-values", "replay-identity"}
+LEAVES = {"engine-allocation", "engine-build", "engine-executable", "engine-heap", "engine-reference-values", "replay-identity"}
 
 
 def check(lockfile):
