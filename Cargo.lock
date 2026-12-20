@@ -2047,6 +2047,7 @@ dependencies = [
  "engine-production",
  "engine-railways",
  "engine-resources",
+ "game-fuel",
  "replay-data",
  "replay-frame",
  "replay-identity",
@@ -5243,7 +5244,7 @@ dependencies = [
  "engine-native-memory",
  "engine-native-parts",
  "engine-sites",
- "game-base",
+ "game-fuel",
  "test-unify",
 ]
 
@@ -5968,6 +5969,14 @@ version = "0.1.0"
 [[package]]
 name = "game-base"
 version = "0.1.0"
+
+[[package]]
+name = "game-fuel"
+version = "0.1.0"
+dependencies = [
+ "game-base",
+ "replay-data",
+]
 
 [[package]]
 name = "game-land"
@@ -8346,7 +8355,7 @@ name = "recorder-derive-economy"
 version = "0.1.0"
 dependencies = [
  "engine-executable",
- "game-base",
+ "game-fuel",
  "recorder-derive-framework",
  "replay-columnar",
  "replay-data",
@@ -8774,6 +8783,7 @@ version = "0.1.0"
 dependencies = [
  "content-reader-parser",
  "content-reader-save",
+ "game-fuel",
  "recorder-oracle-support",
  "replay-data",
  "replay-frame",

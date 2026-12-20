@@ -82,7 +82,7 @@ pub struct Wing {
 
 pub use engine_native::modifier_accumulator::RequestedOperand as Modifier;
 
-pub use game_base::fuel_demand::{AirInputs, Weather};
+pub use game_fuel::{AirInputs, Weather, capacity_gate, context_sums, daily_required, wing_rate, wing_rate_with_context};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Context {
@@ -109,8 +109,6 @@ fn module_at(base: usize, key: Rva) -> Result<usize, &'static str> {
 fn global<T: Raw>(memory: &impl Memory, base: usize, key: Rva) -> Result<T, &'static str> {
     read(memory, module_at(base, key)?).ok_or("fuel demand operand unreadable")
 }
-
-pub use game_base::fuel_demand::{capacity_gate, wing_rate, context_sums, wing_rate_with_context, daily_required};
 
 #[cfg(test)]
 mod tests;
