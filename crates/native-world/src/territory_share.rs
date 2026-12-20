@@ -220,7 +220,7 @@ impl Fold for TerritoryShare {
 const UNHELD_NAME: &str = "Held By No Country";
 const REST_NAME: &str = "Rest Of The World";
 const SHARE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, TOP, COUNTRIES, FOLLOW, breakdown::LABELS_ON_BAR];
-const RING_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, TOP, COUNTRIES, FOLLOW, breakdown::LABELS_ON_RING, breakdown::SHOW_LEGEND];
+const RING_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, TOP, COUNTRIES, FOLLOW, breakdown::LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN];
 const MOSAIC_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, TOP, COUNTRIES, FOLLOW, views::chart::LEGEND, views::chart::HIDDEN];
 pub const TITLE: &str = "Territory";
 pub const TERRITORY: &str = "Territory";

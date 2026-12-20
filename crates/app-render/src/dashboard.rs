@@ -1536,6 +1536,9 @@ impl Dashboard {
         if let Some(sibling) = self.drawn_by_at(at).and_then(|step| step.view) {
             return crate::catalogue::drawn(catalogue, &placed, &sibling);
         }
+        if root.is_empty() {
+            return None;
+        }
         placed.root = root;
         Some(placed)
     }

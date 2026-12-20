@@ -536,7 +536,7 @@ impl Chrome {
             _ if crate::arrange::editing(shown.app).is_some_and(|(_, panel)| matches!(panel, app_state::pages::Panel::Picker { .. })) => crate::add_widgets::search_id(),
             _ => {
                 set_archive(&self.ctx, true);
-                if !shown.app.settings().value().sidebar.shown || crate::welcome::greeting(shown.app) || size[0] as f32 / (pixels_per_point * zoom) < self.kit.c.shell_narrow_below {
+                if !shown.app.settings().value().sidebar.shown || shown.app.reviewing_folders() || size[0] as f32 / (pixels_per_point * zoom) < self.kit.c.shell_narrow_below {
                     crate::frame::input::set_sidebar_over(&self.ctx, true);
                 }
                 search_id()
@@ -1094,6 +1094,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn dismiss_archive(&mut self) {
         dismiss_archive(&self.ctx);
+    }
+
+    fn toggle_sidebar_overlay(&mut self) {
+        crate::frame::input::toggle_sidebar_overlay(&self.ctx);
     }
 
     fn find(&self, label: &str) -> Option<egui::Pos2> {
@@ -1827,7 +1831,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     let app = shown.app;
     let sidebar = app.settings().value().sidebar;
     // Use the normal overlay sidebar during setup, without changing the saved workspace preference.
-    let narrow = screen.width() < c.shell_narrow_below || crate::welcome::greeting(app);
+    let narrow = screen.width() < c.shell_narrow_below || app.reviewing_folders();
     let dragged = crate::frame::input::dragged_width(ctx);
     let factor = app.settings().value().typography.factor();
     let room = if narrow { screen.width() } else { screen.width() - c.min_content_width };

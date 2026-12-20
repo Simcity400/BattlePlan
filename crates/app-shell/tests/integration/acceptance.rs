@@ -5826,6 +5826,7 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     let steps = script([
         vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("welcome.json") })],
         vec![json!({ "press": OPEN_SIDEBAR }), frames(30), json!({ "snapshot": run.path("sidebar.json") }), json!({ "key": { "name": "Escape" } }), frames(30)],
+        vec![json!({ "key": { "name": "B", "ctrl": true } }), frames(30), json!({ "snapshot": run.path("shortcut.json") }), json!({ "key": { "name": "Escape" } }), frames(30)],
         vec![json!({ "resize": [500, 620] }), frames(4), json!({ "press": GET_STARTED }), json!("settle"), frames(40), json!({ "snapshot": run.path("narrow.json") })],
         vec![json!({ "resize": [1280, 800] }), frames(40), json!({ "snapshot": run.path("start.json") })],
         vec![app(json!({ "Open": recording })), json!("settle"), frames(2)],
@@ -5837,9 +5838,11 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
         assert!(find(&welcome, shown).is_some(), "the first view is a welcome with the folder checklist; missing {shown}: {:?}", labels(&welcome));
     }
     let sidebar = run.snapshot("sidebar.json");
+    let shortcut = run.snapshot("shortcut.json");
     for item in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY] {
         assert!(find(&welcome, item).is_none(), "the sidebar starts closed during setup");
         assert!(find(&sidebar, item).is_some(), "the top bar opens the sidebar during setup; missing {item}");
+        assert!(find(&shortcut, item).is_some(), "Ctrl+B opens the same sidebar during setup; missing {item}");
     }
     let narrow = run.snapshot("narrow.json");
     assert!(find(&narrow, OPEN_SIDEBAR).is_some(), "the sidebar stays accessible after Get started in a narrow window");

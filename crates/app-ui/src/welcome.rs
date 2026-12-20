@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use app_base::ui_types::Folder;
-use app_state::app::{App, Location};
+use app_state::app::App;
 use egui::{Layout, Sense, Stroke, Ui, Vec2};
 use scene_style::{SpaceRole, TypeRole};
 
@@ -30,10 +30,6 @@ struct Row {
     failed: bool,
 }
 
-pub(crate) fn greeting(app: &App) -> bool {
-    app.settings().value().review_folders && app.campaigns().shown().is_none() && !matches!(app.location(), Location::Settings(_))
-}
-
 pub(crate) fn settle(app: &App, acts: &mut Vec<Act>) {
     let settings = app.settings().value();
     if settings.review_folders && app.campaigns().shown().is_some() {
@@ -48,7 +44,7 @@ fn reviewed(app: &App) -> Act {
 pub(crate) fn show(ui: &mut Ui, kit: &Kit, app: &App, salt: &str, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let ctx = ui.ctx().clone();
-    let greeting = greeting(app);
+    let greeting = app.reviewing_folders();
     let id = egui::Id::new(("welcome", salt, greeting));
     let opacity = rise(&ctx, kit, id);
     let area = ui.max_rect();
