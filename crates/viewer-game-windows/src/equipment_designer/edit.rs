@@ -158,16 +158,42 @@ pub fn allowed(rule: &ModuleSlot, module_category: &[u8]) -> bool {
     rule.categories.iter().any(|category| category.eq_ignore_ascii_case(module_category))
 }
 
+fn ancestors<'a>(database: &'a Database, module: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut seen = BTreeSet::from([module]);
+    std::iter::successors(Some(module), move |at| {
+        let parent = std::str::from_utf8(&database.module_design(at)?.parent).ok()?;
+        (!parent.is_empty() && seen.insert(parent) && database.module_design(parent).is_some()).then_some(parent)
+    }).skip(1)
+}
+
 fn chain_root<'a>(database: &'a Database, module: &'a str) -> &'a str {
-    let mut at = module;
-    let mut seen = BTreeSet::new();
-    while seen.insert(at) {
-        match database.module_design(at).map(|design| design.parent.as_slice()).filter(|parent| !parent.is_empty()).and_then(|parent| std::str::from_utf8(parent).ok()) {
-            Some(parent) if database.module_design(parent).is_some() => at = parent,
-            _ => break,
+    ancestors(database, module).last().unwrap_or(module)
+}
+
+pub(super) fn upgrade_modules(data: &super::EquipmentDesignData, inputs: &super::EditInputs<'_>) -> Result<Option<String>, String> {
+    let links = super::country_links(inputs.frame, inputs.definition.creator_link)?;
+    let Some(row) = super::recorded_modules(inputs.frame, &links)? else {
+        return Err("The country's latest modules were not recorded at this hour".to_owned());
+    };
+    // RefreshModulesAndDerivedState takes the first descendant in the country's
+    // ordered newest list. Siblings in the same equipment line are not upgrades.
+    let mut upgrades = BTreeMap::new();
+    for &token in &row.newest {
+        let name = super::spell(inputs.lexical, token).ok_or_else(|| format!("Unknown module token {token}"))?.to_ascii_lowercase();
+        let module = inputs.equipment_db.module_design(&name).ok_or_else(|| format!("Unknown module {name}"))?;
+        for parent in ancestors(inputs.equipment_db, &name) {
+            upgrades.entry(parent.to_ascii_lowercase()).or_insert_with(|| (name.clone(), &module.category));
         }
     }
-    at
+    let mut edit = data.editing.edit.clone();
+    for (slot, current) in super::recorded_fit(&data.fitted_modules) {
+        let Some((name, category)) = upgrades.get(&current.to_ascii_lowercase()) else { continue };
+        let Some(rule) = super::picker::slot_rule(Some(inputs.equipment), &slot) else { continue };
+        if allowed(rule, category) {
+            edit = edit.fitting(&slot, Some(name), data.editing.recorded.get(&slot).map(String::as_str));
+        }
+    }
+    Ok((edit != data.editing.edit).then(|| edit.view()))
 }
 
 pub struct Listing {

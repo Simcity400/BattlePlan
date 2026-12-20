@@ -115,13 +115,48 @@ pub(super) fn assets(guis: &native::Guis, loc: &Localisation, data: &EquipmentDe
     }
 }
 
+fn upgrade_path(data: &EquipmentDesignData) -> &'static str {
+    if data.kind.is_modular() { "upgrade_assigned_industrial_org" } else { "change_design_team/upgrade_assigned_industrial_org" }
+}
+
+pub(super) fn configure_upgrade(
+    root: &native::Element,
+    instance: &mut super::Instance,
+    data: &EquipmentDesignData,
+    loc: &Localisation,
+    tips: &mut BTreeMap<String, super::GameWindowTooltip>,
+) {
+    let path = upgrade_path(data);
+    let Some(button) = find_direct(root, path) else { return };
+    if data.teams.is_none() || !matches!(data.mio, super::RecordedMio::Resolved(_)) {
+        hide_by_name(instance, root, path);
+        return;
+    }
+    let body = match &data.team_upgrade {
+        Ok(Some(_)) => Some("INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO"),
+        Ok(None) => Some("INDUSTRIAL_ORG_TOOLTIP_NO_UPGRADE_ALREADY_ASSIGNED_MIO"),
+        Err(_) => None,
+    };
+    if !matches!(data.team_upgrade, Ok(Some(_))) {
+        super::disable_by_name(instance, root, path);
+    }
+    tips.insert(button.path.clone(), super::GameWindowTooltip {
+        title: loc_or(loc, "INDUSTRIAL_ORG_TOOLTIP_UPGRADE_ALREADY_ASSIGNED_MIO_HEADER"),
+        body: body.map(|key| loc_or(loc, key)), detail: None, missing: data.team_upgrade.as_ref().err().cloned().into_iter().collect(),
+    });
+}
+
 pub(super) fn show(window: &mut Window<'_>, data: &EquipmentDesignData, loc: &Localisation) -> Result<bool, GameWindowError> {
     let Some(teams) = &data.teams else { return Ok(false) };
     let edit = &data.editing.edit;
     let sorted = |sort| Edit { menu: Some(Menu::Teams { sort }), ..edit.clone() }.view();
     let Some(Menu::Teams { sort }) = edit.menu else {
         if edit.menu.is_none() && edit.pick.is_none() && !edit.roles_open {
-            window.link("design_team_button", sorted(None));
+            let path = if data.kind.is_modular() { "design_team_button" } else { "change_design_team/open_roster" };
+            window.link(path, sorted(None));
+            if let Ok(Some(id)) = data.team_upgrade {
+                window.link(upgrade_path(data), Edit { team: Some(id), ..edit.clone() }.view());
+            }
         }
         return Ok(false);
     };

@@ -342,6 +342,7 @@ struct EquipmentDesignData {
     niche_frame: Option<i32>,
     mio: RecordedMio,
     teams: Option<Vec<teams::Team>>,
+    team_upgrade: Result<Option<u64>, String>,
     module_slots: Vec<(String, String)>,
     fitted_modules: RecordedModules,
     mission_deltas: BTreeMap<u32, BTreeMap<usize, i64>>,
@@ -1092,10 +1093,9 @@ fn fingerprint_frame(data: &EquipmentDesignData, visuals: &impl std::hash::Hash)
 
 pub const SUBJECT: &str = "design:";
 
-const EDITING_CONTROLS: [&str; 11] = [
+const EDITING_CONTROLS: [&str; 10] = [
     "save_to_file_button",
     "historical_design_button",
-    "upgrade_assigned_industrial_org",
     "toggle_comparison_button",
     "select_model_button",
     "import_preset_button",
@@ -1349,7 +1349,7 @@ fn made(
         data.restricted = production_cost_cap(&frame, lexical, definition);
     }
     data.experience = Some(country_experience(&frame, definition.creator_link, edit::Experience::of(definition.classifier_flags)));
-    if kind.is_modular() && let Some(state) = design_state
+    if let Some(state) = design_state
         && dlc_mask.as_ref().is_ok_and(|mask| mask & engine_executable::native_values::dlc_feature::ARMS_AGAINST_TYRANNY != 0) {
         let facts = CompanyFacts { frame: &frame, lexical, layers, database: &equipment_db, equipment_key: &equipment_key };
         data.teams = Some(if needs_teams {
@@ -1370,26 +1370,30 @@ fn made(
         }
     }
     let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
-    let (upgradeable, company) = if matches!(kind, DesignerKind::Upgrade(_)) {
-        let upgradeable = raisable(&data, &equipment_db, &researched_technologies(&frame, definition));
-        let company = if matches!(upgradeable, Ok(true)) {
-            Ok(false)
-        } else {
-            let facts = CompanyFacts { frame: &frame, lexical, layers, database: &equipment_db, equipment_key: &equipment_key };
-            company_would_change(&facts, design_state, |reference, visible, available| {
-                let scripted = super::industrial_organisation::cached_scripted_content(layers, content, language)?;
-                let localisation = Localisation::default();
-                let text = dashboard_text::scripted_text::ScriptedText::new(&*frame, &localisation, &scripted, 0);
-                let world = text.trigger_world()?;
-                dashboard_text::triggers::Evaluator::new(world, None)
-                    .organisation_conditions(reference, &[(dashboard_text::triggers::OrganisationCondition::Visible, visible), (dashboard_text::triggers::OrganisationCondition::Available, available)])
-                    .map_err(|why| format!("whether the design's company is visible and available ({})", String::from(why)))
-            })
-        };
-        (upgradeable, company)
+    let upgradeable = if matches!(kind, DesignerKind::Upgrade(_)) {
+        raisable(&data, &equipment_db, &researched_technologies(&frame, definition))
     } else {
-        (Ok(false), Ok(false))
+        Ok(false)
     };
+    let company = if edit.team.is_some() {
+        Ok(true)
+    } else if data.teams.is_some() || (!kind.is_modular() && !matches!(upgradeable, Ok(true))) {
+        let facts = CompanyFacts { frame: &frame, lexical, layers, database: &equipment_db, equipment_key: &equipment_key };
+        company_would_change(&facts, design_state, |reference, visible, available| {
+            let scripted = super::industrial_organisation::cached_scripted_content(layers, content, language)?;
+            let localisation = Localisation::default();
+            let text = dashboard_text::scripted_text::ScriptedText::new(&*frame, &localisation, &scripted, 0);
+            let world = text.trigger_world()?;
+            dashboard_text::triggers::Evaluator::new(world, None)
+                .organisation_conditions(reference, &[(dashboard_text::triggers::OrganisationCondition::Visible, visible), (dashboard_text::triggers::OrganisationCondition::Available, available)])
+                .map_err(|why| format!("whether the design's company is visible and available ({})", String::from(why)))
+        })
+    } else {
+        Ok(false)
+    };
+    if data.teams.is_some() && edit.team.is_none() {
+        data.team_upgrade = company.clone().map(|changes| mio_id.filter(|_| changes));
+    }
     let edited = |mut data: EquipmentDesignData, edit: edit::Edit| -> EquipmentDesignData {
         let recorded_levels: BTreeMap<String, u8> = match &data.upgrades {
             RecordedUpgrades::Available { entries, .. } => entries.iter().filter_map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level))).collect(),
@@ -1502,6 +1506,9 @@ fn made(
         }
         if data.editing.edit.pick.is_some() && data.editing.unlocked_only {
             data.editing.unlocked = Some(unlocked_modules(&inputs));
+        }
+        if kind.is_modular() && !data.licensed && data.editing.edit.pick.is_none() && data.editing.edit.menu.is_none() && !data.editing.edit.roles_open {
+            data.editing.upgrade_modules = Some(edit::upgrade_modules(&data, &inputs));
         }
         if let RecordedUpgrades::Available { entries, .. } = &data.upgrades
             && !entries.is_empty()
@@ -1650,6 +1657,12 @@ fn made(
             let registry = shared.registry.as_ref();
             let localisation = shared.localisation.as_ref();
             let mut extra = Assets::default();
+            for role in &dropdown.roles {
+                let sprite = role.sprite();
+                if registry.sprite(sprite.as_bytes()).is_some() {
+                    add_sprite(&mut extra, &sprite);
+                }
+            }
             let mut visuals = ResolvedVisuals {
                 equipment_icon: ResolvedEquipmentIcon::NoneExpected,
                 gallery: gallery::Gallery::default(),
@@ -1951,6 +1964,11 @@ fn made(
         },
         |plan, main_layout, root, guis, resources, localisation, visuals| {
             buttons.link(root, plan);
+            if let Some(Ok(Some(view))) = &data.editing.upgrade_modules
+                && let Some(button) = find_direct(root, "auto_upgrade_button")
+            {
+                plan.view_links.insert(button.path.clone(), view.clone());
+            }
             if buttons.choosing {
                 plan.back_view = Some(edit::Edit { menu: None, pick: None, roles_open: false, hover: None, ..edit.clone() }.view());
             }
@@ -2556,6 +2574,7 @@ fn extract_design_data(inputs: ExtractInputs<'_>) -> EquipmentDesignData {
         niche_frame,
         mio,
         teams: None,
+        team_upgrade: Ok(None),
         module_slots,
         fitted_modules,
         mission_deltas: design_state.map(adjusters::mission_deltas).unwrap_or_default(),
@@ -2809,19 +2828,6 @@ fn loc_opt(localisation: &Localisation, key: &str) -> Option<String> {
     designer_text(localisation, key)
 }
 
-pub fn resolve_tank_role_and_frame(
-    archetype_key: &str,
-    category: u64,
-    localisation: &Localisation,
-) -> Option<(String, Option<i32>)> {
-    let names = category_names(category).ok().unwrap_or_default();
-    names
-        .iter()
-        .find_map(|name| loc_opt(localisation, &format!("tank_designer_{name}")))
-        .or_else(|| loc_opt(localisation, &format!("tank_designer_{archetype_key}")))
-        .map(|label| (label, Some(roles::frame(category))))
-}
-
 pub fn resolve_plane_role(category: u64, localisation: &Localisation) -> Option<String> {
     if category == 0 {
         return None;
@@ -2939,8 +2945,27 @@ fn configure_main_window(
         mio_sprite,
     } = ctx;
     hide_every(instance, root, &EDITING_CONTROLS);
-    for name in ["auto_button", "auto_upgrade_button"] {
-        disable_by_name(instance, root, name);
+    teams::configure_upgrade(root, instance, data, localisation, tooltips);
+    disable_by_name(instance, root, "auto_button");
+    if let Some(button) = find_direct(root, "auto_button") {
+        tooltips.insert(button.path.clone(), GameWindowTooltip {
+            title: loc_or(localisation, "EQUIPMENT_DESIGNER_AUTO_BUTTON"),
+            body: None,
+            detail: None,
+            missing: vec!["Auto Design requires the AI equipment rules omitted from the recording.".to_owned()],
+        });
+    }
+    if let Some(button) = find_direct(root, "auto_upgrade_button") {
+        if !matches!(data.editing.upgrade_modules, Some(Ok(Some(_)))) {
+            disable_by_name(instance, root, "auto_upgrade_button");
+        }
+        let missing = data.editing.upgrade_modules.as_ref().and_then(|result| result.as_ref().err()).cloned();
+        tooltips.insert(button.path.clone(), GameWindowTooltip {
+            title: loc_or(localisation, "EQUIPMENT_DESIGNER_AUTO_UPGRADE_BUTTON_DESC"),
+            body: None,
+            detail: None,
+            missing: missing.into_iter().collect(),
+        });
     }
     if let Some((label, _)) = shown_save_label(localisation, data) {
         if let Ok(label) = label {
@@ -3202,24 +3227,11 @@ fn configure_main_window(
                         loc_for_tag(localisation, &data.tag, &data.equipment_key)
                     ),
                 );
-                match resolve_tank_role_and_frame(&data.archetype_key, data.category_mask, localisation)
-                {
-                    Some((role_text, role_frame)) => {
+                match dropdown.roles.iter().find(|role| role.mask == data.category_mask) {
+                    Some(role) => {
+                        let role_text = loc_or(localisation, &role.key);
                         set_text_by_name(instance, root, "dropdown_tank_roles/role_text", role_text);
-                        if let Some(role_icon) =
-                            find_direct(root, "dropdown_tank_roles/tank_role_icon")
-                        {
-                            match role_frame {
-                                Some(frame) => {
-                                    if let Ok(bound) = instance.control(root, role_icon) {
-                                        bound.frame = Some(frame);
-                                    }
-                                }
-                                None => {
-                                    let _ = instance.hide(root, role_icon);
-                                }
-                            }
-                        }
+                        role.set_icon(instance, root, "dropdown_tank_roles/tank_role_icon", resources);
                     }
                     None => {
                         set_text_by_name(
@@ -3440,7 +3452,8 @@ fn configure_main_window(
                     );
                 }
             }
-            RecordedMio::None => hide_by_name(instance, root, "change_design_team"),
+            RecordedMio::None if data.teams.is_none() => hide_by_name(instance, root, "change_design_team"),
+            RecordedMio::None => {}
         }
     }
 }
@@ -4918,6 +4931,7 @@ struct Editing {
     steps: BTreeMap<String, (Option<String>, Result<String, String>)>,
     unlocked_only: bool,
     unlocked: Option<Result<Vec<String>, String>>,
+    upgrade_modules: Option<Result<Option<String>, String>>,
     refused: Option<String>,
     hover: Option<edit::Hover>,
 }
