@@ -107,12 +107,34 @@ pub struct Pages {
     static_presets: usize,
 }
 
+fn split_equipment_losses(placement: &mut Placement) {
+    let naval = matches!(placement.options.get("scope"), Some(OptionValue::Choice(scope)) if scope == "naval")
+        || placement.root.first().is_some_and(|step| {
+            matches!(step.as_str(), "r:Dockyards" | "r:sunk-ships" | "r:sunk-convoys")
+                || step.starts_with("r:Dockyards\u{1f}")
+        });
+    if naval {
+        placement.view.kind = "naval-equipment-losses".to_owned();
+        for options in [&mut placement.options, &mut placement.aside] {
+            options.remove("scope");
+            options.remove("land-source");
+        }
+    }
+    // Categories keep their original keys, but the production pool is no longer a drill step.
+    placement.root.retain(|step| !matches!(step.as_str(),
+        "r:Dockyards" | "r:Military Factories" | "n:Dockyard IC Lost" | "n:Military Factory IC Lost"
+    ));
+}
+
 impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
         let mut document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
         catalogue.own_names(&mut document);
         let placements = document.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements {
+            if placement.view.kind == "equipment-losses" {
+                split_equipment_losses(placement);
+            }
             if placement.view.kind == "military-factory-spending"
                 && let Some(chosen) = placement.options.remove("equipment")
             {

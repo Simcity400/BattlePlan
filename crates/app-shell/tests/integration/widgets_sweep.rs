@@ -608,7 +608,7 @@ fn drilled_headers_keep_the_measure_readable_when_it_fits() {
     let cx = Ctx::new(&tokens, &styles, &text, 1);
     let content = FrameContent {
         title: "Equipment Losses".into(),
-        measure: Some("All Branches".into()),
+        measure: Some("Land & Air".into()),
         back: Some(Drill { title: Some("Armored Vehicles Losses".into()), path: vec!["Armored Vehicles".into()], parent: None, suffix: String::new() }),
         ..Default::default()
     };
@@ -618,6 +618,112 @@ fn drilled_headers_keep_the_measure_readable_when_it_fits() {
     let narrow = widget_frame::layout(&content, 320.0, 240.0, false, &cx);
     let (left, title) = narrow.title.unwrap();
     assert!(left + title.width <= narrow.measure.unwrap().rect.x0);
+}
+
+#[test]
+fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+    use dataset::categories::{CATEGORY, CATEGORY_KEY, Category};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+    use widget_models::breakdown::col;
+
+    let view = catalogue::find(&ViewRef { kind: "equipment-losses".into(), view: "ring".into() }).unwrap();
+    let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let named = |name: &str| Cell::Text(TextValue::Known(Text::new(name).unwrap()));
+    let mut add = |path: &str, category: Option<Category>, cost: Option<i32>| {
+        let mut row = vec![Cell::Empty; table.columns().len()];
+        row[table.column(dataset::parts::NAME.key).unwrap()] = named(path);
+        row[table.column(dataset::parts::VALUE).unwrap()] = Cell::Value(Value::known(Fixed::from(1)));
+        if let Some(cost) = cost {
+            row[table.column("ic").unwrap()] = Cell::Value(Value::known(Fixed::from(cost)));
+        }
+        if let Some(category) = category {
+            row[table.column(CATEGORY_KEY.key).unwrap()] = named(category.token());
+            row[table.column(CATEGORY.key).unwrap()] = named(category.token());
+        }
+        table.push(RowKey::from(path), row).unwrap();
+    };
+    add("AAA#1", None, Some(9999));
+    add("AAA#1/lend-lease-sunk/t1/v1", Some(Category::Land), Some(10));
+    add("AAA#1/lend-lease-sunk/t2/v2", Some(Category::Air), Some(30));
+    add("AAA#1/lend-lease-sunk/t3/v3", Some(Category::OtherShips), Some(100));
+    add("AAA#1/destruction-attrition/t4/v4", Some(Category::Armor), Some(20));
+    add("AAA#1/destruction-air_naval_aa/t2/v2", Some(Category::Air), Some(40));
+    add("AAA#1/sunk-ships/t5/v5", Some(Category::ScreenShips), Some(200));
+    add("AAA#1/sunk-ships/t6/v6", Some(Category::CapitalShips), Some(300));
+    add("AAA#1/sunk-ships/t7/v7", None, Some(400));
+    add("AAA#1/sunk-convoys", None, Some(50));
+    let state = dataset::State::new(table);
+    for (kind, scope, expected, unit) in [
+        ("equipment-losses", None, 100, "IC"),
+        ("equipment-losses", Some("land"), 30, "IC"),
+        ("equipment-losses", Some("air"), 70, "IC"),
+        ("air-equipment-losses", None, 70, "IC"),
+        ("naval-equipment-losses", None, 1050, "Dockyard IC"),
+    ] {
+        for form in ["parts", "ring", "mosaic"] {
+            let view = catalogue::find(&ViewRef { kind: kind.into(), view: form.into() }).unwrap();
+            let views::Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected a loss breakdown") };
+            if kind != "equipment-losses" {
+                assert!(!view.options.iter().any(|o| matches!(o.name, "scope" | "land-source")));
+            }
+            for split in ["branch", "cause"] {
+                let mut given = BTreeMap::from([
+                    ("country".into(), OptionValue::Country(Some("AAA".into()))),
+                    ("splitBy".into(), OptionValue::Choice(split.into())),
+                ]);
+                if let Some(scope) = scope {
+                    given.insert("scope".into(), OptionValue::Choice(scope.into()));
+                }
+                let options = catalogue::options(view, &given).unwrap();
+                let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+                assert_eq!(model.spec.0.whole.exact(), Some(Fixed::from(expected)), "{kind} {scope:?} {form} {split}");
+                assert_eq!(model.spec.0.unit.as_deref(), Some(unit));
+                let rows = &model.rows;
+                let count = rows.column(col::COUNT).unwrap();
+                let cost = rows.column(col::VALUE).unwrap();
+                let leaves = (0..rows.len()).filter(|&i| rows.cell(i, count).value().is_some());
+                let total = Value::sum(leaves.map(|i| rows.cell(i, cost).value().unwrap())).unwrap();
+                assert_eq!(total, model.spec.0.whole);
+            }
+        }
+    }
+}
+
+#[test]
+fn equipment_losses_restore_saved_naval_tiles_and_factory_drill_downs() {
+    use app_state::layout::OptionValue;
+    use app_state::pages::Pages;
+
+    let catalogue = app_shell::catalogue::build();
+    let view = ViewRef { kind: "equipment-losses".into(), view: "ring".into() };
+    let mut saved = catalogue.document();
+    let mut tile = catalogue.placement(&view, PlacementId(1), None).unwrap();
+    tile.title = Some("Fleet".into());
+    tile.options.insert("scope".into(), OptionValue::Choice("naval".into()));
+    tile.options.insert("country".into(), OptionValue::Country(Some("AAA".into())));
+    tile.options.insert("showLegend".into(), OptionValue::Toggle(true));
+    let mut pinned = catalogue.placement(&view, PlacementId(2), None).unwrap();
+    pinned.cell.y = tile.cell.h;
+    pinned.root = vec!["r:Dockyards".into(), "r:Dockyards\u{1f}screen".into(), "n:Dockyard IC Lost".into(), "n:Screens".into()];
+    let mut factory = catalogue.placement(&view, PlacementId(3), None).unwrap();
+    factory.cell.y = pinned.cell.y + pinned.cell.h;
+    factory.root = vec!["r:Military Factories".into(), "n:Military Factory IC Lost".into()];
+    saved.pages[0].layouts[0].placements = vec![tile, pinned, factory];
+    let pages = Pages::new(catalogue, Some(saved));
+    let tiles = &pages.document().pages[0].layouts[0].placements;
+    assert_eq!(tiles[0].view.kind, "naval-equipment-losses");
+    assert_eq!(tiles[0].view.view, "ring");
+    assert_eq!(tiles[0].title.as_deref(), Some("Fleet"));
+    assert_eq!(tiles[0].options["country"], OptionValue::Country(Some("AAA".into())));
+    assert_eq!(tiles[0].options["showLegend"], OptionValue::Toggle(true));
+    assert_eq!(tiles[1].view.kind, "naval-equipment-losses");
+    assert_eq!(tiles[1].root, ["r:Dockyards\u{1f}screen", "n:Screens"]);
+    assert_eq!(tiles[2].view, view);
+    assert!(tiles[2].root.is_empty());
+    assert!(tiles.iter().all(|tile| pages.catalogue().unavailable(tile).is_none()));
 }
 
 #[test]
