@@ -3,9 +3,14 @@ use super::{Chart, Content, DecodedFrame, State, Vision, bind_hover, loc, text};
 use crate::binding::Bindings;
 use content_reader_localisation::localisation::Argument;
 use engine_executable::executable_tables::auxiliary::AIR_GRAPH_DISPLAYS;
-use replay_data::rows::{AirMenuWindow, tables};
+use replay_air_history::{WINDOW_SUM_LIMIT, window_sum};
+use replay_data::rows::tables;
 
-const LIMIT: i64 = 0x53e2_d620_fb40;
+struct AirMenuWindow {
+    current: u32,
+    wrapped: bool,
+    records: Vec<[i64; replay_data::rows::AIR_MENU_CHANNELS]>,
+}
 
 fn scale(value: i64, channel: usize) -> i64 {
     value.wrapping_mul(if channel == 0 || channel == 41 {
@@ -32,10 +37,7 @@ fn total(window: &AirMenuWindow, channel: usize) -> i64 {
     } else {
         0
     };
-    (0..count).fold(0_i64, |sum, at| {
-        sum.wrapping_add(window.records[(start + at) % capacity][channel])
-            .clamp(-LIMIT, LIMIT)
-    })
+    window_sum((0..count).map(|at| window.records[(start + at) % capacity][channel]))
 }
 
 fn samples(window: &AirMenuWindow, range: usize, channel: usize) -> Vec<i64> {
@@ -57,7 +59,7 @@ fn samples(window: &AirMenuWindow, range: usize, channel: usize) -> Vec<i64> {
     let mut values = vec![0; count - filled];
     values.extend((1..=filled).map(|at| {
         scale(
-            window.records[(start + at) % capacity][channel].clamp(-LIMIT, LIMIT),
+            window.records[(start + at) % capacity][channel].clamp(-WINDOW_SUM_LIMIT, WINDOW_SUM_LIMIT),
             channel,
         )
     }));

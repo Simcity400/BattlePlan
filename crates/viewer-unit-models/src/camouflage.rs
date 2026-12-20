@@ -113,7 +113,7 @@ impl Content {
                 let maximum = status
                     .acclimatization_maximum
                     .ok_or_else(|| invalid("division acclimatization is unavailable this hour"))?;
-                Ok(game_base::acclimatization::camouflage(
+                Ok(game_land::acclimatization::camouflage(
                     status
                         .acclimatization
                         .iter()

@@ -483,7 +483,7 @@ fn histories_structure(
             values.insert(row.country);
             continue;
         }
-        row.summation_index(rows).map_err(invalid)?;
+        replay_air_history::summation_index(row, rows).map_err(invalid)?;
         if !slots.contains(&row.country)
             || !row.has_values()
             || row.index == replay_data::rows::AIR_HISTORY_AVAILABILITY_INDEX

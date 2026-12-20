@@ -6566,7 +6566,7 @@ impl Shell {
         self.dashboard
             .page_note()
             .filter(|_| self.app.page() == app_state::app::Location::Analytics)
-            .map(|note| app_base::chrome_host::PageNote { title: note.title.clone(), value: note.value(), progress: note.fraction() })
+            .cloned()
     }
 
     fn save_upgrades(&self) -> BTreeMap<Role, app_base::ui_types::SaveUpgrade> {

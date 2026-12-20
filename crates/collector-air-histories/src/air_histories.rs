@@ -1725,6 +1725,16 @@ mod tests {
     }
 
     #[test]
+    fn the_window_sum_clamps_after_each_record() {
+        use replay_air_history::{WINDOW_SUM_LIMIT, window_sum};
+
+        assert_eq!(window_sum([]), 0);
+        assert_eq!(window_sum([3, -1]), 2);
+        assert_eq!(window_sum([WINDOW_SUM_LIMIT, 5, -5]), WINDOW_SUM_LIMIT - 5);
+        assert_eq!(window_sum([-WINDOW_SUM_LIMIT, -1]), -WINDOW_SUM_LIMIT);
+    }
+
+    #[test]
     fn native_slot_rows_preserve_summation_order_through_the_cursor() {
         let channels = [[1, 0], [2, 0], [0, 0], [4, 4], [5, 0]].map(test_channels);
         let mut held = Held::new();
@@ -1753,7 +1763,7 @@ mod tests {
             .filter(|row| !row.is_availability_witness() && !row.is_menu())
             .map(|row| {
                 (
-                    row.summation_index(&rows).unwrap().unwrap(),
+                    replay_air_history::summation_index(row, &rows).unwrap().unwrap(),
                     row.enemy_ships_sunk_raw,
                 )
             })

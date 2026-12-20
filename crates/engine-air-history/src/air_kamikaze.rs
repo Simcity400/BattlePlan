@@ -25,7 +25,7 @@ pub const CHANNELS: [usize; 9] = [
     65,
 ];
 const FIRST_WINDOW: usize = 0x10;
-pub use game_base::air_statistics::{WINDOW_SUM_LIMIT, window_sum};
+pub use engine_reference_values::native_values::air_history::WINDOW_SUM_LIMIT;
 const BATCH: usize = 64;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -990,14 +990,6 @@ mod tests {
         let order = |state: WindowState| state.order().collect::<Vec<_>>();
         assert_eq!(order(state(2, false)), [(0, 0), (1, 1)]);
         assert_eq!(order(state(2, true)), [(0, 2), (1, 3), (2, 0), (3, 1)]);
-    }
-
-    #[test]
-    fn the_window_sum_clamps_after_each_record() {
-        assert_eq!(window_sum(&[]), 0);
-        assert_eq!(window_sum(&[3, -1]), 2);
-        assert_eq!(window_sum(&[WINDOW_SUM_LIMIT, 5, -5]), WINDOW_SUM_LIMIT - 5);
-        assert_eq!(window_sum(&[-WINDOW_SUM_LIMIT, -1]), -WINDOW_SUM_LIMIT);
     }
 
     #[test]
