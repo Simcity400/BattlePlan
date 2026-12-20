@@ -158,12 +158,6 @@ impl Default for UnitCarry {
 }
 
 impl UnitCarry {
-    pub(super) fn carried_experience(&self, pointer: usize) -> Option<(u32, i64)> {
-        let entry = self.carried_entry(pointer)?;
-        let row = self.rows.get(entry.rows.start)?;
-        Some((entry.leader, row.native.experience))
-    }
-
     pub(super) fn carried_leader_id(&self, pointer: usize) -> Option<u32> {
         Some(self.carried_entry(pointer)?.leader)
     }

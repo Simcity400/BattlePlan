@@ -295,9 +295,9 @@ impl ArmyStatStore {
     pub fn daily_progress(&mut self, refresh: bool) {
         self.observations.finish();
         self.daily = true;
-        self.experience.daily(refresh);
-        self.officer.daily(refresh);
         if refresh {
+            self.experience.forget();
+            self.officer.forget();
             self.supply.forget();
         }
     }
@@ -663,7 +663,6 @@ pub const CERTIFY_PHASE_NAMES: [&str; 3] = ["certify_setup", "certify_ordered", 
 #[derive(Default)]
 pub struct Captured {
     pub experience: Vec<Option<i64>>,
-    pub exercise_experience: Vec<Option<i64>>,
     certify_ticks: [u64; CERTIFY_PHASE_NAMES.len()],
     scalars_deferred: bool,
     history_finish: Option<Result<(), &'static str>>,
@@ -739,7 +738,6 @@ impl Captured {
         self.selected_sources.capacity() * std::mem::size_of::<(u64, Option<[u64; 3]>)>()
             + self.selected_order.capacity() * std::mem::size_of::<(u64, u32)>()
             + self.experience.capacity() * std::mem::size_of::<Option<i64>>()
-            + self.exercise_experience.capacity() * std::mem::size_of::<Option<i64>>()
             + self.pending_templates.capacity() * std::mem::size_of::<Option<u64>>()
             + self.officer.capacity() * std::mem::size_of::<Option<i64>>()
             + self.career.capacity() * std::mem::size_of::<Option<i32>>()
@@ -822,7 +820,6 @@ impl Captured {
         let begin = crate::clock::qpc();
         self.certify_ticks = [0; CERTIFY_PHASE_NAMES.len()];
         self.experience.clear();
-        self.exercise_experience.clear();
         self.pending_templates.clear();
         self.officer.clear();
         self.career.clear();
@@ -872,10 +869,6 @@ impl Captured {
                     )
                 })
                 .is_ok();
-        let exercise_ready = engine_allocation::advisory(|| {
-            engine_allocation::reserve(&mut self.exercise_experience, seeds.len())
-        })
-        .is_ok();
         let progression_ready = !self.scalars_deferred
             && store
                 .progression
@@ -920,12 +913,7 @@ impl Captured {
                     |receiver| store.officer.quiet(seed, receiver, &observations.history),
                 );
                 let value = match quiet {
-                    Some((at, _)) => store.officer.keep_with_vtables(
-                        vtables,
-                        seed,
-                        at,
-                        receiver.is_some_and(|receiver| observations.history.touched(receiver)),
-                    ),
+                    Some((at, _)) => store.officer.keep_with_vtables(vtables, seed, at),
                     None => {
                         let certificate = match prepared.filter(|p| p.acquired[2]) {
                             Some(p) => p.officer_certificate,
@@ -970,7 +958,7 @@ impl Captured {
                     .filter(|_| prepared.is_none_or(|p| !p.acquired[3]))
                     .and_then(|_| store.career.quiet(seed, seed.pointer, &observations.history));
                 let value = match quiet {
-                    Some((at, _)) => store.career.keep_with_vtables(vtables, seed, at, false),
+                    Some((at, _)) => store.career.keep_with_vtables(vtables, seed, at),
                     None => {
                         let certificate = match prepared.filter(|p| p.acquired[3]) {
                             Some(p) => p.career_certificate,
@@ -1002,7 +990,7 @@ impl Captured {
                     })
                     .flatten();
                 let value = match quiet {
-                    Some((at, _)) => store.progression.keep_with_vtables(vtables, seed, at, false),
+                    Some((at, _)) => store.progression.keep_with_vtables(vtables, seed, at),
                     None => {
                         let certificate = match prepared.filter(|p| p.acquired[1]) {
                             Some(p) => p.progression_certificate,
@@ -1041,12 +1029,7 @@ impl Captured {
             if experience_ready {
                 let certificate = experience_certificate;
                 let value = match experience_quiet {
-                    Some((at, _)) => store.experience.keep_with_vtables(
-                        vtables,
-                        seed,
-                        at,
-                        store.observations.experience.touched(seed.pointer),
-                    ),
+                    Some((at, _)) => store.experience.keep_with_vtables(vtables, seed, at),
                     None => store.experience.observe_with_vtables(vtables, seed, certificate, || {
                         prepared
                             .filter(|p| {
@@ -1066,10 +1049,6 @@ impl Captured {
                 };
                 self.experience
                     .push(value.map_err(army_stat_changes::experience_refused).ok());
-                if exercise_ready {
-                    self.exercise_experience
-                        .push(store.experience.current(seed));
-                }
             }
             let held = self
                 .carryable

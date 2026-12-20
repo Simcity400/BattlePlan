@@ -110,12 +110,11 @@ impl World {
 
 fn read(c: &mut Captured, worlds: &[World]) {
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
-    // SAFETY: tests serialize combat-progress globals with `test_globals()`.
-    unsafe { c.begin() };
+    c.reset();
     for (n, world) in worlds.iter().enumerate() {
         c.visit(&memory, 0, world.source((n as u64 + 1) << 32 | 62));
     }
-    // SAFETY: paired with `c.begin()` under `test_globals()`.
+    // SAFETY: tests serialize combat-progress globals with `test_globals()`.
     unsafe { c.finish(Outcome::Rows { len: worlds.len() }) };
 }
 fn rows(c: &Captured) -> Vec<LandCombatProgressRow> {
@@ -236,11 +235,9 @@ fn hourly_losses_changed_new_variant_empty_pool_and_capacity_growth() {
         });
     }
     assert!(!c.losses_complete());
+    c.reset();
     // SAFETY: test holds `test_globals()` as the sole combat-progress caller.
-    unsafe {
-        c.begin();
-        c.finish(Outcome::Rows { len: 0 });
-    }
+    unsafe { c.finish(Outcome::Rows { len: 0 }) };
     assert!(rows(&c).is_empty());
     assert!(!worlds[0].variants.is_empty());
 }
@@ -258,10 +255,8 @@ fn hourly_losses_read_failure_never_becomes_zero() {
         rows: 1,
         variants: 0,
     });
-    // SAFETY: test holds `test_globals()` as the sole combat-progress caller.
-    unsafe { c.begin() };
     c.visit(&Unreadable, 0, world.source(62));
-    // SAFETY: paired with `c.begin()` under `test_globals()`.
+    // SAFETY: test holds `test_globals()` as the sole combat-progress caller.
     unsafe { c.finish(Outcome::Rows { len: 1 }) };
     assert!(matches!(c.outcomes()[0], Outcome::Unavailable { .. }));
 }
@@ -277,13 +272,8 @@ fn combat_log_complete_observer_uses_the_loss_census_and_preserves_signed_counte
     );
     let counter = side::STATS_OBSERVER + engine_land_inputs::combat_log_events::OBSERVER_COUNTERS;
     world.sides[0][counter..counter + 4].copy_from_slice(&i32::MIN.to_le_bytes());
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let mut captured = Captured::with_capacities(&Capacities::default());
-    // SAFETY: test holds `test_globals()` as the sole combat-progress caller.
-    unsafe { captured.begin() };
-    captured.visit(&memory, 0, world.source(7 << 32 | 62));
-    // SAFETY: paired with `captured.begin()` under `test_globals()`.
-    unsafe { captured.finish(Outcome::Rows { len: 1 }) };
+    read(&mut captured, &[world]);
     assert_eq!(captured.outcomes()[1], Outcome::Rows { len: 22 });
     let rows = &captured.observers;
     assert!(rows.iter().any(|r| r.attacker
@@ -396,28 +386,19 @@ fn combat_log_projection_uses_committed_labels_across_capture_buffers_and_keyfra
     }
 }
 
-fn daily_capture(memory: &impl Memory, world: &World, hour: i32, full: bool) -> Captured {
-    let mut captured = Captured::with_capacities(&Capacities::default());
-    // SAFETY: tests serialize combat-progress globals with `test_globals()`.
-    unsafe {
-        captured.prepare_hour(hour, full);
-        captured.begin();
-    }
-    captured.visit(memory, 0, world.source(7 << 32 | 62));
-    // SAFETY: paired with `captured.begin()` under `test_globals()`.
-    unsafe { captured.finish(Outcome::Rows { len: 1 }) };
+fn read_observers(captured: &mut Captured, world: &World) {
+    read(captured, std::slice::from_ref(world));
     assert!(
         matches!(captured.outcomes()[1], Outcome::Rows { .. }),
         "{:?}",
         captured.outcomes()
     );
-    captured
 }
 fn observer_row(
     captured: &Captured,
     kind: u64,
     item: u64,
-) -> &replay_data::rows::CombatLogObserverRow {
+) -> &CombatLogObserverRow {
     captured
         .observers
         .iter()
@@ -431,7 +412,7 @@ fn native_array(bytes: &mut [u8], offset: usize, pointer: usize, count: u32) {
 }
 
 #[test]
-fn observer_daily_numeric_carry_keeps_hourly_columns_and_reads_new_rows_fresh() {
+fn observer_hourly_reads_keep_damage_progress_counters_and_leaders_current() {
     let _globals = super::test_globals();
     use engine_land_inputs::combat_log_events as event;
     let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
@@ -443,8 +424,10 @@ fn observer_daily_numeric_carry_keeps_hourly_columns_and_reads_new_rows_fresh() 
         11,
     );
     World::q(&mut world.sides[0], origin + event::OBSERVER_PROGRESS, 12);
-    let before = daily_capture(&memory, &world, 12, true);
-    let old = observer_row(&before, event::OBSERVER_STATE, 0).clone();
+    let mut captured = Captured::with_capacities(&Capacities::default());
+    read_observers(&mut captured, &world);
+    let old = observer_row(&captured, event::OBSERVER_STATE, 0);
+    assert_eq!((old.a, old.b), (11, 12));
     World::q(
         &mut world.sides[0],
         origin + event::OBSERVER_TOTAL_DAMAGE,
@@ -466,35 +449,30 @@ fn observer_daily_numeric_carry_keeps_hourly_columns_and_reads_new_rows_fresh() 
         leader.as_ptr() as usize,
         1,
     );
-    let after = daily_capture(&memory, &world, 13, false);
-    let state = observer_row(&after, event::OBSERVER_STATE, 0);
-    assert_eq!((state.a, state.b, state.c), (old.a, old.b, 7));
-    let counters = observer_row(&after, event::OBSERVER_MODIFIERS, 0);
+    read_observers(&mut captured, &world);
+    let state = observer_row(&captured, event::OBSERVER_STATE, 0);
+    assert_eq!((state.a, state.b, state.c), (99, 98, 7));
+    let counters = observer_row(&captured, event::OBSERVER_MODIFIERS, 0);
     assert_eq!(
         (counters.a, counters.b, counters.c, counters.d, counters.e),
-        (0, 0, 43, 44, 45)
+        (41, 42, 43, 44, 45)
     );
     assert_eq!(
-        observer_row(&after, event::OBSERVER_LEADER, 0).a as i32,
+        observer_row(&captured, event::OBSERVER_LEADER, 0).a as i32,
         -17
     );
     leader[8..].copy_from_slice(&23_i32.to_le_bytes());
-    let carried = daily_capture(&memory, &world, 14, false);
-    assert_eq!(
-        observer_row(&carried, event::OBSERVER_LEADER, 0).a as i32,
-        -17
-    );
+    read_observers(&mut captured, &world);
+    assert_eq!(observer_row(&captured, event::OBSERVER_LEADER, 0).a, 23);
     World::q(&mut leader, 0, 52);
-    let changed = daily_capture(&memory, &world, 15, false);
-    assert_eq!(observer_row(&changed, event::OBSERVER_LEADER, 0).a, 23);
-    let refreshed = daily_capture(&memory, &world, 16, true);
-    assert_eq!(observer_row(&refreshed, event::OBSERVER_STATE, 0).a, 99);
+    read_observers(&mut captured, &world);
+    assert_eq!(observer_row(&captured, event::OBSERVER_LEADER, 0).identity, 52);
     let mut fresh = Vec::new();
     event::observer(&memory, 0, world.sides[0].as_ptr() as usize, &mut |fact| {
         fresh.push(fact)
     })
     .unwrap();
-    let actual: Vec<_> = refreshed
+    let actual: Vec<_> = captured
         .observers
         .iter()
         .filter(|row| row.attacker)
@@ -506,10 +484,10 @@ fn observer_daily_numeric_carry_keeps_hourly_columns_and_reads_new_rows_fresh() 
             .iter()
             .map(|fact| (fact.kind as u8, fact.item, fact.values))
             .collect::<Vec<_>>(),
-        "forced refresh and the unchanged full terminal reader agree"
+        "the hourly and terminal observer reads agree"
     );
     native_array(&mut world.sides[0], origin + stats::LEADERS, 0, 0);
-    daily_capture(&memory, &world, 17, false);
+    read_observers(&mut captured, &world);
     leader[8..].copy_from_slice(&31_i32.to_le_bytes());
     native_array(
         &mut world.sides[0],
@@ -517,19 +495,14 @@ fn observer_daily_numeric_carry_keeps_hourly_columns_and_reads_new_rows_fresh() 
         leader.as_ptr() as usize,
         1,
     );
-    let reappeared = daily_capture(&memory, &world, 18, false);
-    assert_eq!(observer_row(&reappeared, event::OBSERVER_LEADER, 0).a, 31);
-    leader[8..].copy_from_slice(&32_i32.to_le_bytes());
-    let slot = 24 + replay_data::cadence::COMBAT_LOG_NUMERIC_SLOT as i32;
-    let daily = daily_capture(&memory, &world, slot, false);
-    assert_eq!(observer_row(&daily, event::OBSERVER_LEADER, 0).a, 32);
+    read_observers(&mut captured, &world);
+    assert_eq!(observer_row(&captured, event::OBSERVER_LEADER, 0).a, 31);
 }
 
 #[test]
-fn observer_daily_children_follow_current_parent_and_refusal_forces_fresh_recovery() {
+fn observer_hourly_activity_damage_tracks_each_change_and_recovers_after_refusal() {
     let _globals = super::test_globals();
     use engine_land_inputs::combat_log_events as event;
-    let memory = unsafe { engine_native_memory::memory::LiveMemory::new() };
     let mut world = World::new(0);
     let mut activity = [0; event::ACTIVITY_SIZE];
     World::q(&mut activity, 0, event::ACTIVITY_VTABLE_RVA.0 as u64);
@@ -555,35 +528,23 @@ fn observer_daily_children_follow_current_parent_and_refusal_forces_fresh_recove
         group.as_ptr() as usize,
         1,
     );
-    daily_capture(&memory, &world, 12, true);
+    let mut captured = Captured::with_capacities(&Capacities::default());
+    read_observers(&mut captured, &world);
+    assert_eq!(observer_row(&captured, event::ACTIVITY_DAMAGE, 0).a, 101);
     World::q(&mut damage, 8, 202);
-    let carried = daily_capture(&memory, &world, 13, false);
-    assert_eq!(observer_row(&carried, event::ACTIVITY_DAMAGE, 0).a, 101);
+    read_observers(&mut captured, &world);
+    assert_eq!(observer_row(&captured, event::ACTIVITY_DAMAGE, 0).a, 202);
     World::q(&mut activity, event::ACTIVITY_GROUP, 42);
-    let changed = daily_capture(&memory, &world, 14, false);
-    assert_eq!(observer_row(&changed, event::ACTIVITY_DAMAGE, 0).a, 202);
-    let mut failed = Captured::with_capacities(&Capacities::default());
+    read_observers(&mut captured, &world);
+    assert_eq!(observer_row(&captured, event::ACTIVITY_DAMAGE, 0).a, 202);
+    captured.reset();
+    let refusal = Outcome::Unavailable {
+        reason: "synthetic census refusal",
+    };
     // SAFETY: test holds `test_globals()` as the sole combat-progress caller.
-    unsafe {
-        failed.prepare_hour(15, false);
-        failed.begin();
-        failed.finish(Outcome::Unavailable {
-            reason: "synthetic census refusal",
-        });
-    }
+    unsafe { captured.finish(refusal) };
+    assert_eq!(captured.outcomes()[1], refusal);
     World::q(&mut damage, 8, 303);
-    let recovered = daily_capture(&memory, &world, 16, false);
-    assert_eq!(observer_row(&recovered, event::ACTIVITY_DAMAGE, 0).a, 303);
-    let mut rejected = Captured::with_capacities(&Capacities::default());
-    let slot = 24 + replay_data::cadence::COMBAT_LOG_NUMERIC_SLOT as i32;
-    for (hour, full, value) in [(slot, false, 404), (slot + 2, true, 505)] {
-        World::q(&mut damage, 8, value);
-        // SAFETY: test holds `test_globals()` as the sole combat-progress caller.
-        unsafe { rejected.prepare_hour(hour, full) };
-        let recovered = daily_capture(&memory, &world, hour + 1, false);
-        assert_eq!(
-            observer_row(&recovered, event::ACTIVITY_DAMAGE, 0).a,
-            value as i64
-        );
-    }
+    read_observers(&mut captured, &world);
+    assert_eq!(observer_row(&captured, event::ACTIVITY_DAMAGE, 0).a, 303);
 }

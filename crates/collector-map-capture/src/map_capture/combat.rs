@@ -31,8 +31,8 @@ pub struct CombatRequest<P> {
 
 impl<P: CombatProgress> CombatRequest<P> {
     /// # Safety
-    /// Run only this admitted hour's unique combat job against the session image. Settle its daily-
-    /// observer loan into the originating frame before admission ends.
+    /// Run only this admitted hour's unique combat job against the session image while
+    /// history-event storage remains live.
     pub unsafe fn capture(&mut self, memory: &impl Memory) -> CombatReport {
         let mut report = CombatReport::default();
         let mut reads = collector_memory::read_accounting::table(TableId::LandCombats);
@@ -40,8 +40,7 @@ impl<P: CombatProgress> CombatRequest<P> {
         let progress_begin = qpc();
         let recorded = self.progress_recorded;
         if recorded {
-            // SAFETY: Admitted combat job owns the daily observer baseline loan until `finish()`.
-            unsafe { self.progress.begin() };
+            self.progress.begin();
         }
         report.progress_ticks = elapsed(progress_begin);
         let land = cland_combat::walk_with(
@@ -60,7 +59,7 @@ impl<P: CombatProgress> CombatRequest<P> {
             },
         );
         let progress_begin = qpc();
-        // SAFETY: Admitted combat job settles the daily observer baseline and reports sizing demand.
+        // SAFETY: The admitted combat job keeps history-event storage live for sizing.
         unsafe {
             self.progress.finish(if recorded {
                 land.outcome
@@ -106,7 +105,7 @@ impl<P: CombatProgress> CombatRequest<P> {
         if !self.land_finished {
             self.land.fail(outcome);
             self.land_participants_len = 0;
-            // SAFETY: Admitted combat job failed before completing land capture; settle baseline.
+            // SAFETY: The admitted caller restores the failed job before history-event teardown.
             unsafe { self.progress.finish(outcome) };
         }
         if !self.naval_finished {
@@ -151,8 +150,7 @@ impl MapCaptured {
 
     /// # Safety
     /// Return this frame's own request exactly once. A successful report must come from executing
-    /// it in this hour. A failed restoration may clear the observer baseline, so only the admitted
-    /// combat owner may perform it.
+    /// it in this hour. On failure, keep history-event storage live for observer sizing.
     pub unsafe fn restore_combat_request<P: CombatProgress>(
         &mut self,
         mut request: CombatRequest<P>,

@@ -273,6 +273,21 @@ fn drawn(route: &saved::SavedRoute) -> (u8, u32, u32, Vec<u32>) {
     }
 }
 
+fn check_route_read(
+    reads: &[SliceReadRow],
+    country: u32,
+    hour: Hour,
+    subject: &str,
+    report: &mut Report,
+) {
+    let read = replay_data::sliced::read_hour(reads, TableId::TradeRoutes, country);
+    if report.full_refresh() && read != Some(hour) {
+        report.difference(subject, read, format!("read at the oracle hour {hour}"));
+    } else if read.is_none_or(|at| at > hour) {
+        report.difference(subject, read, format!("read by the oracle hour {hour}"));
+    }
+}
+
 fn routes(
     rows: &ResourceMapRows<'_>,
     saved: &saved::Pack,
@@ -280,10 +295,6 @@ fn routes(
     hour: Hour,
     report: &mut Report,
 ) -> io::Result<()> {
-    let ids: BTreeMap<&[u8], u32> = links
-        .values()
-        .map(|country| (country.tag.as_slice(), country.id))
-        .collect();
     let mut expected: BTreeMap<(&[u8], u32), &saved::SavedRoute> = BTreeMap::new();
     for (tag, resources) in &saved.country_resources {
         let held = resources.rights_origins.iter().map(|(origin, _)| origin);
@@ -314,38 +325,12 @@ fn routes(
             )));
         }
     }
-    let mut unread = BTreeSet::new();
-    for tag in captured
-        .keys()
-        .chain(expected.keys())
-        .map(|key| key.0)
-        .collect::<BTreeSet<_>>()
-    {
-        let read = ids
-            .get(tag)
-            .and_then(|&id| replay_data::sliced::read_hour(rows.reads, TableId::TradeRoutes, id));
-        if read != Some(hour) {
-            unread.insert(tag);
-            report.difference(
-                format!("TradeRoutes.{}", String::from_utf8_lossy(tag)),
-                match (ids.contains_key(tag), read) {
-                    (false, _) => "no recorded country".to_owned(),
-                    (true, None) => "never read".to_owned(),
-                    (true, Some(read)) => format!("read at {read}"),
-                },
-                format!("read at the oracle hour {hour}"),
-            );
-        }
-    }
     let mut compared = 0;
     for key in captured
         .keys()
         .chain(expected.keys())
         .collect::<BTreeSet<_>>()
     {
-        if unread.contains(key.0) {
-            continue;
-        }
         let subject = format!(
             "TradeRoutes.{}.origin.{}",
             String::from_utf8_lossy(key.0),
@@ -367,6 +352,7 @@ fn routes(
             );
             continue;
         };
+        check_route_read(rows.reads, row.country, hour, &subject, report);
         compared += 1;
         value(
             report,
@@ -475,14 +461,10 @@ fn market_route_endpoints(
             report.difference(&subject, "absent", "market route row required");
             continue;
         };
-        let read = replay_data::sliced::read_hour(rows.reads, TableId::TradeRoutes, row.country);
-        if read != Some(hour) {
-            report.difference(&subject, read, format!("read at the oracle hour {hour}"));
-            continue;
-        }
         if !checked.insert((contract.seller.clone(), contract.buyer.clone(), key)) {
             continue;
         }
+        check_route_read(rows.reads, row.country, hour, &subject, report);
         let counterpart = saved
             .country_resources
             .get(&contract.seller)

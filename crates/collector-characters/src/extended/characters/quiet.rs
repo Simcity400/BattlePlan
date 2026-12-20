@@ -76,31 +76,6 @@ pub(super) fn capture(
     job: &mut CharactersJob,
     gather: bool,
     token: Option<(u64, u64)>,
-) {
-    capture_with(memory, ctx, job, gather, token, 1, None);
-}
-
-pub(super) fn capture_parallel(
-    memory: &impl Memory,
-    ctx: CharactersCopyContext,
-    job: &mut CharactersJob,
-    gather: bool,
-    token: Option<(u64, u64)>,
-    lanes: usize,
-    run_shards: &mut dyn FnMut(
-        Vec<census::RoleCensusShard>,
-        &mut dyn FnMut(),
-    ) -> Option<Vec<census::RoleCensusShard>>,
-) {
-    capture_with(memory, ctx, job, gather, token, lanes, Some(run_shards));
-}
-
-fn capture_with(
-    memory: &impl Memory,
-    ctx: CharactersCopyContext,
-    job: &mut CharactersJob,
-    gather: bool,
-    token: Option<(u64, u64)>,
     lanes: usize,
     mut run_shards: Option<
         &mut dyn FnMut(
@@ -276,15 +251,6 @@ fn copy_units(
         let (rows, bytes) = job.carry.census_demand(census);
         job.character_demand.add(rows, bytes);
         if carrying {
-            for (_, pointer, character, _) in leaders(census) {
-                if ctx.active[5] {
-                    if let Some((leader, experience)) = job.unit_carry.carried_experience(pointer) {
-                        job.experience.put((pointer, character, leader), experience);
-                    }
-                } else if job.unit_carry.carries(pointer) {
-                    job.experience.touch(pointer, character);
-                }
-            }
             let (rows, bytes) = job.unit_carry.carried_demand();
             job.unit_demand.add(rows, bytes);
             for at in 0..job.unit_carry.visit_count() {

@@ -33,7 +33,7 @@ pub struct CharactersJob {
     pub(super) roster: quiet::QuietRoster,
     pub(super) published: quiet::Published,
     pub(super) unit_carry: leader_carry::UnitCarry,
-    pub(super) experience: daily_experience::Store,
+    pub(super) leader_generation: u64,
     pub(super) trait_carry: leader_carry::TraitCarry,
     pub(super) census_carry: census::CensusCarry,
     pub(super) census_charge: collector_primitives::raw_memory::Charge,
@@ -263,7 +263,7 @@ impl CharactersJob {
             roster: quiet::QuietRoster::default(),
             published: quiet::Published::default(),
             unit_carry: leader_carry::UnitCarry::default(),
-            experience: daily_experience::Store::default(),
+            leader_generation: 0,
             trait_carry: leader_carry::TraitCarry::default(),
             census_carry: census::CensusCarry::default(),
             census_charge,
@@ -1562,25 +1562,14 @@ pub(super) fn copy_unit(
                     kind,
                     Some(cunit_leader::KIND_ARMY | cunit_leader::KIND_NAVY)
                 ) {
-                    let key = (unit, character_id, parsed.unwrap().1);
-                    let held = job.experience.get(key);
-                    let address = unit.checked_add(cunit_leader::EXPERIENCE);
-                    let value = match (address, held) {
-                        (Some(address), Some(value)) => {
-                            job.log
-                                .record(address, 8, Some(&value.to_le_bytes()), MASK_UNITS)
-                        }
-                        _ => take_or_kill(job, memory, address, 8, MASK_UNITS, &mut dead.units),
-                    };
-                    if let Some(at) = value {
-                        if held.is_none() {
-                            let value =
-                                i64::from_le_bytes(job.log.bytes[at..at + 8].try_into().unwrap());
-                            job.experience.put(key, value);
-                        }
-                    } else {
-                        dead.units = true;
-                    }
+                    take_or_kill(
+                        job,
+                        memory,
+                        unit.checked_add(cunit_leader::EXPERIENCE),
+                        8,
+                        MASK_UNITS,
+                        &mut dead.units,
+                    );
                 }
                 if !dead.units {
                     copy_unit_skill(job, memory, base, skill, dead);
@@ -2112,13 +2101,6 @@ pub(super) fn copy_character_body(
             .visit_one(roster_index, unit_ptr, cid, pointer, job.active[5])
         {
             Ok(true) => {
-                if job.active[5] {
-                    if let Some((leader, experience)) = job.unit_carry.carried_experience(unit_ptr) {
-                        job.experience.put((unit_ptr, cid, leader), experience);
-                    }
-                } else {
-                    job.experience.touch(unit_ptr, cid);
-                }
                 view.unit_id = job.unit_carry.carried_leader_id(unit_ptr);
                 true
             }
