@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use dataset::State;
-use dataset::categories::{CATEGORY, CATEGORY_ART, CATEGORY_KEY, Category};
+use dataset::categories::{CATEGORY, CATEGORY_ART, CATEGORY_KEY, Category, Factory};
 use dataset::rows::reason;
 use views::common::COUNTRY;
 use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Population, Program, Read, View};
@@ -15,6 +15,7 @@ use crate::organisations::{filter_country_rows, id_after_slot};
 pub const SHOW_ALL: OptionSpec = OptionSpec { name: "all", label: "Show All Equipment", kind: OptionKind::Toggle { default: false } };
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, SHOW_ALL];
+const SHIP_OPTIONS: &[OptionSpec] = &[COUNTRY, OptionSpec { label: "Show All Ships", kind: OptionKind::Toggle { default: true }, ..SHOW_ALL }];
 const READS: &[Read] = &[Read { dataset: &DESIGNS, params: &[] }];
 const CHOOSE: &str = "Choose a country to see its designs.";
 const MISSING: &str = "Equipment designs were not recorded";
@@ -33,7 +34,7 @@ struct Row {
     editable: bool,
 }
 
-fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+fn designs_table<const SHIPS_ONLY: bool>(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let filtered = filter_country_rows(state, tag)?;
     let t = &filtered.table;
@@ -52,15 +53,22 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
     b.media_rows().noun("Design", "Designs");
     let (mio, mio_art) = (column(MIO.key).map_err(views::not_recorded)?, column(MIO_ART.key).map_err(views::not_recorded)?);
     let who = b.who("item", "Design").pinned().id();
-    let company = b.mark(MIO.key, MIO.label).short("MIO").id();
+    let company = b.mark(MIO.key, MIO.label).short("MIO");
+    let company = if SHIPS_ONLY { company.optional() } else { company }.id();
     let cost_col = b.figure(COST.key, COST.label, format(cost)).unit("IC").priority(1).absent(absent.clone()).id();
     let reliability_col = b.figure(RELIABILITY.key, RELIABILITY.label, format(reliability)).priority(2).absent(absent.clone()).id();
-    let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).unit("km/h").priority(3).absent(absent.clone()).id();
+    let speed_col = b.figure(SPEED.key, SPEED.label, format(speed)).priority(3).absent(absent.clone());
+    let speed_col = if SHIPS_ONLY { speed_col.unit("kn").optional() } else { speed_col.unit("km/h") }.id();
     b.product_order();
     let all = options.toggle(SHOW_ALL.name);
     let mut unknown = None;
     let mut groups: BTreeMap<(usize, String), Vec<Row>> = BTreeMap::new();
     for at in 0..t.len() {
+        let token = text(at, category_key).text().map(|key| key.as_str().to_owned()).unwrap_or_default();
+        let order = Category::ORDER.iter().position(|known| known.token() == token).unwrap_or(Category::ORDER.len());
+        if SHIPS_ONLY && Category::ORDER.get(order).is_none_or(|kind| kind.factory() != Factory::Dockyards) {
+            continue;
+        }
         let editable = match value(at, customisable) {
             Value::Known(_) => true,
             Value::Zero if all => false,
@@ -71,8 +79,6 @@ fn designs_table(options: &Options, state: &State, _: &Population, _: &Beside<'_
                 continue;
             }
         };
-        let token = text(at, category_key).text().map(|key| key.as_str().to_owned()).unwrap_or_default();
-        let order = Category::ORDER.iter().position(|known| known.token() == token).unwrap_or(Category::ORDER.len());
         let current = text(at, state_col).text().is_some_and(|state| state.as_str() == CURRENT);
         groups.entry((order, token)).or_default().push(Row { at, current, editable });
     }
@@ -168,5 +174,13 @@ pub static DEFAULT: View = View {
     reads: READS,
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
-    program: Program::Stamped(views::Stamped::Table(designs_table)),
+    program: Program::Stamped(views::Stamped::Table(designs_table::<false>)),
+};
+
+pub static SHIPS: View = View {
+    kind: "ship-designs",
+    title: "Ship Designs",
+    options: SHIP_OPTIONS,
+    program: Program::Stamped(views::Stamped::Table(designs_table::<true>)),
+    ..DEFAULT
 };

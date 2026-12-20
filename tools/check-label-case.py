@@ -66,7 +66,7 @@ import check_support
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_DIGEST = check_support.script_digest(__file__)
-UNITS = frozenset("eapm pp km/h".split())
+UNITS = frozenset("eapm pp km/h kn".split())
 FIELDS = {
     "OptionSpec": ("label",),
     "View": ("title", "label"),

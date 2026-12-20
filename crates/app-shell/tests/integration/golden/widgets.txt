@@ -5169,6 +5169,70 @@ reason: This was not available at this hour
   button: Restore Equipment Losses
   button: Configure Equipment Losses
   status: Not Recorded
+## equipment-produced/country | least | middle
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  button: Equipment Produced: choose countries = Zedland
+  button: Expand Equipment Produced
+  button: Configure Equipment Produced
+  status: No Production
+## equipment-produced/country | least | last
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  button: Equipment Produced: choose countries = Zedland
+  button: Expand Equipment Produced
+  button: Configure Equipment Produced
+  status: No Production
+## equipment-produced/country | normal | middle
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  image: Equipment Produced
+  button: Equipment Produced: measure, All = All
+  button: Equipment Produced: choose countries = Zedland
+  button: Equipment Produced view: One Country
+  button: Equipment Produced: time, Live
+  button: Expand Equipment Produced
+  button: Configure Equipment Produced
+  status: No Production
+## equipment-produced/country | normal | last
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  image: Equipment Produced
+  button: Equipment Produced: measure, All = All
+  button: Equipment Produced: choose countries = Zedland
+  button: Equipment Produced view: One Country
+  button: Equipment Produced: time, Live
+  button: Expand Equipment Produced
+  button: Configure Equipment Produced
+  status: No Production
+## equipment-produced/country | expanded | middle
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  image: Equipment Produced
+  button: Equipment Produced: measure, All = All
+  button: Equipment Produced: choose countries = Zedland
+  button: Equipment Produced view: One Country
+  button: Equipment Produced: time, Live
+  button: Restore Equipment Produced
+  button: Configure Equipment Produced
+  status: No Production
+## equipment-produced/country | expanded | last
+title: Equipment Produced
+body: picture
+  region: Equipment Produced
+  image: Equipment Produced
+  button: Equipment Produced: measure, All = All
+  button: Equipment Produced: choose countries = Zedland
+  button: Equipment Produced view: One Country
+  button: Equipment Produced: time, Live
+  button: Restore Equipment Produced
+  button: Configure Equipment Produced
+  status: No Production
 ## equipment-produced/lines | least | middle
 title: Equipment Produced
 body: picture
@@ -10382,7 +10446,6 @@ title: Navy Size
 body: picture
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Lines
   button: Navy Size: time, Live
@@ -10394,7 +10457,6 @@ title: Navy Size
 body: picture
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Lines
   button: Navy Size: time, Live
@@ -10406,7 +10468,6 @@ title: Navy Size
 body: picture
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Lines
   button: Navy Size: time, Live
@@ -10418,7 +10479,6 @@ title: Navy Size
 body: picture
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Lines
   button: Navy Size: time, Live
@@ -10453,7 +10513,6 @@ body: not-recorded
 reason: Navy totals are not available at this hour
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Mix
   button: Navy Size: time, Live
@@ -10466,7 +10525,6 @@ body: not-recorded
 reason: Navy totals are not available at this hour
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Mix
   button: Navy Size: time, Live
@@ -10479,7 +10537,6 @@ body: not-recorded
 reason: Navy totals are not available at this hour
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Mix
   button: Navy Size: time, Live
@@ -10492,7 +10549,6 @@ body: not-recorded
 reason: Navy totals are not available at this hour
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Mix
   button: Navy Size: time, Live
@@ -10527,7 +10583,6 @@ body: not-recorded
 reason: This was not available at this hour
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Race
   button: Navy Size: time, Live
@@ -10540,7 +10595,6 @@ body: not-recorded
 reason: This was not available at this hour
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Race
   button: Navy Size: time, Live
@@ -10553,7 +10607,6 @@ body: not-recorded
 reason: This was not available at this hour
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Race
   button: Navy Size: time, Live
@@ -10566,7 +10619,6 @@ body: not-recorded
 reason: This was not available at this hour
   region: Navy Size
   image: Navy Size
-  button: Navy Size: measure, Number Of Ships = Number Of Ships
   button: Navy Size: choose countries = Top 10
   button: Navy Size view: Race
   button: Navy Size: time, Live
@@ -12641,6 +12693,72 @@ body: picture
   button: Restore Research History
   button: Configure Research History
   status: Nothing Yet
+## research/summary | least | middle
+title: Research History
+body: picture
+  region: Research History
+  button: Research History: choose countries = Zedland
+  button: Research History: time, Live
+  button: Expand Research History
+  button: Configure Research History
+  status: No Research Yet
+## research/summary | least | last
+title: Research History
+body: picture
+  region: Research History
+  button: Research History: choose countries = Zedland
+  button: Research History: time, Live
+  button: Expand Research History
+  button: Configure Research History
+  status: No Research Yet
+## research/summary | normal | middle
+title: Research History
+body: picture
+  region: Research History
+  image: Research History
+  button: Research History: measure, Category = Category
+  button: Research History: choose countries = Zedland
+  button: Research History view: Summary
+  button: Research History: time, Live
+  button: Expand Research History
+  button: Configure Research History
+  status: No Research Yet
+## research/summary | normal | last
+title: Research History
+body: picture
+  region: Research History
+  image: Research History
+  button: Research History: measure, Category = Category
+  button: Research History: choose countries = Zedland
+  button: Research History view: Summary
+  button: Research History: time, Live
+  button: Expand Research History
+  button: Configure Research History
+  status: No Research Yet
+## research/summary | expanded | middle
+title: Research History
+body: picture
+  region: Research History
+  image: Research History
+  button: Research History: measure, Category = Category
+  button: Research History: choose countries = Zedland
+  button: Research History view: Summary
+  button: Research History: time, Live
+  button: Restore Research History
+  button: Configure Research History
+  status: No Research Yet
+## research/summary | expanded | last
+title: Research History
+body: picture
+  region: Research History
+  image: Research History
+  button: Research History: measure, Category = Category
+  button: Research History: choose countries = Zedland
+  button: Research History view: Summary
+  button: Research History: time, Live
+  button: Restore Research History
+  button: Configure Research History
+  status: No Research Yet
 ## research/technologies | least | middle
 title: Research History
 body: picture
@@ -13085,6 +13203,130 @@ body: picture
   cell: Factories = 10 @48
   cell: Fielded Manpower = 1,000 @48
   cell: States = 1 @48
+## ship-designs/default | least | middle
+title: Ship Designs
+body: picture
+  region: Ship Designs
+  image: Ship Designs
+  button: Ship Designs: choose countries = Zedland
+  button: Ship Designs: time, Live
+  button: Expand Ship Designs
+  button: Configure Ship Designs
+  status: No Designs
+## ship-designs/default | least | last
+title: Ship Designs
+body: picture
+  region: Ship Designs
+  image: Ship Designs
+  button: Ship Designs: choose countries = Zedland
+  button: Ship Designs: time, Live
+  button: Expand Ship Designs
+  button: Configure Ship Designs
+  status: No Designs
+## ship-designs/default | normal | middle
+title: Ship Designs
+body: picture
+  region: Ship Designs
+  image: Ship Designs
+  button: Ship Designs: choose countries = Zedland
+  button: Ship Designs: time, Live
+  button: Expand Ship Designs
+  button: Configure Ship Designs
+  status: No Designs
+## ship-designs/default | normal | last
+title: Ship Designs
+body: picture
+  region: Ship Designs
+  image: Ship Designs
+  button: Ship Designs: choose countries = Zedland
+  button: Ship Designs: time, Live
+  button: Expand Ship Designs
+  button: Configure Ship Designs
+  status: No Designs
+## ship-designs/default | expanded | middle
+title: Ship Designs
+body: picture
+  region: Ship Designs
+  image: Ship Designs
+  button: Ship Designs: choose countries = Zedland
+  button: Ship Designs: time, Live
+  button: Restore Ship Designs
+  button: Configure Ship Designs
+  status: No Designs
+## ship-designs/default | expanded | last
+title: Ship Designs
+body: picture
+  region: Ship Designs
+  image: Ship Designs
+  button: Ship Designs: choose countries = Zedland
+  button: Ship Designs: time, Live
+  button: Restore Ship Designs
+  button: Configure Ship Designs
+  status: No Designs
+## ships-produced/country | least | middle
+title: Ships Produced
+body: picture
+  region: Ships Produced
+  image: Ships Produced
+  button: Ships Produced: choose countries = Zedland
+  button: Ships Produced: time, Live
+  button: Expand Ships Produced
+  button: Configure Ships Produced
+  status: No Production
+## ships-produced/country | least | last
+title: Ships Produced
+body: picture
+  region: Ships Produced
+  image: Ships Produced
+  button: Ships Produced: choose countries = Zedland
+  button: Ships Produced: time, Live
+  button: Expand Ships Produced
+  button: Configure Ships Produced
+  status: No Production
+## ships-produced/country | normal | middle
+title: Ships Produced
+body: picture
+  region: Ships Produced
+  image: Ships Produced
+  button: Ships Produced: choose countries = Zedland
+  button: Ships Produced view: One Country
+  button: Ships Produced: time, Live
+  button: Expand Ships Produced
+  button: Configure Ships Produced
+  status: No Production
+## ships-produced/country | normal | last
+title: Ships Produced
+body: picture
+  region: Ships Produced
+  image: Ships Produced
+  button: Ships Produced: choose countries = Zedland
+  button: Ships Produced view: One Country
+  button: Ships Produced: time, Live
+  button: Expand Ships Produced
+  button: Configure Ships Produced
+  status: No Production
+## ships-produced/country | expanded | middle
+title: Ships Produced
+body: picture
+  region: Ships Produced
+  image: Ships Produced
+  button: Ships Produced: choose countries = Zedland
+  button: Ships Produced view: One Country
+  button: Ships Produced: time, Live
+  button: Restore Ships Produced
+  button: Configure Ships Produced
+  status: No Production
+## ships-produced/country | expanded | last
+title: Ships Produced
+body: picture
+  region: Ships Produced
+  image: Ships Produced
+  button: Ships Produced: choose countries = Zedland
+  button: Ships Produced view: One Country
+  button: Ships Produced: time, Live
+  button: Restore Ships Produced
+  button: Configure Ships Produced
+  status: No Production
 ## ships-produced/lines | least | middle
 title: Ships Produced
 body: picture
@@ -14141,6 +14383,98 @@ body: picture
   chart: States Controlled: 2 series, Hour 0 – Hour 48 @48
   series: Zedland = 0 @24
   series: Bexmark = 2 @24
+## territory/mosaic | least | middle
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: choose countries = Top 10
+  button: Territory: time, Live
+  button: Expand Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @24
+  list-item: Region Not Recorded = 2 States @24
+  button: Region Not Recorded = Shown
+## territory/mosaic | least | last
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: choose countries = Top 10
+  button: Territory: time, Live
+  button: Expand Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @48
+  list-item: Region Not Recorded = 2 States @48
+  button: Region Not Recorded = Shown
+## territory/mosaic | normal | middle
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: measure, States = States
+  button: Territory: choose countries = Top 10
+  button: Territory view: Mosaic
+  button: Territory: time, Live
+  button: Expand Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @24
+  list-item: Region Not Recorded = 2 States @24
+  button: Region Not Recorded = Shown
+## territory/mosaic | normal | last
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: measure, States = States
+  button: Territory: choose countries = Top 10
+  button: Territory view: Mosaic
+  button: Territory: time, Live
+  button: Expand Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @48
+  list-item: Region Not Recorded = 2 States @48
+  button: Region Not Recorded = Shown
+## territory/mosaic | expanded | middle
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: measure, States = States
+  button: Territory: choose countries = Top 10
+  button: Territory view: Mosaic
+  button: Territory: time, Live
+  button: Restore Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @24
+  list-item: Region Not Recorded = 2 States @24
+  button: Region Not Recorded = Shown
+## territory/mosaic | expanded | last
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: measure, States = States
+  button: Territory: choose countries = Top 10
+  button: Territory view: Mosaic
+  button: Territory: time, Live
+  button: Restore Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @48
+  list-item: Region Not Recorded = 2 States @48
+  button: Region Not Recorded = Shown
 ## territory/race | least | middle
 title: Territory
 body: picture
@@ -14233,6 +14567,98 @@ body: picture
   list:  @48
   list-item: Bexmark = 2 @48
   list-item: Zedland = 0 @48
+## territory/ring | least | middle
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: choose countries = Top 10
+  button: Territory: time, Live
+  button: Expand Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @24
+  list-item: Region Not Recorded = 2 States @24
+  button: Region Not Recorded = Shown
+## territory/ring | least | last
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: choose countries = Top 10
+  button: Territory: time, Live
+  button: Expand Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @48
+  list-item: Region Not Recorded = 2 States @48
+  button: Region Not Recorded = Shown
+## territory/ring | normal | middle
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: measure, States = States
+  button: Territory: choose countries = Top 10
+  button: Territory view: Ring
+  button: Territory: time, Live
+  button: Expand Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @24
+  list-item: Region Not Recorded = 2 States @24
+  button: Region Not Recorded = Shown
+## territory/ring | normal | last
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: measure, States = States
+  button: Territory: choose countries = Top 10
+  button: Territory view: Ring
+  button: Territory: time, Live
+  button: Expand Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @48
+  list-item: Region Not Recorded = 2 States @48
+  button: Region Not Recorded = Shown
+## territory/ring | expanded | middle
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: measure, States = States
+  button: Territory: choose countries = Top 10
+  button: Territory view: Ring
+  button: Territory: time, Live
+  button: Restore Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @24
+  list-item: Region Not Recorded = 2 States @24
+  button: Region Not Recorded = Shown
+## territory/ring | expanded | last
+title: Territory
+body: picture
+  region: Territory
+  image: Territory
+  button: Territory: measure, States = States
+  button: Territory: choose countries = Top 10
+  button: Territory view: Ring
+  button: Territory: time, Live
+  button: Restore Territory
+  button: Configure Territory
+  label: Total = Total 2 States
+  label: Bexmark
+  list: Territory @48
+  list-item: Region Not Recorded = 2 States @48
+  button: Region Not Recorded = Shown
 ## territory/share | least | middle
 title: Territory
 body: picture

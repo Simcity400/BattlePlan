@@ -11,6 +11,8 @@ use widget_data::{Art, Fixed, Text, TextValue, Value};
 use crate::detail::produced::{FLAGS, MISSED_AT_LOAD, PAYLOAD, REWORKS, TYPE_KEY, TYPE_NAME, decode_coverages};
 use crate::tree::{SCALE, Sum};
 
+pub mod country;
+
 pub const MISSED: &str = "A load missed hours, so every total is at least its amount.";
 pub const NO_PURPOSE: &str = "The recording does not say whether this production line made new equipment or converted it.";
 const NO_TYPE: &str = "The recording holds no equipment type for this design.";
@@ -70,6 +72,7 @@ pub struct Country {
     pub name: TextValue,
     unrecorded: Option<&'static str>,
     rockets_unrecorded: Option<&'static str>,
+    uncategorised: bool,
     missed: Option<widget_data::Reason>,
     coverage: Option<ProductionCoverage>,
     rocket_coverage: [Option<ProductionCoverage>; 2],
@@ -187,6 +190,7 @@ impl Produced {
                 name: text_value(t.cell(row, name), NO_NAME),
                 unrecorded,
                 rockets_unrecorded,
+                uncategorised: false,
                 missed: (bits & i128::from(MISSED_AT_LOAD) != 0).then(|| t.cell(row, flags).value().and_then(Value::reason).cloned().unwrap_or_else(|| reason(MISSED))),
                 coverage,
                 rocket_coverage,
@@ -205,6 +209,7 @@ impl Produced {
             let Some(&country) = country_at.get(holder) else { continue };
             let Some(cat) = text(t.cell(row, category_key)).and_then(|key| Category::of_token(key).ok()) else {
                 out.uncategorised = true;
+                out.countries[country].uncategorised = true;
                 continue;
             };
             out.category_names.entry(cat).or_insert_with(|| {

@@ -27,6 +27,7 @@ pub static VIEWS: &[&views::View] = &[
     &active_research_view::DEFAULT,
     &research_view::DEFAULT,
     &technologies_view::TECHNOLOGIES_VIEW,
+    &technologies_view::SUMMARY,
     &doctrine_mastery_view::DEFAULT,
     &special_projects_live_view::LIVE,
     &special_projects_history_view::HISTORY_VIEW,

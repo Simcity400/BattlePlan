@@ -162,6 +162,7 @@ pub struct Shown<'a> {
     pub widget_country_name: &'a dyn Fn(&Placement, &str) -> Option<String>,
     pub cells: Option<Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
+    pub drilled_previews: BTreeMap<ViewRef, Placement>,
     pub map_still: Option<&'a MapStill>,
     pub header: Option<&'a HeaderShown>,
     pub diagnostics: Option<&'a str>,
@@ -248,6 +249,7 @@ pub trait ChromeHost: PreparedPass {
     fn expansion(&self) -> Option<crate::ui_types::Expansion>;
     fn focus_search(&mut self);
     fn dismiss_archive(&mut self);
+    fn toggle_sidebar_overlay(&mut self);
     fn find(&self, label: &str) -> Option<egui::Pos2>;
     fn timeline_span(&self) -> Option<playback_clock::Extent>;
     fn cover(&self, label: &str, at: egui::Pos2) -> Option<&'static str>;

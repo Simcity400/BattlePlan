@@ -630,6 +630,7 @@ dependencies = [
  "scene-style",
  "serde",
  "serde_json",
+ "sha2",
  "widget-data",
 ]
 

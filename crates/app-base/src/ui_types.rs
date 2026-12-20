@@ -371,6 +371,7 @@ pub enum Act {
     ShowDetail(FailureDetail),
     CloseDetail,
     CloseIconMenu,
+    PreviewClick(egui::Pos2),
     ActivateWidget { placement: PlacementId, key: scene_marks::Key, stamp: u64 },
     StaleActivation,
     FocusWidget { placement: PlacementId },

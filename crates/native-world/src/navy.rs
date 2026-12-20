@@ -32,12 +32,6 @@ pub const OWNERSHIP_PARAM: ParamSpec = ParamSpec {
     meaning: "Which country a fleet counts for: the country holding it or the country it is assigned to",
 };
 
-pub const MEASURE: OptionSpec = OptionSpec {
-    name: "measure",
-    label: views::MEASURE,
-    kind: OptionKind::Measure { choices: &[("ships", "Number Of Ships"), ("strength", "Current Hull Strength (HP)")], default: "ships" },
-};
-
 pub const OWNERSHIP: OptionSpec = OptionSpec {
     name: "ownership",
     label: "Count Fleets For",
@@ -82,24 +76,12 @@ pub const SERIES: CountrySeries = CountrySeries { descriptor: &NAVY, inputs: INP
 
 pub static DATASET: StreamDataset = SERIES.dataset(|instance, _| series_for(instance).open(), series_for);
 
-pub const OPTIONS: &[OptionSpec] = &[MEASURE, OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
-pub const PARAMS: &[(&str, Param)] = &[(MEASURE_PARAM.name, Param::Option(MEASURE.name)), (OWNERSHIP_PARAM.name, Param::Option(OWNERSHIP.name))];
-
-pub struct Measured {
-    pub label: &'static str,
-    pub unit: &'static str,
-}
-
-pub fn measured(options: &Options) -> Measured {
-    match options.choice(MEASURE.name) {
-        "strength" => Measured { label: "Current Hull Strength (HP)", unit: "HP" },
-        _ => Measured { label: "Number Of Ships", unit: "Ships" },
-    }
-}
+pub const OPTIONS: &[OptionSpec] = &[OWNERSHIP, crate::navy_classes::GROUPING, TOP, FOLLOW, COUNTRIES, views::chart::LEGEND, views::chart::HIDDEN];
+pub const PARAMS: &[(&str, Param)] = &[(MEASURE_PARAM.name, Param::Fixed("ships")), (OWNERSHIP_PARAM.name, Param::Option(OWNERSHIP.name))];
+pub const COUNT: &str = "Number Of Ships";
 
 fn race_bind(o: &Options) -> Bind {
-    let m = measured(o);
-    Bind { ranks: true, summed: true, detail: Some(Arc::from(DETAIL)), label: Some(Arc::from(m.label)), unit: Some(Arc::from(m.unit)), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
+    Bind { ranks: true, summed: true, detail: Some(Arc::from(DETAIL)), label: Some(Arc::from(COUNT)), unit: Some(Arc::from("Ships")), ..views::common::countries(Bind::race_with_parts(SHIPS.key, Parts::Prefix(PART.into())), o) }
 }
 
 fn with_classes(table: &Table, beside: &Beside<'_>) -> Table {

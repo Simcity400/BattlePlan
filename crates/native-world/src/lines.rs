@@ -71,20 +71,15 @@ pub static AIR_FORCE_LINES: View = View {
     program: Program::TimeChart(Stepping { project: air_force, step: air_force_step, trailing: chart::trailing }),
 };
 
-pub const NAVY: Look = Look { measure: "Number Of Ships", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
-pub const NAVY_STRENGTH: Look = Look { measure: "Current Hull Strength (HP)", format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
-const NAVY_OPTIONS: &[OptionSpec] = &[crate::navy::MEASURE, crate::navy::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::FROM, chart::TO, chart::LOG, chart::LEGEND, chart::HIDDEN];
-
-fn navy_look(options: &Options) -> &'static Look {
-    if options.choice(crate::navy::MEASURE.name) == "strength" { &NAVY_STRENGTH } else { &NAVY }
-}
+pub const NAVY: Look = Look { measure: crate::navy::COUNT, format: Format::Integer, decimals: crate::navy::DECIMALS, step: true, absent: crate::navy::ABSENT };
+const NAVY_OPTIONS: &[OptionSpec] = &[crate::navy::OWNERSHIP, TOP, FOLLOW, COUNTRIES, chart::WINDOW, chart::END_LABELS, chart::FROM, chart::TO, chart::LOG, chart::LEGEND, chart::HIDDEN];
 
 fn navy(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    series::chart(navy_look(options), &Lines::of(options, beside), slice, hour)
+    series::chart(&NAVY, &Lines::of(options, beside), slice, hour)
 }
 
 fn navy_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    series::step(navy_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+    series::step(&NAVY, &Lines::of(options, beside), slice, model, gains, hour)
 }
 
 pub static NAVY_LINES: View = View {

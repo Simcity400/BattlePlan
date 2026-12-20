@@ -205,16 +205,21 @@ pub(super) fn caption(c: &Cx<'_, '_>, label: &str, font: TypeRole, width: f32) -
     if cx.styles.breakdown.hole_name_line_count <= 1 {
         return None;
     }
+    let (first, last, _) = balanced_lines(c, label, font)?;
+    Some(vec![cx.fit_entire(first, font, width)?, cx.fit_entire(last, font, width)?])
+}
+
+pub(super) fn balanced_lines<'a>(c: &Cx<'_, '_>, label: &'a str, font: TypeRole) -> Option<(&'a str, &'a str, f32)> {
+    let cx = c.cx;
     let style = cx.ty(font);
-    let (first, last, _) = label.match_indices(char::is_whitespace)
+    label.match_indices(char::is_whitespace)
         .map(|(i, _)| label.split_at(i))
         .map(|(first, rest)| {
             let last = rest.trim_start();
             let widest = cx.text.width(first, &style).max(cx.text.width(last, &style));
             (first, last, widest)
         })
-        .min_by(|a, b| a.2.total_cmp(&b.2))?;
-    Some(vec![cx.fit_entire(first, font, width)?, cx.fit_entire(last, font, width)?])
+        .min_by(|a, b| a.2.total_cmp(&b.2))
 }
 
 fn focus_text(c: &Cx<'_, '_>, layout: &BreakdownLayout, s: &Shown, hub: &Hub, marks: &mut Vec<Mark>) -> Option<Seen> {
@@ -379,7 +384,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         l.centre_total = dial(c, rect, Some(upper), &mut marks, &mut l);
     } else if has_parts {
         let cols = layout::columns(c.size, c.form);
-        let (list_nat_w, list_nat_h) = layout::list_natural(c, &cols);
+        let (list_nat_w, list_nat_h) = layout::list_natural(c, &cols, upper.height());
         let others = body.height() - content.height() + crate::breakdown::detail::wanted(c, &details);
         let dial_nat = natural_dial(c);
         let dial_width = if c.state.every { dial_nat.max(list_nat_w) } else { dial_nat };

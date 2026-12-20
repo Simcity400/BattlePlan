@@ -265,6 +265,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 shell.map.release_input();
             }
         }
+        AppEffect::Input(InputEffect::Shortcut(Shortcut::Sidebar)) if shell.app.reviewing_folders() => shell.chrome.toggle_sidebar_overlay(),
         AppEffect::Input(InputEffect::Shortcut(Shortcut::Search)) => {
             shell.routing.shortcut_text = shell.app.keymap().chords(Shortcut::Search).iter().find_map(|chord| match chord.key {
                 app_state::keys::Key::Char(ch) if !chord.ctrl && !chord.alt => Some(ch),

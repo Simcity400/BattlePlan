@@ -32,6 +32,7 @@ pub const FIGURE_LINE: &str = "Figure:";
 pub const NOTHING_FOUND: &str = "No Widgets Match";
 pub const NOTHING_ON_PAGE: &str = "No Widgets On This Page Yet";
 pub const ADD: &str = "Add";
+pub const ADD_DRILL: &str = "Add Drill-Down";
 pub const LIST: &str = "List";
 pub const LAYOUT: &str = "Layout";
 pub const COLUMNS: &str = "Columns";
@@ -68,6 +69,12 @@ pub fn cards(catalogue: &Catalogue) -> Vec<Card<'_>> {
     out
 }
 
+fn gallery_cards(catalogue: &Catalogue) -> Vec<Card<'_>> {
+    catalogue.views.iter().map(|entry| Card {
+        kind: &entry.view.kind, title: &entry.title, category: &entry.category, views: vec![entry],
+    }).collect()
+}
+
 pub fn view_label(entry: &ViewEntry) -> &str {
     match crate::catalogue::find(&entry.view) {
         Some(view) => crate::catalogue::view_label(view),
@@ -89,16 +96,30 @@ impl<'a> Card<'a> {
         chosen.and_then(|chosen| self.views.iter().copied().find(|entry| entry.view == *chosen)).unwrap_or_else(|| self.first(unavailable))
     }
 
+    fn preferred(&self, query: &str, unavailable: &BTreeMap<ViewRef, String>) -> &'a ViewEntry {
+        self.matching_view(query).filter(|view| addable(view, unavailable)).unwrap_or_else(|| self.first(unavailable))
+    }
+
     pub fn placed(&self, placements: &[Placement]) -> usize {
-        placements.iter().filter(|placement| placement.view.kind == self.kind).count()
+        placements.iter().filter(|placement| self.views.iter().any(|entry| entry.view == placement.view)).count()
     }
 
     pub fn glyph(&self) -> Icon {
         crate::catalogue::kind_icon(self.kind)
     }
 
+    fn matching_view(&self, query: &str) -> Option<&'a ViewEntry> {
+        if query.trim().is_empty() {
+            return None;
+        }
+        self.views.iter().copied().find(|entry| {
+            let label = view_label(entry);
+            !marks(&format!("{} {label}", self.title), query).is_empty()
+        })
+    }
+
     pub fn found(&self, query: &str) -> Option<Found> {
-        if query.trim().is_empty() || !marks(self.title, query).is_empty() || self.views.iter().any(|entry| !marks(view_label(entry), query).is_empty()) {
+        if query.trim().is_empty() || !marks(self.title, query).is_empty() || self.matching_view(query).is_some() {
             return Some(Found::Named);
         }
         let names = crate::catalogue::names(self.kind)?;
@@ -274,7 +295,7 @@ pub fn previews(ctx: &egui::Context, kit: &Kit, menus: &[crate::menu::Sheet], ma
 struct Session {
     filter: Option<Filter>,
     opened: BTreeSet<PlacementId>,
-    added: Option<(String, f64)>,
+    added: Option<(ViewRef, f64)>,
     readied: Option<(PresetId, f64)>,
     pane: Pane,
 }
@@ -389,6 +410,16 @@ pub use app_base::ui_types::MapStill;
 pub struct Offer<'a> {
     pub unavailable: &'a BTreeMap<ViewRef, String>,
     pub map: Option<&'a MapStill>,
+    pub drilled: &'a BTreeMap<ViewRef, Placement>,
+}
+
+impl Offer<'_> {
+    fn add(&self, entry: &ViewEntry) -> PagesEvent {
+        match self.drilled.get(&entry.view) {
+            Some(placement) => PagesEvent::AddDrawn(Box::new(placement.clone())),
+            None => PagesEvent::Add(entry.view.clone()),
+        }
+    }
 }
 
 fn cover_uv(image: [u32; 2], frame: Vec2) -> egui::Rect {
@@ -408,7 +439,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     let shape = shaped(kit, viewport, gallery);
     let placed: &[Placement] = crate::arrange::editing(app).map_or(&[], |(draft, _)| draft);
     let catalogue = app.pages().catalogue();
-    let all = cards(catalogue);
+    let all = if gallery { gallery_cards(catalogue) } else { cards(catalogue) };
     let mut categories = Vec::new();
     for card in &all {
         if !categories.contains(&card.category) {
@@ -424,30 +455,32 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     }
     let mut filter = session.filter.clone().unwrap_or(Filter::All);
     let searching = !query.trim().is_empty();
-    let matched: std::collections::HashMap<&str, Found> = all.iter().filter_map(|card| card.found(query).map(|found| (card.kind, found))).collect();
+    let matched: std::collections::HashMap<&ViewRef, Found> = all.iter().filter_map(|card| card.found(query).map(|found| (&card.views[0].view, found))).collect();
     let groups = listing(&all, query, &filter, placed);
     let shown: Vec<&Card<'_>> = groups.iter().flat_map(|(_, list)| list.iter().copied()).collect();
     let selected = chosen.and_then(|chosen| shown.iter().copied().find(|card| card.kind == chosen.kind)).or_else(|| shown.first().copied());
-    let selected_view = selected.map(|card| card.view(chosen, unavailable));
+    let selected_view = selected.map(|card| match chosen {
+        Some(view) if view.kind == card.kind => card.view(chosen, unavailable),
+        _ => card.preferred(query, unavailable),
+    });
     let total = matched.len();
-    let on_page = all.iter().filter(|card| matched.contains_key(card.kind) && card.placed(placed) > 0).count();
+    let on_page = all.iter().filter(|card| matched.contains_key(&card.views[0].view) && card.placed(placed) > 0).count();
     let compact = !shape.details && !gallery;
     if !compact || selected.is_none() {
         session.pane = Pane::List;
     }
     let added_left = session.added.as_ref().and_then(|(_, at)| flash_left(*at, now, kit.c.catalogue_added_ms));
     let readied_left = session.readied.as_ref().and_then(|(_, at)| flash_left(*at, now, kit.c.catalogue_added_ms));
-    let added_kind = session.added.as_ref().filter(|_| added_left.is_some()).map(|(kind, _)| kind.clone());
+    let added_view = session.added.as_ref().filter(|_| added_left.is_some()).map(|(view, _)| view.clone());
     let readied = session.readied.as_ref().filter(|_| readied_left.is_some()).map(|(preset, _)| preset.clone());
     if let Some(left) = added_left.into_iter().chain(readied_left).min() {
         ctx.request_repaint_after(left);
     }
-    let slot = |kind: &str| all.iter().position(|card| card.kind == kind).map_or(0, |at| u32::try_from(at + 1).unwrap_or(u32::MAX));
-
     let search_id = search_id();
     let mut events: Vec<PagesEvent> = Vec::new();
     let mut close = false;
-    let mut flash: Option<String> = None;
+    let mut flash = None;
+    let mut preview_click = None;
     let mut ready_flash: Option<PresetId> = None;
     let mut chosen_look = look;
     let card_key = |kind: &str| id.with(("card", kind));
@@ -476,7 +509,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
         });
         if let Some(next) = down.and_then(|down| stepped(&kinds, selected.map(|card| card.kind), down)) {
             let card = shown[next];
-            events.push(PagesEvent::Pick(card.first(unavailable).view.clone()));
+            events.push(PagesEvent::Pick(card.preferred(query, unavailable).view.clone()));
             if session.pane == Pane::List {
                 ctx.memory_mut(|memory| {
                     memory.request_focus(card_key(card.kind));
@@ -491,7 +524,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     let config = crate::menu::Modal { id, label: TITLE, width: shape.size.x, height: Some(shape.size.y), radius: Some(kit.c.catalogue_radius) };
     let whole = Style { align_items: AlignItems::STRETCH, ..grow(row(0.0)) };
     let preview_key = id.with("preview");
-    let tile_key = |kind: &str| id.with(("tile", kind));
+    let tile_key = |view: &ViewRef| id.with(("tile", view));
     let body_key = id.with("body");
     let mut typed: Option<String> = None;
     let out = crate::menu::modal(ctx, kit, &config, |m| m.boxed(whole, |m| {
@@ -517,7 +550,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                     }
                     m.rule();
                     for &category in &categories {
-                        let count = all.iter().filter(|card| card.category == category && matched.contains_key(card.kind)).count();
+                        let count = all.iter().filter(|card| card.category == category && matched.contains_key(&card.views[0].view)).count();
                         let active = matches!(&filter, Filter::Category(held) if held == category);
                         if rail_row(m, id.with(("rail", category)), crate::catalogue::category_icon(category), category, count, active, searching && count == 0).clicked() {
                             filter = Filter::Category(category.to_owned());
@@ -607,10 +640,14 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                                 for line in list.chunks(count) {
                                     m.boxed(Style { align_items: AlignItems::FLEX_START, ..row(c.catalogue_gallery_gap_x) }, |m| {
                                         for card in line {
-                                            let ticked = added_kind.as_deref() == Some(card.kind);
-                                            if tile(m, id.with(("tile add", card.kind)), tile_key(card.kind), card, query, matched.get(card.kind), card.placed(placed), Vec2::new(width, preview), ticked, offer) {
-                                                events.push(PagesEvent::Add(card.first(unavailable).view.clone()));
-                                                flash = Some(card.kind.to_owned());
+                                            let view = card.views[0];
+                                            let ticked = added_view.as_ref() == Some(&view.view);
+                                            let key = tile_key(&view.view);
+                                            let (add, click) = tile(m, key, card, query, card.placed(placed), Vec2::new(width, preview), ticked, offer);
+                                            preview_click = click.or(preview_click);
+                                            if add {
+                                                events.push(offer.add(view));
+                                                flash = Some(view.view.clone());
                                             }
                                         }
                                     });
@@ -622,8 +659,8 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                 return;
             }
             let selection = selected.zip(selected_view);
-            let preview = |m: &mut Menu<'_>, card: &Card<'_>, view: &ViewEntry, size| {
-                preview_slot(m, preview_key, card, addable(view, unavailable), offer.map.filter(|_| view.map), size);
+            let mut preview = |m: &mut Menu<'_>, card: &Card<'_>, view: &ViewEntry, size| {
+                preview_click = preview_slot(m, preview_key, card, addable(view, unavailable), offer.map.filter(|_| view.map), size);
             };
             m.boxed(Style { size: Size { width: auto(), height: length(height) }, align_items: AlignItems::STRETCH, ..row(0.0) }, |m| {
                 let in_place = compact && pane == Pane::Details;
@@ -652,18 +689,18 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                                     }
                                     for card in list {
                                         let is_selected = selected.is_some_and(|held| held.kind == card.kind);
-                                        let view = if is_selected { selected_view.unwrap_or_else(|| card.first(unavailable)) } else { card.first(unavailable) };
-                                        let ticked = added_kind.as_deref() == Some(card.kind);
-                                        let did = card_row(m, card_key(card.kind), card, query, matched.get(card.kind), is_selected, ticked, card.placed(placed), unavailable);
+                                        let view = selected_view.filter(|_| is_selected).unwrap_or_else(|| card.preferred(query, unavailable));
+                                        let ticked = added_view.as_ref() == Some(&view.view);
+                                        let did = card_row(m, card_key(card.kind), card, query, matched.get(&card.views[0].view), is_selected, ticked, card.placed(placed), unavailable);
                                         if did.picked && !is_selected {
-                                            events.push(PagesEvent::Pick(card.first(unavailable).view.clone()));
+                                            events.push(PagesEvent::Pick(view.view.clone()));
                                         }
                                         if did.picked {
                                             next_pane = clicked(pane, compact);
                                         }
                                         if did.added && addable(view, unavailable) {
-                                            events.push(PagesEvent::Add(view.view.clone()));
-                                            flash = Some(card.kind.to_owned());
+                                            events.push(offer.add(view));
+                                            flash = Some(view.view.clone());
                                         }
                                     }
                                 }
@@ -679,11 +716,11 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
                         }
                         if let Some((card, view)) = selection {
                             preview(m, card, view, None);
-                            let held = Held { readied: readied.as_ref(), added: added_kind.as_deref() == Some(card.kind), back: in_place, height };
+                            let held = Held { readied: readied.as_ref(), added: added_view.as_ref() == Some(&view.view), back: in_place, height };
                             let did = details_pane(m, id, card, view, catalogue, offer, &held);
                             events.extend(did.events);
                             if did.added {
-                                flash = Some(card.kind.to_owned());
+                                flash = Some(view.view.clone());
                             }
                             if did.back {
                                 next_pane = Pane::List;
@@ -701,25 +738,26 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     }
 
     let mut live = Previews::default();
-    let mut preview = |view: &ViewEntry, slot, rect: egui::Rect, clip| {
+    let mut preview = |view: &ViewEntry, rect: egui::Rect, clip| {
         if view.map {
             if matches!(offer.map, Some(MapStill::Shown { .. })) {
                 live.maps.push((rect.shrink(kit.c.control_stroke), clip));
             }
-        } else {
-            live.widgets.push(Preview { opacity: 1.0, placement: crate::dashboard::preview(slot), view: view.view.clone(), rect, clip });
+        } else if let Some(slot) = catalogue.views.iter().position(|entry| entry.view == view.view) {
+            live.widgets.push(Preview { opacity: 1.0, placement: crate::dashboard::preview(slot as u32), view: view.view.clone(), rect, clip });
         }
     };
     if gallery {
         if let Some(viewport) = out.rect_of(body_key) {
             for card in shown.iter().filter(|card| card.available(unavailable)) {
-                if let Some(rect) = out.whole_rect_of(tile_key(card.kind)).filter(|rect| rect.intersect(viewport).is_positive()) {
-                    preview(card.first(unavailable), slot(card.kind), rect, viewport);
+                let view = card.views[0];
+                if let Some(rect) = out.whole_rect_of(tile_key(&view.view)).filter(|rect| rect.intersect(viewport).is_positive()) {
+                    preview(view, rect, viewport);
                 }
             }
         }
     } else if let (Some(view), Some(rect)) = (selected_view.filter(|view| addable(view, unavailable)), out.rect_of(preview_key)) {
-        preview(view, 0, rect, rect);
+        preview(view, rect, rect);
     }
     ctx.data_mut(|data| data.insert_temp(previews_id(), live));
     if let Some(text) = typed {
@@ -731,8 +769,12 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
     if chosen_look != look {
         acts.push(crate::chrome::changed_settings(app, |settings| settings.catalogue = chosen_look));
     }
-    if let Some(kind) = flash {
-        session.added = Some((kind, now));
+    if let Some(pos) = preview_click {
+        session.added = None;
+        acts.push(Act::PreviewClick(pos));
+    }
+    if let Some(view) = flash {
+        session.added = Some((view, now));
     }
     if let Some(preset) = ready_flash {
         session.readied = Some((preset, now));
@@ -769,7 +811,7 @@ fn switch(m: &mut Menu<'_>, id: Id, name: &str, faces: &[Face<'_>], selected: us
     m.segments(id, &Segments::new(name, &labels, Some(selected)).tips(&tips).held(&held).icons(icons))
 }
 
-fn preview_slot(m: &mut Menu<'_>, key: Id, card: &Card<'_>, available: bool, still: Option<&MapStill>, size: Option<Vec2>) {
+fn preview_slot(m: &mut Menu<'_>, key: Id, card: &Card<'_>, available: bool, still: Option<&MapStill>, size: Option<Vec2>) -> Option<egui::Pos2> {
     let c = m.kit.c;
     let radius = m.kit.tokens.radius.get(c.control_radius);
     let content = centred(column(c.catalogue_section_gap));
@@ -777,7 +819,15 @@ fn preview_slot(m: &mut Menu<'_>, key: Id, card: &Card<'_>, available: bool, sti
         Some(size) => Style { size: sq(size.x, size.y), ..content },
         None => grow(content),
     };
-    if available {
+    if available && !card.views[0].map {
+        let (response, ()) = m.hit(key, Look::Bare, egui::Sense::click(), face, |m, _| {
+            m.icon(card.glyph(), c.catalogue_preview_glyph_size, c.overlay_quiet_ink, false);
+        });
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, format!("{} preview", card.title)));
+        if response.clicked() {
+            return response.interact_pointer_pos();
+        }
+    } else if available {
         let at = m.keyed(key, face, Kind::Shape { fill: Some(c.row_hover_band), line: Some(c.control_line), radius, corners: Corners::ROUND });
         m.inside(at, |m| match still {
             Some(MapStill::Shown { .. }) => {}
@@ -791,32 +841,37 @@ fn preview_slot(m: &mut Menu<'_>, key: Id, card: &Card<'_>, available: bool, sti
         let at = m.keyed(key, face, Kind::Hatch { radius });
         m.inside(at, |m| m.text(NOT_IN_RECORDING, TypeRole::LabelStrong, c.warning_ink));
     }
+    None
 }
 
-#[expect(clippy::too_many_arguments, reason = "a gallery tile draws its kind, the query and what it matched, its page count and its preview slot")]
-fn tile(m: &mut Menu<'_>, id: Id, key: Id, card: &Card<'_>, query: &str, found: Option<&Found>, placed: usize, size: Vec2, ticked: bool, offer: &Offer<'_>) -> bool {
+#[expect(clippy::too_many_arguments, reason = "a gallery tile draws a single view, its page count and its preview slot")]
+fn tile(m: &mut Menu<'_>, key: Id, card: &Card<'_>, query: &str, placed: usize, size: Vec2, ticked: bool, offer: &Offer<'_>) -> (bool, Option<egui::Pos2>) {
     let c = m.kit.c;
     let available = card.available(offer.unavailable);
     let still = offer.map.filter(|_| card.views[0].map);
+    let view = card.views[0];
+    let drilled = offer.drilled.get(&view.view);
     let mut added = false;
+    let mut click = None;
     m.boxed(Style { size: Size { width: length(size.x), height: auto() }, ..column(c.catalogue_tile_gap) }, |m| {
-        preview_slot(m, key, card, available, still, Some(size));
+        click = preview_slot(m, key, card, available, still, Some(size));
         m.boxed(Style { padding: pad(c.catalogue_heading_pad_x, 0.0), ..row(c.catalogue_card_inner_gap) }, |m| {
             m.boxed(grow(column(c.catalogue_card_text_gap)), |m| {
                 marked(m, card.title, query, 0, TypeRole::BodyStrong, c.overlay_ink, !available);
                 m.row(c.catalogue_card_sub_gap, |m| {
-                    sub_line(m, card, query, found, placed);
+                    sub_line(m, card, query, None, placed);
                 });
             });
             if available {
-                let add = m.button_as(id, ButtonKind::Secondary, ButtonSize::Small, Some(if ticked { Icon::Check } else { Icon::Plus }), ADD, true);
-                let name = format!("Add {}", card.title);
+                let label = if drilled.is_some() { ADD_DRILL } else { ADD };
+                let add = m.button_as(key.with("add"), ButtonKind::Secondary, ButtonSize::Small, Some(if ticked { Icon::Check } else { Icon::Plus }), label, true);
+                let name = if view_label(view) == card.title { format!("{label} {}", card.title) } else { format!("{label} {} · {}", card.title, view_label(view)) };
                 add.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, name.as_str()));
                 added = add.clicked();
             }
         });
     });
-    added
+    (added, click)
 }
 
 fn search_row(m: &mut Menu<'_>, id: Id, query: &str, fresh: bool, search_key: Option<app_state::keys::Chord>) -> Option<String> {
@@ -1000,11 +1055,15 @@ fn details_pane(m: &mut Menu<'_>, id: Id, card: &Card<'_>, view: &ViewEntry, cat
             did.events.push(PagesEvent::Pick(card.views[index].view.clone()));
         }
     }
+    let drilled = offer.drilled.contains_key(&view.view);
     m.row(c.catalogue_title_gap, |m| {
         if held.back {
             did.back = m.icon_button(id.with("back"), Icon::ChevronLeft, BACK, false, Availability::Open).clicked();
             m.label(card.title, c.heading_font, c.overlay_ink, false);
         } else {
+            if why.is_none() && !drilled && crate::catalogue::find(&view.view).is_some_and(|entry| entry.family == views::Family::Bars) {
+                m.label("Click a row marked › to drill down.", TypeRole::Label, c.overlay_quiet_ink, false);
+            }
             m.filler();
         }
         if let Some(why) = why {
@@ -1019,10 +1078,11 @@ fn details_pane(m: &mut Menu<'_>, id: Id, card: &Card<'_>, view: &ViewEntry, cat
         let add = if held.added {
             m.button_as(id.with("add"), ButtonKind::Secondary, ButtonSize::Regular, Some(Icon::Check), ADDED, can)
         } else {
-            m.button_as(id.with("add"), ButtonKind::Primary, ButtonSize::Regular, Some(Icon::Plus), crate::arrange::ADD_WIDGET, can)
+            let label = if drilled { ADD_DRILL } else { crate::arrange::ADD_WIDGET };
+            m.button_as(id.with("add"), ButtonKind::Primary, ButtonSize::Regular, Some(Icon::Plus), label, can)
         };
         if can && add.clicked() {
-            did.events.push(PagesEvent::Add(view.view.clone()));
+            did.events.push(offer.add(view));
             did.added = true;
         }
     });

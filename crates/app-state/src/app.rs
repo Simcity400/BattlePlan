@@ -402,6 +402,10 @@ impl App {
         self.location
     }
 
+    pub fn reviewing_folders(&self) -> bool {
+        self.settings.value().review_folders && self.campaigns.shown().is_none() && !matches!(self.location, Location::Settings(_))
+    }
+
     pub fn back(&self) -> Location {
         match self.location {
             Location::Settings(_) => self.back,
@@ -1791,7 +1795,7 @@ impl App {
                 let _ = self.details.step(DetailsEvent::Transport);
                 return self.playback.step(PlaybackEvent::Toggle).map(|never| match never {}).effects();
             }
-            Action::Sidebar => next.sidebar.shown = !next.sidebar.shown,
+            Action::Sidebar if !self.reviewing_folders() => next.sidebar.shown = !next.sidebar.shown,
             Action::Diagnostics => next.map.diagnostics = !next.map.diagnostics,
             Action::InterfaceLarger | Action::InterfaceSmaller => match self.stepped_interface_scale(if shortcut == Action::InterfaceLarger { 1 } else { -1 }) {
                 Some(step) => next.map.interface_scale = step,
