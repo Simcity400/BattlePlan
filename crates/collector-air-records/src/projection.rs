@@ -51,6 +51,23 @@ pub fn wing(
     }
 }
 
+pub fn wing_unchanged(
+    row: &cair_wing::Row,
+    attached_orders_group: Option<u64>,
+    name: Option<&[u8]>,
+    previous: &AirWingRow,
+) -> bool {
+    let Recorded::Value(previous_name) = &previous.name else {
+        return false;
+    };
+    previous_name.as_deref() == name
+        && wing(row, attached_orders_group, None)
+            == AirWingRow {
+                name: Recorded::Value(None),
+                ..*previous
+            }
+}
+
 pub(crate) fn record(holder: &Holder, record: &Record, refused: impl Fn(u8)) -> AirCombatRecord {
     let damage = |channel| {
         holder
