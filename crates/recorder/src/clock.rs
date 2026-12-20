@@ -133,6 +133,14 @@ pub(crate) fn command(args: Vec<OsString>) -> Result<(), String> {
             Ok(done) => line["state_transfer_done"] = done.into(),
             Err(reason) => line["withheld"]["state_transfer_done"] = reason.into(),
         }
+        match probe.country() {
+            Ok(country) => {
+                line["country"] = country.map_or(Value::Null, |country| {
+                    json!({ "name": country.name, "tag": country.tag, "cosmetic": country.cosmetic, "original_or_own": country.original_or_own, "group": country.group })
+                });
+            }
+            Err(reason) => line["withheld"]["country"] = reason.into(),
+        }
         emit(line)?;
     }
     Ok(())

@@ -607,7 +607,7 @@ fn developer() -> Vec<Command> {
         dev("dev inspect", "Prints a recording's raw header, identity, sessions and runs (or characters with --characters --hour --branch).", UNSTABLE, "dev inspect spain.battleplan"),
         dev("dev commands", "Prints the player commands a recording holds.", UNSTABLE, "dev commands spain.battleplan"),
         dev("dev features", "Prints the spool journal features this build writes.", UNSTABLE, "dev features"),
-        dev("dev clock", "Reads the game's clock read-only as JSON lines, one per line read on stdin.", UNSTABLE, "dev clock --pid 1234"),
+        dev("dev clock", "Reads the game's clock and the local country read-only as JSON lines, one per line read on stdin.", UNSTABLE, "dev clock --pid 1234"),
         dev("dev derived", "Rebuilds and checks a recording's derived forms.", UNSTABLE, "dev derived spain.battleplan"),
         dev("dev sizes", "Reports what each part of a recording costs on disk.", UNSTABLE, "dev sizes spain.battleplan"),
         dev("dev metrics", "Reports a recording's capture metrics.", UNSTABLE, "dev metrics spain.battleplan"),

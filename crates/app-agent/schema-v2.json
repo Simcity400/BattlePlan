@@ -6960,7 +6960,7 @@
         ],
         "type": "object"
       },
-      "summary": "Reads the game's clock read-only as JSON lines, one per line read on stdin.",
+      "summary": "Reads the game's clock and the local country read-only as JSON lines, one per line read on stdin.",
       "unstable": true
     },
     {
