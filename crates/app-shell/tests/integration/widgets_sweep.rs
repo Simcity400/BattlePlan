@@ -2361,6 +2361,46 @@ fn playback_sorted_tables_glide_and_distinct_ranks_survive_identical_printed_val
 }
 
 #[test]
+fn race_axes_leave_units_to_the_visible_footer_and_reclaim_the_line() {
+    use scene_marks::Fades;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{Bars, BarsBuilder, Who};
+    use widget_core::{Body, Ctx, Fixed, Format, FrameContent, Paint, Panel, Subject, Valid, Value, frame::Total};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for summed in [false, true] {
+        let mut chart = BarsBuilder::race(0, "Fielded Manpower", Format::Integer);
+        let value = Value::known(Fixed::from(8000));
+        chart.unit("Manpower").row("ZZA", Who::named("Alpine", Paint::Series(0)), value.clone());
+        let mut model = chart.finish().unwrap();
+        if summed {
+            model.spec.0.total = Some(Total { value, format: Format::Integer, unit: Some("Manpower".into()), out: None });
+        }
+        let subject = Subject { subject: "Army Size".into(), things: "Countries".into(), loading_label: None, pinned: false };
+        let mut panel = Panel::<Bars>::new(FrameContent::default(), subject, (540.0, 330.0));
+        panel.set_model(Valid::new(model).unwrap(), None);
+        panel.set_body(Body::Picture);
+        for shown in [true, false, true] {
+            panel.set_footers(shown);
+            panel.rebuild(&cx, Fades::NONE);
+            let layout = panel.layout().unwrap();
+            assert!(layout.ticks.is_some());
+            assert_eq!(layout.axis_unit.is_none(), shown);
+            if shown {
+                let foot = panel.foot();
+                let words = foot.total.as_ref().map_or_else(|| foot.scope.as_ref().unwrap().text(), Total::printed);
+                assert!(words.contains("Manpower"));
+                assert!((layout.body.y1 - layout.rows_top - layout.viewport - styles.bars.pad_bottom - styles.bars.axis_height).abs() < 0.01);
+            }
+        }
+    }
+}
+
+#[test]
 fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_overtakes() {
     use scene_marks::{Fades, Point, Presented, Rect, Role, Scene, record::kind};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};

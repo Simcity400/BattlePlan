@@ -984,7 +984,7 @@ impl Page {
     }
 
     fn update_in_pool(&mut self, cx: &Ctx<'_>, pool: Pool<'_>, clock: &Clock, dt: f32, fades: Fades, admit: &dyn Fn(usize) -> bool, out: &mut dyn FnMut(usize, Patch)) -> FrameStats {
-        let Ctx { tokens, styles, revision, withheld, header_measure, country_history, collected, family, names, .. } = *cx;
+        let Ctx { tokens, styles, revision, withheld, header_measure, has_footer, country_history, collected, family, names, .. } = *cx;
         let look = cx.text.look;
         let Pool { text, art } = pool;
         let check_cx = Ctx { art, ..*cx };
@@ -994,7 +994,7 @@ impl Page {
         self.update_with(&check_cx, motion, dt, admit, out, |mut tasks, due, _| {
             let room = if playing { budget } else { u64::MAX };
             let run_one = |task: Task<'_>| {
-                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, header_measure, country_history, collected, family, names };
+                let cx = Ctx { tokens, styles, text: widget_core::ctx::Measure::with_look(text, look), art, revision, withheld, header_measure, has_footer, country_history, collected, family, names };
                 task.widget.set_room(room);
                 let fades = if task.snap { Fades::NONE } else { fades };
                 if task.admitted { task.run(&cx, fades, due) } else { task.defer(&cx) }

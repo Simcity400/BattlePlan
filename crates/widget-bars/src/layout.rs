@@ -1228,7 +1228,10 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     };
     let rows_h: f32 = drawn.iter().map(|&i| height_of(&geo, i, st.row_height)).sum();
     let room_beside = |axis_h: f32| h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_h;
-    let unit_h = if form == Form::Race && spec.unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
+    // Without a total the race footer names the unit in its ranking or scope.
+    let in_footer = cx.has_footer && spec.total.as_ref().is_none_or(|total| total.shown() && total.unit == spec.unit && cx.offers(widget_core::frame::FOOT_TOTAL));
+    let axis_unit = spec.unit.as_deref().filter(|_| form == Form::Race && !in_footer);
+    let unit_h = if axis_unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
     let axis_full = st.axis_height + unit_h;
     let want_axis = match spec.axis {
         AxisChoice::On => true,
@@ -1414,7 +1417,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
             AxisTicks { top: rows_end, height: st.axis_height, ticks: list, every }
         })
     });
-    let axis_unit = ticks.as_ref().zip(spec.unit.as_deref()).filter(|_| unit_h > 0.0).map(|(_, unit)| {
+    let axis_unit = ticks.as_ref().zip(axis_unit).map(|(_, unit)| {
         let unit = cx.fit_whole(unit, TypeRole::Label, (geo.plot_right - geo.plot_left).max(0.0));
         let x = (f32::midpoint(geo.plot_left, geo.plot_right) - f32::midpoint(unit.width, 0.0)).max(geo.plot_left);
         (x.round(), unit)
