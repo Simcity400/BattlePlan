@@ -14,7 +14,8 @@ use super::{Block, Clock, Game, Result, Snapshot};
 pub(super) use bombing::{Body as BuildingBody, PROVINCE_CONTROLLER, value as building_health};
 pub(in crate::native) use bombing::{BuildingDamage, DamageOutput};
 use engine_native::{cgame_state, creference_registry};
-use engine_native_air::{air_mission, craid_instance, cstrategic_air};
+use engine_native_air::{air_mission, cair_wing, craid_instance, cstrategic_air};
+use engine_native_air::cair_wing::{fuel_inputs, transport_operands::TRANSPORT};
 use engine_native_memory::{country_identity::Country, cpdx_array::Array};
 use engine_native_parts::{cair_base_layout, cair_wing_layout, cair_wing_pool as pool};
 use engine_sites::Rva;
@@ -74,7 +75,6 @@ const CARRIER_AIR_BASE: usize = 0x720;
 const BASE_REFERENCE: usize = 0x14;
 pub(super) const SUBUNIT_INDEX: usize = 0x57c;
 pub(super) const AIR_FLAGS: usize = 0x598;
-const TRANSPORT: u32 = 1 << 20;
 pub(super) const WING_POOL: usize = 0x30;
 const BASE_OVERRIDE: usize = 0x40;
 const ELIGIBILITY_COUNTER: usize = 0x58;
@@ -285,21 +285,21 @@ impl Game {
                     let group = body.pointer(ATTACHED_GROUP)?;
                     let attached_orders_group = self.orders_group(group).ok();
                     stats.push(self.wing_score(wing, id, &body));
-                    let mut row = AirWingRow {
+                    let mut wing_data = cair_wing::Row {
                         id,
                         owner,
                         air_base,
                         mission_mask,
                         attached_orders_group,
+                        attached_group_pointer: group as u64,
                         pool_ordinal: ordinal,
-                        name: Recorded::Value(Some(self.text(wing + NAME)?)),
-                        pool_subunit: Recorded::Value(Some(subunit)),
+                        pool_subunit: Some(subunit),
                         base_override: body.field(BASE_OVERRIDE)?,
                         country_override: body.field(COUNTRY_OVERRIDE)?,
                         planes: body.field(PLANES)?,
-                        acquired_manpower: Recorded::Value(Some(body.field(MANPOWER)?)),
-                        exile_country: Recorded::Value(Some(body.field(EXILE_COUNTRY)?)),
-                        replacement_setting: Recorded::Value(Some(body.field(REPLACEMENT)?)),
+                        acquired_manpower: Some(body.field(MANPOWER)?),
+                        exile_country: Some(body.field(EXILE_COUNTRY)?),
+                        replacement_setting: Some(body.field(REPLACEMENT)?),
                         mission_region: self
                             .mission_region(body.pointer(MISSION_REGION)?, regions)?,
                         base_range_raw: body.field(BASE_RANGE)?,
@@ -308,30 +308,28 @@ impl Game {
                         eligibility_veto: body.field(ELIGIBILITY_VETO)?,
                         eligibility_counter: body.field(ELIGIBILITY_COUNTER)?,
                         eligibility_limit: body.field(ELIGIBILITY_LIMIT)?,
-                        strategic_bombing_raw: Recorded::Value(
-                            if mission_mask & 8 != 0 && mission_mask & 0x202 == 0 {
-                                self.mission_stats(wing, &body, 8).and_then(|stats| {
-                                    let key = engine_native_air::raid_tooltip_operands::WING_STAT_STRATEGIC_BOMBING;
-                                    self.field(stats, engine_sites::native_stat_index(key as usize) * size_of::<i64>())
-                                }).ok()
-                            } else {
-                                None
-                            },
-                        ),
+                        strategic_bombing_raw: if cair_wing::needs_strategic_bombing_stat(mission_mask) {
+                            self.mission_stats(wing, &body, 8).and_then(|stats| {
+                                let key = engine_native_air::raid_tooltip_operands::WING_STAT_STRATEGIC_BOMBING;
+                                self.field(stats, engine_sites::native_stat_index(key as usize) * size_of::<i64>())
+                            }).ok()
+                        } else {
+                            None
+                        },
                         ..Default::default()
                     };
-                    let training = mission_mask & air_mission::TRAINING_MASK != 0;
-                    if training {
+                    if wing_data.is_training() {
                         training_groups.insert((air_base, group));
                     }
-                    wing_map(
+                    wing_data.fuel_inputs = Some(wing_fuel(self, wing, &body, &wing_data)?);
+                    let row = wing_map(
                         &body,
-                        &mut row,
+                        &wing_data,
+                        self.text(wing + NAME)?,
                         transport,
                         training_groups.contains(&(air_base, group)),
                         |raw| self.raid_resolves(raw),
                     )?;
-                    wing_fuel(self, wing, &body, &mut row)?;
                     missions.insert(wing + AIR_MISSION, (id, owner, row.mission_region));
                     wings.push(row);
                     if let Ok(rows) = &mut cumulative {
@@ -487,35 +485,28 @@ impl Game {
 
 fn wing_map(
     body: &Wing,
-    row: &mut AirWingRow,
+    wing: &cair_wing::Row,
+    name: Vec<u8>,
     transport: bool,
     training_group: bool,
     resolve: impl FnOnce(u64) -> Result<bool>,
-) -> Result<()> {
-    let eligible = row.eligibility_veto == 0 && row.eligibility_counter <= row.eligibility_limit;
-    let coverage = body.pointer(ATTACHED_GROUP)? != 0
-        || (eligible
-            && row.mission_mask != 0
-            && row.mission_mask & air_mission::TRAINING_MASK == 0
-            && row.mission_region.is_none());
-    let mut flags = 0;
-    for (needed, field, bit) in [
-        (training_group, TRAINING_STOP, 0),
-        (coverage, ATTACHMENT_COVERAGE, 2),
-    ] {
-        if needed {
-            let value = body.field::<u8>(field)? != 0;
-            flags |= (1 | (u32::from(value) << 1)) << bit;
-        }
-    }
-    let transport_idle = transport && eligible && row.mission_mask == 0;
+) -> Result<AirWingRow> {
+    let mut row = collector_air_records::projection::wing(wing, wing.attached_orders_group, Some(name));
+    let flag = |offset| body.field::<u8>(offset).map(|v| v != 0);
+    let stop = training_group.then(|| flag(TRAINING_STOP)).transpose()?;
+    let coverage = wing
+        .needs_attachment_coverage()
+        .then(|| flag(ATTACHMENT_COVERAGE))
+        .transpose()?;
+    let mut raid = None;
+    let transport_idle = transport && wing.eligible_idle();
     let raw = body.field::<u64>(RAID_REFERENCE)?;
     if row.air_base != 0 || transport_idle {
         let resolved = if raw == 0 { Ok(false) } else { resolve(raw) };
         match resolved {
             Ok(resolves) => {
                 if row.air_base != 0 {
-                    flags |= (1 | (u32::from(resolves) << 1)) << 4;
+                    raid = Some(resolves);
                 }
                 if transport_idle || resolves {
                     row.raid_reference =
@@ -525,27 +516,20 @@ fn wing_map(
             Err(_) => row.raid_reference = Recorded::NotRecorded,
         }
     }
-    row.map_flags = Recorded::Value(Some(flags));
-    Ok(())
+    row.map_flags = Recorded::Value(Some(cair_wing::map_flags(stop, coverage, raid)));
+    Ok(row)
 }
 
-fn wing_fuel(game: &Game, wing: usize, body: &Wing, row: &mut AirWingRow) -> Result<()> {
-    use engine_native_air::cair_wing::{
-        Row,
-        fuel_inputs::{Gathered, from_gathered_with},
-    };
-    let inputs = from_gathered_with(
+fn wing_fuel(
+    game: &Game,
+    wing: usize,
+    body: &Wing,
+    row: &cair_wing::Row,
+) -> Result<fuel_inputs::Inputs> {
+    Ok(fuel_inputs::from_gathered_with(
         wing,
-        &Row {
-            mission_mask: row.mission_mask,
-            eligibility_veto: row.eligibility_veto,
-            eligibility_counter: row.eligibility_counter,
-            eligibility_limit: row.eligibility_limit,
-            planes: row.planes,
-            base_override: row.base_override,
-            ..Default::default()
-        },
-        &Gathered {
+        row,
+        &fuel_inputs::Gathered {
             base_fuel: body.field(BASE_FUEL)?,
             mission_vtable: body.field(AIR_MISSION)?,
             current_type: body.field(AIR_MISSION + air_mission::CURRENT_TYPE)?,
@@ -560,12 +544,5 @@ fn wing_fuel(game: &Game, wing: usize, body: &Wing, row: &mut AirWingRow) -> Res
                 .ok()
                 .map(|p| p.is_some())
         },
-    );
-    row.fuel_base_raw = Recorded::Value(inputs.base_fuel);
-    row.fuel_current_type = Recorded::Value(inputs.current_type);
-    row.fuel_effective_aircraft = Recorded::Value(inputs.effective_aircraft);
-    row.fuel_override_resolved = Recorded::Value(inputs.override_resolved.map(u32::from));
-    row.fuel_capacity_class = Recorded::Value(inputs.capacity_class);
-    row.fuel_context_mode = Recorded::Value(inputs.context_mode.map(u32::from));
-    Ok(())
+    ))
 }

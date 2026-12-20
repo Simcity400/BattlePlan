@@ -17,7 +17,7 @@ use engine_native::{
 use engine_native_memory::walk::Outcome;
 use engine_native_politics::chuman;
 use replay_data::{
-    rows::AirWingRow, rows::ArmyOrderRow, rows::FleetRow, rows::HumanControllerRow,
+    rows::ArmyOrderRow, rows::FleetRow, rows::HumanControllerRow,
     rows::LandCombatRow, rows::NavalCombatParticipantRow, rows::NavalCombatRow, rows::PlayerRow,
     rows::ShipRow, rows::TaskForceRow, rows::tables,
 };
@@ -441,51 +441,6 @@ fn air_wings(
         row.attached_orders_group
             .or_else(|| attached_group(&group_index, row.attached_group_pointer))
     };
-    let scalar = |row: &cair_wing::Row| AirWingRow {
-        exile_country: row.exile_country.into(),
-        id: row.id,
-        owner: row.owner,
-        country_override: row.country_override,
-        air_base: row.air_base,
-        base_override: row.base_override,
-        planes: row.planes,
-        acquired_manpower: row.acquired_manpower.into(),
-        mission_mask: row.mission_mask,
-        mission_region: row.mission_region,
-        base_range_raw: row.base_range_raw,
-        ace: row.ace,
-        mission_active: row.mission_active,
-        eligibility_veto: row.eligibility_veto,
-        eligibility_counter: row.eligibility_counter,
-        eligibility_limit: row.eligibility_limit,
-        attached_orders_group: attachment(row),
-        pool_ordinal: row.pool_ordinal,
-        name: replay_data::rows::Recorded::Value(None),
-        strategic_bombing_raw: row.strategic_bombing_raw.into(),
-        replacement_setting: row.replacement_setting.into(),
-        map_flags: row.map_flags.into(),
-        fuel_base_raw: row.fuel_inputs.and_then(|v| v.base_fuel).into(),
-        fuel_current_type: row.fuel_inputs.and_then(|v| v.current_type).into(),
-        fuel_effective_aircraft: row.fuel_inputs.and_then(|v| v.effective_aircraft).into(),
-        fuel_context_mode: row
-            .fuel_inputs
-            .and_then(|v| v.context_mode)
-            .map(u32::from)
-            .into(),
-        fuel_capacity_class: row.fuel_inputs.and_then(|v| v.capacity_class).into(),
-        fuel_override_resolved: row
-            .fuel_inputs
-            .and_then(|v| v.override_resolved)
-            .map(u32::from)
-            .into(),
-        pool_subunit: row.pool_subunit.into(),
-        raid_reference: replay_data::rows::Recorded::Value(row.raid_reference.map(|value| {
-            replay_data::rows::AirWingRaidReference {
-                raw: value.raw,
-                resolves: value.resolves,
-            }
-        })),
-    };
     project_table::<tables::AirWings, _>(
         projection,
         captured.outcome,
@@ -544,12 +499,10 @@ fn air_wings(
                     }))
                 && matches!(&previous.name, replay_data::rows::Recorded::Value(value) if value.as_deref() == name(row))
         },
-        |row| AirWingRow {
-            name: replay_data::rows::Recorded::Value(
-                name(row)
-                    .map(|bytes| engine_allocation::owned_vec(engine_allocation::copy_vec(bytes))),
-            ),
-            ..scalar(row)
+        |row| {
+            let name = name(row)
+                .map(|bytes| engine_allocation::owned_vec(engine_allocation::copy_vec(bytes)));
+            collector_air_records::projection::wing(row, attachment(row), name)
         },
     )
 }
@@ -650,7 +603,7 @@ mod tests {
         assert_eq!(attached_group(&index, 40), None);
         assert_eq!(attached_group(&[], 10), None);
     }
-    use replay_data::rows::TableRows;
+    use replay_data::rows::{AirWingRow, TableRows};
 
     #[test]
     fn stored_air_wing_name_projection_preserves_bytes_and_refuses_only_bad_spans() {

@@ -6,7 +6,7 @@ use engine_native::csub_unit_definition as definition;
 use std::{io, mem::size_of};
 
 pub use engine_native_parts::cair_wing_layout::RAID_REFERENCE;
-const TRANSPORT: u32 = 1 << 20;
+pub const TRANSPORT: u32 = 1 << 20;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RaidReference {
@@ -257,10 +257,7 @@ impl<'a> Pass<'a> {
         if pool.index.is_none() {
             self.scratch.failures += 1;
         }
-        if row.mission_mask != 0
-            || row.eligibility_veto != 0
-            || row.eligibility_counter > row.eligibility_limit
-        {
+        if !row.eligible_idle() {
             return None;
         }
         match pool.transport {
