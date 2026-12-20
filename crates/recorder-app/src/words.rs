@@ -256,7 +256,7 @@ pub fn card_size(snapshot: &Snapshot) -> Option<u64> {
     match snapshot.phase {
         Phase::Recording | Phase::Unsaved => snapshot.size_bytes,
         Phase::Saved | Phase::NotRecording => snapshot.size_bytes.or(snapshot.saved_bytes),
-        Phase::Saving | Phase::Waiting | Phase::Discarded => None,
+        Phase::Saving | Phase::NoGame | Phase::WaitingForCampaign | Phase::Connecting | Phase::Discarded => None,
     }
 }
 
@@ -280,10 +280,12 @@ pub fn discard_label(answering: Option<Answering>) -> &'static str {
 }
 
 pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>) -> Option<Card> {
-    let name = snapshot.name.clone().filter(|name| !name.is_empty())?;
+    let in_game = matches!(snapshot.phase, Phase::NotRecording | Phase::Connecting | Phase::Recording | Phase::Saving) && snapshot.campaign.is_some();
+    let name = snapshot.name.clone().filter(|name| !name.is_empty()).or_else(|| in_game.then(|| recording_name(None)))?;
     let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.is(Problem::StoppedEarly));
     let (dot, state, when, action) = match snapshot.phase {
-        Phase::Waiting => return None,
+        Phase::NoGame | Phase::WaitingForCampaign => return None,
+        Phase::Connecting => (Dot::Spin, "Connecting", None, None),
         Phase::NotRecording => (Dot::Grey, "Not Recording", game_clock_text(snapshot.hour), Some(CardAction::Record)),
         Phase::Recording => match answering {
             Some(Answering::Saving) => (Dot::Spin, "Saving", game_clock_text(snapshot.hour), None),
@@ -305,13 +307,36 @@ pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>
 
 pub fn phase_name(phase: Phase) -> &'static str {
     match phase {
-        Phase::Waiting => "Waiting For The Game",
+        Phase::NoGame => "Game Not Running",
         Phase::NotRecording => "Not Recording",
+        Phase::Connecting => "Connecting To The Game",
+        Phase::WaitingForCampaign => "Game Running",
         Phase::Recording => "Recording",
         Phase::Saving => "Saving",
         Phase::Saved => "Saved",
         Phase::Discarded => "Session Discarded",
         Phase::Unsaved => "Not Saved Yet",
+    }
+}
+
+pub struct GameLine {
+    pub dot: Dot,
+    pub title: &'static str,
+    pub hint: Option<&'static str>,
+}
+
+pub fn game_line(snapshot: &Snapshot) -> GameLine {
+    let line = |dot, title, hint| GameLine { dot, title, hint };
+    match snapshot.phase {
+        Phase::NoGame if snapshot.automatic => line(Dot::Grey, phase_name(Phase::NoGame), Some("Recording starts when a campaign loads.")),
+        Phase::NoGame => line(Dot::Grey, phase_name(Phase::NoGame), Some("Start the game, then press Record.")),
+        Phase::NotRecording => line(Dot::Grey, "Game Running", Some("Not recording. No campaign is loaded.")),
+        Phase::Connecting => line(Dot::Spin, phase_name(Phase::Connecting), None),
+        Phase::WaitingForCampaign => line(Dot::Green, phase_name(Phase::WaitingForCampaign), Some("Waiting for a campaign to load.")),
+        Phase::Recording => line(Dot::Red, phase_name(Phase::Recording), None),
+        Phase::Saving => line(Dot::Spin, phase_name(Phase::Saving), None),
+        Phase::Saved => line(Dot::Green, phase_name(Phase::Saved), None),
+        phase @ (Phase::Discarded | Phase::Unsaved) => line(Dot::Grey, phase_name(phase), None),
     }
 }
 

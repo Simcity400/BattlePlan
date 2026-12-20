@@ -9,7 +9,7 @@ pub fn label(step: Step, hour: f64) -> String {
         Unit::Year => d.year.to_string(),
         Unit::Month => short_month(d.month).to_owned(),
         Unit::Day => d.day.to_string(),
-        Unit::Hour => format_time(d.hour.saturating_sub(1)),
+        Unit::Hour => format_time(d.hour),
     }
 }
 

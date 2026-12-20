@@ -212,14 +212,14 @@ pub fn nice(max: f64) -> f64 {
 }
 
 pub fn short_day(hour: i32) -> String {
-    match widget_data::date::clock(hour) {
+    match widget_data::date::game_date(hour) {
         Some(date) => format!("{} {}", date.day, widget_data::date::short_month(date.month)),
         None => BLANK_VALUE.to_owned(),
     }
 }
 
 pub fn short_hour(hour: i32) -> String {
-    match widget_data::date::clock(hour) {
+    match widget_data::date::game_date(hour) {
         Some(date) => format!("{} · {}", short_day(hour), widget_data::date::format_time(date.hour)),
         None => BLANK_VALUE.to_owned(),
     }

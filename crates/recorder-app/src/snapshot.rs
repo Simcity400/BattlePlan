@@ -8,8 +8,10 @@ use serde_json::Value;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
     #[default]
-    Waiting,
+    NoGame,
     NotRecording,
+    WaitingForCampaign,
+    Connecting,
     Recording,
     Saving,
     Saved,
@@ -35,6 +37,7 @@ pub struct OmittedLoads {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub phase: Phase,
+    pub game_running: bool,
     pub campaign: Option<String>,
     pub recording: Option<String>,
     pub name: Option<String>,

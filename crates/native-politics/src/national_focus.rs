@@ -5,7 +5,7 @@ use views::common::{COUNTRY, banked_days};
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_models::card::{ArtShape, CardBuilder, CardModel, ItemLook, StateMark};
-use widget_data::date::{HOURS_PER_DAY, format_game_day};
+use widget_data::date::{HOURS_PER_DAY, format_day};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Percent, TextValue, Value};
 
@@ -105,7 +105,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
                 } else if let Some(days_left) = figures.days_left
                     && let Ok(due_hour) = i32::try_from(i64::from(hour) + i64::from(days_left) * i64::from(HOURS_PER_DAY))
                 {
-                    format!("Day {day} Of {of} · Due {}", format_game_day(due_hour))
+                    format!("Day {day} Of {of} · Due {}", format_day(due_hour))
                 } else {
                     format!("Day {day} Of {of}")
                 };

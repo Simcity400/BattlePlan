@@ -143,7 +143,7 @@ fn widest_text_width(model: &TableModel, column: usize, rows: impl Iterator<Item
 }
 
 pub(crate) fn short_day(hour: i32) -> Option<String> {
-    let date = widget_core::date::clock(hour)?;
+    let date = widget_core::date::game_date(hour)?;
     Some(format!("{} {} {}", date.day, widget_core::date::short_month(date.month), widget_core::date::short_year(date.year)))
 }
 
@@ -153,7 +153,7 @@ fn dates_width(model: &TableModel, column: usize, short: bool, cx: &Ctx<'_>) -> 
     for i in 0..model.rows.len() {
         let TableCell::Hour(v) = model.rows.cell(i, column) else { continue };
         let Some(hour) = v.measured().and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
-        match widget_core::date::clock(hour) {
+        match widget_core::date::game_date(hour) {
             Some(d) => {
                 if !days.contains(&d.day) {
                     days.push(d.day);
