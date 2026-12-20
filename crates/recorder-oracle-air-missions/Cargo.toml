@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-replay-air-history.workspace = true
+replay-combat.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 content-reader-save.workspace = true

@@ -3,7 +3,7 @@ use super::{Chart, Content, DecodedFrame, State, Vision, bind_hover, loc, text};
 use crate::binding::Bindings;
 use content_reader_localisation::localisation::Argument;
 use engine_executable::executable_tables::auxiliary::AIR_GRAPH_DISPLAYS;
-use replay_air_history::{WINDOW_SUM_LIMIT, window_sum};
+use engine_executable::native_values::air_history::WINDOW_SUM_LIMIT;
 use replay_data::rows::tables;
 
 struct AirMenuWindow {
@@ -26,18 +26,7 @@ fn fixed15(value: i64) -> i64 {
 }
 
 fn total(window: &AirMenuWindow, channel: usize) -> i64 {
-    let capacity = window.records.len();
-    let count = if window.wrapped {
-        capacity
-    } else {
-        window.current as usize
-    };
-    let start = if window.wrapped {
-        window.current as usize
-    } else {
-        0
-    };
-    window_sum((0..count).map(|at| window.records[(start + at) % capacity][channel]))
+    (combat_readers::readers().channel_total)(&window.records, window.current as usize, window.wrapped, channel)
 }
 
 fn samples(window: &AirMenuWindow, range: usize, channel: usize) -> Vec<i64> {

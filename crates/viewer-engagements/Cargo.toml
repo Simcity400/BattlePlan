@@ -14,7 +14,8 @@ bench = false
 [dependencies]
 content-reader-defines.workspace = true
 engagement-fold.workspace = true
-game-land.workspace = true
+combat-readers.workspace = true
+game-base.workspace = true
 replay-data.workspace = true
 replay-frame.workspace = true
 viewer-foundation.workspace = true

@@ -28,6 +28,7 @@ link = [
     "dep:map-products",
     "dep:recorder-forms",
     "dep:recording-identities",
+    "dep:replay-combat",
     "dep:replay-files",
     "dep:video-export",
     "dep:viewer",
@@ -52,6 +53,7 @@ dashboard-live = { workspace = true, optional = true }
 map-products = { workspace = true, optional = true }
 recorder-forms = { workspace = true, optional = true }
 recording-identities = { workspace = true, optional = true }
+replay-combat = { workspace = true, optional = true }
 replay-files = { workspace = true, optional = true }
 video-export = { workspace = true, optional = true }
 viewer = { path = "../viewer", optional = true }

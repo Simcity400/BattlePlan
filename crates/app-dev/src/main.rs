@@ -9,6 +9,7 @@ extern crate dev_dylib_app as _;
 mod dashboard_widgets;
 
 fn main() -> ExitCode {
+    replay_combat::install();
     catalogue::install(&catalogue_native::REGISTRY);
     widget_frame::install();
     dashboard_widgets::install();

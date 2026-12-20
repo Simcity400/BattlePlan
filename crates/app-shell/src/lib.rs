@@ -31,6 +31,7 @@ pub mod export {
 }
 
 pub fn install() {
+    replay_combat::install();
     ::catalogue::install(&catalogue_native::REGISTRY);
     app_runtime::entry::read_weather();
     widget_frame::install();

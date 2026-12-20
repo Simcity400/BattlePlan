@@ -395,6 +395,7 @@ dependencies = [
  "dashboard-host",
  "dataset",
  "dev-dylib-app",
+ "replay-combat",
  "scene-marks",
  "viewer-chrome",
  "viewer-game-windows",
@@ -586,6 +587,7 @@ dependencies = [
  "recording-format",
  "replay",
  "replay-capture-spool",
+ "replay-combat",
  "replay-data",
  "replay-files",
  "replay-frame",
@@ -1487,7 +1489,7 @@ dependencies = [
  "engine-native-air",
  "engine-native-memory",
  "engine-sites",
- "replay-air-history",
+ "replay-combat",
  "replay-data",
  "replay-frame",
  "replay-identity",
@@ -3892,6 +3894,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00c1c79b421ca69d94677a49b2ccf389dab3409952aed790594de8fa03b07989"
 
 [[package]]
+name = "combat-readers"
+version = "0.1.0"
+dependencies = [
+ "replay-data",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4807,6 +4816,7 @@ dependencies = [
  "map-products",
  "recorder-forms",
  "recording-identities",
+ "replay-combat",
  "replay-files",
  "video-export",
  "viewer",
@@ -7106,8 +7116,8 @@ dependencies = [
 name = "native-land"
 version = "0.1.0"
 dependencies = [
+ "combat-readers",
  "dataset",
- "game-land",
  "game-model",
  "replay-data",
  "views",
@@ -8604,7 +8614,7 @@ dependencies = [
  "content-reader-save",
  "recorder-oracle-relations",
  "recorder-oracle-support",
- "replay-air-history",
+ "replay-combat",
  "replay-data",
  "replay-frame",
 ]
@@ -9370,14 +9380,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "replay-air-history"
-version = "0.1.0"
-dependencies = [
- "engine-reference-values",
- "replay-data",
-]
-
-[[package]]
 name = "replay-capture-spool"
 version = "0.1.0"
 dependencies = [
@@ -9401,6 +9403,16 @@ dependencies = [
  "hashbrown 0.17.2",
  "job-priority",
  "zstd",
+]
+
+[[package]]
+name = "replay-combat"
+version = "0.1.0"
+dependencies = [
+ "combat-readers",
+ "engine-reference-values",
+ "game-base",
+ "replay-data",
 ]
 
 [[package]]
@@ -10886,6 +10898,7 @@ name = "viewer-aircraft"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "combat-readers",
  "content-reader-defines",
  "content-reader-equipment-graphics",
  "content-reader-gui",
@@ -10899,7 +10912,6 @@ dependencies = [
  "content-reader-states",
  "dashboard-core",
  "dashboard-tables",
- "replay-air-history",
  "replay-data",
  "replay-derive",
  "replay-frame",
@@ -10919,6 +10931,7 @@ version = "0.1.0"
 dependencies = [
  "engine-heap",
  "replay",
+ "replay-combat",
  "viewer",
  "viewer-chrome",
  "viewer-tooltip",
@@ -10995,6 +11008,7 @@ dependencies = [
 name = "viewer-combat"
 version = "0.1.0"
 dependencies = [
+ "combat-readers",
  "content-art",
  "content-reader-defines",
  "content-reader-division-names",
@@ -11016,7 +11030,6 @@ dependencies = [
  "engine-executable",
  "game-base",
  "map-content",
- "replay-air-history",
  "replay-country-names",
  "replay-data",
  "replay-derive",
@@ -11233,9 +11246,10 @@ dependencies = [
 name = "viewer-engagements"
 version = "0.1.0"
 dependencies = [
+ "combat-readers",
  "content-reader-defines",
  "engagement-fold",
- "game-land",
+ "game-base",
  "replay-data",
  "replay-frame",
  "viewer-foundation",
