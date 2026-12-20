@@ -77,6 +77,7 @@ def expand(archive, folder, cached, entry, *, single_change, keep_idle):
     entry["count"] = count
     if not count:
         return [archive]
+    entry["edited_alone"] = cached.get("edited_alone", False) or (single_change and entry["changed"])
     return [f"{name}-{index}.obj" for index in range(count)]
 
 
@@ -102,7 +103,8 @@ def prepare(arguments, folder):
         current[path.stem] = {"stamp": stamp, "changed": cached is not None and cached["stamp"] != stamp}
     changed = {name for name, entry in current.items() if entry["changed"]}
     expanded = {name for name in current if name in previous and previous[name]["count"]}
-    keep_idle = len(expanded - changed) == 1
+    keep_isolated = not changed and all(previous[name].get("edited_alone") for name in expanded)
+    keep_idle = keep_isolated or len(expanded - changed) == 1
     objects = set()
     result = []
     for arg, path in zip(arguments, paths):

@@ -46,7 +46,11 @@ pub(crate) mod shell {
     pub use app_base::chrome_host::{Pixels, WIDGET_SETTINGS};
 }
 
-pub fn install() {
+type CardRows = fn(&widget_core::Tooltip, usize, usize) -> Vec<widget_core::TipRow>;
+static CARD_ROWS: std::sync::OnceLock<CardRows> = std::sync::OnceLock::new();
+
+pub fn install(card_rows: CardRows) {
+    let _ = CARD_ROWS.set(card_rows);
     app_base::chrome_host::register_chrome(|device, format, tokens, styles, reduced| {
         Box::new(chrome::Chrome::new(device, format, tokens, styles, reduced))
     });

@@ -1,4 +1,3 @@
-use scene_style::ChromeStyle;
 use widget_core::{TipRow, TipValue, Tooltip, tooltip::Listed};
 
 fn summary_lines(tip: &Tooltip, most: usize, listed: usize) -> Vec<TipRow> {
@@ -33,8 +32,8 @@ fn summary_lines(tip: &Tooltip, most: usize, listed: usize) -> Vec<TipRow> {
     lines
 }
 
-pub(super) fn card_lines(c: &ChromeStyle, tip: &Tooltip) -> Vec<TipRow> {
-    let mut lines = summary_lines(tip, c.tooltip_rows_count as usize, c.tooltip_list_count as usize);
+pub(super) fn card_lines(tip: &Tooltip, most: usize, listed: usize) -> Vec<TipRow> {
+    let mut lines = summary_lines(tip, most, listed);
     lines.retain(|row| !row.label.trim().is_empty() || !row.value.printed().0.trim().is_empty() || tip.row_hour(row).is_some());
     if let Some(first) = lines.iter_mut().find(|row| row.swatch.is_some()) {
         first.divider = true;
