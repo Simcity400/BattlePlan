@@ -74,7 +74,7 @@ struct Stretch {
 
 impl Stretch {
     fn new(first_hour: i32) -> Self {
-        let label = match widget_data::date::clock(first_hour) {
+        let label = match widget_data::date::game_date(first_hour) {
             Some(_) => widget_data::date::format_date_time(first_hour),
             None => format!("Hour {first_hour}"),
         };

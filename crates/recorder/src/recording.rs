@@ -865,7 +865,7 @@ fn discard_target<'a>(
 
 #[derive(Debug)]
 pub enum Stage<'a> {
-    Preparing,
+    Attaching,
     TakingOver { session: &'a Path, target: &'a Path },
     Restarting { reason: &'a str },
     Recording {
@@ -2154,7 +2154,6 @@ pub(crate) fn capture(
         names_wanted,
         alloc_fault,
     } = *options;
-    stage(Stage::Preparing);
     let pid = process.pid;
     let tables = engine_executable::executable_tables::initialize_executable(&process.path)
         .map_err(|error| format!("Cannot prepare game tables: {error}"))?;
@@ -2321,6 +2320,7 @@ pub(crate) fn capture(
                     ..CaptureOutcome::default()
                 });
             }
+            stage(Stage::Attaching);
             let nonce = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|e| e.to_string())?

@@ -1,7 +1,7 @@
 use scene_marks::{Color, Point, Rect, ShapedText};
 use scene_style::{Density, RadiusRole, TypeRole};
 use widget_core::ctx::{Ctx, baseline};
-use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, clock, format_day, format_time, short_month};
+use widget_core::date::{HOUR_EPOCH, HOURS_PER_DAY, format_day, format_time, game_date, short_month};
 use widget_core::icons::Icon;
 use widget_core::model::RowKey;
 use widget_core::tooltip::{TipRow, TipValue, Tooltip};
@@ -115,11 +115,11 @@ fn moment(m: &TableModel, c: Cols, r: usize) -> Moment<'_> {
 }
 
 fn day_of(hour: i32) -> i32 {
-    hour.saturating_sub(HOUR_EPOCH).saturating_add(1).div_euclid(HOURS_PER_DAY)
+    hour.saturating_sub(HOUR_EPOCH).div_euclid(HOURS_PER_DAY)
 }
 
 fn day_words(hour: i32, year: bool) -> String {
-    clock(hour).map_or_else(String::new, |d| if year { format!("{} {} {}", d.day, short_month(d.month), d.year) } else { format!("{} {}", d.day, short_month(d.month)) })
+    game_date(hour).map_or_else(String::new, |d| if year { format!("{} {} {}", d.day, short_month(d.month), d.year) } else { format!("{} {}", d.day, short_month(d.month)) })
 }
 
 fn date_column(hour: i32, size: Size) -> String {
@@ -132,7 +132,7 @@ fn date_width(size: Size, cx: &Ctx<'_>) -> f32 {
 }
 
 fn hour_words(hour: i32) -> String {
-    clock(hour).map_or_else(String::new, |d| format_time(d.hour))
+    game_date(hour).map_or_else(String::new, |d| format_time(d.hour))
 }
 
 fn new_day(model: &TableModel, order: &Ordered, line: usize, start: usize) -> bool {

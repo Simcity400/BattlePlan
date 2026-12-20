@@ -861,7 +861,7 @@ fn since(model: &TimeChartModel) -> Option<String> {
         }
         from = from.max(lo);
     }
-    (from > 0 && from < model.covered()).then(|| widget_core::date::clock(model.hour_of(from)).map(|d| format!("{} {SINCE} {}", name_of(model.name(held)).drawn, widget_core::date::format_date(d))))?
+    (from > 0 && from < model.covered()).then(|| widget_core::date::game_date(model.hour_of(from)).map(|d| format!("{} {SINCE} {}", name_of(model.name(held)).drawn, widget_core::date::format_date(d))))?
 }
 
 fn followed(model: &TimeChartModel, key: &RowKey) -> bool {

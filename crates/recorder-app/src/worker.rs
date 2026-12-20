@@ -1108,6 +1108,7 @@ impl Recorder {
             let automatic = shelves.settings.record_every_campaign;
             if inner.result {
                 inner.snapshot.automatic = automatic;
+                inner.snapshot.game_running = game_running;
                 if let Some(saved) = saved {
                     inner.snapshot.name = file_name(&saved);
                     inner.snapshot.recording = Some(saved.display().to_string());
@@ -1124,8 +1125,9 @@ impl Recorder {
                 phase: if game_running {
                     Phase::NotRecording
                 } else {
-                    Phase::Waiting
+                    Phase::NoGame
                 },
+                game_running,
                 problem: problem.or_else(|| inner.sticky.clone()),
                 automatic,
                 ..Snapshot::default()
@@ -1234,17 +1236,15 @@ impl Recorder {
             inner.flag_keys = None;
             inner.flag_folders = flag_folders;
             inner.snapshot = Snapshot {
-                phase: Phase::Waiting,
+                phase: if opening.is_some() { Phase::Connecting } else { Phase::WaitingForCampaign },
+                game_running: true,
                 automatic,
                 ..Snapshot::default()
             };
             if let Some((loaded, recording, bytes)) = opening {
                 inner.earlier = Some((loaded.campaign.clone(), recording.clone(), bytes));
                 inner.snapshot.flag = inner.last_flags.get(&loaded.campaign).cloned();
-                inner.new_session();
                 let snapshot = &mut inner.snapshot;
-                snapshot.phase = Phase::Recording;
-                snapshot.started_at = Some(now_ms());
                 snapshot.campaign = Some(loaded.campaign);
                 snapshot.continued = recording.is_some();
                 snapshot.recording = recording.map(|path| path.display().to_string());
@@ -1301,7 +1301,11 @@ impl Recorder {
         let finished = RefCell::new(None);
         let writes_into = RefCell::new(target.clone());
         let stage = |stage: Stage<'_>| match stage {
-            Stage::Preparing => {}
+            Stage::Attaching => self.update(app, |inner| {
+                if inner.snapshot.phase == Phase::WaitingForCampaign {
+                    inner.snapshot.phase = Phase::Connecting;
+                }
+            }),
             Stage::TakingOver { session, target } => {
                 println!(
                     "Recording: taking over the recording left by a recorder that stopped ({}).",
@@ -1680,6 +1684,9 @@ fn fold_live(
     }
     let snapshot = &mut inner.snapshot;
     snapshot.session = Some(session.display().to_string());
+    if live.campaign.is_none() && snapshot.phase == Phase::Connecting {
+        snapshot.phase = Phase::WaitingForCampaign;
+    }
     if let Some(campaign) = live.campaign {
         if snapshot.phase != Phase::Recording {
             snapshot.phase = Phase::Recording;

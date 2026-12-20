@@ -5,7 +5,7 @@ use views::common::COUNTRY;
 use views::series::LABELS;
 use views::{Beside, Choose, Family, OptionSpec, Options, Population, Program, Read, Side, View};
 use widget_models::card::{CardBuilder, CardModel, StateMark};
-use widget_data::date::{format_day, format_game_day};
+use widget_data::date::format_day;
 use widget_data::model::{Cell, Valid};
 use widget_data::{Fixed, Format, TextValue, Value};
 
@@ -174,7 +174,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         let completion = whole(&completes).ok().and_then(|hour| i32::try_from(hour).ok());
         let item = decorate(builder.item(key, title(row, &c)), row, &c).meter(paid, cost);
         let item = match (&paused, completion) {
-            (Ok(0), Some(completion)) => item.figure_led("Due", known(&format_game_day(completion))),
+            (Ok(0), Some(completion)) => item.figure_led("Due", known(&format_day(completion))),
             (Ok(0), None) if matches!(completes, Value::NotApplicable(_)) => item.figure("Due", known(NO_COMPLETION_DATE)),
             (Ok(0), None) => item.figure("Due", missing(COST_NOT_RECORDED)),
             (Ok(_), _) => item,
