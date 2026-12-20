@@ -456,13 +456,14 @@ fn expanded_ring_detail_keeps_its_target_and_shows_both_shares_in_place() {
     ring.whole(amount(100)).unit("IC").count_label("Units").per_unit("Average Production Cost").legend(true);
     ring.part("army", Who::plain("Army"), amount(80));
     ring.child("army", "armor", Who::plain("Armor"), amount(60)).count(amount(10));
-    ring.child("army", "support", Who::plain("Infantry & Artillery Equipment"), amount(20));
+    let long_name = "Workshop & Survey Equipment";
+    ring.child("army", "support", Who::plain(long_name), amount(20));
     ring.part("navy", Who::plain("Navy"), amount(20));
     let model = ring.build().unwrap();
     let mut state = BreakdownState::default();
     let compact = Breakdown::layout(&model, None, &state, scene_marks::Rect::from_size(0.0, 0.0, 354.0, 260.0), &cx, None);
     let list = compact.list.as_ref().unwrap();
-    let wrapped = list.rows.iter().find(|row| row.marks.iter().any(|m| matches!(m, Mark::Said { name, .. } if name == "Infantry & Artillery Equipment"))).unwrap();
+    let wrapped = list.rows.iter().find(|row| row.marks.iter().any(|m| matches!(m, Mark::Said { name, .. } if name == long_name))).unwrap();
     assert!(wrapped.height > styles.breakdown.sub_row_height);
     assert!(wrapped.marks.iter().all(|m| !matches!(m, Mark::Text { text, .. } if text.truncated)));
     assert!(list.extent <= list.rect.height());
