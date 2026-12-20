@@ -1545,7 +1545,6 @@ impl Dashboard {
 
     pub fn click_preview(&mut self, placement: PlacementId, point: scene_marks::Point, cx: &Ctx<'_>) {
         let Some(at) = self.widgets.iter().position(|widget| widget.placement == placement && is_preview(placement) && widget.rect.contains(point)) else { return };
-        // Only the preview panel handles this click. Page actions and saved table changes belong to placed widgets.
         let button = widget_core::Button::Primary;
         for input in [Input::Move(point), Input::Press(point, button), Input::Release(point, button), Input::Leave] {
             self.input_to(at, cx, input);

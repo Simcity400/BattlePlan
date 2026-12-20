@@ -7,6 +7,7 @@ use scene_style::{SpaceRole, TypeRole};
 
 use crate::chrome::{Act, NO_CAMPAIGN, OPEN_REPLAY};
 use crate::components::{self as kit_ui, Kind, Kit, Size};
+use crate::frame::half;
 use crate::icons::{self, Icon};
 
 #[cfg(windows)]
@@ -51,13 +52,13 @@ pub(crate) fn show(ui: &mut Ui, kit: &Kit, app: &App, salt: &str, acts: &mut Vec
     let width = (area.width() - c.page_pad_x - c.page_pad_x).min(c.settings_path_width + c.modal_pad_x + c.modal_pad_x).max(0.0);
     let height_key = id.with("height");
     let measured = ctx.data(|data| data.get_temp::<f32>(height_key));
-    let top = measured.map_or(c.empty_page_pad_y, |height| f32::midpoint((area.height() - height).max(0.0), 0.0).max(c.empty_page_pad_y));
+    let top = measured.map_or(c.empty_page_pad_y, |height| half(area.height() - height).max(c.empty_page_pad_y));
     let mut height = 0.0;
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
         ui.multiply_opacity(opacity);
         ui.add_space(top + c.empty_rise_offset * (1.0 - opacity));
         ui.horizontal_top(|ui| {
-            ui.add_space(f32::midpoint((ui.available_width() - width).max(0.0), 0.0));
+            ui.add_space(half((ui.available_width() - width).max(0.0)));
             let column = ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(egui::Align::Center), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -127,8 +128,7 @@ fn rows(app: &App) -> [Row; 3] {
 }
 
 fn folder_name(path: &Path) -> String {
-    // The game and user folders often have the same name. Include their parent to distinguish them.
-    let short = path.ancestors().nth(2).and_then(|base| path.strip_prefix(base).ok()).unwrap_or(path);
+    let short = path.parent().and_then(Path::parent).and_then(|base| path.strip_prefix(base).ok()).unwrap_or(path);
     short.display().to_string()
 }
 
@@ -143,7 +143,7 @@ fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: 
     let edge = Stroke::new(c.control_stroke, kit.ink(c.divider_line));
     let pad = kit.space(SpaceRole::Lg);
     let gap = kit.space(SpaceRole::Md);
-    let glyph = c.empty_icon_size * 0.5;
+    let glyph = half(c.empty_icon_size);
     let opacity = if kit.tokens.mode == scene_style::Mode::Light { c.settings_group_light_opacity } else { c.settings_group_dark_opacity };
     let card = egui::Frame::new().fill(kit.faded(c.settings_group_band, opacity)).stroke(edge).corner_radius(kit.radius(c.overlay_radius));
     card.show(ui, |ui| {
@@ -191,7 +191,7 @@ fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: 
                 });
             });
             ui.add_space(pad);
-            if measured > 0.0 && (measured - tall).abs() > 0.5 {
+            if measured > 0.0 && (measured - tall).abs() > 1.0 {
                 ctx.data_mut(|data| data.insert_temp(key, measured));
                 ctx.request_repaint();
             }
@@ -213,7 +213,7 @@ fn actions(ui: &mut Ui, kit: &Kit, id: egui::Id, acts: &mut Vec<Act>) {
     let row = ctx.data(|data| data.get_temp::<f32>(key)).unwrap_or(0.0);
     let gap = kit.space(SpaceRole::Lg);
     let shown = ui.horizontal(|ui| {
-        ui.add_space(f32::midpoint((ui.available_width() - row).max(0.0), 0.0));
+        ui.add_space(half((ui.available_width() - row).max(0.0)));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             #[cfg(windows)]
@@ -236,7 +236,7 @@ fn actions(ui: &mut Ui, kit: &Kit, id: egui::Id, acts: &mut Vec<Act>) {
         .rect
         .width()
     });
-    if (shown.inner - row).abs() > 0.5 {
+    if (shown.inner - row).abs() > 1.0 {
         ctx.data_mut(|data| data.insert_temp(key, shown.inner));
         ctx.request_repaint();
     }

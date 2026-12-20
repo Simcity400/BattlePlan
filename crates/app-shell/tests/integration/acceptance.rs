@@ -3355,9 +3355,9 @@ fn a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next() {
     assert_eq!((country.id.0.as_str(), country.label.as_str()), ("country-overview", "Country Overview"));
     let navy = others.iter().find(|page| page.id.0 == "navy").unwrap();
     let naval_losses = navy.placements.iter().find(|tile| tile.view.kind == "naval-losses").unwrap();
-    assert_eq!(catalogue.title(naval_losses), "Ships Sunk by Country");
+    assert_eq!(catalogue.title(naval_losses), "Ships Sunk By Country");
     let changed = catalogue.changed(naval_losses, app_state::layout::Change::Option("attribution".into(), OptionValue::Choice("lost".into()))).unwrap();
-    assert_ne!(catalogue.title(&changed), "Ships Sunk by Country");
+    assert_ne!(catalogue.title(&changed), "Ships Sunk By Country");
     let mut missing: std::collections::BTreeSet<_> = catalogue.views.iter().map(|entry| entry.view.kind.as_str()).collect();
     for page in &catalogue.pages {
         let defaults = catalogue.defaults(&page.id);
@@ -3483,7 +3483,6 @@ fn upgrading_the_three_column_layout_replaces_only_unedited_defaults() {
     let defaults = app_shell::catalogue::build().document();
     let mut previous = defaults.clone();
     let tiles = &mut previous.pages[0].layout_mut().placements;
-    // The sixth row used to end with eAPM. There was no seventh row.
     tiles.truncate(18);
     tiles[17] = place_view("eapm", "players", 18, tiles[17].cell);
     previous.pages[1].layout_mut().placements.clear();

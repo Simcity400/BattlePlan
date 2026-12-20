@@ -1830,7 +1830,6 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     let c = &kit.c;
     let app = shown.app;
     let sidebar = app.settings().value().sidebar;
-    // Use the normal overlay sidebar during setup, without changing the saved workspace preference.
     let narrow = screen.width() < c.shell_narrow_below || app.reviewing_folders();
     let dragged = crate::frame::input::dragged_width(ctx);
     let factor = app.settings().value().typography.factor();

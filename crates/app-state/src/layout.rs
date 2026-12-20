@@ -804,8 +804,6 @@ impl Catalogue {
     }
 }
 
-// Saved profiles include the entire layout even when the only change was switching pages.
-// Match the previous factory layout exactly so any edit, including a resize or a pin, wins.
 fn original_overview(catalogue: &Catalogue, placements: &[Placement]) -> bool {
     let previous = [
         ("scoreboard", "default", 0, 0, 4, 10),
@@ -843,7 +841,6 @@ fn original_overview(catalogue: &Catalogue, placements: &[Placement]) -> bool {
 }
 
 fn two_column_overview(default: &DefaultPage, placements: &[Placement]) -> bool {
-    // Version one used the same configured views, in a different order and grid.
     let previous: &[(&str, &str, u16, u16, u32)] = if default.id.0 == "overview" {
         &[
             ("scoreboard", "world-tension", 0, 11, 7),
@@ -878,9 +875,6 @@ fn two_column_overview(default: &DefaultPage, placements: &[Placement]) -> bool 
     })
 }
 
-// Version two populated every page. Compare the complete saved placements, including
-// options and geometry, without keeping a second copy of all 213 tiles. These are the
-// SHA-256 sums of the compact JSON arrays from an unedited version-two pages.json.
 fn matches_version_two(id: &str, placements: &[Placement]) -> bool {
     use sha2::{Digest, Sha256};
     let expected = match id {

@@ -950,7 +950,6 @@ fn default_page(catalogue: &Catalogue, category: &Category) -> DefaultPage {
                 };
                 placement = catalogue.changed(&placement, Change::Option(name.to_owned(), value)).expect("built-in widget option");
             }
-            // Use the picker's title for a matching preset, e.g. Admirals on Navy.
             placement.preset = catalogue.presets.iter().find(|preset| preset.category == category.label && preset.matches(&placement)).map(|preset| preset.id.clone());
             placements.push(catalogue.changed(&placement, Change::Time(tile.time)).expect("built-in widget time"));
         }
