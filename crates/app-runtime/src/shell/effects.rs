@@ -68,6 +68,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             }
             shell.cancel_analytics_refresh(role);
             shell.prewarmed.remove(&role);
+            shell.dashboard.diagnostics.remove(&role);
             if let Some(reader) = shell.readers.remove(&role) {
                 let path = reader.path();
                 if shell.app.campaigns().holding(&path).is_none() {

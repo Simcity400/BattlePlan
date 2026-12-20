@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use dataset::State;
 use dataset::rows::reason;
@@ -604,16 +605,13 @@ fn project_figure(cell: &Cell) -> Value {
     }
 }
 
-fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> Vec<Project> {
+fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> (Vec<Project>, Option<Arc<str>>) {
     let page = match views::series::log_window(beside, &LOG, hour) {
-        views::series::LogWindow::None => return Vec::new(),
-        views::series::LogWindow::Without(why) => {
-            widget_data::missing::met_as(PROJECTS, why.as_str(), None, Some(hour));
-            return Vec::new();
-        }
+        views::series::LogWindow::None => return (Vec::new(), None),
+        views::series::LogWindow::Without(why) => return (Vec::new(), Some(why.into())),
         views::series::LogWindow::Page(page) => page,
     };
-    page.rows
+    let rows = page.rows
         .iter()
         .map(|row| &row.occurrence)
         .filter(|o| matches!(o.cells.get(log::COUNTRY), Some(Cell::Int(at)) if u64::try_from(*at) == Ok(slot)))
@@ -650,7 +648,8 @@ fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> Vec<Project> {
                 ],
             }
         })
-        .collect()
+        .collect();
+    (rows, page.light.as_ref().map(|dark| Arc::clone(dark.reason())))
 }
 
 fn projects_detail(listed: &[Project], building: &str, repairs: bool) -> Option<Detail> {
@@ -774,7 +773,8 @@ pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let (mut parts, slot) = civilian_parts(options, state, beside, hour)?;
     construction_ic(&mut parts, options, beside);
     unsplit(&mut parts.parts);
-    let listed = projects(beside, slot, hour);
+    let (listed, missing) = projects(beside, slot, hour);
+    parts.diagnostic = missing.map(|reason| (LOG.name, reason));
     let mut details = Vec::new();
     if let Some(construction) = parts.parts.iter_mut().find(|top| top.key == civilian_use::CONSTRUCTION) {
         for work in &mut construction.children {
