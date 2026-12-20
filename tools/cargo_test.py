@@ -441,38 +441,43 @@ class Routing(unittest.TestCase):
     def test_incremental_link_replaces_only_changed_objects_and_recovers_after_an_interruption(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         archive = folder / "libapp_runtime-abcd.rlib"
+        sibling = folder / "libapp_ui-1234.rlib"
+        inputs = [str(archive), str(sibling)]
 
         def member(name, data):
             header = f"{name:<16}{'':32}{len(data):<10}\x60\n".encode()
             return header + data + (b"\n" if len(data) % 2 else b"")
 
-        def update(value, second=b"b.rcgu.o"):
+        def update(value, second=b"b.rcgu.o", *, both=False):
             names = member("//", b"a.rcgu.o\0" + second + b"\0")
             archive.write_bytes(b"!<arch>\n" + names + member("/0", b"first") + member("/9", value))
-            return link_release.prepare([str(archive)], folder)
+            if both:
+                sibling.write_bytes(archive.read_bytes())
+            return link_release.prepare(inputs, folder)
 
-        self.assertEqual(update(b"old")[0], str(archive))
-        self.assertEqual(update(b"merge")[0], str(archive))
-        self.assertEqual(link_release.prepare([str(archive)], folder)[0], str(archive))
-        self.assertEqual(update(b"first edit")[0], str(archive))
-        first, second = [folder / name for name in update(b"edited")[:2]]
+        self.assertEqual(update(b"old", both=True)[:2], inputs)
+        self.assertEqual(update(b"merge", both=True)[:2], inputs)
+        self.assertEqual(link_release.prepare(inputs, folder)[:2], inputs)
+        first, second = [folder / name for name in update(b"first edit")[:2]]
         self.assertEqual(first.read_bytes(), b"first")
-        self.assertEqual(second.read_bytes(), b"edited")
+        self.assertEqual(second.read_bytes(), b"first edit")
         os.utime(first, (100, 100))
         stamp = first.stat().st_mtime_ns
-        update(b"old")
+        self.assertEqual(update(b"old")[:3], [first.name, second.name, str(sibling)])
         self.assertEqual(first.stat().st_mtime_ns, stamp)
         self.assertEqual(second.read_bytes(), b"old")
+        for _ in range(2):
+            self.assertEqual(link_release.prepare(inputs, folder)[:3], [first.name, second.name, str(sibling)])
 
         (folder / "inputs.json").replace(folder / "inputs.pending")
         second.write_bytes(b"incomplete")
-        self.assertEqual(link_release.prepare([str(archive)], folder)[0], str(archive))
-        self.assertEqual(update(b"retrying")[0], str(archive))
-        self.assertEqual(update(b"fixed")[:2], [first.name, second.name])
+        self.assertEqual(link_release.prepare(inputs, folder)[:2], inputs)
+        self.assertEqual(update(b"retrying", both=True)[:2], inputs)
+        self.assertEqual(update(b"fixed", both=True)[:2], [first.name, second.name])
         self.assertEqual(second.read_bytes(), b"fixed")
-        self.assertEqual(link_release.prepare([str(archive)], folder)[:2], [first.name, second.name])
-        self.assertEqual(link_release.prepare([str(archive)], folder)[0], str(archive))
-        self.assertEqual(update(b"another edit")[0], str(archive))
+        self.assertEqual(link_release.prepare(inputs, folder)[:2], [first.name, second.name])
+        self.assertEqual(link_release.prepare(inputs, folder)[:2], inputs)
+        self.assertEqual(update(b"another edit")[:2], [first.name, second.name])
         self.assertEqual(update(b"native", b"external.o")[0], str(archive))
 
     def test_incremental_link_keeps_native_objects_distinct_and_retries_unsupported_inputs(self):
