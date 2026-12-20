@@ -334,7 +334,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use collector_certificates::watch_registry::WatchRegistry;
+    use collector_hooks::watch_registry::WatchRegistry;
     use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
     const OWNER: usize = 0x1000;

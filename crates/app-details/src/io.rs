@@ -122,7 +122,7 @@ impl Reader {
         self.native.live(branch)
     }
 
-    pub fn map_source(&self) -> Result<(Arc<viewer_playback::on_reader::OnReader>, String), String> {
+    pub fn map_source(&self) -> Result<(Arc<playback_frames::on_reader::OnReader>, String), String> {
         self.native.on_reader().map(|on| (on, self.revision()))
     }
 

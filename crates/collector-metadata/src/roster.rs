@@ -2,7 +2,7 @@
 use engine_allocation as allocation;
 use engine_dlc::cdlc_manager::{self, Folders, MountDifference, mount_difference, mount_folder, mount_notation};
 use engine_native_memory::{Memory, capture_text::Owned, walk::Outcome};
-use replay_data::{identity::Identity, identity::Loaded, identity::Roster as IdentityRoster, identity::Verification};
+use replay_identity::{Identity, Loaded, Roster as IdentityRoster, Verification};
 use serde::{
     Serialize, Serializer,
     ser::{SerializeMap, SerializeSeq},
@@ -1005,7 +1005,7 @@ pub fn allocation_failure_fixture() -> impl FnOnce() -> io::Result<()> {
 #[cfg(any(test, feature = "test-support"))]
 mod fixtures {
     use super::*;
-    use replay_data::{identity::COVERAGE_POLICY_VERSION, identity::Dlc};
+    use replay_identity::{COVERAGE_POLICY_VERSION, Dlc};
     use std::collections::BTreeSet;
 
     pub(super) fn identity(ids: &[&str]) -> Identity {
@@ -1106,7 +1106,7 @@ mod fixtures {
 mod tests {
     use super::fixtures::*;
     use super::*;
-    use replay_data::identity::Mod;
+    use replay_identity::Mod;
 
     fn dlc_layers(identity: &Identity) -> (Vec<String>, Vec<Option<MountLayer>>) {
         identity

@@ -17,8 +17,9 @@ engine-native-memory.workspace = true
 engine-allocation.workspace = true
 engine-dlc.workspace = true
 engine-executable.workspace = true
-engine-fixed-layout.workspace = true
+engine-native.workspace = true
 replay-data.workspace = true
+replay-identity.workspace = true
 replay-derive.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }

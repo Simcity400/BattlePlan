@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-game-base.workspace = true
+game-values.workspace = true
 scene-marks.workspace = true
 scene-style.workspace = true
 widget-core.workspace = true

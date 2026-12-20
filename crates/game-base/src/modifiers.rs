@@ -1,10 +1,3 @@
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct RequestedOperand {
-    pub raw: Option<i64>,
-    pub present: bool,
-    pub effective: i64,
-}
-
 pub const PERCENT_TIMES_HUNDRED: u32 = 1 << 0;
 pub const POSITIVE_IS_GOOD: u32 = 1 << 1;
 pub const NEUTRAL: u32 = 1 << 2;

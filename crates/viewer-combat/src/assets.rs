@@ -1,4 +1,4 @@
-use content_reader_key_names::key_name_products::KeyNamesExt as _;
+use content_reader_key_names::key_name_products::{KeyNamesExt as _, shared_key_names};
 use content_reader_script::sub_units::SubUnits;
 use content_reader_layers::ResolvedLayers;
 use content_reader_defines::defines::Defines;
@@ -1445,7 +1445,7 @@ impl Assets {
                 .fixed5("NCountry", "LOCAL_MANPOWER_ACCESSIBLE_NON_CORE_FACTOR")
                 .map_err(|error| error.to_string()),
             max_shared_slots: defines.int32("NBuildings", "MAX_SHARED_SLOTS").map_err(|error| error.to_string()),
-            border_events: content_reader_events::events::LazyEvents::new(Arc::clone(shared), content_reader_key_names::key_name_products::shared_key_names),
+            border_events: content_reader_events::events::LazyEvents::new(Arc::clone(shared), |layers| shared_key_names(layers, content_reader_defines::defines::read)),
             land_defines: super::defines::LandDefines::read(defines)
                 .map_err(|error| error.to_string()),
             division_names: Arc::new(division_names),

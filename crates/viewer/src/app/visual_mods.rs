@@ -130,7 +130,7 @@ impl Viewer {
         let loading = self.loading_any_map();
         self.visual_check_after_load.asked(loading);
         let options = self.config.resolve_options().ok();
-        let recorded_mods = |identity: &replay_data::identity::Identity| {
+        let recorded_mods = |identity: &replay_recording::identity::Identity| {
             identity
                 .mods
                 .iter()

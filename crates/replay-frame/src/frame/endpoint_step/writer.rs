@@ -582,7 +582,7 @@ fn changes(
     bytes.push(1);
     bytes.extend_from_slice(&baseline.to_le_bytes());
     let mut scratch = Vec::new();
-    match new.encode_changes(old, &mut bytes, &mut scratch) {
+    match new.encode_changes(old, &mut bytes, &mut scratch, None) {
         Ok(true) => {}
         Ok(false) => return Ok(Some((Vec::new(), Vec::new()))),
         Err(error) if allocation::is_allocation_error(&error) => return Err(error),

@@ -158,7 +158,7 @@ impl Opening for crate::on_reader::OnReader {
 
 fn visual_revision_now(
     options: &ResolveOptions,
-    identity: &replay_data::identity::Identity,
+    identity: &replay_recording::identity::Identity,
     visual_mods: Option<&[content_reader_layers::content::visual::Choice]>,
 ) -> Option<String> {
     let selected = visual_mods.filter(|selected| !selected.is_empty())?;

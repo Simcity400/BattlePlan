@@ -21,7 +21,6 @@ engine-native-parts = { workspace = true, optional = true }
 engine-native-memory.workspace = true
 engine-native-land.workspace = true
 collector-test-support = { workspace = true, optional = true }
-collector-certificates.workspace = true
 collector-extended-support.workspace = true
 collector-hook-failures.workspace = true
 collector-hooks.workspace = true
@@ -46,7 +45,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 engine-native-parts = { workspace = true, features = ["test-support"] }
 replay-capture-spool = { workspace = true, features = ["journal"] }
-collector-certificates = { workspace = true, features = ["test-support"] }
 collector-extended-support = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }

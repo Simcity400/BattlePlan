@@ -1,9 +1,48 @@
 
 use std::io;
 
-use crate::codec::{Decoder, invalid_static as invalid, put_string};
+use replay_data::codec::{Decoder, invalid_static as invalid, put_string};
 use engine_allocation as allocation;
+pub use replay_data::scope::CaptureMode;
 pub use replay_identity::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionStart {
+    pub id: u64,
+    pub process_id: u32,
+    pub process_start_time: u64,
+    pub qpc_frequency: u64,
+    pub sample_boundary: SampleBoundary,
+    pub capture_mode: CaptureMode,
+    pub identity: Identity,
+}
+
+impl SessionStart {
+    pub fn encoded_bytes(&self) -> io::Result<usize> {
+        allocation::add(30, self.identity.encoded_bytes()?)
+    }
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            id: self.id,
+            process_id: self.process_id,
+            process_start_time: self.process_start_time,
+            qpc_frequency: self.qpc_frequency,
+            sample_boundary: self.sample_boundary,
+            capture_mode: self.capture_mode,
+            identity: self.identity.try_clone()?,
+        })
+    }
+    pub fn validate(&self) -> io::Result<()> {
+        if self.qpc_frequency == 0 {
+            return Err(if allocation::capture_active() {
+                io::ErrorKind::InvalidData.into()
+            } else {
+                io::Error::new(io::ErrorKind::InvalidData, "session QPC frequency is zero")
+            });
+        }
+        self.identity.validate()
+    }
+}
 
 pub trait IdentityCodec: Sized {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()>;

@@ -19,8 +19,7 @@ game-base.workspace = true
 serde = { workspace = true, features = ["derive"] }
 content-reader-parser.workspace = true
 engine-executable.workspace = true
-synthetic-game = { workspace = true, optional = true }
 
 [features]
-test-support = ["layer-fixtures", "dep:synthetic-game"]
+test-support = ["layer-fixtures", "engine-executable/test-support"]
 layer-fixtures = []

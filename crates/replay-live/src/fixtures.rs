@@ -1,4 +1,5 @@
-use replay_data::{BranchId, Hour, format::FormatVersion, identity::IdentityCodec};
+use replay_data::{BranchId, Hour, format::FormatVersion};
+use replay_recording::identity::IdentityCodec;
 use replay_journal::capture::Capture;
 use replay_journal::schema::schema;
 use replay_recording::control::ControlRecord;
@@ -46,7 +47,7 @@ impl crate::Host for Given {
         true
     }
 
-    fn facts(&mut self, _: &replay_data::identity::Identity) -> Option<Vec<u8>> {
+    fn facts(&mut self, _: &replay_recording::identity::Identity) -> Option<Vec<u8>> {
         self.0.clone()
     }
 }

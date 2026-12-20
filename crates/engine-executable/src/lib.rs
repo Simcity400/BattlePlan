@@ -1,5 +1,7 @@
 
-pub use engine_availability as availability;
+pub use engine_build::availability;
+#[cfg(feature = "test-support")]
+pub mod fixture;
 pub mod build;
 pub mod executable_tables;
 pub mod fixed_tokens;

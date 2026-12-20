@@ -1,4 +1,5 @@
-use replay_data::{codec::Decoder, identity::{Identity, IdentityCodec}};
+use replay_data::codec::Decoder;
+use crate::identity::{Identity, IdentityCodec};
 use std::io;
 
 pub fn decode_identity(content: &[u8]) -> io::Result<Identity> {

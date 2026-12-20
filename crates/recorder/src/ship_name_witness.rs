@@ -13,9 +13,9 @@ use content_reader_layers::content::{GatherOptions, gather};
 use recorder_platform::games::{Discovery, choose_game};
 use replay::campaign::{SeekResult, recorded::Recorded as Recording};
 use replay_data::{
-    identity::{COVERAGE_POLICY_VERSION, Dlc, Identity, Mod, Verification},
     rows::{Recorded, TableId, TableRows},
 };
+use replay_recording::identity::{COVERAGE_POLICY_VERSION, Dlc, Identity, Mod, Verification};
 use replay_frame::frame::TableView;
 use serde::{Deserialize, Serialize};
 
@@ -372,7 +372,7 @@ fn capture(options: Options) -> Result<(), String> {
     let before = clock(&memory, base)?;
     if before.tick_busy != 0
         || before.hour != options.hour
-        || !replay_data::identity::is_campaign_uuid(&before.campaign)
+        || !replay_data::witness::is_campaign_uuid(&before.campaign)
     {
         return Err("load and pause the intended campaign at the requested engine hour before taking the witness".into());
     }
@@ -526,7 +526,7 @@ fn report_refusals(report: &Report) -> Vec<String> {
         refusals
             .push("idle campaign/load/hour/tick state was not stable across the witness".into());
     }
-    if !replay_data::identity::is_campaign_uuid(&report.before.campaign) {
+    if !replay_data::witness::is_campaign_uuid(&report.before.campaign) {
         refusals.push("loaded campaign identity invalid".into());
     }
     if !mount_evidence_matches(&report.observed_mounts, &report.expected_mounts) {

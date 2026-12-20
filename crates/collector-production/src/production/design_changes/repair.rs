@@ -1,5 +1,5 @@
 use super::*;
-use collector_certificates::watch_registry::WatchRegistry;
+use collector_hooks::watch_registry::WatchRegistry;
 use std::hash::{BuildHasherDefault, Hasher};
 
 #[derive(Default)]

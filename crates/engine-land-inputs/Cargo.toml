@@ -19,7 +19,7 @@ engine-native-memory.workspace = true
 engine-sites.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true
-game-base.workspace = true
+game-values.workspace = true
 
 [dev-dependencies]
 engine-deployment = { workspace = true }

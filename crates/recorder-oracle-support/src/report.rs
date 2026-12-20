@@ -5,8 +5,9 @@ use std::{
 
 use content_reader_save::Decimal;
 use replay_data::{
-    Hour, display::Step, identity::SampleBoundary, rows::TableId, rows::TableRows,
+    Hour, display::Step, rows::TableId, rows::TableRows,
 };
+use replay_recording::identity::SampleBoundary;
 use replay_frame::{frame::DecodedFrame, frame::TableView};
 
 use super::{complete_table, invalid};

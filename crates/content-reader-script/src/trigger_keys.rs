@@ -815,7 +815,7 @@ pub fn frame(template: &Template) -> Vec<u8> {
 }
 
 #[cfg(feature = "test-support")]
-pub(crate) fn synthetic_vocabulary(game: synthetic_game::Executable) -> synthetic_game::Executable {
+pub(crate) fn synthetic_vocabulary(game: engine_executable::fixture::Executable) -> engine_executable::fixture::Executable {
     use crate::scope::ScopeKind::{Character, Combat, Country, State};
     let (flag, flag_fields) = crate::test_game::TriggerShape::Flag.readers();
     let country = Country.bit();

@@ -1,42 +1,48 @@
 
-pub use game_base::air_participants;
-pub use game_base::air_power;
+pub use game_values::air_participants;
+pub use game_values::air_power;
 pub mod apm;
 pub mod autonomy;
-pub use game_base::building_damage;
-pub use game_base::calendar;
+pub use game_values::building_damage;
+pub use game_values::calendar;
 pub use game_base::country_keys;
 pub mod civil_wars;
 pub mod diplomacy;
 pub mod elections;
-pub use game_base::equipment;
-pub use game_base::equipment_destruction;
+pub mod equipment {
+    pub use game_base::equipment::ReworkTarget;
+    pub use game_values::equipment::*;
+}
+pub use game_values::equipment_destruction;
 pub use game_base::equipment_names;
 pub use game_base::fixed5;
-pub use game_base::fuel_demand;
-pub use game_base::industrial_organisations;
+pub use game_values::fuel_demand;
+pub use game_values::industrial_organisations;
 pub use game_base::lexicon;
-pub use game_base::modifier_breakdown;
-pub use game_base::modifiers;
+pub use game_values::modifier_breakdown;
+pub mod modifiers {
+    pub use game_base::modifiers::*;
+    pub use game_values::fuel_demand::RequestedOperand;
+}
 pub use game_base::movement;
 pub mod naval_losses;
-pub use game_base::naval_modifier_trees;
+pub use game_values::naval_modifier_trees;
 pub use game_base::naval_supremacy;
 pub mod naval_yards;
 pub mod naval_management;
 pub mod nukes;
 pub mod occupation;
-pub use game_base::occupation_effect;
-pub use game_base::occupation_map;
+pub use game_values::occupation_effect;
+pub use game_values::occupation_map;
 pub mod operatives;
 pub use game_base::place_names;
 pub mod power_spending;
-pub use game_base::production;
+pub use game_values::production;
 pub mod raids;
 pub mod resources;
-pub use game_base::script_flag;
-pub use game_base::strategic_action;
-pub use game_base::war_participation;
+pub use game_values::script_flag;
+pub use game_values::strategic_action;
+pub use game_values::war_participation;
 pub mod wargoals;
 pub mod peace;
 pub mod war_overview;

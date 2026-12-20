@@ -11,7 +11,7 @@ use replay_looks::Look;
 
 use dataset::Facts;
 use recording_facts::{Localised, refused};
-use replay_data::identity::Identity;
+use replay_identity::Identity;
 
 use crate::scripted::Scripted;
 use crate::{RunLooks, Stretch};
