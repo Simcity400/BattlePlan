@@ -8,7 +8,7 @@ use widget_core::out::{Eased, Moving, Out, Ranked};
 use widget_core::paint::{band, drawn_stamp, focus_ring, hatch, rank_cues, rect_bits};
 use widget_core::states::{Nothing, nothing};
 
-use crate::layout::{CELL, GAP, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
+use crate::layout::{CELL, GAP, Mark, Placed, PlacedKind, RANK, ROW, TableLayout, TableState, TableTarget};
 use crate::model::TableModel;
 
 fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
@@ -194,9 +194,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         }).filter(|_| ranked(p));
         let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
+        out.b.set_slot(slots[i]);
         if let Some(rect) = p.selected.filter(|_| !p.ghost) {
             let st = &cx.styles.table;
-            out.moving(Moving { key: base.child("selected"), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
             let within = out.b.clip(fixed);
             out.b.set_clip(within);
             let (fill, edge) = (cx.ink(st.selected_band), cx.ink(st.accent_mark));
@@ -206,12 +206,22 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
                 out.b.rect(base.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(edge));
             });
         }
-        out.b.set_slot(slots[i]);
         let gap: Vec<_> = p.marks.iter().filter_map(|(tag, m)| match m {
             Mark::Rule { rect, role } if *tag == GAP => Some((rect_bits(*rect), *role)),
             _ => None,
         }).collect();
         out.group(base.child("group"), drawn_stamp((p.stamp, rect_bits(fixed), rect_bits(moving), gap)), |out| row(p, base, fixed, moving, cx, out));
+        if !p.ghost && l.fit.rank_w > 0.0 {
+            out.still();
+            let clip = out.b.clip(fixed);
+            out.b.set_clip(clip);
+            for (tag, mark) in &p.marks {
+                if *tag == RANK && let Mark::Text { origin, text, ink } = mark {
+                    let at = Point::new(origin.x, (offset + p.top).round() + origin.y);
+                    out.b.text(Key::of(("table", "place", p.pane, p.line)), at, text, *ink);
+                }
+            }
+        }
         if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;
             let x = l.panes[p.pane].x + crate::fit::rank_right(cx) + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
@@ -513,7 +523,7 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
         for pinned in [true, false] {
             out.b.set_clip(if pinned { clip } else { scrolled });
             let own = if pinned { &p.marks } else { &p.scrolled };
-            for (tag, m) in own.iter().filter(|(_, m)| !m.is_shown() && m.is_text() == text) {
+            for (tag, m) in own.iter().filter(|(tag, m)| *tag != RANK && !m.is_shown() && m.is_text() == text) {
                 let k = keys.next(*tag, kind_of(m));
                 emit(out, k, m, base, cx);
             }

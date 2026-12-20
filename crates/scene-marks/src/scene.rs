@@ -443,7 +443,7 @@ impl Scene {
             for m in &built[ranges(built_items, ends, ii).marks] {
             let slot = self.slot_map[usize::from(m.slot)];
             let recs = &records[m.start as usize..(m.start + m.len) as usize];
-            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, kind: m.kind, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false, owner: None, laid: None });
+            let st = self.marks.entry(m.key).or_insert_with(|| MarkState { pool: Vec::new(), group, slot, kind: MarkKind::Shape, exiting: false, seen: 0, at: UNPLACED, cap: 0, shown: 0, floor: 0, shrunk: false, owner: None, laid: None });
             let outgoing = self.numbers.update(m, st, &self.pool, recs, step);
             let len = recs.len() + outgoing.len();
             let kept_len = st.pool.len().min(len) as u32;
@@ -475,7 +475,7 @@ impl Scene {
             self.numbers.tint(m.key, &st.pool, &mut self.pool, &mut self.dirty_records);
             st.group = group;
             st.slot = slot;
-            st.kind = m.kind;
+            st.kind = m.kind.clone();
             st.owner = m.owner;
             st.laid = m.laid;
             st.exiting = false;
@@ -1017,7 +1017,7 @@ impl Scene {
             let alive = st.slot == 0 || slots[usize::from(st.slot)].is_some();
             if !alive {
                 let st = marks.remove(key).expect("retained mark");
-                self.numbers.active.remove(key);
+                self.numbers.remove(key);
                 if st.at != UNPLACED {
                     *need -= st.need() as usize;
                 }
@@ -1033,7 +1033,7 @@ impl Scene {
     }
 
     fn give_back(&mut self, key: Key, st: MarkState) {
-        self.numbers.active.remove(&key);
+        self.numbers.remove(&key);
         if st.at != UNPLACED {
             self.need -= st.need() as usize;
             let end = (st.at + st.shown).min(self.order.len() as u32);
@@ -1058,6 +1058,14 @@ impl Scene {
     }
 
     pub fn advance(&mut self, dt: f32) {
+        self.advance_fades(Some(dt));
+    }
+
+    pub fn finish_fades(&mut self) {
+        self.advance_fades(None);
+    }
+
+    fn advance_fades(&mut self, dt: Option<f32>) {
         let mut any_dead = false;
         let mut crossed = false;
         let mut moving = std::mem::take(&mut self.moving);
@@ -1068,7 +1076,11 @@ impl Scene {
                 return false;
             }
             let before = st.fade >= 0.5;
-            st.fade = (st.fade + st.rate * dt).clamp(0.0, 1.0);
+            st.fade = match dt {
+                Some(dt) => (st.fade + st.rate * dt).clamp(0.0, 1.0),
+                None if st.exiting => 0.0,
+                None => 1.0,
+            };
             crossed |= before != (st.fade >= 0.5);
             if (st.rate > 0.0 && st.fade >= 1.0) || (st.rate < 0.0 && st.fade <= 0.0) {
                 st.rate = 0.0;
@@ -1135,6 +1147,21 @@ impl Scene {
     fn compact_if_bloated(&mut self) {
         if self.order.len() > compaction_threshold(self.need, self.seq.len()) {
             self.place();
+        }
+    }
+
+    /// Update a moving clip from the current build for drawing, picking and accessibility.
+    pub fn set_clip_bounds(&mut self, clip: crate::ClipId, bounds: Rect) {
+        let Some(index) = clip.id.checked_sub(1) else { return };
+        let Some(rect) = self.clips[..self.live_clips].get_mut(index as usize) else { return };
+        if *rect != bounds {
+            *rect = bounds;
+            self.clips_dirty = true;
+            self.pick_epoch = fresh_epoch();
+            self.semantics_epoch = fresh_epoch();
+            if let Some(owned) = self.owned.get_mut() {
+                *owned.grid.get_mut() = None;
+            }
         }
     }
 
@@ -1213,7 +1240,7 @@ impl Scene {
     }
 
     pub fn is_settled(&self) -> bool {
-        self.numbers.active.is_empty() && self.moving.iter().all(|&i| {
+        self.numbers.settled() && self.moving.iter().all(|&i| {
             self.slots[usize::from(i)].as_ref().is_none_or(|s| s.rate == 0.0)
         })
     }

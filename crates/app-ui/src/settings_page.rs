@@ -137,7 +137,7 @@ const ENTRIES: &[SettingEntry] = &[
     SettingEntry { id: "appearance.motion", section: Section::Appearance, title: "Interface Motion", keywords: "animation reduced transitions" },
     SettingEntry { id: "appearance.transparency", section: Section::Appearance, title: TRANSPARENCY, keywords: "glass frosted blur translucent see through solid opaque menus hovers popups panels" },
     SettingEntry { id: "appearance.chart_motion", section: Section::Appearance, title: "Chart Motion", keywords: "snappy smooth cinematic animation" },
-    SettingEntry { id: "appearance.smooth_numbers", section: Section::Appearance, title: SMOOTH_NUMBERS, keywords: "figures digits fade playback animation" },
+    SettingEntry { id: "appearance.smooth_numbers", section: Section::Appearance, title: SMOOTH_NUMBERS, keywords: "figures digits count smoothing fade playback animation" },
     SettingEntry { id: "appearance.frame_rate", section: Section::Appearance, title: "Playback Frame Rate", keywords: "fps 30 60 120 uncapped refresh" },
     SettingEntry { id: "appearance.font_size", section: Section::Appearance, title: FONT_SIZE, keywords: "text typography size larger smaller" },
     SettingEntry { id: "appearance.interface_scale", section: Section::Appearance, title: INTERFACE_SCALE, keywords: "zoom ui size dpi larger bigger text" },

@@ -92,12 +92,23 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>,
     let place = |p: &Placed| u32::try_from(p.slot).unwrap_or(u32::MAX);
     let mut slots = Vec::with_capacity(l.visible.len());
     for p in &l.visible {
+        let (row_clip, bar_clip) = if p.held {
+            (clip, clip)
+        } else if ranking && !p.section {
+            let fill = p.marks.iter().find_map(|mark| match mark {
+                Mark::Bar { rect, .. } | Mark::Hatched { rect, .. } => Some(rect.from),
+                _ => None,
+            });
+            out.row_clips(p.ids.slot, beside, offset + p.top, p.height, fill)
+        } else {
+            (beside_clip, beside_clip)
+        };
+        out.b.set_clip(row_clip);
+        let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
         if let Some(rect) = p.selected {
-            out.moving(Moving { key: p.ids.slot.child("selected"), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
             band(out, p.ids.slot.child("selected band"), rect, st.selected_band, cx);
             out.b.rect(p.ids.slot.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(cx.ink(st.selected_edge_mark)));
         }
-        let row_slot = out.moving(Moving { key: p.ids.slot, x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
         let mut bars = [None::<Key>, None];
         for (ai, a) in l.axes.iter().enumerate().take(bars.len()) {
             if p.axes & (1 << ai) != 0 {
@@ -113,12 +124,12 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>,
         }
         out.b.set_slot(row_slot);
         out.b.node_in(row_node(l, p), list_key());
-        slots.push((row_slot, bars));
+        slots.push((row_slot, bars, row_clip, bar_clip));
     }
     let paint = if ranking { out.layered(l.visible.iter().map(|p| (p.ids.slot, p.top))) } else { (0..l.visible.len()).collect() };
     for i in paint {
         let p = &l.visible[i];
-        let (row_slot, bars) = slots[i];
+        let (row_slot, bars, row_clip, bar_clip) = slots[i];
         let cue = (ranking && !p.section).then(|| {
             let keys = cue_keys(p.key.as_str());
             let with = (bars[0], bars[1]);
@@ -127,12 +138,17 @@ pub fn marks(model: &BarsModel, l: &BarsLayout, state: &BarsState, cx: &Ctx<'_>,
             keys
         });
         let rows = if p.held { rows } else { beside };
-        out.b.set_clip(if p.held { clip } else { beside_clip });
+        out.b.set_clip(row_clip);
         out.b.set_slot(row_slot);
         if p.head > 0 {
             out.group(p.ids.head, drawn_stamp((p.head_stamp, rect_bits(rows))), |out| head(p, cx, out));
         }
+        for (target, rect) in &p.areas {
+            out.area(target.clone(), *rect);
+        }
+        out.b.set_clip(bar_clip);
         out.group(p.ids.group, drawn_stamp((p.stamp, rect_bits(rows))), |out| row(l, p, &bars, rows, cx, out));
+        out.b.set_clip(row_clip);
         if let Some(keys) = cue.filter(|_| cued) {
             let size = st.rank_cue_size;
             let x = l.geo.rank_x + cx.styles.ranked_row.rank_width + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
@@ -307,9 +323,6 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], rows: Rect, cx: &Ctx<'_
         n += 1;
         Key::of(("bars", rk, kind, n))
     };
-    for (target, rect) in &p.areas {
-        out.area(target.clone(), *rect);
-    }
     for (ai, key) in bars.iter().enumerate().take(l.axes.len()) {
         let Some(key) = *key else { continue };
         let slot = out.b.select_slot(key);

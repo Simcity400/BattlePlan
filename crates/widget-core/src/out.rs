@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{ArtSize, BandEdges, Build, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+use scene_marks::{ArtSize, BandEdges, Build, ClipId, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
 use crate::body::Action;
 use crate::frame::FrameControl;
@@ -50,6 +50,7 @@ pub struct Moving {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slide {
     pub key: Key,
+    pub listed: bool,
     pub at: Point,
     pub offset: Point,
     pub enter: Option<(Point, Point)>,
@@ -100,8 +101,12 @@ pub struct Exit {
 pub const UNSCALED: Point = Point { x: 1.0, y: 1.0 };
 
 impl Slide {
+    pub fn row(key: Key, y: f32, offset: f32) -> Self {
+        Self { key, listed: true, at: Point::new(0.0, y), offset: Point::new(0.0, offset), enter: None, leave: None, opacity: 1.0 }
+    }
+
     pub fn growing(key: Key, from: Rect, to: Rect) -> Self {
-        Self { key, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some(fitted(from, to)), leave: None, opacity: 1.0 }
+        Self { key, listed: false, at: Point::new(0.0, 0.0), offset: Point::new(0.0, 0.0), enter: Some(fitted(from, to)), leave: None, opacity: 1.0 }
     }
 }
 
@@ -115,6 +120,15 @@ pub struct Ranked {
     pub up: Key,
     pub down: Key,
     pub tie: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowClip {
+    pub row: Key,
+    pub id: ClipId,
+    pub viewport: Rect,
+    pub height: f32,
+    pub bar: Option<(ClipId, f32, f32)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -273,6 +287,7 @@ pub struct Picture<T> {
     pub eased: Vec<Eased>,
     pub ticks: Vec<Ticks>,
     pub ranked: Vec<Ranked>,
+    pub(crate) row_clips: Vec<RowClip>,
     pub axes: Vec<Axis>,
     pub pulses: Vec<Pulse>,
     pub domains: Vec<Domain>,
@@ -282,6 +297,7 @@ pub struct Picture<T> {
     pub painted: Vec<Vec<(Key, f32)>>,
     pub glide: Option<f32>,
     pub(crate) level: Option<RingLevel>,
+    pub(crate) partition: Option<Key>,
     pub wants: Wants,
     pub hour: Option<i32>,
     pub members: HashSet<Key>,
@@ -317,6 +333,7 @@ impl<T> Default for Picture<T> {
             eased: Vec::new(),
             ticks: Vec::new(),
             ranked: Vec::new(),
+            row_clips: Vec::new(),
             axes: Vec::new(),
             pulses: Vec::new(),
             domains: Vec::new(),
@@ -326,6 +343,7 @@ impl<T> Default for Picture<T> {
             painted: Vec::new(),
             glide: None,
             level: None,
+            partition: None,
             wants: Wants::default(),
             members: HashSet::new(),
             hour: None,
@@ -547,6 +565,7 @@ impl<T: Hash + Clone> Out<T> {
         p.eased.clear();
         p.ticks.clear();
         p.ranked.clear();
+        p.row_clips.clear();
         p.hour = None;
         p.axes.clear();
         p.pulses.clear();
@@ -557,6 +576,7 @@ impl<T: Hash + Clone> Out<T> {
         p.painted.clear();
         p.glide = None;
         p.level = None;
+        p.partition = None;
         p.wants.art.clear();
         p.members.clear();
         p.wants.wake_ms = None;
@@ -742,8 +762,20 @@ impl<T: Hash + Clone> Out<T> {
         self.picture.level = Some(RingLevel { path, source, labels });
     }
 
+    pub fn partition(&mut self, order: Key) {
+        self.picture.partition = Some(order);
+    }
+
     pub fn members(&mut self, members: impl IntoIterator<Item = Key>) {
         self.picture.members.extend(members);
+    }
+
+    pub fn row_clips(&mut self, row: Key, viewport: Rect, top: f32, height: f32, fill: Option<Rect>) -> (ClipId, ClipId) {
+        let bounds = viewport.with_y(top.max(viewport.y0), (top + height).min(viewport.y1));
+        let id = self.b.moving_clip(bounds);
+        let bar = fill.map(|rect| (self.b.moving_clip(bounds), rect.y0, rect.y1));
+        self.picture.row_clips.push(RowClip { row, id, viewport, height, bar });
+        (id, bar.map_or(id, |(clip, ..)| clip))
     }
 
     pub fn ranked(&mut self, ranked: Ranked) -> RankedSlots {

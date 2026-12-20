@@ -1790,6 +1790,361 @@ fn the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance() 
 }
 
 #[test]
+fn playback_inserts_a_continuous_stack_and_never_slides_a_completed_item_through_its_heading() {
+    use scene_marks::{Fades, Key, Scene};
+    use scene_style::{Scale, Theme, Tokens};
+    use widget_core::out::{Moving, Out, Slide};
+    use widget_core::{Clock, Pose};
+
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let key = |id: u32| Key::of(("item", id));
+    for rate in [30.0, 60.0, 120.0] {
+        for card in [false, true] {
+            let mut pose = Pose::new();
+            let mut scene = Scene::new();
+            let clock = Clock { dt: 1.0 / rate, interval: 1.0 / rate, playing: true, reduced: false, reset: false, fraction: 0.0 };
+            let layout = |scene: &mut Scene, hour, items: &[(u32, f32)]| {
+                let mut out = Out::<()>::new();
+                out.clock(hour);
+                for &(id, y) in items {
+                    if card {
+                        out.slide(Slide::row(key(id), y, 12.0));
+                    } else {
+                        out.moving(Moving { key: key(id), x: 0.0, y, offset: 12.0, glide: true, axis: None, opacity: 1.0 });
+                    }
+                }
+                let (build, picture) = out.finish();
+                scene.reconcile(build, Fades::NONE);
+                picture
+            };
+            let first = layout(&mut scene, 0, &[(1, 0.0), (2, 20.0), (3, 52.0)]);
+            pose.apply(&first, &clock, &tokens, &mut scene);
+            let more = layout(&mut scene, 12, &[(4, 0.0), (5, 20.0), (1, 52.0), (2, 72.0)]);
+            pose.apply(&more, &clock, &tokens, &mut scene);
+            let y = |scene: &Scene, id| scene.transform(key(id)).unwrap().translate.y;
+            assert!(y(&scene, 4) < 12.0);
+            assert_eq!(y(&scene, 1) - y(&scene, 5), 32.0);
+            let more = layout(&mut scene, 18, &[(6, 0.0), (4, 20.0), (5, 40.0), (1, 72.0)]);
+            for _ in 0..rate as usize {
+                pose.apply(&more, &clock, &tokens, &mut scene);
+                assert_eq!(y(&scene, 4) - y(&scene, 6), 20.0);
+                assert_eq!(y(&scene, 1) - y(&scene, 5), 32.0);
+            }
+            assert_eq!(y(&scene, 6), 12.0);
+            let complete = layout(&mut scene, 19, &[(7, 0.0), (4, 20.0), (6, 40.0), (5, 72.0)]);
+            pose.apply(&complete, &clock, &tokens, &mut scene);
+            assert_eq!(y(&scene, 6), 52.0);
+            assert_eq!(y(&scene, 4), 32.0);
+        }
+    }
+}
+
+#[test]
+fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_overtakes() {
+    use scene_marks::{Fades, Point, Presented, Rect, Role, Scene, record::kind};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{BarTarget, Bars, BarsBuilder, BarsState, Mark, Who};
+    use widget_core::{Art, Clock, Ctx, Direction, Family, Fixed, Format, Out, Paint, Pose, Target, Value};
+
+    let text = scene_text::TextSystem::bundled_only();
+    for (width, scale) in [(281.0, Scale::ONE), (385.0, Scale::ONE), (840.0, Scale::new(1.5).unwrap())] {
+        let tokens = Tokens::resolve(Theme::dark(), scale);
+        let styles = FamilyStyles::at(scale);
+        let cx = Ctx::new(&tokens, &styles, &text, 1);
+        let body = Rect::from_size(14.0, 0.0, width, 300.0);
+        let state = BarsState::default();
+        let mut pose = Pose::new();
+        pose.pass_text(styles.ranked_row.pass_text_opacity);
+        let mut scene = Scene::new();
+        let clock = Clock { dt: 1.0 / 60.0, interval: 0.05, playing: true, reduced: false, reset: false, fraction: 0.0 };
+        for (hour, amount) in [(0, 50), (1, 400), (2, 50)] {
+            let mut chart = BarsBuilder::race(hour, "Army Size", Format::Integer);
+            chart.ranked().sorted(Direction::Descending).follow("ZZC");
+            for (tag, name, value) in [("ZZA", "Alpine", 300), ("ZZB", "Baltic", 200), ("ZZC", "Central", amount)] {
+                let country = Who::named(name, Paint::Series(0)).art(Art::new(format!("flag-chain/1/{tag}"), tag));
+                chart.row(tag, country, Value::known(Fixed::from(value)));
+            }
+            let model = chart.finish().unwrap();
+            let layout = Bars::layout(&model, None, &state, body, &cx, None);
+            let band = layout.visible.iter().find_map(|row| row.selected).unwrap();
+            assert!(layout.geo.rank_x > band.x0 + styles.bars.selected_edge);
+            for row in &layout.visible {
+                assert!(row.marks[..row.head].iter().any(|mark| matches!(mark, Mark::Text { origin, .. } if origin.from.x == layout.geo.rank_x.round())));
+            }
+            let mut out = Out::new();
+            Bars::marks(&model, &layout, &state, &cx, &mut out);
+            let (build, picture) = out.finish();
+            scene.reconcile(build, Fades::NONE);
+            let mut crossed = false;
+            for _ in 0..30 {
+                pose.apply(&picture, &clock, &tokens, &mut scene);
+                let positions: Vec<_> = layout.visible.iter().map(|row| {
+                    let label = scene.transform(row.ids.slot).unwrap();
+                    let bar = scene.transform(row.ids.bar.child(0usize)).unwrap();
+                    assert_eq!(label.opacity, 1.0);
+                    assert_eq!(bar.opacity, 1.0);
+                    assert_eq!(label.translate.y, bar.translate.y);
+                    label.translate.y
+                }).collect();
+                let visible: Vec<_> = scene.semantics().into_iter().filter(|n| n.role == Role::ListItem).map(|n| n.bounds).collect();
+                assert_eq!(visible.len(), positions.len());
+                for (i, bounds) in visible.iter().enumerate() {
+                    assert!(visible[..i].iter().all(|other| !other.intersects(bounds)));
+                }
+                // Every pixel in the union of the bars must have exactly one
+                // owner. Clipping to the full row would punch a gap here.
+                let mut view = Presented::default();
+                view.apply(&scene.full_patch());
+                let mut covered = std::collections::BTreeSet::new();
+                let mut painted = 0;
+                for (mark, slot) in view.draw_iter().filter(|(m, s)| m.kind == kind::RECT && s.translate[0] == layout.axes[0].origin) {
+                    let clip = view.clips[mark.clip as usize - 1];
+                    let top = mark.a[1] + slot.translate[1];
+                    let bottom = mark.a[3] + slot.translate[1];
+                    covered.extend(top as i32..bottom as i32);
+                    painted += (bottom.min(clip.y1) - top.max(clip.y0)).max(0.0) as usize;
+                }
+                assert!(!covered.is_empty());
+                assert_eq!(painted, covered.len());
+                for &behind in &positions[1..] {
+                    if (positions[0] - behind).abs() < layout.row_height {
+                        crossed = true;
+                        let y = f32::midpoint(positions[0], behind) + layout.row_height * 0.5;
+                        let hit = scene.hit(Point::new(layout.geo.rank_x, y)).unwrap();
+                        assert_eq!(picture.target(hit), Some(Target::Body(BarTarget::Row(layout.visible[0].key.clone()))));
+                    }
+                }
+            }
+            assert_eq!(crossed, hour != 0);
+            for row in &layout.visible {
+                assert_eq!(scene.transform(row.ids.slot).unwrap().translate.y, (layout.rows_top + row.top).round());
+            }
+        }
+    }
+}
+
+#[test]
+fn playback_rankings_retarget_during_a_pass_and_settle_on_pause_seek_or_reduced_motion() {
+    use scene_marks::{Fades, Key, Scene};
+    use scene_style::{Scale, Theme, Tokens};
+    use widget_core::out::{Moving, Out, Ranked};
+    use widget_core::{Clock, Pose};
+
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let mut pose = Pose::new();
+    let mut scene = Scene::new();
+    let clock = Clock { dt: 1.0 / 60.0, interval: 0.05, playing: true, reduced: false, reset: false, fraction: 0.0 };
+    let key = |id: u32| Key::of(("rank", id));
+    let layout = |scene: &mut Scene, hour, order: [u32; 3]| {
+        let mut out = Out::<()>::new();
+        out.clock(hour);
+        out.layered(order.iter().enumerate().map(|(i, id)| (key(*id), i as f32 * 24.0)));
+        for (i, id) in order.into_iter().enumerate() {
+            let row = key(id);
+            let bar = row.child("bar");
+            for key in [row, bar] {
+                out.moving(Moving { key, x: 0.0, y: i as f32 * 24.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            }
+            out.ranked(Ranked { row, with: (Some(bar), None), place: i as u32, enter: Some(72.0), leave: Some(72.0), up: row.child("up"), down: row.child("down"), tie: None });
+        }
+        let (build, picture) = out.finish();
+        scene.reconcile(build, Fades::NONE);
+        picture
+    };
+    let y = |scene: &Scene, id| scene.transform(key(id)).unwrap().translate.y;
+    let first = layout(&mut scene, 0, [1, 2, 3]);
+    pose.apply(&first, &clock, &tokens, &mut scene);
+    let pass = layout(&mut scene, 1, [2, 1, 3]);
+    pose.apply(&pass, &clock, &tokens, &mut scene);
+    assert!(y(&scene, 1) > 0.0 && y(&scene, 1) < 24.0);
+    let next = layout(&mut scene, 2, [3, 2, 1]);
+    pose.apply(&next, &clock, &tokens, &mut scene);
+    assert!(y(&scene, 3) < 48.0);
+    assert!(pose.cue(key(3)).unwrap().up);
+    let paused = Clock { playing: false, interval: f32::INFINITY, ..clock };
+    for _ in 0..180 {
+        pose.apply(&next, &paused, &tokens, &mut scene);
+        assert_eq!(scene.transform(key(3)), scene.transform(key(3).child("bar")));
+    }
+    assert_eq!(y(&scene, 3), 0.0);
+    assert!(pose.due().is_none());
+    let seek = layout(&mut scene, 500, [4, 3, 2]);
+    pose.apply(&seek, &clock, &tokens, &mut scene);
+    assert_eq!(y(&scene, 4), 0.0);
+    assert_eq!(y(&scene, 3), 24.0);
+    assert!(pose.cue(key(3)).is_none());
+    let reduced = layout(&mut scene, 501, [2, 3, 4]);
+    pose.apply(&reduced, &Clock { reduced: true, ..clock }, &tokens, &mut scene);
+    assert_eq!(y(&scene, 4), 48.0);
+    assert!(pose.due().is_none());
+}
+
+#[test]
+fn playback_counts_in_place_retargets_and_shows_the_exact_reading_at_rest() {
+    use scene_marks::{Color, Fades, Key, Point, Presented, Scene};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens, TypeRole};
+    use widget_core::{Clock, Ctx, Out, Pose};
+
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let text = scene_text::TextSystem::bundled_only();
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let alphabet = "0123456789,.%";
+    let glyphs = cx.shape(alphabet, TypeRole::Data, None).glyphs;
+    let screen = |scene: &mut Scene| {
+        let mut presented = Presented::default();
+        presented.apply(&scene.full_patch());
+        presented.draw_iter().map(|(record, _)| {
+            assert_eq!(Color(record.color).a(), 255);
+            let digit = glyphs.iter().position(|g| g.id.0 == record.color2).unwrap();
+            char::from(alphabet.as_bytes()[digit])
+        }).collect::<String>()
+    };
+    let reading = |scene: &mut Scene, hour, value| {
+        let mut out = Out::<()>::new();
+        out.clock(hour);
+        out.b.text(Key::of("amount"), Point::new(0.0, 16.0), &cx.shape(value, TypeRole::Data, None), Color::hex(0xffffff));
+        let (build, picture) = out.finish();
+        scene.reconcile(build, Fades::NONE);
+        picture
+    };
+    for interval in [1.0, 1.0 / 168.0] {
+        let mut scene = Scene::new();
+        let mut pose = Pose::new();
+        let clock = Clock { dt: 1.0 / 60.0, interval, playing: true, reduced: false, reset: false, fraction: 0.0 };
+        let start = reading(&mut scene, 0, "1,000");
+        pose.apply(&start, &clock, &tokens, &mut scene);
+        let rising = reading(&mut scene, 1, "3,000");
+        pose.apply(&rising, &clock, &tokens, &mut scene);
+        let middle = screen(&mut scene);
+        assert!("1,000" < middle.as_str() && middle.as_str() < "3,000", "{middle}");
+        let falling = reading(&mut scene, 2, "1,000");
+        pose.apply(&falling, &clock, &tokens, &mut scene);
+        let back = screen(&mut scene);
+        assert!("1,000" < back.as_str() && back < middle, "{back}");
+        pose.apply(&falling, &Clock { playing: false, ..clock }, &tokens, &mut scene);
+        assert_eq!(screen(&mut scene), "1,000");
+        let base = reading(&mut scene, 3, "15.2%");
+        pose.apply(&base, &clock, &tokens, &mut scene);
+        let pct = reading(&mut scene, 4, "45.2%");
+        pose.apply(&pct, &clock, &tokens, &mut scene);
+        let moving = screen(&mut scene);
+        assert!(moving.ends_with('%') && "15.2%" < moving.as_str() && moving.as_str() < "45.2%");
+        pose.apply(&pct, &Clock { reduced: true, ..clock }, &tokens, &mut scene);
+        assert_eq!(screen(&mut scene), "45.2%");
+        pose.apply(&pct, &clock, &tokens, &mut scene);
+        let jumped = reading(&mut scene, 400, "78.3%");
+        pose.apply(&jumped, &clock, &tokens, &mut scene);
+        assert_eq!(screen(&mut scene), "78.3%");
+    }
+}
+
+#[test]
+fn playback_finishes_digit_and_row_fades_when_readings_accelerate_or_motion_is_reduced() {
+    use scene_marks::{Color, Fades, Key, Point, Scene};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens, TypeRole};
+    use widget_core::out::{Out, Slide};
+    use widget_core::{Clock, Ctx, Pose};
+
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let text = scene_text::TextSystem::bundled_only();
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let reading = |hour, number, id| {
+        let mut out = Out::<()>::new();
+        out.clock(hour);
+        out.slide(Slide::row(Key::of(id), 0.0, 0.0));
+        let glyphs = cx.shape(number, TypeRole::Data, None);
+        assert!(glyphs.number);
+        out.b.text(Key::of("reading"), Point::new(0.0, 16.0), &glyphs, Color::rgba(255, 255, 255, 255));
+        out.finish()
+    };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let clock = Clock { dt: 1.0 / 60.0, interval: 1.0, playing: true, reduced: false, reset: false, fraction: 0.0 };
+    let (build, first) = reading(0, "18", 1);
+    scene.reconcile(build, Fades::NONE);
+    pose.apply(&first, &clock, &tokens, &mut scene);
+    let (build, next) = reading(1, "19", 1);
+    scene.reconcile(build, Fades::NONE);
+    pose.apply(&next, &clock, &tokens, &mut scene);
+    assert!(!scene.is_settled());
+    pose.apply(&next, &Clock { interval: clock.dt, ..clock }, &tokens, &mut scene);
+    assert!(scene.is_settled());
+    assert_eq!(scene.record_count(), 2);
+    let (build, last) = reading(2, "20", 2);
+    scene.reconcile(build, Fades { enter: 0.2, exit: 0.2 });
+    assert!(!scene.is_settled());
+    pose.apply(&last, &Clock { reduced: true, ..clock }, &tokens, &mut scene);
+    assert!(scene.is_settled());
+    assert!(scene.transform(Key::of(1)).is_none());
+    assert_eq!(scene.record_count(), 2);
+}
+
+#[test]
+fn playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_source() {
+    use dashboard_engine::{Decision, Page, Placement};
+    use widget_core::Body;
+    use widget_core::body::{Action, Ask, Block};
+
+    dashboard_widgets::install();
+    let view = catalogue::view("design-comparison", "default").unwrap();
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let placement = Placement { key: 0, view, options, rect: scene_marks::Rect::from_size(0.0, 0.0, 460.0, 314.0) };
+    let mut page = Page::new(vec![placement], timeline::Span::new(0, 24).unwrap()).unwrap();
+    let source = page.hosted(0).source();
+    let waiting = Decision { body: Body::Waiting, ..page.engine().decide(source, true) };
+    let paused = Decision { body: Body::Waiting, ..page.engine().decide(source, false) };
+    let prompt = Body::Blocked { block: Block::NotHere, ask: Ask::titled("No Designs").offering(Action::Choose("Choose Designs")) };
+    let ready = Decision { body: prompt.clone(), chip: waiting.rest, ..waiting.clone() };
+    let host = page.hosted_mut(0);
+    host.apply(ready.clone());
+    host.apply(waiting.clone());
+    assert_eq!(host.view().body(), &prompt);
+    host.apply(paused);
+    assert_eq!(host.view().body(), &Body::Waiting);
+    host.apply(ready);
+    host.reset_source(source);
+    host.apply(waiting);
+    assert_eq!(host.view().body(), &Body::Waiting);
+}
+
+#[test]
+fn playback_ring_slices_keep_their_order_as_their_shares_cross() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Previous, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let ring = |hour, army: i32| {
+        let mut ring = BreakdownBuilder::new(hour, Form::Ring, "Lost", Format::Integer);
+        ring.whole(Value::known(Fixed::from(100)));
+        ring.part("army", Who::plain("Army"), Value::known(Fixed::from(army)));
+        ring.part("air", Who::plain("Air Force"), Value::known(Fixed::from(100 - army)));
+        ring.build().unwrap()
+    };
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 720.0, 420.0);
+    let first = ring(1, 51);
+    let state = BreakdownState::default();
+    let layout = Breakdown::layout(&first, None, &state, body, &cx, None);
+    assert!(layout.dial.is_some());
+    assert_eq!(layout.level.parts[0].name, "Army");
+    let seen = Breakdown::settle(&first, &layout, &state);
+    let prior = Previous::<Breakdown> { model: &first, next: None, state: &state, body, layout };
+    let next = ring(2, 49);
+    let shifted = Breakdown::layout(&next, None, &seen, body, &cx, Some(prior));
+    assert_eq!(shifted.level.parts[0].name, "Army");
+    assert_eq!(shifted.level.parts[0].amount, Some(49.0));
+    let seen_next = Breakdown::settle(&next, &shifted, &seen);
+    let prior = Previous::<Breakdown> { model: &next, next: None, state: &seen, body, layout: shifted };
+    let seek = Breakdown::layout(&ring(500, 49), None, &seen_next, body, &cx, Some(prior));
+    assert_eq!(seek.level.parts[0].name, "Air Force");
+}
+
+#[test]
 fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_last_time() {
     let unplaced = app_shell::catalogue::unplaced();
     assert!(

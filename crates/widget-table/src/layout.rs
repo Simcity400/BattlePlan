@@ -1773,6 +1773,7 @@ fn band_marks(g: &Step<'_, '_>, x0: f32, height: f32, names: &[Arc<str>], p: &mu
 pub const ROW: u16 = u16::MAX;
 pub const CELL: u16 = u16::MAX - 1;
 pub const GAP: u16 = CELL - 1;
+pub const RANK: u16 = GAP - 1;
 
 pub fn next_column(model: &TableModel, next: &TableModel, column: usize) -> Option<usize> {
     let kind = model.look(column).kind;
@@ -2184,14 +2185,14 @@ fn row_own(g: &Step<'_, '_>, r: &RowCx, line: usize, p: &mut Placed) {
     if r.unranked {
         let text = cx.shape(widget_core::missing::BLANK_VALUE, st.rank_font, None);
         let x = x0 + cx.space(scene_style::SpaceRole::Xs);
-        p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
+        p.marks.push((RANK, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Withheld }));
     }
     if g.fit.rank_w > 0.0 && l.rank > 0 {
         p.marks.push((ROW, Mark::Shown { field: Field::Rank, shown: Shown::Exact }));
         let text = cx.shape(&ranked(&g.order, line), st.rank_font, None);
         let x = x0 + cx.space(scene_style::SpaceRole::Xs);
-        p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
+        p.marks.push((RANK, Mark::Text { origin: Point::new(x.round(), baseline(0.0, height, &text)), text, ink: cx.ink(st.rank_ink) }));
     }
     for c in &g.fit.cols {
         let target = if c.pinned { &mut p.marks } else { &mut p.scrolled };

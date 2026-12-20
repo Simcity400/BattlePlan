@@ -423,13 +423,16 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         let (named, given_up) = f.fit(&BreakdownState { legend_open: false, ..state.clone() }, chosen);
         let listed = f.listed(state, chosen, Some(named));
         let level = level::level(model, &tree, &state.path, &f.memory, &f.room(named, chosen));
-        let c = match listed {
+        let mut c = match listed {
             false => Cx { model, state, cx, size: f.size, level: fit_small(level, f.rows, state.every), form: chosen },
             true => {
                 let every = Room { rules: Rules { every: true, ..f.rules }, ..f.room(named, chosen) };
                 Cx { model, state, cx, size: f.size, level: fit_small(level::level(model, &tree, &state.path, &f.memory, &every), f.rows, state.every), form: Form::Parts }
             }
         };
+        if !fresh && c.form == Form::Ring && let Some(old) = prior.as_ref().filter(|old| old.dial.is_some()) {
+            keep_slice_order(&mut c.level.parts, &old.level.parts);
+        }
         (form_layout(&c, body), drilled(&c), given_up, listed)
     });
     l.refused = if listed && chosen != Form::Parts { vec![chosen] } else { Vec::new() };
@@ -449,6 +452,16 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         }
     }
     l
+}
+
+fn keep_slice_order(parts: &mut [Shown], previous: &[Shown]) {
+    let positions: HashMap<_, _> = previous.iter().enumerate().map(|(i, part)| (&part.piece, i)).collect();
+    parts.sort_by_key(|part| positions.get(&part.piece).copied().unwrap_or(previous.len()));
+    for part in parts.iter_mut().filter(|part| !part.own.is_empty()) {
+        if let Some(&index) = positions.get(&part.piece) {
+            keep_slice_order(&mut part.own, &previous[index].own);
+        }
+    }
 }
 
 fn outweighs(level: &Level, model: &BreakdownModel) -> bool {

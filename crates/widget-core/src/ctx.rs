@@ -146,7 +146,11 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn shape(&self, text: &str, role: TypeRole, max_width: Option<f32>) -> ShapedText {
-        self.text.shape(text, &self.ty(role), max_width)
+        let mut shaped = self.text.shape(text, &self.ty(role), max_width);
+        if role == TypeRole::Rank {
+            shaped.number = false;
+        }
+        shaped
     }
 
     pub fn fit_label(&self, text: &str, role: TypeRole, max_width: f32) -> ShapedText {
@@ -407,6 +411,9 @@ impl<'a> Measure<'a> {
         if !holds_unrecorded(text) {
             let mut shaped = self.inner.shape(text, style, max_width);
             shaped.number = style.tabular && !shaped.truncated && text.bytes().any(|c| c.is_ascii_digit());
+            if shaped.number {
+                shaped.enable_counter(text, self.inner, style);
+            }
             return shaped;
         }
         let whole = self.lay(text, style);

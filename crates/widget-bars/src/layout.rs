@@ -1843,12 +1843,13 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let paired = spec.form == Form::Race && rows.iter().copied().any(|i| cell(t, i, cols.opp_art).art().is_some());
     let media_w = if paired { media_w + st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + st.flag_w } else { media_w };
     let media_gap = if media { st.flag_gap } else { 0.0 };
-    let media_inset = if media { st.selected_edge + cx.space(scene_style::SpaceRole::Xs) } else { 0.0 };
+    let inset = st.selected_edge + cx.space(scene_style::SpaceRole::Xs);
+    let media_inset = if media { inset } else { 0.0 };
     let media_x = left + indent + rank_w.max(media_inset);
     let name_x = media_x + media_w + media_gap;
     let after_name = |width: f32, gap: f32| if width > 0.0 { name_x + width + gap } else { name_x };
     let any_readout = cols.readout.is_some_and(|c| rows.iter().copied().any(|i| !matches!(t.cell(i, c), Cell::Empty)));
-    let mut g = Geo { left, right, rank_x: left, media_x, media_w, name_x, centre: (f32::midpoint(left, right)).round(), ranked, ..Geo::default() };
+    let mut g = Geo { left, right, rank_x: left + inset, media_x, media_w, name_x, centre: (f32::midpoint(left, right)).round(), ranked, ..Geo::default() };
     g.readout_x = right;
     g.right_plot_left = g.centre;
     g.right_plot_right = right;

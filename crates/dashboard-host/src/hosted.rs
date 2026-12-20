@@ -12,7 +12,7 @@ use dataset::State;
 use scene_marks::{Fades, Key, Point, Rect};
 use views::stamp::Stamp;
 use views::{Beside, Blocked, Gain, Options, Side, Slice, Stepping, View, WindowSide};
-use widget_core::body::Subject;
+use widget_core::body::{Action, Ask, Subject};
 use widget_core::model::Valid;
 use widget_core::panel::PanelView;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
@@ -1319,7 +1319,10 @@ where
             Body::NotUpToDate { reason } => Some(reason.clone()),
             _ => None,
         };
-        let body = self.shown_body(body);
+        let body = match (body, self.panel.body()) {
+            (Body::Waiting, shown @ Body::Blocked { ask: Ask { control: Some(Action::Choose(_)), .. }, .. }) if playing(&decision) && self.decision.is_some() => shown.clone(),
+            (body, _) => self.shown_body(body),
+        };
         let frame = self.framed(Some(chip), matches!(body, Body::UpdatingAnalytics { .. }));
         if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
             self.work.applied += 1;

@@ -950,7 +950,8 @@ impl<F: Family> Panel<F> {
             }
         }
         let scrolled = std::mem::take(&mut self.scrolled);
-        self.scene.reconcile_from(&mut self.out.b, if self.resized || scrolled || art_invalidated || (self.playing && !F::FADES_IN_PLAY) { Fades::NONE } else { fades });
+        let fade_in_play = F::FADES_IN_PLAY && self.out.picture().row_clips.is_empty();
+        self.scene.reconcile_from(&mut self.out.b, if self.resized || scrolled || art_invalidated || (self.playing && !fade_in_play) { Fades::NONE } else { fades });
         let faults = self.scene.faults();
         if !faults.is_empty() {
             let detail = faults.to_string();

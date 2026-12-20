@@ -18,11 +18,33 @@ pub struct PlacedGlyph {
 pub struct ShapedText {
     pub glyphs: Vec<PlacedGlyph>,
     pub number: bool,
+    pub digits: Option<std::sync::Arc<[GlyphId; 10]>>,
     pub width: f32,
     pub ascent: f32,
     pub descent: f32,
     pub truncated: bool,
     pub pills: Vec<Pill>,
+}
+
+impl ShapedText {
+    /// A counter can substitute digits in place only in a tabular, single
+    /// quantity. Dates, identifiers and sentences may also contain digits.
+    pub fn enable_counter(&mut self, text: &str, face: &dyn TextMeasure, style: &TypeStyle) {
+        let unsigned = text.trim().trim_start_matches(['+', '-', '−']);
+        let value = unsigned.trim_end_matches(['%', 'K', 'M', 'B', 'T']);
+        if !value.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'.' | b','))
+            || value.matches('.').count() > 1
+            || self.glyphs.len() != text.chars().count()
+        {
+            return;
+        }
+        let digits = face.shape("0123456789", style, None);
+        let Ok(glyphs) = <[PlacedGlyph; 10]>::try_from(digits.glyphs) else { return };
+        let ids = glyphs.map(|glyph| glyph.id);
+        if text.chars().zip(&self.glyphs).all(|(c, g)| !c.is_ascii_digit() || ids[c as usize - '0' as usize] == g.id) {
+            self.digits = Some(std::sync::Arc::new(ids));
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
