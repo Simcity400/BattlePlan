@@ -616,9 +616,6 @@ impl Builder<'_> {
             }
             left.push(self.fill_text(last, c.bar_chip_font, Ink::Text));
         }
-        if model.welcome {
-            left.clear();
-        }
         let left = el(Style { flex_grow: 1.0, flex_shrink: 1.0, min_size: Size { width: length(0.0), height: auto() }, ..row(c.bar_left_gap) }, Kind::Region(Region::BarLeft), left);
         let mut kids = vec![left];
         let below = model.narrow || fold.transport;
@@ -703,9 +700,6 @@ impl Builder<'_> {
         if let Some((worst, _)) = bar.notices {
             right.push(self.inked_ghost(Ctl::Notices, c.bar_ghost_size, false, (Icon::Alert, Ink::Notice(worst)), c.bar_icon_size));
         }
-        if model.welcome {
-            right.clear();
-        }
         let clear = c.caption_width * CAPTIONS as f32 - c.bar_pad_right;
         kids.push(el(Style { justify_content: JustifyContent::FLEX_END, padding: pad(0.0, clear.max(0.0), 0.0, 0.0), flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), ..row(c.bar_stub_gap) }, Kind::Region(Region::BarRight), right));
         let bar_row = el(Style { size: tall(c.bar_row_height), ..row(0.0) }, Kind::Region(Region::BarRow), kids);
@@ -713,9 +707,7 @@ impl Builder<'_> {
         if bar.transport.is_some() {
             column_kids.push(self.line_row(bar.transport.as_ref().filter(|_| below)));
         }
-        if !model.welcome {
-            column_kids.push(el(Style { size: tall(self.hairline()), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
-        }
+        column_kids.push(el(Style { size: tall(self.hairline()), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
         let inner = el(Style { padding: pad(c.bar_pad_left, c.bar_pad_right, 0.0, 0.0), ..column(0.0) }, Kind::Region(Region::Bar), column_kids);
         let main = el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Region(Region::Main), vec![]);
         zoned(el(Style { flex_grow: 1.0, flex_shrink: 1.0, flex_basis: length(0.0), min_size: Size { width: length(0.0), height: auto() }, ..column(0.0) }, Kind::Box, vec![inner, main]), Zone::Bar)

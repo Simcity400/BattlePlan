@@ -536,7 +536,7 @@ impl Chrome {
             _ if crate::arrange::editing(shown.app).is_some_and(|(_, panel)| matches!(panel, app_state::pages::Panel::Picker { .. })) => crate::add_widgets::search_id(),
             _ => {
                 set_archive(&self.ctx, true);
-                if !shown.app.settings().value().sidebar.shown || size[0] as f32 / (pixels_per_point * zoom) < self.kit.c.shell_narrow_below {
+                if !shown.app.settings().value().sidebar.shown || crate::welcome::greeting(shown.app) || size[0] as f32 / (pixels_per_point * zoom) < self.kit.c.shell_narrow_below {
                     crate::frame::input::set_sidebar_over(&self.ctx, true);
                 }
                 search_id()
@@ -1826,18 +1826,18 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     let c = &kit.c;
     let app = shown.app;
     let sidebar = app.settings().value().sidebar;
-    let narrow = screen.width() < c.shell_narrow_below;
+    // Use the normal overlay sidebar during setup, without changing the saved workspace preference.
+    let narrow = screen.width() < c.shell_narrow_below || crate::welcome::greeting(app);
     let dragged = crate::frame::input::dragged_width(ctx);
     let factor = app.settings().value().typography.factor();
     let room = if narrow { screen.width() } else { screen.width() - c.min_content_width };
     let width = sidebar_width(sidebar.width, dragged, factor, room);
-    let welcome = crate::welcome::greeting(app);
-    let over = !welcome && (narrow || !sidebar.shown) && crate::frame::input::sidebar_over(ctx);
+    let over = (narrow || !sidebar.shown) && crate::frame::input::sidebar_over(ctx);
     let resized = frame.laid.as_ref().is_some_and(|laid| laid.size != (screen.width(), screen.height()));
-    let peek = !welcome && !over && !narrow && !sidebar.shown && peeking(ctx, kit, screen, sidebar_width(sidebar.width, dragged, factor, screen.width()), resized);
+    let peek = !over && !narrow && !sidebar.shown && peeking(ctx, kit, screen, sidebar_width(sidebar.width, dragged, factor, screen.width()), resized);
     let sample = app.sample();
     let goals = crate::frame::motion::Goals {
-        side: if !welcome && !narrow && sidebar.shown { 1.0 } else { 0.0 },
+        side: if !narrow && sidebar.shown { 1.0 } else { 0.0 },
         over: if over { 1.0 } else { 0.0 },
         page: current_page(app),
         playing: sample.is_some_and(|sample| sample.playing),
@@ -1991,7 +1991,6 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         maximised: shown.maximised,
         full_screen: shown.full_screen,
         brand: shown.brand,
-        welcome: crate::welcome::greeting(app),
     }
 }
 

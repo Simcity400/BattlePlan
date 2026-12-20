@@ -492,7 +492,7 @@ impl Painter<'_> {
             Plane::Bar => {
                 if let Some(side) = self.laid.side.filter(|_| !self.laid.floating()) {
                     self.join(&mut out.b, side);
-                } else if let Some(rule) = self.laid.rule.filter(|_| !self.model.welcome) {
+                } else if let Some(rule) = self.laid.rule {
                     self.divider(&mut out.b, Key::of("main-rule"), rule);
                 }
                 if let (Some(timeline), Some(rect)) = (&self.model.timeline, self.laid.line) {

@@ -3872,7 +3872,7 @@ fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
         speed_open: false, paused_by: 0.0, speed_was: None, steps: Default::default(),
     };
     let model = frame::Model {
-        location: app_state::app::Location::Map, narrow: false, maximised: false, full_screen: false, brand: None, timeline: None, welcome: false,
+        location: app_state::app::Location::Map, narrow: false, maximised: false, full_screen: false, brand: None, timeline: None,
         side: Some(frame::Side {
             width: sidebar, range: app_shell::chrome::sidebar_widths(1.0), shown: 1.0, float: frame::Float::Docked, campaign: None, tint_at: None,
             map_current: true, analytics_open: false, pages: Vec::new(), archive: false, library: Default::default(), sole: None, settings_current: false, icons: Default::default(),
@@ -5816,6 +5816,7 @@ fn the_time_menu_sets_every_mode_persists_range_and_refuses_outside_dates() {
 fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_folders() {
     app_shell::install();
     use app_shell::chrome::{GAME_FOLDER_UNSET, NOTICES, OPEN_FOLDER_SETTINGS};
+    use app_shell::frame::input::{MAXIMISE, MINIMISE, OPEN_SIDEBAR};
     use app_shell::settings_page::DETECT_FOLDERS;
     let run = Run::new("first-run-folders");
     let recording = run.recording("campaign");
@@ -5824,6 +5825,7 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     use app_shell::welcome::{BROWSE, CHANGE, FIND_GAME, GET_STARTED, PITCH};
     let steps = script([
         vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("welcome.json") })],
+        vec![json!({ "press": OPEN_SIDEBAR }), frames(30), json!({ "snapshot": run.path("sidebar.json") }), json!({ "key": { "name": "Escape" } }), frames(30)],
         vec![json!({ "resize": [500, 620] }), frames(4), json!({ "press": GET_STARTED }), json!("settle"), frames(40), json!({ "snapshot": run.path("narrow.json") })],
         vec![json!({ "resize": [1280, 800] }), frames(40), json!({ "snapshot": run.path("start.json") })],
         vec![app(json!({ "Open": recording })), json!("settle"), frames(2)],
@@ -5831,14 +5833,16 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     ]);
     let end = run.play(steps, &[]);
     let welcome = run.snapshot("welcome.json");
-    for shown in [app_shell::chrome::NO_CAMPAIGN, PITCH, FIND_GAME, BROWSE, CHANGE, GET_STARTED] {
+    for shown in [app_shell::chrome::NO_CAMPAIGN, PITCH, FIND_GAME, BROWSE, CHANGE, GET_STARTED, OPEN_SIDEBAR, MINIMISE, MAXIMISE] {
         assert!(find(&welcome, shown).is_some(), "the first view is a welcome with the folder checklist; missing {shown}: {:?}", labels(&welcome));
     }
-    for hidden in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY, NOTICES] {
-        assert!(find(&welcome, hidden).is_none(), "the welcome stands alone, without the sidebar or the bar's tools; {hidden} showed");
+    let sidebar = run.snapshot("sidebar.json");
+    for item in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY] {
+        assert!(find(&welcome, item).is_none(), "the sidebar starts closed during setup");
+        assert!(find(&sidebar, item).is_some(), "the top bar opens the sidebar during setup; missing {item}");
     }
     let narrow = run.snapshot("narrow.json");
-    assert!(find(&narrow, app_shell::frame::input::OPEN_SIDEBAR).is_some(), "Get started restores access to the sidebar in a narrow window");
+    assert!(find(&narrow, OPEN_SIDEBAR).is_some(), "the sidebar stays accessible after Get started in a narrow window");
     let start = run.snapshot("start.json");
     for shown in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY] {
         assert!(find(&start, shown).is_some(), "Get started brings in the app and its sidebar; missing {shown}: {:?}", labels(&start));
