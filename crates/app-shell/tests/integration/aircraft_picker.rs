@@ -142,6 +142,7 @@ fn run_chrome(
         widget_country_name: &|_, _| None,
         cells: None,
         unavailable: &empty_unavailable,
+        drilled_previews: Default::default(),
         map_still: None,
         header: None,
         diagnostics: None,

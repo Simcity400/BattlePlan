@@ -448,6 +448,7 @@ impl Inputs {
             widget_country_name: _,
             cells,
             unavailable: _,
+            drilled_previews: _,
             map_still: _,
             header: _,
             diagnostics: _,

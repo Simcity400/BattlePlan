@@ -75,8 +75,6 @@ VIAddVersionKey "LegalCopyright" "Copyright (c) BattlePlan contributors"
 Var BpPassiveMode
 Var BpRelaunchReplay
 Var BpRelaunchRecorder
-Var BpStartCheckbox
-Var BpStartRecorder
 Var BpMenuApp
 Var BpMenuRecorder
 Var BpDesktopApp
@@ -163,7 +161,6 @@ UninstPage custom un.BpConfirmShow un.BpConfirmLeave
   StrCpy $BpPassiveMode 0
   StrCpy $BpRelaunchReplay 0
   StrCpy $BpRelaunchRecorder 0
-  StrCpy $BpStartRecorder ""
   StrCpy $BpInstalled 0
   ${GetParameters} $0
   ${GetOptions} $0 "/P" $1
@@ -400,13 +397,6 @@ Function BpWelcomeShow
   !insertmacro BP_LABEL 18 58 120 17 "${BP_RECORDER_PRODUCT_NAME}" $BpLabelFont "${BP_INK}" "${MUI_BGCOLOR}"
   !insertmacro BP_CHOICE 146 56 78 "Start menu" $BpMenuRecorderBox $BpMenuRecorder
   !insertmacro BP_CHOICE 236 56 72 "Desktop" $BpDesktopRecorderBox $BpDesktopRecorder
-  !insertmacro BP_LABEL 18 87 290 1 "" $BpBodyFont E8EAF0 E8EAF0
-  ReadRegStr $0 HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
-  StrCpy $BpStartRecorder 0
-  ${If} $0 != ""
-    StrCpy $BpStartRecorder 1
-  ${EndIf}
-  !insertmacro BP_CHOICE 18 103 292 "Start ${BP_RECORDER_PRODUCT_NAME} at Windows sign-in" $BpStartCheckbox $BpStartRecorder
   nsDialogs::Show
 FunctionEnd
 
@@ -415,7 +405,6 @@ Function BpWelcomeLeave
   ${NSD_GetState} $BpMenuRecorderBox $BpMenuRecorder
   ${NSD_GetState} $BpDesktopAppBox $BpDesktopApp
   ${NSD_GetState} $BpDesktopRecorderBox $BpDesktopRecorder
-  ${NSD_GetState} $BpStartCheckbox $BpStartRecorder
 FunctionEnd
 
 Function BpOpenInstallFolder
@@ -525,17 +514,6 @@ Section "BattlePlan" SecMain
 
   bp_payload_complete:
   !insertmacro BP_REMOVE_OBSOLETE_FILES
-
-  ${If} $BpStartRecorder == 1
-    WriteRegStr HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}" '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
-  ${ElseIf} $BpStartRecorder == 0
-    ReadRegStr $0 HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
-    ${If} $0 == '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
-    ${OrIf} $0 == '"$INSTDIR\${BP_RECORDER_EXE}"'
-    ${OrIf} $0 == '$INSTDIR\${BP_RECORDER_EXE}'
-      DeleteRegValue HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
-    ${EndIf}
-  ${EndIf}
 
   WriteRegStr HKCU "${BP_UNINST_KEY}" "DisplayName" "${BP_APP_NAME}"
   WriteRegStr HKCU "${BP_UNINST_KEY}" "DisplayVersion" "${BP_VERSION}"

@@ -402,6 +402,7 @@ pub struct Model {
     pub maximised: bool,
     pub full_screen: bool,
     pub brand: Option<scene_marks::ArtId>,
+    pub welcome: bool,
 }
 
 impl Model {

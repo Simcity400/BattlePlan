@@ -2324,6 +2324,10 @@ impl Shell {
                 origin: self.central.min + egui::vec2(inputs.inset, -self.dashboard.offset() / self.pixels_per_point),
             }),
             unavailable: &self.unavailable,
+            drilled_previews: self.chrome.catalogue_previews().iter().filter_map(|preview| {
+                let placed = self.dashboard.drilled_preview(self.app.pages().catalogue(), preview)?;
+                Some((preview.view.clone(), placed))
+            }).collect(),
             map_still: self.map_still.as_ref().map(|held| &held.shown),
             header: header.as_ref(),
             diagnostics: diagnostics.as_deref(),

@@ -142,8 +142,13 @@ impl Pages {
     pub fn new(catalogue: Catalogue, saved: Option<PagesDocument>) -> Self {
         let mut document = saved.filter(|doc| crate::document::Document::check(doc).is_ok()).unwrap_or_else(|| catalogue.document());
         catalogue.own_names(&mut document);
+        catalogue.update_defaults(&mut document);
         let placements = document.pages.iter_mut().flat_map(|page| &mut page.layouts).flat_map(|layout| &mut layout.placements);
         for placement in placements {
+            if placement.view.kind == "navy-size" {
+                placement.options.remove("measure");
+                placement.aside.remove("measure");
+            }
             if placement.view.kind == "equipment-losses" {
                 split_equipment_losses(placement);
             }
@@ -190,7 +195,7 @@ impl Pages {
             let current = saved.current;
             out.retain(|held| !(held.page == *page && held.layout == current));
             let layout = Layout { id: current, name: None, placements: draft.clone(), alignment: crate::compare::Alignment::Calendar };
-            let drafted = PagesDocument { pages: vec![layout::Page { id: page.clone(), label: saved.label.clone(), layouts: vec![layout], current }], shown: page.clone() };
+            let drafted = PagesDocument { pages: vec![layout::Page { id: page.clone(), label: saved.label.clone(), layouts: vec![layout], current }], shown: page.clone(), defaults_version: self.doc.defaults_version };
             out.extend(self.catalogue.overriding(&drafted, key));
         }
         out
@@ -719,7 +724,6 @@ impl Pages {
                 | PagesEvent::ResetOverrides(_)
                 | PagesEvent::Change(..)
                 | PagesEvent::AddRooted { .. }
-                | PagesEvent::AddDrawn(_)
         );
         if panel_open && structural {
             return Outcome::Ignored(Ignored::NotNow);
@@ -727,7 +731,6 @@ impl Pages {
         match (edit, event) {
             (_, event @ (PagesEvent::Show(_) | PagesEvent::AddPage | PagesEvent::BeginRename(_) | PagesEvent::MovePage(..) | PagesEvent::DeletePage(_) | PagesEvent::ResetPages | PagesEvent::ResetOverrides(_))) => self.page_event(event),
             (_, PagesEvent::AddRooted { source, root }) => self.added_rooted(source, root),
-            (_, PagesEvent::AddDrawn(drawn)) => self.added_drawn(*drawn),
             (_, PagesEvent::Collect { source, kind, option, key }) => self.collected(source, &kind, option, key),
             (_, PagesEvent::Change(id, change)) => self.changed(id, change),
             (_, PagesEvent::Undo) => self.restore_draft(false),
@@ -752,6 +755,7 @@ impl Pages {
                 if query == next {
                     return Outcome::Ignored(Ignored::Unchanged);
                 }
+                let chosen = chosen.filter(|_| next.trim().is_empty());
                 self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query: next, chosen } })
             }
             (Edit::Editing { draft, panel: Panel::Picker { query, chosen } }, PagesEvent::Pick(view)) => {
@@ -764,6 +768,7 @@ impl Pages {
                 self.set_edit(Edit::Editing { draft, panel: Panel::Picker { query, chosen: Some(view) } })
             }
             (Edit::Viewing | Edit::Editing { panel: Panel::Closed | Panel::Picker { .. }, .. }, PagesEvent::Add(view)) => self.added_view(view),
+            (Edit::Viewing | Edit::Editing { panel: Panel::Closed | Panel::Picker { .. }, .. }, PagesEvent::AddDrawn(drawn)) => self.added_drawn(*drawn),
             (Edit::Editing { panel: Panel::Picker { .. }, .. }, PagesEvent::AddPreset(id)) => self.added_preset(id),
             (Edit::Editing { .. }, PagesEvent::Move(id, x, y)) => self.arranged(room, id, |cell| Some(Cell { x, y, ..cell })),
             (Edit::Editing { .. }, PagesEvent::Resize(id, w, h)) => self.arranged(room, id, |cell| Some(Cell { w, h, ..cell })),

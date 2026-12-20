@@ -56,6 +56,7 @@ pub static DATASETS: &[dataset::Registration] = &[
 ];
 
 pub static VIEWS: &[&views::View] = &[&spending_views::FACTORY_PARTS, &spending_views::FACTORY_RING, &spending_views::FACTORY_MOSAIC, &spending_views::DOCKYARD_PARTS, &spending_views::DOCKYARD_RING, &spending_views::DOCKYARD_MOSAIC, &spending_views::BUILDING_PARTS, &spending_views::BUILDING_RING, &spending_views::BUILDING_MOSAIC, &lines_view::DEFAULT, &designs_view::DEFAULT, &design_comparison::DEFAULT, &organisations_view::DEFAULT, &produced_view::RACE, &produced_view::LINES, &produced_view::MIX, &produced_view::TABLE, &produced_view::SHIPS_RACE, &produced_view::SHIPS_LINES, &produced_view::SHIPS_MIX, &produced_view::SHIPS_TABLE, &stockpile_view::BARS, &stockpile_view::TIME, &losses_view::PARTS, &losses_view::RING, &losses_view::MOSAIC,
+    &designs_view::SHIPS, &produced_tree::country::EQUIPMENT, &produced_tree::country::SHIPS,
     &losses_view::AIR_PARTS, &losses_view::AIR_RING, &losses_view::AIR_MOSAIC,
     &losses_view::NAVAL_PARTS, &losses_view::NAVAL_RING, &losses_view::NAVAL_MOSAIC,
     &months_view::DOCKYARD_MONTHS, &months_view::FACTORY_MONTHS, &construction_log_view::CONSTRUCTION_LOG];

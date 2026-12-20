@@ -1123,12 +1123,16 @@ mod fixture {
 
     pub fn every_view() -> Catalogue {
         let mut catalogue = app_shell::catalogue::build();
-        for page in &mut catalogue.pages {
+        let mut pages = std::mem::take(&mut catalogue.pages);
+        pages.retain(|page| catalogue.views.iter().any(|entry| entry.category == page.label));
+        for page in &mut pages {
             let entries = catalogue.views.iter().filter(|entry| !entry.map && entry.category == page.label);
-            page.views = entries.enumerate().map(|(at, entry)| {
-                (entry.view.clone(), Cell { h: entry.size.h, ..cell(at) })
+            page.placements = entries.enumerate().map(|(at, entry)| {
+                let cell = Cell { h: entry.size.h, ..cell(at) };
+                catalogue.placement(&entry.view, PlacementId(at as u32 + 1), Some(cell)).unwrap()
             }).collect();
         }
+        catalogue.pages = pages;
         catalogue
     }
 
@@ -1773,6 +1777,49 @@ fn the_catalogue_lists_one_card_per_widget_grouped_and_searchable_and_adds_the_c
     assert_eq!(end["app"]["page"]["widgets"].as_array().unwrap().len(), before + 1, "the chosen view was added");
     let picked = |snapshot: &Value| snapshot["app"]["page"]["widgets"].as_array().unwrap().iter().filter(|w| w["kind"] == pick.view.kind.as_str() && w["view"] == pick.view.view.as_str()).count();
     assert_eq!(picked(&end), picked(&all) + 1, "the chosen view is the one added");
+}
+
+#[test]
+fn add_widgets_keeps_a_preview_drill_and_adds_a_gallery_view_independently() {
+    app_shell::install();
+    use app_shell::add_widgets::{ADD_DRILL, GALLERY};
+    use app_shell::arrange::CLOSE_PICKER;
+    let run = Run::new("picker-drill");
+    let recording = run.recording("campaign");
+    pages_file(&run, &fixture::of(&[]));
+    let picker = || script([opened(&recording), vec![
+        json!({ "resize": [1600, 1000] }), frames(2),
+        app(json!({ "Pages": "Picker" })), app(json!({ "Pages": { "Query": "Factories" } })),
+        frames(3), json!("settle"), frames(4),
+    ]]);
+    let start = run.play(picker(), &[]);
+    let bounds = find(&start, "Factories preview").and_then(rect).expect("the picker exposes a live preview");
+    let mut steps = picker();
+    steps.as_array_mut().unwrap().extend([
+        json!({ "click": { "x": bounds[0] + 115.0, "y": bounds[1] + 61.0 } }),
+        frames(3), json!("settle"), frames(4), json!({ "snapshot": run.path("detail.json") }),
+        json!({ "press": ADD_DRILL }), frames(3),
+        json!({ "click": { "x": bounds[0] + 115.0, "y": bounds[1] + 125.0 } }),
+        frames(3), json!("settle"), frames(4),
+        json!({ "press": ADD_DRILL }), frames(3),
+        json!({ "press": GALLERY }), frames(4),
+        app(json!({ "Pages": { "Query": "Factories One Country" } })), frames(3),
+        json!({ "press": "Add Factories · One Country" }), frames(3),
+        json!({ "press": CLOSE_PICKER }), frames(3), app(json!({ "Pages": "Done" })), frames(3), json!("settle"), frames(2),
+    ]);
+    let end = run.play(steps, &[]);
+    assert!(run.snapshot("detail.json")["app"]["page"]["widgets"].as_array().unwrap().is_empty());
+    assert_eq!(end["app"]["page"]["widgets"].as_array().unwrap().len(), 3);
+    let saved: app_state::document::Stored<app_state::layout::PagesDocument> = serde_json::from_slice(&std::fs::read(config(&run).join("pages.json")).unwrap()).unwrap();
+    let placed = &saved.0.shown().layout().placements;
+    assert_eq!(placed[0].view.kind, "factories");
+    assert!(!placed[0].root.is_empty(), "the selected country survives saving the drill-down");
+    assert_eq!(placed[1].view.view, "sources");
+    assert_eq!(placed[1].options["group"], app_state::layout::OptionValue::Choice("civilian".into()));
+    assert_eq!(placed[1].options["side"], app_state::layout::OptionValue::Choice("From".into()));
+    assert!(matches!(&placed[1].options["country"], app_state::layout::OptionValue::Country(Some(tag)) if placed[0].root.contains(&format!("t:{tag}"))));
+    assert_eq!(placed[2].view.view, "country");
+    assert!(placed[2].root.is_empty(), "the separate gallery choice follows the header");
 }
 
 fn view_chip(snapshot: &Value, placement: u64) -> Option<String> {
@@ -3256,36 +3303,206 @@ every_widget_on! {
 }
 
 #[test]
-fn every_page_has_a_widget_test_and_the_saved_layout_exercises_all_views() {
+fn every_category_has_a_widget_test_and_the_saved_layout_exercises_all_views() {
     app_shell::install();
     let catalogue = fixture::every_view();
     let pages: Vec<&str> = catalogue.pages.iter().map(|page| page.id.0.as_str()).collect();
-    assert_eq!(pages, EVERY_WIDGET_PAGES, "each default page has its own `every_widget_on!` test, in the catalogue's order");
-    let missing: Vec<String> = catalogue.views.iter().filter(|entry| !entry.map && !catalogue.pages.iter().any(|page| page.views.iter().any(|(view, _)| *view == entry.view))).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
+    assert_eq!(pages, EVERY_WIDGET_PAGES, "each widget category has its own `every_widget_on!` test, in the catalogue's order");
+    let missing: Vec<String> = catalogue.views.iter().filter(|entry| !entry.map && !catalogue.pages.iter().any(|page| page.placements.iter().any(|p| p.view == entry.view))).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
     assert!(missing.is_empty(), "the saved layouts exercise every view except the campaign map tile: {missing:?} missing");
     let maps: Vec<String> = catalogue.views.iter().filter(|entry| entry.map).map(|entry| format!("{}/{}", entry.view.kind, entry.view.view)).collect();
-    assert_eq!(maps, ["map/default"], "the one view no default page holds is the campaign map tile, loaded only where the user places it");
+    assert_eq!(maps, ["map/default"], "the campaign map tile is exercised separately from the widget sweep");
 }
 
 #[test]
-fn a_fresh_profile_lands_on_the_campaign_overview_and_the_other_default_pages_start_empty() {
+fn a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next() {
     app_shell::install();
     let catalogue = app_shell::catalogue::build();
     let (overview, others) = catalogue.pages.split_first().expect("the catalogue has default pages");
-    assert_eq!((overview.id.0.as_str(), overview.label.as_str(), overview.views.len()), ("overview", "Campaign Overview", 20));
-    assert!(others.iter().all(|page| page.views.is_empty()), "every default page after the overview starts empty: {others:#?}");
+    assert_eq!((overview.id.0.as_str(), overview.label.as_str()), ("overview", "Campaign Overview"));
+    let views: Vec<_> = overview.placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
+    assert_eq!(views, [
+        ("scoreboard", "default"), ("world-tension", "tension"), ("faction-strength", "lines"),
+        ("territory", "lines"), ("factories", "race"), ("army-size", "race"),
+        ("equipment-produced", "mix"), ("ships-produced", "mix"), ("trade-flows", "flow"),
+        ("air-force-size", "lines"), ("navy-size", "lines"), ("lend-lease-balance", "default"),
+        ("casualties", "butterfly"), ("air-kills-losses", "butterfly"), ("casualties-between", "matrix"),
+        ("peace-deals", "default"), ("territory-transfers", "default"), ("game-score", "lines"),
+        ("campaign-clock", "default"), ("clock-changes", "default"), ("eapm", "players"),
+    ]);
+    use app_state::layout::{OptionValue, PlacementId, TimeMode};
+    let placements = catalogue.defaults(&overview.id);
+    let by_kind = |kind: &str| placements.iter().find(|p| p.view.kind == kind).unwrap();
+    let choice = |kind: &str, name: &str, expected: &str| {
+        assert_eq!(by_kind(kind).options[name], OptionValue::Choice(expected.to_owned()), "{kind} {name}");
+    };
+    choice("territory", "measure", "states");
+    choice("faction-strength", "measure", "territory");
+    choice("faction-strength", "territoryMeasure", "states");
+    choice("lend-lease-balance", "measure", "industry");
+    choice("air-force-size", "measure", "planes");
+    choice("trade-flows", "measure", "ic");
+    for kind in ["equipment-produced", "ships-produced"] {
+        choice(kind, "count", "ic");
+        choice(kind, "period", "total");
+    }
+    let trade = by_kind("trade-flows");
+    assert_eq!(trade.time, TimeMode::Campaign);
+    let separate = catalogue.placement(&trade.view, PlacementId(1), None).unwrap();
+    assert_eq!(separate.time, TimeMode::Follow);
+    assert_eq!(separate.options["measure"], OptionValue::Choice("units".into()), "the overview only configures its own copy");
+    let country = &others[0];
+    assert_eq!((country.id.0.as_str(), country.label.as_str()), ("country-overview", "Country Overview"));
+    let navy = others.iter().find(|page| page.id.0 == "navy").unwrap();
+    let naval_losses = navy.placements.iter().find(|tile| tile.view.kind == "naval-losses").unwrap();
+    assert_eq!(catalogue.title(naval_losses), "Ships Sunk by Country");
+    let changed = catalogue.changed(naval_losses, app_state::layout::Change::Option("attribution".into(), OptionValue::Choice("lost".into()))).unwrap();
+    assert_ne!(catalogue.title(&changed), "Ships Sunk by Country");
+    let mut missing: std::collections::BTreeSet<_> = catalogue.views.iter().map(|entry| entry.view.kind.as_str()).collect();
+    for page in &catalogue.pages {
+        let defaults = catalogue.defaults(&page.id);
+        let mut kinds = std::collections::BTreeSet::new();
+        assert!(!defaults.is_empty(), "{} has no defaults", page.label);
+        assert_eq!(defaults.len() % 3, 0, "{} has an incomplete row", page.label);
+        assert_eq!(defaults, page.placements, "{} changed during layout", page.label);
+        for row in defaults.chunks(3) {
+            for (column, tile) in row.iter().enumerate() {
+                assert!(kinds.insert(&tile.view.kind), "{} appears twice on {}", tile.view.kind, page.label);
+                missing.remove(tile.view.kind.as_str());
+                assert_eq!(tile.cell.x, app_state::layout::Share::new(column as u32, 3));
+                assert_eq!(tile.cell.w, app_state::layout::Share::new(1, 3));
+                assert_eq!((tile.cell.y, tile.cell.h), (row[0].cell.y, row[0].cell.h));
+                assert_eq!(catalogue.unavailable(tile), None, "{} on {}", tile.view.kind, page.label);
+            }
+        }
+    }
+    assert!(missing.is_empty(), "widget types missing from all default pages: {missing:?}");
     let run = Run::new("campaign-overview");
     let recording = run.recording("campaign");
     let end = run.play(script([opened(&recording), vec![json!({ "resize": [1280, 3200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
     assert_eq!(end["app"]["page"]["id"], "overview", "an opened recording lands on the Campaign Overview");
     let mut placed: Vec<(String, String)> = end["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| (w["kind"].as_str().unwrap().to_owned(), w["view"].as_str().unwrap().to_owned())).collect();
-    let mut defaults: Vec<(String, String)> = overview.views.iter().map(|(view, _)| (view.kind.clone(), view.view.clone())).collect();
+    let mut defaults: Vec<(String, String)> = overview.placements.iter().map(|p| (p.view.kind.clone(), p.view.view.clone())).collect();
     placed.sort();
     defaults.sort();
-    assert_eq!(placed, defaults, "the Campaign Overview places its twenty default widgets");
+    assert_eq!(placed, defaults, "the Campaign Overview places its default widgets");
     let drawn = end["dashboard"]["widgets"].as_array().unwrap();
     let honest = |w: &Value| w["body"] == "picture" || w["body"] == "choose" || (w["body"] == "not-recorded" && w["reason"].as_str().is_some_and(|why| !why.trim().is_empty()));
-    assert!(drawn.len() == 20 && drawn.iter().all(|w| w["hidden"] == false && honest(w)), "every overview widget is shown and draws a picture or says why not: {drawn:#?}");
+    assert!(drawn.len() == defaults.len() && drawn.iter().all(|w| w["hidden"] == false && honest(w)), "every overview widget is shown and draws a picture or says why not: {drawn:#?}");
+}
+
+#[test]
+fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
+    app_shell::install();
+    use app_shell::header::{CHOOSE_COUNTRY, HEADER};
+    use app_state::layout::OptionValue;
+    let catalogue = app_shell::catalogue::build();
+    let country = &catalogue.pages[1];
+    let views: Vec<_> = country.placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
+    assert_eq!(views, [
+        ("equipment-produced", "country"), ("ships-produced", "country"), ("equipment-stockpile", "bars"),
+        ("military-factory-spending", "ring"), ("construction-spending", "ring"), ("dockyard-spending", "ring"),
+        ("factories", "sources"), ("resource-balance", "time"), ("fuel-branches", "time"),
+        ("army-losses-by-month", "equipment"), ("equipment-losses", "ring"), ("bombing-damage-breakdown", "ring"),
+        ("casualties-between", "opponents"), ("research", "default"), ("doctrine-mastery", "default"),
+        ("national-focus", "default"), ("event-choices", "default"), ("political-power-spending-breakdown", "ring"),
+        ("ruling-party", "default"), ("idea-timeline", "default"), ("spirit-history", "default"),
+    ]);
+    for ring in country.placements.iter().filter(|p| p.view.view == "ring") {
+        assert_eq!(ring.options["showLegend"], OptionValue::Toggle(true));
+    }
+    let losses = country.placements.iter().find(|p| p.view.kind == "equipment-losses").unwrap();
+    assert_eq!(losses.options["count"], OptionValue::Choice("units".into()));
+    let standalone = catalogue.placement(&losses.view, losses.id, None).unwrap();
+    assert_eq!(standalone.options["count"], OptionValue::Choice("ic".into()));
+
+    let run = Run::new("country-overview");
+    let recording = run.recording("campaign");
+    let end = run.play(script([
+        opened(&recording),
+        vec![
+            json!({ "resize": [1680, 3100] }), seek(24), frames(2),
+            json!({ "press": "Country Overview" }), frames(2), json!("settle"), frames(2),
+            json!({ "press": format!("{HEADER}: {CHOOSE_COUNTRY}") }), frames(2),
+            json!({ "press": "Zedland (ZZA)" }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("zedland.json") }),
+            json!({ "press": format!("{HEADER}: Zedland (ZZA)") }), frames(2),
+            json!({ "press": "Bexmark (ZZB)" }), frames(2), json!("settle"), frames(2),
+        ],
+    ]), &[]);
+    for (snapshot, tag) in [(run.snapshot("zedland.json"), "ZZA"), (end, "ZZB")] {
+        assert_eq!(snapshot["app"]["page"]["id"], "country-overview");
+        for tile in &country.placements {
+            let drawn = widget(&snapshot, u64::from(tile.id.0));
+            assert_eq!(drawn["resolved"]["country"], json!({ "Country": tag }), "{}", tile.view.kind);
+        }
+    }
+}
+
+#[test]
+fn an_existing_profile_keeps_its_campaign_edits_and_can_remove_country_overview() {
+    app_shell::install();
+    use app_shell::arrange::{CONFIRM_DELETE, DELETE_PAGE};
+    let run = Run::new("overview-upgrade");
+    let recording = run.recording("campaign");
+    let mut document = app_shell::catalogue::build().document();
+    document.pages.retain(|page| page.id.0 != "country-overview");
+    let campaign = &mut document.pages[0].layouts[0].placements;
+    campaign.truncate(1);
+    campaign[0].title = Some("Our standings".into());
+    for page in &mut document.pages[1..] {
+        page.layout_mut().placements.clear();
+    }
+    document.pages[2].label = Some("My empty page".into());
+    let mut old = serde_json::to_value(document).unwrap();
+    old.as_object_mut().unwrap().remove("defaults_version");
+    std::fs::write(config(&run).join("pages.json"), format!(r#"{{"version":3,"document":{old}}}"#)).unwrap();
+    run.play(script([
+        opened(&recording),
+        vec![
+            json!({ "snapshot": run.path("upgraded.json") }),
+            json!({ "press": "Country Overview" }), frames(2),
+            json!({ "key": { "name": "F10", "shift": true } }), frames(2),
+            json!({ "press": DELETE_PAGE }), frames(2), json!({ "press": CONFIRM_DELETE }),
+            frames(2), json!("settle"), frames(2),
+        ],
+    ]), &[]);
+    let upgraded = run.snapshot("upgraded.json");
+    assert_eq!(upgraded["app"]["pages"][1]["label"], "Country Overview");
+    let saved = written_pages(&run);
+    assert_eq!(saved["pages"][0], old["pages"][0]);
+    assert_eq!(saved["pages"][1]["layouts"][0]["placements"].as_array().unwrap().len(), app_shell::catalogue::build().pages[2].placements.len());
+    assert_eq!(saved["pages"][2], old["pages"][2]);
+    let reopened = run.play(script([opened(&recording)]), &[]);
+    assert!(reopened["app"]["pages"].as_array().unwrap().iter().all(|page| page["label"] != "Country Overview"));
+}
+
+#[test]
+fn upgrading_the_three_column_layout_replaces_only_unedited_defaults() {
+    app_shell::install();
+    let defaults = app_shell::catalogue::build().document();
+    let mut previous = defaults.clone();
+    let tiles = &mut previous.pages[0].layout_mut().placements;
+    // The sixth row used to end with eAPM. There was no seventh row.
+    tiles.truncate(18);
+    tiles[17] = place_view("eapm", "players", 18, tiles[17].cell);
+    previous.pages[1].layout_mut().placements.clear();
+    let mut document = serde_json::to_value(previous).unwrap();
+    document["defaults_version"] = json!(2);
+    let mut previous: app_state::layout::PagesDocument = serde_json::from_value(document).unwrap();
+    let run = Run::new("three-column-upgrade");
+    let recording = run.recording("campaign");
+    for edited in [false, true] {
+        if edited {
+            previous.pages[0].layout_mut().placements[0].zoom = 125;
+        }
+        pages_file(&run, &previous);
+        run.play(script([opened(&recording), vec![json!({ "press": "Politics" }), frames(2), json!("settle")]]), &[]);
+        let saved = written_pages(&run);
+        let expected = if edited { &previous.pages[0] } else { &defaults.pages[0] };
+        assert_eq!(saved["pages"][0], serde_json::to_value(expected).unwrap(), "a zoom change counts as a custom layout");
+        assert_eq!(saved["pages"][1], serde_json::to_value(&previous.pages[1]).unwrap(), "an intentionally cleared page stays empty");
+    }
 }
 
 #[test]
@@ -3345,9 +3562,9 @@ fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_fa
     let probed = if tall > initial { probe(tall, "page") } else { measured };
     assert_eq!(probed["app"]["page"]["id"], page.id.0.as_str(), "pressing “{}” shows its page", page.label);
     let drawn = probed["dashboard"]["widgets"].as_array().unwrap();
-    assert!(drawn.len() == page.views.len() && drawn.iter().all(|w| w["hidden"] == false), "every placed widget of {} is shown in a window {tall} tall: {drawn:#?}", page.label);
+    assert!(drawn.len() == page.placements.len() && drawn.iter().all(|w| w["hidden"] == false), "every placed widget of {} is shown in a window {tall} tall: {drawn:#?}", page.label);
     let mut placed: Vec<(String, String)> = probed["app"]["page"]["widgets"].as_array().unwrap().iter().map(|w| (w["kind"].as_str().unwrap().to_owned(), w["view"].as_str().unwrap().to_owned())).collect();
-    let mut defaults: Vec<(String, String)> = page.views.iter().map(|(view, _)| (view.kind.clone(), view.view.clone())).collect();
+    let mut defaults: Vec<(String, String)> = page.placements.iter().map(|p| (p.view.kind.clone(), p.view.view.clone())).collect();
     placed.sort();
     defaults.sort();
     assert_eq!(placed, defaults, "{} restores every saved view, including alternates of the same widget", page.label);
@@ -5604,18 +5821,26 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     let recording = run.recording("campaign");
     let first = app_state::document::Stored(app_state::settings::Settings { review_folders: true, ..Default::default() });
     std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&first).unwrap()).unwrap();
+    use app_shell::welcome::{BROWSE, CHANGE, FIND_GAME, GET_STARTED, PITCH};
     let steps = script([
-        vec![frames(3), json!({ "snapshot": run.path("setup.json") }), json!({ "press": "Continue" }), json!("settle"), frames(3), json!({ "snapshot": run.path("start.json") })],
+        vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("welcome.json") })],
+        vec![json!({ "press": GET_STARTED }), json!("settle"), frames(40), json!({ "snapshot": run.path("start.json") })],
         vec![app(json!({ "Open": recording })), json!("settle"), frames(2)],
         vec![json!({ "snapshot": run.path("dashboard.json") }), json!({ "press": NOTICES }), frames(3), json!({ "snapshot": run.path("notices.json") }), json!({ "press": OPEN_FOLDER_SETTINGS }), frames(2)],
     ]);
     let end = run.play(steps, &[]);
-    let setup = run.snapshot("setup.json");
-    let start = run.snapshot("start.json");
-    for action in ["Find Game…", "Browse…", "Change…", "Continue"] {
-        assert!(find(&setup, action).is_some(), "missing {action}");
-        assert!(find(&start, action).is_none(), "folder setup stayed open after Continue");
+    let welcome = run.snapshot("welcome.json");
+    for shown in [app_shell::chrome::NO_CAMPAIGN, PITCH, FIND_GAME, BROWSE, CHANGE, GET_STARTED] {
+        assert!(find(&welcome, shown).is_some(), "the first view is a welcome with the folder checklist; missing {shown}: {:?}", labels(&welcome));
     }
+    for hidden in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY, NOTICES] {
+        assert!(find(&welcome, hidden).is_none(), "the welcome stands alone, without the sidebar or the bar's tools; {hidden} showed");
+    }
+    let start = run.snapshot("start.json");
+    for shown in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY] {
+        assert!(find(&start, shown).is_some(), "Get started brings in the app and its sidebar; missing {shown}: {:?}", labels(&start));
+    }
+    assert!(find(&start, FIND_GAME).is_none() && find(&start, GET_STARTED).is_none(), "and the folder checklist goes");
     assert_eq!(start["app"]["location"], "Map");
     assert!(find(&start, app_shell::chrome::OPEN_REPLAY).is_some());
     assert!(find(&start, app_shell::chrome::TIMELINE).is_none());
@@ -5627,6 +5852,8 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
 
     let dashboard = run.snapshot("dashboard.json");
     assert_eq!(dashboard["app"]["location"], json!("Analytics"));
+    assert!(find(&dashboard, FIND_GAME).is_none(), "the folder checklist goes once a campaign opens");
+    assert_ne!(end["app"]["settings"]["review_folders"], json!(true), "and it is not shown again: {:#}", end["app"]["settings"]);
     assert!(find(&dashboard, app_shell::chrome::TIMELINE).is_some());
     assert!(find(&dashboard, app_shell::chrome::PLAY).is_some());
     assert!(find(&dashboard, NOTICES).is_some(), "the bar shows the notice icon while the game folder is unset");
@@ -5641,7 +5868,8 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     std::fs::create_dir_all(&ready_user).unwrap();
     let ready = run.play(script([vec![frames(2)]]), &["--game", &ready_game.to_string_lossy(), "--user", &ready_user.to_string_lossy()]);
     assert_eq!(ready["app"]["location"], json!("Map"), "when game and user folders are set, startup lands on the map");
-    assert!(find(&ready, "Change…").is_none() && find(&ready, "Continue").is_none(), "the folder dialog stays dismissed after relaunch");
+    assert!(find(&ready, CHANGE).is_none() && find(&ready, FIND_GAME).is_none(), "the folder checklist stays gone after relaunch");
+    assert!(find(&ready, app_shell::chrome::NO_CAMPAIGN).is_some(), "the welcome still greets an empty workspace");
 }
 
 #[test]

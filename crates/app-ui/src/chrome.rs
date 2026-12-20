@@ -681,7 +681,7 @@ impl Chrome {
                     None => (shown.header.map_or(&[][..], |header| &header.list), shown.header.and_then(|header| header.chosen.as_ref()).map(|country| country.tag.as_str())),
                 };
                 let chooser = crate::arrange::CountryChooser { list, rows: shown.row_choices, shown: selected, name: shown.widget_country_name };
-                let offer = crate::add_widgets::Offer { unavailable: shown.unavailable, map: shown.map_still };
+                let offer = crate::add_widgets::Offer { unavailable: shown.unavailable, map: shown.map_still, drilled: &shown.drilled_previews };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), &offer, &chooser, shown.icon_menu, &mut acts);
                 if crate::arrange::editing(app).is_none() && !shell_frame.motion.grow.moving() {
                     if !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && shown.icon_menu.is_none() && !kit_ui::any_popover_open(&ctx) {
@@ -719,7 +719,7 @@ impl Chrome {
                 }
                 Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
             }
-            crate::settings_page::folder_setup(&ctx, &kit, app, &mut acts);
+            crate::welcome::settle(app, &mut acts);
             crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
             crate::icon_style::popover(&ctx, &kit, app.settings().value(), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
@@ -1831,12 +1831,13 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     let factor = app.settings().value().typography.factor();
     let room = if narrow { screen.width() } else { screen.width() - c.min_content_width };
     let width = sidebar_width(sidebar.width, dragged, factor, room);
-    let over = (narrow || !sidebar.shown) && crate::frame::input::sidebar_over(ctx);
+    let welcome = crate::welcome::greeting(app);
+    let over = !welcome && (narrow || !sidebar.shown) && crate::frame::input::sidebar_over(ctx);
     let resized = frame.laid.as_ref().is_some_and(|laid| laid.size != (screen.width(), screen.height()));
-    let peek = !over && !narrow && !sidebar.shown && peeking(ctx, kit, screen, sidebar_width(sidebar.width, dragged, factor, screen.width()), resized);
+    let peek = !welcome && !over && !narrow && !sidebar.shown && peeking(ctx, kit, screen, sidebar_width(sidebar.width, dragged, factor, screen.width()), resized);
     let sample = app.sample();
     let goals = crate::frame::motion::Goals {
-        side: if !narrow && sidebar.shown { 1.0 } else { 0.0 },
+        side: if !welcome && !narrow && sidebar.shown { 1.0 } else { 0.0 },
         over: if over { 1.0 } else { 0.0 },
         page: current_page(app),
         playing: sample.is_some_and(|sample| sample.playing),
@@ -1990,6 +1991,7 @@ fn frame_model(ctx: &egui::Context, shown: &Shown<'_>, inputs: &FrameInputs<'_>)
         maximised: shown.maximised,
         full_screen: shown.full_screen,
         brand: shown.brand,
+        welcome: crate::welcome::greeting(app),
     }
 }
 
@@ -2570,22 +2572,6 @@ fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
     }
 }
 
-fn no_campaign(ui: &mut egui::Ui, kit: &Kit, salt: &str, acts: &mut Vec<Act>) {
-    use crate::icons::Icon;
-    let open = (Some(Icon::FolderOpen), OPEN_REPLAY);
-    #[cfg(windows)]
-    let (primary, secondary) = ((Some(Icon::Recorder), RECORD_CAMPAIGN), Some(open));
-    #[cfg(not(windows))]
-    let (primary, secondary) = (open, None);
-    let state = kit_ui::EmptyState { icon: Icon::Map, title: NO_CAMPAIGN, action: Some(primary) };
-    let hint = "Drop a .battleplan file here to replay a campaign.";
-    match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), &state, Some(hint), secondary) {
-        #[cfg(windows)]
-        Some(kit_ui::EmptyPress::Primary) => acts.push(Act::OpenRecorder),
-        Some(_) => acts.push(Act::PickRecording { replace_failed: None }),
-        None => {}
-    }
-}
 
 fn speed_steps(app: &App, filled: f32) -> crate::frame::Steps {
     let (scale, chosen) = (app.speed_scale(), app.chosen_speed());
@@ -2686,7 +2672,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             Some(app_state::map::MapView::Creating { .. }) => {
                 opening_plate(ui, kit, egui::Id::new("empty map creating"));
             }
-            _ if !open => no_campaign(ui, kit, "map", acts),
+            _ if !open => crate::welcome::show(ui, kit, app, "map", acts),
             _ => {
                 crate::access::graft(ui, shown.map_access.as_ref(), acts);
                 if let Some(refused) = shown.map_refused {
@@ -2696,7 +2682,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
         },
         Location::Analytics if opening => opening_plate(ui, kit, egui::Id::new("empty analytics opening")),
-        Location::Analytics if !open => no_campaign(ui, kit, "analytics", acts),
+        Location::Analytics if !open => crate::welcome::show(ui, kit, app, "analytics", acts),
         Location::Analytics => {}
         Location::Settings(_) => {}
     }

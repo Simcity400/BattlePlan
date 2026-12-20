@@ -162,6 +162,7 @@ pub struct Shown<'a> {
     pub widget_country_name: &'a dyn Fn(&Placement, &str) -> Option<String>,
     pub cells: Option<Grid>,
     pub unavailable: &'a BTreeMap<ViewRef, String>,
+    pub drilled_previews: BTreeMap<ViewRef, Placement>,
     pub map_still: Option<&'a MapStill>,
     pub header: Option<&'a HeaderShown>,
     pub diagnostics: Option<&'a str>,

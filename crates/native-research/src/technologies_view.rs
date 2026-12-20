@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dataset::rows::label;
 use dataset::stream_replay::HistoryReplay;
 use views::common::COUNTRY;
 use views::series::Labels;
-use views::{Base, Beside, Choose, Family, Gain, OptionSpec, Options, Program, Slice, Stepping, View};
+use views::{Base, Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Slice, Stepping, View};
 use widget_data::date::format_day;
 use widget_data::model::Valid;
 use widget_data::{Bound, Direction, Fixed, Format, Text, TextValue, Value};
@@ -23,6 +23,11 @@ pub const BEFORE_RECORDING: &str = "Before recording";
 const NO_OUTCOME: &str = "No outcome";
 const EMPTY: &str = "No Research Yet";
 const OPTIONS: &[OptionSpec] = &[COUNTRY, FOLDERS_OPTION];
+const GROUP: OptionSpec = OptionSpec {
+    name: "groupBy",
+    label: "Group By",
+    kind: OptionKind::Measure { choices: &[("category", "Category"), ("slot", "Research Slot")], default: "category" },
+};
 
 struct Researched {
     key: String,
@@ -104,6 +109,10 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     }
     let (_, live_progress) = live_slots_for(beside, &tag);
     let tech_labels = Labels::from(beside, &TECHNOLOGIES);
+    if options.get(GROUP.name).is_some() {
+        let by_slot = options.choice(GROUP.name) == "slot";
+        return summary(&researched, &folders, &tech_labels, by_slot, !gaps.is_empty(), hour);
+    }
     let mut b = TableBuilder::new(hour);
     let who = b.who("technology", "Technology").pinned().id();
     let slot = b.figure("slot", "Slot", Format::Integer).priority(2).id();
@@ -149,6 +158,50 @@ pub fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32)
     b.build().map_err(views::not_built)
 }
 
+fn summary(items: &[Researched], folders: &BTreeMap<u64, crate::research_view::Folder>, labels: &Labels, by_slot: bool, gaps: bool, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    let mut groups = BTreeMap::new();
+    for item in items {
+        let (key, name) = if by_slot {
+            let slot = u64::from(item.slot) + 1;
+            (format!("slot/{slot}"), said(format!("Slot {slot}")))
+        } else if let Some(folder) = folders.get(&item.tech) {
+            (format!("folder/{}", folder.key), folder.name.clone().unwrap_or_else(|| said(folder.key.clone())))
+        } else {
+            ("unknown".to_owned(), said("Unknown Category".to_owned()))
+        };
+        groups.entry(key).or_insert_with(|| (name, Vec::new())).1.push(item);
+    }
+    let mut b = TableBuilder::new(hour);
+    let name = b.who("group", if by_slot { "Slot" } else { "Category" }).pinned().id();
+    let done = b.figure("completed", "Completed", Format::Integer).short("Done").bars().keep().id();
+    let active = b.figure("active", "In Progress", Format::Integer).priority(2).id();
+    let last = b.who("latest", "Last Completed").id();
+    let date = b.figure("date", "Date", Format::Date).priority(3).inapplicable("").id();
+    b.sort(done, Direction::Descending);
+    if groups.is_empty() {
+        b.empty(EMPTY);
+    }
+    if gaps {
+        b.warn("The recording has gaps. Only observed research is included.");
+    }
+    for (key, (group, entries)) in groups {
+        let completed = entries.iter().filter(|item| item.completed.is_some()).count();
+        let count = |n: usize| Value::known(Fixed::integer(n as i128));
+        let row = b.row(&key).who(name, Who::new(group)).value(done, count(completed)).value(active, count(entries.len() - completed));
+        if let Some((at, tech)) = entries.iter().filter_map(|item| Some((item.completed?, item.tech))).max() {
+            let (name, _, art) = labels.who(tech);
+            let mut latest = Who::new(name);
+            if let Some(art) = art {
+                latest = latest.art(art);
+            }
+            row.who(last, latest).value(date, whole(at));
+        } else {
+            row.who(last, Who::new(said("None".to_owned()))).value(date, Value::NotApplicable(label("No completed technology in this group")));
+        }
+    }
+    b.build().map_err(views::not_built)
+}
+
 fn step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TableModel>, _gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
     *model = project(options, slice, beside, hour)?;
     Ok(())
@@ -164,4 +217,11 @@ pub static TECHNOLOGIES_VIEW: View = View {
     options: OPTIONS,
     choose: Some(Choose { option: COUNTRY.name, prompt: CHOOSE }),
     program: Program::HistoryTable(Stepping { project, step, trailing: |_| None }),
+};
+
+pub static SUMMARY: View = View {
+    view: "summary",
+    label: "Summary",
+    options: &[COUNTRY, FOLDERS_OPTION, GROUP],
+    ..TECHNOLOGIES_VIEW
 };

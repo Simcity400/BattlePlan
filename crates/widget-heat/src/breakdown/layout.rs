@@ -674,7 +674,7 @@ pub fn wide_floor(cx: &Ctx<'_>) -> f32 {
     cx.styles.breakdown.wide_min - cx.styles.frame.body_pad_x - cx.styles.frame.body_pad_x
 }
 
-pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
+pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns, available_height: f32) -> (f32, f32) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let specs = list_rows(c);
@@ -687,10 +687,29 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
         })
         .fold(0.0f32, f32::max);
     let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
-    let name_w = specs.iter().map(|s| name_need(c, s)).fold(0.0f32, f32::max);
     let (_, units_w) = unit_figures(c, &specs);
     let units = if units_w > 0.0 { units_w + st.units_gap } else { 0.0 };
-    let height = specs.iter().map(|s| widget_core::list::whole(if s.sub { st.sub_row_height } else { st.row_height })).sum();
+    let mut height: f32 = specs.iter().map(|s| widget_core::list::whole(if s.sub { st.sub_row_height } else { st.row_height })).sum();
+    let mut name_w = specs.iter().map(|s| name_need(c, s)).fold(0.0f32, f32::max);
+    // Reserve the width of two-line labels when the legend can use the spare height.
+    if c.form == Form::Ring && !c.state.every && c.size != Size::Tiny && st.hole_name_line_count > 1 && height < available_height {
+        let mut wrapped = 0.0_f32;
+        for s in &specs {
+            let font = if s.bold { st.open_name_font } else { st.name_font };
+            let step = cx.ty(font).line_height;
+            let width = if height + step <= available_height
+                && (cx.names || flag_of(c, s.shown).is_none())
+                && let Some((_, _, width)) = super::ring::balanced_lines(c, &s.shown.name, font)
+            {
+                height += step;
+                name_offset(c, s) + width
+            } else {
+                name_need(c, s)
+            };
+            wrapped = wrapped.max(width);
+        }
+        name_w = wrapped;
+    }
     ((name_w + figures + units + cue_room(c, &specs)).ceil(), height)
 }
 

@@ -944,6 +944,10 @@ fn playback_steps_use_the_whole_signed_distance_and_stop_at_branch_ends() {
 
 #[test]
 fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
+    app_shell::install();
+    let pages = app_shell::catalogue::build().document();
+    let bottom = pages.shown().layout().placements.iter().max_by_key(|p| p.cell.y).unwrap().id.0;
+    let target = format!("overview/{bottom}");
     let root = dir("widgets-expand-play");
     let recording = root.path.join("campaign.battleplan");
     let out = root.path.join("out");
@@ -960,7 +964,7 @@ fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
             "--widget",
             "overview/1",
             "--widget",
-            "overview/20",
+            &target,
             "--state",
             "expanded",
             "--state",
@@ -976,17 +980,17 @@ fn dev_widgets_expanded_before_playing_keeps_last_row_crops_full_size() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|w| w["page"] == "overview" && w["placement"] == 20)
-        .expect("overview/20 in manifest");
+        .find(|w| w["page"] == "overview" && w["placement"] == bottom)
+        .expect("last row widget in manifest");
     let files = last["files"].as_array().unwrap();
     for frame in ["playing-a-dark.png", "playing-b-dark.png"] {
-        let entry = files.iter().find(|f| f["file"] == frame).unwrap_or_else(|| panic!("missing {frame} for overview/20; manifest unpictured={}", manifest["unpictured"]));
+        let entry = files.iter().find(|f| f["file"] == frame).unwrap_or_else(|| panic!("missing {frame} for {target}; manifest unpictured={}", manifest["unpictured"]));
         assert!(
             entry["reason"].as_str().is_none_or(|why| !why.contains("outside")),
-            "{frame} for overview/20 lay outside frame: {entry}"
+            "{frame} for {target} lay outside frame: {entry}"
         );
         let size = entry["size"].as_array().unwrap();
         let (w, h) = (size[0].as_u64().unwrap(), size[1].as_u64().unwrap());
-        assert!(w >= 400 && h >= 200, "{frame} for overview/20 was clipped to {w}x{h}: {entry}");
+        assert!(w >= 400 && h >= 200, "{frame} for {target} was clipped to {w}x{h}: {entry}");
     }
 }

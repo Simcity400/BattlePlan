@@ -6,8 +6,8 @@ use dataset::parts::{self, Row, VALUE};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Shape, Shown, State};
 use replay_data::rows::{TableId, TerritoryTotalRow};
-use views::breakdown::{self, LABELS_ON_BAR, Look, Part, Setup};
-use views::common::COUNTRIES;
+use views::breakdown::{self, Look, Part, Setup};
+use views::common::{COUNTRIES, FOLLOW, TOP};
 use views::{Beside, Family, OptionSpec, Options, Param, Program, Read, Side, View};
 use widget_models::breakdown::{BreakdownModel, Form, Who};
 use widget_data::model::{Cell, Column, Valid};
@@ -219,7 +219,9 @@ impl Fold for TerritoryShare {
 
 const UNHELD_NAME: &str = "Held By No Country";
 const REST_NAME: &str = "Rest Of The World";
-const SHARE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, views::common::TOP, COUNTRIES, views::common::FOLLOW, LABELS_ON_BAR];
+const SHARE_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, TOP, COUNTRIES, FOLLOW, breakdown::LABELS_ON_BAR];
+const RING_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, TOP, COUNTRIES, FOLLOW, breakdown::LABELS_ON_RING, breakdown::SHOW_LEGEND];
+const MOSAIC_OPTIONS: &[OptionSpec] = &[MEASURE, RULE, TOP, COUNTRIES, FOLLOW, views::chart::LEGEND, views::chart::HIDDEN];
 pub const TITLE: &str = "Territory";
 pub const TERRITORY: &str = "Territory";
 
@@ -249,13 +251,17 @@ fn regions(options: &Options, beside: &Beside<'_>) -> HashMap<String, Vec<Part>>
 }
 
 pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
+    project(Form::Parts, options, state, beside, hour)
+}
+
+fn project(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let meta = info(options.choice(MEASURE.name), options.choice(RULE.name));
     let look = Look::world(TITLE, meta.verb, NO_WORLD).unit(meta.unit);
     let mut parts = breakdown::read(&look, &Options::defaults(&[]), state)?;
     let mut by_region = regions(options, beside);
 
     let chosen = options.countries(COUNTRIES.name);
-    let top = chosen.is_empty().then(|| options.count(views::common::TOP.name)).flatten();
+    let top = chosen.is_empty().then(|| options.count(TOP.name)).flatten();
     let mut known: Vec<(Fixed, usize, Part)> = Vec::new();
     let mut unread: Vec<Part> = Vec::new();
     for (at, mut part) in parts.parts.into_iter().enumerate() {
@@ -277,7 +283,7 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     if let Some(limit) = top {
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         let mut countries: Vec<(Fixed, usize, Part)> = known.into_iter().filter(|(_, _, p)| !p.key.starts_with('#')).collect();
-        let follow = options.country(views::common::FOLLOW.name).map(Arc::<str>::from);
+        let follow = options.country(FOLLOW.name).map(Arc::<str>::from);
         let outside = follow.and_then(|tag| countries.iter().position(|(_, _, p)| matches_chosen(&p.key, std::slice::from_ref(&tag)))).filter(|&at| at >= limit);
         let held = outside.map(|at| countries.remove(at));
         let mut shown = Fixed::integer(0);
@@ -311,14 +317,10 @@ pub fn share_with(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     }
     parts.parts = ordered;
     let basis = format!("{}:{}:{:?}:{}", options.choice(MEASURE.name), options.choice(RULE.name), top, chosen.join(","));
-    breakdown::build(&look, &Setup { form: Form::Parts, basis: &basis, hierarchy: "country" }, options, parts, hour)
+    breakdown::build(&look, &Setup { form, basis: &basis, hierarchy: "country" }, options, parts, hour)
 }
 
-fn project(options: &Options, state: &State, _: &views::Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
-    share_with(options, state, beside, hour)
-}
-
-pub static SHARE: View = View {
+const BASE: View = View {
     kind: "territory",
     view: "share",
     title: "Territory",
@@ -330,5 +332,23 @@ pub static SHARE: View = View {
     ],
     options: SHARE_OPTIONS,
     choose: None,
-    program: Program::Stamped(views::Stamped::Breakdown(project)),
+    program: Program::Stamped(views::Stamped::Breakdown(|o, s, _, b, h| share_with(o, s, b, h))),
+};
+
+pub static SHARE: View = BASE;
+
+pub static RING: View = View {
+    view: "ring",
+    label: "Ring",
+    options: RING_OPTIONS,
+    program: Program::Stamped(views::Stamped::Breakdown(|o, s, _, b, h| project(Form::Ring, o, s, b, h))),
+    ..BASE
+};
+
+pub static MOSAIC: View = View {
+    view: "mosaic",
+    label: "Mosaic",
+    options: MOSAIC_OPTIONS,
+    program: Program::Stamped(views::Stamped::Breakdown(|o, s, _, b, h| project(Form::Mosaic, o, s, b, h))),
+    ..BASE
 };

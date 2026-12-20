@@ -93,7 +93,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let details = layout::details_of(c);
     let has_bar = !c.level.parts.is_empty();
     let cols = layout::columns(c.size, c.form);
-    let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
+    let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols, 0.0) } else { (0.0, 0.0) };
     let centred = c.state.every && has_bar && details.is_empty() && c.level.skipped.is_empty();
     let bar_h = if centred { st.bar_height.max(st.row_height) } else { st.bar_height };
     let bar_room = bar_h + st.bar_gap + bracket_room(c);

@@ -27,7 +27,7 @@ BattlePlan is in early alpha, so expect bugs.
 | Windows x64 | Run the setup `.exe`, choose your shortcuts, then select **Finish** to open BattlePlan | BattlePlan and BattlePlan Recorder |
 | Linux x86-64 | Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay and analysis, plus the command-line tool |
 
-On first launch, check the detected game and Paradox user folders and the destination for recordings. Choose **Continue** to use them. You can change them later in **Settings → Folders**.
+On first launch, the welcome page lists the game and Paradox user folders BattlePlan found and where recordings will be saved. Use the button beside each one to pick another, or to find one that wasn't found. You can change them later in **Settings → Folders**.
 
 You need your own copy of HOI4 to record and to see the map and game artwork. You can explore a shared recording in Analytics before setting up the game folders.
 
@@ -39,7 +39,7 @@ You need your own copy of HOI4 to record and to see the map and game artwork. Yo
 
 Closing or minimising the panel leaves BattlePlan Recorder running in the tray. The first time you exit HOI4 with a saved replay, the panel opens with **Watch**. Turn on **Show After Save** in its settings to see it after later sessions.
 
-In BattlePlan Recorder settings, turn on **With BattlePlan** to start it whenever you open BattlePlan. Starting at Windows sign-in is a separate option.
+In BattlePlan Recorder settings, turn on **With BattlePlan** to start it whenever you open BattlePlan, or **With Windows** to start it when you sign in.
 
 The recorder reads the game state. It doesn't record your screen, control the game or turn an old HOI4 save into a replay. In multiplayer, only one person needs to record, and they don't have to be the host.
 

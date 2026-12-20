@@ -174,6 +174,16 @@ class Pool(unittest.TestCase):
                 with self.assertRaises(bt.Failure):
                     bt.select_vm(state, "lane", "default", set(), 10)
 
+    def test_a_start_runs_on_prepaid_hours_once_the_plans_hours_are_spent_but_never_on_a_charged_start(self):
+        def limits(hours, pack, dollars=0):
+            return (None, [dict(canStart=True, nextStartDollars=dollars, planIncluded=dict(vmHoursRemaining=hours), packBalanceSeconds=pack, starts={})])
+        for hours, pack in [(1, 0), (0, 855137)]:
+            with self.subTest(hours=hours, pack=pack), mock.patch.object(bt, "boat", return_value=limits(hours, pack)):
+                bt.check_start()
+        for case in [limits(0, 0), limits(0, 855137, dollars=0.03)]:
+            with self.subTest(case=case), mock.patch.object(bt, "boat", return_value=case), self.assertRaises(bt.Refused):
+                bt.check_start()
+
     def test_a_build_returns_to_its_own_large_sandbox_takes_a_free_one_when_busy_and_waits_at_the_limit(self):
         with tempfile.TemporaryDirectory() as folder:
             state = Path(folder)

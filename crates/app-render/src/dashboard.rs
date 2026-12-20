@@ -1529,6 +1529,26 @@ impl Dashboard {
         self.hosted(at)?.view().drilled()
     }
 
+    pub fn drilled_preview(&self, catalogue: &app_state::layout::Catalogue, preview: &app_base::ui_types::Preview) -> Option<Placement> {
+        let at = self.widgets.iter().position(|widget| widget.placement == preview.placement)?;
+        let (root, _) = self.drilled(at)?;
+        let mut placed = catalogue.placement(&preview.view, preview.placement, None)?;
+        if let Some(sibling) = self.drawn_by_at(at).and_then(|step| step.view) {
+            return crate::catalogue::drawn(catalogue, &placed, &sibling);
+        }
+        placed.root = root;
+        Some(placed)
+    }
+
+    pub fn click_preview(&mut self, placement: PlacementId, point: scene_marks::Point, cx: &Ctx<'_>) {
+        let Some(at) = self.widgets.iter().position(|widget| widget.placement == placement && is_preview(placement) && widget.rect.contains(point)) else { return };
+        // Only the preview panel handles this click. Page actions and saved table changes belong to placed widgets.
+        let button = widget_core::Button::Primary;
+        for input in [Input::Move(point), Input::Press(point, button), Input::Release(point, button), Input::Leave] {
+            self.input_to(at, cx, input);
+        }
+    }
+
     pub fn drilling(&self, placement: PlacementId) -> Option<widget_core::Drilling> {
         let at = self.widgets.iter().position(|widget| widget.placement == placement)?;
         Some(self.hosted(at)?.drilling())

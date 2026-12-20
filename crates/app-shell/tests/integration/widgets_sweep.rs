@@ -983,6 +983,105 @@ fn drilled_headers_keep_the_measure_readable_when_it_fits() {
 }
 
 #[test]
+fn one_country_production_counts_new_units_and_separates_rework_costs() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+    use dataset::categories::{CATEGORY_KEY, Category};
+    use game_model::production_detail::{DesignRow, PURPOSE_CONVERTED, PURPOSE_NEW, PURPOSE_REFIT, encode_design_rows};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+
+    let view = |kind: &str| catalogue::find(&ViewRef { kind: kind.into(), view: "country".into() }).unwrap();
+    let schema = view("equipment-produced").reads[0].dataset.columns;
+    let mut table = Table::new(schema.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let named = |name: &str| Cell::Text(TextValue::Known(Text::new(name).unwrap()));
+    for holder in ["C/AAA#1", "C/BBB#2"] {
+        let mut row = vec![Cell::Empty; schema.len()];
+        row[table.column("flags").unwrap()] = Cell::Value(Value::known(Fixed::from(3)));
+        table.push(RowKey::from(holder), row).unwrap();
+    }
+    let line = |purpose, units, cost: i64| DesignRow { purpose, units, spent: Some(cost * 100_000), ..DesignRow::default() };
+    let mut add = |key: &str, category: Category, lines: &[DesignRow]| {
+        let mut row = vec![Cell::Empty; schema.len()];
+        row[table.column(CATEGORY_KEY.key).unwrap()] = named(category.token());
+        row[table.column("type-key").unwrap()] = named(category.token());
+        row[table.column("type-name").unwrap()] = named(category.token());
+        row[table.column(dataset::NAME.key).unwrap()] = named(key);
+        row[table.column("payload").unwrap()] = named(&encode_design_rows(lines));
+        table.push(RowKey::from(key), row).unwrap();
+    };
+    add("M/AAA#1/d:1", Category::Armor, &[line(PURPOSE_NEW, 4, 40), line(PURPOSE_CONVERTED, 2, 7)]);
+    add("M/AAA#1/d:2", Category::Armor, &[line(PURPOSE_NEW, 6, 60)]);
+    add("M/AAA#1/d:3", Category::Air, &[line(PURPOSE_NEW, 3, 15)]);
+    add("M/AAA#1/d:4", Category::ScreenShips, &[line(PURPOSE_NEW, 1, 100), line(PURPOSE_REFIT, 3, 20)]);
+    add("M/BBB#2/d:5", Category::Armor, &[line(PURPOSE_NEW, 500, 5000)]);
+    let state = dataset::State::new(table);
+    for (kind, scope, expected, designs) in [
+        ("equipment-produced", Some("land"), [10, 107, 7], 2),
+        ("equipment-produced", Some("air"), [3, 15, 0], 1),
+        ("ships-produced", None, [1, 120, 20], 1),
+    ] {
+        let view = view(kind);
+        let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected a production table") };
+        let mut options = BTreeMap::from([("country".into(), OptionValue::Country(Some("AAA".into())))]);
+        if let Some(scope) = scope {
+            options.insert("scope".into(), OptionValue::Choice(scope.into()));
+        }
+        let options = catalogue::options(view, &options).unwrap();
+        let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+        assert_eq!(model.rows.len(), 1 + designs);
+        let actual = ["new", "spent", "rework"].map(|key| {
+            let col = model.rows.columns().iter().position(|c| c.key.as_ref() == key).unwrap();
+            model.rows.cell(0, col).value().unwrap().exact().unwrap()
+        });
+        assert_eq!(actual, expected.map(Fixed::from));
+    }
+}
+
+#[test]
+fn ship_designs_filters_by_country_and_links_to_the_recorded_ships() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+    use dataset::categories::{CATEGORY, CATEGORY_KEY, Category};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Fixed, Text, TextValue, Value};
+
+    let view = catalogue::find(&ViewRef { kind: "ship-designs".into(), view: "default".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected a design table") };
+    let schema = view.reads[0].dataset.columns;
+    let mut table = Table::new(schema.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let named = |name: &str| Cell::Text(TextValue::Known(Text::new(name).unwrap()));
+    for (key, kind, editable) in [
+        ("AAA#1/1", Category::Armor, true),
+        ("AAA#1/2", Category::Air, true),
+        ("AAA#1/3", Category::CapitalShips, true),
+        ("AAA#1/4", Category::ScreenShips, true),
+        ("AAA#1/5", Category::OtherShips, false),
+        ("BBB#2/6", Category::CapitalShips, true),
+    ] {
+        let mut row = vec![Cell::Empty; schema.len()];
+        row[table.column(CATEGORY_KEY.key).unwrap()] = named(kind.token());
+        row[table.column(CATEGORY.key).unwrap()] = named(kind.token());
+        row[table.column(dataset::NAME.key).unwrap()] = named(key);
+        row[table.column("equipment").unwrap()] = named(kind.token());
+        row[table.column("state").unwrap()] = named("Current");
+        row[table.column("customisable").unwrap()] = Cell::Value(Value::known(Fixed::from(i32::from(editable))));
+        table.push(RowKey::from(key), row).unwrap();
+    }
+    let state = dataset::State::new(table);
+    let options = catalogue::options(view, &BTreeMap::from([("country".into(), OptionValue::Country(Some("AAA".into())))])).unwrap();
+    let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+    let designs: Vec<_> = (0..model.rows.len()).filter_map(|i| {
+        let key = model.rows.key(i).as_str();
+        if key.starts_with("category:") { return None; }
+        Some((key, model.rows.info(i).detail.as_ref().map(|detail| detail.subject.as_ref())))
+    }).collect();
+    assert_eq!(designs, [("AAA#1/3", Some("design:3")), ("AAA#1/4", Some("design:4")), ("AAA#1/5", None)]);
+    let speed = model.columns().iter().position(|c| c.key.as_ref() == "speed").unwrap();
+    assert_eq!(model.look(speed).unit.as_deref(), Some("kn"));
+}
+
+#[test]
 fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
     use app_shell::catalogue;
     use app_state::layout::OptionValue;
@@ -1052,6 +1151,22 @@ fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
             }
         }
     }
+
+    let mut counts = state.table;
+    let cost = counts.column("ic").unwrap();
+    let units = counts.column(dataset::parts::VALUE).unwrap();
+    let land = counts.position(&RowKey::from("AAA#1/lend-lease-sunk/t1/v1")).unwrap();
+    counts.set(land, cost, Cell::Empty);
+    counts.set(land, units, Cell::Value(Value::known(Fixed::from(7))));
+    let state = dataset::State::new(counts);
+    let views::Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected the loss ring") };
+    let options = catalogue::options(view, &BTreeMap::from([
+        ("country".into(), OptionValue::Country(Some("AAA".into()))),
+        ("count".into(), OptionValue::Choice("units".into())),
+    ])).unwrap();
+    let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+    assert_eq!(model.spec.0.whole.exact(), Some(Fixed::from(10)), "counts include unpriced equipment and combine repeated designs across causes");
+    assert_eq!(model.spec.0.unit.as_deref(), Some("Units"));
 }
 
 #[test]
