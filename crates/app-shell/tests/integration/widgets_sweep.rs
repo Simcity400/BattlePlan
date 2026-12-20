@@ -583,7 +583,6 @@ fn civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts()
     let col = |key: &str| 2 + result["columns"].as_array().unwrap().iter().position(|c| c["key"] == key).unwrap();
     let priced = row("?>7>0");
     assert_eq!(priced[col("ic")], 14, "{result}");
-    // Two factories at 3 IC/day for eight hours, then at 5 IC/day for 24 hours.
     assert_eq!(priced[col("banked:ic")], (6 * 8 + 10 * 24) * 100_000);
     let missing = row("?>8>0");
     assert_eq!(missing[col("banked:factories")], 2 * 32 * 100_000);
@@ -1549,7 +1548,7 @@ fn national_focus_keeps_the_same_track_and_history_while_saving_days() {
         row[table.column("name").unwrap()] = Cell::Text(name);
         row[table.column("role").unwrap()] = number(1);
         row[table.column("listed").unwrap()] = number(1);
-        row[table.column("progress").unwrap()] = number(days);
+        row[table.column("progress").unwrap()] = days;
         row[table.column("duration").unwrap()] = limit;
         if active {
             row[table.column("art").unwrap()] = Cell::Art(dataset::art::sprite("mod_active", "Current focus"));
@@ -1569,7 +1568,7 @@ fn national_focus_keeps_the_same_track_and_history_while_saving_days() {
         let body = scene_marks::Rect::from_size(0.0, 0.0, width, 380.0);
         let geometry = |active, days, limit, caption: &str, expected: Option<f32>| {
             let card = model(active, days, limit);
-            let next = if active { model(false, 0, number(8)) } else { model(true, 3, number(70)) };
+            let next = if active { model(false, number(0), number(8)) } else { model(true, number(3), number(70)) };
             let layout = Card::layout(&card, Some(&next), &state, body, &cx, None);
             let mut out = widget_core::Out::new();
             Card::marks(&card, &layout, &state, &cx, &mut out);
@@ -1589,14 +1588,16 @@ fn national_focus_keeps_the_same_track_and_history_while_saving_days() {
             assert!(fill.is_none_or(|r| r.from == r.to), "hold the current fill until the title changes");
             (lead.key.clone(), art, track, layout.row_rect(1), layout.row_rect(2))
         };
-        let active = geometry(true, 35, number(70), "Day 36 Of 70", Some(0.5));
+        let active = geometry(true, number(35), number(70), "Day 36 Of 70", Some(0.5));
         for days in [0, 1, 2, 8] {
             let caption = format!("{days} / 8 days");
-            assert_eq!(geometry(false, days, number(8), &caption, Some(days as f32 / 8.0)), active);
+            assert_eq!(geometry(false, number(days), number(8), &caption, Some(days as f32 / 8.0)), active);
         }
-        assert_eq!(geometry(false, 9, number(8), "8 / 8 days", Some(1.0)), active);
-        assert_eq!(geometry(false, 0, number(0), "0 days", Some(0.0)), active);
-        assert_eq!(geometry(false, 1, Cell::Empty, "1 / — days", None), active);
+        assert_eq!(geometry(false, number(9), number(8), "8 / 8 days", Some(1.0)), active);
+        assert_eq!(geometry(false, number(0), number(0), "0 days", Some(0.0)), active);
+        assert_eq!(geometry(false, number(1), Cell::Empty, "1 day", None), active);
+        assert_eq!(geometry(false, number(3), Cell::Empty, "3 days", None), active);
+        assert_eq!(geometry(false, Cell::Empty, number(8), "No National Focus", None), active);
     }
 }
 
@@ -2533,7 +2534,6 @@ fn race_axes_leave_units_to_the_visible_footer_and_reclaim_the_line() {
             }
         }
         if !summed {
-            // Export can hide a title that has already suppressed the unit in the footer.
             panel.set_frame(FrameContent { title: "Manpower".into(), campaign: Some("Pinned date".into()), ..Default::default() });
             panel.rebuild(&cx, Fades::NONE);
             assert_eq!(panel.foot().scope.as_ref().unwrap().text(), "Pinned date");
@@ -2560,8 +2560,6 @@ fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_
         pose.pass_text(styles.ranked_row.pass_text_opacity);
         let mut scene = Scene::new();
         let clock = Clock { dt: 1.0 / 60.0, interval: 0.05, playing: true, reduced: false, reset: false, fraction: 0.0 };
-        // The last change interrupts Central's pass after three frames, so
-        // Alpine crosses two rows before either has reached its new rank.
         for (hour, baltic, central, frames) in [(0, 200, 50, 30), (1, 200, 400, 30), (2, 200, 50, 30), (3, 200, 400, 3), (4, 350, 400, 30)] {
             let mut chart = BarsBuilder::race(hour, "Army Size", Format::Integer);
             chart.ranked().sorted(Direction::Descending).follow("ZZC");
@@ -2603,8 +2601,6 @@ fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_
                 for (i, bounds) in visible.iter().enumerate() {
                     assert!(visible[..i].iter().all(|other| !other.intersects(bounds)));
                 }
-                // Every pixel in the union of the bars must have exactly one
-                // owner. Clipping to the full row would punch a gap here.
                 let mut view = Presented::default();
                 view.apply(&scene.full_patch());
                 let mut covered = std::collections::BTreeSet::new();

@@ -28,7 +28,6 @@ pub(super) fn special_mask() -> u64 {
 }
 
 impl Role {
-    // The game uses the chassis archetype for the base role and the category token for special roles.
     pub(super) fn sprite(&self) -> String {
         format!("GFX_{}", self.key.trim_start_matches("tank_designer_"))
     }

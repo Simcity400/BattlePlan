@@ -117,7 +117,7 @@ fn draw_row<T: Hash + Clone>(row: &PickRow, key: Key, rect: Rect, cx: &Ctx<'_>, 
     if cue - x > st.title_min + st.item_flag_w + st.gap {
         let flags = row.flags.iter().flatten();
         let height = flags.clone().count() as f32 * st.item_flag_h;
-        let mut y = (mid - height * 0.5).round();
+        let mut y = (mid - f32::midpoint(height, 0.0)).round();
         for (index, flag) in flags.enumerate() {
             art::flag(out, key.child(("flag", index)), Rect::from_size(x, y, st.item_flag_w, st.item_flag_h), flag, cx);
             y += st.item_flag_h + cx.hairline();
@@ -131,11 +131,11 @@ fn draw_row<T: Hash + Clone>(row: &PickRow, key: Key, rect: Rect, cx: &Ctx<'_>, 
     let detail = cx.shape(&row.detail, st.sub_font, Some(width));
     let h = cx.ty(TypeRole::BodyStrong).line_height;
     let sub = cx.ty(st.sub_font).line_height;
-    let y = (mid - (h + sub) * 0.5).round();
+    let y = (mid - f32::midpoint(h, sub)).round();
     out.b.text(key.child("name"), Point::new(x, baseline(y, h, &title)), &title, cx.ink(st.title_ink));
     let ink = if row.active { ColourRole::AccentInk } else { st.sub_ink };
     out.b.text(key.child("detail"), Point::new(x, baseline(y + h, sub, &detail)), &detail, cx.ink(ink));
-    let arrow = Rect::from_size(cue, mid - st.chevron_size * 0.5, st.chevron_size, st.chevron_size);
+    let arrow = rect.with_x(cue, cue + st.chevron_size).centred(st.chevron_size, st.chevron_size);
     icons::draw(out, key.child("arrow"), arrow, Icon::ChevronRight, cx.ink(st.chevron_ink));
     title.truncated || detail.truncated
 }

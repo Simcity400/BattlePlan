@@ -301,7 +301,7 @@ fn chrome(model: &TableModel, l: &TableLayout, expanded: bool, head_clips: &[(Re
             let parts_h = cx.ty(TypeRole::Micro).line_height;
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
-                subject_head(head, expanded && crate::layout::stacked_subjects(model), subject, key, cx, out);
+                subject_head(head, expanded && crate::layout::stacked_subjects(model, cx), subject, key, cx, out);
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
@@ -451,7 +451,7 @@ fn drag_subject(model: &TableModel, l: &TableLayout, expanded: bool, drag: &crat
     out.b.set_clip(clip);
     let card = RectStyle::fill(cx.ink(scene_style::ColourRole::MenuPlate)).radius(cx.radius(RadiusRole::Control)).stroke(cx.hairline(), accent);
     out.b.rect(key.child("plate"), lifted.rect, &card);
-    subject_head(&lifted, expanded && crate::layout::stacked_subjects(model), subject, key, cx, out);
+    subject_head(&lifted, expanded && crate::layout::stacked_subjects(model, cx), subject, key, cx, out);
     if let Some(target) = drag.destination(l, model).filter(|head| head.column != source.column) {
         let x = if target.column < source.column { target.rect.x0 } else { target.rect.x1 - st.selected_edge };
         let x = x.clamp(bounds.x0, (bounds.x1 - st.selected_edge).max(bounds.x0));

@@ -2936,8 +2936,6 @@ fn place(
         r.shows_as(Field::Composition, Shown::Withheld);
     }
     let ids = Ids::of(&key);
-    // The tooltip omits readings already visible on the row. Inspection
-    // must therefore show the recorded digits immediately, even mid-count.
     let inspected = |t: &BarTarget| t.row() == Some(&key);
     if state.list.hover.as_ref().is_some_and(inspected) || (state.list.keyboard && state.list.focus.as_ref().is_some_and(inspected)) {
         for mark in &mut r.marks[head..] {

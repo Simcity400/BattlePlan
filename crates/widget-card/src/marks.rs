@@ -128,7 +128,6 @@ pub fn marks(model: &CardModel, l: &CardLayout, _state: &CardState, cx: &Ctx<'_>
             if p.focused {
                 focus_ring(out, p.ids.marks.child("focus"), row, cx);
             }
-            // Keep the lead icon in place while the next picture loads during playback.
             if p.index == 0 && let Some(placeholder) = &model.spec.0.lead_placeholder {
                 for mark in &p.marks {
                     let Mark::Art { rect, art: picture, radius } = mark else { continue };

@@ -43,7 +43,6 @@ pub const ENDPOINTS: [&str; 4] = [DESIGNER, ORGANISATION, EVENT, DIVISION];
 pub fn open_template(details: &Details, subject: &str, hour: i32) -> Option<DetailId> {
     use native_land::template_view::TemplateShown;
 
-    // The roster and the dashboard can supply different cached stats for the same template.
     let requested = TemplateShown::of(subject)?.template;
     details.windows().iter().rev()
         .find(|window| window.endpoint == DIVISION && window.hour == hour

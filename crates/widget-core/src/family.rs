@@ -110,7 +110,6 @@ pub trait Family {
         None
     }
 
-    /// The bounds of a circular back target in the body, when it replaces the header arrow.
     fn back_disc(_layout: &Self::Layout) -> Option<Rect> {
         None
     }

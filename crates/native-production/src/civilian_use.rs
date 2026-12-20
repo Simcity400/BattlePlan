@@ -370,7 +370,7 @@ impl CivilianUse {
         if !mods.complete() {
             return Err(Arc::from(mods.refusal()));
         }
-        let row = mods.find(u128::from(id)).ok_or_else(|| Arc::<str>::from("The country's production modifiers were not recorded at this hour"))?;
+        let row = mods.find(u128::from(id)).ok_or_else(|| Arc::<str>::from("No production modifiers for this country at this hour"))?;
         civilian_output(&self.speed, mods, row, self.output_fields, "country")
     }
 
@@ -473,7 +473,6 @@ impl Fold for CivilianUse {
                 }
             }
         }
-        // Output can change without a single factory being reassigned.
         let mods = at.input(MODIFIERS);
         all |= mods.whole || mods.moved || self.modifiers_complete != mods.complete();
         self.modifiers_complete = mods.complete();

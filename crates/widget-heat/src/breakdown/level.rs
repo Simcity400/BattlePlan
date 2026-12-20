@@ -226,8 +226,6 @@ pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
 
 fn skips_into(m: &BreakdownModel, tree: &Tree, parent: Option<usize>) -> Option<usize> {
     let &[only] = tree.under(parent) else { return None };
-    // Never descend past the last named amount. It has no children to
-    // reconcile, and would otherwise turn into an unaccounted remainder.
     if tree.kids[only].is_empty() && !has_detail(m, only) {
         return None;
     }
@@ -569,8 +567,6 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let rules = room.rules;
     let cut = split(t, &rows, rules.top());
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
-    // A project or production-line table describes its parent directly.
-    // There are no child amounts to reconcile at that leaf.
     let detail_only = rows.is_empty() && parent.is_some_and(|i| has_detail(m, i));
     let missing = if resolved.other.is_none() && !detail_only { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
@@ -654,8 +650,6 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
 fn filter_ring(level: &mut Level, model: &BreakdownModel) {
     let hidden = |s: &Shown| widget_core::legend_toggle::is_hidden(&model.spec.0.hidden, &super::layout::piece_key(&s.piece));
     let subtract = |total: &Value, removed: &Value| total.difference(removed).unwrap_or_else(|_| Value::NotRecorded(Reason::new(super::facts::UNSUMMED).expect("a fixed reason")));
-    // Filter after grouping so that a hidden entry keeps its name and colour
-    // and another category doesn't take its place in Other.
     for mut part in std::mem::take(&mut level.parts) {
         if hidden(&part) {
             level.whole = subtract(&level.whole, &part.value);

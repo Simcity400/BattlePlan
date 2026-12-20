@@ -408,8 +408,6 @@ impl Stats {
     fn recorded(shown: &Shown, hour: i32, template: &Template, figures: Option<&Figures>) -> Self {
         let mut values = if shown.hour == hour { shown.stats.clone() } else { Vec::new() };
         if let Some(figures) = figures {
-            // A popup can outlive its source hour. Use only the validated layout
-            // and country designs from the frame currently open in the designer.
             for (key, value) in figures.shown() {
                 match values.iter_mut().find(|(name, _)| *name == key) {
                     Some((_, old)) if old.is_err() && value.is_ok() => *old = value,
@@ -1322,8 +1320,6 @@ fn configure(root: &Element, localisation: &Localisation, instance: &mut Instanc
     }
     let view = if template.hq { "hq_view" } else { "non_hq_view" };
     if picking || panels.equipment.open() || state.choices.active == Some(Menu::Symbols) {
-        // These controls are later siblings of the battalion picker in the GUI.
-        // Hide their hit regions as well as their art while choosing a unit.
         hide_by_name(instance, root, view);
     }
     if !picking {

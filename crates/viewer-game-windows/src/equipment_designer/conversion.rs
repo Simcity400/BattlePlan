@@ -17,7 +17,6 @@ fn ic(values: &[StatValue]) -> i64 {
 }
 
 fn multiplier(parts: &DesignInputs, db: &Database) -> Result<i64, String> {
-    // Conversion uses the raw module multipliers, before the chassis's production scaling.
     let mut total = parts.bonuses.iter().flatten().chain(&parts.organisation)
         .filter(|(index, _)| *index == IC).map(|(_, value)| value).sum::<i64>();
     for (name, level) in &parts.upgrades {
@@ -61,7 +60,7 @@ fn source<'a>(data: &EquipmentDesignData, inputs: &'a EditInputs<'_>) -> Result<
         None
     };
     let current = inputs.definition;
-    let state = inputs.design_state.ok_or("The original design is not recorded")?;
+    let state = inputs.design_state.ok_or("Conversion requires the original design")?;
     let links = country_links(inputs.frame, current.creator_link)?;
     if valid(current, inputs)? {
         if data.editing.edit.edited() {
@@ -73,7 +72,6 @@ fn source<'a>(data: &EquipmentDesignData, inputs: &'a EditInputs<'_>) -> Result<
             return Ok(Some(parent));
         }
     }
-    // The designer walks the primary roster backwards, preferring the same role.
     let roster = inputs.frame.complete::<tables::AvailableEquipmentVariants>().map_err(|why| why.to_string())?;
     let family = root(current.id);
     let mut fallback = None;
@@ -98,7 +96,7 @@ fn source<'a>(data: &EquipmentDesignData, inputs: &'a EditInputs<'_>) -> Result<
 }
 
 fn recorded(source: &VariantDefinitionRow, inputs: &EditInputs<'_>) -> Result<(DesignInputs, i64), String> {
-    let Recorded::Value(state) = &source.design else { return Err("The source design is not recorded".to_owned()) };
+    let Recorded::Value(state) = &source.design else { return Err("Conversion cost requires the source design".to_owned()) };
     let modules = inputs.frame.complete::<tables::VariantModules>().map_err(|why| why.to_string())?;
     let upgrades = inputs.frame.complete::<tables::VariantUpgrades>().map_err(|why| why.to_string())?;
     let name = |token| spell(inputs.lexical, token).ok_or_else(|| format!("Unrecorded source token {token}"));
@@ -165,7 +163,6 @@ pub(super) fn cost(data: &EquipmentDesignData, target: &DesignInputs, inputs: &E
             added += ic(&stats.add) * i64::from(level - initial);
         }
     }
-    // The game rounds and clamps each cost pool separately before charging for retained work.
     let factor = 100_000 + new + refit;
     let value = scaled(converted, factor).max(0) + scaled(added, factor).max(0)
         + scaled(removed, 100_000 + refit).max(0) + scaled(retained, (new - old).max(0));

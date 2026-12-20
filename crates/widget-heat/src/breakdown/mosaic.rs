@@ -187,8 +187,6 @@ fn tiles(c: &Cx<'_, '_>, area: Rect, marks: &mut Vec<Mark>, anchors: &mut HashMa
                 marks.push(Mark::Fill { key: key("tile", q), rect: rr, colour: dimmed(f, c.dim(q), cx), radius: st.mosaic_child_radius, corners: Corners::ROUND });
                 marks.push(Mark::Own(None));
                 marks.push(Mark::Area { piece: q.clone(), rect: rr });
-                // An unlabelled sliver inside a named group does not make the
-                // group unreadable. Keep its siblings out of Other.
                 tile_label(c, o, rr, f, layout::drawn_over(fill, c.dim(p), layout::ground(cx), cx), marks);
                 continue;
             }
@@ -290,7 +288,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let mut anchors = HashMap::new();
     let details = layout::details_of(c);
     let has_parts = !c.level.parts.is_empty();
-    let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), content.height(), !has_parts);
+    let detail_h = crate::breakdown::detail::heights(c, &details, content.height(), !has_parts);
     let upper = Rect::new(content.x0, content.y0, content.x1, (content.y1 - detail_h).max(content.y0));
     if !details.is_empty() {
         crate::breakdown::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);

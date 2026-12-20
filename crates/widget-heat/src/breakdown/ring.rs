@@ -367,7 +367,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     }
     let details = layout::details_of(c);
     let has_parts = !c.level.parts.is_empty();
-    let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), content.height(), !has_parts);
+    let detail_h = crate::breakdown::detail::heights(c, &details, content.height(), !has_parts);
     let upper = Rect::new(content.x0, content.y0, content.x1, (content.y1 - detail_h).max(content.y0));
     if !details.is_empty() {
         crate::breakdown::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
@@ -380,7 +380,7 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     } else if has_parts {
         let cols = layout::columns(c.size, c.form);
         let (list_nat_w, list_nat_h) = layout::list_natural(c, &cols);
-        let others = body.height() - content.height() + crate::breakdown::detail::wanted(c, &details, content.width());
+        let others = body.height() - content.height() + crate::breakdown::detail::wanted(c, &details);
         let dial_nat = natural_dial(c);
         let dial_width = if c.state.every { dial_nat.max(list_nat_w) } else { dial_nat };
         let (width, height) = match c.size {

@@ -109,8 +109,6 @@ pub struct View {
     pub saved_edit: Option<String>,
 }
 
-/// Designer actions belong to the desktop host. Ordinary subviews are the
-/// designer's serialized edits and are never persisted just by viewing them.
 pub const DUPLICATE_DESIGN: &str = "designer:duplicate";
 pub const RENAME_DESIGN: &str = "designer:rename";
 pub const SAVE_DESIGN: &str = "designer:save";

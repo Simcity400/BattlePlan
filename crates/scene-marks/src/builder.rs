@@ -286,7 +286,7 @@ pub fn band_ease(u: f32, curvature: f32) -> (f32, f32) {
             t = (t - (x(t) - u) / d).clamp(0.0, 1.0);
         }
     }
-    let y = t * t * (3.0 - 2.0 * t);
+    let y = crate::motion::smoothstep(t);
     let dy = 6.0 * t * (1.0 - t);
     let d = dx(t);
     (y, if d > 1e-6 { dy / d } else { 0.0 })
@@ -735,8 +735,6 @@ impl SceneBuilder {
         clip
     }
 
-    /// Reserve a private clip for marks that move together, even when another
-    /// clip starts with the same bounds. Declare it before the groups using it.
     pub fn moving_clip(&mut self, rect: Rect) -> ClipId {
         if self.build.clips.len() == CLIP_LIMIT {
             let bits = clip_bits(rect);

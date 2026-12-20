@@ -27,8 +27,6 @@ pub struct ShapedText {
 }
 
 impl ShapedText {
-    /// A counter can substitute digits in place only in a tabular, single
-    /// quantity. Dates, identifiers and sentences may also contain digits.
     pub fn enable_counter(&mut self, text: &str, face: &dyn TextMeasure, style: &TypeStyle) {
         let unsigned = text.trim().trim_start_matches(['+', '-', '−']);
         let value = unsigned.trim_end_matches(['%', 'K', 'M', 'B', 'T']);

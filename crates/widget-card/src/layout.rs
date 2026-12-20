@@ -1120,7 +1120,6 @@ pub fn layout(model: &CardModel, next: Option<&CardModel>, state: &CardState, bo
         };
         let mut ids = Ids::row(key);
         if matches!(f, RowFacts::Item(item) if item.look == ItemLook::Lead) {
-            // The slot stays put, but the next task starts its own counter and meter.
             ids.marks = ids.marks.child(&row.spoken.name);
         }
         visible.push(Placed { index: i, key: key.clone(), kind: row_kind, slot, focused, hovered, folded, ruled, head: dated_heads[i].clone().or_else(|| heads[i].clone()), undated: undated[i] || unfigured[i], marks: row.marks, spoken: row.spoken, unshown: row.unshown, said: row.said, date, ids, stamp: Stamp::fresh() });

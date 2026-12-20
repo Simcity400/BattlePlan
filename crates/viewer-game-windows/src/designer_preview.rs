@@ -1,5 +1,3 @@
-//! A still of the recorded unit in its authored idle pose. The dashboard can
-//! open this window without loading a map, camera or a map render pass.
 use content_reader_image::native::Decode;
 use content_reader_layers::ResolvedLayers;
 use dashboard_text::catalogue::CachedResult;
@@ -106,7 +104,6 @@ fn collect(layers: &ResolvedLayers, decode: Decode, view: mesh::DescriptorView<'
                     }
                 }
                 let [x, y, z] = placement.transform_point(if total > 0.0 { posed.map(|v| v / total) } else { point });
-                // Unit meshes face down the negative Z axis in the idle pose.
                 let (sin, cos) = (std::f32::consts::PI + 0.46).sin_cos();
                 let depth = z * cos + x * sin;
                 [z * sin - x * cos, -y + depth * 0.16, depth + y * 0.16]
@@ -142,8 +139,6 @@ fn portrait(parts: &[Part], side: usize) -> io::Result<Texture> {
     let extent = side as f32 * 0.80;
     let scale = extent / span;
     let mut image = render(parts, side, centre, scale)?;
-    // An attachment rig can have a tiny helper triangle far below its units.
-    // Fit to painted pixels if that geometry displaced the visible model.
     let mut first = [side; 2];
     let mut last = [0; 2];
     for (at, pixel) in image.pixels.chunks_exact(4).enumerate() {

@@ -742,7 +742,6 @@ pub struct IconTextures {
 }
 
 impl IconTextures {
-    /// Extend a composed window without changing the pages used by other open windows.
     pub fn with_images<'a>(&self, device: &wgpu::Device, queue: &wgpu::Queue, images: impl Iterator<Item = &'a dds::Texture>) -> io::Result<Self> {
         if self.deferred.is_some() {
             return Err(io::Error::other("A window illustration requires resident GUI pages"));

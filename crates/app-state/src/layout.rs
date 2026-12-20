@@ -697,7 +697,7 @@ impl Catalogue {
                 }
                 if placement.view.kind == "template-comparison" && name == "templates"
                     && let OptionValue::Rows(keys) = &value
-                    && keys.len() > widget_data::family::TEMPLATE_COMPARISON_LIMIT
+                    && keys.len() > widget_data::body::TEMPLATE_COMPARISON_LIMIT
                     && !matches!(placement.options.get(&name), Some(OptionValue::Rows(previous)) if previous.len() >= keys.len())
                 {
                     return Err(Refusal::new("Remove a template before adding another. You can compare up to six."));

@@ -224,7 +224,6 @@ impl SubjectDrag {
         }
         let mut subjects = l.heads.iter().filter(|head| model.look(head.column).subject.is_some());
         if self.at.x < l.panes.first()?.x + l.fit.pinned_w {
-            // The pinned stat heading remains a baseline target even when scrolled.
             return subjects.next();
         }
         subjects.find(|head| head.rect.contains(self.at))
@@ -981,9 +980,9 @@ fn scaled(model: &TableModel, c: &Col) -> bool {
     c.bars || matches!(model.look(c.column).kind, Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded)
 }
 
-pub(crate) fn stacked_subjects(model: &TableModel) -> bool {
+pub(crate) fn stacked_subjects(model: &TableModel, cx: &Ctx<'_>) -> bool {
     let subjects = model.spec().looks.iter().filter(|look| look.subject.is_some());
-    subjects.clone().any(|look| look.bars) || subjects.count() > 2
+    subjects.clone().any(|look| look.bars) || subjects.count() > cx.styles.table.subject_inline_count as usize
 }
 
 pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, TableFamily>>) -> TableLayout {
@@ -1001,7 +1000,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
         let name = cx.ty(st.subject_name_font).line_height;
         let sub = cx.ty(st.subject_sub_font).line_height + st.subject_gap + st.cell_pad_x;
-        if state.choices.opened && !stacked_subjects(model) {
+        if state.choices.opened && !stacked_subjects(model, cx) {
             (st.cell_pad_x + (name + sub).max(st.subject_art_h + st.cell_pad_x)).ceil()
         } else if state.choices.opened {
             let top = st.cell_pad_x + st.subject_art_h.max(st.head_tool_size) + st.subject_gap;
@@ -1559,7 +1558,7 @@ fn head_cell(model: &TableModel, c: &Col, origin: f32, h: Rect, sort: Option<(u1
         let x = rect.x0 + st.cell_pad_x;
         let room = (rect.x1 - st.cell_pad_x - x).max(0.0);
         let beside = tools.first().map_or(room, |(_, tool)| (tool.x0 - st.action_gap - x).clamp(0.0, room));
-        let (x, room) = if expanded && !stacked_subjects(model) && let Some(art) = &subject.art {
+        let (x, room) = if expanded && !stacked_subjects(model, cx) && let Some(art) = &subject.art {
             let (name, sub) = fit::subject_widths(&col.label, subject, cx);
             let available = (beside - name.max(st.slim_width)).min(room - sub) - st.flag_gap;
             let width = available.floor().min(st.subject_art_w);

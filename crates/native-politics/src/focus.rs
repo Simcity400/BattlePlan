@@ -153,7 +153,7 @@ fn focus_look_with_key(names: &Names, definitions: &Definitions, held: (&Scripte
             let art = match details.icon {
                 Ok(FocusIcon::Sprite(key)) => sprite(&key),
                 Ok(FocusIcon::Scripted { fallback }) => {
-                    let chosen = tag.ok_or_else(|| format!("focus {token}: the country was not recorded"))
+                    let chosen = tag.ok_or_else(|| format!("No country for focus {token}"))
                         .and_then(|tag| scripted.focus_icon(tag, hour, token, continuous));
                     match chosen {
                         Ok(key) => sprite(&key),
@@ -163,7 +163,6 @@ fn focus_look_with_key(names: &Names, definitions: &Definitions, held: (&Scripte
                 Err(why) => dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why),
             };
             let scripted = dynamic || names.is_scripted(&details.name_key);
-            // The text-only cache keeps the sprite across hours. A scripted icon must be selected again.
             (FocusLook { name, scripted, duration: details.duration_fixed5, art: Some(art) }, (!dynamic).then_some(details.name_key))
         }
         Ok(None) => (FocusLook { name: names.text(token), scripted: false, duration: Ok(None), art: Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, token)) }, None),
@@ -223,8 +222,6 @@ pub fn resolve_focus(facts: &Facts, key: &NameKey, asked: i32) -> Option<(Vec<Ce
             }
             Some((vec![Cell::Text(look.name), art], look.scripted))
         }
-        // Older recordings leave duration empty between focuses. Only this
-        // key supplies a third cell, preserving recorded durations otherwise.
         [NameKey::Code(NONE_KEY)] => Some((vec![Cell::Text(TextValue::NotApplicable(reason(NONE_IN_PROGRESS))), Cell::Empty, saved_limit(&facts.definitions)], false)),
         [NameKey::Code(UNREAD_KEY)] => Some((vec![Cell::Text(TextValue::NotRecorded(reason(UNREAD))), Cell::Empty], false)),
         _ => None,

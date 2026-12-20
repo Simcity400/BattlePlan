@@ -48,13 +48,15 @@ fn fixed5_raw(cell: &Cell) -> Option<i64> {
     i64::try_from(fixed.units().checked_mul(scale)?).ok()
 }
 
-fn saved_days(progress: Option<i64>, limit: Option<i64>) -> String {
-    let days = |value: Option<i64>| value.map(format_days_fixed5).unwrap_or_else(|| "—".to_owned());
-    if limit == Some(0) {
-        return "0 days".to_owned();
+fn saved_days(progress: i64, limit: Option<i64>) -> String {
+    match limit {
+        Some(0) => "0 days".to_owned(),
+        Some(max) => format!("{} / {} days", format_days_fixed5(progress.min(max)), format_days_fixed5(max)),
+        None => {
+            let days = format_days_fixed5(progress);
+            if days == "1" { "1 day".to_owned() } else { format!("{days} days") }
+        }
     }
-    let saved = progress.map(|raw| raw.min(limit.unwrap_or(raw)));
-    format!("{} / {} days", days(saved), days(limit))
 }
 
 fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<CardModel>, views::Blocked> {
@@ -94,8 +96,12 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         let gain = fixed5_raw(&current[GAIN_AT]);
         let paused = paused.is_some_and(|p| p != 0);
         let figures = progress_figures_fixed5(progress.map(|raw| (raw, gain)), target, paused);
+        let missing_progress = || value(&current[PROGRESS_AT]).reason().cloned().unwrap_or_else(|| reason(NO_GAIN));
         if idle {
-            item = item.sub(widget_models::card::named(&saved_days(progress, target)));
+            item = item.sub(match progress {
+                Some(days) => widget_models::card::named(&saved_days(days, target)),
+                None => TextValue::NotRecorded(missing_progress()),
+            });
         } else if let (Some(elapsed), Some(duration)) = (figures.elapsed_days, target) {
             let day = current_day(elapsed, duration);
             let of = format_days_fixed5(duration);
@@ -114,7 +120,7 @@ fn card(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, h
         }
         let meter = match figures.permyriad {
             Some(permyriad) => Value::known(Fixed::new(i128::from(permyriad), 4).unwrap_or(Fixed::ZERO)),
-            None if progress.is_none() => Value::NotRecorded(value(&current[PROGRESS_AT]).reason().cloned().unwrap_or_else(|| reason(NO_GAIN))),
+            None if progress.is_none() => Value::NotRecorded(missing_progress()),
             None if idle && target == Some(0) => Value::Zero,
             None => Value::NotRecorded(value(&current[DURATION_AT]).reason().cloned().unwrap_or_else(|| reason(NO_DURATION))),
         };

@@ -207,8 +207,6 @@ impl Totals {
         Self { inner, spec, held: Kept::new(), measured: Vec::new(), told: None, shown: Shown::new(base(&spec)), keyed: Keyed::default(), refused: None, rebuilding: false, inner_whole: false, independent: false }
     }
 
-    /// A missing rate limits only its own total when the measures are independent.
-    /// Recording gaps still affect every measure.
     pub fn independent_rates(mut self) -> Self {
         self.independent = true;
         self

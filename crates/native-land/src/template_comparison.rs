@@ -43,11 +43,10 @@ fn leaders(t: &Table, metric: &str) -> Vec<Arc<str>> {
         ranked.push((Reverse(score), order, tag.as_str(), t.rows()[row].key.as_str()));
     }
     ranked.sort_unstable();
-    // The country column already disambiguates simultaneous holders as TAG#slot.
     let mut seen = BTreeSet::new();
     ranked.into_iter()
         .filter(|(_, _, country, _)| seen.insert(*country))
-        .take(widget_data::family::TEMPLATE_COMPARISON_LIMIT)
+        .take(widget_data::body::TEMPLATE_COMPARISON_LIMIT)
         .map(|(_, _, _, key)| Arc::from(key))
         .collect()
 }

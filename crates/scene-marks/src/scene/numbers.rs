@@ -31,8 +31,6 @@ struct Counter {
 }
 
 impl Counter {
-    // Keep punctuation, precision, units and layout fixed. Read the starting
-    // digits from the screen so an interrupted count never jumps to its old goal.
     fn between(digits: &std::sync::Arc<[GlyphId; 10]>, old: &[u32], pool: &[Record], next: &[Record]) -> Option<Self> {
         if old.len() != next.len() {
             return None;

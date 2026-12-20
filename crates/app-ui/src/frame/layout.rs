@@ -886,7 +886,6 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
     }
     if list.len() > 1 || model.bar.aircraft.is_some() {
         let crowded = |items: &[Placed]| pill_gaps(items, c).map_or_else(|| deficit(items, c) >= 1.0, |(_, right)| right < c.bar_left_gap);
-        // Move complete tool groups into More, keeping Settings within reach.
         for keep in (1..list.len()).rev() {
             if keep > 1 && list[keep - 1].group() == list[keep].group() {
                 continue;

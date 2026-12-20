@@ -470,8 +470,6 @@ pub fn grouped(layout: &TemplateLayout) -> Vec<TemplateSubunit> {
     grouped
 }
 
-// A local definition is keyed by the template's composition country and the
-// token. Other countries can have different designs for the same battalion.
 fn design_key(scope: u32, unit: &TemplateSubunit) -> Result<(u32, u32), String> {
     if unit.local == 0 {
         return Ok((SubunitDesignRow::GLOBAL, unit.token));

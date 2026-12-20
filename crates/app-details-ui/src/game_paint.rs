@@ -61,11 +61,11 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
                 (false, _, false) => format!("Custom {index}"),
             };
             let navigate = copies > 0 && !draft;
-            let side = chrome.icon_button_size.min(32.0 * shown.scale);
-            let top = oy + half(40.0 * shown.scale - side);
+            let side = chrome.icon_button_size.min(chrome.designer_button_size * shown.scale);
+            let top = oy + half(chrome.designer_header_height * shown.scale - side);
             let start = ox + pad;
             let x = if navigate { start + side } else { start + pad };
-            let space = (w * 0.30 - (x - ox) - side).max(0.0);
+            let space = (w * chrome.designer_label_ratio - (x - ox) - side).max(0.0);
             let shaped = text.shape(&label, &tokens.type_scale.get(TypeRole::Label), Some(space));
             let rect = Rect::from_size(x, top, shaped.width, side);
             let colour = if draft || edited || index != 0 { ColourRole::AccentInk } else { chrome.quiet_ink };

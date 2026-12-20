@@ -62,5 +62,3 @@ pub enum Intent {
     Collect { into: Arc<str>, option: Arc<str>, key: Arc<str> },
     ChooseColumns,
 }
-
-pub const TEMPLATE_COMPARISON_LIMIT: usize = 6;

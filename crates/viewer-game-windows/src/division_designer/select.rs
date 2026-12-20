@@ -108,8 +108,6 @@ impl Source<'_> {
             .filter(|variant| !excluded.contains(&variant.id))
             .collect();
 
-        // CollectCompatibleEquipmentVariants groups by the battalion's category.
-        // An equipment type can carry several extra tags (e.g. support gear).
         let priority = sheets.subunit(&self.template.unit).map_or(0, |unit| unit.category);
         let mut categories = std::collections::BTreeMap::new();
         for unit in super::template_stats::grouped(layout) {

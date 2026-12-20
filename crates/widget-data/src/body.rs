@@ -6,6 +6,7 @@ use crate::missing::{BLANK_VALUE, Missing};
 
 pub const WAITING_BADGE_DELAY_MS: u64 = 400;
 pub const LOADING_LABEL_DELAY_MS: u64 = 2000;
+pub const TEMPLATE_COMPARISON_LIMIT: usize = 6;
 
 pub const OUTSIDE_MESSAGE: &str = "Outside Recording";
 pub const NOTHING_SHOWN: &str = "No Data At This Date";

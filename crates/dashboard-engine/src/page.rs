@@ -134,8 +134,6 @@ pub struct Page {
 
 fn back_pick(placement: &Placement, previous: Option<&dyn Hosted>) -> Option<Pick> {
     let pick = placement.options.back_pick()?;
-    // Rewinding can make an explicit selection unavailable. Clearing it on Back
-    // would open the country's main war instead of returning to the list.
     if let Some(old) = previous
         && std::ptr::eq(old.placement().view, placement.view)
         && let Body::Blocked { ask, .. } = old.view().body()

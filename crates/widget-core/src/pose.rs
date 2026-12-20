@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use scene_marks::motion::{AxisFollower, AxisRules, DomainFollower};
+use scene_marks::motion::{AxisFollower, AxisRules, DomainFollower, smoothstep};
 use scene_marks::{Key, Nudge, Point, Scene, Transform, Wave};
 use scene_style::{Easing, Follower, Motion, Spring, Tokens};
 
@@ -212,7 +212,7 @@ pub fn cue_opacity(age: f32, show: f32, fade: f32) -> f32 {
         return if age < show { 1.0 } else { 0.0 };
     }
     let t = (age / fade).min((show + fade - age) / fade).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    smoothstep(t)
 }
 
 pub fn jumped(from: Option<i32>, to: Option<i32>, hours: u32) -> bool {
@@ -613,7 +613,6 @@ impl Pose {
     }
 
     fn list_update(&self, listing: &[(Key, f32, f32)], ordered: bool) -> ListUpdate {
-        // Sorted tables can change order without showing a rank column.
         if self.listed.is_empty() || (listing.len() == self.listed.len() && listing.iter().all(|(key, y, _)| self.listed.get(key).is_some_and(|l| ordered || l.target == *y))) {
             return ListUpdate::Steady;
         }
@@ -918,8 +917,6 @@ fn travelled(reach: f32, remaining: f32) -> Option<f32> {
 }
 
 fn clip_overtakes(clips: &[RowClip], posed: &HashMap<Key, (Transform, f32, f32)>, scene: &mut Scene) {
-    // Higher destination ranks pass in front. Labels own the full row for
-    // picking, but only the painted bar covers a bar behind it.
     let mut rows: Vec<_> = clips.iter().filter_map(|clip| {
         let &(at, target, offset) = posed.get(&clip.row)?;
         let top = at.translate.y;
@@ -935,8 +932,6 @@ fn clip_overtakes(clips: &[RowClip], posed: &HashMap<Key, (Transform, f32, f32)>
                 continue;
             }
             let (ink_top, ink_bottom) = front.bar.map_or((above, below), |(_, y0, y1)| (above + y0, above + y1));
-            // Use the original row for each comparison. Two labels can
-            // completely cover it while a sliver of bar still shows between them.
             if above - top > bottom - below {
                 end = end.min(above);
                 bar_end = bar_end.min(ink_top);
@@ -981,8 +976,8 @@ fn passing(rows: &[Row], pass: f32) -> HashMap<Key, f32> {
             continue;
         }
         let behind = if a.0 > b.0 { a } else { b };
-        let space = (apart / pitch).powi(2);
-        let opacity = pass * pass + (1.0 - pass * pass) * space * space * (3.0 - 2.0 * space);
+        let fraction = apart / pitch;
+        let opacity = pass * pass + (1.0 - pass * pass) * smoothstep(fraction * fraction);
         for &key in &behind.3 {
             let dim = dims.entry(key).or_insert(1.0_f32);
             *dim = dim.min(opacity);

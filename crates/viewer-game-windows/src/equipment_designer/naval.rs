@@ -19,7 +19,7 @@ fn offset(value: i64, neutral: i64) -> i64 {
 pub(super) fn readings(data: &EquipmentDesignData, inputs: &EditInputs<'_>) -> Readings {
     let rules = defines::for_layers(inputs.layers).map_err(|error| error.to_string());
     let rule = |key| rules.as_ref().map_err(Clone::clone)?.fixed5("NNavy", key).map_err(|error| error.to_string());
-    let stat = |key| data.stats.residual(key).ok_or_else(|| format!("The ship's {key} is not recorded"));
+    let stat = |key| data.stats.residual(key).ok_or_else(|| format!("No {key} value for this ship"));
     let profile = || -> Result<i64, String> {
         let unit = data.subunit.as_ref().ok_or("This hull has no matching sub-unit")?.as_ref().map_err(Clone::clone)?;
         let sheets = inputs.layers.derived::<CachedResult<Content>>().get_or_init(|| Content::load(inputs.layers)).map_err(|why| why.to_string())?;
@@ -40,7 +40,6 @@ pub(super) fn readings(data: &EquipmentDesignData, inputs: &EditInputs<'_>) -> R
         let speed = offset(stat("naval_speed")?, rule("DOMINANCE_PER_SHIP_PER_SPEED_NEUTRAL")?);
         let range = offset(stat("naval_range")?, rule("DOMINANCE_PER_SHIP_PER_RANGE_NEUTRAL")?);
         let guns = scaled(stat("hg_attack")?, rule("DOMINANCE_PER_SHIP_PER_HEAVY_GUN_ATTACK")?);
-        // The designer uses raw hangar slots, before converting to numbers of aircraft.
         let submarine = category_mask("submarine").ok_or("The game does not define the submarine equipment type")?;
         let hangar = CARRIER_SIZE_STAT + usize::from(data.category_mask & submarine != 0);
         let key = super::stat_metadata().get(hangar).ok_or("No carrier size stat")?.0;

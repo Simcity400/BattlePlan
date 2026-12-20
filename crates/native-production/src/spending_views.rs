@@ -76,7 +76,7 @@ pub const REFITS: &str = "Refits";
 pub const REPAIRS_NAME: &str = "Repairs";
 pub const PURPOSE_NOT_RECORDED: &str = widget_data::missing::BLANK_VALUE;
 pub const OTHER_PURPOSES: &str = "Other Purposes";
-pub const CONVERTED_FROM_WHY: &str = "The original design was not recorded for these conversions.";
+const CONVERTED_FROM_WHY: &str = "No source design for this conversion";
 pub const LINES_NOW: &str = "Lines Running Now";
 pub const PROJECTS: &str = "Projects";
 pub const CONSTRUCTION_IC_TITLE: &str = "Construction IC";
@@ -406,9 +406,9 @@ fn lines_detail(lines: &[LineRow], type_name: &str, designs: &[&Part], naval: bo
 }
 
 fn arrow(from: &TextValue, to: &TextValue) -> TextValue {
-    let f = from.text().map_or(widget_models::breakdown::MISSING, |t| t.as_str());
-    let t = to.text().map_or(widget_models::breakdown::MISSING, |t| t.as_str());
-    widget_data::Text::new(format!("{f} \u{2192} {t}")).map_or_else(|_| to.clone(), TextValue::Known)
+    let Some(source) = from.text() else { return to.clone() };
+    let Some(target) = to.text() else { return from.clone() };
+    widget_data::Text::new(format!("{} \u{2192} {}", source.as_str(), target.as_str())).map_or_else(|_| to.clone(), TextValue::Known)
 }
 
 pub(crate) struct Moves {
@@ -486,9 +486,6 @@ fn attach(parts: &mut [Part], prefix: &str, naval: bool, lines: &[LineRow], move
                         g.children = found.clone();
                     }
                     continue;
-                }
-                if g.key == Group::Converted.key() {
-                    out.push((Some(key.clone()), Detail::Note(CONVERTED_FROM_WHY.into())));
                 }
                 if (g.key == Group::New.key() || g.key == Group::Converted.key())
                     && let Some(d) = &lines_here
@@ -607,14 +604,16 @@ fn project_figure(cell: &Cell) -> Value {
     }
 }
 
-fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> Result<Vec<Project>, String> {
+fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> Vec<Project> {
     let page = match views::series::log_window(beside, &LOG, hour) {
-        views::series::LogWindow::None => return Ok(Vec::new()),
-        views::series::LogWindow::Without(why) => return Err(why.to_string()),
+        views::series::LogWindow::None => return Vec::new(),
+        views::series::LogWindow::Without(why) => {
+            widget_data::missing::met_as(PROJECTS, why.as_str(), None, Some(hour));
+            return Vec::new();
+        }
         views::series::LogWindow::Page(page) => page,
     };
-    Ok(page
-        .rows
+    page.rows
         .iter()
         .map(|row| &row.occurrence)
         .filter(|o| matches!(o.cells.get(log::COUNTRY), Some(Cell::Int(at)) if u64::try_from(*at) == Ok(slot)))
@@ -651,14 +650,10 @@ fn projects(beside: &Beside<'_>, slot: u64, hour: i32) -> Result<Vec<Project>, S
                 ],
             }
         })
-        .collect())
+        .collect()
 }
 
-fn projects_detail(listed: &Result<Vec<Project>, String>, building: &str, repairs: bool) -> Option<Detail> {
-    let listed = match listed {
-        Ok(rows) => rows,
-        Err(why) => return Some(Detail::Note(why.as_str().into())),
-    };
+fn projects_detail(listed: &[Project], building: &str, repairs: bool) -> Option<Detail> {
     let mut projects: Vec<_> = listed.iter()
         .filter(|p| p.building.as_deref() == Some(building))
         .filter_map(|p| {
@@ -669,7 +664,6 @@ fn projects_detail(listed: &Result<Vec<Project>, String>, building: &str, repair
     if projects.is_empty() {
         return None;
     }
-    // A long queue of recent, unfunded repairs can otherwise fill the entire view.
     projects.sort_by_key(|(p, amount)| std::cmp::Reverse((amount.measured(), p.started, p.id)));
     let mut rows: Vec<_> = projects.into_iter().map(|(p, amount)| {
         let mut cells = p.cells.clone();
@@ -744,8 +738,6 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     Ok((out, slot))
 }
 
-// Construction spending includes project-specific modifiers. Replace its allocated
-// capacity once, so every view and drill uses the same IC as the project ledger.
 fn construction_ic(parts: &mut Parts, options: &Options, beside: &Beside<'_>) {
     let position = parts.parts.iter().position(|part| part.key == civilian_use::CONSTRUCTION);
     let spending = match beside.of(&CONSTRUCTION) {

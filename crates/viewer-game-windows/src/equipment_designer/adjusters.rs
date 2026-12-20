@@ -72,7 +72,6 @@ pub(super) fn sea(data: &EquipmentDesignData, frame: &DecodedFrame, layers: &Res
                 Err(why) => warnings.push(why),
             }
         }
-        // RefreshIcons uses the weighted total. A nonempty tie is positive.
         if other == 0 && has_modifier {
             other = 1;
         }
@@ -86,7 +85,6 @@ pub(super) fn sea(data: &EquipmentDesignData, frame: &DecodedFrame, layers: &Res
 }
 
 pub(super) fn mission_deltas(state: &super::VariantDesignState) -> BTreeMap<u32, BTreeMap<usize, i64>> {
-    // The mission values include the airframe's stats, before sub-unit bonuses.
     state.mission_stats.iter().filter(|group| group.mask != 0).map(|group| {
         let changes = group.stats.iter().map(|entry| {
             let index = entry.index as usize;
@@ -96,7 +94,6 @@ pub(super) fn mission_deltas(state: &super::VariantDesignState) -> BTreeMap<u32,
     }).collect()
 }
 
-// Stat groups in CDesignerAdjusterItem::RefreshIcons, in equipment stat order.
 fn air_badge(index: usize) -> Option<usize> {
     match index {
         62 | 46 | 11 | 67 | 68 | 65 | 69 => Some(0),

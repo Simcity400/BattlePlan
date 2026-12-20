@@ -760,12 +760,11 @@ fn owned_label(e: &EndLabel, slot: Key, plot: Plot, cx: &Ctx<'_>, out: &mut Out<
     }
 }
 
-// A shared reading still has one clickable flag, swatch or name per series.
 fn label_targets(model: &TimeChartModel, e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
     let st = &cx.styles.time_chart;
     let height = st.end_label_height;
     let step = if e.art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
-    let area = |x, w| Rect::from_size(x, -height * 0.5, w, height);
+    let area = |x, w| Rect::from_size(x, f32::midpoint(-height, 0.0), w, height);
     if e.with.is_empty() {
         out.area(ChartTarget::Label(e.key.clone()), area(0.0, label_x(e, cx).1));
         return;

@@ -81,7 +81,6 @@ pub struct Pair {
 pub enum Detail {
     Table(DetailTable),
     Pair(Pair),
-    Note(Arc<str>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

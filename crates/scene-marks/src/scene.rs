@@ -1150,7 +1150,6 @@ impl Scene {
         }
     }
 
-    /// Update a moving clip from the current build for drawing, picking and accessibility.
     pub fn set_clip_bounds(&mut self, clip: crate::ClipId, bounds: Rect) {
         let Some(index) = clip.id.checked_sub(1) else { return };
         let Some(rect) = self.clips[..self.live_clips].get_mut(index as usize) else { return };

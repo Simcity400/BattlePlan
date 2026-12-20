@@ -5,7 +5,6 @@ use viewer_window_host::SharedInterface;
 use super::edit::Picture;
 
 pub(super) fn automatic(content: &IconContent, hour: &IconHour, variant: &VariantDefinitionRow, key: &str) -> Result<Option<Icon>, String> {
-    // A single dot is the game's request for a match from the creator's equipment pool.
     let matched = VariantDefinitionRow { icon_kind: 1, icon: b".".to_vec(), ..variant.clone() };
     super::variant_icon(content, hour, &matched, key)
 }

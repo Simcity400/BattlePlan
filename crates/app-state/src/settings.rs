@@ -626,7 +626,6 @@ pub struct WindowViews {
     pub designs: Vec<CustomDesign>,
 }
 
-/// A local edit recipe, always evaluated against its original recorded frame.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomDesign {
     pub recording: String,

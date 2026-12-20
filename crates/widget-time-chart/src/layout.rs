@@ -1460,8 +1460,6 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     };
     let target = positive((axis.lo as f32, axis.hi as f32));
     let as32 = |d: Option<(f64, f64)>| d.map_or(target, |(a, b)| positive((scale.y(a as f32), scale.y(b as f32))));
-    // An annual total and one year's monthly readings have different scales.
-    // Keep the axis follower during playback within a level, never across it.
     let key = match columns {
         months::Columns::Year(year) => AxisKey(stacked.domain().0.child(year)),
         _ => stacked.domain(),

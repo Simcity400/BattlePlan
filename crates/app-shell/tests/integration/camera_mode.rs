@@ -169,7 +169,6 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         full_screen,
         agent: None,
     };
-    // These interactions exercise the direct toolbar, including Fly overlays and audio.
     chrome.run(&shown, events, [1500, 800], 1.0, 1.0, 1.0 / 60.0, true)
 }
 

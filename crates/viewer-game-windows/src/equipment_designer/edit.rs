@@ -177,10 +177,8 @@ fn chain_root<'a>(database: &'a Database, module: &'a str) -> &'a str {
 pub(super) fn upgrade_modules(data: &super::EquipmentDesignData, inputs: &super::EditInputs<'_>) -> Result<Option<String>, String> {
     let links = super::country_links(inputs.frame, inputs.definition.creator_link)?;
     let Some(row) = super::recorded_modules(inputs.frame, &links)? else {
-        return Err("The country's latest modules were not recorded at this hour".to_owned());
+        return Err("No module list for this country at this hour".to_owned());
     };
-    // RefreshModulesAndDerivedState takes the first descendant in the country's
-    // ordered newest list. Siblings in the same equipment line are not upgrades.
     let mut upgrades = BTreeMap::new();
     for &token in &row.newest {
         let name = super::spell(inputs.lexical, token).ok_or_else(|| format!("Unknown module token {token}"))?.to_ascii_lowercase();

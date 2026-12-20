@@ -4916,7 +4916,6 @@ pub fn draw(
     drawn
 }
 
-/// Draw a window-owned texture with the same shader as a regular GUI sprite.
 pub fn draw_image(
     texture: usize,
     rect: Rect,
