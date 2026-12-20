@@ -1034,9 +1034,10 @@ mod tests {
             supply_deficit_extra: Recorded::NotRecorded,
         };
         assert_eq!(legacy.supply_summary(), Recorded::Value(Some(legacy_summary)));
-        let mut legacy_wire = Vec::new();
-        let skipped = legacy.encode_recorded_fields(&mut legacy_wire).unwrap();
+        let skipped = legacy.not_recorded_fields();
         assert_eq!(skipped, 0b111100);
+        let mut legacy_wire = Vec::new();
+        legacy.visit_wire_masked(!skipped, &mut |_, field| field.encode(&mut legacy_wire)).unwrap();
         let mut decoder = Decoder::new(&legacy_wire);
         decoder.recorded_fields = 2;
         let decoded = AirGroundCrewRow::decode_fields(legacy.key(), &mut decoder).unwrap();
