@@ -169,7 +169,6 @@ struct Held<T> {
     army: usize,
     certificate: (u64, u64),
     value: T,
-    current: bool,
 }
 #[inline]
 fn identity_with(vtables: Vtables, seed: &DivisionSeed) -> Result<(), &'static str> {
@@ -197,26 +196,10 @@ pub struct Store<T = i64> {
     held_sorted: bool,
     unique: bool,
     shift: isize,
-    daily: bool,
 }
 impl<T: Clone> Store<T> {
     pub fn is_empty(&self) -> bool {
         self.held.is_empty()
-    }
-    pub fn daily(&mut self, refresh: bool) {
-        self.daily = true;
-        if refresh {
-            self.forget();
-        }
-    }
-    fn matches(&self, held: &Held<T>, certificate: (u64, u64)) -> bool {
-        held.certificate == certificate || self.daily && held.certificate.0 == certificate.0
-    }
-    pub fn current(&self, seed: &DivisionSeed) -> Option<T> {
-        self.next
-            .last()
-            .filter(|held| held.division == seed.division && held.army == seed.pointer && held.current)
-            .map(|held| held.value.clone())
     }
     pub fn begin(&mut self, count: usize) -> Result<(), &'static str> {
         self.next.clear();
@@ -261,16 +244,12 @@ impl<T: Clone> Store<T> {
         let at = self.locate(seed.division)?;
         let held = at
             .map(|at| &self.held[at])
-            .filter(|held| held.army == seed.pointer && self.matches(held, certificate));
-        let (value, current, certificate) = match held {
-            Some(held) => (
-                held.value.clone(),
-                held.current && held.certificate == certificate,
-                held.certificate,
-            ),
-            None => (read()?, true, certificate),
+            .filter(|held| held.army == seed.pointer && held.certificate == certificate);
+        let value = match held {
+            Some(held) => held.value.clone(),
+            None => read()?,
         };
-        self.push(seed, certificate, value.clone(), current)?;
+        self.push(seed, certificate, value.clone())?;
         Ok(value)
     }
 
@@ -325,7 +304,6 @@ impl<T: Clone> Store<T> {
         seed: &DivisionSeed,
         certificate: (u64, u64),
         value: T,
-        current: bool,
     ) -> Result<(), &'static str> {
         if self.next.len() == self.next.capacity() {
             return Err("division experience cache capacity exhausted");
@@ -335,7 +313,6 @@ impl<T: Clone> Store<T> {
             army: seed.pointer,
             certificate,
             value,
-            current,
         });
         Ok(())
     }
@@ -348,12 +325,7 @@ impl<T: Clone> Store<T> {
     ) -> Option<(usize, (u64, u64))> {
         let at = self.locate(seed.division).ok()??;
         let held = &self.held[at];
-        let quiet = if self.daily {
-            taken.epoch() == Some(held.certificate.0)
-        } else {
-            taken.quiet(receiver, held.certificate.0)
-        };
-        let quiet = held.army == seed.pointer && quiet;
+        let quiet = held.army == seed.pointer && taken.quiet(receiver, held.certificate.0);
         quiet.then_some((at, held.certificate))
     }
 
@@ -362,11 +334,10 @@ impl<T: Clone> Store<T> {
         vtables: Vtables,
         seed: &DivisionSeed,
         at: usize,
-        touched: bool,
     ) -> Result<T, &'static str> {
         identity_with(vtables, seed)?;
         let held = self.held[at].clone();
-        self.push(seed, held.certificate, held.value.clone(), held.current && !touched)?;
+        self.push(seed, held.certificate, held.value.clone())?;
         Ok(held.value)
     }
 
@@ -514,16 +485,11 @@ impl<T: Clone> Store<T> {
         order: &mut Order,
         hint: Option<usize>,
     ) -> Option<((u64, u64), T)> {
-        let epoch = taken.epoch()?;
         let held = self
             .prefetch_held_at_hint(index, seed.division, order, hint)
             .filter(|held| held.army == seed.pointer)?;
-        let quiet = if held.current {
-            taken.quiet(receiver, held.certificate.0)
-        } else {
-            self.daily && epoch == held.certificate.0
-        };
-        quiet.then(|| (held.certificate, held.value.clone()))
+        taken.quiet(receiver, held.certificate.0)
+            .then(|| (held.certificate, held.value.clone()))
     }
 
     #[inline]
@@ -538,12 +504,7 @@ impl<T: Clone> Store<T> {
         let held = self
             .prefetch_held_at_hint(index, seed.division, order, hint)
             .filter(|held| held.army == seed.pointer)?;
-        let quiet = if held.current {
-            held.certificate.0 == epoch
-        } else {
-            self.daily && epoch == held.certificate.0
-        };
-        quiet.then(|| (held.certificate, held.value.clone()))
+        (held.certificate.0 == epoch).then(|| (held.certificate, held.value.clone()))
     }
 
 
@@ -565,7 +526,7 @@ impl<T: Clone> Store<T> {
         let certificate = certificate?;
         if let Some(held) = self
             .prefetch_held_at_hint(index, seed.division, order, hint)
-            .filter(|held| held.army == seed.pointer && self.matches(held, certificate))
+            .filter(|held| held.army == seed.pointer && held.certificate == certificate)
         {
             return Some(Ok(held.value.clone()));
         }
@@ -742,24 +703,20 @@ mod tests {
     }
 
     #[test]
-    fn daily_scalars_keep_the_sample_but_never_certify_stale_exercise_xp() {
+    fn changed_experience_is_read_again_after_writes_replacement_and_lost_samples() {
         let mut store = Store::<i64>::default();
         let original = seed(1, 0x1000);
-        store.daily(true);
         store.begin(1).unwrap();
         assert_eq!(
             store.observe_with(0, &original, Some((1, 1)), || Ok(-7)),
             Ok(-7)
         );
-        assert_eq!(store.current(&original), Some(-7));
         store.finish(true);
-        store.daily(false);
         store.begin(2).unwrap();
         assert_eq!(
-            store.observe_with(0, &original, Some((1, 2)), || panic!("daily carry read")),
-            Ok(-7)
+            store.observe_with(0, &original, Some((1, 2)), || Ok(17)),
+            Ok(17)
         );
-        assert_eq!(store.current(&original), None);
         let born = seed(2, 0x2000);
         assert_eq!(
             store.observe_with(0, &born, Some((1, 2)), || Ok(19)),
@@ -772,13 +729,12 @@ mod tests {
             Ok(21)
         );
         store.finish(true);
-        store.daily(true);
+        store.forget();
         store.begin(1).unwrap();
         assert_eq!(
             store.observe_with(0, &original, Some((1, 2)), || Ok(23)),
             Ok(23)
         );
-        assert_eq!(store.current(&original), Some(23));
         store.finish(false);
         store.begin(1).unwrap();
         assert_eq!(

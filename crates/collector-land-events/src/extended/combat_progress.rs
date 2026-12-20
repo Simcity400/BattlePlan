@@ -2,58 +2,16 @@ use collector_primitives::table_capture::{Arena, CaptureRows, grow_vec};
 use collector_projection::table_conversion::table_iter;
 use engine_native_memory::{Memory, walk::Outcome};
 use engine_native::cland_combat;
-use replay_data::{
-    rows::LandCombatProgressRow, rows::LandEquipmentLoss, rows::TableId, rows::tables,
+use replay_data::rows::{
+    CombatLogObserverRow, LandCombatProgressRow, LandEquipmentLoss, TableId, tables,
 };
 use replay_frame::frame::TableView;
 use std::{mem::size_of, sync::Mutex};
 
-#[derive(Default)]
-struct DailyObservers {
-    rows: Vec<replay_data::rows::CombatLogObserverRow>,
-    sorted: Vec<u32>,
-    charge: collector_primitives::raw_memory::Charge,
-}
-
-impl DailyObservers {
-    fn clear(&mut self) {
-        self.rows.clear();
-        self.sorted.clear();
-    }
-
-    fn find(
-        &self,
-        row: &replay_data::rows::CombatLogObserverRow,
-        next: &std::cell::Cell<usize>,
-    ) -> Option<&replay_data::rows::CombatLogObserverRow> {
-        let key = row.semantic_key();
-        let at = Some(next.get())
-            .filter(|&at| {
-                self.rows
-                    .get(at)
-                    .is_some_and(|held| held.semantic_key() == key)
-            })
-            .or_else(|| {
-                let position = self
-                    .sorted
-                    .binary_search_by_key(&key, |&at| self.rows[at as usize].semantic_key())
-                    .ok()?;
-                Some(self.sorted[position] as usize)
-            })?;
-        next.set(at + 1);
-        Some(&self.rows[at])
-    }
-}
-static DAILY_OBSERVERS: Mutex<Option<DailyObservers>> = Mutex::new(None);
-
 #[cfg(test)]
 pub(crate) fn test_globals() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
-    let guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    *DAILY_OBSERVERS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-    guard
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 pub const N: usize = 2;
@@ -99,18 +57,15 @@ pub struct Captured {
     identities: Vec<[u8; 16]>,
     len: usize,
     failure: Option<&'static str>,
-    observers: Vec<replay_data::rows::CombatLogObserverRow>,
+    observers: Vec<CombatLogObserverRow>,
     observer_failure: Option<&'static str>,
-    observer_scratch: std::sync::Mutex<collector_combat_log::observer_projection::Scratch>,
-    daily_refresh: bool,
-    daily_previous: Option<DailyObservers>,
-    observer_cursor: usize,
+    observer_scratch: Mutex<collector_combat_log::observer_projection::Scratch>,
 }
 
 impl collector_extended_support::map_visitors::CombatProgress for Captured {
     #[inline]
-    unsafe fn begin(&mut self) {
-        unsafe { Captured::begin(self) }
+    fn begin(&mut self) {
+        self.reset();
     }
     #[inline]
     fn visit(&mut self, memory: &impl Memory, base: usize, source: cland_combat::Source) {
@@ -139,9 +94,6 @@ impl Captured {
             observers: Vec::new(),
             observer_failure: None,
             observer_scratch: Default::default(),
-            daily_refresh: true,
-            daily_previous: None,
-            observer_cursor: 0,
         }
     }
     pub fn reset(&mut self) {
@@ -159,7 +111,7 @@ impl Captured {
                 * size_of::<[engine_land_inputs::cstats_observer::LossSpan; 2]>()
             + self.pointers.capacity() * size_of::<usize>()
             + self.identities.capacity() * 16
-            + self.observers.capacity() * size_of::<replay_data::rows::CombatLogObserverRow>()
+            + self.observers.capacity() * size_of::<CombatLogObserverRow>()
             + self
                 .observer_scratch
                 .lock()
@@ -173,45 +125,6 @@ impl Captured {
         self.equipment.grow(&mut capacity.variants);
         grow_vec(&mut self.pointers, capacity.variants);
         grow_vec(&mut self.identities, capacity.variants);
-    }
-    /// # Safety
-    /// Only the admitted hour's combat capture setup (or an isolated fixture holding
-    /// `test_globals()`) may clear the process-wide daily observer baseline for a refresh hour.
-    pub unsafe fn prepare_hour(&mut self, hour: i32, force_full: bool) {
-        self.daily_refresh = force_full
-            || replay_data::cadence::Cadence::Daily(replay_data::cadence::COMBAT_LOG_NUMERIC_SLOT)
-                .is_refresh(hour);
-        if self.daily_refresh
-            && let Some(previous) = DAILY_OBSERVERS
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_mut()
-        {
-            previous.clear();
-        }
-    }
-
-    /// # Safety
-    /// Only the admitted hour's sole combat capture (or an isolated fixture holding
-    /// `test_globals()`) may take the process-wide daily observer baseline loan; pair with
-    /// [`Self::finish`] to return it.
-    pub unsafe fn begin(&mut self) {
-        let previous = DAILY_OBSERVERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        self.daily_previous = previous;
-        self.observer_cursor = 0;
-        if self.daily_refresh
-            && let Some(previous) = &mut self.daily_previous
-        {
-            previous.clear();
-        }
-        self.equipment.reset();
-        self.len = 0;
-        self.failure = None;
-        self.observers.clear();
-        self.observer_failure = None;
     }
     pub fn visit(&mut self, memory: &impl Memory, base: usize, source: cland_combat::Source) {
         let _reads = collector_memory::read_accounting::table(TABLES[0]);
@@ -285,20 +198,8 @@ impl Captured {
         self.rows.rows[self.len] = source.id;
         self.len += 1;
         if self.observer_failure.is_none() {
-            let cursor = std::cell::Cell::new(self.observer_cursor);
             for (side, pointer) in source.sides.into_iter().enumerate() {
                 let mut storage = Ok(());
-                use replay_data::rows::{CombatLogObserverKind as K, CombatLogObserverRow};
-                let previous = self.daily_previous.as_ref();
-                let mut parent_held = false;
-                let lookup = |row: &CombatLogObserverRow| {
-                    previous
-                        .and_then(|held| held.find(row, &cursor))
-                        .filter(|held| {
-                            (held.identity, held.identity_2, held.identity_3)
-                                == (row.identity, row.identity_2, row.identity_3)
-                        })
-                };
                 let mut put = |fact: engine_land_inputs::combat_log_events::Fact| {
                     if storage.is_err() {
                         return;
@@ -306,30 +207,14 @@ impl Captured {
                     storage = engine_allocation::reserve_push_batch(&mut self.observers, 1)
                         .map_err(|_| "combat log observer arena allocation failed");
                     if storage.is_ok() {
-                        match CombatLogObserverRow::from_fact(
+                        storage = CombatLogObserverRow::from_fact(
                             source.id,
                             side == 0,
                             fact.kind as u8,
                             fact.item,
                             fact.values,
-                        ) {
-                            Ok(mut row) => {
-                                if row.kind == K::Activity as u8 {
-                                    parent_held = lookup(&row).is_some();
-                                }
-                                let child = row.kind == K::ActivityEquipment as u8
-                                    || row.kind == K::ActivityDamage as u8;
-                                if !self.daily_refresh
-                                    && (!child || parent_held)
-                                    && let Some(held) = lookup(&row)
-                                {
-                                    row.a = held.a;
-                                    row.b = held.b;
-                                }
-                                self.observers.push(row)
-                            }
-                            Err(reason) => storage = Err(reason),
-                        }
+                        )
+                        .map(|row| self.observers.push(row));
                     }
                 };
                 let read = engine_land_inputs::combat_log_events::observer(
@@ -340,13 +225,11 @@ impl Captured {
                     break;
                 }
             }
-            self.observer_cursor = cursor.get();
         }
     }
     /// # Safety
     /// Only the admitted hour's sole combat capture (or an isolated fixture holding
-    /// `test_globals()`) may publish the updated daily observer baseline and report observer sizing
-    /// demand while observer storage remains live.
+    /// `test_globals()`) may report sizing demand while history-event storage remains live.
     pub unsafe fn finish(&mut self, parent: Outcome) {
         crate::land_events::observe_observer_rows(self.observers.len());
         // SAFETY: Caller guarantees admitted combat capture while history-event storage is live.
@@ -372,38 +255,6 @@ impl Captured {
             },
             _ => Outcome::Rows { len: self.len },
         };
-        self.remember_daily();
-    }
-    fn remember_daily(&mut self) {
-        let mut next = self.daily_previous.take().unwrap_or_default();
-        next.clear();
-        let complete =
-            self.observer_failure.is_none() && matches!(self.rows.outcome, Outcome::Rows { .. });
-        let stored = complete
-            && u32::try_from(self.observers.len()).is_ok()
-            && engine_allocation::advisory(|| {
-                engine_allocation::reserve(&mut next.rows, self.observers.len())?;
-                engine_allocation::reserve(&mut next.sorted, self.observers.len())
-            })
-            .is_ok();
-        let next = if stored {
-            next.rows.extend(self.observers.iter().cloned());
-            let DailyObservers { rows, sorted, .. } = &mut next;
-            sorted.extend(0..rows.len() as u32);
-            sorted.sort_unstable_by_key(|&at| rows[at as usize].semantic_key());
-            let unique = !sorted.windows(2).any(|pair| {
-                rows[pair[0] as usize].semantic_key() == rows[pair[1] as usize].semantic_key()
-            });
-            next.charge.set(collector_primitives::raw_memory::Capacity {
-                auxiliary_vectors: collector_primitives::raw_memory::vector_bytes(&next.rows)
-                    + collector_primitives::raw_memory::vector_bytes(&next.sorted),
-                ..Default::default()
-            });
-            unique.then_some(next)
-        } else {
-            None
-        };
-        *DAILY_OBSERVERS.lock().unwrap_or_else(|e| e.into_inner()) = next;
     }
 
     pub fn outcomes(&self) -> [Outcome; N] {
@@ -449,7 +300,7 @@ impl Captured {
     }
     fn tables_with_baseline(
         &self,
-        previous: &[replay_data::rows::CombatLogObserverRow],
+        previous: &[CombatLogObserverRow],
     ) -> [TableView; N] {
         [
             table_iter::<tables::LandCombatProgress, _>(

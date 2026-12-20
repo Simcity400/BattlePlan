@@ -6,8 +6,9 @@ mod carry_tests;
 pub mod census;
 #[cfg(test)]
 mod census_tests;
-mod daily_experience;
 mod leader_carry;
+#[cfg(test)]
+mod leader_experience_tests;
 mod leaders;
 #[cfg(test)]
 mod leaders_tests;
@@ -210,26 +211,27 @@ pub const SHADOW_TABLES: [TableId; 4] = [
 mod shadow;
 pub use shadow::*;
 
+struct LeaderScope {
+    world: Option<(usize, usize)>,
+    generation: u64,
+}
+
+fn leader_scope() -> std::sync::MutexGuard<'static, LeaderScope> {
+    static SCOPE: std::sync::Mutex<LeaderScope> = std::sync::Mutex::new(LeaderScope {
+        world: None,
+        generation: 0,
+    });
+    SCOPE.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Captured {
     pub fn character_activity(&self) -> [bool; N] {
         self.active
     }
 
-    pub fn prepare_hour(&mut self, hour: i32, force_full: bool) {
+    pub fn prepare_hour(&mut self, force_full: bool) {
         if force_full {
-            daily_experience::STORE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .forget();
-        } else if replay_data::cadence::Cadence::Daily(
-            replay_data::cadence::COMMANDER_PROGRESS_SLOT,
-        )
-        .is_refresh(hour)
-        {
-            daily_experience::STORE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear_daily();
+            leader_scope().world = None;
         }
     }
 
@@ -2076,37 +2078,7 @@ pub fn copy_characters(
     job: &mut CharactersJob,
     roles: Roles<&census::RoleCensus>,
 ) -> CharactersCopyReport {
-    let mut daily = ctx.active[3].then(|| {
-        daily_experience::STORE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-    });
-    if let Some(held) = daily.as_mut() {
-        held.begin((ctx.base, ctx.game_state), ctx.force_full, ctx.active[5]);
-        if ctx.force_full || job.experience.reset_generation != held.reset_generation {
-            job.unit_carry.forget();
-            job.log.invalidate_read_plan();
-        }
-        job.experience.forget();
-        std::mem::swap(&mut job.experience, &mut **held);
-    }
-    let report = copy_characters_inner(memory, ctx, job, roles);
-    if let Some(held) = daily.as_mut() {
-        if job.log.planned_capture_succeeded() {
-            job.experience.observe_prepared(&job.log);
-        }
-        job.experience.finish(report.raw_ok && !job.log.fault[3]);
-        std::mem::swap(&mut job.experience, &mut **held);
-        job.experience.generation = held.generation;
-        job.experience.reset_generation = held.reset_generation;
-    }
-    job.update_census_charge();
-    job.appended_charge
-        .set(collector_primitives::raw_memory::Capacity {
-            auxiliary_vectors: collector_primitives::raw_memory::vector_bytes(&job.appended_roles),
-            ..Default::default()
-        });
-    report
+    copy_characters_inner(memory, ctx, job, roles, 1, None)
 }
 
 pub use advisors::{AdvisorDefShard, AdvisorModShard};
@@ -2126,60 +2098,7 @@ pub fn copy_characters_part0_parallel(
     if lanes <= 1 || job.part != 0 || !roster_part(ctx.active) {
         return copy_characters(memory, ctx, job, roles);
     }
-    let mut daily = ctx.active[3].then(|| {
-        daily_experience::STORE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-    });
-    if let Some(held) = daily.as_mut() {
-        held.begin((ctx.base, ctx.game_state), ctx.force_full, ctx.active[5]);
-        if ctx.force_full || job.experience.reset_generation != held.reset_generation {
-            job.unit_carry.forget();
-            job.log.invalidate_read_plan();
-        }
-        job.experience.forget();
-        std::mem::swap(&mut job.experience, &mut **held);
-    }
-    let started = qpc();
-    let roster_token = job.roster.token();
-    quiet::capture_parallel(
-        memory,
-        ctx,
-        job,
-        matches!(roles, Roles::Gather),
-        roster_token,
-        lanes,
-        run_shards,
-    );
-    if !job.leader_cached
-        && let Some(cache) = job.leader_cache.as_mut()
-    {
-        cache.forget();
-    }
-    let plan_failed = job.requires_no_retry();
-    let mut copy_ticks = [0; N];
-    copy_ticks[anchor(ctx.active)] = elapsed(started);
-    let report = CharactersCopyReport {
-        raw_ok: !job.overflowed() && !plan_failed,
-        plan_failed,
-        copy_ticks,
-    };
-    if let Some(held) = daily.as_mut() {
-        if job.log.planned_capture_succeeded() {
-            job.experience.observe_prepared(&job.log);
-        }
-        job.experience.finish(report.raw_ok && !job.log.fault[3]);
-        std::mem::swap(&mut job.experience, &mut **held);
-        job.experience.generation = held.generation;
-        job.experience.reset_generation = held.reset_generation;
-    }
-    job.update_census_charge();
-    job.appended_charge
-        .set(collector_primitives::raw_memory::Capacity {
-            auxiliary_vectors: collector_primitives::raw_memory::vector_bytes(&job.appended_roles),
-            ..Default::default()
-        });
-    report
+    copy_characters_inner(memory, ctx, job, roles, lanes, Some(run_shards))
 }
 
 pub fn copy_characters_parallel(
@@ -2254,6 +2173,10 @@ fn copy_characters_inner(
     ctx: CharactersCopyContext,
     job: &mut CharactersJob,
     roles: Roles<&census::RoleCensus>,
+    lanes: usize,
+    run_shards: Option<
+        &mut dyn FnMut(Vec<RoleCensusShard>, &mut dyn FnMut()) -> Option<Vec<RoleCensusShard>>,
+    >,
 ) -> CharactersCopyReport {
     if !ctx.active.iter().any(|&active| active) {
         job.clear();
@@ -2261,6 +2184,17 @@ fn copy_characters_inner(
             raw_ok: true,
             ..Default::default()
         };
+    }
+    let world = (ctx.base, ctx.game_state);
+    let mut leaders = ctx.active[3].then(leader_scope);
+    if let Some(scope) = leaders.as_mut() {
+        if scope.world.take() != Some(world) || ctx.force_full {
+            scope.generation = scope.generation.wrapping_add(1);
+        }
+        if job.leader_generation != scope.generation {
+            job.unit_carry.forget();
+            job.log.invalidate_read_plan();
+        }
     }
     let started = qpc();
     let roster_token = if job.part == 0 {
@@ -2313,6 +2247,8 @@ fn copy_characters_inner(
             job,
             matches!(roles, Roles::Gather),
             roster_token,
+            lanes,
+            run_shards,
         );
     } else {
         copy_pass(memory, ctx, job, None);
@@ -2328,8 +2264,22 @@ fn copy_characters_inner(
     let plan_failed = job.requires_no_retry();
     let mut copy_ticks = [0; N];
     copy_ticks[anchor(ctx.active)] = elapsed(started);
+    let raw_ok = !job.overflowed() && !plan_failed;
+    if let Some(scope) = leaders.as_mut()
+        && raw_ok
+        && !job.log.fault[3]
+    {
+        scope.world = Some(world);
+        job.leader_generation = scope.generation;
+    }
+    job.update_census_charge();
+    job.appended_charge
+        .set(collector_primitives::raw_memory::Capacity {
+            auxiliary_vectors: collector_primitives::raw_memory::vector_bytes(&job.appended_roles),
+            ..Default::default()
+        });
     CharactersCopyReport {
-        raw_ok: !job.overflowed() && !plan_failed,
+        raw_ok,
         plan_failed,
         copy_ticks,
     }
@@ -2848,10 +2798,7 @@ pub fn test_globals() -> std::sync::MutexGuard<'static, ()> {
     census::forget_live();
     demand::forget_live();
     advisors::forget_live();
-    daily_experience::STORE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .forget();
+    leader_scope().world = None;
     guard
 }
 

@@ -381,10 +381,6 @@ fn header(memory: &impl Memory, base: usize, pointer: usize) -> Result<(u32, boo
     }
 }
 
-#[cfg(not(test))]
-static DEF_CACHE: std::sync::RwLock<(usize, Vec<(usize, Pool)>)> =
-    std::sync::RwLock::new((0, Vec::new()));
-
 fn pool_identity(
     memory: &impl Memory,
     base: usize,
@@ -409,14 +405,6 @@ fn pool_identity(
         }
     };
     if let Some(&(_, cached)) = defs.iter().find(|&&(ptr, _)| ptr == pointer) {
-        return cached;
-    }
-    #[cfg(not(test))]
-    if let Ok(global) = DEF_CACHE.read()
-        && global.0 == base
-        && let Some(&(_, cached)) = global.1.iter().find(|&&(ptr, _)| ptr == pointer)
-    {
-        let _ = defs.try_reserve(1).map(|()| defs.push((pointer, cached)));
         return cached;
     }
     let identity = (|| {
@@ -467,24 +455,8 @@ fn pool_identity(
             transport: None,
         },
     };
-    if defs.len() < 256 && defs.try_reserve(1).is_ok() {
+    if defs.try_reserve(1).is_ok() {
         defs.push((pointer, resolved));
-    }
-    #[cfg(not(test))]
-    if resolved.index.is_some()
-        && resolved.transport.is_some()
-        && let Ok(mut global) = DEF_CACHE.write()
-    {
-        if global.0 != base {
-            global.0 = base;
-            global.1.clear();
-        }
-        if global.1.len() < 256
-            && !global.1.iter().any(|&(ptr, _)| ptr == pointer)
-            && global.1.try_reserve(1).is_ok()
-        {
-            global.1.push((pointer, resolved));
-        }
     }
     resolved
 }

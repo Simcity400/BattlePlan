@@ -2513,7 +2513,7 @@ impl Captured {
                 rows,
                 outcome,
                 &self.attack.held_maxima,
-                &self.attack.exercise_experience,
+                &self.attack.experience,
                 &staged,
             );
             let native_finished = qpc();
@@ -2599,7 +2599,7 @@ impl Captured {
             rows,
             outcome,
             &self.attack.held_maxima,
-            &self.attack.exercise_experience,
+            &self.attack.experience,
         );
         self.phase_ticks[5] = qpc().saturating_sub(certified).max(0) as u64;
         if ordered_sources {

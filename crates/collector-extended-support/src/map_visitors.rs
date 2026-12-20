@@ -9,15 +9,10 @@ pub trait ShipSources {
 }
 
 pub trait CombatProgress {
-    /// # Safety
-    /// Only the admitted hour's sole combat capture (or an isolated fixture holding
-    /// `test_globals()`) may take the process-wide daily observer baseline loan; pair with
-    /// [`Self::finish`] to return it.
-    unsafe fn begin(&mut self);
+    fn begin(&mut self);
     fn visit(&mut self, memory: &impl Memory, base: usize, source: cland_combat::Source);
     /// # Safety
-    /// Only the admitted hour's sole combat capture (or an isolated fixture holding
-    /// `test_globals()`) may publish the updated daily observer baseline and report observer sizing
-    /// demand while observer storage remains live.
+    /// Only the admitted hour's combat capture or an isolated fixture may report sizing demand.
+    /// Keep history-event storage live until the call returns.
     unsafe fn finish(&mut self, parent: Outcome);
 }

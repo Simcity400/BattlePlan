@@ -2,7 +2,6 @@
 use crate::rows::TableId;
 
 pub const COMMANDER_PROGRESS_SLOT: u32 = 12;
-pub const COMBAT_LOG_NUMERIC_SLOT: u32 = 6;
 pub const DIVISION_STATUS_DAILY_SLOT: u32 = 18;
 
 pub const STAGGER_PERIOD: i32 = 24;
