@@ -4,7 +4,8 @@ use replay_data::{rows::LandCombatSideRow, rows::TableId, rows::tables};
 use replay_frame::frame::DecodedFrame;
 use std::{collections::BTreeMap, io};
 
-pub use game_land::combat_progress::{SCALE as FIXED, land_progress};
+pub use combat_readers::land_progress;
+pub use game_base::fixed5::SCALE as FIXED;
 
 pub struct Progresses(BTreeMap<u64, Result<i64, u64>>);
 

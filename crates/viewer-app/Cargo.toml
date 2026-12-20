@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 engine-heap.workspace = true
 replay.workspace = true
+replay-combat.workspace = true
 viewer = { path = "../viewer", features = ["frame-log"] }
 viewer-chrome.workspace = true
 viewer-tooltip.workspace = true

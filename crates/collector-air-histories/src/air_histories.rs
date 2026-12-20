@@ -1726,12 +1726,19 @@ mod tests {
 
     #[test]
     fn the_window_sum_clamps_after_each_record() {
-        use replay_air_history::{WINDOW_SUM_LIMIT, window_sum};
+        use replay_combat::air::{WINDOW_SUM_LIMIT, window_sum};
 
         assert_eq!(window_sum([]), 0);
         assert_eq!(window_sum([3, -1]), 2);
         assert_eq!(window_sum([WINDOW_SUM_LIMIT, 5, -5]), WINDOW_SUM_LIMIT - 5);
         assert_eq!(window_sum([-WINDOW_SUM_LIMIT, -1]), -WINDOW_SUM_LIMIT);
+
+        let mut records = [[0; replay_data::rows::AIR_MENU_CHANNELS]; 3];
+        for (row, value) in records.iter_mut().zip([5, -5, WINDOW_SUM_LIMIT]) {
+            row[1] = value;
+        }
+        assert_eq!(replay_combat::air::channel_total(&records, 2, true, 1), WINDOW_SUM_LIMIT - 5);
+        assert_eq!(replay_combat::air::channel_total(&records, 2, false, 1), 0);
     }
 
     #[test]
@@ -1763,13 +1770,16 @@ mod tests {
             .filter(|row| !row.is_availability_witness() && !row.is_menu())
             .map(|row| {
                 (
-                    replay_air_history::summation_index(row, &rows).unwrap().unwrap(),
+                    replay_combat::air::summation_index(row, &rows).unwrap().unwrap(),
                     row.enemy_ships_sunk_raw,
                 )
             })
             .collect();
         chronological.sort_unstable();
         assert_eq!(chronological, [(0, 4), (1, 5), (2, 1), (3, 2)]);
+        assert_eq!(replay_combat::air::patrol_totals(&rows).unwrap()[&(1, 7)], (12, 4));
+        let scenarios = replay_combat::air::scenario_history(&rows, 1).unwrap().unwrap();
+        assert_eq!(scenarios[&7], Ok([0, 0, 4, 0, 0, 0, 0, 0]));
         assert!(rows.windows(2).all(|pair| pair[0].key() < pair[1].key()));
         assert_eq!(
             rows.iter()
@@ -1821,6 +1831,9 @@ mod tests {
         );
         assert_eq!(rows[2].enemy_ships_sunk_raw, 3);
         assert_eq!(rows[2].our_fighters_lost_raw, 4);
+        assert_eq!(replay_combat::air::patrol_totals(&rows).unwrap()[&(0, 7)], (4, 6));
+        let scenarios = replay_combat::air::scenario_history(&rows, 0).unwrap().unwrap();
+        assert_eq!(scenarios[&7], Err("first-window aircraft scenario channels unavailable"));
         assert_eq!(
             held.countries[0].histories[0].scenario_failures,
             [(1, native::SCENARIO_REFUSALS[6])]
@@ -1862,6 +1875,10 @@ mod tests {
         assert_eq!(rows[1].index, 1);
         assert!(rows[2].is_menu());
         assert_eq!(rows[3], AirNavalPatrolHistoryRow::availability_witness(1));
+        let history = |viewer| replay_combat::air::scenario_history(&rows, viewer).unwrap();
+        assert!(history(0).unwrap().is_empty());
+        assert_eq!(history(1).unwrap()[&7], Ok([10, 17, 0, 51, 58, 44, 24, 65]));
+        assert_eq!(history(2), Err("first-window aircraft scenario channels were not recorded"));
         held.countries[1].histories[0].advance(5).unwrap();
         assert_eq!(
             held.publish(&selection, &mut rows),

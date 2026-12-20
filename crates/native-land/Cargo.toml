@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-game-land.workspace = true
+combat-readers.workspace = true
 dataset.workspace = true
 game-model.workspace = true
 replay-data.workspace = true

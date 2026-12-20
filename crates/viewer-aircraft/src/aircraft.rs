@@ -18,7 +18,7 @@ use viewer_unit_reads::aircraft_model;
 use viewer_gpu::camera::Camera;
 use dashboard_tables::table_access::{TokenKeys, TokenNames};
 
-use replay_air_history::{summation_index, window_sum};
+use combat_readers::{PatrolTotals, ScenarioHistory, readers};
 mod launches;
 mod model_inputs;
 mod scenarios;
@@ -2308,7 +2308,7 @@ impl Groups {
 
 struct NavalPatrolSources {
     combats: BTreeMap<u32, Vec<(u32, u32)>>,
-    sums: BTreeMap<(u32, u32), (i64, i64)>,
+    sums: PatrolTotals,
 }
 
 impl NavalPatrolSources {
@@ -2343,27 +2343,7 @@ impl NavalPatrolSources {
                 rows.into_iter().map(|(_, combat)| combat).collect(),
             );
         }
-        let mut entries = BTreeMap::<(u32, u32), Vec<(u32, i64, i64)>>::new();
-        for row in histories {
-            if row.is_availability_witness() || row.is_menu() {
-                continue;
-            }
-            let Some(index) = summation_index(row, histories).map_err(invalid)? else {
-                continue;
-            };
-            entries.entry((row.country, row.region)).or_default().push((
-                index,
-                row.enemy_ships_sunk_raw,
-                row.our_fighters_lost_raw,
-            ));
-        }
-        let mut sums = BTreeMap::new();
-        for (key, mut rows) in entries {
-            rows.sort_unstable();
-            let sunk = window_sum(rows.iter().map(|row| row.1));
-            let lost = window_sum(rows.iter().map(|row| row.2));
-            sums.insert(key, (sunk, lost));
-        }
+        let sums = (readers().patrol_totals)(histories).map_err(invalid)?;
         Ok(Some(Self { combats, sums }))
     }
 
@@ -2543,78 +2523,11 @@ struct Batch<'a> {
     defender: Option<Actor>,
 }
 
-struct ScenarioHistory {
-    sums: BTreeMap<u32, [i64; 8]>,
-    unavailable: BTreeMap<u32, &'static str>,
-}
-
-impl ScenarioHistory {
-    fn read(frame: &DecodedFrame, viewer: u32) -> io::Result<Result<Self, &'static str>> {
-        let Available::Complete(histories) = rows::<tables::AirNavalPatrolHistories>(frame)? else {
-            return Ok(Err("first-window aircraft history census incomplete"));
-        };
-        let records: Vec<_> = histories
-            .iter()
-            .filter(|row| row.country == viewer)
-            .collect();
-        if !records.iter().any(|row| {
-            row.is_availability_witness()
-                && row.scenario_channels == replay_data::rows::Recorded::Value(Some([0; 7]))
-                && row.enemy_ships_sunk_raw == 0
-                && row.our_fighters_lost_raw == 0
-        }) {
-            return Ok(Err(
-                "first-window aircraft scenario channels were not recorded",
-            ));
-        }
-        let mut regions = BTreeMap::<u32, Vec<(u32, [i64; 8])>>::new();
-        let mut unavailable = BTreeMap::new();
-        for row in records {
-            if row.is_availability_witness() || row.is_menu() {
-                continue;
-            }
-            let Some(index) = summation_index(row, histories).map_err(invalid)? else {
-                continue;
-            };
-            let [a, b, c, d, e, f, g] = match row.scenario_channels {
-                replay_data::rows::Recorded::Value(Some(values)) => values,
-                replay_data::rows::Recorded::Value(None) => {
-                    unavailable
-                        .entry(row.region)
-                        .or_insert("first-window aircraft scenario channels unavailable");
-                    continue;
-                }
-                replay_data::rows::Recorded::NotRecorded => {
-                    unavailable
-                        .entry(row.region)
-                        .or_insert("first-window aircraft scenario channels were not recorded");
-                    continue;
-                }
-            };
-            regions
-                .entry(row.region)
-                .or_default()
-                .push((index, [a, b, row.our_fighters_lost_raw, c, d, e, f, g]));
-        }
-        let sums = regions
-            .into_iter()
-            .map(|(region, mut records)| {
-                records.sort_by_key(|record| record.0);
-                let sums = std::array::from_fn(|channel| {
-                    window_sum(records.iter().map(|record| record.1[channel]))
-                });
-                (region, sums)
-            })
-            .collect();
-        Ok(Ok(Self { sums, unavailable }))
-    }
-
-    fn region(&self, region: u32) -> Result<[i64; 8], &'static str> {
-        match self.unavailable.get(&region) {
-            Some(reason) => Err(*reason),
-            None => Ok(self.sums.get(&region).copied().unwrap_or([0; 8])),
-        }
-    }
+fn scenario_history(frame: &DecodedFrame, viewer: u32) -> io::Result<ScenarioHistory> {
+    let Available::Complete(histories) = rows::<tables::AirNavalPatrolHistories>(frame)? else {
+        return Ok(Err("first-window aircraft history census incomplete"));
+    };
+    (readers().scenario_history)(histories, viewer).map_err(invalid)
 }
 
 #[derive(Clone)]
@@ -3213,7 +3126,7 @@ impl AircraftPlan {
                 });
             }
         }
-        let history = ScenarioHistory::read(frame, ours)?;
+        let history = scenario_history(frame, ours)?;
         out.marks.admission = since(lap);
         out.marks.wings = regional
             .values()
@@ -3257,7 +3170,7 @@ impl AircraftPlan {
             let history = history
                 .as_ref()
                 .map_err(|reason| *reason)
-                .and_then(|history| history.region(region));
+                .and_then(|history| history.get(&region).copied().unwrap_or(Ok([0; 8])));
             let generated = scenarios::generate(
                 region,
                 groups,

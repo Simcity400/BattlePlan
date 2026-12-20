@@ -36,6 +36,7 @@ dashboard-base.workspace = true
 dashboard-widgets.workspace = true
 dev-dylib-app = { path = "../dev-dylib-app", optional = true }
 engine-heap.workspace = true
+replay-combat.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 viewer-chrome.workspace = true
 viewer-game-windows.workspace = true

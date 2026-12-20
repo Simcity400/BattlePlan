@@ -12,7 +12,7 @@ test = false
 bench = false
 
 [dependencies]
-replay-air-history.workspace = true
+combat-readers.workspace = true
 content-reader-defines.workspace = true
 content-reader-gui.workspace = true
 content-reader-key-names.workspace = true

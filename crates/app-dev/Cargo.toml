@@ -23,6 +23,7 @@ dashboard-contract.workspace = true
 dashboard-host.workspace = true
 dataset.workspace = true
 dev-dylib-app = { path = "../dev-dylib-app", optional = true }
+replay-combat.workspace = true
 scene-marks.workspace = true
 viewer-chrome.workspace = true
 viewer-game-windows.workspace = true

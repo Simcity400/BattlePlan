@@ -27,6 +27,8 @@ extern crate recorder_forms as _;
 #[cfg(feature = "link")]
 extern crate recording_identities as _;
 #[cfg(feature = "link")]
+extern crate replay_combat as _;
+#[cfg(feature = "link")]
 extern crate replay_files as _;
 #[cfg(feature = "link")]
 extern crate video_export as _;

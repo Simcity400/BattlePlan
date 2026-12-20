@@ -1,4 +1,4 @@
-pub const SCALE: i64 = 100_000;
+use game_base::fixed5::SCALE;
 
 pub fn attacker_progress(attacker: i64, defender: i64) -> i64 {
     let total = attacker.wrapping_add(defender);
@@ -11,7 +11,7 @@ pub fn attacker_progress(attacker: i64, defender: i64) -> i64 {
     (attacker.wrapping_mul(SCALE) / total).clamp(0, SCALE)
 }
 
-pub fn land_progress(attackers: &[u64], defenders: &[u64], organisation: impl Fn(u64) -> Option<i64>) -> Result<i64, u64> {
+pub fn land_progress(attackers: &[u64], defenders: &[u64], organisation: &dyn Fn(u64) -> Option<i64>) -> Result<i64, u64> {
     let sum = |members: &[u64]| -> Result<i64, u64> {
         members.iter().try_fold(0_i64, |total, &member| Ok(total.wrapping_add(organisation(member).ok_or(member)?)))
     };

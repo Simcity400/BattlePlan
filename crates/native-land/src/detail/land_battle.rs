@@ -17,7 +17,7 @@ use game_model::land_battle::{
     MEN_PARTIAL_REASON, MEN_UNREAD, NO_EQUIPMENT_READ, PROGRESS_NOT_RECORDED, ProgressRead, RESULT_NOT_RECORDED, RESULT_ONLY_MEN,
     TERRAIN_PROVINCE_MISSING, decode_equipment_entries, design_ic_fixed5, encode_equipment_entries, total_ic_fixed5,
 };
-use game_land::combat_progress::land_progress;
+use combat_readers::land_progress;
 use replay_data::rows::{DivisionManpowerContributor, LandBattleEndRow, LandEquipmentLoss, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Text, TextValue};

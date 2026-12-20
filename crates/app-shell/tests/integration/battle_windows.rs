@@ -26,6 +26,24 @@ use widget_core::{Text, TextValue};
 
 const LAND_KEY: LandBattleKey = LandBattleKey { combat: 42, start_hour: 100, result_only_hour: None };
 
+#[test]
+fn battle_progress_uses_each_divisions_organisation_and_names_a_missing_participant() {
+    use native_land::battle_forces::{HourRows, forces_at};
+    use replay_data::rows::{DivisionRow, LandCombatRow};
+
+    app_shell::install();
+    let battle = LandCombatRow { attackers: vec![1, 2], defenders: vec![3], ..Default::default() };
+    let divisions = [(1, 20), (2, 10), (3, 70)].map(|(id, organisation)| DivisionRow {
+        id, organisation, ..Default::default()
+    });
+    let progress = |rows: &[DivisionRow]| {
+        forces_at(100, &HourRows { details: Ok(None), combat: Ok(Some(&battle)), divisions: Ok(rows) })
+            .unwrap().progress
+    };
+    assert_eq!(progress(&divisions), Ok(30_000));
+    assert!(progress(&divisions[..2]).unwrap_err().contains("division 3"));
+}
+
 fn shown() -> Shown {
     Shown { recording: RecordingId("campaign-one".into()), revision: "r1".into(), branch: 1 }
 }
