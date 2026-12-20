@@ -50,20 +50,21 @@ def write_changed(path, data):
         path.write_bytes(data)
 
 
-def expand(archive, folder, previous, current):
-    """Switch to loose objects after two edits and back to the archive after two unchanged links."""
+def archive_stamp(archive):
     info = archive.stat()
-    stamp = [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
+    return [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
+
+
+def expand(archive, folder, cached, entry, *, single_change, keep_single):
+    """Expand an isolated edit immediately. Wait for a repeat on a broad rebuild."""
     name = archive.stem
-    cached = previous.get(name)
-    changed = cached is not None and cached["stamp"] != stamp
     if cached is None or "changed" not in cached:
         count = 0
-    elif not changed:
-        count = cached["count"] if cached["changed"] else 0
+    elif not entry["changed"]:
+        count = cached["count"] if cached["changed"] or keep_single else 0
         if not isinstance(count, int) or count < 0:
             raise ValueError("invalid object count")
-    elif not cached["count"] and not cached["changed"]:
+    elif not single_change and not cached["count"] and not cached["changed"]:
         count = 0
     else:
         try:
@@ -73,7 +74,7 @@ def expand(archive, folder, previous, current):
         count = len(objects)
         for index, data in enumerate(objects):
             write_changed(folder / f"{name}-{index}.obj", data)
-    current[name] = {"stamp": stamp, "count": count, "changed": changed}
+    entry["count"] = count
     if not count:
         return [archive]
     return [f"{name}-{index}.obj" for index in range(count)]
@@ -90,16 +91,26 @@ def prepare(arguments, folder):
             raise ValueError("invalid link input cache")
     current = {}
     workspace = {crate.name.replace("-", "_") for crate in (ROOT / "crates").iterdir()}
+    paths = [Path(arg) for arg in arguments]
+    for path in paths:
+        if path.suffix != ".rlib" or path.stem.removeprefix("lib").partition("-")[0] not in workspace:
+            continue
+        if path.stem in current:
+            raise ValueError("duplicate Rust library name")
+        stamp = archive_stamp(path)
+        cached = previous.get(path.stem)
+        current[path.stem] = {"stamp": stamp, "changed": cached is not None and cached["stamp"] != stamp}
+    changes = sum(entry["changed"] for entry in current.values())
+    keep_single = not changes and sum(bool(item["count"]) for item in previous.values()) == 1
     objects = set()
     result = []
-    for arg in arguments:
+    for arg, path in zip(arguments, paths):
         lower = arg.lower()
         if lower in {"/debug", "/opt:ref,icf", "/brepro"} or lower.startswith("/natvis:"):
             continue
         if lower.startswith("/out:"):
             result.append(f"/OUT:{folder / 'battleplan.exe'}")
             continue
-        path = Path(arg)
         if lower.startswith("/libpath:") and not Path(arg[9:]).is_absolute():
             raise ValueError("relative library path")
         if not arg.startswith("/") and not path.is_absolute() and not (path.name == arg and lower.endswith(".lib")):
@@ -111,10 +122,10 @@ def prepare(arguments, folder):
             objects.add(obj.name.lower())
             write_changed(obj, path.read_bytes())
             result.append(obj.name)
-        elif path.suffix == ".rlib" and path.stem.removeprefix("lib").partition("-")[0] in workspace:
-            if path.stem in current:
-                raise ValueError("duplicate Rust library name")
-            result.extend(map(str, expand(path, folder, previous, current)))
+        elif path.suffix == ".rlib" and path.stem in current:
+            inputs = expand(path, folder, previous.get(path.stem), current[path.stem],
+                            single_change=changes == 1, keep_single=keep_single)
+            result.extend(map(str, inputs))
         else:
             result.append(arg)
     pending.write_text(json.dumps(current), encoding="utf-8")

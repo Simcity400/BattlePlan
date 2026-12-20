@@ -2,6 +2,12 @@
 
 use std::process::ExitCode;
 
+#[cfg(feature = "link")]
+extern crate dev_dylib_app as _;
+
+mod dev;
+mod startup;
+
 #[cfg(not(feature = "link"))]
 #[global_allocator]
 static ALLOCATOR: engine_heap::SegmentHeap = engine_heap::SegmentHeap;
@@ -22,12 +28,15 @@ fn main() -> ExitCode {
     #[cfg(not(feature = "link"))]
     engine_heap::return_freed_memory_promptly();
     if cli_mode() {
-        app_shell::console::attach();
+        app_base::console::attach();
         let mut args = std::env::args_os().skip(1).peekable();
         if args.peek().is_some_and(|first| first == "dev") {
-            return app_shell::dev::main(args.skip(1).collect());
+            return dev::main(args.skip(1).collect());
         }
-        return app_shell::entry::cli();
+        startup::install();
+        return app_runtime::entry::cli();
     }
-    app_shell::entry::main()
+    dashboard_base::stamps::start();
+    dashboard_base::stamps::span("startup: install", startup::install);
+    app_runtime::entry::main()
 }
