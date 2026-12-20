@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 use dashboard_base::test_fixtures::{NamedCountry, game_folder, named_frame};
 use replay_capture_spool::spool::Record;
-use replay_data::identity::{Identity, Verification};
+use replay_recording::identity::{Identity, Verification};
 use replay_data::rows::{CampaignRow, TableId, TableRows};
 use replay_frame::frame::{DecodedFrame, TableView};
 use serde_json::Value;
@@ -121,7 +121,7 @@ impl Campaign {
         let mut start = dashboard_base::test_fixtures::session(1);
         start.identity = self.identity.clone();
         let mut encoded = Vec::new();
-        replay_data::identity::IdentityCodec::encode(&start, &mut encoded).expect("the session start encodes");
+        replay_recording::identity::IdentityCodec::encode(&start, &mut encoded).expect("the session start encodes");
         std::fs::create_dir_all(session.join("bin")).unwrap();
         let witness = replay_data::witness::TerminalWitness::prepared(start.id, start.process_start_time);
         std::fs::write(session.join(replay_data::witness::WITNESS_FILE_NAME), witness).unwrap();

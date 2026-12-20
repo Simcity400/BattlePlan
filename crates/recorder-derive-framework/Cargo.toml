@@ -24,6 +24,7 @@ engine-allocation.workspace = true
 engine-executable.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
+replay-identity.workspace = true
 replay-frame.workspace = true
 recording = { package = "recording-query", path = "../recording-query" }
 

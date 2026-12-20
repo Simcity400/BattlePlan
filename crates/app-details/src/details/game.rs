@@ -1306,7 +1306,7 @@ pub struct ArtKey {
 }
 
 pub struct Inputs {
-    pub reading: Arc<viewer_playback::on_reader::OnReader>,
+    pub reading: Arc<playback_frames::on_reader::OnReader>,
     pub game: PathBuf,
     pub user: PathBuf,
     pub cache: PathBuf,

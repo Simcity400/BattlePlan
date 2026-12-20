@@ -1,6 +1,6 @@
 
 use content_reader_layers::{LayerRole, content::{GatheredContent, facts}, disk_cache};
-use replay_data::identity::Identity;
+use replay_recording::identity::Identity;
 use std::{
     collections::BTreeMap,
     io::Write,
@@ -179,7 +179,7 @@ fn facts_cache_path(
     cache.join(format!("session-facts-{:016x}.bin", hasher.finish()))
 }
 
-fn loaded_by_the_game(session: &Path, cancelled: &AtomicBool, ending: &AtomicBool) -> Option<replay_data::identity::Loaded> {
+fn loaded_by_the_game(session: &Path, cancelled: &AtomicBool, ending: &AtomicBool) -> Option<replay_recording::identity::Loaded> {
     loop {
         match super::content_loaded(session) {
             Some(loaded) => return Some(loaded.unwrap_or_default()),
@@ -192,7 +192,7 @@ fn loaded_by_the_game(session: &Path, cancelled: &AtomicBool, ending: &AtomicBoo
 fn pack(
     layers: &content_reader_layers::ResolvedLayers,
     withheld: BTreeMap<usize, String>,
-    loaded: Option<replay_data::identity::Loaded>,
+    loaded: Option<replay_recording::identity::Loaded>,
     identity: &Identity,
     cache: &Path,
     file: &PathBuf,
@@ -213,9 +213,9 @@ fn pack(
     };
     let publish = || std::fs::rename(&staged, file);
     let heard = loaded.is_some();
-    let loaded = loaded.unwrap_or_else(|| replay_data::identity::Loaded { unproven: identity.roster(), ..Default::default() });
+    let loaded = loaded.unwrap_or_else(|| replay_recording::identity::Loaded { unproven: identity.roster(), ..Default::default() });
     let _ = cancelled;
-    let as_expected = heard && loaded == replay_data::identity::Loaded::default();
+    let as_expected = heard && loaded == replay_recording::identity::Loaded::default();
     if withheld.is_empty()
         && as_expected
         && let Ok(true) = stage(&mut |out| {

@@ -45,7 +45,7 @@ pub struct Native {
     lives: Mutex<HashMap<u64, Result<(Arc<Live>, dataset::Facts), String>>>,
     show_hidden: bool,
     memberships: Mutex<HashMap<u64, crate::groups::Held>>,
-    map: Mutex<Option<Result<Arc<viewer_playback::on_reader::OnReader>, String>>>,
+    map: Mutex<Option<Result<Arc<playback_frames::on_reader::OnReader>, String>>>,
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
     forms: Option<PathBuf>,
 }
@@ -336,13 +336,13 @@ impl Native {
         self.tables.run(work)
     }
 
-    pub fn on_reader(&self) -> Result<Arc<viewer_playback::on_reader::OnReader>, String> {
+    pub fn on_reader(&self) -> Result<Arc<playback_frames::on_reader::OnReader>, String> {
         let mut slot = self.map.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(held) = slot.as_ref() {
             return held.clone();
         }
         let made = match self.main {
-            Some(main) => viewer_playback::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), main)
+            Some(main) => playback_frames::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), main)
                 .map(Arc::new)
                 .map_err(|why| format!("The map couldn’t read this recording: {why}")),
             None => Err(NO_HISTORY.to_owned()),
@@ -411,11 +411,11 @@ impl Native {
         self.map.lock().unwrap_or_else(PoisonError::into_inner).is_some()
     }
 
-    pub fn map_reader(&self, branch: u64) -> Result<Arc<viewer_playback::on_reader::OnReader>, String> {
+    pub fn map_reader(&self, branch: u64) -> Result<Arc<playback_frames::on_reader::OnReader>, String> {
         if self.main == Some(branch) {
             return self.on_reader();
         }
-        viewer_playback::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), branch).map(Arc::new).map_err(|why| format!("The map couldn’t read this recording: {why}"))
+        playback_frames::on_reader::OnReader::new(Arc::clone(&self.recorded), self.choices.clone(), branch).map(Arc::new).map_err(|why| format!("The map couldn’t read this recording: {why}"))
     }
 
     pub fn live(&self, branch: u64) -> Result<Arc<Live>, String> {

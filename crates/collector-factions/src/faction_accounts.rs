@@ -550,7 +550,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use collector_certificates::watch_registry::WatchRegistry;
+    use collector_hooks::watch_registry::WatchRegistry;
     const STATE: usize = 0x1000;
     const SYSTEM: usize = 0x2000;
     const ACCOUNTS: usize = 0x3000;

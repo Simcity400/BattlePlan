@@ -15,7 +15,7 @@ bench = false
 recorded = ["dep:replay-data"]
 
 [dependencies]
-game-base.workspace = true
+game-values.workspace = true
 replay-data = { workspace = true, optional = true }
 
 [lints]

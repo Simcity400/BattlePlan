@@ -1,6 +1,7 @@
 
 use crate::branches::{BranchStart, Gap};
-use replay_data::{codec::{Decoder, invalid, put_bytes, put_string}, format::FormatVersion, identity::{IdentityCodec, SessionStart}};
+use replay_data::{codec::{Decoder, invalid, put_bytes, put_string}, format::FormatVersion,};
+use crate::identity::{IdentityCodec, SessionStart};
 use crate::control::ControlRecord;
 use std::io;
 

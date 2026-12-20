@@ -1,7 +1,7 @@
 
 use recorder_derive_framework::framework::{Columns, Definition, Hour, Output, Read, Rows, Uses, Value, Watch, Writer};
 use engine_reference_values::native_values::dlc_feature::EQUIPMENT_LOSSES_MASK;
-use game_base::calendar::month_bucket;
+use game_values::calendar::month_bucket;
 use replay_columnar::{
     leaf::{Reader, Writer as Bytes},
     manifest::Status,

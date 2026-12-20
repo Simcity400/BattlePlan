@@ -1,6 +1,6 @@
 
 use collector_certificates::slicing;
-use collector_certificates::watch_registry;
+use collector_hooks::watch_registry;
 use collector_hooks::hook;
 #[cfg(any(test, feature = "test-support"))]
 use collector_memory::terminal as allocation;

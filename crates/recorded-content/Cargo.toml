@@ -16,7 +16,7 @@ content-reader-layers.workspace = true
 content-reader-localisation.workspace = true
 dataset.workspace = true
 engine-executable.workspace = true
-replay-data.workspace = true
+replay-identity.workspace = true
 
 [lints]
 workspace = true

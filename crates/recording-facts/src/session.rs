@@ -6,7 +6,7 @@ use dataset::tenures::Tenures;
 use dataset::{Commands, Facts, Identities, Names};
 use content_reader_localisation::localisation::Localisation;
 use recording::{FactSlice, Line, Reader};
-use replay_data::identity::Identity;
+use replay_recording::identity::Identity;
 
 use crate::content::{Content, Scripting};
 use crate::definitions::{Holder, Recorded};

@@ -344,7 +344,7 @@ pub fn proportional_ui_scale(
 }
 
 pub fn format_campaign_date(hour: Hour) -> String {
-    use game_base::calendar::{game_date, month_abbreviation};
+    use game_values::calendar::{game_date, month_abbreviation};
     match game_date(hour) {
         Some(date) => format!("{:02} {} {} · {:02}:00", date.day, month_abbreviation(date.month), date.year, date.hour),
         None => format!("Hour {hour}"),

@@ -18,8 +18,7 @@ test-support = ["capture"]
 crc32fast = "1"
 engine-allocation.workspace = true
 engine-reference-values.workspace = true
-game-base.workspace = true
-replay-identity.workspace = true
+game-values.workspace = true
 serde = { workspace = true, features = ["derive"] }
 weather-period.workspace = true
 

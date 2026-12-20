@@ -12,17 +12,6 @@ fn invalid(message: &'static str) -> io::Error {
 
 pub const COVERAGE_POLICY_VERSION: u32 = 1;
 
-pub fn is_campaign_uuid(bytes: &[u8]) -> bool {
-    bytes.len() == 36
-        && bytes.iter().enumerate().all(|(i, byte)| {
-            if [8, 13, 18, 23].contains(&i) {
-                *byte == b'-'
-            } else {
-                byte.is_ascii_hexdigit()
-            }
-        })
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dlc {
     pub id: String,
@@ -278,59 +267,6 @@ impl std::fmt::Display for SampleBoundary {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(self.name())
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CaptureMode {
-    Full,
-    Map,
-}
-
-impl CaptureMode {
-    pub const ALL: [Self; 2] = [Self::Full, Self::Map];
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Full => "full",
-            Self::Map => "map",
-        }
-    }
-
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|mode| mode.name() == name)
-    }
-
-    pub const fn byte(self) -> u8 {
-        match self {
-            Self::Full => 0,
-            Self::Map => 1,
-        }
-    }
-
-    pub fn from_byte(byte: u8) -> io::Result<Self> {
-        match byte {
-            0 => Ok(Self::Full),
-            1 => Ok(Self::Map),
-            _ => Err(invalid("unknown capture mode")),
-        }
-    }
-}
-
-impl std::fmt::Display for CaptureMode {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.name())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SessionStart {
-    pub id: u64,
-    pub process_id: u32,
-    pub process_start_time: u64,
-    pub qpc_frequency: u64,
-    pub sample_boundary: SampleBoundary,
-    pub capture_mode: CaptureMode,
-    pub identity: Identity,
 }
 
 fn nonempty(value: &str, _field: &str) -> io::Result<()> {
@@ -649,29 +585,6 @@ impl Identity {
             && self.mods == other.mods
             && self.coverage_policy == other.coverage_policy
             && self.language == other.language
-    }
-}
-
-impl SessionStart {
-    pub fn encoded_bytes(&self) -> io::Result<usize> {
-        allocation::add(30, self.identity.encoded_bytes()?)
-    }
-    pub fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self {
-            id: self.id,
-            process_id: self.process_id,
-            process_start_time: self.process_start_time,
-            qpc_frequency: self.qpc_frequency,
-            sample_boundary: self.sample_boundary,
-            capture_mode: self.capture_mode,
-            identity: self.identity.try_clone()?,
-        })
-    }
-    pub fn validate(&self) -> io::Result<()> {
-        if self.qpc_frequency == 0 {
-            return Err(invalid("session QPC frequency is zero"));
-        }
-        self.identity.validate()
     }
 }
 

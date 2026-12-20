@@ -3,7 +3,7 @@ use crate::{Admit, Applied, Asked, Committed, Host, LiveWriter};
 use replay::campaign::{SESSION_FACTS_FILE, SESSION_FACTS_MAGIC, file::{SESSION_FACTS, SESSION_FACTS_FORMAT}, session_facts_for};
 use replay_journal::columnar_journal::{Journal, Record, Source};
 use recorder_derive_framework::framework::Writers;
-use replay_data::identity::{Identity, SessionStart};
+use replay_recording::identity::{Identity, SessionStart};
 use serde_json::{Map, Value, json};
 use std::{
     cell::Cell,

@@ -6,10 +6,10 @@ use replay_data::{
     BranchId, Hour,
     codec::invalid_static,
     format::FormatVersion,
-    identity::{Identity, SessionStart, Verification},
     rows::{LOGS, TableId},
     scope::CaptureMode,
 };
+use replay_recording::identity::{Identity, SessionStart, Verification};
 use replay_recording::branches::{BranchStart, Gap};
 use replay_frame::{
     frame::{DecodedFrame, Metrics, SharedView, TableView, not_selected},

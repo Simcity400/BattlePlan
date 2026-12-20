@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use dataset::chart_read::Read as ChartRead;
 use dataset::{Descriptor, State};
-use game_base::calendar::{month_index, month_last_hour};
+use game_values::calendar::{month_index, month_last_hour};
 use widget_data::model::{Cell, Valid};
 use widget_data::{Fixed, Format, TextValue, Value};
 use widget_models::time_chart::{TimeChartBuilder, TimeChartModel, Who};

@@ -22,7 +22,7 @@ replay-data.workspace = true
 replay-frame.workspace = true
 recording = { package = "recording-query", path = "../recording-query" }
 engine-reference-values.workspace = true
-game-base.workspace = true
+game-values.workspace = true
 
 [lints]
 workspace = true

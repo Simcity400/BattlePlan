@@ -4,14 +4,14 @@ use replay_frame::frame::{Metrics, TableUpdate};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 pub fn session() -> Record {
-    use replay_data::identity::{Identity, Verification};
+    use replay_recording::identity::{Identity, Verification};
     Record::SessionStart(SessionStart {
         id: 3,
         process_id: 12,
         process_start_time: 34,
         qpc_frequency: 10_000_000,
-        sample_boundary: replay_data::identity::SampleBoundary::EndOfHour,
-        capture_mode: replay_data::identity::CaptureMode::Full,
+        sample_boundary: replay_recording::identity::SampleBoundary::EndOfHour,
+        capture_mode: replay_recording::identity::CaptureMode::Full,
         identity: Identity {
             game_version: "test".into(),
             exe_hash: [1; 32],

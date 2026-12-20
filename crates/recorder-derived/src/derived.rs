@@ -11,9 +11,10 @@ use replay::campaign::recorded::{Changed, Recorded as Recording};
 use replay_data::rows::TABLE_COUNT;
 use replay_data::{
     day_night, day_night::Clock, day_night::HourOperands, day_night::ProvinceClock,
-    identity::Identity, identity::SessionStart, identity::Verification, rows::ClockState,
+    rows::ClockState,
     rows::Recorded, rows::TableId, rows::tables,
 };
+use replay_recording::identity::{Identity, SessionStart, Verification};
 use replay_frame::{frame::DecodedFrame, frame::TableView};
 
 mod attack;

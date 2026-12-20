@@ -49,10 +49,10 @@ fn square_root(value: i64) -> Result<i64, &'static str> {
     }
 }
 fn month(clock: &ClockRow) -> i32 {
-    let elapsed = clock.hour.wrapping_sub(game_base::calendar::HOUR_EPOCH);
+    let elapsed = clock.hour.wrapping_sub(game_values::calendar::HOUR_EPOCH);
     let mut day = (elapsed / 24) % 365;
     let mut month = 0;
-    for length in game_base::calendar::MONTH_LENGTHS {
+    for length in game_values::calendar::MONTH_LENGTHS {
         day -= length;
         if day < 0 {
             break;

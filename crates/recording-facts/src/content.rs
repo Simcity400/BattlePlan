@@ -1,3 +1,4 @@
+use content_reader_key_names::key_name_products::shared_key_names;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
@@ -14,7 +15,7 @@ use dataset::army::Groups;
 use dataset::Names;
 use engine_executable::executable_tables::{self, Tables};
 use recording::{FactSlice, Reader};
-use replay_data::identity::Identity;
+use replay_recording::identity::Identity;
 
 use crate::definitions::{HeldLayers, HeldTags, Holder};
 
@@ -560,7 +561,7 @@ impl Holder for Content {
     fn events(&self) -> Result<Arc<LazyEvents>, String> {
         let opened = self.opened()?;
         let heavy = self.heavy();
-        Ok(Arc::clone(heavy.events.get_or_init(|| Arc::new(LazyEvents::from_content(Arc::clone(&opened.content), content_reader_key_names::key_name_products::shared_key_names)))))
+        Ok(Arc::clone(heavy.events.get_or_init(|| Arc::new(LazyEvents::from_content(Arc::clone(&opened.content), |layers| shared_key_names(layers, content_reader_defines::defines::read))))))
     }
 
     fn release_if_unheld(&self) {

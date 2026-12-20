@@ -13,9 +13,10 @@ use replay_files::recording_files::{self, NamesLock};
 use recorder_derive_framework::framework::Writers;
 use replay_columnar::{manifest::Status, store::Store};
 use replay_data::{
-    BranchId, Hour, format::FormatVersion, identity::Identity, identity::is_campaign_uuid,
+    BranchId, Hour, format::FormatVersion, witness::is_campaign_uuid,
     rows::TableId, scope::CaptureMode,
 };
+use replay_recording::identity::Identity;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},

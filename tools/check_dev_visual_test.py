@@ -139,6 +139,17 @@ class DevVisual(unittest.TestCase):
             self.assertEqual(build["affected"](normal, "leaf"), ["app-dev", "heavy", "leaf"])
             self.assertEqual(all_targets["tests-only"], {"leaf"})
 
+    def test_rebuild_summary_counts_shared_dependents_once_and_only_inside_each_product(self):
+        graph = {
+            "desktop": {"map", "details"}, "map": {"rows"}, "details": {"rows"},
+            "recorder": {"rows", "hooks"}, "rows": set(), "hooks": set(),
+        }
+        self.assertEqual(list(build["rebuild_summary"](graph, ["desktop", "recorder"])), [
+            "workspace: up to 5 of 6 possible rebuilds from rows",
+            "desktop: up to 4 of 4 possible rebuilds from rows",
+            "recorder: up to 2 of 3 possible rebuilds from hooks, rows",
+        ])
+
     def test_link_feature_really_enables_the_group_and_its_members(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

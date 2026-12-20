@@ -7,7 +7,7 @@ use replay_recording::command_packet::Control;
 use recording::{Answers, Cell, ColumnId, Field, Generation, Line, Point, Reader, Scalar, Standing, Stood, TableId};
 pub use replay_capture_spool::commands::LinePiece;
 use replay_capture_spool::commands::{self as spool, CountSeries, Index};
-use replay_data::identity::SessionStart;
+use replay_recording::identity::SessionStart;
 use replay_data::rows::TableId as RecordedTable;
 use replay_recording::branches::BranchStart;
 use replay_recording::control::ControlRecord;

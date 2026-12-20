@@ -684,7 +684,7 @@ impl FrameEncoder {
         output.extend_from_slice(&baseline.to_le_bytes());
         let mut rows = ChangedRows::default();
         let written = values
-            .encode_changes_recorded(previous, output, deleted, &mut rows)
+            .encode_changes(previous, output, deleted, Some(&mut rows))
             .map_err(row_encoding)?;
         if !rows.lost {
             *changed = Some(rows);

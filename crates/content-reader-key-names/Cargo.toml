@@ -17,7 +17,6 @@ workspace = true
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 content-reader-define-values.workspace = true
-content-reader-defines.workspace = true
 content-reader-layers.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true

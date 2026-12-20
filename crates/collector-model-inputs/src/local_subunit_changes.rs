@@ -218,8 +218,8 @@ impl Hooks {
             EQUIPMENT_ENABLED.store(false, Ordering::SeqCst);
             EQUIPMENT_EPOCH.fetch_add(1, Ordering::SeqCst);
             WATCHES.registry.set_enabled(false);
-            collector_certificates::content_changes::enabled(
-                collector_certificates::content_changes::Writer::Equipment,
+            collector_hooks::content_changes::enabled(
+                collector_hooks::content_changes::Writer::Equipment,
                 false,
             );
         }
@@ -234,8 +234,8 @@ impl Hooks {
         }
         EQUIPMENT_ENABLED.store(active, Ordering::SeqCst);
         WATCHES.registry.set_enabled(active);
-        collector_certificates::content_changes::enabled(
-            collector_certificates::content_changes::Writer::Equipment,
+        collector_hooks::content_changes::enabled(
+            collector_hooks::content_changes::Writer::Equipment,
             active,
         );
         Ok(true)
@@ -276,8 +276,8 @@ macro_rules! callback {
             timing.original(|| unsafe {
                 if $site == 5 {
                     let _equipment = EquipmentGuard::enter();
-                    collector_certificates::content_changes::invoke(
-                        collector_certificates::content_changes::Writer::Equipment,
+                    collector_hooks::content_changes::invoke(
+                        collector_hooks::content_changes::Writer::Equipment,
                         [first, second, third, fourth],
                         original,
                     )

@@ -1,6 +1,6 @@
 use std::io;
 
-pub fn language_of(identity: &replay_data::identity::Identity) -> String {
+pub fn language_of(identity: &replay_recording::identity::Identity) -> String {
     let language = &identity.language;
     language.strip_prefix("l_").unwrap_or(language).to_owned()
 }
@@ -8,8 +8,8 @@ pub fn language_of(identity: &replay_data::identity::Identity) -> String {
 pub use recorded_content::check_verification;
 
 pub fn check_identities<'a>(
-    recording: &replay_data::identity::Identity,
-    sessions: impl IntoIterator<Item = &'a replay_data::identity::Identity>,
+    recording: &replay_recording::identity::Identity,
+    sessions: impl IntoIterator<Item = &'a replay_recording::identity::Identity>,
     allow_unverified: bool,
     warnings: &mut Vec<String>,
 ) -> io::Result<()> {

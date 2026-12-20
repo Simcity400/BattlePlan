@@ -24,6 +24,7 @@ recording = { package = "recording-query", path = "../recording-query" }
 recording-facts.workspace = true
 playback-reader.workspace = true
 replay-data.workspace = true
+replay-identity.workspace = true
 scene-marks.workspace = true
 scene-render.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }

@@ -13,8 +13,8 @@ use content_reader_localisation::localisation::Localisation;
 use history_requests::HistoryRequest;
 use recorder_platform::games::{Discovery, GameProcess, OtherGames, choose_game};
 use replay_settings::{recorder_settings::RecorderSettings, shared_folders::Store as SharedFolders};
-use replay_data::identity::IdentityCodec;
-use replay_data::{identity::SessionStart, scope::CaptureMode};
+use replay_data::scope::CaptureMode;
+use replay_recording::identity::{IdentityCodec, SessionStart};
 use replay_data::{witness::TerminalWitness, witness::WITNESS_FILE_NAME};
 use serde_json::{Value, json};
 use std::{
@@ -2356,7 +2356,7 @@ pub(crate) fn capture(
                 process_id: pid,
                 process_start_time: process.start_time,
                 qpc_frequency: frequency as u64,
-                sample_boundary: replay_data::identity::SampleBoundary::AfterHourlyUpdate,
+                sample_boundary: replay_recording::identity::SampleBoundary::AfterHourlyUpdate,
                 capture_mode,
                 identity,
             };
@@ -3142,7 +3142,7 @@ pub(crate) fn capture(
 fn status_campaign(status_path: &Path) -> Option<String> {
     read_status(status_path)
         .and_then(|status| status["campaign"].as_str().map(str::to_owned))
-        .filter(|campaign| replay_data::identity::is_campaign_uuid(campaign.as_bytes()))
+        .filter(|campaign| replay_data::witness::is_campaign_uuid(campaign.as_bytes()))
 }
 
 fn others_admitted(admitted: Option<&replay_io::Admissions>, current: Option<&str>) -> bool {
@@ -3362,8 +3362,8 @@ fn session_discarded(directory: &Path) -> bool {
     read_status(&directory.join("completed.json")).is_some_and(|value| value["discarded"] == true)
 }
 
-fn content_loaded(session: &Path) -> Option<Option<replay_data::identity::Loaded>> {
-    use replay_data::identity::{Loaded, Roster};
+fn content_loaded(session: &Path) -> Option<Option<replay_recording::identity::Loaded>> {
+    use replay_recording::identity::{Loaded, Roster};
     let content = read_status(&session.join("content.json"))?;
     let verification = &content["verification"];
     let ids = |key: &str| -> Vec<String> {
@@ -5245,7 +5245,7 @@ fn waiting_ids(path: &Path, record: &Value) -> Result<BTreeSet<String>, String> 
     for entry in record["waiting"].as_array().ok_or_else(invalid)? {
         let id = entry["campaign"]
             .as_str()
-            .filter(|id| replay_data::identity::is_campaign_uuid(id.as_bytes()))
+            .filter(|id| replay_data::witness::is_campaign_uuid(id.as_bytes()))
             .ok_or_else(invalid)?;
         if record["discarded_campaign"] == id {
             return Err(failure_text(path, format!("campaign {id} was discarded")));
@@ -5487,7 +5487,7 @@ fn cached_installed_content() -> InstalledContent {
 }
 
 struct NamingStack {
-    identity: replay_data::identity::Identity,
+    identity: replay_recording::identity::Identity,
     installation: InstallationKey,
     resolved: Option<content_reader_layers::ResolvedContent>,
     localisation: Option<Result<Localisation, String>>,
@@ -5599,7 +5599,7 @@ impl WaitingNames {
         })?;
         match content_loaded(session) {
             Some(Some(loaded)) => {
-                identity.verification = replay_data::identity::Verification::Partial {
+                identity.verification = replay_recording::identity::Verification::Partial {
                     reason: content_reader_layers::content::UNPROVEN_LAYER.to_owned(),
                     launcher: identity.roster(),
                     memory: identity.roster(),

@@ -1,4 +1,4 @@
-pub use game_base::fuel_demand::AirInputs;
+pub use game_values::fuel_demand::AirInputs;
 
 #[cfg(feature = "recorded")]
 pub mod recorded;

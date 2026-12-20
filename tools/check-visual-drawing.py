@@ -23,7 +23,7 @@ PRIMITIVES = {
 }
 FOUNDATIONS = {
     "widget-data": "the values, formats and models a mark shows; it draws nothing and reads no dataset",
-    "game-base": "the game's calendar and plain value types",
+    "game-values": "the game's calendar and plain value types",
     "unheld": "the held-option type widget values carry",
 }
 SCREENS = ("SETTINGS", "CAMPAIGN_MAP", "ANALYTICS", "COUNTRIES", "LIBRARY")

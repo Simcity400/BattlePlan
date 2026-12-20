@@ -2,7 +2,8 @@ use crate::spooling::campaign_name;
 use replay::campaign::recorded::Recorded;
 use replay_files::recording_files;
 use replay_data::rows::TableId;
-use replay_data::{codec::invalid, identity::Identity, identity::SessionStart};
+use replay_data::codec::invalid;
+use replay_recording::identity::{Identity, SessionStart};
 use replay_recording::branches::BranchTracker;
 use std::{
     collections::{BTreeMap, BTreeSet, btree_map},
@@ -332,7 +333,7 @@ fn recordings(folder: &Path) -> io::Result<Vec<(String, PathBuf)>> {
                 Ok(true) => Some(
                     path.file_stem()
                         .and_then(|stem| stem.to_str())
-                        .filter(|stem| replay_data::identity::is_campaign_uuid(stem.as_bytes()))
+                        .filter(|stem| replay_data::witness::is_campaign_uuid(stem.as_bytes()))
                         .ok_or(error)?
                         .as_bytes()
                         .to_vec(),

@@ -1,4 +1,4 @@
-use game_base::calendar::{MONTHS_PER_QUARTER, month_abbreviation, month_first_hour, month_index, month_last_hour, month_name, month_year, year_in_century, year_months};
+use game_values::calendar::{MONTHS_PER_QUARTER, month_abbreviation, month_first_hour, month_index, month_last_hour, month_name, month_year, year_in_century, year_months};
 use scene_marks::{Color, Rect, ShapedText, Stamp};
 use widget_core::model::RowKey;
 use widget_core::{Bound, Ctx, Value};

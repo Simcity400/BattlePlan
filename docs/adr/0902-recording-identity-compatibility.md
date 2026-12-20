@@ -16,7 +16,7 @@ Fixtures use field-specific valid key extrema where enum tags leave bit patterns
 
 Present combat hover inputs follow the retired side parts and store detail at display precision while preserving the no-progress sentinel and exact operands needed by CAS. A field-local refused input does not become an empty breakdown. Division status and panel statistics keep independent layouts so panel values do not consume room reserved for movement operands. An unjoined member can supply its own copied combat values, and it otherwise needs a division row to resolve them. Native order and repeats in movement speed keys are preserved. Naval base lists use their full native length and order. Sparse arrays preserve that length while omitting zero runs. A gap in the array is a recorded zero, and an index beyond its count has no entry.
 
-[Format admission](../../crates/replay-data/src/format.rs) · [Recorded identity](../../crates/replay-data/src/identity.rs) · [Prepared checkpoints](../../crates/replay-data/src/checkpoint.rs) · Weather fixtures · Unit combat reference fixtures
+[Format admission](../../crates/replay-data/src/format.rs) · [Recorded identity](../../crates/replay-recording/src/identity.rs) · [Prepared checkpoints](../../crates/replay-data/src/checkpoint.rs) · Weather fixtures · Unit combat reference fixtures
 
 ## Keep table identity, framing and admission independent
 

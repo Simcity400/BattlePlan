@@ -13,7 +13,7 @@ doctest = false
 test-support = ["engine-native/test-support", "engine-native-memory/test-support", "engine-native-parts/test-support"]
 
 [dependencies]
-game-base.workspace = true
+game-values.workspace = true
 engine-allocation.workspace = true
 engine-executable.workspace = true
 engine-native.workspace = true

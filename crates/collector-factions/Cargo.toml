@@ -19,7 +19,6 @@ test-support = []
 engine-native-intelligence.workspace = true
 engine-native-memory.workspace = true
 engine-native-politics.workspace = true
-collector-certificates.workspace = true
 collector-hooks.workspace = true
 collector-memory.workspace = true
 collector-observers.workspace = true
@@ -39,7 +38,6 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 
 [dev-dependencies]
 engine-native-parts = { workspace = true, features = ["test-support"] }
-collector-certificates = { workspace = true, features = ["test-support"] }
 collector-hooks = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-observers = { workspace = true, features = ["test-support"] }

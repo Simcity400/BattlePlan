@@ -93,9 +93,9 @@ fn role_map(role: usize) -> usize {
 struct Mutation {
     revision: Option<&'static AtomicU64>,
     ticks: u64,
-    _character: Option<collector_certificates::watch_registry::Notification<'static>>,
-    _identity: Option<collector_certificates::watch_registry::Notification<'static>>,
-    _census: Option<collector_certificates::watch_registry::Notification<'static>>,
+    _character: Option<collector_hooks::watch_registry::Notification<'static>>,
+    _identity: Option<collector_hooks::watch_registry::Notification<'static>>,
+    _census: Option<collector_hooks::watch_registry::Notification<'static>>,
 }
 
 fn census_site(site: usize) -> Option<collector_observers::census_changes::Site> {

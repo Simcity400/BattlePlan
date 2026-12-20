@@ -92,7 +92,7 @@ pub struct Analysis {
 }
 
 pub fn analyze(
-    sessions: &[replay_data::identity::SessionStart],
+    sessions: &[replay_recording::identity::SessionStart],
     controls: &[ControlRecord],
     branch: u64,
 ) -> io::Result<Analysis> {
@@ -100,7 +100,7 @@ pub fn analyze(
 }
 
 pub fn index(
-    sessions: &[replay_data::identity::SessionStart],
+    sessions: &[replay_recording::identity::SessionStart],
     controls: &[ControlRecord],
     branch: u64,
 ) -> io::Result<Index> {
@@ -134,7 +134,7 @@ pub fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
 }
 
 pub fn index_line(
-    sessions: &[replay_data::identity::SessionStart],
+    sessions: &[replay_recording::identity::SessionStart],
     controls: &[ControlRecord],
     pieces: &[LinePiece],
     fallback_branch: u64,
@@ -170,7 +170,7 @@ pub fn index_line(
 }
 
 pub fn index_with(
-    sessions: &[replay_data::identity::SessionStart],
+    sessions: &[replay_recording::identity::SessionStart],
     controls: &[ControlRecord],
     branch: u64,
     mut check: impl FnMut() -> io::Result<()>,
