@@ -52,7 +52,14 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
         f.set_clip(clip);
         if let Some((index, copies)) = held.design_version() {
             let draft = held.view().draft;
-            let label = if draft { "Custom · Draft".to_owned() } else if index == 0 { "Recorded".to_owned() } else { format!("Custom {index}") };
+            let edited = shown.composition.design_edited;
+            let label = match (draft, index, edited) {
+                (true, _, _) => "Custom · Draft".to_owned(),
+                (false, 0, true) => "Unsaved edits".to_owned(),
+                (false, 0, false) => "Recorded".to_owned(),
+                (false, _, true) => format!("Custom {index} · Edited"),
+                (false, _, false) => format!("Custom {index}"),
+            };
             let navigate = copies > 0 && !draft;
             let side = chrome.icon_button_size.min(32.0 * shown.scale);
             let top = oy + half(40.0 * shown.scale - side);
@@ -61,7 +68,7 @@ pub fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_mark
             let space = (w * 0.30 - (x - ox) - side).max(0.0);
             let shaped = text.shape(&label, &tokens.type_scale.get(TypeRole::Label), Some(space));
             let rect = Rect::from_size(x, top, shaped.width, side);
-            let colour = if draft || index != 0 { ColourRole::AccentInk } else { chrome.quiet_ink };
+            let colour = if draft || edited || index != 0 { ColourRole::AccentInk } else { chrome.quiet_ink };
             let key = key(Hit::Body).child("design origin");
             f.text(key, Point::new(x, widget_core::ctx::baseline(top, side, &shaped)), &shaped, ink(colour));
             nodes.push(access::Node { key, parent: None, role: egui::accesskit::Role::Label, actionable: false, name: label, value: None, bounds: rect });

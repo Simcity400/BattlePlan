@@ -205,6 +205,7 @@ struct Grid {
 struct Template {
     name: Result<String, String>,
     model: Option<String>,
+    model_category: Option<u64>,
     names_group: Option<String>,
     niche: Option<i32>,
     hq: bool,
@@ -285,6 +286,7 @@ fn read_template(frame: &DecodedFrame, id: u64) -> Result<(Template, Raw), GameW
     let template = Template {
         name,
         model: row.as_ref().ok().filter(|row| row.model_unreadable == 0).and_then(|row| std::str::from_utf8(&row.model_entity).ok()).map(str::to_owned),
+        model_category: row.as_ref().ok().and_then(|row| row.model_category),
         names_group: settings.as_ref().ok().and_then(|s| s.names_group.as_deref()).and_then(|name| std::str::from_utf8(name).ok()).filter(|name| !name.is_empty()).map(str::to_owned),
         niche: settings.as_ref().ok().map(|s| i32::from(s.equipment_niche as i8)),
         hq: settings.as_ref().is_ok_and(|settings| settings.is_army_hq != 0),
@@ -956,6 +958,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     if let Some(model) = &edit.model {
         template.model = Some(model.clone());
     }
+    template.model_category = edit.model_category.or(template.model_category).filter(|&mask| mask != 0);
     let sheets = art.layers.derived::<CachedResult<SubUnitSheets>>().get_or_init(|| SubUnitSheets::load(&art.layers)).map_err(|why| GameWindowError::refused(format!("Sub-unit definitions are not readable from the recorded mod stack: {why}")));
     let shown = &read.shown;
     let hour = asked.hour;
@@ -1157,8 +1160,16 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
             if let Some(slot) = find_direct(root, "toggle_model_selector_button").and_then(Element::button)
                 && let Some(model) = &template.model
             {
-                let sprite = sheets.as_ref().ok().and_then(|s| s.subunit(&template.unit)).map(|unit| unit.sprite.as_str());
-                let key = preview::Selection { model, unit: &template.unit, sprite, owner: raw.owner, tag: &tag };
+                let selected = sheets.as_ref().ok().and_then(|sheets| {
+                    let category = template.model_category?;
+                    template.grids.as_ref().ok()?.iter().flat_map(|grid| &grid.cells).flatten().flatten()
+                        .filter_map(|key| sheets.subunit(key))
+                        .filter(|unit| unit.category & category != 0)
+                        .max_by_key(|unit| unit.model_priority)
+                });
+                let unit = selected.map_or(template.unit.as_str(), |unit| unit.key.as_str());
+                let sprite = sheets.as_ref().ok().and_then(|s| s.subunit(unit)).map(|unit| unit.sprite.as_str());
+                let key = preview::Selection { model, unit, sprite, owner: raw.owner, tag: &tag };
                 match preview::image(&art.layers, art.decode, &frame, key) {
                     Ok(image) => {
                         let [mut x, mut y] = slot.position.map(|v| v as f32);

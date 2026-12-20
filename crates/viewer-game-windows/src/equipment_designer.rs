@@ -1195,9 +1195,9 @@ fn made(
         .parse()
         .map_err(|_| GameWindowError::refused(format!("Invalid branch id '{}'.", request.branch_id)))?;
 
-    let (mut edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
+    let (edit, hover) = edit::Edit::read(request.sub_view.as_deref()).map_err(GameWindowError::refused)?.without_hover();
     let needs_teams = matches!(edit.menu, Some(edit::Menu::Teams { .. })) || edit.team.is_some();
-    let tables = crate::designer_menu::tables(REQUIRED_TABLES, needs_teams);
+    let tables = crate::designer_menu::tables(REQUIRED_TABLES, needs_teams || edit.role.is_some() || !edit.fit.is_empty() || hover.is_some());
     let frame = service.frame_through(frames, &request, admitted_gen, branch_id, &tables)?;
 
     let definition = witnessed_single_key::<tables::VariantDefinitions, _>(&frame, variant_id, |row| row.id)
@@ -1349,51 +1349,12 @@ fn made(
         data.restricted = production_cost_cap(&frame, lexical, definition);
     }
     data.experience = Some(country_experience(&frame, definition.creator_link, edit::Experience::of(definition.classifier_flags)));
-    if let Some(state) = design_state
-        && dlc_mask.as_ref().is_ok_and(|mask| mask & engine_executable::native_values::dlc_feature::ARMS_AGAINST_TYRANNY != 0) {
-        let facts = CompanyFacts { frame: &frame, lexical, layers, database: &equipment_db, equipment_key: &equipment_key };
-        data.teams = Some(if needs_teams {
-            teams::choices(&facts, definition.creator_link, &tag, content, language, &mut extra_warnings)
-        } else {
-            Vec::new()
-        });
-        if let Some(id) = edit.team && id == state.design_team
-            && (id == 0 || teams::selected(&data, id).is_ok_and(|team| team.matches_recorded(state, lexical)))
-        {
-            edit.team = None;
-        }
-        if let Some(id) = edit.team {
-            data.mio = match id {
-                0 => RecordedMio::None,
-                _ => RecordedMio::Resolved(teams::selected(&data, id).map_err(GameWindowError::refused)?.display.clone()),
-            };
-        }
-    }
     let researched = target.unlocked_only.then(|| researched_technologies(&frame, definition));
     let upgradeable = if matches!(kind, DesignerKind::Upgrade(_)) {
         raisable(&data, &equipment_db, &researched_technologies(&frame, definition))
     } else {
         Ok(false)
     };
-    let company = if edit.team.is_some() {
-        Ok(true)
-    } else if data.teams.is_some() || (!kind.is_modular() && !matches!(upgradeable, Ok(true))) {
-        let facts = CompanyFacts { frame: &frame, lexical, layers, database: &equipment_db, equipment_key: &equipment_key };
-        company_would_change(&facts, design_state, |reference, visible, available| {
-            let scripted = super::industrial_organisation::cached_scripted_content(layers, content, language)?;
-            let localisation = Localisation::default();
-            let text = dashboard_text::scripted_text::ScriptedText::new(&*frame, &localisation, &scripted, 0);
-            let world = text.trigger_world()?;
-            dashboard_text::triggers::Evaluator::new(world, None)
-                .organisation_conditions(reference, &[(dashboard_text::triggers::OrganisationCondition::Visible, visible), (dashboard_text::triggers::OrganisationCondition::Available, available)])
-                .map_err(|why| format!("whether the design's company is visible and available ({})", String::from(why)))
-        })
-    } else {
-        Ok(false)
-    };
-    if data.teams.is_some() && edit.team.is_none() {
-        data.team_upgrade = company.clone().map(|changes| mio_id.filter(|_| changes));
-    }
     let edited = |mut data: EquipmentDesignData, edit: edit::Edit| -> EquipmentDesignData {
         let recorded_levels: BTreeMap<String, u8> = match &data.upgrades {
             RecordedUpgrades::Available { entries, .. } => entries.iter().filter_map(|(key, level)| level.map(|level| (key.to_ascii_lowercase(), level))).collect(),
@@ -1458,6 +1419,55 @@ fn made(
         {
             data.equipment_key = name.to_owned();
             data.air_map_icon_frame = collect_air_map_icon_frame(name, found, &equipment_db);
+        }
+        let facts = CompanyFacts { frame: &frame, lexical, layers, database: &equipment_db, equipment_key: &data.equipment_key };
+        if let Some(state) = design_state
+            && dlc_mask.as_ref().is_ok_and(|mask| mask & engine_executable::native_values::dlc_feature::ARMS_AGAINST_TYRANNY != 0) {
+            let changed_role = data.category_mask != data.editing.recorded_flags;
+            data.teams = Some(if needs_teams || (changed_role && state.design_team != 0) {
+                teams::choices(&facts, definition.creator_link, &tag, content, language, &mut data.extra_warnings)
+            } else {
+                Vec::new()
+            });
+            let editing = &mut data.editing.edit;
+            if editing.team == Some(0) && state.design_team == 0 {
+                editing.team = None;
+            }
+            if !changed_role && editing.team == Some(state.design_team)
+                && teams::selected(&data, state.design_team).is_ok_and(|team| team.matches_recorded(state, lexical))
+            {
+                data.editing.edit.team = None;
+            }
+            if let Some(id) = data.editing.edit.team.or_else(|| changed_role.then_some(state.design_team)) {
+                data.mio = match id {
+                    0 => RecordedMio::None,
+                    _ => match teams::selected(&data, id) {
+                        Ok(team) => RecordedMio::Resolved(team.display.clone()),
+                        Err(why) => {
+                            data.extra_warnings.push(why);
+                            RecordedMio::None
+                        }
+                    },
+                };
+            }
+        }
+        let company = if data.editing.edit.team.is_some() {
+            Ok(true)
+        } else if data.teams.is_some() || (!kind.is_modular() && !matches!(upgradeable, Ok(true))) {
+            company_would_change(&facts, design_state, |reference, visible, available| {
+                let scripted = super::industrial_organisation::cached_scripted_content(layers, content, language)?;
+                let localisation = Localisation::default();
+                let text = dashboard_text::scripted_text::ScriptedText::new(&*frame, &localisation, &scripted, 0);
+                let world = text.trigger_world()?;
+                dashboard_text::triggers::Evaluator::new(world, None)
+                    .organisation_conditions(reference, &[(dashboard_text::triggers::OrganisationCondition::Visible, visible), (dashboard_text::triggers::OrganisationCondition::Available, available)])
+                    .map_err(|why| format!("whether the design's company is visible and available ({})", String::from(why)))
+            })
+        } else {
+            Ok(false)
+        };
+        if data.teams.is_some() && data.editing.edit.team.is_none() {
+            data.team_upgrade = company.clone().map(|changes| mio_id.filter(|_| changes));
         }
         if kind == DesignerKind::Tank
             && let Some(base) = equipment_db.equipment.get(equipment.family).and_then(|base| base.archetype).and_then(|at| equipment_db.equipment.get(at)).and_then(|archetype| archetype.name_str().ok())
@@ -1608,7 +1618,7 @@ fn made(
     let edit = &data.editing.edit;
     let buttons = super::compose::DesignButtons {
         draft: target.draft,
-        edited: target.saved_edit.as_ref().map_or_else(|| edit.changed(), |saved| *saved != edit.view()),
+        edited: target.saved_edit.as_ref().map_or_else(|| edit.changed(), |saved| *saved != edit.design_view()),
         choosing: edit.pick.is_some() || edit.roles_open || edit.menu.is_some() || data.editing.hover.is_some(),
     };
     let window_name = kind.window_name();
@@ -1970,7 +1980,7 @@ fn made(
                 plan.view_links.insert(button.path.clone(), view.clone());
             }
             if buttons.choosing {
-                plan.back_view = Some(edit::Edit { menu: None, pick: None, roles_open: false, hover: None, ..edit.clone() }.view());
+                plan.back_view = Some(edit.design_view());
             }
             compose_sub_windows(
                 plan,
@@ -5136,6 +5146,9 @@ fn design_inputs(data: &EquipmentDesignData, editing: &Editing, inputs: &EditInp
         RecordedUpgrades::Unavailable { reason, .. } => return Err(reason.clone()),
     };
     let team = match editing.edit.team {
+        None if data.teams.is_some() && data.category_mask != editing.recorded_flags && state.design_team != 0 => {
+            Some(teams::selected(data, state.design_team)?.stats.clone())
+        }
         None => None,
         Some(0) => Some(Vec::new()),
         Some(id) => Some(teams::selected(data, id)?.stats.clone()),

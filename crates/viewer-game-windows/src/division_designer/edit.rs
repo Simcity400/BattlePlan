@@ -14,7 +14,7 @@ pub enum Menu {
     Symbols,
     Niches,
     Names,
-    Models { category: Option<u64>, expanded: bool },
+    Models { expanded: bool },
     Templates,
 }
 
@@ -38,6 +38,9 @@ pub struct Edit {
     pub names: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    // None inherits the recording. A zero mask explicitly restores Automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_category: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_new: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

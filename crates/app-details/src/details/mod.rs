@@ -30,8 +30,11 @@ pub struct Spec {
     pub pauses: bool,
 }
 
-pub fn keeps_its_hour(endpoint: &str) -> bool {
-    [battle::LAND, battle::NAVAL, battle::SINKING, game::EVENT, game::DIVISION, game::DESIGNER].contains(&endpoint)
+pub fn clock_for(endpoint: &str, source: app_state::details::Clock) -> app_state::details::Clock {
+    match endpoint {
+        battle::LAND | battle::NAVAL | battle::SINKING | game::EVENT | game::DIVISION | game::DESIGNER => app_state::details::Clock::Fixed,
+        _ => source,
+    }
 }
 
 pub const SPECS: &[Spec] = &[battle::LAND_SPEC, battle::NAVAL_SPEC, battle::SINKING_SPEC, leaders::SPEC, reader::SPEC, drill::SPEC];

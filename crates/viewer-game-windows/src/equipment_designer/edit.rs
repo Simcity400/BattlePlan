@@ -123,6 +123,10 @@ impl Edit {
         Self { pick: None, ..self.clone() }
     }
 
+    pub(super) fn design_view(&self) -> String {
+        Self { menu: None, pick: None, roles_open: false, hover: None, ..self.clone() }.view()
+    }
+
     pub fn fitting(&self, slot: &str, module: Option<&str>, recorded: Option<&str>) -> Self {
         let mut fit = self.fit.clone();
         if module == recorded {

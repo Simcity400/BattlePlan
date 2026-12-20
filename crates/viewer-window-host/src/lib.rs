@@ -915,6 +915,7 @@ pub struct ComposedPlan {
     pub illustrations: Vec<([f32; 4], content_reader_image::dds::Texture)>,
     pub back_view: Option<String>,
     pub needs_design_button: bool,
+    pub design_edited: bool,
     pub sub_windows: Vec<ComposedSubWindow>,
     pub extra_regions: Vec<GameWindowRegion>,
     pub warnings: Vec<String>,
@@ -2058,6 +2059,7 @@ pub struct RenderParams<'a> {
 pub struct Composition {
     pub back_view: Option<String>,
     pub needs_design_button: bool,
+    pub design_edited: bool,
     pub batch: Batch,
     pub logical_size: [u32; 2],
     pub extent_origin: [i32; 2],
@@ -2830,6 +2832,7 @@ impl Service {
         let composition = Composition {
             back_view: plan.back_view,
             needs_design_button: plan.needs_design_button,
+            design_edited: plan.design_edited,
             batch,
             logical_size,
             extent_origin: [min_x, min_y],

@@ -5111,10 +5111,11 @@ impl Shell {
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let playhead = self.app.sample().map(|sample| sample.hour());
         let source_time = placement.and_then(|p| self.app.pages().placement(p)).map(|p| p.time);
-        let clock = match source_time {
-            None | Some(app_state::layout::TimeMode::Follow) if !crate::details::keeps_its_hour(&endpoint) => app_state::details::Clock::Playhead,
+        let source_clock = match source_time {
+            None | Some(app_state::layout::TimeMode::Follow) => app_state::details::Clock::Playhead,
             _ => app_state::details::Clock::Fixed,
         };
+        let clock = crate::details::clock_for(&endpoint, source_clock);
         let pinned = match source_time {
             Some(app_state::layout::TimeMode::Pin(pinned)) => Some(pinned),
             Some(app_state::layout::TimeMode::Campaign) => Some(branch.extent.last),
@@ -5167,8 +5168,8 @@ impl Shell {
         let shown = app_state::details::Shown { recording: recording.id.clone(), revision: recording.revision.clone(), branch: branch.id };
         let mut opening = crate::details::child_opening_from(parent, from, &link, spec, shown, self.dashboard.generation());
         if let Some(above) = self.app.details().window(parent) {
-            opening.clock = above.clock;
-            if above.clock == app_state::details::Clock::Playhead {
+            opening.clock = crate::details::clock_for(link.endpoint, above.clock);
+            if opening.clock == app_state::details::Clock::Playhead {
                 opening.hour = above.hour;
             }
         }
@@ -7672,6 +7673,7 @@ impl Shell {
         });
         match pressed {
             Press::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
+            Press::Retarget(subject) => self.act(AppEvent::Details(DetailsEvent::Retarget { id, subject })),
             Press::Organisation(link) => self.open_child(id, scene_marks::Key::of(&link.subject), link),
             Press::Save(copy) => {
                 let mut next = self.app.settings().value().clone();

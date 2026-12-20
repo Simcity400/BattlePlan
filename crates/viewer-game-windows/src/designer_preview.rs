@@ -138,12 +138,39 @@ fn portrait(parts: &[Part], side: usize) -> io::Result<Texture> {
     if !span.is_finite() || span <= 0.0 {
         return Err(io::Error::other("Model has no drawable surface"));
     }
-    let scale = side as f32 * 0.80 / span;
+    let centre = [0, 1].map(|i| (low[i] + high[i]) * 0.5);
+    let extent = side as f32 * 0.80;
+    let scale = extent / span;
+    let mut image = render(parts, side, centre, scale)?;
+    // An attachment rig can have a tiny helper triangle far below its units.
+    // Fit to painted pixels if that geometry displaced the visible model.
+    let mut first = [side; 2];
+    let mut last = [0; 2];
+    for (at, pixel) in image.pixels.chunks_exact(4).enumerate() {
+        if pixel[3] != 0 {
+            for (axis, value) in [at % side, at / side].into_iter().enumerate() {
+                first[axis] = first[axis].min(value);
+                last[axis] = last[axis].max(value + 1);
+            }
+        }
+    }
+    if last[0] == 0 {
+        return Err(io::Error::other("Model has no visible surface"));
+    }
+    let painted = (last[0] - first[0]).max(last[1] - first[1]) as f32;
+    if painted + 1.0 < extent {
+        let focus = [0, 1].map(|i| centre[i] + ((first[i] + last[i]) as f32 - side as f32) * 0.5 / scale);
+        image = render(parts, side, focus, scale * extent / painted)?;
+    }
+    Ok(Texture::from_rgba8(image))
+}
+
+fn render(parts: &[Part], side: usize, centre: [f32; 2], scale: f32) -> io::Result<Rgba8Image> {
     let mut pixels = vec![0; side * side * 4];
     let mut depths = vec![f32::NEG_INFINITY; side * side];
     for part in parts {
         let projected: Vec<_> = part.points.iter().map(|p| {
-            let project = |i: usize| (p[i] - (low[i] + high[i]) * 0.5) * scale + side as f32 * 0.5;
+            let project = |i: usize| (p[i] - centre[i]) * scale + side as f32 * 0.5;
             [project(0), project(1), p[2] * scale]
         }).collect();
         for tri in part.indices.chunks_exact(3) {
@@ -187,5 +214,5 @@ fn portrait(parts: &[Part], side: usize) -> io::Result<Texture> {
             }
         }
     }
-    Ok(Texture::from_rgba8(Rgba8Image { width: side as u32, height: side as u32, pixels }))
+    Ok(Rgba8Image { width: side as u32, height: side as u32, pixels })
 }

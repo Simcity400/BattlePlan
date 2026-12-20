@@ -95,7 +95,7 @@ pub(super) struct Source<'a> {
 }
 
 impl Source<'_> {
-    fn models(&self, edit: &Edit, category: Option<u64>, choices: &mut Choices) -> Result<(), String> {
+    fn models(&self, edit: &Edit, choices: &mut Choices) -> Result<(), String> {
         let db = super::EquipmentDatabase::shared(&self.art.layers, content_reader_defines::defines::read).map_err(|why| why.to_string())?;
         let sheets = self.art.layers.derived::<super::CachedResult<super::SubUnitSheets>>()
             .get_or_init(|| super::SubUnitSheets::load(&self.art.layers)).map_err(|why| why.to_string())?;
@@ -129,6 +129,7 @@ impl Source<'_> {
                 }
             }
         }
+        let category = self.template.model_category.filter(|mask| categories.contains_key(mask));
         let mut ordered: Vec<_> = categories.keys().copied().collect();
         ordered.sort_by_key(|mask| (priority & mask == 0, std::cmp::Reverse(categories[mask].0)));
         for &mask in &ordered {
@@ -142,7 +143,7 @@ impl Source<'_> {
                 choices.category_label = loc.get("EQUIPMENT_CATEGORIES_AUTO").unwrap_or("Auto ($EQUIPMENT_CATEGORY$)")
                     .replace("$EQUIPMENT_CATEGORY$", &name).replace('§', &super::COLOR.to_string());
             }
-            let next = Edit { menu: Some(Menu::Models { category: Some(mask), expanded: false }), ..edit.clone() };
+            let next = Edit { model_category: Some(mask), model: Some(String::new()), menu: Some(Menu::Models { expanded: false }), ..edit.clone() };
             choices.categories.push(Item { name, action: Choose(next.view()), model: None });
         }
         let Some(selected) = category.or_else(|| ordered.first().copied()) else { return Ok(()) };
@@ -230,8 +231,8 @@ impl Source<'_> {
                 }
                 TEMPLATE
             }
-            Some(Menu::Models { category, .. }) => {
-                if let Err(why) = self.models(edit, category, &mut out) {
+            Some(Menu::Models { .. }) => {
+                if let Err(why) = self.models(edit, &mut out) {
                     out.warnings.push(format!("Division models: {why}"));
                 }
                 super::collect_template_assets(&shared.guis, loc, &[GROUP], assets);
@@ -253,11 +254,11 @@ impl Choices {
         if self.active != Some(Menu::Symbols) {
             hide_by_name(instance, root, SYMBOLS);
         }
-        if let Some(Menu::Models { category, .. }) = self.active {
+        if let Some(Menu::Models { .. }) = self.active {
             for child in ["3d_view", "equipment_categories/expanded_window"] {
                 hide_by_name(instance, root, &format!("{MODELS}/{child}"));
             }
-            if category.is_none() {
+            if template.model_category.is_none() {
                 hide_by_name(instance, root, &format!("{MODELS}/reset_equipment_categories_filter_button"));
             }
             if self.entries.is_empty() {
@@ -283,7 +284,7 @@ impl Choices {
                 menu.link("non_hq_view/niche_button", open(Menu::Niches));
             }
             menu.link(&format!("{view}/div_templ_symbol_button"), open(Menu::Symbols));
-            menu.link("toggle_model_selector_button", open(Menu::Models { category: None, expanded: false }));
+            menu.link("toggle_model_selector_button", open(Menu::Models { expanded: false }));
         }
         if edit.open.is_none() && matches!(edit.menu, None | Some(Menu::Names | Menu::Templates)) {
             if !draft {
@@ -304,12 +305,13 @@ impl Choices {
             }
             Some(Menu::Names) => menu.dropdown(names, "names_grid", GROUP, &self.entries, |_, _, _| {}),
             Some(Menu::Templates) => menu.dropdown(&templates, "divisions_grid", TEMPLATE, &self.entries, |instance, entry, i| set_sprite_by_name(instance, entry, "division", &self.sprites[i])),
-            Some(Menu::Models { category, expanded }) => {
+            Some(Menu::Models { expanded }) => {
                 menu.cover(MODELS);
                 let categories = format!("{MODELS}/equipment_categories");
-                let toggle = open(Menu::Models { category: *category, expanded: !expanded });
+                let toggle = open(Menu::Models { expanded: !expanded });
                 menu.link(&format!("{categories}/expand_button"), toggle.clone());
-                menu.link(&format!("{MODELS}/reset_equipment_categories_filter_button"), open(Menu::Models { category: None, expanded: false }));
+                let reset = Edit { model_category: Some(0), model: Some(String::new()), menu: Some(Menu::Models { expanded: false }), ..edit.clone() };
+                menu.link(&format!("{MODELS}/reset_equipment_categories_filter_button"), reset.view());
                 menu.link(&format!("{MODELS}/back_button"), edit.closed().view());
                 menu.link(&format!("{MODELS}/best_match_window/best_match_button"), Edit { model: Some(String::new()), ..edit.clone() }.view());
                 if *expanded {

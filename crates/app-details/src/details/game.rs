@@ -320,6 +320,7 @@ pub enum Press {
     Nothing,
     Close,
     Changed,
+    Retarget(String),
     Save(CustomDesign),
     Organisation(super::projects::Link),
 }
@@ -681,10 +682,8 @@ impl Held {
                             if self.view.draft || self.committing {
                                 return Press::Nothing;
                             }
-                            self.subject = native_land::template_view::TemplateShown { template: id, hour: self.hour(), stats: Vec::new() }.subject();
-                            self.versions = None;
-                            self.restore_design();
-                            return Press::Changed;
+                            let template = native_land::template_view::TemplateShown { template: id, hour: self.hour(), stats: Vec::new() };
+                            return Press::Retarget(template.subject());
                         }
                         if matches!(view.as_str(), games::facts::DUPLICATE_DESIGN | games::facts::SAVE_DESIGN | games::facts::RESET_DESIGN) {
                             return self.design_action(&view);
@@ -1060,7 +1059,7 @@ impl Games {
             let Some(kind) = self.kind(&window.endpoint) else { continue };
             let unlocked_only = self.unlocked_only;
             let held = self.held.entry(window.id).or_insert_with(|| Held::new(window.subject.clone(), window.hour, unlocked_only));
-            if held.versions.as_ref().is_some_and(|v| v.branch != branch || v.recording != recording) {
+            if held.subject != window.subject || held.versions.as_ref().is_some_and(|v| v.branch != branch || v.recording != recording) {
                 held.subject.clone_from(&window.subject);
                 held.frames = None;
                 held.versions = None;

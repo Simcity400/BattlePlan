@@ -74,6 +74,7 @@ impl DesignButtons {
     }
 
     pub fn link(self, root: &Element, plan: &mut viewer_window_host::ComposedPlan) {
+        plan.design_edited = self.edited;
         plan.needs_design_button = !self.choosing && find_direct(root, if self.draft { "reset_button" } else { "duplicate_button" }).is_none();
         for (name, action, enabled) in self.actions() {
             if enabled && let Some(element) = find_direct(root, name) {
