@@ -104,7 +104,7 @@ pub fn marks(model: &LanesModel, l: &LanesLayout, state: &LanesState, cx: &Ctx<'
                     false => arrived.then(|| (Point::new(0.0, if p.index == 0 { g.rows_top - p.height } else { g.rows_top + g.extent.max(g.viewport) }), UNSCALED)),
                 };
                 let leave = Some(Leave { x: None, y: Some(Exit { member: level_member(false), to: below, along: None }), fit: None });
-                let _ = out.slide(Slide { key: slot, at: Point::new(0.0, g.rows_top + p.top), offset: Point::new(0.0, -l.scroll), enter, leave, opacity: 1.0 });
+                let _ = out.slide(Slide { enter, leave, ..Slide::row(slot, g.rows_top + p.top, -l.scroll) });
             }
         }
         if p.lifted {

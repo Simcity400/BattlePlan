@@ -417,10 +417,16 @@ impl IconAsset {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FocusIcon {
+    Sprite(String),
+    Scripted { fallback: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FocusDetails {
     pub name_key: String,
     pub duration_fixed5: Result<Option<i64>, String>,
-    pub icon: Result<Option<String>, String>,
+    pub icon: Result<FocusIcon, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -286,7 +286,7 @@ pub fn band_ease(u: f32, curvature: f32) -> (f32, f32) {
             t = (t - (x(t) - u) / d).clamp(0.0, 1.0);
         }
     }
-    let y = t * t * (3.0 - 2.0 * t);
+    let y = crate::motion::smoothstep(t);
     let dy = 6.0 * t * (1.0 - t);
     let d = dx(t);
     (y, if d > 1e-6 { dy / d } else { 0.0 })
@@ -410,14 +410,14 @@ pub(crate) struct Owner {
     pub reach: Reach,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) enum MarkKind {
     Shape,
     Text,
-    Number,
+    Number(Option<std::sync::Arc<[crate::GlyphId; 10]>>),
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct BuiltMark {
     pub key: Key,
     pub slot: u16,
@@ -723,23 +723,29 @@ impl SceneBuilder {
 
     pub fn clip(&mut self, rect: Rect) -> ClipId {
         let bits = clip_bits(rect);
-        let body = self.open.map_or(0, |o| o.body);
         if let Some(&id) = self.clip_index.get(&bits) {
             let i = usize::from(id) - 1;
-            self.clip_body[i] = body;
+            self.clip_body[i] = self.open.map_or(0, |o| o.body);
             return ClipId { id: u32::from(id), epoch: self.clip_epoch[i] };
         }
+        let clip = self.moving_clip(rect);
+        if let Ok(id) = u16::try_from(clip.id) {
+            self.clip_index.insert(bits, id);
+        }
+        clip
+    }
+
+    pub fn moving_clip(&mut self, rect: Rect) -> ClipId {
         if self.build.clips.len() == CLIP_LIMIT {
+            let bits = clip_bits(rect);
             self.fault(FaultKind::ClipLimit, Key::of(bits));
             self.build.refused_clips.push(bits);
             return ClipId { id: REFUSED + (self.build.refused_clips.len() - 1) as u32, epoch: self.epoch };
         }
         self.build.clips.push(rect);
-        self.clip_body.push(body);
+        self.clip_body.push(self.open.map_or(0, |o| o.body));
         self.clip_epoch.push(self.epoch);
-        let id = self.build.clips.len() as u16;
-        self.clip_index.insert(bits, id);
-        ClipId { id: u32::from(id), epoch: self.epoch }
+        ClipId { id: self.build.clips.len() as u32, epoch: self.epoch }
     }
 
     pub fn set_slot(&mut self, slot: SlotId) {
@@ -1441,7 +1447,7 @@ impl SceneBuilder {
     }
 
     fn text_inner(&mut self, key: Key, o: Tween<Point>, text: &ShapedText, color: Color, flags: u8) {
-        let kind = if text.number && text.pills.is_empty() { MarkKind::Number } else { MarkKind::Text };
+        let kind = if text.number && text.pills.is_empty() { MarkKind::Number(text.digits.clone()) } else { MarkKind::Text };
         self.begin_mark(key, kind, laid_box(text));
         let faded = |c: Color| Color::rgba(c.r(), c.g(), c.b(), ((u16::from(c.a()) * u16::from(color.a()) + 127) / 255) as u8);
         for pill in &text.pills {

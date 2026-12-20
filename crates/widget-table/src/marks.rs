@@ -8,7 +8,7 @@ use widget_core::out::{Eased, Moving, Out, Ranked};
 use widget_core::paint::{band, drawn_stamp, focus_ring, hatch, rank_cues, rect_bits};
 use widget_core::states::{Nothing, nothing};
 
-use crate::layout::{CELL, GAP, Mark, Placed, PlacedKind, ROW, TableLayout, TableState, TableTarget};
+use crate::layout::{CELL, GAP, Mark, Placed, PlacedKind, RANK, ROW, TableLayout, TableState, TableTarget};
 use crate::model::TableModel;
 
 fn withheld_state(model: &TableModel) -> Option<(Body, StateText)> {
@@ -144,7 +144,10 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
     }
     out.group(Key::of(("table", "chrome")), l.chrome, |out| chrome(model, l, state.choices.opened, &head_clips, cx, out));
     let active = state.resize_column();
-    if let Some(h) = l.head
+    if let Some(drag) = state.dragging.as_ref().filter(|drag| drag.moved) {
+        let stamp = drawn_stamp((l.chrome, &drag.column, drag.start.x.to_bits(), drag.at.x.to_bits(), drag.at.y.to_bits()));
+        out.group(Key::of(("table", "drag subject")), stamp, |out| drag_subject(model, l, state.choices.opened, drag, cx, out));
+    } else if let Some(h) = l.head
         && (active.is_some() || matches!(state.list.hover, Some(TableTarget::Head(_) | TableTarget::HeadTool(..))))
     {
         let stamp = drawn_stamp((l.chrome, active, &state.list.hover));
@@ -182,11 +185,12 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         let base = Key::of(("table", "line", &p.id));
         let cue = sorted(p).then(|| {
             let (up, down) = (base.child("up"), base.child("down"));
-            let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
-            let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
             if ranked(p) {
+                let tie = Some(u64::from(p.rank));
                 let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
             } else {
+                let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
+                let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
                 let place = u32::try_from(p.line).unwrap_or(u32::MAX).saturating_add(1);
                 out.ordered(Ranked { row: base, with: (None, None), place, enter: None, leave: None, up, down, tie });
             }
@@ -194,9 +198,9 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         }).filter(|_| ranked(p));
         let (pinned, scrolled) = if p.held { (&pinned, &scrolled) } else { (&pinned_beside, &scrolled_beside) };
         let (fixed, moving) = (pinned.get(p.pane).copied().unwrap_or(body), scrolled.get(p.pane).copied().unwrap_or(body));
+        out.b.set_slot(slots[i]);
         if let Some(rect) = p.selected.filter(|_| !p.ghost) {
             let st = &cx.styles.table;
-            out.moving(Moving { key: base.child("selected"), x: 0.0, y: p.top, offset, glide: !p.held, axis: None, opacity: 1.0 });
             let within = out.b.clip(fixed);
             out.b.set_clip(within);
             let (fill, edge) = (cx.ink(st.selected_band), cx.ink(st.accent_mark));
@@ -206,12 +210,22 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
                 out.b.rect(base.child("selected edge"), Rect::new(rect.x0, rect.y0, rect.x0 + st.selected_edge, rect.y1), &RectStyle::fill(edge));
             });
         }
-        out.b.set_slot(slots[i]);
         let gap: Vec<_> = p.marks.iter().filter_map(|(tag, m)| match m {
             Mark::Rule { rect, role } if *tag == GAP => Some((rect_bits(*rect), *role)),
             _ => None,
         }).collect();
         out.group(base.child("group"), drawn_stamp((p.stamp, rect_bits(fixed), rect_bits(moving), gap)), |out| row(p, base, fixed, moving, cx, out));
+        if !p.ghost && l.fit.rank_w > 0.0 {
+            out.still();
+            let clip = out.b.clip(fixed);
+            out.b.set_clip(clip);
+            for (tag, mark) in &p.marks {
+                if *tag == RANK && let Mark::Text { origin, text, ink } = mark {
+                    let at = Point::new(origin.x, (offset + p.top).round() + origin.y);
+                    out.b.text(Key::of(("table", "place", p.pane, p.line)), at, text, *ink);
+                }
+            }
+        }
         if let Some(keys) = cue.filter(|_| cx.styles.table.show_rank_cues && l.fit.markers) {
             let size = bars.rank_cue_size;
             let x = l.panes[p.pane].x + crate::fit::rank_right(cx) + f32::midpoint(cx.styles.ranked_row.rank_cue_width - size, 0.0);
@@ -287,7 +301,7 @@ fn chrome(model: &TableModel, l: &TableLayout, expanded: bool, head_clips: &[(Re
             let parts_h = cx.ty(TypeRole::Micro).line_height;
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
-                subject_head(head, expanded && model.look(head.column).bars, subject, key, cx, out);
+                subject_head(head, expanded && crate::layout::stacked_subjects(model, cx), subject, key, cx, out);
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
@@ -418,6 +432,34 @@ fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More,
     });
 }
 
+fn drag_subject(model: &TableModel, l: &TableLayout, expanded: bool, drag: &crate::SubjectDrag, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+    let Some(source) = l.heads.iter().find(|head| model.columns()[head.column].key == drag.column) else { return };
+    let Some(subject) = &model.look(source.column).subject else { return };
+    let Some(bounds) = l.head else { return };
+    let key = Key::of(("table", "lifted subject"));
+    let st = &cx.styles.table;
+    let accent = cx.ink(st.accent_mark);
+    let dx = (drag.at.x - drag.start.x).round();
+    let mut lifted = source.clone();
+    lifted.rect = lifted.rect.translate(dx, 0.0);
+    lifted.x += dx;
+    if let Some((icon, _)) = &mut lifted.icon {
+        *icon = icon.translate(dx, 0.0);
+    }
+    lifted.tools.clear();
+    let clip = out.b.clip(bounds);
+    out.b.set_clip(clip);
+    let card = RectStyle::fill(cx.ink(scene_style::ColourRole::MenuPlate)).radius(cx.radius(RadiusRole::Control)).stroke(cx.hairline(), accent);
+    out.b.rect(key.child("plate"), lifted.rect, &card);
+    subject_head(&lifted, expanded && crate::layout::stacked_subjects(model, cx), subject, key, cx, out);
+    if let Some(target) = drag.destination(l, model).filter(|head| head.column != source.column) {
+        let x = if target.column < source.column { target.rect.x0 } else { target.rect.x1 - st.selected_edge };
+        let x = x.clamp(bounds.x0, (bounds.x1 - st.selected_edge).max(bounds.x0));
+        out.b.rect(key.child("insert"), Rect::from_size(x, bounds.y0, st.selected_edge, bounds.height()), &RectStyle::fill(accent));
+    }
+    out.b.set_clip(ClipId::WIDGET);
+}
+
 fn subject_head(head: &crate::layout::Head, art_above: bool, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     let h = head.rect;
@@ -513,7 +555,7 @@ fn row(p: &Placed, base: Key, fixed: Rect, moving: Rect, cx: &Ctx<'_>, out: &mut
         for pinned in [true, false] {
             out.b.set_clip(if pinned { clip } else { scrolled });
             let own = if pinned { &p.marks } else { &p.scrolled };
-            for (tag, m) in own.iter().filter(|(_, m)| !m.is_shown() && m.is_text() == text) {
+            for (tag, m) in own.iter().filter(|(tag, m)| *tag != RANK && !m.is_shown() && m.is_text() == text) {
                 let k = keys.next(*tag, kind_of(m));
                 emit(out, k, m, base, cx);
             }

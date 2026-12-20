@@ -129,7 +129,7 @@ pub const DIVISION: [DivisionStat; 29] = [
     stat("speed", "STAT_COMMON_MAXIMUM_SPEED", Panel::Base, false),
     stat("hp", "STAT_COMMON_MAX_STRENGTH", Panel::Base, false),
     stat("organisation", "STAT_COMMON_MAX_ORG", Panel::Base, false),
-    stat("recovery-rate", "STAT_ARMY_DEFAULT_MORALE", Panel::Base, true),
+    stat("recovery-rate", "STAT_ARMY_DEFAULT_MORALE", Panel::Base, false),
     stat("reconnaissance", "STAT_ARMY_RECON", Panel::Base, false),
     stat("suppression", "STAT_ARMY_SUPRESSION", Panel::Base, false),
     stat("weight", "STAT_COMMON_WEIGHT", Panel::Base, false),

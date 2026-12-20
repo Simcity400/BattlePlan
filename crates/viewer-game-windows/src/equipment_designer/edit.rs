@@ -5,6 +5,20 @@ use super::{category_mask, category_names, stat_metadata};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Menu {
+    Models,
+    Pictures,
+    Niches,
+    Teams { sort: Option<bool> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Picture {
+    Automatic,
+    Artwork(content_art::equipment_icon::Icon),
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Edit {
     #[serde(default, rename = "f", skip_serializing_if = "BTreeMap::is_empty")]
@@ -19,6 +33,20 @@ pub struct Edit {
     pub roles_open: bool,
     #[serde(default, rename = "h", skip_serializing_if = "Option::is_none")]
     pub hover: Option<Hover>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu: Option<Menu>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<Picture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub niche: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -50,11 +78,15 @@ impl Edit {
     }
 
     pub fn edited(&self) -> bool {
-        !self.fit.is_empty() || !self.levels.is_empty() || self.role.is_some()
+        !self.fit.is_empty() || !self.levels.is_empty() || self.role.is_some() || self.team.is_some()
+    }
+
+    pub fn changed(&self) -> bool {
+        self.edited() || self.model.is_some() || self.picture.is_some() || self.niche.is_some() || self.version.is_some() || self.automatic.is_some()
     }
 
     pub fn toggling_roles(&self) -> Self {
-        Self { roles_open: !self.roles_open, pick: None, ..self.clone() }
+        Self { roles_open: !self.roles_open, pick: None, menu: None, ..self.clone() }
     }
 
     pub fn choosing_role(&self, mask: u64, recorded: u64) -> Self {
@@ -79,7 +111,7 @@ impl Edit {
     }
 
     pub fn opening(&self, slot: &str) -> Self {
-        Self { pick: Some(Pick { slot: slot.to_owned(), category: None }), roles_open: false, ..self.clone() }
+        Self { pick: Some(Pick { slot: slot.to_owned(), category: None }), roles_open: false, menu: None, ..self.clone() }
     }
 
     pub fn browsing(&self, category: Option<&str>) -> Self {
@@ -89,6 +121,10 @@ impl Edit {
 
     pub fn closed(&self) -> Self {
         Self { pick: None, ..self.clone() }
+    }
+
+    pub(super) fn design_view(&self) -> String {
+        Self { menu: None, pick: None, roles_open: false, hover: None, ..self.clone() }.view()
     }
 
     pub fn fitting(&self, slot: &str, module: Option<&str>, recorded: Option<&str>) -> Self {
@@ -126,16 +162,40 @@ pub fn allowed(rule: &ModuleSlot, module_category: &[u8]) -> bool {
     rule.categories.iter().any(|category| category.eq_ignore_ascii_case(module_category))
 }
 
+fn ancestors<'a>(database: &'a Database, module: &'a str) -> impl Iterator<Item = &'a str> {
+    let mut seen = BTreeSet::from([module]);
+    std::iter::successors(Some(module), move |at| {
+        let parent = std::str::from_utf8(&database.module_design(at)?.parent).ok()?;
+        (!parent.is_empty() && seen.insert(parent) && database.module_design(parent).is_some()).then_some(parent)
+    }).skip(1)
+}
+
 fn chain_root<'a>(database: &'a Database, module: &'a str) -> &'a str {
-    let mut at = module;
-    let mut seen = BTreeSet::new();
-    while seen.insert(at) {
-        match database.module_design(at).map(|design| design.parent.as_slice()).filter(|parent| !parent.is_empty()).and_then(|parent| std::str::from_utf8(parent).ok()) {
-            Some(parent) if database.module_design(parent).is_some() => at = parent,
-            _ => break,
+    ancestors(database, module).last().unwrap_or(module)
+}
+
+pub(super) fn upgrade_modules(data: &super::EquipmentDesignData, inputs: &super::EditInputs<'_>) -> Result<Option<String>, String> {
+    let links = super::country_links(inputs.frame, inputs.definition.creator_link)?;
+    let Some(row) = super::recorded_modules(inputs.frame, &links)? else {
+        return Err("No module list for this country at this hour".to_owned());
+    };
+    let mut upgrades = BTreeMap::new();
+    for &token in &row.newest {
+        let name = super::spell(inputs.lexical, token).ok_or_else(|| format!("Unknown module token {token}"))?.to_ascii_lowercase();
+        let module = inputs.equipment_db.module_design(&name).ok_or_else(|| format!("Unknown module {name}"))?;
+        for parent in ancestors(inputs.equipment_db, &name) {
+            upgrades.entry(parent.to_ascii_lowercase()).or_insert_with(|| (name.clone(), &module.category));
         }
     }
-    at
+    let mut edit = data.editing.edit.clone();
+    for (slot, current) in super::recorded_fit(&data.fitted_modules) {
+        let Some((name, category)) = upgrades.get(&current.to_ascii_lowercase()) else { continue };
+        let Some(rule) = super::picker::slot_rule(Some(inputs.equipment), &slot) else { continue };
+        if allowed(rule, category) {
+            edit = edit.fitting(&slot, Some(name), data.editing.recorded.get(&slot).map(String::as_str));
+        }
+    }
+    Ok((edit != data.editing.edit).then(|| edit.view()))
 }
 
 pub struct Listing {
@@ -411,7 +471,7 @@ pub struct Saving<'a> {
     pub archetype: &'a str,
 }
 
-pub fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts) -> Result<i64, String> {
+pub fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts, change_xp: i64) -> Result<i64, String> {
     use engine_executable::native_values::equipment_type::{PLANE_MASK, SHIP_MASK, TANK_MASK};
     let mut fits = Vec::new();
     for slot in saving.slots {
@@ -426,7 +486,7 @@ pub fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts) -> Result<i64, Stri
         fits.push((target, source));
     }
     let levels = changed_levels(saving)?;
-    if fits.is_empty() && levels.is_empty() {
+    if fits.is_empty() && levels.is_empty() && change_xp == 0 {
         return Ok(0);
     }
     let (module_rules, upgrade_rules) = facts.rules()?;
@@ -438,7 +498,7 @@ pub fn save_cost(saving: &Saving<'_>, facts: &dyn SaveFacts) -> Result<i64, Stri
         let source = source.map(|name| module_named(saving.database, name)).transpose()?;
         modules = modules.wrapping_add(module_rules.slot(target, source, true, factor)?);
     }
-    let upgrades = upgrade_xp(saving, facts, &upgrade_rules, &levels)?;
+    let upgrades = upgrade_xp(saving, facts, &upgrade_rules, &levels)?.wrapping_add(change_xp);
     let slots = if saving.licensed { modules.wrapping_mul(upgrade_rules.licensed_factor) / 100_000 } else { modules }.max(0);
     if upgrades.wrapping_add(slots) == 0 {
         return Ok(0);
@@ -776,7 +836,7 @@ fn mission_key(mission: &str) -> String {
         .map_or_else(|| format!("AIRWING_MISSION_TYPE_{}", mission.to_ascii_uppercase()), |(_, key)| (*key).to_owned())
 }
 
-fn mission_name(localisation: &Localisation, mission: &[u8]) -> String {
+pub(super) fn mission_name(localisation: &Localisation, mission: &[u8]) -> String {
     let name = String::from_utf8_lossy(mission);
     text(localisation, &mission_key(&name), &[]).unwrap_or_else(|| name.into_owned())
 }

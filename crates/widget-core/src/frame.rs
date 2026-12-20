@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK, BACK_TO, COUNTRIES, Count, Cut, Drill, Foot, Lead, Phrase, ROWS, Scope, TOTAL, Total, count_words, counted_scope, shown_more};
+pub use widget_data::frame::{BACK_TO, COUNTRIES, Count, Cut, Drill, Foot, Lead, Phrase, ROWS, Scope, TOTAL, Total, count_words, counted_scope, shown_more};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -399,28 +399,6 @@ pub struct Placed {
     pub label: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BodyBack {
-    pub plate: Rect,
-    pub hit: Rect,
-}
-
-impl BodyBack {
-    pub fn size(cx: &Ctx<'_>) -> (f32, f32) {
-        let f = &cx.styles.frame;
-        let h = f.hit_target;
-        (h + h + f.measure_pad_x + f.measure_pad_x, h)
-    }
-
-    pub fn fitted(self, cx: &Ctx<'_>) -> Self {
-        let (w, h) = Self::size(cx);
-        let width = if self.plate.width() > self.plate.height() { w } else { h };
-        let plate = self.plate.centred(width.min(self.plate.width()), h.min(self.plate.height()));
-        let hit = Rect::new(plate.x0, self.hit.y0, plate.x1, plate.y1);
-        Self { plate, hit }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameLayout {
     pub width: f32,
@@ -430,7 +408,7 @@ pub struct FrameLayout {
     pub grip: Option<Rect>,
     pub icon: Option<Rect>,
     pub back: Option<Rect>,
-    pub body_back: Option<BodyBack>,
+    pub back_disc: Option<Rect>,
     pub title: Option<(f32, ShapedText)>,
     pub measure: Option<Placed>,
     pub summary: Option<(f32, ShapedText)>,
@@ -441,7 +419,7 @@ pub struct FrameLayout {
 
 impl FrameLayout {
     pub fn back_rect(&self) -> Option<Rect> {
-        self.body_back.map(|b| b.plate).or(self.back)
+        self.back_disc.or(self.back)
     }
 
     pub fn shifted(self, dx: f32) -> Self {
@@ -458,7 +436,7 @@ impl FrameLayout {
             grip: self.grip.map(by),
             icon: self.icon.map(by),
             back: self.back.map(by),
-            body_back: self.body_back.map(|b| BodyBack { plate: by(b.plate), hit: by(b.hit) }),
+            back_disc: self.back_disc.map(by),
             title: self.title.map(|(x, t)| (x + dx, t)),
             measure: self.measure.map(placed),
             summary: self.summary.map(|(x, t)| (x + dx, t)),

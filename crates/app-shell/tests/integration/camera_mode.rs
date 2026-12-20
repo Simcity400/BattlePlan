@@ -169,7 +169,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         full_screen,
         agent: None,
     };
-    chrome.run(&shown, events, [1280, 800], 1.0, 1.0, 1.0 / 60.0, true)
+    chrome.run(&shown, events, [1500, 800], 1.0, 1.0, 1.0 / 60.0, true)
 }
 
 fn button_id(chrome: &Chrome, label: &str) -> Option<NodeId> {

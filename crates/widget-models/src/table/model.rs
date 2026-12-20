@@ -147,6 +147,7 @@ pub struct Subject {
     pub sub: Option<Arc<str>>,
     pub short: Option<Arc<str>>,
     pub mark: Option<Arc<str>>,
+    pub detail: Option<Detail>,
 }
 
 impl Look {

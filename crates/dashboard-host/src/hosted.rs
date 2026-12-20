@@ -12,7 +12,7 @@ use dataset::State;
 use scene_marks::{Fades, Key, Point, Rect};
 use views::stamp::Stamp;
 use views::{Beside, Blocked, Gain, Options, Side, Slice, Stepping, View, WindowSide};
-use widget_core::body::Subject;
+use widget_core::body::{Action, Subject};
 use widget_core::model::Valid;
 use widget_core::panel::PanelView;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
@@ -613,8 +613,9 @@ where
 
     fn sync_drill(&mut self) {
         let drilling = self.panel.drilling();
-        let drilled = views::Drilled { path: drilling.path(), root: drilling.root.len(), label: drilling.label.clone() };
-        let options = self.placement.options.drilled(Some(drilled)).remembering(&drilling.kept);
+        let sibling = drilling.steps.last().and_then(|step| step.view.as_ref());
+        let drilled = sibling.is_none().then(|| views::Drilled { path: drilling.path(), root: drilling.root.len(), label: drilling.label.clone() });
+        let options = self.placement.options.drilled(drilled).remembering(&drilling.kept);
         if options == self.options {
             return;
         }
@@ -1319,7 +1320,11 @@ where
             Body::NotUpToDate { reason } => Some(reason.clone()),
             _ => None,
         };
-        let body = self.shown_body(body);
+        let body = match (body, self.panel.body()) {
+            (Body::Waiting, shown @ Body::Blocked { ask, .. })
+                if playing(&decision) && self.decision.is_some() && (!ask.rows.is_empty() || matches!(ask.control, Some(Action::Choose(_)))) => shown.clone(),
+            (body, _) => self.shown_body(body),
+        };
         let frame = self.framed(Some(chip), matches!(body, Body::UpdatingAnalytics { .. }));
         if !retimed || self.panel.body() != &body || self.panel.frame() != &frame {
             self.work.applied += 1;
@@ -1366,6 +1371,7 @@ where
         let rect = self.placement.rect;
         let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
         let before = self.panel.state().clone();
+        let pick_before = self.panel.pick_focus().cloned();
         let captured = match input {
             Input::Press(at, button) | Input::Release(at, button) => button == widget_core::Button::Primary && self.panel.over(local(at)).is_some(),
             Input::Wheel { at, .. } => self.panel.wheels(local(at)),
@@ -1390,7 +1396,7 @@ where
         };
         let drilled = self.options.clone();
         self.sync_drill();
-        let used = captured || !intents.is_empty() || *self.panel.state() != before || self.options != drilled;
+        let used = captured || !intents.is_empty() || *self.panel.state() != before || self.panel.pick_focus() != pick_before.as_ref() || self.options != drilled;
         Handled { intents, used }
     }
 

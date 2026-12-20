@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use dataset::definitions::Definitions;
+pub use dataset::factories::output::CivilianSpeed;
+use dataset::factories::output::{Output, civilian_output};
 use dataset::fold::{self, Dataset, Facts, Fold, HOLDER_TABLES, Hour, In, Input, Seed, Stored};
 use dataset::rows::{Population, count, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown};
-use game_model::production_detail::modifier_keys::OUT_OF_POWER_IMPACT_FACTOR;
 use game_model::resources::DECIMALS;
-use replay_data::rows::{ProductionModifierTree, TableId, TagHolderRow, field_of_key};
+use replay_data::rows::{TableId, TagHolderRow, field_of_key};
 use views::pairs::{FROM, TO};
 use widget_data::model::{Cell, Column, Paint, RowKey};
 use widget_data::{Fixed, Format, NumberFormat, Value};
@@ -25,7 +25,6 @@ pub const TRADE_UNREAD: &str = "Trade for this pair was not read at this hour";
 const OUT_OF_RANGE: &str = "The recorded trade amount is out of range";
 const OUTPUT_OUT_OF_RANGE: &str = "The importer's civilian factory output is out of range";
 const NO_MODIFIERS: &str = "The importer's civilian factory output was not recorded at this hour";
-const ONE: i64 = 100_000;
 
 pub static TRADE: Descriptor = Descriptor {
     name: "economy.trade",
@@ -102,24 +101,6 @@ const TOKENS_AT: usize = 4;
 const MODIFIERS_AT: usize = 5;
 const LINKS_AT: usize = 6;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CivilianSpeed {
-    pub unpowered: i64,
-    pub powered: i64,
-}
-
-impl CivilianSpeed {
-    pub fn read(definitions: &Definitions) -> Result<Self, String> {
-        let define = |name: &str| definitions.define_fixed5("NProduction", name).map_err(|_| "The game's factory speed could not be read from the recording's game content".to_owned());
-        Ok(Self { unpowered: define("BASE_FACTORY_SPEED")?, powered: define("POWERED_FACTORY_SPEED")? })
-    }
-
-    pub fn output(self, power_raw: i64, power_impact: i64) -> Option<i64> {
-        let power = (power_impact.checked_add(ONE)?.checked_mul(power_raw)? / ONE).max(0);
-        (power.checked_mul(self.powered.checked_sub(self.unpowered)?)? / ONE).checked_add(self.unpowered)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PartCol {
     id: u32,
@@ -133,24 +114,6 @@ struct PartCol {
 struct Deal {
     delivered: Option<i64>,
     factories: Option<i64>,
-}
-
-pub(crate) type Output = Result<i64, Arc<str>>;
-
-pub(crate) fn civilian_output(speed: &Result<CivilianSpeed, Arc<str>>, mods_in: &In<'_>, slot: u32, (power_col, trees_col): (usize, usize), who: &str) -> Output {
-    let speed = speed.as_ref().map_err(Arc::clone)?;
-    let power = mods_in.number(power_col, slot).ok_or_else(|| Arc::from(format!("The {who}'s power share was not recorded at this hour")))?;
-    let trees = match mods_in.opaque::<Vec<ProductionModifierTree>>(trees_col, slot) {
-        Some(Ok(trees)) => trees,
-        Some(Err(_)) => return Err(Arc::from(format!("The {who}'s civilian factory output is not known"))),
-        None => return Err(Arc::from(format!("The {who}'s production modifiers were not recorded at this hour"))),
-    };
-    let tree = trees.iter().find(|tree| tree.key == OUT_OF_POWER_IMPACT_FACTOR).ok_or_else(|| Arc::from(format!("The {who}'s power impact modifier was not recorded")))?;
-    if !tree.failure.is_empty() {
-        return Err(Arc::from(format!("The {who}'s civilian factory output is not known")));
-    }
-    let impact = tree.nodes.first().map_or(0, |node| node.value);
-    speed.output(power, impact).ok_or_else(|| Arc::from(format!("The {who}'s civilian factory output is out of range")))
 }
 
 #[derive(Clone, Debug)]

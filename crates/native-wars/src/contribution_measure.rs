@@ -89,10 +89,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     let chosen = options.choice(MEASURE.name);
     let pos = MEASURES.iter().position(|&(key, _)| key == chosen).unwrap_or(0);
     let (_, label) = MEASURES[pos];
-    let war = match select_war(options, state, beside, hour)? {
-        views::Followed::Row(war) => war,
-        views::Followed::Absent(_) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION)),
-    };
+    let war = select_war(options, state, beside, hour)?;
     let col = MEASURE_INDEX[pos];
     let participation = col == PARTICIPATION;
     let (computed, missing) = shares(&war, col);
@@ -117,10 +114,7 @@ pub fn measure(options: &Options, state: &State, _: &Population, beside: &Beside
     let left = build_half(0);
     let right = build_half(1);
 
-    let caption = match war.label.as_ref().and_then(TextValue::text) {
-        Some(name) => format!("{} · {label}", name.as_str()),
-        None => label.to_owned(),
-    };
+    let caption = format!("{} · {label}", war.label);
     let side_shares = (!participation).then(|| {
         let part = |side: usize| {
             let lead = war.leads[side]

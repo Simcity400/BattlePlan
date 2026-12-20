@@ -94,7 +94,7 @@ impl Family for TableFamily {
     }
 
     fn pointed(model: &TableModel, state: &TableState, layout: &TableLayout) -> Option<TableTarget> {
-        if state.resizing.is_some() {
+        if state.resizing.is_some() || state.dragging.is_some() {
             return None;
         }
         let target = state.list.pointed(&layout.rows(model))?;
@@ -252,6 +252,12 @@ fn page(l: &TableLayout, at: usize, down: bool) -> usize {
 fn activate(model: &TableModel, l: &TableLayout, s: &mut TableState, target: &TableTarget, intents: &mut Vec<Intent>, cx: &Ctx<'_>) {
     match target {
         TableTarget::Head(c) => {
+            if let Some(detail) = model.column(c).and_then(|column| model.look(column).subject.as_ref())
+                .and_then(|subject| subject.detail.as_ref()).filter(|d| cx.offers(&d.detail))
+            {
+                intents.push(Intent::OpenDetail(widget_core::family::Open::new(detail.detail.clone(), detail.subject.clone())));
+                return;
+            }
             match (model.spec().drill.as_ref().and_then(|d| d.part(c)), stored_order(model)) {
                 (Some(into), _) => intents.push(Intent::Drill(into.clone())),
                 (None, Some(stored)) => intents.extend(stored_picks(model, stored, c)),
@@ -321,6 +327,43 @@ fn resize(model: &TableModel, l: &TableLayout, s: &mut TableState, input: &Input
     }
 }
 
+fn drag_subject(model: &TableModel, s: &mut TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> Option<layout::SubjectDrag> {
+    match input {
+        Input::Press { at, button: Button::Primary, over: Some(Hit { target: TableTarget::Head(column), .. }) }
+            if model.column(column).is_some_and(|i| model.look(i).subject.is_some()) => {
+            s.dragging = Some(layout::SubjectDrag { column: column.clone(), start: *at, at: *at, moved: false });
+        }
+        Input::Move { at, .. } | Input::Release { at, button: Button::Primary, .. } => {
+            let drag = s.dragging.as_mut()?;
+            drag.at = *at;
+            drag.moved |= (at.x - drag.start.x).hypot(at.y - drag.start.y) > ListRules::of(cx).click_slop;
+            if matches!(input, Input::Release { .. }) {
+                return s.dragging.take().filter(|drag| drag.moved);
+            }
+        }
+        Input::Leave | Input::Focus { on: false } | Input::Key { nav: Nav::Escape, .. } | Input::Press { .. } => s.dragging = None,
+        _ => {}
+    }
+    None
+}
+
+fn dropped(model: &TableModel, l: &TableLayout, s: &mut TableState, drag: layout::SubjectDrag) -> Option<Intent> {
+    let option = model.spec().picks.clone()?;
+    let target = &model.columns()[drag.destination(l, model)?.column].key;
+    let mut keys = subjects(model);
+    let from = keys.iter().position(|key| *key == drag.column)?;
+    let to = keys.iter().position(|key| key == target)?;
+    if from == to {
+        return None;
+    }
+    keys.remove(from);
+    keys.insert(to, drag.column);
+    if to == 0 {
+        s.scroll_x = 0.0;
+    }
+    Some(Intent::Rows { option, keys })
+}
+
 pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &Input<TableTarget>, cx: &Ctx<'_>) -> (TableState, Vec<Intent>) {
     let mut s = settled(model, l, state);
     if resize(model, l, &mut s, input, cx) {
@@ -328,6 +371,11 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     }
     let rows = l.rows(model);
     let mut intents = Vec::new();
+    if model.spec().picks.is_some() && let Some(drag) = drag_subject(model, &mut s, input, cx) {
+        intents.extend(dropped(model, l, &mut s, drag));
+        s.list = s.list.reduce(&Input::Leave, &rows, &ListRules::of(cx)).0;
+        return (s, intents);
+    }
     let columns = &l.fit.cols;
     let focus_row = s.list.focus.as_ref().and_then(|t| row_of(model, t));
     let cell_at = |s: &TableState| s.cell.as_ref().and_then(|k| columns.iter().position(|c| model.columns()[c.column].key == *k));
@@ -423,9 +471,13 @@ pub fn reduce(model: &TableModel, l: &TableLayout, state: &TableState, input: &I
     (s, intents)
 }
 
+fn subjects(model: &TableModel) -> Vec<Arc<str>> {
+    model.columns().iter().zip(model.spec().looks.iter()).filter(|(_, look)| look.subject.is_some()).map(|(c, _)| c.key.clone()).collect()
+}
+
 fn picked(model: &TableModel, column: &Arc<str>, tool: crate::layout::HeadTool) -> Option<Intent> {
     let option = model.spec().picks.clone()?;
-    let keys: Vec<Arc<str>> = model.columns().iter().zip(model.spec().looks.iter()).filter(|(_, look)| look.subject.is_some()).map(|(c, _)| c.key.clone()).collect();
+    let keys = subjects(model);
     let keys = match tool {
         crate::layout::HeadTool::Baseline => std::iter::once(column.clone()).chain(keys.into_iter().filter(|key| key != column)).collect(),
         crate::layout::HeadTool::Remove => keys.into_iter().filter(|key| key != column).collect(),

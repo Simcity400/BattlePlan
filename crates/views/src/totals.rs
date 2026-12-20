@@ -43,6 +43,7 @@ struct Held {
     rates: BTreeMap<String, Rate>,
     banked: BTreeMap<String, i128>,
     lower: Option<String>,
+    unread: BTreeMap<String, String>,
     named: Vec<Cell>,
     key: Option<Vec<u8>>,
 }
@@ -124,6 +125,13 @@ fn put_held(held: &Held, w: &mut Writer) {
     w.opt(&held.lower, |w, why| w.str(why));
     put_cell_list(w, &held.named);
     w.opt(&held.key, |w, key| w.list(key, |w, b| w.u8(*b)));
+    if !held.unread.is_empty() {
+        w.usize(held.unread.len());
+        for (column, why) in &held.unread {
+            w.str(column);
+            w.str(why);
+        }
+    }
 }
 
 fn held_of(r: &mut Reader<'_>) -> Result<Held, CodecError> {
@@ -148,7 +156,13 @@ fn held_of(r: &mut Reader<'_>) -> Result<Held, CodecError> {
     let lower = r.opt(|r| Ok(r.str()?.to_string()))?;
     let named = take_cell_list(r)?;
     let key = r.opt(|r| r.list(Reader::u8))?;
-    Ok(Held { from, to, since, rates, banked, lower, named, key })
+    let mut unread = BTreeMap::new();
+    if !r.is_done() {
+        for _ in 0..r.usize()? {
+            unread.insert(r.str()?.to_string(), r.str()?.to_string());
+        }
+    }
+    Ok(Held { from, to, since, rates, banked, lower, unread, named, key })
 }
 
 fn put_columns(columns: &[Column], w: &mut Writer) {
@@ -177,6 +191,7 @@ pub struct Totals {
     refused: Option<String>,
     rebuilding: bool,
     inner_whole: bool,
+    independent: bool,
 }
 
 fn base(spec: &Spec) -> Vec<Column> {
@@ -189,7 +204,12 @@ fn base(spec: &Spec) -> Vec<Column> {
 
 impl Totals {
     pub fn new(inner: Box<dyn Fold>, spec: Spec) -> Self {
-        Self { inner, spec, held: Kept::new(), measured: Vec::new(), told: None, shown: Shown::new(base(&spec)), keyed: Keyed::default(), refused: None, rebuilding: false, inner_whole: false }
+        Self { inner, spec, held: Kept::new(), measured: Vec::new(), told: None, shown: Shown::new(base(&spec)), keyed: Keyed::default(), refused: None, rebuilding: false, inner_whole: false, independent: false }
+    }
+
+    pub fn independent_rates(mut self) -> Self {
+        self.independent = true;
+        self
     }
 
     fn columns(&self) -> Vec<Column> {
@@ -286,14 +306,20 @@ impl Totals {
                 }
             }
             changed_ids.push(id);
-            let held = self.held.get_or_insert_with(id, || Held { from, to, since: at.hour, rates: BTreeMap::new(), banked: BTreeMap::new(), lower: None, named: Vec::new(), key: None });
+            let held = self.held.get_or_insert_with(id, || Held { from, to, since: at.hour, rates: BTreeMap::new(), banked: BTreeMap::new(), lower: None, unread: BTreeMap::new(), named: Vec::new(), key: None });
             if key.is_some() && held.key != key {
                 held.key = key;
             }
             if held.rates != rates {
                 Self::rebank(held, at.hour);
-                if let Some(why) = rates.values().find_map(|rate| if let Rate::Unread(why) = rate { Some(why) } else { None }) {
-                    held.lower.get_or_insert_with(|| if why.is_empty() { UNREAD.to_owned() } else { why.clone() });
+                for (column, rate) in &rates {
+                    let Rate::Unread(why) = rate else { continue };
+                    let reason = || if why.is_empty() { UNREAD.to_owned() } else { why.clone() };
+                    if self.independent {
+                        held.unread.entry(column.clone()).or_insert_with(reason);
+                    } else {
+                        held.lower.get_or_insert_with(reason);
+                    }
                 }
                 held.rates = rates;
             }
@@ -329,7 +355,8 @@ impl Totals {
         }
         for c in measured {
             let raw = held.banked.get(&*c.key).copied().unwrap_or(0);
-            cells.push(Cell::Value(match (Fixed::new(raw, 0), &held.lower) {
+            let lower = held.lower.as_ref().or_else(|| held.unread.get(&*c.key));
+            cells.push(Cell::Value(match (Fixed::new(raw, 0), lower) {
                 (Err(_), _) => Value::NotRecorded(reason(TOO_LARGE)),
                 (Ok(fixed), Some(why)) => Value::partial(fixed, reason(why), Bound::AtLeast),
                 (Ok(_), None) if raw == 0 => Value::Zero,

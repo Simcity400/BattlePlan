@@ -101,7 +101,10 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     views::recorded(state)?;
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let t = &state.table;
-    let owners: Vec<&RowKey> = t.rows().iter().map(|r| &r.key).filter(|k| !k.as_str().contains('/') && k.as_str().split('#').next() == Some(tag)).collect();
+    let owners: Vec<&RowKey> = t.rows().iter().map(|r| &r.key).filter(|k| {
+        let owner = k.as_str();
+        !owner.contains('/') && (owner == tag || breakdown::tag_of(owner) == tag)
+    }).collect();
     let owner = match owners.as_slice() {
         [] => return Err(views::not_recorded(format!("{NONE} {tag} at this hour"))),
         [one] => one.as_str(),
@@ -244,7 +247,7 @@ macro_rules! forms {
         pub static $ring: View = View {
             view: "ring",
             label: "Ring",
-            options: &[COUNTRY, $($option,)* LABELS_ON_RING, breakdown::SHOW_LEGEND],
+            options: &[COUNTRY, $($option,)* LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN],
             program: Program::Stamped(views::Stamped::Breakdown(|o, s, _, _, h| $project(Form::Ring, o, s, h))),
             ..$parts
         };

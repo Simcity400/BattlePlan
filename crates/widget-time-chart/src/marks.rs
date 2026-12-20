@@ -556,7 +556,11 @@ pub fn marks(model: &TimeChartModel, l: &ChartLayout, cx: &Ctx<'_>, out: &mut Ou
         for ((e, slot), leader) in l.labels.iter().zip(&slots.labels).zip(&slots.leaders) {
             out.group(Key::of((l.stacked.ns, "g", "who", e.key.as_str())), e.who, |out| {
                 if !e.value_only {
-                    owned_label(e, *slot, l.stacked, cx, out, who_marks);
+                    out.b.select_slot(*slot);
+                    who_marks(e, l.stacked.ns, cx, out);
+                    if l.stacked.interactive() {
+                        label_targets(model, e, cx, out);
+                    }
                 }
                 if let Some(leader) = leader {
                     lead(e, *leader, l.stacked.ns, cx, out);
@@ -753,6 +757,28 @@ fn owned_label(e: &EndLabel, slot: Key, plot: Plot, cx: &Ctx<'_>, out: &mut Out<
         out.owned(ChartTarget::Label(e.key.clone()), label_reach(cx), |out| marks(e, plot.ns, cx, out));
     } else {
         marks(e, plot.ns, cx, out);
+    }
+}
+
+fn label_targets(model: &TimeChartModel, e: &EndLabel, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
+    let st = &cx.styles.time_chart;
+    let height = st.end_label_height;
+    let step = if e.art.is_some() { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap };
+    let area = |x, w| Rect::from_size(x, f32::midpoint(-height, 0.0), w, height);
+    if e.with.is_empty() {
+        out.area(ChartTarget::Label(e.key.clone()), area(0.0, label_x(e, cx).1));
+        return;
+    }
+    let font = cx.ty(if e.strong { st.end_label_focus_font } else { st.end_label_font });
+    let mut x = label_x(e, cx).0;
+    for (i, key) in std::iter::once(&e.key).chain(&e.with).enumerate() {
+        let target = ChartTarget::Label(key.clone());
+        out.area(target.clone(), area(i as f32 * step, step));
+        if e.name.is_some() {
+            let width = cx.text.width(&crate::layout::name_of(model.name(key)).drawn, &font);
+            out.area(target, area(x, width));
+            x += width + cx.text.width(" · ", &font);
+        }
     }
 }
 

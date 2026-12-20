@@ -987,7 +987,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     }).sum::<f32>();
     let mut shown = widths;
     let summary = (width < cx.styles.frame.compact_width && !choices.opened).then(|| summary_columns(model, &candidates, sorted, choices)).flatten();
-    if !choices.opened && total(&shown) > width && model.spec().looks.iter().any(|l| l.subject.is_some()) {
+    if total(&shown) > width && model.spec().looks.iter().any(|l| l.subject.is_some() && (!choices.opened || !l.bars)) {
         let (minimum, with_bars): (Vec<_>, Vec<_>) = shown.iter().map(|&(c, _)| {
             let Some(subject) = model.look(c).subject.as_ref().filter(|_| set(c).is_none()) else { return (None, None) };
             let mark = subject.mark.as_ref().map_or(0.0, |s| cx.text.width(s, &cx.ty(st.subject_mark_font)) + st.flag_gap);

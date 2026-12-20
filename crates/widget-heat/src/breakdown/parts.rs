@@ -123,15 +123,15 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         bar(c, bar_rect, &mut marks, &mut anchors);
         top = bar_rect.y1 + st.bar_gap + bracket_room(c);
     }
-    let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), (content.y1 - top).max(0.0), !has_bar);
+    let detail_h = crate::breakdown::detail::heights(c, &details, (content.y1 - top).max(0.0), !has_bar);
     let spare = (content.y1 - top - list_nat_h).max(0.0);
-    let detail_h = if has_bar { detail_h.max(crate::breakdown::detail::wanted(c, &details, content.width()).min(spare)) } else { detail_h };
+    let detail_h = if has_bar { detail_h.max(crate::breakdown::detail::wanted(c, &details).min(spare)) } else { detail_h };
     if has_bar {
         let outside = body.height() - content.height();
         l.natural = if centred {
             widget_core::natural::Natural::wide(list_nat_w.max(cx.styles.frame.tile_width)).every(Some(bar_room + list_nat_h + outside))
         } else {
-            widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + crate::breakdown::detail::wanted(c, &details, content.width()) + outside)
+            widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + crate::breakdown::detail::wanted(c, &details) + outside)
         };
     }
     let list_rect = Rect::new(group.x0, top, group.x1, (content.y1 - detail_h).max(top));

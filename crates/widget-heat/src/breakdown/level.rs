@@ -7,7 +7,7 @@ use widget_core::series::{Dealt, SeriesColours};
 use widget_core::value::Reason;
 use widget_core::{Fixed, TextValue, Value};
 
-use crate::breakdown::model::{BreakdownModel, Kind, col};
+use crate::breakdown::model::{BreakdownModel, Form, Kind, col};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rules {
@@ -118,9 +118,19 @@ pub struct Level {
     pub whole: Value,
     pub base: Option<f64>,
     pub parts: Vec<Shown>,
+    pub hidden: Vec<Shown>,
     pub depth: usize,
     pub assigned: Vec<(RowKey, u8)>,
     pub opened: Vec<RowKey>,
+}
+
+impl Level {
+    pub fn total<'a>(&'a self, model: &'a BreakdownModel) -> &'a Value {
+        if self.depth == 0 && !self.hidden.is_empty() {
+            return &self.whole;
+        }
+        &model.spec.0.whole
+    }
 }
 
 pub struct Tree {
@@ -215,9 +225,13 @@ pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
 }
 
 fn skips_into(m: &BreakdownModel, tree: &Tree, parent: Option<usize>) -> Option<usize> {
-    match tree.under(parent) {
-        &[only] if kind_of(&m.rows, only) == Kind::Part && (!tree.kids[only].is_empty() || parent.is_some_and(|p| lone(m, tree, p) == Some(only))) => Some(only),
-        _ => None,
+    let &[only] = tree.under(parent) else { return None };
+    if tree.kids[only].is_empty() && !has_detail(m, only) {
+        return None;
+    }
+    match parent {
+        Some(p) => lone(m, tree, p),
+        None => (kind_of(&m.rows, only) == Kind::Part && !tree.kids[only].is_empty() && value_of(&m.rows, only) == m.spec.0.whole).then_some(only),
     }
 }
 
@@ -553,7 +567,8 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let rules = room.rules;
     let cut = split(t, &rows, rules.top());
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
-    let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
+    let detail_only = rows.is_empty() && parent.is_some_and(|i| has_detail(m, i));
+    let missing = if resolved.other.is_none() && !detail_only { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
 
     let mut book = SeriesColours::new(room.tokens);
@@ -625,7 +640,52 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             }
         }
     }
-    Level { parent, other: resolved.other, skipped, whole, base, parts, depth: resolved.depth, assigned, opened }
+    let mut level = Level { parent, other: resolved.other, skipped, whole, base, parts, hidden: Vec::new(), depth: resolved.depth, assigned, opened };
+    if m.spec.0.form == Form::Ring && !m.spec.0.hidden.is_empty() {
+        filter_ring(&mut level, m);
+    }
+    level
+}
+
+fn filter_ring(level: &mut Level, model: &BreakdownModel) {
+    let hidden = |s: &Shown| widget_core::legend_toggle::is_hidden(&model.spec.0.hidden, &super::layout::piece_key(&s.piece));
+    let subtract = |total: &Value, removed: &Value| total.difference(removed).unwrap_or_else(|_| Value::NotRecorded(Reason::new(super::facts::UNSUMMED).expect("a fixed reason")));
+    for mut part in std::mem::take(&mut level.parts) {
+        if hidden(&part) {
+            level.whole = subtract(&level.whole, &part.value);
+            level.hidden.push(part);
+            continue;
+        }
+        let before = level.hidden.len();
+        for child in std::mem::take(&mut part.own) {
+            if hidden(&child) {
+                part.value = subtract(&part.value, &child.value);
+                level.whole = subtract(&level.whole, &child.value);
+                level.hidden.push(child);
+            } else {
+                part.own.push(child);
+            }
+        }
+        if level.hidden.len() != before {
+            part.amount = positive(&part.value);
+            if part.own.is_empty() && part.value.is_nothing() {
+                continue;
+            }
+        }
+        level.parts.push(part);
+    }
+    if level.hidden.is_empty() {
+        return;
+    }
+    let values: Vec<_> = level.parts.iter().map(|p| p.value.clone()).collect();
+    level.base = base_of(&level.whole, &values);
+    for part in &mut level.parts {
+        part.share = share(part.amount, level.base);
+        for child in &mut part.own {
+            child.within = share(child.amount, part.amount);
+            child.share = share(child.amount, level.base.or(part.amount));
+        }
+    }
 }
 
 fn qualifiers(t: &Table, i: usize) -> Vec<String> {

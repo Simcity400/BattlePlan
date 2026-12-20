@@ -564,6 +564,8 @@ pub struct Equipment {
     pub unread_terms: Vec<(usize, String)>,
     pub unread_multipliers: Vec<(Multiplier, usize, String)>,
     pub manpower: Option<design::Amount>,
+    #[serde(default)]
+    pub naval_dominance_factor: Option<design::Amount>,
     pub resources: design::ResourcePool,
     pub off_sheet: Vec<Vec<u8>>,
     pub duplicate: bool,
@@ -629,6 +631,7 @@ impl Equipment {
             unread_terms: Vec::new(),
             unread_multipliers: Vec::new(),
             manpower: None,
+            naval_dominance_factor: None,
             resources: Vec::new(),
             off_sheet: Vec::new(),
             duplicate: false,
@@ -1020,6 +1023,7 @@ impl Database {
                 equipment.unread_terms.clear();
                 equipment.unread_multipliers.clear();
                 equipment.manpower = None;
+                equipment.naval_dominance_factor = None;
                 equipment.resources.clear();
                 equipment.off_sheet.clear();
                 at
@@ -1255,6 +1259,9 @@ impl Database {
                 }
                 b"manpower" if stat_index(&keyword).is_none() => {
                     self.equipment[at].manpower = Some(design::number(field));
+                }
+                b"naval_dominance_factor" => {
+                    self.equipment[at].naval_dominance_factor = Some(design::number(field));
                 }
                 b"resources" if stat_index(&keyword).is_none() => {
                     design::read_resources(

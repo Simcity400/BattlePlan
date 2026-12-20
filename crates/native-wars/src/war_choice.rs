@@ -5,6 +5,7 @@ use dataset::rows::reason;
 use game_model::war_overview::{self, Candidate};
 use views::common::COUNTRY;
 use views::{Beside, Choices, OptionKind, OptionSpec, Options, Read, Side, Unset};
+use widget_data::body::{Ask, Pick, PickRow};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Paint, RowKey};
 use widget_data::{Art, Bound, Fixed, TextValue, Value};
@@ -19,7 +20,7 @@ pub static WAR_CHOICES: Choices = Choices {
     label: LABEL.key,
     art: None,
     group: None,
-    choose: "Choose A War",
+    choose: "Wars",
     find: "Find A War",
     every: None,
     unset: Unset::Choose,
@@ -31,18 +32,10 @@ pub const READS: &[Read] = &[Read { dataset: &CONTRIBUTIONS, params: &[] }, Read
 
 pub const NO_WAR: &str = "The player's country has fought in no war up to this hour, and only its wars are recorded";
 
-pub fn no_war() -> widget_data::body::Why {
-    widget_data::body::Why::sentence(NO_WAR)
-}
-
 pub fn player_name(slot: Option<u32>, labels: &views::series::Labels) -> Option<String> {
     labels.who(u64::from(slot?)).0.text().map(|name| name.as_str().to_owned())
 }
 
-pub fn unrecorded_here() -> views::Blocked {
-    let ask = widget_data::body::Ask::titled(widget_data::missing::BLANK_VALUE);
-    views::Blocked::NotHere(ask.offering(widget_data::body::Action::Choose(WAR_CHOICES.choose)))
-}
 pub const NO_SHARE: &str = "No part of this measure was recorded for either side";
 pub const UNATTRIBUTED: &str = "Part of these casualties the game attributes to no single enemy";
 pub const UNREAD: &str = "This war's contributions were not read at this hour";
@@ -65,7 +58,7 @@ pub struct SideData {
 
 pub struct SelectedWar {
     pub id: String,
-    pub label: Option<TextValue>,
+    pub label: String,
     pub active: bool,
     pub as_of: i32,
     pub sides: [SideData; 2],
@@ -173,12 +166,8 @@ fn read_meta(beside: &Beside<'_>) -> HashMap<String, WarMeta> {
     out
 }
 
-pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<views::Followed<SelectedWar>, views::Blocked> {
+pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<SelectedWar, views::Blocked> {
     views::recorded(state)?;
-    let explicit = match options.row(WAR_OPTION.name) {
-        Some(_) => Some(views::choices::one(options, beside, &WAR_OPTION)?),
-        None => None,
-    };
     let table = &state.table;
     let column = |key: &str| table.column(key).ok_or_else(|| format!("wars.contributions holds no {key} column"));
     let (war_at, side_at, attacks_at, participants_at, active_at, as_of_at, outside_at, slot_at) =
@@ -210,38 +199,61 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         let values = measure_cols.map(|c| table.cell(row, c).value().map_or_else(|| Err(UNREAD.to_owned()), raw5));
         grouped.sides[side].members.push(MemberRow { key: table.rows()[row].key.clone(), slot, tag, name, paint, art, values });
     }
-    let viewpoint_tag = options.country(COUNTRY.name);
-    let (war_id, picked_label) = match explicit {
-        Some(picked) => {
-            let label = picked.label(&WAR_CHOICES);
-            (picked.key, Some(label))
-        }
+    let viewpoint = options.country(COUNTRY.name);
+    let meta = read_meta(beside);
+    let chosen = match options.row(WAR_OPTION.name) {
+        Some(id) => wars.remove_entry(id),
         None => {
-            let candidates: Vec<(&String, &GroupedWar)> = match viewpoint_tag {
-                Some(wanted) => wars.iter().filter(|(_, grouped)| grouped.sides.iter().any(|side| side.members.iter().any(|m| matches_country(m, wanted)))).collect(),
-                None => wars.iter().collect(),
-            };
-            if candidates.is_empty() {
-                if viewpoint_tag.is_some() && !wars.is_empty() {
-                    return Err(unrecorded_here());
-                }
-                return Ok(views::Followed::Absent(no_war()));
-            }
-            let main = war_overview::main_war(candidates.iter().map(|(id, grouped)| Candidate {
-                active: grouped.active,
-                participants: grouped.participants,
-                last: grouped.as_of,
+            let candidates = wars.iter().filter(|(_, war)| viewpoint.is_none_or(|wanted| war.sides.iter().any(|s| s.members.iter().any(|m| matches_country(m, wanted)))));
+            let main = war_overview::main_war(candidates.map(|(id, war)| Candidate {
+                active: war.active,
+                participants: war.participants,
+                last: war.as_of,
                 id: rank(id),
-            }))
-            .ok_or_else(|| views::choices::not_here(&WAR_OPTION))?;
-            let id = candidates.into_iter().find(|(id, _)| rank(id) == main.id).map(|(id, _)| id.clone()).ok_or_else(|| views::choices::not_here(&WAR_OPTION))?;
-            (id, None)
+            }));
+            let id = main.and_then(|main| wars.keys().find(|id| rank(id) == main.id).cloned());
+            id.and_then(|id| wars.remove_entry(&id))
         }
     };
-    let grouped = wars.remove(&war_id).ok_or_else(|| views::choices::chosen_gone(&WAR_OPTION, false))?;
-    let meta = read_meta(beside);
-    let war_meta = meta.get(&war_id);
-    let label = picked_label.or_else(|| war_meta.map(|m| m.label.clone()));
+    if let Some((id, war)) = chosen {
+        return Ok(describe(&id, war, meta.get(&id), viewpoint));
+    }
+    if wars.is_empty() {
+        return Err(views::Blocked::NotHere(Ask::titled("No Wars Recorded Yet")));
+    }
+    let mut wars: Vec<_> = wars.into_iter().collect();
+    wars.sort_by_key(|(id, war)| std::cmp::Reverse((war.active, war.as_of, rank(id))));
+    let rows = wars.into_iter().map(|(id, grouped)| {
+        let participants = grouped.participants;
+        let war = describe(&id, grouped, meta.get(&id), viewpoint);
+        let status = if war.active { "Active".to_owned() } else { format!("As of {}", format_day(war.as_of)) };
+        let sides = opponents(&war.sides, war.leads)
+            .filter(|names| *names != war.label)
+            .unwrap_or_else(|| widget_data::format::counted(participants, "country", "countries"));
+        let flags = [0, 1].map(|pos| war.sides[pos].members.get(war.leads[pos]?)?.art.clone());
+        PickRow {
+            pick: Pick::new(WAR_OPTION.name, &id, &war.label),
+            flags,
+            detail: format!("{status} · {sides}").into(),
+            active: war.active,
+        }
+    }).collect();
+    Err(views::Blocked::Choose(Ask { rows, ..Ask::titled("Wars") }))
+}
+
+fn opponents(sides: &[SideData; 2], leads: [Option<usize>; 2]) -> Option<String> {
+    let names = [0, 1].map(|pos| {
+        let member = sides[pos].members.get(leads[pos]?)?;
+        member.name.text().map(|name| name.as_str()).or(member.tag.as_deref())
+    });
+    match names {
+        [Some(a), Some(b)] => Some(format!("{a} vs. {b}")),
+        [Some(name), None] | [None, Some(name)] => Some(format!("War involving {name}")),
+        [None, None] => None,
+    }
+}
+
+fn describe(id: &str, grouped: GroupedWar, war_meta: Option<&WarMeta>, viewpoint_tag: Option<&str>) -> SelectedWar {
     let (order, side_titles) = match grouped.sides[0].attacks {
         Some(true) => ([0, 1], ["Attackers", "Defenders"]),
         Some(false) => ([1, 0], ["Attackers", "Defenders"]),
@@ -263,8 +275,10 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         let lead = war_overview::side_lead(&joined, viewpoint_slot, representative)?;
         sides[pos].members.iter().position(|m| m.slot == lead)
     });
-    Ok(views::Followed::Row(SelectedWar {
-        id: war_id,
+    let label = war_meta.and_then(|m| m.label.text()).map(|text| text.as_str().to_owned())
+        .or_else(|| opponents(&sides, leads)).unwrap_or_else(|| "Unnamed War".to_owned());
+    SelectedWar {
+        id: id.to_owned(),
         label,
         active: grouped.active,
         as_of: grouped.as_of,
@@ -272,5 +286,5 @@ pub fn select_war(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         leads,
         side_titles,
         partial_group: group_coverage_reason(grouped.outside),
-    }))
+    }
 }

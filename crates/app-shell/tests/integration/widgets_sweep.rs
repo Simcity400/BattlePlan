@@ -213,7 +213,7 @@ fn compared(golden: &str, now: &str) -> (BTreeSet<String>, Vec<String>) {
 }
 
 #[test]
-fn every_time_chart_accepts_its_legend_selection() {
+fn playback_time_charts_and_rings_accept_their_legend_selection() {
     use app_shell::catalogue;
     use app_state::layout::OptionValue;
 
@@ -223,9 +223,11 @@ fn every_time_chart_accepts_its_legend_selection() {
     ]);
     for entry in &catalogue::build().views {
         let Some(view) = catalogue::find(&entry.view) else { continue };
-        if view.family == views::Family::TimeChart {
+        if view.family == views::Family::TimeChart || entry.view.view == "ring" {
             let options = catalogue::options(view, &given).unwrap();
-            assert_eq!(options.choice(views::chart::LEGEND.name), "bottom", "{}", name(&entry.view));
+            if view.family == views::Family::TimeChart {
+                assert_eq!(options.choice(views::chart::LEGEND.name), "bottom", "{}", name(&entry.view));
+            }
             assert_eq!(options.rows(views::chart::HIDDEN.name), &[std::sync::Arc::from("first")], "{}", name(&entry.view));
         }
     }
@@ -308,6 +310,48 @@ fn chart_icons_stay_with_their_legend_labels_readings_and_hover_values() {
 }
 
 #[test]
+fn playback_clicking_an_end_label_hides_only_its_line_even_when_values_tie() {
+    use scene_marks::{Fades, Key, Point};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::panel::PanelView;
+    use widget_core::{Body, Button, Clock, Ctx, Fixed, Format, FrameContent, Paint, Panel, Subject, Value};
+    use widget_time_chart::{TimeChart, TimeChartBuilder, Who};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for tied in [false, true] {
+        let mut chart = TimeChartBuilder::lines(0, 1, "Support", Format::Integer);
+        chart.step().legend(false).end_labels(true);
+        for (i, name) in ["Stability", "Support"].into_iter().enumerate() {
+            let icon = widget_core::Art::new(format!("flag-chain/1/{name}"), name);
+            let value = if tied || i == 0 { 80 } else { 50 };
+            chart.line(name, Who::named(name, Paint::Series(i as u8)).art(icon)).reading(0, Value::known(Fixed::from(value)));
+        }
+        let subject = Subject { subject: "Support".into(), things: "Values".into(), loading_label: None, pinned: false };
+        let mut panel = Panel::<TimeChart>::new(FrameContent::default(), subject, (1000.0, 400.0));
+        panel.set_names(!tied);
+        panel.set_model(chart.build().unwrap(), None);
+        panel.set_body(Body::Picture);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        let l = panel.layout().unwrap();
+        assert_eq!(l.labels.len(), if tied { 1 } else { 2 });
+        let label = &l.labels[l.labels.len() - 1];
+        let slot = Key::of((l.stacked.ns, "label", label.key.as_str()));
+        let pos = panel.scene().transform(slot).unwrap().translate;
+        let x = pos.x + styles.time_chart.end_label_art * label.with.len() as f32;
+        let at = Point::new(x + styles.bars.flag_w * 0.5, pos.y);
+        let expected = label.with.last().unwrap_or(&label.key).clone();
+        assert_eq!(panel.over(at), Some(widget_core::Target::Body(widget_time_chart::ChartTarget::Label(expected.clone()))), "at {at:?}, tied={tied}");
+        panel.press(&cx, at, Button::Primary);
+        assert_eq!(panel.release(&cx, at, Button::Primary), [widget_core::legend_toggle::intent(&[], expected.as_str())]);
+    }
+}
+
+#[test]
 fn expanded_ring_uses_the_height_and_keeps_small_shares_selectable() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Ctx, Family, Fixed, Format, Value};
@@ -353,7 +397,7 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
     use widget_core::natural::Plate;
     use widget_core::panel::PanelView;
     use widget_core::{Body, Button, Clock, Ctx, Family, Fixed, Format, FrameContent, Mods, Nav, Panel, Subject, Target, Value};
-    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, Form, Mark, Who};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, Form, Mark, Piece, Who};
 
     app_shell::install();
     let text = scene_text::TextSystem::bundled_only();
@@ -373,7 +417,7 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
     let compact = scene_marks::Rect::from_size(0.0, 0.0, 260.0, 200.0);
     let small = Breakdown::layout(&model, None, panel.state(), compact, &cx, None);
     for parent in &small.level.parts {
-        assert!(small.picture.iter().any(|m| matches!(m, Mark::Area { piece, .. } if piece == &parent.piece)));
+        assert!(small.picture.iter().any(|m| matches!(m, Mark::Toggle { name, .. } if name == &parent.full)));
     }
     panel.set_model(model, None);
     panel.set_body(Body::Picture);
@@ -392,7 +436,7 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
         _ => None,
     }).unwrap();
     let labels: Vec<_> = layout.picture.iter().filter_map(|mark| match mark {
-        Mark::Area { piece, rect } => Some((piece.clone(), *rect)),
+        Mark::Area { piece: piece @ Piece::Legend(_), rect } => Some((piece.clone(), *rect)),
         _ => None,
     }).collect();
     assert_eq!(labels.len(), layout.entries.len(), "{labels:?}");
@@ -404,12 +448,27 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
             assert!(other.x1 <= rect.x0 || other.x0 >= rect.x1 || other.y1 <= rect.y0 || other.y0 >= rect.y1);
         }
     }
-    let label = labels.iter().find(|(piece, _)| *piece == army).unwrap().1.centre();
+    let toggle = Piece::Legend("army".into());
+    let tip = Breakdown::tooltip(panel.model().unwrap(), layout, &toggle, None).unwrap();
+    assert_eq!(tip.click, Some(widget_core::tooltip::Click::Hide));
+    assert_eq!(tip.rows, Breakdown::tooltip(panel.model().unwrap(), layout, &army, None).unwrap().rows);
+    let label = labels.iter().find(|(piece, _)| *piece == toggle).unwrap().1.centre();
+    let arrow = layout.picture.iter().find_map(|m| match m {
+        Mark::Area { piece, rect } if *piece == army => Some(rect.centre()),
+        _ => None,
+    }).unwrap();
     let slice = layout.picture.iter().find_map(|m| match m {
         Mark::SectorHit { centre, radii: (a, b), .. } => Some(Point::new(centre.x + f32::midpoint(*a, *b), centre.y)),
         _ => None,
     }).unwrap();
-    for point in [label, slice] {
+    panel.pointer_move(&cx, label);
+    draw(&mut panel);
+    assert!(Breakdown::body_total(panel.layout().unwrap()).is_none());
+    panel.press(&cx, label, Button::Primary);
+    draw(&mut panel);
+    assert_eq!(panel.release(&cx, label, Button::Primary), [widget_core::legend_toggle::intent(&[], "army")]);
+    assert!(panel.state().path.is_empty());
+    for point in [arrow, slice] {
         panel.pointer_move(&cx, point);
         draw(&mut panel);
         assert_eq!(panel.pick(point).unwrap().target, Target::Body(army.clone()));
@@ -435,10 +494,231 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
     let pointed = |panel: &Panel<Breakdown>| Breakdown::pointed(panel.model().unwrap(), panel.state(), panel.layout().unwrap());
     assert_eq!(pointed(&panel), Some(panel.layout().unwrap().entries[1].piece.clone()));
     panel.pointer_move(&cx, label);
-    assert_eq!(pointed(&panel), Some(army));
+    assert_eq!(pointed(&panel), Some(toggle));
     panel.key(&cx, Nav::Up, Mods::default(), 2);
     panel.key(&cx, Nav::Activate, Mods::default(), 3);
     assert_eq!(panel.state().path.len(), 1);
+    draw(&mut panel);
+    let hub = panel.layout().unwrap().centre_back.unwrap();
+    let back = panel.semantics().into_iter().find(|node| node.bounds == hub && node.name.starts_with("Back To ")).unwrap();
+    panel.activate(&cx, back.key);
+    draw(&mut panel);
+    assert!(panel.state().path.is_empty());
+    assert!(panel.layout().unwrap().centre_back.is_none());
+}
+
+#[test]
+fn expanded_ring_filters_children_and_keeps_restoration_available_at_zero() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Mark, Who, child_key};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = |n: i32| Value::known(Fixed::from(n));
+    let state = BreakdownState { every: true, ..Default::default() };
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 1200.0, 600.0);
+    let layout = |hidden: &[std::sync::Arc<str>]| {
+        let mut ring = BreakdownBuilder::new(0, Form::Ring, "Lost", Format::Integer);
+        ring.whole(amount(100)).hidden(hidden);
+        ring.part("army", Who::plain("Army"), amount(90));
+        ring.child("army", "armor", Who::plain("Armored Vehicles"), amount(60));
+        ring.child("army", "support", Who::plain("Support"), amount(30));
+        ring.part("air", Who::plain("Air"), amount(10));
+        let model = ring.build().unwrap();
+        let layout = Breakdown::layout(&model, None, &state, body, &cx, None);
+        assert_eq!(layout.picture.iter().filter(|m| matches!(m, Mark::Toggle { hidden: true, .. })).count(), hidden.len());
+        layout
+    };
+    let partial = layout(&[child_key("army", "armor").into()]);
+    assert_eq!(partial.level.whole, amount(40));
+    let army = &partial.level.parts[0];
+    assert_eq!(army.share, Some(0.75));
+    assert_eq!(army.own[0].within, Some(1.0));
+    let one = layout(&["army".into()]);
+    assert_eq!(one.level.parts[0].share, Some(1.0));
+    let none = layout(&["army".into(), "air".into()]);
+    assert!(none.level.parts.is_empty());
+    assert!(none.level.whole.is_zero());
+    assert!(!none.picture.iter().any(|m| matches!(m, Mark::Sector { .. })));
+}
+
+#[test]
+fn civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts() {
+    use dashboard_base::test_fixtures::{CAMPAIGN, fixture_loads_with_files};
+    use replay_data::rows::{CountryFactoriesRow, TableId, TableRows, sample_extended_table};
+    use replay_frame::frame::TableView;
+
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-civilian-ic-{}", std::process::id())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let recording = root.0.join("civilian.battleplan");
+    let files = [("common/defines/zz_factories.lua", "NDefines = { NProduction = { BASE_FACTORY_SPEED = 3, POWERED_FACTORY_SPEED = 7 } }")];
+    fixture_loads_with_files(&recording, CAMPAIGN, &[(0..33, 0)], &files, &|hour, frame| {
+        let factories = [701, 801].map(|country| CountryFactoriesRow { country, civilian_unavailable: 2, consumer_goods: 2, ..Default::default() });
+        frame.tables[TableId::CountryFactories.index()] = TableView::Complete(TableRows::CountryFactories(factories.into())).into();
+        let table = TableId::CountryProductionModifiers;
+        let Some(TableRows::CountryProductionModifiers(mut rows)) = sample_extended_table(table, 0) else { unreachable!() };
+        rows.truncate(1);
+        rows[0].country = 701;
+        rows[0].power_raw = match hour {
+            0..8 => 0,
+            8..32 => 50_000,
+            _ => 100_000,
+        };
+        if hour >= 32 {
+            let mut second = rows[0].clone();
+            second.country = 801;
+            rows.push(second);
+        }
+        frame.tables[table.index()] = TableView::Complete(TableRows::CountryProductionModifiers(rows)).into();
+        if replay_data::cadence::is_refresh(table, hour) {
+            frame.metrics.table_ns[table.index()] = 1;
+        }
+    });
+    let result = ok(&root, &["data", "read", recording.to_str().unwrap(), "production.civilian-use", "--hour", "32"]);
+    let rows = result["readings"][0]["rows"].as_array().unwrap();
+    let row = |key: &str| rows.iter().find(|row| row[0] == key).unwrap();
+    let col = |key: &str| 2 + result["columns"].as_array().unwrap().iter().position(|c| c["key"] == key).unwrap();
+    let priced = row("?>7>0");
+    assert_eq!(priced[col("ic")], 14, "{result}");
+    assert_eq!(priced[col("banked:ic")], (6 * 8 + 10 * 24) * 100_000);
+    let missing = row("?>8>0");
+    assert_eq!(missing[col("banked:factories")], 2 * 32 * 100_000);
+    assert_eq!(missing[col("banked:ic")]["atLeast"], 0, "missing output must not become an exact zero");
+}
+
+#[test]
+fn expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_drill() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Input, Nav, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Detail, DetailCell, DetailColumn, DetailRow, DetailTable, Form, Step, Who, child_key};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = |n: i32| Value::known(Fixed::from(n));
+    let mut ring = BreakdownBuilder::new(0, Form::Ring, "Used", Format::Integer);
+    ring.whole(amount(750)).unit("IC");
+    ring.part("construction", Who::plain("Construction"), amount(500));
+    ring.child("construction", "new", Who::plain("New"), amount(400));
+    let new = child_key("construction", "new");
+    ring.child(&new, "a", Who::plain("Building A"), amount(300));
+    ring.child(&new, "b", Who::plain("Building B"), amount(100));
+    let building = child_key(&new, "a");
+    ring.detail(Some(&building), Detail::Table(DetailTable {
+        title: "Projects".into(), columns: ["Place", "IC", "Levels", "Factories"].map(|head| DetailColumn { head: head.into(), unit: None }).to_vec(),
+        rows: (1..=50).map(|n| DetailRow {
+            key: widget_core::RowKey::new(n.to_string()),
+            cells: vec![DetailCell::Figure(amount(n)), DetailCell::Amount(amount(6)), DetailCell::Figure(amount(2)), DetailCell::Figure(amount(15))],
+        }).collect(),
+    }));
+    ring.child("construction", "repair", Who::plain("Repair"), amount(100));
+    ring.part("other", Who::plain("Other Uses"), amount(250));
+    let mut model = ring.build().unwrap().into_model();
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 1200.0, 600.0);
+    for form in [Form::Ring, Form::Parts, Form::Mosaic] {
+        model.spec.0.form = form;
+        let mut state = BreakdownState { every: true, ..Default::default() };
+        let layout = |state: &BreakdownState| Breakdown::layout(&model, None, state, body, &cx, None);
+        let root = layout(&state);
+        assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
+        assert_eq!(root.level.parts[0].share, Some(2.0 / 3.0));
+        assert!(root.level.parts[0].drills);
+        state.path.push(Step::Row("construction".into()));
+        let costs = layout(&state);
+        assert_eq!(costs.level.total(&model), &amount(750));
+        assert_eq!(costs.level.whole, amount(500));
+        assert_eq!(costs.level.parts[0].share, Some(0.8));
+        state.path.push(Step::Row(new.as_str().into()));
+        let buildings = layout(&state);
+        assert_eq!(buildings.level.whole, amount(400));
+        assert_eq!(buildings.level.parts[0].share, Some(0.75));
+        assert_eq!(buildings.level.total(&model), &amount(750));
+        state.path.push(Step::Row(building.as_str().into()));
+        let projects = layout(&state);
+        assert!(projects.level.parts.is_empty() && projects.dial.is_none());
+        assert_eq!(projects.entries.len(), 50);
+        for i in 0..4usize {
+            let head = scene_marks::Key::of(("breakdown", "detail", "head")).child(i);
+            assert!(projects.picture.iter().any(|mark| matches!(mark, widget_heat::breakdown::Mark::Text { key, .. } if *key == head)));
+        }
+        let first = &projects.entries[0].piece;
+        assert!(Breakdown::tooltip(&model, &projects, first, None).is_none());
+        let narrow = Breakdown::layout(&model, None, &state, scene_marks::Rect::from_size(0.0, 0.0, 160.0, 200.0), &cx, None);
+        assert!(Breakdown::tooltip(&model, &narrow, first, None).is_some());
+        let home = Input::Key { nav: Nav::Home, mods: Default::default(), time_ms: 0 };
+        let (focused, _) = Breakdown::reduce(&model, &narrow, &state, &home, &cx);
+        assert_eq!(Breakdown::pointed(&model, &focused, &narrow).as_ref(), Some(first));
+        let second = narrow.entries[1].piece.clone();
+        let rect = narrow.anchor(&second);
+        let over = widget_core::Hit { target: second.clone(), rect, local: rect.centre() };
+        let moved = Input::Move { at: rect.centre(), over: Some(over) };
+        let (pointed, _) = Breakdown::reduce(&model, &narrow, &focused, &moved, &cx);
+        assert_eq!(Breakdown::pointed(&model, &pointed, &narrow), Some(second));
+        let end = Input::Key { nav: Nav::End, mods: Default::default(), time_ms: 0 };
+        let (mut state, _) = Breakdown::reduce(&model, &projects, &state, &end, &cx);
+        state.list.scroll.snap();
+        let last = layout(&state).list.unwrap();
+        assert!(last.scroll > 0.0);
+        assert_eq!(last.rows.last().unwrap().piece, projects.entries[49].piece);
+    }
+}
+
+#[test]
+fn drilled_headers_single_named_loss_stays_visible_through_a_chain_of_categories() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Mark, Who, child_key};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = Value::known(Fixed::from(1200));
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 840.0, 500.0);
+    for form in [Form::Ring, Form::Parts, Form::Mosaic] {
+        let mut builder = BreakdownBuilder::new(0, form, "Lost", Format::Integer);
+        builder.whole(amount.clone()).unit("Dockyard IC");
+        builder.part("navy", Who::plain("Navy"), amount.clone());
+        builder.child("navy", "sinkings", Who::plain("Sinkings"), amount.clone());
+        builder.child(&child_key("navy", "sinkings"), "convoys", Who::plain("Convoys"), amount.clone());
+        let model = builder.build().unwrap();
+        let layout = Breakdown::layout(&model, None, &BreakdownState::default(), body, &cx, None);
+        assert_eq!(layout.level.parts.len(), 1);
+        assert!(layout.picture.iter().any(|mark| matches!(mark, Mark::Said { name, value, .. } if name.ends_with("Convoys") && value.contains("Dockyard IC"))));
+    }
+}
+
+#[test]
+fn drilled_headers_months_use_a_fresh_scale_for_each_selected_year() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value, date::first_hour_of_month, model::Paint};
+    use widget_time_chart::{ChartState, TimeChart, TimeChartBuilder, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let hour = |year, month| first_hour_of_month(year, month).unwrap();
+    let mut builder = TimeChartBuilder::stacked(hour(1938, 1), hour(1940, 1), "Losses", Format::Integer);
+    builder.months(true).by_year(true);
+    let mut line = builder.line("army", Who::named("Army", Paint::Series(0)));
+    for year in [1938, 1939] {
+        for month in 1..=12 {
+            line = line.reading(hour(year, month), Value::known(Fixed::from(if year == 1938 { 10 } else { 300 })));
+        }
+    }
+    let model = builder.build().unwrap();
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 840.0, 500.0);
+    let axis = |drill| TimeChart::layout(&model, None, &ChartState { drill, ..Default::default() }, body, &cx, None).domain;
+    let annual = axis(None);
+    let quiet = axis(Some(1938));
+    assert!(quiet.target.1 < annual.target.1);
+    assert_ne!(quiet.key, annual.key);
+    assert_ne!(quiet.key, axis(Some(1939)).key);
 }
 
 #[test]
@@ -526,7 +806,7 @@ fn expanded_ring_detail_keeps_its_target_and_shows_both_shares_in_place() {
 
 #[test]
 fn expanded_ring_restores_its_scale_after_a_dense_drill_down() {
-    use scene_marks::Fades;
+    use scene_marks::{Fades, Point};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::natural::Plate;
     use widget_core::panel::PanelView;
@@ -576,14 +856,23 @@ fn expanded_ring_restores_its_scale_after_a_dense_drill_down() {
     for depth in [1, 0] {
         let layout = panel.layout().unwrap();
         let centre = layout.dial.unwrap().centre();
-        let button = layout.centre_back.unwrap().plate.centre();
-        assert_eq!(button.x, centre.x);
-        assert_eq!(panel.pick(centre).unwrap().target, Target::Frame(FrameControl::Back));
-        panel.pointer_move(&cx, button);
+        let disc = layout.centre_back.unwrap();
+        let inner = layout.picture.iter().find_map(|m| match m {
+            breakdown::Mark::SectorHit { radii, .. } => Some(radii.0),
+            _ => None,
+        }).unwrap();
+        assert!((disc.width() - inner * 2.0).abs() < 0.001);
+        let point = |x: f32, y: f32| Point::new(centre.x + inner * x, centre.y + inner * y);
+        for at in [centre, point(0.98, 0.0), point(-0.95, 0.0), point(0.0, -0.98), point(0.0, 0.98)] {
+            assert_eq!(panel.over(at), Some(Target::Frame(FrameControl::Back)));
+        }
+        assert!(matches!(panel.over(point(0.78, 0.78)), Some(Target::Body(_))), "the corner belongs to a slice");
+        let at = point(-0.6, 0.55);
+        panel.pointer_move(&cx, at);
         panel.rebuild(&cx, Fades::NONE);
-        assert_eq!(panel.layout().unwrap().centre_back.unwrap().plate.centre(), button);
-        panel.press(&cx, button, Button::Primary);
-        panel.release(&cx, button, Button::Primary);
+        assert_eq!(panel.layout().unwrap().centre_back, Some(disc));
+        panel.press(&cx, at, Button::Primary);
+        panel.release(&cx, at, Button::Primary);
         panel.rebuild(&cx, Fades::NONE);
         panel.pose(&cx, &Clock::still(0.0));
         assert_eq!(panel.state().path.len(), depth);
@@ -1238,6 +1527,81 @@ fn expanded_clock_groups_the_readings_and_restores_the_custom_scale() {
 }
 
 #[test]
+fn national_focus_keeps_the_same_track_and_history_while_saving_days() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_card::{Card, CardState, Mark, meter::row::Mark as MeterMark, named};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Ctx, Family, Fixed, TextValue, Value};
+
+    let view = app_shell::catalogue::find(&ViewRef { kind: "national-focus".into(), view: "default".into() }).unwrap();
+    let views::Program::Card(project) = view.program else { panic!("expected a focus card") };
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let model = |active, days, limit| {
+        let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let mut row = vec![Cell::Empty; table.columns().len()];
+        let name = if active { named("Current focus") } else { TextValue::NotApplicable(dataset::rows::reason("None selected")) };
+        row[table.column("name").unwrap()] = Cell::Text(name);
+        row[table.column("role").unwrap()] = number(1);
+        row[table.column("listed").unwrap()] = number(1);
+        row[table.column("progress").unwrap()] = days;
+        row[table.column("duration").unwrap()] = limit;
+        if active {
+            row[table.column("art").unwrap()] = Cell::Art(dataset::art::sprite("mod_active", "Current focus"));
+        }
+        table.push(RowKey::from("ZZA#1/current"), row).unwrap();
+        let mut done = vec![Cell::Empty; table.columns().len()];
+        done[table.column("name").unwrap()] = Cell::Text(named("Past focus"));
+        done[table.column("role").unwrap()] = number(0);
+        done[table.column("completed").unwrap()] = number(24);
+        table.push(RowKey::from("ZZA#1/done/0"), done).unwrap();
+        let state = dataset::State::new(table);
+        project(&options, &state, &state.population, &views::Beside::NONE, 48).unwrap()
+    };
+    for (width, expanded) in [(320.0, false), (1200.0, true)] {
+        let mut state = CardState::default();
+        Card::expanded(&mut state, expanded);
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 380.0);
+        let geometry = |active, days, limit, caption: &str, expected: Option<f32>| {
+            let card = model(active, days, limit);
+            let next = if active { model(false, number(0), number(8)) } else { model(true, number(3), number(70)) };
+            let layout = Card::layout(&card, Some(&next), &state, body, &cx, None);
+            let mut out = widget_core::Out::new();
+            Card::marks(&card, &layout, &state, &cx, &mut out);
+            let wants = &out.picture().wants.art;
+            assert!(wants.iter().any(|(handle, _)| handle.ends_with(dataset::art::GOAL_UNKNOWN)));
+            assert_eq!(wants.iter().any(|(handle, _)| handle.ends_with("mod_active")), active);
+            let lead = &layout.visible[0];
+            let following = Card::layout(&next, None, &state, body, &cx, None);
+            assert_eq!(lead.ids.slot, following.visible[0].ids.slot);
+            assert_ne!(lead.ids.marks, following.visible[0].ids.marks);
+            assert!(lead.spoken.spoken.contains(caption), "{}", lead.spoken.spoken);
+            let art = lead.marks.iter().find_map(|m| if let Mark::Art { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+            let meter = lead.marks.iter().find_map(|m| if let Mark::Meter(row) = m { Some(row) } else { None }).unwrap();
+            let track = meter.marks.iter().find_map(|m| if let MeterMark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
+            let fill = meter.marks.iter().find_map(|m| if let MeterMark::Fill { rect, .. } = m { Some(rect) } else { None });
+            assert_eq!(fill.map(|r| r.from.width()), expected.map(|fraction| track.width() * fraction));
+            assert!(fill.is_none_or(|r| r.from == r.to), "hold the current fill until the title changes");
+            (lead.key.clone(), art, track, layout.row_rect(1), layout.row_rect(2))
+        };
+        let active = geometry(true, number(35), number(70), "Day 36 Of 70", Some(0.5));
+        for days in [0, 1, 2, 8] {
+            let caption = format!("{days} / 8 days");
+            assert_eq!(geometry(false, number(days), number(8), &caption, Some(days as f32 / 8.0)), active);
+        }
+        assert_eq!(geometry(false, number(9), number(8), "8 / 8 days", Some(1.0)), active);
+        assert_eq!(geometry(false, number(0), number(0), "0 days", Some(0.0)), active);
+        assert_eq!(geometry(false, number(1), Cell::Empty, "1 day", None), active);
+        assert_eq!(geometry(false, number(3), Cell::Empty, "3 days", None), active);
+        assert_eq!(geometry(false, Cell::Empty, number(8), "No National Focus", None), active);
+    }
+}
+
+#[test]
 fn active_and_completed_focus_art_survives_narrow_and_expanded_cards() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_card::{ArtShape, Card, CardBuilder, CardState, ItemLook, Mark, named};
@@ -1540,12 +1904,255 @@ fn template_comparison_pairs_recorded_details_with_exact_differences() {
     let foot = TableFamily::foot(&model, &TableState::default(), &cx);
     let dropped = widget_core::frame::Scope::said("Templates");
     let scope = widget_core::frame::counted_scope(foot.scope.as_ref(), Some(&dropped)).unwrap();
-    assert_eq!(scope.text(), "3 Templates · 1 Not At This Date · Designer stats unavailable");
+    assert_eq!(scope.text(), "3 Templates · 1 Not At This Date");
+    assert!(model.rows.position(&RowKey::from("stat:soft-attack")).is_some());
     let row = model.rows.position(&RowKey::from("stat:manpower")).unwrap();
     let cell = |column: &str| model.rows.cell(row, model.column(column).unwrap()).figure().unwrap();
     assert!(cell("absent").value.measured().is_none());
     assert!(cell("17").note.is_none());
     assert_eq!(cell("18").note_tone, Tone::Positive);
+}
+
+fn widget_definitions() -> std::sync::Arc<dataset::definitions::Definitions> {
+    use dataset::definitions::{Decision, DefinitionSource, Definitions, EquipmentStat, Focus, FocusDetails, FocusIcon, Goal, Hasher, Idea, LeaderTrait, Operation, TokenOf};
+    use native_land::template_stats::stat_labels;
+    use std::sync::Arc;
+
+    struct Source;
+    impl DefinitionSource for Source {
+        fn equipment_stat(&self, index: u32) -> Result<Option<EquipmentStat>, String> {
+            Ok(stat_labels().find(|(i, _)| *i == index as usize).map(|(_, label)| EquipmentStat {
+                keyword: String::new(), label_key: label.to_owned(), higher_is_better: true,
+            }))
+        }
+        fn define_fixed5(&self, _: &str, _: &str) -> Result<i64, String> { Ok(0) }
+        fn unit_category_mask(&self, _: &str) -> Result<Option<u64>, String> { Ok(Some(1)) }
+        fn idea(&self, _: &str) -> Result<Option<Idea>, String> { Ok(None) }
+        fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
+        fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
+        fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn focus_details(&self, token: &str, _: bool, _: Option<&str>) -> Result<Option<FocusDetails>, String> {
+            let icon = FocusIcon::Scripted { fallback: Some("mod_default".into()) };
+            Ok(Some(FocusDetails { name_key: token.to_owned(), duration_fixed5: Ok(None), icon: Ok(icon) }))
+        }
+        fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
+        fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
+        fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
+        fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
+        fn digest(&self, _: &mut Hasher) {}
+    }
+    Arc::new(Definitions::with_source(Arc::new(Source)))
+}
+
+#[test]
+fn national_focus_reselects_scripted_art_after_a_leader_change_and_rewind() {
+    use dataset::keyed::{NameKey, Named};
+    use dataset::{Facts, Names, Scripted};
+    use std::sync::Arc;
+    use widget_core::model::Cell;
+
+    struct Source;
+    impl dataset::NameSource for Source {
+        fn lookup(&self, key: &str) -> Result<Option<String>, String> { Ok(Some(key.into())) }
+        fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+            (key == "dynamic_title").then(|| "[Leader]".into())
+        }
+        fn digest(&self, _: &mut blake3::Hasher) {}
+    }
+    impl dataset::ScriptedSource for Source {
+        fn expand(&self, _: dataset::Scope<'_>, hour: i32, _: &str, _: &str) -> Result<String, String> {
+            Ok(format!("Leader at {hour}"))
+        }
+        fn focus_icon(&self, tag: &str, hour: i32, _: &str, continuous: bool) -> Result<String, String> {
+            assert_eq!(tag, "ZZA");
+            assert!(!continuous);
+            match hour {
+                10 => Ok("mod_first".into()),
+                11 => Ok("mod_second".into()),
+                _ => Err("leader unavailable".into()),
+            }
+        }
+    }
+    let facts = Facts {
+        definitions: widget_definitions(),
+        names: Arc::new(Names::with_source(Arc::new(Source))),
+        scripted: Arc::new(Scripted::with_source(Arc::new(Source))),
+        ..Facts::default()
+    };
+    let resolve = catalogue_native::REGISTRY.namings.iter().find(|n| n.dataset == "politics.focus").unwrap().resolver.unwrap().resolve;
+    for token in ["plain_title", "dynamic_title"] {
+        let key = NameKey::List(vec![NameKey::Code(0), NameKey::Spelling(token.into()), NameKey::Code(0), NameKey::Recorded("ZZA".into())]);
+        for (hour, sprite) in [(10, "mod_first"), (11, "mod_second"), (12, "mod_default"), (10, "mod_first")] {
+            let Some(Named::Cells(cells)) = resolve(&facts, "ZZA#1/current", Some(&key), hour) else { panic!() };
+            let Cell::Art(art) = &cells[1] else { panic!() };
+            let title = if token == "dynamic_title" { format!("Leader at {hour}") } else { token.to_owned() };
+            assert_eq!(art.short.as_ref(), title);
+            if hour == 12 {
+                assert_eq!(dataset::art::stand_in(&art.handle).0, Some(sprite));
+                assert_eq!(dataset::art::missing_reason(&art.handle), Some("leader unavailable"));
+            } else {
+                assert!(art.handle.ends_with(sprite));
+            }
+        }
+    }
+}
+
+#[test]
+fn division_template_stats_use_the_composition_country_for_shared_local_battalions() {
+    use native_land::template_stats::{Framed, Rows, Template, division::stat};
+    use replay_data::rows::{SimulationFeatureRow, SubunitDesign, SubunitDesignRow, TemplateSubunit, VariantStatsRow};
+    let battalion = |scope, hp| {
+        let mut stats = vec![0; VariantStatsRow::BASE_STAT_COUNT];
+        stats[stat::MAX_STRENGTH] = hp;
+        SubunitDesignRow { scope, token: 17, design: SubunitDesign { stats, ..Default::default() }, ..Default::default() }
+    };
+    let designs = [battalion(SubunitDesignRow::GLOBAL, 100_000), battalion(2, 200_000), battalion(3, 300_000)];
+    let rows = Rows {
+        designs: &designs, features: &[SimulationFeatureRow::default()], variants: &[], lanes: &[], upgrades: &[],
+        modules: &[], rosters: &[], lexical: &[], links: &[],
+    };
+    let mut designer = Framed::new(widget_definitions(), rows);
+    let mut hp = |scope, local| {
+        let units = [TemplateSubunit { token: 17, local, count: 1 }];
+        designer.figures(&Template { scope, owner: 2, subunits: &units, excluded: &[] }).and_then(|figures| figures.raw("hp").unwrap())
+    };
+    assert_eq!(hp(2, 1), Ok(200_000));
+    assert_eq!(hp(3, 1), Ok(300_000));
+    assert_eq!(hp(3, 0), Ok(100_000));
+    assert!(hp(4, 1).is_err());
+    assert!(hp(SubunitDesignRow::GLOBAL, 1).is_err());
+}
+
+#[test]
+fn division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_own_hour() {
+    use app_details::details::game::{DESIGNER, DIVISION, DesignVersions};
+    use app_state::settings::WindowViews;
+    use native_land::template_view::TemplateShown;
+    use viewer_game_windows::facts::View;
+
+    let template = |hour| TemplateShown { template: 51, hour, stats: Vec::new() }.subject();
+    let mut settings: WindowViews = serde_json::from_str("{}").unwrap();
+    assert!(settings.designs.is_empty());
+    for (endpoint, subject, later) in [(DIVISION, template(41), template(60)), (DESIGNER, "design:51".to_owned(), "design:51".to_owned())] {
+        let source = DesignVersions::new(endpoint, &subject, "Campaign", 1, &settings.designs).unwrap();
+        let mut view = View { sub_view: Some("{}".to_owned()), ..View::default() };
+        assert!(source.save(&view, 41).is_none());
+        view.draft = true;
+        view.design_name = Some("First".to_owned());
+        let first = source.save(&view, 41).unwrap();
+        settings.designs.push(first.clone());
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let reopened: WindowViews = serde_json::from_str(&encoded).unwrap();
+        let versions = |recording, branch| DesignVersions::new(endpoint, &later, recording, branch, &reopened.designs).unwrap();
+        for mut unrelated in [versions("Elsewhere", 1), versions("Campaign", 2)] {
+            unrelated.step(true);
+            assert!(unrelated.selected().is_none());
+        }
+        let mut copies = versions("Campaign", 1);
+        assert!(copies.selected().is_none());
+        copies.step(false);
+        assert_eq!(copies.selected(), Some(&first));
+        assert_eq!(copies.selected().unwrap().hour, 41);
+        view.draft = false;
+        assert!(copies.save(&view, 41).is_none());
+        view.draft = true;
+        view.design_name = Some("Second".to_owned());
+        settings.designs.push(copies.save(&view, 41).unwrap());
+        let mut copies = DesignVersions::new(endpoint, &later, "Campaign", 1, &settings.designs).unwrap();
+        copies.step(true);
+        assert_eq!(copies.selected(), Some(&first));
+        copies.step(true);
+        assert_eq!(copies.selected().unwrap().name.as_deref(), Some("Second"));
+        copies.step(true);
+        assert!(copies.selected().is_none());
+    }
+}
+
+#[test]
+fn template_comparison_ranks_six_countries_drags_the_baseline_and_opens_all_designer_stats() {
+    use native_land::{template_stats, template_view};
+    use scene_marks::{Fades, Rect};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::panel::PanelView;
+    use widget_core::{Body, Button, Clock, Ctx, Fixed, FrameContent, Intent, Panel, Subject, Text, TextValue, Value};
+    use widget_table::TableFamily;
+
+    app_shell::install();
+    let view = app_shell::catalogue::find(&ViewRef { kind: "template-comparison".into(), view: "default".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected template comparison") };
+    let table = |i: usize| Table::new(view.reads[i].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let word = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let panels = dataset::State::new(table(0));
+    let mut templates = table(1);
+    for (key, tag, attack) in [
+        ("1", "AAA", 90001), ("2", "AAA", 90002), ("3", "BBB#1", 95000), ("4", "BBB#2", 80000),
+        ("5", "CCC", 70000), ("6", "DDD", 60000), ("7", "EEE", 50000), ("8", "FFF", 40000),
+    ] {
+        let mut row = vec![Cell::Empty; templates.columns().len()];
+        for stat in template_stats::COLUMNS {
+            row[templates.column(stat.key).unwrap()] = number(1);
+        }
+        for (name, value) in [
+            ("country", word(tag)), ("name", word(&format!("Division {key}"))), ("width", number(18)), ("manpower", number(9000)),
+            ("training-time", number(90)), ("fielded", number(if key == "1" { 50 } else { 0 })),
+            ("soft-attack", Cell::Value(Value::known(Fixed::new(attack, 3).unwrap()))),
+        ] {
+            row[templates.column(name).unwrap()] = value;
+        }
+        templates.push(RowKey::from(key), row).unwrap();
+    }
+    let sides = [views::Side::Read(dataset::State::new(templates).into()), views::Side::Without("Unavailable".into()), views::Side::Without("Unavailable".into())];
+    let beside = views::Beside::new(&view.reads[1..], &sides);
+    let project = |options: views::Options| project(&options, &panels, &panels.population, &beside, 42).unwrap();
+    let model = project(view.options([]).unwrap());
+    let keys: Vec<_> = model.columns().iter().enumerate().filter(|(i, _)| model.look(*i).subject.is_some()).map(|(_, column)| column.key.as_ref()).collect();
+    assert_eq!(keys, ["3", "2", "4", "5", "6", "7"]);
+    for key in template_stats::COLUMNS.iter().map(|spec| spec.key).chain(["width", "manpower", "training-time"]) {
+        assert!(model.rows.position(&RowKey::new(format!("stat:{key}"))).is_some(), "{key}");
+    }
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let subject = Subject { subject: "Template Comparison".into(), things: "Templates".into(), loading_label: None, pinned: false };
+    let mut panel = Panel::<TableFamily>::new(FrameContent { title: subject.subject.clone(), ..Default::default() }, subject, (1200.0, 760.0));
+    panel.set_model(model, None);
+    panel.set_body(Body::Picture);
+    panel.set_plate(Some(widget_core::natural::Plate::Whole));
+    let draw = |panel: &mut Panel<TableFamily>| {
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+    };
+    draw(&mut panel);
+    let headers: Vec<Rect> = panel.layout().unwrap().heads.iter().map(|head| head.rect).collect();
+    assert_eq!(headers.len(), 7);
+    assert!(headers[6].x1 <= 1200.0);
+    let from = headers[6].centre();
+    let to = headers[1].centre();
+    panel.press(&cx, from, Button::Primary);
+    panel.pointer_move(&cx, to);
+    draw(&mut panel);
+    let intents = panel.release(&cx, to, Button::Primary);
+    let [Intent::Rows { option, keys }] = intents.as_slice() else { panic!("expected a reorder, got {intents:?}") };
+    assert_eq!(&**option, "templates");
+    assert_eq!(keys.iter().map(|k| &**k).collect::<Vec<_>>(), ["7", "3", "2", "4", "5", "6"]);
+    let changed = project(view.options([(option.to_string(), views::OptionValue::Rows(keys.clone()))]).unwrap());
+    assert_eq!(changed.look(changed.column("7").unwrap()).subject.as_ref().unwrap().mark.as_deref(), Some("Baseline"));
+    let attack = changed.rows.position(&RowKey::from("stat:soft-attack")).unwrap();
+    assert_eq!(changed.rows.cell(attack, changed.column("3").unwrap()).figure().unwrap().note.as_ref().unwrap().as_str(), "+45");
+    panel.set_model(changed, None);
+    draw(&mut panel);
+    let point = panel.layout().unwrap().heads[1].rect.centre();
+    panel.press(&cx, point, Button::Primary);
+    let intents = panel.release(&cx, point, Button::Primary);
+    let [Intent::OpenDetail(open)] = intents.as_slice() else { panic!("expected the designer, got {intents:?}") };
+    assert_eq!(&*open.endpoint.0, template_view::DETAIL);
+    let shown = template_view::TemplateShown::of(&open.subject.0).unwrap();
+    assert_eq!((shown.template, shown.hour), (7, 42));
+    assert_eq!(shown.stats.len(), template_stats::COLUMNS.len());
+    assert!(shown.stats.iter().all(|(_, value)| value.is_ok()));
 }
 
 #[test]
@@ -1557,7 +2164,7 @@ fn comparison_headers_keep_tools_at_the_trailing_edge() {
     let mut table = TableBuilder::new(0);
     table.picks("designs");
     let name = table.who("stat", "Stat").pinned().id();
-    let subject = Subject { art: Some(Art::new("mod/tank", "Tank")), flag: None, sub: None, short: None, mark: None };
+    let subject = Subject { art: Some(Art::new("mod/tank", "Tank")), flag: None, sub: None, short: None, mark: None, detail: None };
     let long = "Panzergrenadierdivision";
     let left = table.figure("a", long, Format::Integer).subject(subject.clone()).unsortable().bars().grow().widest(&[long]).id();
     let right = table.figure("b", "Cavalry", Format::Integer).subject(subject).unsortable().bars().grow().widest(&["Cavalry"]).id();
@@ -1787,6 +2394,590 @@ fn the_followed_country_stripe_stays_clear_of_the_flags_in_lend_lease_balance() 
             assert!(flag.x0 > band.x0 + styles.bars.selected_edge, "the flag clears the full stripe at width {width}");
         }
     }
+}
+
+#[test]
+fn playback_inserts_a_continuous_stack_and_never_slides_a_completed_item_through_its_heading() {
+    use scene_marks::{Fades, Key, Scene};
+    use scene_style::{Scale, Theme, Tokens};
+    use widget_core::out::{Moving, Out, Slide};
+    use widget_core::{Clock, Pose};
+
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let key = |id: u32| Key::of(("item", id));
+    for rate in [30.0, 60.0, 120.0] {
+        for card in [false, true] {
+            let mut pose = Pose::new();
+            let mut scene = Scene::new();
+            let clock = Clock { dt: 1.0 / rate, interval: 1.0 / rate, playing: true, reduced: false, reset: false, fraction: 0.0 };
+            let layout = |scene: &mut Scene, hour, items: &[(u32, f32)]| {
+                let mut out = Out::<()>::new();
+                out.clock(hour);
+                for &(id, y) in items {
+                    if card {
+                        out.slide(Slide::row(key(id), y, 12.0));
+                    } else {
+                        out.moving(Moving { key: key(id), x: 0.0, y, offset: 12.0, glide: true, axis: None, opacity: 1.0 });
+                    }
+                }
+                let (build, picture) = out.finish();
+                scene.reconcile(build, Fades::NONE);
+                picture
+            };
+            let first = layout(&mut scene, 0, &[(1, 0.0), (2, 20.0), (3, 52.0)]);
+            pose.apply(&first, &clock, &tokens, &mut scene);
+            let more = layout(&mut scene, 12, &[(4, 0.0), (5, 20.0), (1, 52.0), (2, 72.0)]);
+            pose.apply(&more, &clock, &tokens, &mut scene);
+            let y = |scene: &Scene, id| scene.transform(key(id)).unwrap().translate.y;
+            assert!(y(&scene, 4) < 12.0);
+            assert_eq!(y(&scene, 1) - y(&scene, 5), 32.0);
+            let more = layout(&mut scene, 18, &[(6, 0.0), (4, 20.0), (5, 40.0), (1, 72.0)]);
+            for _ in 0..rate as usize {
+                pose.apply(&more, &clock, &tokens, &mut scene);
+                assert_eq!(y(&scene, 4) - y(&scene, 6), 20.0);
+                assert_eq!(y(&scene, 1) - y(&scene, 5), 32.0);
+            }
+            assert_eq!(y(&scene, 6), 12.0);
+            let complete = layout(&mut scene, 19, &[(7, 0.0), (4, 20.0), (6, 40.0), (5, 72.0)]);
+            pose.apply(&complete, &clock, &tokens, &mut scene);
+            assert_eq!(y(&scene, 6), 52.0);
+            assert_eq!(y(&scene, 4), 32.0);
+        }
+    }
+}
+
+#[test]
+fn playback_sorted_tables_glide_and_distinct_ranks_survive_identical_printed_values() {
+    use scene_marks::{Fades, Key, Rect, Scene};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Clock, Ctx, Direction, Family, Fixed, Format, Out, Pose, Value};
+    use widget_table::{TableBuilder, TableFamily, TableState, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = Rect::from_size(0.0, 0.0, 600.0, 300.0);
+    let state = TableState::default();
+    let clock = Clock { dt: 1.0 / 60.0, interval: 0.05, playing: true, reduced: false, reset: false, fraction: 0.0 };
+    for ranked in [false, true] {
+        let mut pose = Pose::new();
+        let mut scene = Scene::new();
+        for hour in [0, 1] {
+            let mut table = TableBuilder::new(hour);
+            let who = table.who("country", "Country").pinned().id();
+            let score = table.figure("score", "Stability", Format::RecordedPercent(0)).id();
+            table.sort(score, Direction::Descending);
+            if ranked {
+                table.ranked();
+            }
+            let shift = if ranked { 1 } else { 100 };
+            for (name, number) in [("A", 6000), ("B", if hour == 0 { 6000 - shift } else { 6000 + shift })] {
+                table.row(name).who(who, Who::named(name)).value(score, Value::known(Fixed::new(number, 2).unwrap()));
+            }
+            let model = table.build().unwrap();
+            let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+            let mut out = Out::new();
+            TableFamily::marks(&model, &layout, &state, &cx, &mut out);
+            let (build, picture) = out.finish();
+            scene.reconcile(build, Fades::NONE);
+            let top = |index: usize| Key::of(("table", "line", &layout.placed.iter().find(|p| p.row == Some(index)).unwrap().id));
+            pose.apply(&picture, &clock, &tokens, &mut scene);
+            let y = |scene: &Scene| scene.transform(top(0)).unwrap().translate.y;
+            if hour == 1 {
+                let mid = y(&scene);
+                for _ in 0..60 {
+                    pose.apply(&picture, &clock, &tokens, &mut scene);
+                }
+                let first = scene.transform(top(1)).unwrap().translate.y;
+                assert!(first < mid && mid < y(&scene), "ranked={ranked}, top={first}, mid={mid}, end={}", y(&scene));
+            }
+        }
+    }
+}
+
+#[test]
+fn race_axes_leave_units_to_the_visible_footer_and_reclaim_the_line() {
+    use scene_marks::Fades;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{Bars, BarsBuilder, Who};
+    use widget_core::{Body, Ctx, Fixed, Format, FrameContent, Paint, Panel, Subject, Valid, Value, frame::Total};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for summed in [false, true] {
+        let mut chart = BarsBuilder::race(0, "Fielded Manpower", Format::Integer);
+        let value = Value::known(Fixed::from(8000));
+        chart.unit("Manpower").row("ZZA", Who::named("Alpine", Paint::Series(0)), value.clone());
+        let mut model = chart.finish().unwrap();
+        if summed {
+            model.spec.0.total = Some(Total { value, format: Format::Integer, unit: Some("Manpower".into()), out: None });
+        }
+        let subject = Subject { subject: "Army Size".into(), things: "Countries".into(), loading_label: None, pinned: false };
+        let mut panel = Panel::<Bars>::new(FrameContent::default(), subject, (540.0, 330.0));
+        panel.set_model(Valid::new(model).unwrap(), None);
+        panel.set_body(Body::Picture);
+        for shown in [true, false, true] {
+            panel.set_footers(shown);
+            panel.rebuild(&cx, Fades::NONE);
+            let layout = panel.layout().unwrap();
+            assert!(layout.ticks.is_some());
+            assert_eq!(layout.axis_unit.is_none(), shown);
+            if shown {
+                let foot = panel.foot();
+                let words = foot.total.as_ref().map_or_else(|| foot.scope.as_ref().unwrap().text(), Total::printed);
+                assert!(words.contains("Manpower"));
+                assert!((layout.body.y1 - layout.rows_top - layout.viewport - styles.bars.pad_bottom - styles.bars.axis_height).abs() < 0.01);
+            }
+        }
+        if !summed {
+            panel.set_frame(FrameContent { title: "Manpower".into(), campaign: Some("Pinned date".into()), ..Default::default() });
+            panel.rebuild(&cx, Fades::NONE);
+            assert_eq!(panel.foot().scope.as_ref().unwrap().text(), "Pinned date");
+            assert!(panel.layout().unwrap().axis_unit.is_some());
+        }
+    }
+}
+
+#[test]
+fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_overtakes() {
+    use scene_marks::{Fades, Point, Presented, Rect, Role, Scene, record::kind};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_bars::{BarTarget, Bars, BarsBuilder, BarsState, Mark, Who};
+    use widget_core::{Art, Clock, Ctx, Direction, Family, Fixed, Format, Out, Paint, Pose, Target, Value};
+
+    let text = scene_text::TextSystem::bundled_only();
+    for (width, scale) in [(281.0, Scale::ONE), (385.0, Scale::ONE), (840.0, Scale::new(1.5).unwrap())] {
+        let tokens = Tokens::resolve(Theme::dark(), scale);
+        let styles = FamilyStyles::at(scale);
+        let cx = Ctx::new(&tokens, &styles, &text, 1);
+        let body = Rect::from_size(14.0, 0.0, width, 300.0);
+        let state = BarsState::default();
+        let mut pose = Pose::new();
+        pose.pass_text(styles.ranked_row.pass_text_opacity);
+        let mut scene = Scene::new();
+        let clock = Clock { dt: 1.0 / 60.0, interval: 0.05, playing: true, reduced: false, reset: false, fraction: 0.0 };
+        for (hour, baltic, central, frames) in [(0, 200, 50, 30), (1, 200, 400, 30), (2, 200, 50, 30), (3, 200, 400, 3), (4, 350, 400, 30)] {
+            let mut chart = BarsBuilder::race(hour, "Army Size", Format::Integer);
+            chart.ranked().sorted(Direction::Descending).follow("ZZC");
+            for (tag, name, value) in [("ZZA", "Alpine", 300), ("ZZB", "Baltic", baltic), ("ZZC", "Central", central)] {
+                let country = Who::named(name, Paint::Series(0)).art(Art::new(format!("flag-chain/1/{tag}"), tag));
+                chart.row(tag, country, Value::known(Fixed::from(value)));
+            }
+            let model = chart.finish().unwrap();
+            let layout = Bars::layout(&model, None, &state, body, &cx, None);
+            if hour == 0 {
+                let mut inspecting = BarsState::default();
+                inspecting.list.hover = Some(BarTarget::Row(layout.visible[0].key.clone()));
+                let inspected = Bars::layout(&model, None, &inspecting, body, &cx, None);
+                let counting = |i: usize| inspected.visible[i].marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.number));
+                assert!(!counting(0) && counting(1));
+            }
+            let band = layout.visible.iter().find_map(|row| row.selected).unwrap();
+            assert!(layout.geo.rank_x > band.x0 + styles.bars.selected_edge);
+            for row in &layout.visible {
+                assert!(row.marks[..row.head].iter().any(|mark| matches!(mark, Mark::Text { origin, .. } if origin.from.x == layout.geo.rank_x.round())));
+            }
+            let mut out = Out::new();
+            Bars::marks(&model, &layout, &state, &cx, &mut out);
+            let (build, picture) = out.finish();
+            scene.reconcile(build, Fades::NONE);
+            let mut crossed = false;
+            for _ in 0..frames {
+                pose.apply(&picture, &clock, &tokens, &mut scene);
+                let positions: Vec<_> = layout.visible.iter().map(|row| {
+                    let label = scene.transform(row.ids.slot).unwrap();
+                    let bar = scene.transform(row.ids.bar.child(0usize)).unwrap();
+                    assert_eq!(label.opacity, 1.0);
+                    assert_eq!(bar.opacity, 1.0);
+                    assert_eq!(label.translate.y, bar.translate.y);
+                    label.translate.y
+                }).collect();
+                let visible: Vec<_> = scene.semantics().into_iter().filter(|n| n.role == Role::ListItem).map(|n| n.bounds).collect();
+                assert_eq!(visible.len(), positions.len());
+                for (i, bounds) in visible.iter().enumerate() {
+                    assert!(visible[..i].iter().all(|other| !other.intersects(bounds)));
+                }
+                let mut view = Presented::default();
+                view.apply(&scene.full_patch());
+                let mut covered = std::collections::BTreeSet::new();
+                let mut painted = std::collections::BTreeSet::new();
+                for (mark, slot) in view.draw_iter().filter(|(m, s)| m.kind == kind::RECT && s.translate[0] == layout.axes[0].origin) {
+                    let clip = view.clips[mark.clip as usize - 1];
+                    let top = mark.a[1] + slot.translate[1];
+                    let bottom = mark.a[3] + slot.translate[1];
+                    covered.extend(top as i32..bottom as i32);
+                    for y in top.max(clip.y0) as i32..bottom.min(clip.y1) as i32 {
+                        assert!(painted.insert(y), "Two bars cover pixel {y} at {positions:?}");
+                        let row = positions.iter().position(|&pos| pos == slot.translate[1]).unwrap();
+                        let hit = scene.hit(Point::new(layout.axes[0].origin + 8.0, y as f32 + 0.5)).unwrap();
+                        assert_eq!(picture.target(hit), Some(Target::Body(BarTarget::Row(layout.visible[row].key.clone()))), "At {y} in {positions:?}");
+                    }
+                }
+                assert!(!covered.is_empty());
+                assert_eq!(painted, covered, "Gap at {positions:?}");
+                for &behind in &positions[1..] {
+                    if (positions[0] - behind).abs() < layout.row_height {
+                        crossed = true;
+                        let y = f32::midpoint(positions[0], behind) + layout.row_height * 0.5;
+                        let hit = scene.hit(Point::new(layout.geo.rank_x, y)).unwrap();
+                        assert_eq!(picture.target(hit), Some(Target::Body(BarTarget::Row(layout.visible[0].key.clone()))));
+                    }
+                }
+            }
+            assert_eq!(crossed, hour != 0);
+            if frames == 30 {
+                for row in &layout.visible {
+                    assert_eq!(scene.transform(row.ids.slot).unwrap().translate.y, (layout.rows_top + row.top).round());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn playback_rankings_retarget_during_a_pass_and_settle_on_pause_seek_or_reduced_motion() {
+    use scene_marks::{Fades, Key, Scene};
+    use scene_style::{Scale, Theme, Tokens};
+    use widget_core::out::{Moving, Out, Ranked};
+    use widget_core::{Clock, Pose};
+
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let mut pose = Pose::new();
+    let mut scene = Scene::new();
+    let clock = Clock { dt: 1.0 / 60.0, interval: 0.05, playing: true, reduced: false, reset: false, fraction: 0.0 };
+    let key = |id: u32| Key::of(("rank", id));
+    let layout = |scene: &mut Scene, hour, order: [u32; 3]| {
+        let mut out = Out::<()>::new();
+        out.clock(hour);
+        out.layered(order.iter().enumerate().map(|(i, id)| (key(*id), i as f32 * 24.0)));
+        for (i, id) in order.into_iter().enumerate() {
+            let row = key(id);
+            let bar = row.child("bar");
+            for key in [row, bar] {
+                out.moving(Moving { key, x: 0.0, y: i as f32 * 24.0, offset: 0.0, glide: true, axis: None, opacity: 1.0 });
+            }
+            out.ranked(Ranked { row, with: (Some(bar), None), place: i as u32, enter: Some(72.0), leave: Some(72.0), up: row.child("up"), down: row.child("down"), tie: None });
+        }
+        let (build, picture) = out.finish();
+        scene.reconcile(build, Fades::NONE);
+        picture
+    };
+    let y = |scene: &Scene, id| scene.transform(key(id)).unwrap().translate.y;
+    let first = layout(&mut scene, 0, [1, 2, 3]);
+    pose.apply(&first, &clock, &tokens, &mut scene);
+    let pass = layout(&mut scene, 1, [2, 1, 3]);
+    pose.apply(&pass, &clock, &tokens, &mut scene);
+    assert!(y(&scene, 1) > 0.0 && y(&scene, 1) < 24.0);
+    let next = layout(&mut scene, 2, [3, 2, 1]);
+    pose.apply(&next, &clock, &tokens, &mut scene);
+    assert!(y(&scene, 3) < 48.0);
+    assert!(pose.cue(key(3)).unwrap().up);
+    let paused = Clock { playing: false, interval: f32::INFINITY, ..clock };
+    for _ in 0..180 {
+        pose.apply(&next, &paused, &tokens, &mut scene);
+        assert_eq!(scene.transform(key(3)), scene.transform(key(3).child("bar")));
+    }
+    assert_eq!(y(&scene, 3), 0.0);
+    assert!(pose.due().is_none());
+    let seek = layout(&mut scene, 500, [4, 3, 2]);
+    pose.apply(&seek, &clock, &tokens, &mut scene);
+    assert_eq!(y(&scene, 4), 0.0);
+    assert_eq!(y(&scene, 3), 24.0);
+    assert!(pose.cue(key(3)).is_none());
+    let reduced = layout(&mut scene, 501, [2, 3, 4]);
+    pose.apply(&reduced, &Clock { reduced: true, ..clock }, &tokens, &mut scene);
+    assert_eq!(y(&scene, 4), 48.0);
+    assert!(pose.due().is_none());
+}
+
+#[test]
+fn playback_counts_in_place_retargets_and_shows_the_exact_reading_at_rest() {
+    use scene_marks::{Color, Fades, Key, Point, Presented, Scene};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens, TypeRole};
+    use widget_core::{Clock, Ctx, Out, Pose};
+
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let text = scene_text::TextSystem::bundled_only();
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let alphabet = "0123456789,.%";
+    let glyphs = cx.shape(alphabet, TypeRole::Data, None).glyphs;
+    let screen = |scene: &mut Scene| {
+        let mut presented = Presented::default();
+        presented.apply(&scene.full_patch());
+        presented.draw_iter().map(|(record, _)| {
+            assert_eq!(Color(record.color).a(), 255);
+            let digit = glyphs.iter().position(|g| g.id.0 == record.color2).unwrap();
+            char::from(alphabet.as_bytes()[digit])
+        }).collect::<String>()
+    };
+    let reading = |scene: &mut Scene, hour, value| {
+        let mut out = Out::<()>::new();
+        out.clock(hour);
+        out.b.text(Key::of("amount"), Point::new(0.0, 16.0), &cx.shape(value, TypeRole::Data, None), Color::hex(0xffffff));
+        let (build, picture) = out.finish();
+        scene.reconcile(build, Fades::NONE);
+        picture
+    };
+    for interval in [1.0, 1.0 / 168.0] {
+        let mut scene = Scene::new();
+        let mut pose = Pose::new();
+        let clock = Clock { dt: 1.0 / 60.0, interval, playing: true, reduced: false, reset: false, fraction: 0.0 };
+        let start = reading(&mut scene, 0, "1,000");
+        pose.apply(&start, &clock, &tokens, &mut scene);
+        let rising = reading(&mut scene, 1, "3,000");
+        pose.apply(&rising, &clock, &tokens, &mut scene);
+        let middle = screen(&mut scene);
+        assert!("1,000" < middle.as_str() && middle.as_str() < "3,000", "{middle}");
+        let falling = reading(&mut scene, 2, "1,000");
+        pose.apply(&falling, &clock, &tokens, &mut scene);
+        let back = screen(&mut scene);
+        assert!("1,000" < back.as_str() && back < middle, "{back}");
+        pose.apply(&falling, &Clock { playing: false, ..clock }, &tokens, &mut scene);
+        assert_eq!(screen(&mut scene), "1,000");
+        let base = reading(&mut scene, 3, "15.2%");
+        pose.apply(&base, &clock, &tokens, &mut scene);
+        let pct = reading(&mut scene, 4, "45.2%");
+        pose.apply(&pct, &clock, &tokens, &mut scene);
+        let moving = screen(&mut scene);
+        assert!(moving.ends_with('%') && "15.2%" < moving.as_str() && moving.as_str() < "45.2%");
+        pose.apply(&pct, &Clock { reduced: true, ..clock }, &tokens, &mut scene);
+        assert_eq!(screen(&mut scene), "45.2%");
+        pose.apply(&pct, &clock, &tokens, &mut scene);
+        let jumped = reading(&mut scene, 400, "78.3%");
+        pose.apply(&jumped, &clock, &tokens, &mut scene);
+        assert_eq!(screen(&mut scene), "78.3%");
+    }
+}
+
+#[test]
+fn playback_finishes_digit_and_row_fades_when_readings_accelerate_or_motion_is_reduced() {
+    use scene_marks::{Color, Fades, Key, Point, Scene};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens, TypeRole};
+    use widget_core::out::{Out, Slide};
+    use widget_core::{Clock, Ctx, Pose};
+
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let text = scene_text::TextSystem::bundled_only();
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let reading = |hour, number, id| {
+        let mut out = Out::<()>::new();
+        out.clock(hour);
+        out.slide(Slide::row(Key::of(id), 0.0, 0.0));
+        let glyphs = cx.shape(number, TypeRole::Data, None);
+        assert!(glyphs.number);
+        out.b.text(Key::of("reading"), Point::new(0.0, 16.0), &glyphs, Color::rgba(255, 255, 255, 255));
+        out.finish()
+    };
+    let mut scene = Scene::new();
+    let mut pose = Pose::new();
+    let clock = Clock { dt: 1.0 / 60.0, interval: 1.0, playing: true, reduced: false, reset: false, fraction: 0.0 };
+    let (build, first) = reading(0, "18", 1);
+    scene.reconcile(build, Fades::NONE);
+    pose.apply(&first, &clock, &tokens, &mut scene);
+    let (build, next) = reading(1, "19", 1);
+    scene.reconcile(build, Fades::NONE);
+    pose.apply(&next, &clock, &tokens, &mut scene);
+    assert!(!scene.is_settled());
+    pose.apply(&next, &Clock { interval: clock.dt, ..clock }, &tokens, &mut scene);
+    assert!(scene.is_settled());
+    assert_eq!(scene.record_count(), 2);
+    let (build, last) = reading(2, "20", 2);
+    scene.reconcile(build, Fades { enter: 0.2, exit: 0.2 });
+    assert!(!scene.is_settled());
+    pose.apply(&last, &Clock { reduced: true, ..clock }, &tokens, &mut scene);
+    assert!(scene.is_settled());
+    assert!(scene.transform(Key::of(1)).is_none());
+    assert_eq!(scene.record_count(), 2);
+}
+
+#[test]
+fn war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices() {
+    use dashboard_engine::{Content, Decision, Input, Page, Placement, hosted::{Sided, WindowSided}};
+    use scene_marks::{Fades, Point, Role};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::body::{Action, Pick, Set};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Body, Button, Clock, Ctx, Fixed, Intent, Mods, Nav, Step, Text, TextValue, Value};
+
+    app_shell::install();
+    let view = catalogue::view("war-contribution", "sides").unwrap();
+    let table = |i: usize| Table::new(view.reads[i].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let word = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let mut labels = table(1);
+    let mut label = vec![Cell::Empty; labels.columns().len()];
+    for (key, value) in [("kind", "war"), ("war", "1.0"), ("label", "Northern War")] {
+        label[labels.column(key).unwrap()] = word(value);
+    }
+    labels.push(RowKey::from("1.0"), label).unwrap();
+    let sides = [views::Side::Read(dataset::State::new(labels).into()), views::Side::Without("Unavailable".into()), views::Side::Without("Unavailable".into())];
+    let beside = views::Beside::new(view.beside(), &sides);
+    let mut contributions = table(0);
+    let empty = dataset::State::new(table(0));
+    for id in 1..=40 {
+        for (side, tag) in [(0, "AAA"), (1, "BBB")] {
+            let mut row = vec![number(1); contributions.columns().len()];
+            for (key, value) in [
+                ("war", word(&format!("{id}.0"))), ("tag", word(tag)), ("name", word(&format!("{tag} {id}"))),
+                ("side", number(side)), ("attacks", number(1 - side)), ("participants", number(2)),
+                ("active", number(i32::from(id == 1))), ("as-of", number(if id == 1 { 42 } else { id })),
+                ("slot", number(side + 1)), ("outside", number(0)),
+            ] {
+                row[contributions.column(key).unwrap()] = value;
+            }
+            contributions.push(RowKey::from(format!("{id}.0:{tag}#{}", side + 1).as_str()), row).unwrap();
+        }
+    }
+    let state = dataset::State::new(contributions);
+    let options = |country: &str, id: Option<&str>| view.options([
+        ("country".into(), views::OptionValue::Country(Some(country.into()))),
+        ("war".into(), views::OptionValue::Row(id.map(Into::into))),
+    ]).unwrap();
+    let project = |view: &views::View, state: &dataset::State, o: views::Options| match view.program {
+        views::Program::Table(f) => f(&o, state, &state.population, &beside, 42).map(|_| ()),
+        views::Program::BarsAt(f) => f(&o, state, &state.population, &beside, 42).map(|_| ()),
+        _ => panic!("unexpected contribution view"),
+    };
+    let choices = project(view, &state, options("CCC", None)).unwrap_err();
+    let rows = &choices.ask().unwrap().1.rows;
+    assert_eq!(rows.len(), 40);
+    assert_eq!(&*rows[0].pick.label, "Northern War");
+    assert_eq!(&*rows[0].detail, "Active · AAA 1 vs. BBB 1");
+    assert!(rows[0].active);
+    assert_eq!(&*rows[1].pick.label, "AAA 40 vs. BBB 40");
+    for v in [view, catalogue::view("war-contribution", "measure").unwrap()] {
+        let none = project(v, &empty, options("CCC", None)).unwrap_err();
+        let ask = none.ask().unwrap().1;
+        assert!(ask.control.is_none() && ask.rows.is_empty());
+        assert_eq!(project(v, &state, options("CCC", Some("41.0"))).unwrap_err(), choices);
+        project(v, &state, options("CCC", Some("2.0"))).unwrap();
+        project(v, &state, options("AAA", None)).unwrap();
+    }
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    dashboard_widgets::install();
+    let placement = |id| Placement { key: 0, view, options: options("AAA", Some(id)), rect: scene_marks::Rect::from_size(0.0, 0.0, 340.0, 232.0) };
+    let mut page = Page::new(vec![placement("41.0")], timeline::Span::new(0, 50).unwrap()).unwrap();
+    let content = Content::Table(state.into());
+    let draw = |page: &mut Page, hour| {
+        let decision = page.engine().decide(page.hosted(0).source(), true);
+        let host = page.hosted_mut(0);
+        for (at, side) in sides[..2].iter().enumerate() {
+            host.beside(at, Sided { side: side.clone(), hour: Some(hour), next: None, refused: None });
+        }
+        host.beside_window(2, WindowSided { side: views::WindowSide::Without("Unavailable".into()), hour: Some(hour), refused: None });
+        host.apply(Decision { body: Body::Picture, now: Some(content.clone()), hour, at: hour, playback: Some(hour), ..decision });
+        host.rebuild(&cx, Fades::NONE);
+        host.pose(&cx, Clock { reduced: true, ..Clock::still(0.0) }, Fades::NONE);
+    };
+    let input = |page: &mut Page, event| page.hosted_mut(0).input(&cx, event).intents;
+    let key = |nav| Input::Key { nav, mods: Mods::default(), time_ms: 0 };
+    let picked = |intents: Vec<Intent>, id: &str| {
+        let [Intent::State(Action::Pick(Pick { option, set: Set::Choice(key), .. }))] = intents.as_slice() else { panic!("{intents:?}") };
+        assert_eq!((&**option, &**key), ("war", id));
+    };
+    draw(&mut page, 42);
+    let nodes = |page: &Page| page.hosted(0).view().semantics();
+    let first = nodes(&page).into_iter().find(|n| n.name == "Northern War" && n.role == Role::Button)
+        .unwrap_or_else(|| panic!("expected a war picker, got {:?}", page.hosted(0).view().body()));
+    let at = first.bounds.centre();
+    input(&mut page, Input::Press(at, Button::Primary));
+    draw(&mut page, 43);
+    picked(input(&mut page, Input::Release(at, Button::Primary)), "1.0");
+    let rail = Point::new(first.bounds.x1 + styles.frame.rail_gap + styles.frame.rail_width * 0.5, first.bounds.y0 + 2.0);
+    input(&mut page, Input::Press(rail, Button::Primary));
+    draw(&mut page, 44);
+    input(&mut page, Input::Release(Point::new(rail.x, rail.y + first.bounds.height()), Button::Primary));
+    draw(&mut page, 44);
+    assert!(!nodes(&page).iter().any(|n| n.key == first.key));
+    input(&mut page, key(Nav::Home));
+    draw(&mut page, 44);
+    assert!(nodes(&page).iter().any(|n| n.key == first.key));
+    input(&mut page, Input::Wheel { at, delta: Point::default(), step: Step::Notches(1) });
+    draw(&mut page, 44);
+    assert!(!nodes(&page).iter().any(|n| n.key == first.key));
+    input(&mut page, key(Nav::End));
+    draw(&mut page, 44);
+    let last = nodes(&page).into_iter().find(|n| n.name == "AAA 2 vs. BBB 2").unwrap();
+    assert_eq!(last.bounds.height(), first.bounds.height());
+    picked(page.hosted_mut(0).activate(&cx, last.key), "2.0");
+    picked(input(&mut page, key(Nav::Activate)), "2.0");
+    page.arrange(vec![placement("2.0")]).unwrap();
+    draw(&mut page, 44);
+    assert_eq!(page.hosted(0).view().body(), &Body::Picture);
+    picked(input(&mut page, key(Nav::Escape)), "41.0");
+}
+
+#[test]
+fn playback_keeps_the_whole_chooser_in_place_only_while_waiting_on_the_same_source() {
+    use dashboard_engine::{Decision, Page, Placement};
+    use widget_core::Body;
+    use widget_core::body::{Action, Ask, Block};
+
+    dashboard_widgets::install();
+    let view = catalogue::view("design-comparison", "default").unwrap();
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let placement = Placement { key: 0, view, options, rect: scene_marks::Rect::from_size(0.0, 0.0, 460.0, 314.0) };
+    let mut page = Page::new(vec![placement], timeline::Span::new(0, 24).unwrap()).unwrap();
+    let source = page.hosted(0).source();
+    let waiting = Decision { body: Body::Waiting, ..page.engine().decide(source, true) };
+    let paused = Decision { body: Body::Waiting, ..page.engine().decide(source, false) };
+    let prompt = Body::Blocked { block: Block::NotHere, ask: Ask::titled("No Designs").offering(Action::Choose("Choose Designs")) };
+    let ready = Decision { body: prompt.clone(), chip: waiting.rest, ..waiting.clone() };
+    let host = page.hosted_mut(0);
+    host.apply(ready.clone());
+    host.apply(waiting.clone());
+    assert_eq!(host.view().body(), &prompt);
+    host.apply(paused);
+    assert_eq!(host.view().body(), &Body::Waiting);
+    host.apply(ready);
+    host.reset_source(source);
+    host.apply(waiting);
+    assert_eq!(host.view().body(), &Body::Waiting);
+}
+
+#[test]
+fn playback_ring_slices_keep_their_order_as_their_shares_cross() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Previous, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let ring = |hour, army: i32| {
+        let mut ring = BreakdownBuilder::new(hour, Form::Ring, "Lost", Format::Integer);
+        ring.whole(Value::known(Fixed::from(100)));
+        ring.part("army", Who::plain("Army"), Value::known(Fixed::from(army)));
+        ring.part("air", Who::plain("Air Force"), Value::known(Fixed::from(100 - army)));
+        ring.build().unwrap()
+    };
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 720.0, 420.0);
+    let first = ring(1, 51);
+    let state = BreakdownState::default();
+    let layout = Breakdown::layout(&first, None, &state, body, &cx, None);
+    assert!(layout.dial.is_some());
+    assert_eq!(layout.level.parts[0].name, "Army");
+    let seen = Breakdown::settle(&first, &layout, &state);
+    let prior = Previous::<Breakdown> { model: &first, next: None, state: &state, body, layout };
+    let next = ring(2, 49);
+    let shifted = Breakdown::layout(&next, None, &seen, body, &cx, Some(prior));
+    assert_eq!(shifted.level.parts[0].name, "Army");
+    assert_eq!(shifted.level.parts[0].amount, Some(49.0));
+    let seen_next = Breakdown::settle(&next, &shifted, &seen);
+    let prior = Previous::<Breakdown> { model: &next, next: None, state: &seen, body, layout: shifted };
+    let seek = Breakdown::layout(&ring(500, 49), None, &seen_next, body, &cx, Some(prior));
+    assert_eq!(seek.level.parts[0].name, "Air Force");
 }
 
 #[test]

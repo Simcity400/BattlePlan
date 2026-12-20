@@ -110,7 +110,7 @@ pub trait Family {
         None
     }
 
-    fn body_back(_layout: &Self::Layout) -> Option<crate::frame::BodyBack> {
+    fn back_disc(_layout: &Self::Layout) -> Option<Rect> {
         None
     }
 

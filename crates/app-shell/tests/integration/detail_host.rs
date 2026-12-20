@@ -131,6 +131,45 @@ fn two_overlapping_windows_hit_test_in_the_order_they_draw_and_raising_one_chang
     assert!(matches!(bench.at(window.x + 10.0, window.y + 80.0), Some((id, Part::Row(_))) if id == a));
 }
 
+fn designers_keep_the_hour_they_opened_during_playback(bench: &mut Bench) {
+    use app_shell::details::{clock_for, game};
+    use app_state::details::Clock;
+
+    bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0), 1.5);
+    for endpoint in [game::DIVISION, game::DESIGNER] {
+        let mut request = opening("recorded", Area::new(100.0, 100.0, 40.0, 20.0));
+        request.endpoint = endpoint.into();
+        request.clock = clock_for(endpoint, Clock::Playhead);
+        request.playing = true;
+        bench.details.step(DetailsEvent::Open(request));
+    }
+    assert_eq!(bench.details.windows().len(), 2);
+    for hour in [49, 100, 12] {
+        bench.details.step(DetailsEvent::Playhead(hour));
+        assert!(bench.details.windows().iter().all(|window| window.hour == 48));
+    }
+}
+
+fn switching_subjects_releases_the_original_open_target(bench: &mut Bench) {
+    use app_shell::details::game;
+    use native_land::template_view::TemplateShown;
+
+    bench.reset(Area::new(0.0, 40.0, 1280.0, 760.0), 1.5);
+    let source = Area::new(100.0, 100.0, 40.0, 20.0);
+    let dashboard = |template| TemplateShown { template, hour: 48, stats: vec![("soft_attack".into(), Ok("70".into()))] }.subject();
+    let mut first = opening(&dashboard(1), source);
+    first.endpoint = game::DIVISION.into();
+    bench.details.step(DetailsEvent::Open(first.clone()));
+    let id = bench.details.top().unwrap().id;
+    let roster = TemplateShown { template: 2, hour: 48, stats: Vec::new() }.subject();
+    bench.details.step(DetailsEvent::Retarget { id, subject: roster });
+    assert_eq!(game::open_template(&bench.details, &dashboard(2), 48), Some(id));
+    assert_eq!(game::open_template(&bench.details, &dashboard(2), 49), None);
+    assert_eq!(game::open_template(&bench.details, &dashboard(1), 48), None);
+    bench.details.step(DetailsEvent::Open(first));
+    assert_ne!(bench.details.top().unwrap().id, id);
+}
+
 fn a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testing(bench: &mut Bench) {
     bench.reset(Area::new(0.0, 40.0, 640.0, 400.0), 1.0);
     let a = bench.open("A", Area::new(100.0, 100.0, 40.0, 20.0), 3);
@@ -255,6 +294,8 @@ fn detail_host_windows_hit_test_scroll_clip_report_cost_and_activate() {
     app_shell::install();
     let mut bench = Bench::new(Area::new(0.0, 40.0, 1280.0, 760.0), 1.5);
     two_overlapping_windows_hit_test_in_the_order_they_draw_and_raising_one_changes_both(&mut bench);
+    designers_keep_the_hour_they_opened_during_playback(&mut bench);
+    switching_subjects_releases_the_original_open_target(&mut bench);
     a_window_dragged_past_the_viewport_is_clipped_to_it_for_drawing_and_hit_testing(&mut bench);
     a_long_list_scrolls_inside_its_window_and_only_visible_rows_are_published(&mut bench);
     the_host_retains_no_colour_target_and_reports_what_each_window_costs(&mut bench);

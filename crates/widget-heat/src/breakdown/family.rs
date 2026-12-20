@@ -100,7 +100,7 @@ impl Family for Breakdown {
             return (back(state), Vec::new());
         }
         let (mut list, events) = state.list.reduce(input, &layout.rows(), &ListRules::of(cx));
-        if layout.dial.is_some() && matches!(input, Input::Move { .. }) {
+        if layout.form == Form::Ring && matches!(input, Input::Move { .. }) {
             list.keyboard = false;
         }
         let mut next = BreakdownState { list, ..state.clone() };
@@ -126,7 +126,7 @@ impl Family for Breakdown {
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
-        layout::hovered(state, layout.form).cloned().filter(|t| !matches!(t, Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || *t == Piece::Whole))
+        layout::hovered(state, layout.form).cloned().filter(|t| matches!(t, Piece::Whole | Piece::Legend(_)) || layout.index.contains_key(t) || layout.anchors.contains_key(t))
     }
 
     fn settle(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState) -> BreakdownState {
@@ -185,7 +185,7 @@ impl Family for Breakdown {
         layout.centre_total
     }
 
-    fn body_back(layout: &BreakdownLayout) -> Option<widget_core::frame::BodyBack> {
+    fn back_disc(layout: &BreakdownLayout) -> Option<Rect> {
         layout.centre_back
     }
 
@@ -264,14 +264,10 @@ fn refusal(form: Form) -> (&'static str, &'static str) {
     (form.view(), if form == Form::Ring { facts::TOO_MANY_FOR_RING } else { facts::TOO_MANY_FOR_MOSAIC })
 }
 
-fn verb_label(model: &BreakdownModel) -> String {
-    let spec = &model.spec.0;
-    facts::measure_words(spec.unit.as_deref(), &spec.label)
-}
-
 fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
     let f = facts::figure(v, &model.spec.0.format, false);
-    TipRow::of(verb_label(model), &f).strong().about(widget_core::tooltip::Of::field(FACT_AMOUNT))
+    let label = facts::measure_words(model.spec.0.unit.as_deref(), &model.spec.0.label);
+    TipRow::of(label, &f).strong().about(widget_core::tooltip::Of::field(FACT_AMOUNT))
 }
 
 pub(super) struct Share {
@@ -282,14 +278,14 @@ pub(super) struct Share {
 
 pub(super) fn shares(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> Vec<Share> {
     let mut shares = Vec::new();
-    if let Some(whole) = whole_share(model, s) {
+    if let Some(whole) = whole_share(model, layout, s) {
         shares.push(Share { of: share_of(OVER_WHOLE), name: None, figure: facts::share_text(whole) });
     }
     let level = &layout.level;
     let parent = parent_of(layout, &s.piece);
     if let Some(share) = s.share
         && level.base.is_some()
-        && (level.depth > 0 || !level.skipped.is_empty())
+        && over_level(model, layout).as_ref() != OVER_WHOLE
         && (parent.is_none() || layout.dial.is_some())
     {
         let name = if level.other.is_some() { Some(level::OTHER.to_owned()) } else { level.parent.map(|i| level::plain_name(&model.rows, i)) };
@@ -318,8 +314,8 @@ pub(super) fn quantities(model: &BreakdownModel, s: &Shown) -> Vec<TipRow> {
     rows
 }
 
-fn whole_share(model: &BreakdownModel, s: &Shown) -> Option<f64> {
-    let w = level::amount(&model.spec.0.whole).filter(|w| *w > 0.0)?;
+fn whole_share(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> Option<f64> {
+    let w = level::amount(layout.level.total(model)).filter(|w| *w > 0.0)?;
     let a = level::amount(&s.value)?;
     (a >= 0.0).then(|| (a / w).min(1.0))
 }
@@ -341,7 +337,7 @@ fn share_of(over: impl Into<std::sync::Arc<str>>) -> widget_core::tooltip::Of {
 
 fn over_level(model: &BreakdownModel, layout: &BreakdownLayout) -> std::sync::Arc<str> {
     let top = layout.level.parent.is_none() && layout.level.other.is_none();
-    let whole = layout.level.base.is_some() && layout.level.base == level::amount(&model.spec.0.whole);
+    let whole = layout.level.base.is_some() && layout.level.base == level::amount(layout.level.total(model));
     std::sync::Arc::from(if top || whole { OVER_WHOLE } else { OVER_LEVEL })
 }
 
@@ -418,11 +414,18 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
         }
         Piece::Legend(k) if widget_core::legend_toggle::is_more(k.as_str()) => widget_core::paint::more_tip(layout.more.as_slice(), anchor),
         Piece::Legend(k) => {
-            let toggles: Vec<widget_core::paint::LegendEntry> = layout.picture.iter().filter_map(|m| match m { layout::Mark::Toggle { id, hidden, .. } => Some(widget_core::paint::LegendEntry { id: Some(id.clone()), hidden: *hidden, ..widget_core::paint::LegendEntry::default() }), _ => None }).collect();
+            if layout.form == Form::Ring && let Some(piece) = layout::labelled(&layout.level, k.as_str()) {
+                let tip = tooltip(model, layout, piece)?;
+                return Some(Tooltip { anchor, click: Some(widget_core::tooltip::Click::Hide), ..tip });
+            }
+            let rows = layout.list.iter().flat_map(|l| &l.rows).flat_map(|r| &r.marks);
+            let toggles: Vec<widget_core::paint::LegendEntry> = layout.picture.iter().chain(rows).filter_map(|m| match m { layout::Mark::Toggle { id, hidden, .. } => Some(widget_core::paint::LegendEntry { id: Some(id.clone()), hidden: *hidden, ..widget_core::paint::LegendEntry::default() }), _ => None }).collect();
             widget_core::paint::legend_tip(&toggles, k.as_str(), anchor)
         }
         _ => {
-            let s = layout.shown(target)?;
+            let Some(s) = layout.shown(target) else {
+                return if layout.shows_whole(target) { None } else { super::detail::tooltip(model, layout, target) };
+            };
             let seen = row_seen(model, layout, s);
             let mut rows = vec![figure_row(model, &s.value)];
             rows.extend(quantities(model, s));

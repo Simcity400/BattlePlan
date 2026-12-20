@@ -3557,6 +3557,72 @@ fn a_second_instance_on_a_data_folder_in_use_is_refused_by_name() {
 }
 
 #[test]
+fn the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar() {
+    app_shell::install();
+    let run = Run::new("playback-centre");
+    let recording = run.recording("campaign");
+    let width = 1500_u32;
+    let collapsed = run.play(script([opened(&recording), vec![
+        json!({ "resize": [width, 850] }), frames(2), json!("settle"),
+        json!({ "snapshot": run.path("docked.json") }),
+        json!({ "press": app_shell::chrome::HIDE_SIDEBAR }), frames(30), json!("settle"),
+    ]]), &[]);
+    let docked = run.snapshot("docked.json");
+    let sidebar = rect(find(&docked, app_shell::chrome::RESIZE_SIDEBAR).unwrap()).unwrap();
+    assert!(find(&collapsed, app_shell::chrome::RESIZE_SIDEBAR).is_none());
+    for (snapshot, left) in [(&docked, sidebar[2]), (&collapsed, 0.0)] {
+        let bounds = |label| find(snapshot, label).and_then(rect).unwrap_or_else(|| panic!("missing {label}"));
+        let play = bounds(app_shell::chrome::PLAY);
+        let steps = bounds(app_shell::frame::input::SPEED_LEVELS);
+        let speed = bounds(app_state::speeds::Surface::Pages.speed_name());
+        assert!((play[0].midpoint(speed[2]) - left.midpoint(f64::from(width))).abs() <= 0.5);
+        assert!(play[2] <= steps[0] && steps[2] <= speed[0]);
+        assert!(speed[2] < bounds(app_shell::frame::input::EXPORT_PAGE)[0]);
+    }
+}
+
+#[test]
+fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
+    use app_shell::frame::{self, Ctl, Tool};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let sidebar = f32::from(app_state::settings::Settings::default().sidebar.width);
+    let tools = frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, false)), overlays: false, export: true, muted: Some(false), pane_cut: None };
+    let list = tools.list();
+    let transport = frame::Transport {
+        playing: false, can_play: true, open: true, speed: "2 h/s".into(), speed_name: app_state::speeds::Surface::Map.speed_name(),
+        speed_open: false, paused_by: 0.0, speed_was: None, steps: Default::default(),
+    };
+    let model = frame::Model {
+        location: app_state::app::Location::Map, narrow: false, maximised: false, full_screen: false, brand: None, timeline: None,
+        side: Some(frame::Side {
+            width: sidebar, range: app_shell::chrome::sidebar_widths(1.0), shown: 1.0, float: frame::Float::Docked, campaign: None, tint_at: None,
+            map_current: true, analytics_open: false, pages: Vec::new(), archive: false, library: Default::default(), sole: None, settings_current: false, icons: Default::default(),
+        }),
+        bar: frame::Bar {
+            sidebar_shown: true, breadcrumb: None, country: None, transport: Some(transport), history: None, page_actions: frame::PageActions::None,
+            aircraft: None, note: None, exporting: None, agent: None, tools: Some(tools), notices: None, actions_shown: 1.0, actions_was: None,
+        },
+    };
+    for width in [1000.0, 1200.0, 1700.0] {
+        let layout = frame::lay_out(&model, (width, 850.0), &tokens, &styles.chrome, &text, &frame::Scroll::default(), false);
+        let play = layout.rect_of(Ctl::Play).unwrap();
+        let speed = layout.rect_of(Ctl::Speed).unwrap();
+        assert!((play.x0.midpoint(speed.x1) - sidebar.midpoint(width)).abs() <= 0.5, "{width}: {play:?} {speed:?}");
+        assert!(speed.x1 < layout.rect_of(Ctl::Tool(Tool::Settings)).unwrap().x0);
+        assert_eq!(layout.rect_of(Ctl::More).is_some(), !layout.folded.is_empty());
+        assert_eq!(layout.folded.is_empty(), width == 1700.0);
+        for &tool in &list {
+            assert_ne!(layout.rect_of(Ctl::Tool(tool)).is_some(), layout.folded.contains(&tool));
+        }
+    }
+}
+
+#[test]
 fn a_narrow_window_draws_the_transport_without_a_panic() {
     app_shell::install();
     let run = Run::new("narrow");

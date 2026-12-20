@@ -1,5 +1,9 @@
 use scene_style::{Follower, Spring};
 
+pub fn smoothstep(t: f32) -> f32 {
+    t * t * (3.0 - 2.0 * t)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct AxisRules {
     pub settle: f32,

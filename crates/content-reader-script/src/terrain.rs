@@ -7,6 +7,7 @@ use crate::{modifiers, native::{self, Shape}};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerrainCategory {
     pub name: Vec<u8>,
+    pub naval: bool,
     pub control_weight: Option<i32>,
     pub movement_cost: i64,
     pub combat_width: i64,
@@ -193,6 +194,7 @@ impl TerrainDefinitions {
         let name = entry.key.clone().unwrap_or_default();
         let what = format!("terrain category {}", String::from_utf8_lossy(&name));
         let mut values = [0_i64; 4];
+        let mut naval = false;
         let mut control_weight = Some(0);
         let mut common = modifiers::Modifiers::default();
         let mut classes = Vec::new();
@@ -202,6 +204,10 @@ impl TerrainDefinitions {
         let mut color = crate::color_reads::ColorReads::default();
         for field in entry.value.items().unwrap_or_default() {
             let keyword = field.keyword().map(|keyword| keyword.folded());
+            if keyword.as_deref() == Some(b"naval_terrain") {
+                naval = field.value.scalar().and_then(content_reader_parser::parser::read_bool).unwrap_or(false);
+                continue;
+            }
             if keyword.as_deref() == Some(b"worth") {
                 control_weight = scan_i32(field.value.scalar().unwrap_or_default()).stored();
                 continue;
@@ -264,6 +270,7 @@ impl TerrainDefinitions {
         }
         self.categories.push(TerrainCategory {
             name,
+            naval,
             control_weight,
             movement_cost: values[0],
             combat_width: values[1],
