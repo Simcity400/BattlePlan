@@ -111,6 +111,9 @@ pub struct BreakdownLayout {
     pub index: HashMap<Piece, usize>,
     pub anchors: HashMap<Piece, Rect>,
     pub dial: Option<Rect>,
+    pub centre_total: Option<Rect>,
+    pub centre_back: Option<widget_core::frame::BodyBack>,
+    pub(super) centre_seen: Option<(Piece, widget_core::tooltip::Seen)>,
     pub drilled: Option<Drilled>,
     pub fresh: bool,
     pub context: Option<(Rect, String)>,
@@ -331,17 +334,25 @@ struct Fitting<'a, 'b> {
 }
 
 impl Fitting<'_, '_> {
-    fn room(&self, named: usize) -> Room<'_> {
+    fn room(&self, named: usize, form: Form) -> Room<'_> {
         let st = &self.cx.styles.breakdown;
-        Room { sub_rows: self.rows.max(st.min_sub_row_count as usize), small: self.small, rules: Rules { named, ..self.rules }, tokens: self.cx.tokens }
+        let mut rules = Rules { named, ..self.rules };
+        if form == Form::Ring && rules.whole {
+            let rows = (self.body.height() / widget_core::list::whole(st.row_height).max(1.0)).floor() as usize;
+            rules.colours = rules.colours.max(rows);
+        }
+        Room { sub_rows: self.rows.max(st.min_sub_row_count as usize), small: self.small, rules, tokens: self.cx.tokens }
     }
 
     fn fit(&self, state: &BreakdownState, form: Form) -> (usize, Option<widget_core::natural::Natural>) {
         let (sizing, size) = (self.sizing, self.size);
         let mut named = self.rules.colours;
+        if form == Form::Ring && (state.every || !sizing.spec.0.legend) {
+            return (if state.every { usize::MAX } else { named }, None);
+        }
         let mut given_up = None;
         loop {
-            let level = level::level(sizing, self.tree, &state.path, &self.memory, &self.room(named));
+            let level = level::level(sizing, self.tree, &state.path, &self.memory, &self.room(named, form));
             let c = Cx { model: sizing, state, cx: self.cx, size, level: fit_small(level, self.rows, state.every), form };
             let laid = form_layout(&c, self.body);
             let folds = |s: &&Shown| match s.piece {
@@ -366,7 +377,7 @@ impl Fitting<'_, '_> {
             Some(named) => named,
             None => self.fit(&BreakdownState { legend_open: false, ..state.clone() }, form).0,
         };
-        outweighs(&level::level(self.model, self.tree, &state.path, &self.memory, &self.room(shut)), self.model)
+        outweighs(&level::level(self.model, self.tree, &state.path, &self.memory, &self.room(shut, form)), self.model)
     }
 }
 
@@ -409,11 +420,11 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
     let (mut l, c_drilled, given_up, listed) = fitting(model, state, body, cx, &tree, |f| {
         let (named, given_up) = f.fit(&BreakdownState { legend_open: false, ..state.clone() }, chosen);
         let listed = f.listed(state, chosen, Some(named));
-        let level = level::level(model, &tree, &state.path, &f.memory, &f.room(named));
+        let level = level::level(model, &tree, &state.path, &f.memory, &f.room(named, chosen));
         let c = match listed {
             false => Cx { model, state, cx, size: f.size, level: fit_small(level, f.rows, state.every), form: chosen },
             true => {
-                let every = Room { rules: Rules { every: true, ..f.rules }, ..f.room(named) };
+                let every = Room { rules: Rules { every: true, ..f.rules }, ..f.room(named, chosen) };
                 Cx { model, state, cx, size: f.size, level: fit_small(level::level(model, &tree, &state.path, &f.memory, &every), f.rows, state.every), form: Form::Parts }
             }
         };
@@ -639,17 +650,11 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns) -> (f32, f32) {
         })
         .fold(0.0f32, f32::max);
     let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
-    let name_w = specs
-        .iter()
-        .map(|s| {
-            let indent = if s.sub { st.sub_indent } else { 0.0 };
-            let art = flag_of(c, s.shown).map_or(0.0, |_| st.flag_w + st.art_gap);
-            let font = if s.bold { st.open_name_font } else { st.name_font };
-            indent + st.swatch + st.swatch_gap + art + cx.text.width(&s.shown.name, &cx.ty(font))
-        })
-        .fold(0.0f32, f32::max);
-    let height = specs.iter().map(|s| if s.sub { st.sub_row_height } else { st.row_height }).sum();
-    ((name_w + figures + cue_room(c, &specs)).ceil(), height)
+    let name_w = specs.iter().map(|s| name_need(c, s)).fold(0.0f32, f32::max);
+    let (_, units_w) = unit_figures(c, &specs);
+    let units = if units_w > 0.0 { units_w + st.units_gap } else { 0.0 };
+    let height = specs.iter().map(|s| widget_core::list::whole(if s.sub { st.sub_row_height } else { st.row_height })).sum();
+    ((name_w + figures + units + cue_room(c, &specs)).ceil(), height)
 }
 
 fn share_w_of(cols: &Columns, cx: &Ctx<'_>) -> f32 {
@@ -657,12 +662,27 @@ fn share_w_of(cols: &Columns, cx: &Ctx<'_>) -> f32 {
     if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 }
 }
 
-fn name_need(c: &Cx<'_, '_>, s: &RowSpec<'_>) -> f32 {
+pub(super) fn row_art(c: &Cx<'_, '_>, s: &Shown) -> Option<(Art, f32, f32)> {
+    let st = &c.cx.styles.breakdown;
+    let art = art_of_row(c.model, s)?;
+    if s.row.is_some_and(|i| level::is_country(&c.model.rows, i)) {
+        return Some((art, st.flag_w, st.flag_h));
+    }
+    let edge = c.cx.styles.table.icon_size;
+    (c.state.every && !art.handle.is_empty() && art.why_missing().is_none()).then_some((art, edge, edge))
+}
+
+fn name_offset(c: &Cx<'_, '_>, s: &RowSpec<'_>) -> f32 {
     let st = &c.cx.styles.breakdown;
     let indent = if s.sub { st.sub_indent } else { 0.0 };
-    let art = flag_of(c, s.shown).map_or(0.0, |_| st.flag_w + st.art_gap);
+    let art = row_art(c, s.shown).map_or(0.0, |(_, width, _)| width + st.art_gap);
+    indent + st.swatch + st.swatch_gap + art
+}
+
+fn name_need(c: &Cx<'_, '_>, s: &RowSpec<'_>) -> f32 {
+    let st = &c.cx.styles.breakdown;
     let font = if s.bold { st.open_name_font } else { st.name_font };
-    indent + st.swatch + st.swatch_gap + art + c.cx.text.width(&s.shown.name, &c.cx.ty(font))
+    name_offset(c, s) + c.cx.text.width(&s.shown.name, &c.cx.ty(font))
 }
 
 fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<String> {
@@ -693,24 +713,26 @@ fn cue_room(c: &Cx<'_, '_>, specs: &[RowSpec<'_>]) -> f32 {
     if specs.iter().any(|s| s.shown.drills) { widget_core::paint::drill_cue_width(c.cx) } else { 0.0 }
 }
 
-pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>) {
+fn unit_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>]) -> (Vec<Option<String>>, f32) {
+    let cx = c.cx;
+    let st = &cx.styles.breakdown;
+    let count_label = c.model.spec.0.count_label.as_deref().filter(|_| c.size >= Size::Medium);
+    let count = c.model.rows.column(col::COUNT);
+    let units: Vec<_> = specs.iter().map(|s| {
+        let label = count_label?;
+        let units = c.model.rows.cell(s.shown.row?, count?).value()?;
+        let f = facts::figure(units, &widget_core::Format::Integer, c.compact());
+        Some(if f.look.is_missing() { format!("{label} {}", facts::MISSING) } else { format!("{} {label}", f.drawn) })
+    }).collect();
+    let units_w = units.iter().flatten().map(|text| cx.text.width(text, &cx.ty(st.share_font))).fold(0.0f32, f32::max);
+    (units, units_w)
+}
+
+pub fn list(c: &Cx<'_, '_>, mut rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
     let specs = list_rows(c);
-    let mut tops = Vec::with_capacity(specs.len());
-    let mut y = 0.0;
-    for s in &specs {
-        let h = if s.sub { st.sub_row_height } else { st.row_height };
-        tops.push((y, h));
-        y += h;
-    }
-    let (extent, _) = widget_core::list::stack(&mut tops, y, rect.height(), cx.styles.frame.row_tighten);
-    let (scroll, whole) = {
-        let track = widget_core::list::spans(&tops, extent, rect.height());
-        let scroll = track.clamp(c.state.list.scroll.at());
-        (scroll, track.window(scroll))
-    };
     let cue_w = cue_room(c, &specs);
     let amounts = column_figures(c, &specs, rect.width() - share_w_of(cols, cx) - cue_w);
     let amounts_said: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).spoken).collect();
@@ -721,17 +743,50 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let share_x1 = rect.x1 - cue_w;
     let share_w = if cols.share { st.share_width } else { 0.0 };
     let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };
-    let count_label = c.model.spec.0.count_label.as_deref().filter(|_| c.size >= Size::Medium);
-    let count = c.model.rows.column(col::COUNT);
-    let units: Vec<_> = specs.iter().map(|s| {
-        let label = count_label?;
-        let units = c.model.rows.cell(s.shown.row?, count?).value()?;
-        let f = facts::figure(units, &widget_core::Format::Integer, c.compact());
-        Some(if f.look.is_missing() { format!("{label} {}", facts::MISSING) } else { format!("{} {label}", f.drawn) })
-    }).collect();
-    let units_w = units.iter().flatten().map(|text| cx.text.width(text, &cx.ty(st.share_font))).fold(0.0f32, f32::max);
+    let (units, units_w) = unit_figures(c, &specs);
     let amount_x = amount_x1 - value_w;
     let units_x = amount_x - st.units_gap - units_w;
+    let row_height = |s: &RowSpec<'_>| if s.sub { st.sub_row_height } else { st.row_height };
+    let natural = specs.iter().map(|s| widget_core::list::whole(row_height(s))).sum::<f32>();
+    let mut spare = rect.height() - natural;
+    let mut tops = Vec::with_capacity(specs.len());
+    let mut wrapped = HashMap::new();
+    let mut y = 0.0;
+    for (n, s) in specs.iter().enumerate() {
+        let mut h = row_height(s);
+        if c.form == Form::Ring && spare > 0.0 {
+            let font = if s.bold { st.open_name_font } else { st.name_font };
+            let step = cx.ty(font).line_height;
+            let end = if units[n].is_some() { units_x } else if cols.amount || s.shown.missing() { amount_x } else { share_x1 - share_w };
+            let room = end - st.value_gap - rect.x0 - name_offset(c, s);
+            if spare >= step && cx.text.width(&s.shown.name, &cx.ty(font)) > room
+                && (cx.names || flag_of(c, s.shown).is_none())
+                && let Some(lines) = super::ring::caption(c, &s.shown.name, font, room)
+            {
+                wrapped.insert(n, lines);
+                h += step;
+                spare -= step;
+            }
+        }
+        tops.push((y, h));
+        y += h;
+    }
+    let (extent, _) = widget_core::list::stack(&mut tops, y, rect.height(), cx.styles.frame.row_tighten);
+    if c.form == Form::Ring && c.size != Size::Tiny && extent < rect.height() {
+        rect.y0 += f32::midpoint(rect.height(), -extent).round();
+        rect.y1 = rect.y0 + extent;
+    }
+    let track = widget_core::list::spans(&tops, extent, rect.height());
+    let scroll = track.clamp(c.state.list.scroll.at());
+    let whole = track.window(scroll);
+    let track = if c.state.every && c.form == Form::Parts && cols.amount {
+        let names = specs.iter().map(|s| name_need(c, s)).fold(0.0f32, f32::max);
+        let start = rect.x0 + names.ceil() + st.value_gap;
+        let end = if units_w > 0.0 { units_x } else { amount_x } - st.value_gap;
+        (end - start >= st.name_min).then_some((start, end))
+    } else {
+        None
+    };
     let mut entries = Vec::with_capacity(specs.len());
     let first_visible = tops.partition_point(|(t, h)| t + h < scroll);
     let last_visible = tops.partition_point(|(t, _)| *t < scroll + whole);
@@ -740,13 +795,16 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let mut flagged_names: Vec<(String, scene_style::TypeRole, f32)> = Vec::new();
     for (n, (s, &(top, h))) in specs.iter().zip(&tops).enumerate() {
         entries.push(Entry { piece: s.shown.piece.clone(), name: s.shown.name.clone(), span: (top, h) });
-        let flag = flag_of(c, s.shown);
-        if !drawn.contains(&n) && flag.is_none() {
+        let flagged = s.shown.row.is_some_and(|i| level::is_country(&c.model.rows, i));
+        if !drawn.contains(&n) && !flagged {
             continue;
         }
         let mut marks = Vec::new();
         let p = &s.shown.piece;
         marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
+        if c.state.every && !s.sub && n > 0 {
+            marks.push(Mark::Line { key: key("divider", p), from: Point::new(rect.x0, 0.0), to: Point::new(rect.x1, 0.0), width: cx.hairline(), colour: cx.ink(cx.styles.table.divider) });
+        }
         if c.hover() == Some(p) {
             marks.push(Mark::Band { key: key("band", p), rect: Rect::new(rect.x0 - st.hover_band_outset, 0.0, rect.x1 + st.hover_band_outset, h), colour: cx.ink(st.hover_band), radius: cx.radius(scene_style::RadiusRole::Control) });
         }
@@ -773,7 +831,12 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
         {
             let t = cx.shape(&sh, st.share_font, None);
             let tx = share_x1 - share_w.max(t.width);
-            figures.push(text_mark(key("share", p), tx, 0.0, h, t, ink.tertiary));
+            let colour = if c.state.every && !s.sub {
+                readable_on(ground(cx), colour_of(s.shown, cx), ink.secondary)
+            } else {
+                ink.tertiary
+            };
+            figures.push(text_mark(key("share", p), tx, 0.0, h, t, colour));
         }
         if cols.amount || missing {
             let (font, colour) = if missing { (st.share_font, ink.tertiary) } else { (value_font, if s.sub { ink.secondary } else { ink.primary }) };
@@ -786,15 +849,25 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
             right_edge = right_edge.min(units_x);
             figures.push(text_mark(key("units", p), units_x, 0.0, h, t, ink.tertiary));
         }
+        if let Some((start, end)) = track && let Some(share) = s.shown.share && !missing {
+            let height = cx.styles.table.track_height;
+            let rect = Rect::from_size(start, f32::midpoint(h, -height).round(), end - start, height);
+            let radius = f32::midpoint(height, 0.0);
+            marks.push(Mark::Band { key: key("track", p), rect, colour: cx.ink(st.track_ground).with_alpha(st.dim_opacity), radius });
+            let width = rect.width() * share.clamp(0.0, 1.0) as f32;
+            let fill = Rect::from_size(start, rect.y0, width, height);
+            marks.push(Mark::Fill { key: key("contribution", p), rect: fill, colour: colour_of(s.shown, cx), radius, corners: Corners::ROUND });
+        }
         let font = if s.bold { st.open_name_font } else { st.name_font };
-        let flagged = flag.is_some();
-        if let Some(art) = flag {
-            let ar = Rect::from_size(x.round(), (f32::midpoint(h, 0.0) - f32::midpoint(st.flag_h, 0.0)).round(), st.flag_w, st.flag_h);
+        let art = row_art(c, s.shown).filter(|(_, width, _)| x + width + st.art_gap + st.value_gap <= right_edge);
+        let flagged = flagged && art.is_some();
+        if let Some((art, width, height)) = art {
+            let ar = Rect::from_size(x.round(), f32::midpoint(h, -height).round(), width, height);
             marks.push(Mark::Art { key: key("art", p), rect: ar, art, radius: widget_core::art::flag_radius(c.cx) });
-            x += st.flag_w + st.art_gap;
+            x += width + st.art_gap;
         }
         let name_room = (right_edge - st.value_gap - x).max(0.0);
-        if flagged {
+        if flagged && !wrapped.contains_key(&n) {
             flagged_names.push((s.shown.name.clone(), font, name_room));
         }
         if drawn.contains(&n) {
@@ -805,9 +878,25 @@ pub fn list(c: &Cx<'_, '_>, rect: Rect, cols: &Columns) -> (ListArea, Vec<Entry>
     let mut rows = Vec::with_capacity(pending.len());
     for (n, s, top, h, mut marks, figures, x, name_room, font, flagged, amount) in pending {
         let p = &s.shown.piece;
-        let t = cx.fit_name(&s.shown.name, font, name_room, flagged, names);
         let name_ink = if s.sub { ink.secondary } else { ink.primary };
-        marks.push(text_mark(key("name", p), x, 0.0, h, t, name_ink));
+        let name = key("name", p);
+        if let Some(lines) = wrapped.remove(&n) {
+            let step = cx.ty(font).line_height;
+            let mut y = f32::midpoint(h, -step * lines.len() as f32);
+            for (i, line) in lines.into_iter().enumerate() {
+                let id = if i == 0 { name } else { name.child(i) };
+                marks.push(text_mark(id, x, y, step, line, name_ink));
+                y += step;
+            }
+        } else {
+            let label = if c.form == Form::Ring && s.shown.full != s.shown.name && cx.text.width(&s.shown.full, &cx.ty(font)) <= name_room {
+                &s.shown.full
+            } else {
+                &s.shown.name
+            };
+            let t = cx.fit_name(label, font, name_room, flagged, names);
+            marks.push(text_mark(name, x, 0.0, h, t, name_ink));
+        }
         marks.extend(figures);
         let said = [Some(amounts_said[n].clone()).filter(|_| !amount.is_empty()), share_drawn(s.shown)].into_iter().flatten().collect::<Vec<_>>().join(" ");
         marks.push(Mark::Said { key: key("said", p), rect: Rect::new(rect.x0, 0.0, rect.x1, h), name: s.shown.full.clone(), value: said, amount: amount.clone() });
@@ -889,6 +978,9 @@ pub fn empty_layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         index: HashMap::new(),
         anchors: HashMap::new(),
         dial: None,
+        centre_total: None,
+        centre_back: None,
+        centre_seen: None,
         drilled: None,
         fresh: false,
         context: None,

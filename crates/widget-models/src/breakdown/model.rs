@@ -87,6 +87,7 @@ pub struct BreakdownSpec {
     pub format: Format,
     pub unit: Option<Arc<str>>,
     pub labels: bool,
+    pub legend: bool,
     pub hierarchy: Arc<str>,
     pub basis: Arc<str>,
     pub count_label: Option<Arc<str>>,
@@ -406,6 +407,7 @@ impl BreakdownBuilder {
                 format,
                 unit: None,
                 labels: true,
+                legend: false,
                 hierarchy: Arc::from(""),
                 basis: Arc::from(""),
                 count_label: None,
@@ -443,6 +445,11 @@ impl BreakdownBuilder {
 
     pub fn labels(&mut self, on: bool) -> &mut Self {
         self.spec.labels = on;
+        self
+    }
+
+    pub fn legend(&mut self, on: bool) -> &mut Self {
+        self.spec.legend = on;
         self
     }
 

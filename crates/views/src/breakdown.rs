@@ -13,10 +13,11 @@ use crate::{OptionKind, OptionSpec, Options};
 pub const LABELS: &str = "labels";
 pub const LABELS_ON_BAR: OptionSpec = OptionSpec { name: LABELS, label: "Labels On Bar", kind: OptionKind::Toggle { default: true } };
 pub const LABELS_ON_RING: OptionSpec = OptionSpec { name: LABELS, label: "Labels On Ring", kind: OptionKind::Toggle { default: true } };
+pub const SHOW_LEGEND: OptionSpec = OptionSpec { name: "showLegend", label: "Show Legend", kind: OptionKind::Toggle { default: false } };
 pub const IC_DECIMALS: OptionSpec = OptionSpec { name: "icDecimals", label: "IC Decimals", kind: OptionKind::decimals(0) };
 pub const DECIMALS: OptionSpec = OptionSpec { name: "decimals", label: "Decimals", kind: OptionKind::decimals(0) };
 
-pub const CHART: &[&str] = &[LABELS, IC_DECIMALS.name, DECIMALS.name];
+pub const CHART: &[&str] = &[LABELS, SHOW_LEGEND.name, IC_DECIMALS.name, DECIMALS.name];
 
 
 
@@ -312,7 +313,9 @@ pub struct Setup<'a> {
 
 pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, hour: i32) -> Result<Valid<BreakdownModel>, crate::Blocked> {
     let mut b = BreakdownBuilder::new(hour, shape.form, look.label, parts.format);
-    b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy).labels(options.toggle_or(LABELS, true));
+    b.title(look.title).basis(shape.basis).hierarchy(shape.hierarchy)
+        .labels(options.toggle_or(LABELS, true))
+        .legend(options.toggle_or(SHOW_LEGEND.name, false));
     b.placed(crate::chart::legend_at(options)).hidden(&crate::chart::hidden(options));
     if let Some(unit) = look.unit {
         b.unit(unit);

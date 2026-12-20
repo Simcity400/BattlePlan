@@ -177,6 +177,8 @@ pub struct Pose {
     arrivals: HashMap<Key, Arrival>,
     departures: Vec<Departure>,
     relaid: Option<f32>,
+    level: Option<Key>,
+    opening: Option<(f32, f32)>,
     pass: Option<f32>,
 }
 
@@ -232,6 +234,10 @@ impl Pose {
         let leaving = (!self.leaving.is_empty() || !self.gone.is_empty() || !self.departures.is_empty() || !self.arrivals.is_empty() || self.relaid.is_some()).then_some(0.0);
         let quick = (self.quick > 0.0).then_some(0.0);
         cues.chain(leaving).chain(quick).reduce(f32::min)
+    }
+
+    pub(crate) fn changes_level<T>(&self, picture: &Picture<T>) -> bool {
+        self.level.zip(picture.level).is_some_and(|(was, now)| was != now.path)
     }
 
     pub fn apply<T>(&mut self, picture: &Picture<T>, clock: &Clock, tokens: &Tokens, scene: &mut Scene) -> bool {
@@ -363,7 +369,17 @@ impl Pose {
         self.stacked = glided;
 
         let listing: Vec<(Key, f32, f32)> = picture.moving.iter().filter(|m| m.glide).map(|m| (m.key, m.y, m.offset)).chain(picture.slides.iter().filter(|s| listed(s)).map(|s| (s.key, s.at.y, s.offset.y))).collect();
-        let relay = !snap && !jump && !clock.playing && picture.hour.is_some() && picture.hour == was && self.reordered(&listing);
+        let relay = !snap && !jump && (self.changes_level(picture) || (!clock.playing && picture.hour.is_some() && picture.hour == was && self.reordered(&listing)));
+        if snap || jump || picture.level.is_none() {
+            self.opening = None;
+        } else if relay {
+            self.opening = picture.level.and_then(|level| level.source).and_then(|keys| {
+                let source = keys.iter().find_map(|k| self.eases.get(k))?;
+                let [_, _, start, end] = source.to;
+                Some((start.position, end.position))
+            });
+        }
+        self.level = picture.level.map(|level| level.path);
         let mut departures = std::mem::take(&mut self.departures);
         if snap || relay {
             self.arrivals.clear();
@@ -372,9 +388,15 @@ impl Pose {
             let ended: Vec<Key> = departures.drain(..).map(|d| d.key).chain(self.leaving.drain(..).flat_map(|l| l.slots.into_iter().map(|(key, _)| key))).chain(gone).collect();
             scene.end_exits(ended);
         }
-        let enter = tokens.motion.enter;
+        let enter = if picture.level.is_some() { tokens.motion.widen } else { tokens.motion.enter };
         self.relaid = if relay { Some(0.0) } else if snap { None } else { self.relaid.map(|age| age + clock.dt).filter(|&age| age < enter.seconds()) };
-        let relaid = self.relaid.map_or(1.0, |age| enter.progress(age));
+        if self.relaid.is_none() {
+            self.opening = None;
+        }
+        let relaid = self.relaid.map_or(1.0, |age| {
+            let start = if picture.level.is_some() { self.pass.unwrap_or_default() } else { 0.0 };
+            start + (1.0 - start) * enter.progress(age)
+        });
 
         let shown_before = !self.ranks.is_empty();
         let mut entering: HashMap<Key, f32> = HashMap::new();
@@ -467,6 +489,13 @@ impl Pose {
         self.seen = seen;
 
         moved |= self.ease_marks(picture, clock, tokens, scene, snap || quick);
+        if let Some(level) = picture.level
+            && let Some(age) = self.relaid
+            && let Some(labels) = scene.transform(level.labels)
+        {
+            let opacity = enter.progress(age);
+            scene.set_transform(level.labels, labels.with_opacity(labels.opacity * opacity * opacity));
+        }
         let mut riders: HashMap<Key, Vec<Key>> = HashMap::new();
         for e in &picture.eased {
             riders.entry(e.within).or_default().push(e.key);
@@ -720,12 +749,20 @@ impl Pose {
         let mut kept = HashMap::with_capacity(picture.eased.len());
         let mut moved = false;
         let shown = !self.eases.is_empty();
+        let opening = self.opening.zip(self.relaid).map(|((start, end), age)| {
+            let remaining = 1.0 - tokens.motion.widen.progress(age);
+            let sweep = (end - start) / std::f32::consts::TAU;
+            move |target: f32| {
+                let angle = start + (target + std::f32::consts::FRAC_PI_2) * sweep;
+                Follower { position: target + (angle - target) * remaining, velocity: 0.0 }
+            }
+        });
         for e in &picture.eased {
             let (to, shade) = e.at(clock.fraction);
             let before = self.eases.get(&e.key).copied();
             let arriving = before.is_none() && shown && !snap;
             let from = before.or_else(|| e.enter.filter(|_| arriving).map(|enter| Ease { phased: e.phases.map(|phases| Phased { from: enter, phases, age: 0.0 }), ..Ease::at(enter, shade) }));
-            let now = match from {
+            let mut now = match from {
                 Some(Ease { phased: Some(p), .. }) if !snap => {
                     let p = Phased { age: p.age + clock.dt, ..p };
                     let (lanes, _, done) = p.at(to);
@@ -735,6 +772,12 @@ impl Pose {
                 Some(b) if !snap => Ease { to: std::array::from_fn(|i| spring.step(b.to[i], to[i], clock.dt)), shade: spring.step(b.shade, shade, clock.dt), phased: None },
                 _ => Ease::at(to, shade),
             };
+            if !snap && e.enter.is_some() && let Some(expand) = opening {
+                let [_, _, a, b] = to;
+                let [_, _, left, right] = &mut now.to;
+                *left = expand(a);
+                *right = expand(b);
+            }
             moved |= before != Some(now);
             let rides = scene.transform(e.within).unwrap_or(Transform::IDENTITY);
             if e.shift {

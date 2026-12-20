@@ -1,6 +1,6 @@
 use scene_marks::Rect;
 use widget_core::list::{ListEvent, ListRules};
-use widget_core::tooltip::{TipRow, TipValue, Tooltip};
+use widget_core::tooltip::{Of, TipRow, TipValue, Tooltip};
 use widget_core::{Ctx, Drawn, Family, Format, HeldOption, Input, Intent, Nav, Out, Previous, Value};
 
 use crate::breakdown::facts;
@@ -79,6 +79,10 @@ impl Family for Breakdown {
 
     fn expanded(state: &mut BreakdownState, on: bool) -> bool {
         std::mem::replace(&mut state.every, on) != on
+    }
+
+    fn changed_level(before: &BreakdownState, after: &BreakdownState) -> bool {
+        before.path != after.path
     }
 
     fn layout(model: &BreakdownModel, next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Breakdown>>) -> BreakdownLayout {
@@ -162,6 +166,7 @@ impl Family for Breakdown {
     fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece, posed: Option<Rect>) -> Option<Tooltip> {
         let tip = tooltip(model, layout, target)?;
         let anchor = posed.unwrap_or(tip.anchor);
+        let anchor = layout.dial.filter(|d| d.contains(anchor.centre())).unwrap_or(anchor);
         Some(Tooltip { anchor, ..tip }.shown_at(model.hour))
     }
 
@@ -172,6 +177,14 @@ impl Family for Breakdown {
 
     fn foot(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> widget_core::frame::Foot {
         layout::foot_of(model, state, cx)
+    }
+
+    fn body_total(layout: &BreakdownLayout) -> Option<Rect> {
+        layout.centre_total
+    }
+
+    fn body_back(layout: &BreakdownLayout) -> Option<widget_core::frame::BodyBack> {
+        layout.centre_back
     }
 
     fn in_view(model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<widget_core::frame::Foot> {
@@ -259,8 +272,48 @@ fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
     TipRow::of(verb_label(model), &f).strong().about(widget_core::tooltip::Of::field(FACT_AMOUNT))
 }
 
-fn share_row(label: String, share: Option<f64>) -> Option<TipRow> {
-    share.map(|s| TipRow::new(label, TipValue::Figure(facts::share_text(s))))
+pub(super) struct Share {
+    pub of: Of,
+    pub name: Option<String>,
+    pub figure: String,
+}
+
+pub(super) fn shares(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> Vec<Share> {
+    let mut shares = Vec::new();
+    if let Some(whole) = whole_share(model, s) {
+        shares.push(Share { of: share_of(OVER_WHOLE), name: None, figure: facts::share_text(whole) });
+    }
+    let level = &layout.level;
+    let parent = parent_of(layout, &s.piece);
+    if let Some(share) = s.share
+        && level.base.is_some()
+        && (level.depth > 0 || !level.skipped.is_empty())
+        && (parent.is_none() || layout.dial.is_some())
+    {
+        let name = if level.other.is_some() { Some(level::OTHER.to_owned()) } else { level.parent.map(|i| level::plain_name(&model.rows, i)) };
+        if let Some(name) = name {
+            shares.push(Share { of: share_of(over_level(model, layout)), name: Some(name), figure: facts::share_text(share) });
+        }
+    }
+    if let Some(parent) = parent && let Some(within) = s.within {
+        shares.push(Share { of: share_of(piece_id(&parent.piece)), name: Some(parent.name.clone()), figure: facts::share_text(within) });
+    }
+    shares
+}
+
+pub(super) fn quantities(model: &BreakdownModel, s: &Shown) -> Vec<TipRow> {
+    let spec = &model.spec.0;
+    let mut rows = Vec::new();
+    if let (Some(label), Some(i)) = (spec.count_label.as_deref(), s.row)
+        && let Some(units) = model.rows.column(col::COUNT).and_then(|k| model.rows.cell(i, k).value())
+    {
+        rows.push(TipRow::of(label, &facts::figure(units, &Format::Integer, false)).about(Of::field("count")));
+        if let Some(per) = spec.per_unit.as_deref() {
+            let avg = facts::ratio(&s.value, units, spec.unit.as_deref()).map_or(TipValue::NotRecorded, TipValue::Figure);
+            rows.push(TipRow::new(per, avg).about(Of::field("per unit")));
+        }
+    }
+    rows
 }
 
 fn whole_share(model: &BreakdownModel, s: &Shown) -> Option<f64> {
@@ -274,7 +327,7 @@ fn parent_of<'a>(layout: &'a BreakdownLayout, piece: &Piece) -> Option<&'a Shown
 }
 
 const BREAKDOWN: &str = "Breakdown";
-const FACT_AMOUNT: &str = "amount";
+pub(super) const FACT_AMOUNT: &str = "amount";
 const FACT_SHARE: &str = "share";
 const FACT_PART_SHARE: &str = "part share";
 const OVER_WHOLE: &str = "whole";
@@ -305,35 +358,47 @@ fn piece_id(piece: &Piece) -> std::sync::Arc<str> {
 }
 
 fn drawn_facts(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown, part: Option<std::sync::Arc<str>>, seen: &mut widget_core::tooltip::Seen) {
-    use widget_core::tooltip::Of;
     let piece = &s.piece;
     let share = match &part {
         Some(part) => Of::field(FACT_PART_SHARE).part(part.clone()),
         None => share_of(drawn_over(model, layout, s)),
     };
-    let Some(row) = layout.list.as_ref().and_then(|list| list.rows.iter().find(|row| &row.piece == piece)) else { return };
-    let drew = |kind| row.marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == layout::key(kind, piece) && !text.truncated));
-    let amount = row.marks.iter().find_map(|m| match m {
-        Mark::Said { amount, .. } => Some(amount.clone()),
-        _ => None,
-    });
+    let marks = match &layout.list {
+        Some(list) => {
+            let Some(row) = list.rows.iter().find(|row| &row.piece == piece) else { return };
+            &row.marks
+        }
+        None if layout.dial.is_some() => &layout.picture,
+        None => return,
+    };
+    let drew = |kind| {
+        let id = layout::key(kind, piece);
+        marks.iter().any(|m| matches!(m, Mark::Text { key, text, .. } if *key == id && !text.truncated))
+    };
     let of = |field: &'static str| match &part {
         Some(part) => Of::field(field).part(part.clone()),
         None => Of::field(field),
     };
-    if drew("name") && part.is_none() {
-        seen.shows(Of::name(), s.name.clone());
+    if drew("name") {
+        let name = part.as_ref().map_or_else(Of::name, |id| Of::name().part(id.clone()));
+        seen.shows(name, s.name.clone());
     }
-    if let Some(amount) = amount.filter(|_| drew("amount")) {
-        seen.shows(of(FACT_AMOUNT), amount);
+    if drew("amount") {
+        let id = layout::key("said", piece);
+        if let Some(Mark::Said { amount, .. }) = marks.iter().find(|m| matches!(m, Mark::Said { key, .. } if *key == id)) {
+            seen.shows(of(FACT_AMOUNT), amount.clone());
+        }
     }
-    if let Some(drawn) = layout::share_drawn(s).filter(|_| drew("share")) {
+    if let Some(drawn) = layout::share_drawn(s).filter(|_| drew("share") || drew("arc label")) {
         seen.shows(share, drawn);
     }
 }
 
 fn row_seen(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> widget_core::tooltip::Seen {
     let mut seen = widget_core::tooltip::Seen::new();
+    if let Some((piece, centre)) = &layout.centre_seen && *piece == s.piece {
+        seen.extend(centre);
+    }
     drawn_facts(model, layout, s, None, &mut seen);
     for child in &s.own {
         drawn_facts(model, layout, child, Some(piece_id(&child.piece)), &mut seen);
@@ -342,7 +407,6 @@ fn row_seen(model: &BreakdownModel, layout: &BreakdownLayout, s: &Shown) -> widg
 }
 
 pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece) -> Option<Tooltip> {
-    let spec = &model.spec.0;
     let anchor = layout.anchor(target);
     let hour = Some(model.hour);
     match target {
@@ -357,33 +421,18 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
         }
         _ => {
             let s = layout.shown(target)?;
+            let seen = row_seen(model, layout, s);
             let mut rows = vec![figure_row(model, &s.value)];
-            if let (Some(label), Some(i)) = (spec.count_label.as_deref(), s.row)
-                && let Some(units) = model.rows.column(col::COUNT).and_then(|k| model.rows.cell(i, k).value())
-            {
-                rows.push(TipRow::of(label, &facts::figure(units, &Format::Integer, false)));
-                if let Some(per) = spec.per_unit.as_deref() {
-                    let avg = match facts::ratio(&s.value, units, spec.unit.as_deref()) {
-                        Some(text) => TipValue::Figure(text),
-                        None => TipValue::NotRecorded,
-                    };
-                    rows.push(TipRow::new(per, avg));
-                }
-            }
-            let within = parent_of(layout, target).map(|p| (p.name.clone(), piece_id(&p.piece), s.within));
-            rows.extend(share_row(facts::SHARE_OF_TOTAL.to_owned(), whole_share(model, s)).map(|row| row.about(share_of(OVER_WHOLE))));
-            let level_parent = layout.level.parent.map(|p| level::plain_name(&model.rows, p));
-            match within {
-                Some((name, parent, share)) => rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), share).map(|row| row.about(share_of(parent)))),
-                None => {
-                    if let Some(name) = level_parent.filter(|_| layout.level.depth > 0 || !layout.level.skipped.is_empty()) {
-                        rows.extend(share_row(format!("{} {name}", facts::SHARE_OF), s.share).map(|row| row.about(share_of(over_level(model, layout)))));
-                    }
-                }
+            rows.extend(quantities(model, s));
+            for share in shares(model, layout, s) {
+                let label = share.name.map_or_else(|| facts::SHARE_OF_TOTAL.to_owned(), |name| format!("{} {name}", facts::SHARE_OF));
+                rows.push(TipRow::new(label, TipValue::Figure(share.figure)).about(share.of));
             }
             let mut own: Vec<&Shown> = s.own.iter().filter(|o| o.amount.is_some()).collect();
             own.sort_by(|a, b| b.amount.unwrap_or(0.0).total_cmp(&a.amount.unwrap_or(0.0)));
-            let rest: Vec<String> = own.iter().skip(layout.tip_parts).map(|o| o.name.to_string()).collect();
+            let rest: Vec<String> = own.iter().skip(layout.tip_parts)
+                .filter(|o| !seen.has(&Of::name().part(piece_id(&o.piece)), &o.name))
+                .map(|o| o.name.clone()).collect();
             if let Some(mut at) = s.row {
                 let tree = Tree::of(&model.rows);
                 while let Some(k) = level::sole(model, &tree, at) {
@@ -395,7 +444,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 }
             }
             for (n, o) in own.into_iter().take(layout.tip_parts).enumerate() {
-                let f = facts::figure(&o.value, &spec.format, false);
+                let f = facts::figure(&o.value, &model.spec.0.format, false);
                 let mut row = TipRow::of(o.name.clone(), &f).about(widget_core::tooltip::Of::field(FACT_AMOUNT).part(piece_id(&o.piece)));
                 row.indent = true;
                 row.divider = n == 0;
@@ -405,7 +454,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
                 rows.push(TipRow { indent: true, ..TipRow::new("", TipValue::List(widget_core::tooltip::Listed::of(rest))) });
             }
             let art = layout::art_of_row(model, s);
-            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).beyond(&row_seen(model, layout, s)))
+            Some(Tooltip::new(s.full.clone(), hour, rows, anchor).art(art).beyond(&seen))
         }
     }
 }

@@ -526,11 +526,15 @@ impl Operator<'_> {
             this.turn(0.0, Vec::new(), Vec::new())?;
             loop {
                 let (pictured, waiting) = this.pictured();
-                let scrolling = this.frames.view().any_scrolling();
-                if pictured && !scrolling {
+                let shell = this.frames.view();
+                let scrolling = shell.any_scrolling();
+                let expanding = shell.app.page() == Location::Analytics && shell.chrome.expansion().is_some_and(|frame| {
+                    shell.app.expanded() != Some(frame.placement) || frame.grow < 1.0 || frame.others > 0.0
+                });
+                let moving = scrolling || expanding;
+                if pictured && !moving {
                     return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
                 }
-                let shell = this.frames.view();
                 if !pictured && !scrolling && shell.app.page() == Location::Map && !shell.map.is_open() && !shell.map.loading() {
                     let failed = shell.app.snapshot().json().ok().and_then(|snapshot| snapshot["map"]["why"].as_str().map(str::to_owned));
                     let why = failed.or_else(|| shell.map.refused.clone()).unwrap_or_else(|| "The map isn't open, so nothing on it can be pictured.".to_owned());
@@ -541,10 +545,13 @@ impl Operator<'_> {
                     if scrolling {
                         waiting.push(json!({ "widget": 0, "title": "Scroll", "reason": "Scrolling is still settling." }));
                     }
+                    if expanding {
+                        waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": "The widget is still expanding or restoring." }));
+                    }
                     return Ok(Settled { settled: true, pictured: false, waiting });
                 }
                 this.turn(1.0 / 60.0, vec![AppEvent::Tick(0.0)], Vec::new())?;
-                if !scrolling {
+                if !moving {
                     this.breathe();
                 }
             }

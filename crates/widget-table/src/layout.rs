@@ -320,6 +320,7 @@ pub struct RowCx {
 pub struct Head {
     pub column: usize,
     pub rect: Rect,
+    pub icon: Option<(Rect, Art)>,
     pub text: ShapedText,
     pub x: f32,
     pub arrow_x: f32,
@@ -436,12 +437,16 @@ fn foot_with_top(model: &TableModel, state: &TableState, top: Option<u32>) -> wi
     if model.is_empty() || crate::feed::of(model).is_some() {
         return Foot::total(spec.total.clone());
     }
-    let rows = (0..model.rows.len()).filter(|&row| counted(model, row)).count();
+    let rows = if spec.picks.is_some() {
+        spec.looks.iter().filter(|look| look.subject.is_some()).count()
+    } else {
+        (0..model.rows.len()).filter(|&row| counted(model, row)).count()
+    };
     let effective = order::effective_sort(spec, order::wanted(model, &state.sort));
     let sorted = effective.map(|(c, _)| usize::from(c));
     let lowest = effective.is_some_and(|(c, direction)| direction == Direction::Ascending && !model.look(usize::from(c)).kind.text_like());
     let (words, unit) = foot_words(model, rows, sorted, top, lowest);
-    let counted = spec.end_note.as_ref().filter(|_| top != state.top.or(spec.top)).map(|_| counted_words(model, rows, top, lowest));
+    let counted = spec.end_note.as_ref().filter(|_| spec.picks.is_some() || top != state.top.or(spec.top)).map(|_| counted_words(model, rows, top, lowest));
     let unit = unit.filter(|_| spec.total.is_none()).map(Phrase::said);
     let phrases = counted.into_iter().chain([words]).chain(unit).chain(constant_facts(model, state).into_iter().map(Phrase::said));
     Foot { scope: Some(Scope::of(phrases)), total: spec.total.clone(), all: None, share: None }
@@ -775,6 +780,25 @@ fn line_height(model: &TableModel, line: &Line, st: &TableStyle, base: f32) -> f
     }
 }
 
+fn subject_heights(model: &TableModel, order: &Ordered, fit: &Fit, base: f32, cx: &Ctx<'_>) -> Vec<f32> {
+    let st = &cx.styles.table;
+    let mut heights = Vec::new();
+    for col in fit.cols.iter().filter(|c| model.look(c.column).subject.is_some()) {
+        let (left, right) = col.inner();
+        for (i, line) in order.lines.iter().enumerate().filter(|(_, line)| line.is_row()) {
+            let TableCell::Text(value, _) = model.rows.cell(line.row as usize, col.column) else { continue };
+            let lines = cx.wrap(&crate::facts::text_of(value).drawn, st.name_font, (right - left).max(0.0));
+            if lines.len() > 1 {
+                if heights.is_empty() {
+                    heights = order.lines.iter().map(|line| line_height(model, line, st, base)).collect();
+                }
+                heights[i] = heights[i].max(base + (lines.len() - 1) as f32 * cx.ty(st.name_font).line_height);
+            }
+        }
+    }
+    heights
+}
+
 fn live_end(model: &TableModel, lines: &[Line], i: usize) -> bool {
     let live = |l: &Line| l.is_row() && l.level == 1 && model.rows.info(l.row as usize).live;
     live(&lines[i]) && lines[i + 1..].iter().find(|l| l.level <= 1).is_some_and(|n| !live(n))
@@ -946,11 +970,26 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let page_of = |body: Rect| widget_core::natural::page(&cx.styles.frame, (body.width(), body.height()));
     let page = page_of(body);
     let families = Families::of(model);
+    let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
+        let name = cx.ty(st.subject_name_font).line_height;
+        let sub = cx.ty(st.subject_sub_font).line_height + st.subject_gap + st.cell_pad_x;
+        if state.choices.opened && !spec.looks.iter().any(|l| l.subject.is_some() && l.bars) {
+            (st.cell_pad_x + (name + sub).max(st.subject_art_h + st.cell_pad_x)).ceil()
+        } else if state.choices.opened {
+            let top = st.cell_pad_x + st.subject_art_h.max(st.head_tool_size) + st.subject_gap;
+            st.subject_head_height.max((top + name * st.subject_lines_count as f32 + sub).ceil())
+        } else {
+            (name * st.name_lines_count as f32 + sub).ceil()
+        }
+    } else if spec.looks.iter().any(|look| look.head.is_some()) {
+        st.column_head_height.max((cx.ty(st.head_font).line_height + cx.ty(TypeRole::Label).line_height).ceil())
+    } else {
+        st.column_head_height
+    };
     let whole_fits = |m: &TableModel, body: Rect| {
         let base = row_height(m, &state.choices, st);
         let rows: f32 = (0..m.len()).map(|r| if m.rows.info(r).parent.is_some() { st.child_row_height } else { base }).sum();
-        let head = if m.spec().looks.iter().any(|look| look.subject.is_some()) { st.subject_head_height } else { st.column_head_height };
-        state.choices.opened && head + rows <= body.height()
+        state.choices.opened && head_height + rows <= body.height()
     };
     let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>, every: bool| -> BTreeMap<RowKey, bool> {
         let (adds, draws) = (families.adding(m), families.drawing(m));
@@ -999,10 +1038,9 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     let mut side_fit = None;
     let stacked = match old.as_ref() {
         Some(o) if fit_reused => o.stacked,
-        _ if pane_count > 1 && feed.is_none() && state.choices.opened => true,
-        _ if pane_count > 1 && feed.is_none() && spec.head && spec.narrow == crate::model::NarrowMode::Hide => {
+        _ if pane_count > 1 && feed.is_none() && (state.choices.opened || (spec.head && spec.narrow == crate::model::NarrowMode::Hide)) => {
             let beside = fit::fit(model, (side_w - cue_room(model, &fitted, cx), (0.0, 0.0)), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx);
-            let whole = heads_whole(model, &beside, sorted, cx);
+            let whole = heads_whole(model, &beside, sorted, cx) && (!state.choices.opened || (beside.hidden.is_empty() && beside.natural <= beside.room));
             side_fit = whole.then_some(beside);
             !whole
         }
@@ -1024,18 +1062,6 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         y += st.pane_title_height;
         r
     });
-    let two_lines = model.spec().looks.iter().any(|look| look.head.is_some());
-    let head_height = if spec.looks.iter().any(|look| look.subject.is_some()) {
-        if state.choices.opened {
-            st.subject_head_height
-        } else {
-            (cx.ty(st.subject_name_font).line_height * st.name_lines_count as f32 + cx.ty(st.subject_sub_font).line_height + st.subject_gap + st.cell_pad_x).ceil()
-        }
-    } else if two_lines {
-        st.column_head_height.max((cx.ty(st.head_font).line_height + cx.ty(TypeRole::Label).line_height).ceil())
-    } else {
-        st.column_head_height
-    };
     let head = spec.head.then(|| {
         let r = Rect::new(body.x0, y, body.x1, y + head_height);
         y += head_height;
@@ -1047,7 +1073,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         Some(look) => crate::feed::band_height(look, pane_w, state.choices.density(model), cx),
         None => row_height(model, &state.choices, st),
     });
-    let heights = crate::feed::heights(model, &order, pane_w, state.choices.density(model), cx);
+    let mut heights = crate::feed::heights(model, &order, pane_w, state.choices.density(model), cx);
     let mut panes = Vec::with_capacity(pane_count);
     let ranked = kept_panes.first().map_or(0, |(_, kept)| kept.ranked);
     for (p, (range, order::Retained { pick, ghost, nothing, .. })) in kept_panes.into_iter().enumerate() {
@@ -1089,17 +1115,22 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
-    let base = if fit.stacked_log || (feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx)) {
+    let taller = fit.stacked_log || (feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx));
+    let base = if taller {
         let two = if fit.stacked_log { st.row_height.get(state.choices.density(model)) + cx.ty(TypeRole::Label).line_height + st.subject_gap } else { st.media_row_height.get(state.choices.density(model)) };
-        let two = widget_core::list::whole(two);
-        for p in &mut panes {
-            p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (two, 0.0), &heights);
-        }
-        stack(&mut panes, titled);
-        two
+        widget_core::list::whole(two)
     } else {
         base
     };
+    if state.choices.opened && feed.is_none() {
+        heights = subject_heights(model, &order, &fit, base, cx);
+    }
+    if taller || (feed.is_none() && !heights.is_empty()) {
+        for p in &mut panes {
+            p.geo = geometry(model, &order, p.lines.clone(), p.pick.as_deref(), st, (base, 0.0), &heights);
+        }
+        stack(&mut panes, titled);
+    }
     let tall = rows_top - body.y0 + panes.iter().map(|p| p.geo.extent()).fold(0.0, f32::max);
     let every = (grows && panes.first().is_some_and(|p| p.ghost.is_some())).then(|| tall + ranked.saturating_sub(top_n.unwrap_or(0)) as f32 * base);
     let grows = every.is_some();
@@ -1168,10 +1199,13 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         _ => fitted_foot(model, state, top_n, &fit, &measured),
     };
     let fit_kept = fit_reused || old.as_ref().is_some_and(|o| o.fit == fit);
-    let across = if stacked { 1 } else { pane_count };
+    let across = if stacked && !state.choices.opened { 1 } else { pane_count };
     let natural = match feed {
         Some(_) => Natural::size(cx.styles.card.row_max_width, tall),
-        None => Natural::size((fit.natural + cue_room(model, &fitted, cx)) * across as f32 + gutter * (across - 1) as f32, tall + rail).growing(grows).every(every.map(|every| every + rail)).stretching(state.choices.opened && across == 1 && fit.cols.iter().any(|c| (c.bars || crate::fit::progress(model, c.column)) && !c.set)).scrolling(true),
+        None => Natural::size((fit.natural + cue_room(model, &fitted, cx)) * across as f32 + st.pane_gutter * (across - 1) as f32, tall + rail)
+            .growing(grows)
+            .every(every.map(|every| every + rail))
+            .stretching(state.choices.opened && across == 1 && fit.cols.iter().any(|c| (c.bars || crate::fit::progress(model, c.column)) && !c.set)),
     };
     let max_scroll_x = Some(fit.content - fit.room).filter(|over| *over >= 1.0).unwrap_or(0.0);
     let scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
@@ -1492,10 +1526,25 @@ fn head_cell(model: &TableModel, c: &Col, origin: f32, h: Rect, sort: Option<(u1
     let first = if look.kind.text_like() { Direction::Ascending } else { Direction::Descending };
     let room = (x1 - x0 - if sorted.is_some() { arrow } else { 0.0 }).max(0.0);
     let full = head_unit(&col.label, look.unit.as_deref()).map_or_else(|| col.label.to_string(), |unit| format!("{} ({unit})", col.label));
-    let (x, subject_prefix, text, whole) = if look.subject.is_some() {
+    let mut inline_art = None;
+    let (x, subject_prefix, text, whole) = if let Some(subject) = &look.subject {
         let x = rect.x0 + st.cell_pad_x;
         let room = (rect.x1 - st.cell_pad_x - x).max(0.0);
-        let beside = tools.first().filter(|_| !expanded).map_or(room, |(_, tool)| (tool.x0 - st.action_gap - x).clamp(0.0, room));
+        let beside = tools.first().map_or(room, |(_, tool)| (tool.x0 - st.action_gap - x).clamp(0.0, room));
+        let (x, room) = if expanded && !look.bars && let Some(art) = &subject.art {
+            let (name, sub) = fit::subject_widths(&col.label, subject, cx);
+            let available = (beside - name.max(st.slim_width)).min(room - sub) - st.flag_gap;
+            let width = available.floor().min(st.subject_art_w);
+            if width >= st.subject_art_h {
+                let height = rect.height() - st.cell_pad_x - st.cell_pad_x;
+                inline_art = Some((Rect::from_size(x.round(), (rect.y0 + st.cell_pad_x).round(), width, height), art.clone()));
+                (x + width + st.flag_gap, beside - width - st.flag_gap)
+            } else {
+                (x, beside)
+            }
+        } else {
+            (x, room)
+        };
         let (prefix, text) = subject_name(&col.label, room, beside, expanded, cx);
         (x, prefix, text, *col.label == *full)
     } else {
@@ -1503,7 +1552,14 @@ fn head_cell(model: &TableModel, c: &Col, origin: f32, h: Rect, sort: Option<(u1
         (x0, Vec::new(), cx.fit_whole(&drawn, st.head_font, room), *drawn == *full)
     };
     let ink = if sorted.is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.tertiary_ink) };
-    let block = text.width;
+    let edge = st.icon_size.min(h.height());
+    let icon = look.icon.as_ref()
+        .filter(|art| look.kind == Kind::Figure && whole && !text.truncated && !widget_core::art::missing(art, cx))
+        .filter(|_| edge + st.icon_gap + text.width + arrow <= x1 - x)
+        .map(|art| (Rect::from_size(x.round(), (h.y0 + f32::midpoint(h.height(), -edge)).round(), edge, edge), art.clone()));
+    let x = icon.as_ref().map_or(x, |(rect, _)| rect.x1 + st.icon_gap);
+    let icon = inline_art.or(icon);
+    let block = x - x0 + text.width;
     let cue = (sortable && sorted.is_none() && !text.glyphs.is_empty() && block + arrow <= x1 - x0).then_some(first);
     let arrow_x = (x0 + block + f32::midpoint(arrow, 0.0)).round();
     let mut parts = Vec::new();
@@ -1526,7 +1582,7 @@ fn head_cell(model: &TableModel, c: &Col, origin: f32, h: Rect, sort: Option<(u1
         }
     }
     let whole = whole && !text.truncated && !text.glyphs.is_empty();
-    Head { column: c.column, rect, text, x: x.round(), arrow_x, ink, sorted, sortable, cue, parts, subject_prefix, tools, scrolled: !c.pinned, whole }
+    Head { column: c.column, rect, icon, text, x: x.round(), arrow_x, ink, sorted, sortable, cue, parts, subject_prefix, tools, scrolled: !c.pinned, whole }
 }
 
 pub const FRESH: &str = "New Events";
@@ -1964,9 +2020,15 @@ fn divider_line(g: &Step<'_, '_>, pane: &PaneGeo, line: usize, p: &mut Placed) {
                 p.marks.push((ROW, Mark::Art { rect, art: art.clone(), radius, alone: false }));
                 x += st.flag_w + st.flag_gap;
             }
-            let text = cx.fit_whole(&format!("{label} · {count}"), st.group_font, (x1 - x).max(0.0));
+            let comparison = model.spec().looks.iter().any(|l| l.subject.is_some() && !l.bars);
+            let (title, font, ink) = if comparison {
+                (label, TypeRole::LabelStrong, st.accent_ink)
+            } else {
+                (format!("{label} · {count}"), st.group_font, st.secondary_ink)
+            };
+            let text = cx.fit_whole(&title, font, (x1 - x).max(0.0));
             let y = baseline(0.0, height, &text);
-            p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), y), text, ink: cx.ink(st.secondary_ink) }));
+            p.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), y), text, ink: cx.ink(ink) }));
             if st.show_dividers {
                 p.marks.push((ROW, Mark::Rule { rect: Rect::new(x0, height - cx.hairline(), x1, height), role: st.divider }));
             }

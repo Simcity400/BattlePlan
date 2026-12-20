@@ -4,7 +4,7 @@ use views::common::{COUNTRIES, COUNTRY, chosen_slot};
 use views::series::{self, Axis, HOLDERS, LABELS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Population, Program, Read, Slice, Stepping, View};
 use widget_data::format::Percent;
-use widget_data::model::{Cell, Valid};
+use widget_data::model::{Cell, Paint, Valid};
 use widget_data::{Format, NumberFormat, TextValue, Value};
 use widget_models::bars::{BarsBuilder, BarsModel, Who};
 use widget_models::time_chart::{Role, TimeChartDelta, TimeChartModel};
@@ -25,10 +25,13 @@ pub const BOTH_OFF: &str = "Both lines are switched off in the settings.";
 
 const LOOK: Look = Look { measure: "Stability & War Support", format: Format::RecordedPercent(crate::stability::GAME_DECIMALS), decimals: STABILITY_COL.decimals, step: true, absent: ABSENT };
 
-const BOTH: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary), (WAR_SUPPORT_PART, Role::Comparison)], ..Parts::lines(Names::Columns(&STABILITY)) };
-const STABILITY_ONLY: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary)], ..Parts::lines(Names::Columns(&STABILITY)) };
-const WAR_SUPPORT_ONLY: Parts = Parts { drawn: &[(WAR_SUPPORT_PART, Role::Comparison)], ..Parts::lines(Names::Columns(&STABILITY)) };
-const NEITHER: Parts = Parts { drawn: &[(u32::MAX, Role::Primary)], ..Parts::lines(Names::Columns(&STABILITY)) };
+const STABILITY_ICON: &str = "GFX_stability_icon";
+const WAR_SUPPORT_ICON: &str = "GFX_war_support_icon";
+const LINES: Parts = Parts { area: true, ..Parts::lines(Names::Arted(&STABILITY, &[(STABILITY_ICON, Paint::Series(0)), (WAR_SUPPORT_ICON, Paint::Series(1))])) };
+const BOTH: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary), (WAR_SUPPORT_PART, Role::Comparison)], ..LINES };
+const STABILITY_ONLY: Parts = Parts { drawn: &[(STABILITY_PART, Role::Primary)], ..LINES };
+const WAR_SUPPORT_ONLY: Parts = Parts { drawn: &[(WAR_SUPPORT_PART, Role::Comparison)], ..LINES };
+const NEITHER: Parts = Parts { drawn: &[(u32::MAX, Role::Primary)], ..LINES };
 
 const FIXED: Axis = Axis::Fixed { min: 0, max: 100 * 10i64.pow(STABILITY_COL.decimals as u32) };
 
@@ -98,13 +101,15 @@ const NO_FACTORS: &str = "No stability factors recorded";
 fn factors(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<BarsModel>, views::Blocked> {
     views::recorded(state)?;
     let (slot, country) = chosen_slot(options, beside)?;
+    let flag = series::Labels::of(beside).who(slot).2;
     let slot = u32::try_from(slot).unwrap_or(u32::MAX);
     let table = &state.table;
     let column = |key: &str| table.column(key).ok_or(NO_FACTORS).map_err(views::not_recorded);
     let (name, kind, value) = (column(dataset::NAME.key)?, column(stability_parts::KIND)?, column(stability_parts::VALUE)?);
     let mut b = BarsBuilder::net(hour, EFFECT, SIGNED_PERCENT, ("In", "Out"), Format::Integer);
+    b.balance().caption(country, None).caption_flag(flag);
     let mut shown = 0;
-    for (measure, label) in [(STABILITY_MEASURE, STABILITY_LINE.label), (WAR_SUPPORT_MEASURE, WAR_SUPPORT_LINE.label)] {
+    for (measure, label, icon) in [(STABILITY_MEASURE, STABILITY_LINE.label, STABILITY_ICON), (WAR_SUPPORT_MEASURE, WAR_SUPPORT_LINE.label, WAR_SUPPORT_ICON)] {
         let prefix = stability_parts::prefix(slot, measure);
         let mut parts: Vec<(&str, TextValue, bool, Value)> = table
             .rows()
@@ -120,7 +125,7 @@ fn factors(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
         let Some(total) = parts.iter().position(|(.., total, _)| *total).map(|at| parts.remove(at).3) else { continue };
         parts.sort_by_key(|(key, _, _, effect)| (std::cmp::Reverse(effect.measured().and_then(|effect| effect.abs().ok())), *key));
         let whole = widget_data::fact::printed(&total, &PERCENT).drawn;
-        b.section(label, &format!("{label} \u{b7} {whole}"));
+        b.section_with_art(label, &format!("{label} \u{b7} {whole}"), Some(dataset::art::sprite(icon, label)));
         if parts.is_empty() {
             b.row(&format!("{prefix}total"), Who::unpainted(TextValue::NotRecorded(dataset::rows::label(stability_parts::UNRECORDED))), total);
         }
@@ -132,7 +137,6 @@ fn factors(options: &Options, state: &State, _: &Population, beside: &Beside<'_>
     if shown == 0 {
         return Err(views::not_recorded(NO_FACTORS));
     }
-    b.caption(country, None);
     b.build().map_err(views::not_built)
 }
 

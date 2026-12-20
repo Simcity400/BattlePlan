@@ -25,6 +25,10 @@ pub trait Family {
         false
     }
 
+    fn changed_level(_before: &Self::State, _after: &Self::State) -> bool {
+        false
+    }
+
     fn running(state: &mut Self::State, on: bool) -> bool {
         let _ = (state, on);
         false
@@ -99,6 +103,14 @@ pub trait Family {
     }
 
     fn body_heading(_model: &Self::Model) -> Option<&str> {
+        None
+    }
+
+    fn body_total(_layout: &Self::Layout) -> Option<Rect> {
+        None
+    }
+
+    fn body_back(_layout: &Self::Layout) -> Option<crate::frame::BodyBack> {
         None
     }
 

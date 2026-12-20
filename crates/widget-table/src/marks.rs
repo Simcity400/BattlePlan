@@ -287,12 +287,15 @@ fn chrome(model: &TableModel, l: &TableLayout, expanded: bool, head_clips: &[(Re
             let parts_h = cx.ty(TypeRole::Micro).line_height;
             let mut parts_y = None;
             if let Some(subject) = &model.look(head.column).subject {
-                subject_head(head, expanded, subject, key, cx, out);
+                subject_head(head, expanded && model.look(head.column).bars, subject, key, cx, out);
             } else if !head.parts.is_empty() {
                 let block_y = block(parts_h);
                 out.b.text(key, Point::new(head.x, baseline(block_y, top_h, &head.text)), &head.text, head.ink);
                 parts_y = Some(block_y + top_h);
             } else {
+                if let Some((rect, art)) = &head.icon {
+                    widget_core::art::trimmed_icon(out, key.child("icon"), *rect, art, 1.0, cx);
+                }
                 out.b.text(key, Point::new(head.x, baseline(h.y0, h.height(), &head.text)), &head.text, head.ink);
             }
             if let Some(d) = head.sorted {
@@ -415,14 +418,16 @@ fn more_columns(model: &TableModel, l: &TableLayout, more: &crate::layout::More,
     });
 }
 
-fn subject_head(head: &crate::layout::Head, expanded: bool, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
+fn subject_head(head: &crate::layout::Head, art_above: bool, subject: &crate::model::Subject, key: Key, cx: &Ctx<'_>, out: &mut Out<TableTarget>) {
     let st = &cx.styles.table;
     let h = head.rect;
-    let (x0, x1) = (head.rect.x0 + st.cell_pad_x, head.rect.x1 - st.cell_pad_x);
+    let (x0, x1) = (head.x, head.rect.x1 - st.cell_pad_x);
     let room = (x1 - x0).max(0.0);
     let top_room = head.tools.first().map_or(room, |(_, rect)| (rect.x0 - st.action_gap - x0).clamp(0.0, room));
     let top = h.y0 + st.cell_pad_x;
-    if expanded && top_room > 0.0 && let Some(a) = &subject.art {
+    if let Some((rect, art)) = &head.icon {
+        trimmed_art(out, key.child("art"), *rect, art, cx);
+    } else if art_above && top_room > 0.0 && let Some(a) = &subject.art {
         let w = st.subject_art_w.min(top_room);
         trimmed_art(out, key.child("art"), Rect::from_size(x0.round(), top.round(), w, st.subject_art_h), a, cx);
     }
@@ -454,7 +459,7 @@ fn subject_head(head: &crate::layout::Head, expanded: bool, subject: &crate::mod
         if text.width <= room {
             out.b.text(key.child("mark"), Point::new(x0.round(), baseline(sub_top, sub_style.line_height, &text)), &text, cx.ink(st.accent_ink));
         }
-        out.b.rect(key.child("rule"), Rect::new(x0, h.y1 - st.selected_edge, x1, h.y1), &RectStyle::fill(cx.ink(st.accent_mark)).radius(f32::midpoint(st.selected_edge, 0.0)));
+        out.b.rect(key.child("rule"), Rect::new(h.x0 + st.cell_pad_x, h.y1 - st.selected_edge, x1, h.y1), &RectStyle::fill(cx.ink(st.accent_mark)).radius(f32::midpoint(st.selected_edge, 0.0)));
     }
 }
 

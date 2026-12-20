@@ -6,6 +6,7 @@ mod marks;
 mod mosaic;
 mod parts;
 mod ring;
+mod ring_labels;
 
 pub(crate) use widget_models::breakdown::{facts, model};
 

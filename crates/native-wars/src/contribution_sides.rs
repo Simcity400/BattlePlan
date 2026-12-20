@@ -173,7 +173,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
     let country_col = b.who("country", "Country").pinned().priority(0).id();
     let mut cols: Vec<widget_models::table::Col<kind::Figure>> = Vec::with_capacity(specs.len());
     for (at, spec) in specs.iter().enumerate() {
-        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).priority((at + 1) as u16);
+        let col = b.figure_as(spec.key, spec.label, Format::Share, widget_models::table::Kind::Share).priority((at + 1) as u16).grow();
         cols.push(if spec.column == PARTICIPATION { col.inapplicable(NOT_SUMMED).id() } else { col.id() });
     }
     b.sort(cols[0], Direction::Descending);

@@ -106,7 +106,7 @@ pub fn cell_at(spec: &TableSpec, columns: &[Column], key: &RowKey, c: usize, cel
     match cell {
         TableCell::Info(_) => return Err(Invalid::Info { row: key.clone() }),
         TableCell::Blank if !look.kind.decorative() => return named(|row, column| Invalid::Blank { row, column }),
-        _ if !cell.matches(look.kind) => return named(|row, column| Invalid::Kind { row, column }),
+        _ if !cell.matches(look) => return named(|row, column| Invalid::Kind { row, column }),
         TableCell::WinRate(w) if [&w.won, &w.lost].iter().any(|v| v.measured().is_some_and(Fixed::is_negative)) => {
             return named(|row, column| Invalid::NegativeCount { row, column });
         }

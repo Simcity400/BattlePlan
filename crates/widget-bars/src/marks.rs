@@ -273,6 +273,9 @@ fn plain(out: &mut Out<BarTarget>, rk: &str, n: &mut u32, m: &Mark, cx: &Ctx<'_>
         Mark::Band { rect, role } => band(out, next_key("band"), *rect, *role, cx),
         Mark::Focus { rect } => focus_ring(out, next_key("focus"), *rect, cx),
         Mark::Rule { rect, role } => out.b.rect(next_key("rule"), *rect, &RectStyle::fill(cx.ink(*role))),
+        Mark::Art { rect, art: a, alone: false } if !a.is_flag() => {
+            widget_core::art::trimmed_icon(out, next_key("art"), *rect, a, 1.0, cx);
+        }
         Mark::Art { rect, art: a, alone: false } => flag(out, next_key("art"), *rect, a, cx),
         Mark::Art { rect, art: a, alone: true } => flag_alone(out, next_key("art"), *rect, a, cx),
         Mark::Text { axis: None, origin, text, ink } => out.b.text(next_key("text"), *origin, text, *ink),

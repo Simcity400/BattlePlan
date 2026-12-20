@@ -610,9 +610,11 @@ dependencies = [
  "widget-card",
  "widget-core",
  "widget-frame",
+ "widget-heat",
  "widget-models",
  "widget-table",
  "widget-time-chart",
+ "widget-timeline",
  "windows-sys 0.61.2",
  "winit",
 ]

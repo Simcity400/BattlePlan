@@ -281,9 +281,17 @@ pub struct Picture<T> {
     pub layers: HashMap<Key, f32>,
     pub painted: Vec<Vec<(Key, f32)>>,
     pub glide: Option<f32>,
+    pub(crate) level: Option<RingLevel>,
     pub wants: Wants,
     pub hour: Option<i32>,
     pub members: HashSet<Key>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RingLevel {
+    pub path: Key,
+    pub source: Option<[Key; 2]>,
+    pub labels: Key,
 }
 
 pub(crate) fn paint_order(rows: &[(Key, f32)], layers: &HashMap<Key, f32>) -> Vec<usize> {
@@ -317,6 +325,7 @@ impl<T> Default for Picture<T> {
             layers: HashMap::new(),
             painted: Vec::new(),
             glide: None,
+            level: None,
             wants: Wants::default(),
             members: HashSet::new(),
             hour: None,
@@ -547,6 +556,7 @@ impl<T: Hash + Clone> Out<T> {
         p.layers.clear();
         p.painted.clear();
         p.glide = None;
+        p.level = None;
         p.wants.art.clear();
         p.members.clear();
         p.wants.wake_ms = None;
@@ -726,6 +736,10 @@ impl<T: Hash + Clone> Out<T> {
 
     pub fn glide(&mut self, seconds: f32) {
         self.record(Declaration::Glide(seconds));
+    }
+
+    pub fn ring_level(&mut self, path: Key, source: Option<[Key; 2]>, labels: Key) {
+        self.picture.level = Some(RingLevel { path, source, labels });
     }
 
     pub fn members(&mut self, members: impl IntoIterator<Item = Key>) {

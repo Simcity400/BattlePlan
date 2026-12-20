@@ -1,7 +1,7 @@
 use views::common::COUNTRY;
 use views::series::{self, HOLDERS, Lines, Look, Names, PART_OPTIONS, Parts};
 use views::{Beside, Choose, Family, Gain, Options, Program, Read, Slice, Stepping, View};
-use widget_data::model::Valid;
+use widget_data::model::{Paint, Valid};
 use widget_data::{Format, NumberFormat, Percent};
 use widget_models::time_chart::TimeChartModel;
 
@@ -11,7 +11,11 @@ const FORMAT: Format = Format::Number(NumberFormat { decimals: 2, fixed: false, 
 
 const LOOK: Look = Look { measure: "Experience", format: FORMAT, decimals: ARMY_COL.decimals, step: false, absent: ABSENT };
 
-const PARTS: Parts = Parts::lines(Names::Columns(&EXPERIENCE));
+const PARTS: Parts = Parts::lines(Names::Arted(&EXPERIENCE, &[
+    ("GFX_army_experience", Paint::Series(8)),
+    ("GFX_navy_experience", Paint::Series(0)),
+    ("GFX_air_experience", Paint::Series(4)),
+]));
 
 fn project(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     series::chart(&LOOK, &Lines::parts(options, beside, &PARTS), slice, hour)
