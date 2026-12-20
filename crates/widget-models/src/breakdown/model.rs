@@ -100,6 +100,7 @@ pub struct BreakdownSpec {
     pub empty: Option<widget_data::body::Empty>,
     pub outside: Vec<Outside>,
     pub details: Vec<(RowKey, Detail)>,
+    pub diagnostic: Option<(&'static str, Arc<str>)>,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
     pub holds: Vec<OptionHold>,
@@ -420,6 +421,7 @@ impl BreakdownBuilder {
                 empty: None,
                 outside: Vec::new(),
                 details: Vec::new(),
+                diagnostic: None,
                 placed: widget_data::legend_at::LegendAt::Top,
                 hidden: Vec::new(),
                 holds: Vec::new(),
@@ -506,6 +508,11 @@ impl BreakdownBuilder {
 
     pub fn detail(&mut self, under: Option<&str>, detail: Detail) -> &mut Self {
         self.spec.details.push((RowKey::from(under.unwrap_or("")), detail));
+        self
+    }
+
+    pub fn diagnostic(&mut self, dataset: &'static str, reason: Arc<str>) -> &mut Self {
+        self.spec.diagnostic = Some((dataset, reason));
         self
     }
 

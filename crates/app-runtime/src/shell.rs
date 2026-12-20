@@ -2523,7 +2523,13 @@ impl Shell {
                 Campaign::Open { branch, .. } => Some(*branch),
                 _ => None,
             });
-            serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch })
+            let mut recording = serde_json::json!({ "role": role.0, "path": reader.path(), "identity": reader.id.0, "branch": branch });
+            if let Some(diagnostics) = self.dashboard.diagnostics.get(role) {
+                recording["widgetDiagnostics"] = serde_json::Value::Array(diagnostics.iter().map(|(issue, hour)| {
+                    serde_json::json!({ "branch": issue.branch, "dataset": issue.dataset, "reason": &*issue.reason, "firstHour": hour })
+                }).collect());
+            }
+            recording
         }).collect();
         let failures: Vec<String> = self.app.notices().shown().iter().map(|notice| notice.text.clone()).chain(self.dashboard.failed.iter().cloned()).collect();
         let census = self.detail_census();

@@ -122,6 +122,12 @@ impl PanelControls for Controls {
         let lines = &panel.layout()?.lines;
         Some((lines.len(), lines.iter().map(|line| line.points).sum()))
     }
+
+    fn diagnostic(&self, panel: &dyn Any) -> Option<(&'static str, Arc<str>, i32)> {
+        let model = panel.downcast_ref::<Panel<Breakdown>>()?.model()?;
+        let (dataset, reason) = model.spec.0.diagnostic.as_ref()?;
+        Some((*dataset, Arc::clone(reason), model.hour))
+    }
 }
 
 struct Logs {

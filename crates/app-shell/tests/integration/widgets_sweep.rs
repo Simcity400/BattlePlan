@@ -590,6 +590,79 @@ fn civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts()
 }
 
 #[test]
+fn civilian_ic_keeps_project_diagnostics_and_rows_across_background_reads() {
+    use std::sync::Arc;
+    use dashboard_engine::{Content, Decision, Page, Placement, hosted::{Sided, WindowSided, controls}};
+    use dataset::log::{Birth, Entry};
+    use dataset::stream::Dark;
+    use views::{Base, Gain, Side, Slice, Window, WindowSide};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Body, Fixed, Panel, Text, TextValue, Value};
+    use widget_heat::breakdown::Breakdown;
+
+    app_shell::install();
+    dashboard_widgets::install();
+    let view = catalogue::view("construction-spending", "ring").unwrap();
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let placement = Placement { key: 0, view, options, rect: scene_marks::Rect::from_size(0.0, 0.0, 600.0, 400.0) };
+    let mut page = Page::new(vec![placement], timeline::Span::new(0, 24).unwrap()).unwrap();
+    let table = |i: usize| Table::new(view.reads[i].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let mut labels = table(1);
+    labels.push("ZZA#7".into(), vec![Cell::Empty; labels.columns().len()]).unwrap();
+    let sides = [Side::Read(dataset::State::new(labels).into()), Side::Without("No separate spending table".into())];
+    let mut spending = table(0);
+    for (parent, key, name) in [("", "", ""), ("", "construction", "Construction"), ("construction", "new", "New"), ("construction/new", "mill", "Mill")] {
+        let mut cells = vec![Cell::Empty; spending.columns().len()];
+        for (column, value) in [("to", number(7)), ("since", number(0)), ("ic", number(24)), ("banked:ic", number(0))] {
+            cells[spending.column(column).unwrap()] = value;
+        }
+        for (column, value) in [("part", key), ("parent", parent), ("name", name)] {
+            if !value.is_empty() {
+                cells[spending.column(column).unwrap()] = text(value);
+            }
+        }
+        spending.push(RowKey::new(format!("7:{key}")), cells).unwrap();
+    }
+    let content = Content::Table(dataset::State::new(spending).into());
+    let log = table(3);
+    let mut cells = vec![Cell::Empty; log.columns().len()];
+    for (key, value) in [("country", Cell::Int(7)), ("building", text("Mill")), ("work", Cell::Key("new".into())), ("construction-output", number(1))] {
+        cells[log.column(key).unwrap()] = value;
+    }
+    let base = dataset::log_read::Page {
+        hour: 0, ask: dataset::log_read::Ask { limit: 10, ..Default::default() }, total: 0, bounded: false,
+        rows: Vec::new(), gaps: Vec::new(), light: None, cost: Default::default(),
+    };
+    let birth = Entry::Born(Birth { id: 1, cells, index: Vec::new(), children: Vec::new() });
+    let gains = [(1, birth), (2, Entry::Dark(Dark::Gap("Missed hour".into()))), (3, Entry::Sight)]
+        .into_iter().map(|(hour, entry)| (hour, Gain::Log { hour, entries: vec![entry] })).collect();
+    let window = Window::new(Base::Log(Box::new(base)), 0, 3, gains);
+    page.set_spawn(Some(Arc::new(|job| std::thread::spawn(job).join().unwrap())));
+    for (hour, side, reason, rows) in [
+        (1, WindowSide::Without("Log unavailable".into()), Some("Log unavailable"), 0),
+        (2, WindowSide::Read(Slice { window: Arc::clone(&window), through: 2 }), Some("Missed hour"), 1),
+        (3, WindowSide::Read(Slice { window, through: 3 }), None, 1),
+    ] {
+        let decision = page.engine().decide(page.hosted(0).source(), false);
+        let decision = Decision { body: Body::Picture, now: Some(content.clone()), hour, at: hour, playback: Some(hour), ..decision };
+        let host = page.hosted_mut(0);
+        host.set_room(0);
+        for (at, side) in sides.iter().enumerate() {
+            host.beside(at, Sided { side: side.clone(), hour: Some(hour), next: None, refused: None });
+        }
+        host.beside_window(2, WindowSided { side, hour: Some(hour), refused: None });
+        assert!(!host.apply(decision.clone()));
+        assert!(host.apply(decision));
+        assert_eq!(host.view().body(), &Body::Picture);
+        assert_eq!(controls().diagnostic(host.panel()), reason.map(|why| ("production.construction-log", Arc::from(why), hour)));
+        let model = host.panel().downcast_ref::<Panel<Breakdown>>().unwrap().model().unwrap();
+        assert_eq!(model.spec.0.details.len(), rows);
+    }
+}
+
+#[test]
 fn expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_drill() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Ctx, Family, Fixed, Format, Input, Nav, Value};

@@ -218,6 +218,13 @@ struct ParkedPage {
     widgets: Vec<Widget>,
 }
 
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct WidgetDiagnostic {
+    pub branch: u64,
+    pub dataset: &'static str,
+    pub reason: Arc<str>,
+}
+
 #[derive(Default)]
 pub struct Dashboard {
     content: Option<Content>,
@@ -237,6 +244,7 @@ pub struct Dashboard {
     pub placed: u64,
     pub arranged: u64,
     pub failed: Vec<String>,
+    pub diagnostics: BTreeMap<Role, BTreeMap<WidgetDiagnostic, i32>>,
     pub asked: BTreeMap<SourceId, u64>,
     area: Rect,
     offset: f32,
@@ -1200,11 +1208,35 @@ impl Dashboard {
         Some(asked.get(&source).copied().unwrap_or(0))
     }
 
-    pub fn campaign_of(&self, at: usize) -> Option<Role> {
+    fn campaign_branch(&self, at: usize) -> Option<(Role, u64)> {
         match self.widgets.get(at)?.drawn {
-            Drawn::Engine(_) => self.content.as_ref().and_then(|content| content.role),
-            Drawn::Part(part, _) => self.parts.get(part).map(|part| part.track.role),
+            Drawn::Engine(_) => {
+                let content = self.content.as_ref()?;
+                Some((content.role?, content.branch))
+            }
+            Drawn::Part(part, _) => self.parts.get(part).map(|part| (part.track.role, part.track.branch)),
             Drawn::Alone(_) => None,
+        }
+    }
+
+    pub fn campaign_of(&self, at: usize) -> Option<Role> {
+        self.campaign_branch(at).map(|(role, _)| role)
+    }
+
+    fn collect_diagnostics(&mut self) {
+        for at in 0..self.widgets().len() {
+            if self.widgets[at].hidden {
+                continue;
+            }
+            let Some(hosted) = self.hosted(at) else { continue };
+            if !hosted.view().body().shows_picture() {
+                continue;
+            }
+            let Some((dataset, reason, hour)) = controls().diagnostic(hosted.panel()) else { continue };
+            let Some((role, branch)) = self.campaign_branch(at) else { continue };
+            let key = WidgetDiagnostic { branch, dataset, reason };
+            let first = self.diagnostics.entry(role).or_default().entry(key).or_insert(hour);
+            *first = (*first).min(hour);
         }
     }
 
@@ -1402,6 +1434,7 @@ impl Dashboard {
             }
         }
         self.patched = self.stats.patch_bytes + compared_bytes > 0;
+        self.collect_diagnostics();
         let mut changed: Vec<usize> = Vec::new();
         for (at, widget) in self.widgets.iter_mut().enumerate() {
             match &mut widget.drawn {
