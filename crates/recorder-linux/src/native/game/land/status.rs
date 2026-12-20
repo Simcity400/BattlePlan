@@ -21,7 +21,8 @@ use engine_native_memory::walk::Buffer;
 use engine_native_parts::{
     acclimatization_data as data, acclimatization_entry as entry, unit_history_layout as history,
 };
-use game_base::{acclimatization, fixed5::fraction};
+use game_base::fixed5::fraction;
+use game_land::acclimatization;
 use replay_data::rows::{
     DivisionCamouflage, DivisionRetreatBanRow, DivisionStatusRow as Row, NameOperands,
     UnitSupplyDemand, UnitSupplyInputs, UnitSupplyOrigin, Witnessed,
