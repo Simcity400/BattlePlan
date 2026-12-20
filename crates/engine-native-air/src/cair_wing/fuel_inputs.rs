@@ -49,11 +49,7 @@ pub fn from_gathered_with(
             out.effective_aircraft = Some(gathered.effective_aircraft);
             out.context_mode = Some(gathered.context_mode);
         }
-        0 if row.mission_mask & air_mission::TRAINING_MASK != 0
-            && row.eligibility_veto == 0
-            && row.eligibility_counter <= row.eligibility_limit
-            && row.planes > 0 =>
-        {
+        0 if row.is_training() && row.eligible() && row.planes > 0 => {
             out.override_resolved = if row.base_override == 0 {
                 Some(false)
             } else {
@@ -159,12 +155,7 @@ pub fn capture(
                 }
             }
         }
-        Some(0)
-            if row.mission_mask & air_mission::TRAINING_MASK != 0
-                && row.eligibility_veto == 0
-                && row.eligibility_counter <= row.eligibility_limit
-                && row.planes > 0 =>
-        {
+        Some(0) if row.is_training() && row.eligible() && row.planes > 0 => {
             out.override_resolved = if row.base_override == 0 {
                 Some(false)
             } else {

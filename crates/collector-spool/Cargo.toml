@@ -88,6 +88,7 @@ replay-capture-spool = { workspace = true, features = ["journal"] }
 replay-files = { workspace = true, features = ["recording"] }
 replay-journal = { workspace = true, features = ["journal"] }
 replay-recording.workspace = true
+collector-air-records.workspace = true
 collector-capture.workspace = true
 collector-certificates.workspace = true
 collector-characters.workspace = true

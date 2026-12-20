@@ -1,8 +1,55 @@
 use engine_air_history::cair_region_combat_data::{Holder, Record, Side};
+use engine_native_air::cair_wing;
 use replay_data::rows::{
-    AirCombatDamage, AirCombatEquipment, AirCombatRecord, AirRegionCombatRow, Recorded,
+    AirCombatDamage, AirCombatEquipment, AirCombatRecord, AirRegionCombatRow, AirWingRaidReference,
+    AirWingRow, Recorded,
 };
 use std::sync::Arc;
+
+pub fn wing(
+    row: &cair_wing::Row,
+    attached_orders_group: Option<u64>,
+    name: Option<Vec<u8>>,
+) -> AirWingRow {
+    let fuel = row.fuel_inputs.unwrap_or_default();
+    AirWingRow {
+        exile_country: row.exile_country.into(),
+        id: row.id,
+        owner: row.owner,
+        country_override: row.country_override,
+        air_base: row.air_base,
+        base_override: row.base_override,
+        planes: row.planes,
+        acquired_manpower: row.acquired_manpower.into(),
+        mission_mask: row.mission_mask,
+        mission_region: row.mission_region,
+        base_range_raw: row.base_range_raw,
+        ace: row.ace,
+        mission_active: row.mission_active,
+        eligibility_veto: row.eligibility_veto,
+        eligibility_counter: row.eligibility_counter,
+        eligibility_limit: row.eligibility_limit,
+        attached_orders_group,
+        pool_ordinal: row.pool_ordinal,
+        name: Recorded::Value(name),
+        strategic_bombing_raw: row.strategic_bombing_raw.into(),
+        replacement_setting: row.replacement_setting.into(),
+        map_flags: row.map_flags.into(),
+        fuel_base_raw: fuel.base_fuel.into(),
+        fuel_current_type: fuel.current_type.into(),
+        fuel_effective_aircraft: fuel.effective_aircraft.into(),
+        fuel_context_mode: fuel.context_mode.map(u32::from).into(),
+        fuel_capacity_class: fuel.capacity_class.into(),
+        fuel_override_resolved: fuel.override_resolved.map(u32::from).into(),
+        pool_subunit: row.pool_subunit.into(),
+        raid_reference: Recorded::Value(row.raid_reference.map(|value| {
+            AirWingRaidReference {
+                raw: value.raw,
+                resolves: value.resolves,
+            }
+        })),
+    }
+}
 
 pub(crate) fn record(holder: &Holder, record: &Record, refused: impl Fn(u8)) -> AirCombatRecord {
     let damage = |channel| {
