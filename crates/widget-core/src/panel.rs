@@ -644,13 +644,13 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn clear_model(&mut self) -> Option<Valid<F::Model>> {
-        self.pressed = Presses::NONE;
-        self.rail_drag = None;
-        self.relight();
         self.fault = None;
         if self.model.is_none() && self.next.is_none() {
             return None;
         }
+        self.pressed = Presses::NONE;
+        self.rail_drag = None;
+        self.relight();
         let pending = match self.laid.take() {
             Some(Laid { inputs: Some(shown), .. }) => {
                 self.retire(Some(shown));
@@ -673,17 +673,14 @@ impl<F: Family> Panel<F> {
         if self.body != body {
             if !matches!(&body, Body::Blocked { ask, .. } if !ask.rows.is_empty()) && self.picker.take().is_some() {
                 self.scroll_due = None;
+                self.pressed = Presses::NONE;
                 self.rail_drag = None;
+                self.relight();
             }
             self.held_for = 0.0;
             self.body = body;
             self.dirty = true;
         }
-    }
-
-    pub fn set_back_pick(&mut self, pick: Option<crate::body::Pick>) {
-        self.dirty |= self.back_pick != pick;
-        self.back_pick = pick;
     }
 
     pub fn set_frame(&mut self, frame: FrameContent) {
@@ -1697,6 +1694,7 @@ impl<F: Family> Panel<F> {
 }
 
 pub trait PanelView {
+    fn set_back_pick(&mut self, pick: Option<crate::body::Pick>);
     fn frame(&self) -> &FrameContent;
     fn body(&self) -> &Body;
     fn plate(&self, room: crate::natural::Room) -> Option<crate::natural::Plate>;
@@ -1719,6 +1717,11 @@ pub trait PanelView {
 }
 
 impl<F: Family> PanelView for Panel<F> {
+    fn set_back_pick(&mut self, pick: Option<crate::body::Pick>) {
+        self.dirty |= self.back_pick != pick;
+        self.back_pick = pick;
+    }
+
     fn frame(&self) -> &FrameContent {
         &self.frame
     }

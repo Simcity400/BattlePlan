@@ -429,7 +429,6 @@ where
         let presentation = Presentation::default();
         let mut panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
         panel.set_names(placement.options.names());
-        panel.set_back_pick(placement.options.back_pick());
         let all_reads = placement.view.sides();
         let (starts, campaigns) = (placement.view.starts(), placement.view.campaigns());
         let mut start_sides = Vec::new();
@@ -1040,7 +1039,6 @@ where
     fn retune(&mut self, options: views::Options) {
         self.projection.retuned(self.placement.view, &options);
         self.panel.set_names(options.names());
-        self.panel.set_back_pick(options.back_pick());
         self.placement.options = options;
         self.sync_drill();
     }

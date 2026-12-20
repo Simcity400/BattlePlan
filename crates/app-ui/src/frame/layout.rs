@@ -838,6 +838,18 @@ fn deficit(items: &[Placed], c: &ChromeStyle) -> f32 {
     content_width(items, left) + joined + content_width(items, right) + clear.max(0.0) + c.bar_left_gap - items[row].rect.width()
 }
 
+fn centred_left(items: &[Placed], row: usize, pill: Rect) -> f32 {
+    let bar = items[row].parent.map_or(items[row].rect, |at| items[at].rect);
+    super::mid(bar.x0, bar.x1) - super::half(pill.width())
+}
+
+fn chips_crowd_pill(items: &[Placed], gap: f32) -> bool {
+    let Some(row) = region(items, 0, Region::BarRow) else { return false };
+    let Some(pill) = items.iter().find(|p| p.kind == Kind::Joined && p.parent == Some(row)) else { return false };
+    let Some(left) = region(items, 0, Region::BarLeft) else { return false };
+    items[left].rect.x0 + content_width(items, left) + gap > centred_left(items, row, pill.rect)
+}
+
 fn play_at(items: &[Placed], gap: f32) -> Option<Rect> {
     let mut items = items.to_vec();
     centre_joined(&mut items, gap);
@@ -880,10 +892,16 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         folded = list[list.len() - fold.tools..].to_vec();
         aircraft_folded = fold.aircraft;
     }
-    while deficit(&items, c) >= 1.0 {
-        if !fold.history && model.bar.history.is_some() {
+    loop {
+        let history = !fold.history && model.bar.history.is_some();
+        let country = !fold.country && model.bar.country.is_some();
+        let crowded = (history || country) && chips_crowd_pill(&items, c.bar_left_gap);
+        if !crowded && deficit(&items, c) < 1.0 {
+            break;
+        }
+        if history {
             fold.history = true;
-        } else if !fold.country && model.bar.country.is_some() {
+        } else if country {
             fold.country = true;
         } else if !fold.transport && !model.narrow && model.bar.transport.is_some() {
             fold.transport = true;
@@ -977,11 +995,10 @@ fn region(items: &[Placed], from: usize, region: Region) -> Option<usize> {
 
 fn centre_joined(items: &mut [Placed], gap: f32) {
     let Some(joined) = items.iter().position(|p| p.kind == Kind::Joined && p.zone == Zone::Bar) else { return };
-    let Some(play) = items.iter().position(|p| matches!(p.kind, Kind::Control(Ctl::Play, _))) else { return };
     let Some(row_at) = items[joined].parent.filter(|&row| items[row].kind == Kind::Region(Region::BarRow)) else { return };
     let row = items[row_at].rect;
-    let (j, p) = (items[joined].rect, items[play].rect);
-    let wanted = super::mid(row.x0, row.x1) - super::mid(p.x0, p.x1);
+    let j = items[joined].rect;
+    let wanted = centred_left(items, row_at, j) - j.x0;
     let shown: Vec<Rect> = items.iter().enumerate().filter(|(at, q)| *at != joined && !matches!(q.kind, Kind::Box | Kind::Region(_)) && ancestor(items, *at, row_at)).map(|(_, q)| q.rect).collect();
     let left_end = shown.iter().filter(|r| r.x1 <= j.x0).map(|r| r.x1).fold(row.x0, f32::max);
     let right_start = shown.iter().filter(|r| r.x0 >= j.x1).map(|r| r.x0).fold(row.x1, f32::min);

@@ -858,7 +858,7 @@ impl Decoded {
                             }
                         }
                         StaticIcon::TriggerDependent(icons) => {
-                            let fallback = icons.cases.iter().find(|case| case.trigger.is_none()).map(|case| case.key.clone());
+                            let fallback = icons.cases.iter().find(|case| case.trigger.as_ref().is_none_or(Vec::is_empty)).map(|case| case.key.clone());
                             Ok(FocusIcon::Scripted { fallback })
                         }
                         StaticIcon::Error(why) => Err(why.to_string()),

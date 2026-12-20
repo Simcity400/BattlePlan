@@ -2620,13 +2620,12 @@ fn playback_finishes_digit_and_row_fades_when_readings_accelerate_or_motion_is_r
 
 #[test]
 fn war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices() {
+    use dashboard_engine::{Content, Decision, Input, Page, Placement, hosted::{Sided, WindowSided}};
     use scene_marks::{Fades, Point, Role};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::body::{Action, Pick, Set};
     use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::panel::PanelView;
-    use widget_core::{Button, Clock, Ctx, Fixed, FrameContent, Intent, Mods, Nav, Panel, Step, Subject, Text, TextValue, Value};
-    use widget_table::TableFamily;
+    use widget_core::{Body, Button, Clock, Ctx, Fixed, Intent, Mods, Nav, Step, Text, TextValue, Value};
 
     app_shell::install();
     let view = catalogue::view("war-contribution", "sides").unwrap();
@@ -2687,32 +2686,57 @@ fn war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices() {
     let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
     let cx = Ctx::new(&tokens, &styles, &text, 1);
-    let subject = Subject { subject: "War Contribution".into(), things: "Wars".into(), loading_label: None, pinned: false };
-    let mut panel = Panel::<TableFamily>::new(FrameContent { title: subject.subject.clone(), ..Default::default() }, subject, (340.0, 232.0));
-    panel.set_body(choices.body());
-    let draw = |panel: &mut Panel<TableFamily>| {
-        panel.rebuild(&cx, Fades::NONE);
-        panel.pose(&cx, &Clock { reduced: true, ..Clock::still(0.0) });
+    dashboard_widgets::install();
+    let placement = |id| Placement { key: 0, view, options: options("AAA", Some(id)), rect: scene_marks::Rect::from_size(0.0, 0.0, 340.0, 232.0) };
+    let mut page = Page::new(vec![placement("41.0")], timeline::Span::new(0, 50).unwrap()).unwrap();
+    let content = Content::Table(state.into());
+    let draw = |page: &mut Page, hour| {
+        let decision = page.engine().decide(page.hosted(0).source(), true);
+        let host = page.hosted_mut(0);
+        for (at, side) in sides[..2].iter().enumerate() {
+            host.beside(at, Sided { side: side.clone(), hour: Some(hour), next: None, refused: None });
+        }
+        host.beside_window(2, WindowSided { side: views::WindowSide::Without("Unavailable".into()), hour: Some(hour), refused: None });
+        host.apply(Decision { body: Body::Picture, now: Some(content.clone()), hour, at: hour, playback: Some(hour), ..decision });
+        host.rebuild(&cx, Fades::NONE);
+        host.pose(&cx, Clock { reduced: true, ..Clock::still(0.0) }, Fades::NONE);
     };
+    let input = |page: &mut Page, event| page.hosted_mut(0).input(&cx, event).intents;
+    let key = |nav| Input::Key { nav, mods: Mods::default(), time_ms: 0 };
     let picked = |intents: Vec<Intent>, id: &str| {
         let [Intent::State(Action::Pick(Pick { option, set: Set::Choice(key), .. }))] = intents.as_slice() else { panic!("{intents:?}") };
         assert_eq!((&**option, &**key), ("war", id));
     };
-    draw(&mut panel);
-    let first = panel.semantics().into_iter().find(|n| n.name == "Northern War" && n.role == Role::Button).unwrap();
+    draw(&mut page, 42);
+    let nodes = |page: &Page| page.hosted(0).view().semantics();
+    let first = nodes(&page).into_iter().find(|n| n.name == "Northern War" && n.role == Role::Button)
+        .unwrap_or_else(|| panic!("expected a war picker, got {:?}", page.hosted(0).view().body()));
     let at = first.bounds.centre();
-    assert!(panel.wheels(at));
-    panel.press(&cx, at, Button::Primary);
-    picked(panel.release(&cx, at, Button::Primary), "1.0");
-    panel.wheel(&cx, at, Point::default(), Step::Notches(1));
-    draw(&mut panel);
-    assert!(!panel.semantics().iter().any(|n| n.key == first.key));
-    panel.key(&cx, Nav::End, Mods::default(), 0);
-    draw(&mut panel);
-    let last = panel.semantics().into_iter().find(|n| n.name == "AAA 2 vs. BBB 2").unwrap();
+    input(&mut page, Input::Press(at, Button::Primary));
+    draw(&mut page, 43);
+    picked(input(&mut page, Input::Release(at, Button::Primary)), "1.0");
+    let rail = Point::new(first.bounds.x1 + styles.frame.rail_gap + styles.frame.rail_width * 0.5, first.bounds.y0 + 2.0);
+    input(&mut page, Input::Press(rail, Button::Primary));
+    draw(&mut page, 44);
+    input(&mut page, Input::Release(Point::new(rail.x, rail.y + first.bounds.height()), Button::Primary));
+    draw(&mut page, 44);
+    assert!(!nodes(&page).iter().any(|n| n.key == first.key));
+    input(&mut page, key(Nav::Home));
+    draw(&mut page, 44);
+    assert!(nodes(&page).iter().any(|n| n.key == first.key));
+    input(&mut page, Input::Wheel { at, delta: Point::default(), step: Step::Notches(1) });
+    draw(&mut page, 44);
+    assert!(!nodes(&page).iter().any(|n| n.key == first.key));
+    input(&mut page, key(Nav::End));
+    draw(&mut page, 44);
+    let last = nodes(&page).into_iter().find(|n| n.name == "AAA 2 vs. BBB 2").unwrap();
     assert_eq!(last.bounds.height(), first.bounds.height());
-    picked(panel.activate(&cx, last.key), "2.0");
-    picked(panel.key(&cx, Nav::Activate, Mods::default(), 1), "2.0");
+    picked(page.hosted_mut(0).activate(&cx, last.key), "2.0");
+    picked(input(&mut page, key(Nav::Activate)), "2.0");
+    page.arrange(vec![placement("2.0")]).unwrap();
+    draw(&mut page, 44);
+    assert_eq!(page.hosted(0).view().body(), &Body::Picture);
+    picked(input(&mut page, key(Nav::Escape)), "41.0");
 }
 
 #[test]
