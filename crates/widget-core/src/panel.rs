@@ -246,7 +246,7 @@ impl<F: Family> Measure<F> {
         let seen = F::in_view(model, &self.state, &layout).map(|seen| parted(seen, counted.as_ref(), &header)).filter(|seen| frame::foot_height(&foot_content(&self.frame, seen, share, true, cx), cx) == measured);
         let content = seen.as_ref().map_or(content, |seen| foot_content(&self.frame, seen, share, true, cx));
         if !F::empty(model, &layout) {
-            frame::foot(&mut out, &content, full, None, cx);
+            frame::foot(&mut out, &content, full, F::body_total(&layout), None, cx);
         }
     }
 }
@@ -509,6 +509,8 @@ impl<F: Family> Panel<F> {
             self.natural = self.natural.map(|n| n.at(zoom / self.zoom));
             self.base = self.base.map(|n| n.at(zoom / self.zoom));
             self.zoom = zoom;
+            self.resized = true;
+            self.grow_held = None;
             self.relaid();
             self.dirty = true;
         }
@@ -598,15 +600,15 @@ impl<F: Family> Panel<F> {
             None => return false,
             Some(natural) => {
                 let measured = natural.at(1.0 / self.grow);
-                let tall = |h: f32| !natural.grows && !natural.scrolls && h > content.height() + 1.0 && measured.height.is_some_and(|b| b <= content.height());
+                let tall = |h: f32| !natural.grows && h > content.height() + 1.0 && measured.height.is_some_and(|b| b <= content.height());
                 let over = natural.width.is_some_and(|w| w > content.width() + 1.0) || natural.height.is_some_and(tall);
                 let base = if over { measured } else { self.base.unwrap_or(measured) };
-                let grow = crate::natural::Grow::of(&cx.styles.frame);
-                let wanted = grow.by(base, (content.width(), content.height()));
+                let area = (content.width(), content.height());
+                let wanted = crate::natural::Grow::of(&cx.styles.frame, area).by(base, area);
                 let step = cx.styles.frame.grow_step_ratio;
                 let held = self.grow_held.filter(|(at, _)| *at == content).map(|(_, most)| most);
                 let rebased = std::mem::take(&mut self.rebased) && wanted + step + f32::midpoint(step, 0.0) < self.grow;
-                if wanted < self.grow && (over || rebased) {
+                if wanted < self.grow && (over || rebased || self.resized) {
                     if over {
                         self.grow_held = Some((content, wanted));
                     }
@@ -623,6 +625,7 @@ impl<F: Family> Panel<F> {
         }
         self.natural = self.natural.map(|n| n.at(grow / self.grow));
         self.regrown = true;
+        self.resized = true;
         self.grow = grow;
         self.grow_type = grow.min(cx.styles.frame.grow_type_ratio.max(1.0));
         self.relaid();
@@ -806,6 +809,16 @@ impl<F: Family> Panel<F> {
         } else {
             self.env = Some(env);
         }
+        if self.expanded() && self.laid.as_ref().is_some_and(|l| F::changed_level(&l.state, &self.state)) {
+            self.grow_held = None;
+            self.base = None;
+            self.natural = None;
+            self.grow = 1.0;
+            self.grow_type = 1.0;
+            self.regrown = false;
+            self.rebased = false;
+            self.relaid();
+        }
         self.ensure_zoom(cx);
         self.out.begin();
         self.out.b.bind(&self.scene);
@@ -871,6 +884,12 @@ impl<F: Family> Panel<F> {
             }
             presented
         };
+        let fl = self.frame_layout.as_mut().expect("frame layout");
+        let back = fl.back.and_then(|_| laid.as_ref().and_then(F::body_back)).map(|b| b.fitted(cx));
+        if fl.body_back != back {
+            fl.body_back = back;
+            self.frame_stamp = Stamp::fresh();
+        }
         let fl = self.frame_layout.as_ref().expect("frame layout");
         let (hover, keyed, lit, reduced) = (self.lifted(), self.keyed, self.lit(), self.reduced);
         self.out.group(Key::of("frame"), self.frame_stamp, |out| {
@@ -894,10 +913,11 @@ impl<F: Family> Panel<F> {
         if (on_title || foot_h > 0.0) && !empty {
             let content = foot_content(&presented, &self.foot, share.as_deref(), shows, cx);
             let under = self.under_content(full, body, foot_h);
-            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(under), hover, on_title.then_some(self.frame_stamp)));
+            let body_total = laid.as_ref().and_then(F::body_total);
+            let stamp = crate::paint::drawn_stamp((content, crate::paint::rect_bits(under), body_total.map(crate::paint::rect_bits), hover, on_title.then_some(self.frame_stamp)));
             let mut drawn = None;
             self.out.group(Key::of("crumbs"), stamp, |out| {
-                drawn = Some(if on_title { frame::foot_on_title(out, &content, fl, cx) } else { frame::foot(out, &content, under, hover, cx).1 });
+                drawn = Some(if on_title { frame::foot_on_title(out, &content, fl, cx) } else { frame::foot(out, &content, under, body_total, hover, cx).1 });
             });
             if let Some(placed) = drawn {
                 self.placed = placed;
@@ -1032,7 +1052,8 @@ impl<F: Family> Panel<F> {
     }
 
     pub fn pose(&mut self, cx: &Ctx<'_>, clock: &Clock) -> bool {
-        let clock = &Clock { reset: clock.reset || std::mem::take(&mut self.resized), ..*clock };
+        let resized = std::mem::take(&mut self.resized) && !self.pose.changes_level(self.out.picture());
+        let clock = &Clock { reset: clock.reset || resized, ..*clock };
         let before = self.held(cx);
         self.held_for = if matches!(self.body, Body::Held { .. }) { self.held_for + clock.dt } else { 0.0 };
         self.playing = clock.playing;
@@ -1207,7 +1228,11 @@ impl<F: Family> Panel<F> {
         if let Some(control @ (FrameControl::Back | FrameControl::Title)) = self.hover
             && let Some(d) = self.drill()
         {
-            let anchor = self.frame_layout.as_ref().and_then(|l| if control == FrameControl::Back { l.back } else { l.title.as_ref().map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0)) })?;
+            let anchor = self.frame_layout.as_ref().and_then(|l| if control == FrameControl::Back {
+                l.back_rect().filter(|r| l.body_back.is_none() || r.width() <= r.height())
+            } else {
+                l.title.as_ref().map(|(x, t)| Rect::new(*x, 0.0, x + t.width, l.body.y0))
+            })?;
             let title = if control == FrameControl::Back { d.back(&self.frame.title) } else { d.path(&self.frame.title) };
             return Some(Tooltip::new(title, None, Vec::new(), anchor));
         }
@@ -1659,6 +1684,7 @@ impl<F: Family> PanelView for Panel<F> {
         if self.plate != plate {
             F::expanded(&mut self.state, self.frame.expand == Some(crate::Expand::Restore) || plate.is_some());
             self.plate = plate;
+            self.resized = true;
             self.dirty = true;
         }
     }
@@ -1752,7 +1778,7 @@ impl<F: Family> PanelView for Panel<F> {
 
 fn key_stops(l: &FrameLayout) -> Vec<KeyStop> {
     let placed = l.measure.iter().chain(&l.controls).map(|placed| (placed.rect.x0, placed.control));
-    let mut controls: Vec<(f32, FrameControl)> = l.back.map(|rect| (rect.x0, FrameControl::Back)).into_iter().chain(placed).filter(|(_, control)| KEYED.contains(control)).collect();
+    let mut controls: Vec<(f32, FrameControl)> = l.back_rect().map(|rect| (rect.x0, FrameControl::Back)).into_iter().chain(placed).filter(|(_, control)| KEYED.contains(control)).collect();
     controls.sort_by(|a, b| a.0.total_cmp(&b.0));
     std::iter::once(KeyStop::Panel).chain(controls.into_iter().map(|(_, control)| KeyStop::Control(control))).collect()
 }

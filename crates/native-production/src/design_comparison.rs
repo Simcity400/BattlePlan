@@ -116,7 +116,7 @@ fn comparison(options: &Options, stats: &State, _: &Population, beside: &Beside<
         (Some(index), Some(row)) => row.value(index, &stat.key),
         _ => Value::NotRecorded(reason(NOT_READ)),
     };
-    compare::build(&Sheet { hour, option: DESIGNS_OPTION.name, noun: ("Design", "Designs"), choose: CHOOSE, items, stats: rows, shows: Shows::NonZero, value: &value })
+    compare::build(&Sheet { hour, option: DESIGNS_OPTION.name, noun: ("Design", "Designs"), choose: CHOOSE, items, stats: rows, presentation: compare::Presentation::Bars, shows: Shows::NonZero, value: &value })
 }
 
 pub static DEFAULT: View = View {

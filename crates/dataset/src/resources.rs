@@ -45,6 +45,18 @@ impl ResolvedResource {
     }
 }
 
+pub fn column_art(key: &str, prefix: &str) -> Option<Art> {
+    let suffix = key.strip_prefix(prefix)?;
+    if suffix.is_empty() || suffix.starts_with("resource:") {
+        return None;
+    }
+    let (token, ordinal) = match suffix.rsplit_once('#') {
+        Some((token, number)) => (token, number.parse().ok()?),
+        None => (suffix, 1),
+    };
+    Some(art::resource(token, ordinal, token))
+}
+
 pub fn unresolved_resource(id: u32, why: &str) -> ResolvedResource {
     ResolvedResource { id, token: None, ordinal: 1, name: TextValue::NotRecorded(reason(why)) }
 }

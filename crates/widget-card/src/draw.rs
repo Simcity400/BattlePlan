@@ -357,29 +357,31 @@ pub fn battles_width(line: &TextValue, cx: &Ctx<'_>) -> f32 {
     (words + st.battle_gap * parts.len().saturating_sub(1) as f32).ceil()
 }
 
-pub fn hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, cx: &Ctx<'_>) -> HeroDrawn {
+pub fn hero(facts: &HeroFacts<'_>, rect: Rect, size: Size, expanded: bool, cx: &Ctx<'_>) -> HeroDrawn {
     match facts.look {
         HeroLook::Figure => figure_hero(facts, rect, cx),
-        HeroLook::Reading(icon) => reading_hero(facts, icon, rect, cx),
+        HeroLook::Reading(icon) => reading_hero(facts, icon, rect, expanded, cx),
         HeroLook::Skill => skill_hero(facts, rect, size, cx),
         HeroLook::Badge => badge_hero(facts, rect, cx),
     }
 }
 
-fn reading_hero(facts: &HeroFacts<'_>, icon: Icon, rect: Rect, cx: &Ctx<'_>) -> HeroDrawn {
+fn reading_hero(facts: &HeroFacts<'_>, icon: Icon, rect: Rect, expanded: bool, cx: &Ctx<'_>) -> HeroDrawn {
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let value = facts.value.text();
     let label_h = cx.ty(st.label_font).line_height;
     let slot = Rect::new(rect.x0, rect.y0 + label_h, rect.x1, rect.y1 - st.gap);
-    let _ = pen.figure(slot, value, (cx.styles.table.figure_font, cx.ink(st.hero_ink)), Field::Value, false);
+    let font = if expanded { st.lead_figure_font } else { cx.styles.table.figure_font };
+    let _ = pen.figure(slot, value, (font, cx.ink(st.hero_ink)), Field::Value, false);
     let cy = rect.y0 + f32::midpoint(label_h, 0.0);
     let size = st.chevron_size;
     let mut x = rect.x0;
     let room = rect.width() - st.gap;
     if room >= size + st.gap + cx.text.width(facts.label, &cx.ty(st.label_font)) {
         let rect = Rect::from_size(x, (cy - f32::midpoint(size, 0.0)).round(), size, size);
-        pen.marks.push(Mark::Icon { rect, icon, ink: cx.ink(st.label_ink) });
+        let ink = if expanded && icon == Icon::Play { st.running_mark } else { st.label_ink };
+        pen.marks.push(Mark::Icon { rect, icon, ink: cx.ink(ink) });
         x = rect.x1 + st.gap;
     }
     let label = cx.fit_whole(facts.label, st.label_font, (rect.x1 - x - st.gap).max(0.0));
@@ -581,7 +583,7 @@ fn lead(i: &mut ItemFacts<'_>, later: Option<&crate::meter::Facts<'_>>, (spec, m
     let st = &cx.styles.card;
     let mut pen = Pen { cx, marks: Vec::new(), said: widget_core::tooltip::Seen::new() };
     let mut names = Vec::new();
-    let art = if geo.size == Size::Tiny { st.lead_art_tiny } else { st.lead_art };
+    let art = crate::layout::lead_art(geo, i.art.is_some(), cx);
     let band = lead_bar(geo, cx);
     let bar = st.lead_bar_gap + band;
     let block_h = slot.height - st.lead_pad_top - st.lead_pad_bottom - bar;

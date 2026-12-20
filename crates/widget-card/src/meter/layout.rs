@@ -168,7 +168,7 @@ struct Prior<'a> {
 pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Meters>>) -> MeterLayout {
     let st = &cx.styles.meter;
     let t = &model.rows;
-    let folding = previous.as_ref().is_some_and(|p| p.state.folded != state.folded);
+    let folding = previous.as_ref().is_some_and(|p| p.state.folds() != state.folds());
     let prior = previous
         .filter(|p| p.body == body && p.model.spec == model.spec && p.model.rows.columns() == t.columns())
         .map(|p| Prior { model: p.model, next: p.next, cols: p.layout.cols, columns: p.layout.columns, rows: p.layout.visible });
@@ -177,7 +177,7 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
     let spec = &model.spec.0;
     let lane = Rect::new(body.x0, body.y0, body.x1.min(body.x0 + st.pad_x + cx.styles.card.row_max_width + st.pad_x), body.y1);
     let width = lane.width();
-    let base = Columns { open: state.every, ..Columns::fit(presence, Widths::default(), width, spec, cx) };
+    let base = Columns { open: state.expanded(), ..Columns::fit(presence, Widths::default(), width, spec, cx) };
     let x0 = (lane.x0 + st.pad_x).min(lane.x1);
     let x1 = (lane.x1 - st.pad_x).max(x0);
     let look = ChipLook::at(x1 - x0, cx);
@@ -188,7 +188,7 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
     let mut chips: Vec<Option<ChipSpot>> = if cols.chip.is_some() { vec![None; t.len()] } else { Vec::new() };
     let mut line: Option<(usize, f32, f32)> = None;
     let mut y = 0.0;
-    let collapsed = |key: &RowKey| !state.every && (state.is_folded(key) != spec.collapsed.contains(key));
+    let collapsed = |key: &RowKey| state.is_folded(key) != (!state.expanded() && spec.collapsed.contains(key));
     let mut folded = false;
     for i in 0..t.len() {
         if is_heading(t, &cols, i) {
@@ -231,7 +231,6 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
         chips[last].as_mut().expect("a placed chip").last = true;
     }
     let extent = y;
-    let natural = widget_core::natural::Natural::size(st.pad_x + cx.styles.card.row_max_width + st.pad_x, extent + st.pad_top + st.pad_bottom);
     let rows_top = body.y0 + st.pad_top;
     let viewport = (body.height() - st.pad_top - st.pad_bottom).max(0.0);
     let frame = &cx.styles.frame;
@@ -246,7 +245,7 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
 
     let next_rows = next.map(|n| (n, if n.rows.columns() == t.columns() { cols.clone() } else { Cols::of(&n.rows) }));
     let mut all: Vec<Option<Facts<'_>>> = (0..t.len()).map(|i| (!is_heading(t, &cols, i)).then(|| compose(t, &cols, spec, i))).collect();
-    if !state.every {
+    if !state.expanded() {
         for item in all.iter_mut().flatten() {
             if item.pair.is_some() {
                 item.short_note = None;
@@ -257,8 +256,20 @@ pub fn layout(model: &MeterModel, next: Option<&MeterModel>, state: &MeterState,
         }
     }
     let facts = &all[first..last];
-    let plain = || facts.iter().flatten().filter(|f| f.chip.is_none());
-    let mut columns = Columns { open: state.every, ..Columns::fit(presence, Widths::of(plain(), cx), width, spec, cx) };
+    let simple = state.expanded() && !presence.pair && chips.iter().all(Option::is_none);
+    let measured = if simple { &all[..] } else { facts };
+    let widths = Widths::of(measured.iter().flatten().filter(|f| f.chip.is_none()), cx);
+    let mut columns = Columns { open: state.expanded(), ..Columns::fit(presence, widths, width, spec, cx) };
+    let card = &cx.styles.card;
+    let natural_width = if simple {
+        let media = if presence.media { columns.media.0 + st.media_gap } else { 0.0 };
+        let note = if presence.note { st.note_width + st.note_gap } else { 0.0 };
+        let labels = media + widths.name.max(widths.sub).ceil() + st.name_gap + st.figure_gap + columns.figure + note;
+        (labels + cx.styles.frame.named_plot_least).max(card.two_column_min).min(card.row_max_width)
+    } else {
+        card.row_max_width
+    };
+    let natural = widget_core::natural::Natural::size(st.pad_x + natural_width + st.pad_x, extent + st.pad_top + st.pad_bottom);
     let note = columns.note;
     let too_wide = |f: &Facts<'_>| crate::meter::row::note_too_wide(f, note, cx);
     let held = prior.as_ref().is_some_and(|p| p.columns.short && p.columns.note == note);

@@ -246,13 +246,23 @@ impl LegendEntry {
 
 pub use crate::legend_toggle::{FEWER, MORE, more_label};
 
+fn legend_art<'a>(e: &'a LegendEntry, cx: &Ctx<'_>) -> Option<(&'a crate::Art, f32, f32)> {
+    let art = e.art.as_ref()?;
+    let st = &cx.styles.table;
+    if art.is_flag() {
+        return e.flag_name.is_some().then_some((art, st.flag_w, st.flag_h));
+    }
+    let edge = st.icon_size.min(cx.styles.legend.row_height);
+    (!crate::art::missing(art, cx)).then_some((art, edge, edge))
+}
+
 fn swatch_room(e: &LegendEntry, cx: &Ctx<'_>) -> f32 {
     let l = &cx.styles.legend;
     if e.pattern == Pattern::Words {
         return 0.0;
     }
-    let flag = if e.flag_name.is_some() { cx.styles.table.flag_w + l.swatch_gap } else { 0.0 };
-    l.swatch + l.swatch_gap + flag
+    let media = legend_art(e, cx).map_or(0.0, |(_, width, _)| width + l.swatch_gap);
+    l.swatch + l.swatch_gap + media
 }
 
 fn entry_width(e: &LegendEntry, font: &scene_style::TypeStyle, cx: &Ctx<'_>) -> f32 {
@@ -265,7 +275,11 @@ fn more_entry(count: usize) -> LegendEntry {
 }
 
 pub fn legend_row(name: impl Into<String>, swatch: Option<Swatch>, art: Option<crate::Art>) -> crate::TipRow {
-    crate::TipRow { swatch, art, ..crate::TipRow::new(name, crate::TipValue::Text(String::new())) }
+    let row = crate::TipRow { swatch, ..crate::TipRow::new(name, crate::TipValue::Text(String::new())) };
+    match art {
+        Some(art) if art.is_flag() => row.art(Some(art)),
+        icon => row.label_icon(icon.as_ref()),
+    }
 }
 
 pub fn legend_more(count: usize, rows: impl Iterator<Item = crate::TipRow>, named: usize, cx: &Ctx<'_>) -> LegendEntry {
@@ -325,9 +339,6 @@ pub fn legend_room(lines: usize, at: LegendAt, cx: &Ctx<'_>) -> usize {
 pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, named }: Fold, most: Option<usize>, note: Option<&str>, at: LegendAt, cx: &Ctx<'_>) -> Vec<LegendEntry> {
     let mut entries: Vec<LegendEntry> = entries.into_iter().filter(|e| e.hidden || e.size != Some(0.0)).collect();
     let font = cx.ty(cx.styles.legend.font);
-    for entry in &mut entries {
-        entry.clipped = entry_width(entry, &font, cx) > width;
-    }
     let lines = lines.max(1);
     let n = entries.len();
     let rows = |e: &[LegendEntry]| legend_rows_at(e, width, note, at, cx);
@@ -335,6 +346,15 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
     let capped = most.is_some_and(|most| n > most + 1);
     if n == 0 {
         return entries;
+    }
+    let room = if open { lines } else { legend_room(lines, at, cx) };
+    let has_icon = |entry: &LegendEntry| entry.art.as_ref().is_some_and(|art| !art.is_flag());
+    let crowded = entries.iter().any(has_icon) && !fits(&entries, room);
+    for entry in &mut entries {
+        if has_icon(entry) && (crowded || entry_width(entry, &font, cx) > width) {
+            entry.art = None;
+        }
+        entry.clipped = entry_width(entry, &font, cx) > width;
     }
     let mut rank: Vec<usize> = (0..n).collect();
     let priority = |e: &LegendEntry| match e.size {
@@ -351,7 +371,7 @@ pub fn legend_fold(entries: Vec<LegendEntry>, width: f32, Fold { lines, open, na
     };
     let all_rows = rows(&entries);
     let whole = all_rows.len();
-    let shown = if !capped && whole <= if open { lines } else { legend_room(lines, at, cx) } {
+    let shown = if !capped && whole <= room {
         let lone = n >= cx.styles.legend.fold_single_min_count as usize && at != LegendAt::Side && whole > 1 && all_rows.last().is_some_and(|last| last.len() == 1);
         if !lone || !fits(&with_more(n - 1), whole - 1) {
             return entries;
@@ -522,10 +542,14 @@ pub fn legend_at<T: Hash + Clone>(out: &mut Out<T>, key: Key, rect: Rect, entrie
                 continue;
             }
             draw_swatch(&mut out.b, k, sw, e.sample(cx), radius, cx);
-            if e.flag_name.is_some() && let Some(art) = &e.art {
-                let st = &cx.styles.table;
-                let flag = Rect::from_size(sw.x1 + l.swatch_gap, (top + f32::midpoint(row_h, -st.flag_h)).round(), st.flag_w, st.flag_h);
-                crate::art::flag(out, k.child("flag"), flag, art, cx);
+            if let Some((art, w, h)) = legend_art(e, cx) {
+                let slot = Rect::from_size(sw.x1 + l.swatch_gap, (top + f32::midpoint(row_h, -h)).round(), w, h);
+                if art.is_flag() {
+                    crate::art::flag(out, k.child("flag"), slot, art, cx);
+                } else {
+                    let opacity = if e.hidden { cx.styles.time_chart.dim_opacity } else { 1.0 };
+                    crate::art::trimmed_icon(out, k.child("icon"), slot, art, opacity, cx);
+                }
             }
             let tx = x + swatch_room(e, cx);
             x = match cx.fit_words(&e.label, l.font, (rect.x1 - tx).max(0.0)) {

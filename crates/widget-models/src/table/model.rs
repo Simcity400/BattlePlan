@@ -131,6 +131,7 @@ pub struct Look {
     pub width: Width,
     pub grow: bool,
     pub names: bool,
+    pub trim_art: bool,
     pub icon: Option<Art>,
     pub missing: Option<Reason>,
     pub partial: Option<Reason>,
@@ -169,6 +170,7 @@ impl Look {
             width: Width::Auto,
             grow: kind.grows(),
             names: matches!(kind, Kind::Who | Kind::Flags),
+            trim_art: false,
             icon: None,
             missing: None,
             partial: None,
@@ -867,9 +869,12 @@ impl TableCell {
         }
     }
 
-    pub fn matches(&self, kind: Kind) -> bool {
+    pub fn matches(&self, look: &Look) -> bool {
+        if look.kind == Kind::Figure && look.subject.is_some() && matches!(self, TableCell::Text(_, None)) {
+            return true;
+        }
         matches!(
-            (self, kind),
+            (self, look.kind),
             (TableCell::Blank, _)
                 | (TableCell::Figure(_), Kind::Figure | Kind::OutOf | Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded | Kind::Skill)
                 | (TableCell::Text(..), Kind::Text)

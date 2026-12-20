@@ -23,6 +23,17 @@ pub fn share_text(share: f64) -> String {
     widget_data::format::format_part_share(share)
 }
 
+pub fn share_caption(figure: &str, parent: Option<&str>) -> String {
+    format!("{figure} of {}", parent.unwrap_or("total"))
+}
+
+pub fn quantity_caption(count: &str, label: &str, per_unit: Option<&str>) -> String {
+    match per_unit {
+        Some(cost) => format!("{count} {label} \u{b7} {cost} each"),
+        None => format!("{count} {label}"),
+    }
+}
+
 pub fn ratio(value: &Value, total: &Value, unit: Option<&str>) -> Option<String> {
     if total.is_below_zero() {
         return None;

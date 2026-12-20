@@ -91,7 +91,14 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         return l;
     }
     let details = layout::details_of(c);
-    let mut top = content.y0;
+    let has_bar = !c.level.parts.is_empty();
+    let cols = layout::columns(c.size, c.form);
+    let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
+    let centred = c.state.every && has_bar && details.is_empty() && c.level.skipped.is_empty();
+    let bar_h = if centred { st.bar_height.max(st.row_height) } else { st.bar_height };
+    let bar_room = bar_h + st.bar_gap + bracket_room(c);
+    let spare = (content.height() - list_nat_h - bar_room).max(0.0);
+    let mut top = content.y0 + if centred { f32::midpoint(spare, 0.0).floor() } else { 0.0 };
     if c.state.path.is_empty() && let Some(&row) = c.level.skipped.first() {
         let context = crate::breakdown::level::plain_name(&c.model.rows, row);
         if context != "All" && !context.is_empty() {
@@ -108,12 +115,11 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
             }
         }
     }
-    let has_bar = !c.level.parts.is_empty();
-    let cols = layout::columns(c.size, c.form);
-    let (list_nat_w, list_nat_h) = if has_bar { layout::list_natural(c, &cols) } else { (0.0, 0.0) };
-    let group = Rect::new(content.x0, content.y0, content.x0 + content.width().min(st.list_max_width), content.y1);
+    let width = content.width().min(st.list_max_width);
+    let left = content.x0 + f32::midpoint(content.width(), -width).round();
+    let group = Rect::from_size(left, content.y0, width, content.height());
     if has_bar {
-        let bar_rect = Rect::new(group.x0, top, group.x1, top + st.bar_height);
+        let bar_rect = Rect::new(group.x0, top, group.x1, top + bar_h);
         bar(c, bar_rect, &mut marks, &mut anchors);
         top = bar_rect.y1 + st.bar_gap + bracket_room(c);
     }
@@ -121,7 +127,12 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     let spare = (content.y1 - top - list_nat_h).max(0.0);
     let detail_h = if has_bar { detail_h.max(crate::breakdown::detail::wanted(c, &details, content.width()).min(spare)) } else { detail_h };
     if has_bar {
-        l.natural = widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + crate::breakdown::detail::wanted(c, &details, content.width()) + body.height() - content.height());
+        let outside = body.height() - content.height();
+        l.natural = if centred {
+            widget_core::natural::Natural::wide(list_nat_w.max(cx.styles.frame.tile_width)).every(Some(bar_room + list_nat_h + outside))
+        } else {
+            widget_core::natural::Natural::size(list_nat_w.max(layout::wide_floor(cx)), top - body.y0 + list_nat_h + crate::breakdown::detail::wanted(c, &details, content.width()) + outside)
+        };
     }
     let list_rect = Rect::new(group.x0, top, group.x1, (content.y1 - detail_h).max(top));
     if !details.is_empty() {

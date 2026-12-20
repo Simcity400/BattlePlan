@@ -258,15 +258,23 @@ fn least_name<'m>(model: &'m TableModel, column: usize, placed: &[usize], word: 
     (lead + widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
-pub(crate) fn subject_want(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+pub(crate) fn subject_widths(label: &str, subject: &crate::model::Subject, cx: &Ctx<'_>) -> (f32, f32) {
     let st = &cx.styles.table;
-    let Some(subject) = &model.look(column).subject else { return 0.0 };
-    let name = cx.text.width(&model.columns()[column].label, &cx.ty(st.subject_name_font));
+    let name = cx.text.width(label, &cx.ty(st.subject_name_font));
     let mark = subject.mark.as_ref().map_or(0.0, |m| cx.text.width(m, &cx.ty(st.subject_mark_font)) + st.flag_gap);
     let flag = subject.flag.as_ref().map_or(0.0, |_| st.flag_w);
     let sub = subject.sub.as_ref().map_or(0.0, |s| cx.text.width(s, &cx.ty(st.subject_sub_font)));
     let line = mark + flag + f32::midpoint(st.flag_gap, 0.0) + sub;
-    (name.max(line).max(st.subject_art_w) + st.cell_pad_x + st.cell_pad_x).ceil()
+    (name, line)
+}
+
+fn subject_want(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let Some(subject) = &model.look(column).subject else { return 0.0 };
+    let (name, line) = subject_widths(&model.columns()[column].label, subject, cx);
+    let details = (0..model.rows.len()).any(|r| matches!(model.rows.cell(r, column), TableCell::Text(..)));
+    let content = if details { st.text_max_width } else { st.subject_art_w };
+    (name.max(line).max(content) + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
 fn whole_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
@@ -278,6 +286,16 @@ fn whole_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
     let label_w = cx.text.width(&crate::layout::head_unit(label, look.unit.as_deref()).map_or_else(|| label.to_string(), |unit| format!("{label} ({unit})")), &cx.ty(st.head_font));
     let arrow = if (look.sortable && look.kind.sortable()) || crate::order::sortable(model.spec(), column) { st.sort_arrow_width } else { 0.0 };
     label_w + arrow + st.cell_pad_x + st.cell_pad_x
+}
+
+fn icon_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
+    let width = whole_head(model, column, cx);
+    let look = model.look(column);
+    if width > 0.0 && look.kind == Kind::Figure && look.icon.is_some() {
+        width + cx.styles.table.icon_size + cx.styles.table.icon_gap
+    } else {
+        width
+    }
 }
 
 fn whole_names_width(model: &TableModel, column: usize, placed: &[usize], named: bool, lanes: f32, cx: &Ctx<'_>) -> f32 {
@@ -420,6 +438,7 @@ fn fitted_form(model: &TableModel, column: usize, placed: &[usize], (room, compa
     let figure = cx.ty(if sorted { TypeRole::FigureStrong } else { st.figure_font });
     let items: Vec<(usize, widget_core::format::Formatted, Option<widget_core::Value>)> = placed
         .iter()
+        .filter(|&&row| !matches!(model.rows.cell(row, column), TableCell::Text(..)))
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| (row, item.text().clone(), item.value().cloned())))
         .collect();
     let widest = |form: &Shared| items.iter().map(|(row, text, value)| cx.text.width(&drawn(model, (*row, column), text, value.as_ref(), form), &figure)).fold(0.0, f32::max);
@@ -465,6 +484,7 @@ fn figure_slot(model: &TableModel, column: usize, placed: &[usize], form: &Share
     let figure = cx.ty(if sorted { TypeRole::FigureStrong } else { cx.styles.table.figure_font });
     placed
         .iter()
+        .filter(|&&row| !matches!(model.rows.cell(row, column), TableCell::Text(..)))
         .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&drawn(model, (row, column), item.text(), item.value(), form), &figure)))
         .fold(0.0, f32::max)
         .ceil()
@@ -498,12 +518,7 @@ fn widest_note(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>
 
 fn widest_placed(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let figure = cx.ty(st.figure_font);
-    let form = whole_form(model, column);
-    let widest = placed
-        .iter()
-        .filter_map(|&row| crate::facts::compose(model, row, column, None).item(crate::facts::Field::Value).map(|item| cx.text.width(&drawn(model, (row, column), item.text(), item.value(), &form), &figure)))
-        .fold(0.0, f32::max);
+    let widest = figure_slot(model, column, placed, &whole_form(model, column), false, cx);
     (widest + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
@@ -602,7 +617,11 @@ fn natural_with(model: &TableModel, column: usize, sorted: Option<usize>, named:
     let col = &model.columns()[column];
     let pad2 = st.cell_pad_x + st.cell_pad_x;
     let figure = cx.ty(st.figure_font);
-    let head = if measure == Measure::Least { least_head(model, column, sorted, cx) } else { whole_head(model, column, cx) };
+    let head = match measure {
+        Measure::Least => least_head(model, column, sorted, cx),
+        Measure::AtRest => icon_head(model, column, cx),
+        Measure::Drawn => whole_head(model, column, cx),
+    };
     let widest = |fallback: &str| -> f32 {
         if look.widest.is_empty() {
             cx.text.width(fallback, &figure)
@@ -975,7 +994,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             let flag = subject.flag.as_ref().map_or(0.0, |_| st.flag_w);
             let value = widest_placed(model, c, placed, cx);
             let least = value.max(st.subject_art_w).max((mark + flag + pad2).ceil());
-            let bar = value + st.bar_gap + st.track_min_width + widest_note(model, c, placed, cx);
+            let track = if model.look(c).bars { st.track_min_width } else { 0.0 };
+            let bar = value + st.bar_gap + track + widest_note(model, c, placed, cx);
             (Some(least), Some(least.max(bar)))
         }).unzip();
         let over = total(&shown) - width;
@@ -1211,11 +1231,12 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     }
     if let [(name, _), (number, _)] = sized.as_slice()
         && matches!(model.look(*name).kind, Kind::Who | Kind::Text)
+        && model.look(*number).subject.is_none()
         && (model.look(*number).kind == Kind::TwoWay || (model.look(*number).kind == Kind::Figure && (!model.look(*number).bars || total(&sized) > width || treed(model, placed))))
         && !flags_only.contains(name) && set(*name).is_none() && set(*number).is_none()
     {
         let value = figure_slot(model, *number, placed, &whole_form(model, *number), sorted == Some(*number), cx);
-        let head = if tight { least_head(model, *number, sorted, cx) } else { whole_head(model, *number, cx) };
+        let head = if tight { least_head(model, *number, sorted, cx) } else { icon_head(model, *number, cx) };
         let number_w = (value + pad2).max(head).ceil();
         let name_w = (width - edges - rank.get() - number_w).max(st.slim_width + lane(*name));
         sized[0].1 = name_w;
@@ -1305,16 +1326,16 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             spare -= give;
         }
     }
-    let barred = |c: usize| (draws_bar(model, choices, c, sorted) || progress(model, c)) && model.look(c).kind == Kind::Figure && set(c).is_none();
-    if spare > 0.0 && !sized.is_empty() && choices.opened && sized.iter().any(|&(c, _)| barred(c)) {
-        let bars: Vec<usize> = (0..sized.len()).filter(|&i| barred(sized[i].0)).collect();
-        let even = ((bars.iter().map(|&i| sized[i].1).sum::<f32>() + spare) / bars.len() as f32).floor();
-        for &i in &bars {
+    let fills = |c: usize| (model.look(c).subject.is_some() || draws_bar(model, choices, c, sorted) || progress(model, c)) && model.look(c).kind == Kind::Figure && set(c).is_none();
+    if spare > 0.0 && choices.opened && sized.iter().any(|&(c, _)| fills(c)) {
+        let flexible: Vec<usize> = (0..sized.len()).filter(|&i| fills(sized[i].0)).collect();
+        let even = ((flexible.iter().map(|&i| sized[i].1).sum::<f32>() + spare) / flexible.len() as f32).floor();
+        for &i in &flexible {
             let add = (even - sized[i].1).clamp(0.0, spare);
             sized[i].1 += add;
             spare -= add;
         }
-        if let Some(&i) = bars.last() {
+        if let Some(&i) = flexible.last() {
             sized[i].1 += spare;
         }
         spare = 0.0;
@@ -1377,7 +1398,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
         let slot = if look.kind == Kind::Share {
             st.share_figure_slot
-        } else if bars || matches!(look.kind, Kind::TwoWay | Kind::Track | Kind::Skill) || progress(model, c) {
+        } else if bars || look.subject.is_some() || matches!(look.kind, Kind::TwoWay | Kind::Track | Kind::Skill) || progress(model, c) {
             figure_slot(model, c, placed, &form, sorted == Some(c), cx)
         } else {
             0.0

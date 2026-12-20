@@ -345,6 +345,204 @@ reason: The recording holds no intelligence agency reading for this country at t
   button: Restore Agency Upgrades
   button: Configure Agency Upgrades
   status: Not Recorded
+## air-equipment-losses/mosaic | least | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/mosaic | least | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/mosaic | normal | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Mosaic
+  button: Air Equipment Losses: time, Live
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/mosaic | normal | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Mosaic
+  button: Air Equipment Losses: time, Live
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/mosaic | expanded | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Mosaic
+  button: Air Equipment Losses: time, Live
+  button: Restore Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/mosaic | expanded | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Mosaic
+  button: Air Equipment Losses: time, Live
+  button: Restore Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/parts | least | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/parts | least | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/parts | normal | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Parts
+  button: Air Equipment Losses: time, Live
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/parts | normal | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Parts
+  button: Air Equipment Losses: time, Live
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/parts | expanded | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Parts
+  button: Air Equipment Losses: time, Live
+  button: Restore Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/parts | expanded | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Parts
+  button: Air Equipment Losses: time, Live
+  button: Restore Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/ring | least | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/ring | least | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/ring | normal | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Ring
+  button: Air Equipment Losses: time, Live
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/ring | normal | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Ring
+  button: Air Equipment Losses: time, Live
+  button: Expand Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/ring | expanded | middle
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Ring
+  button: Air Equipment Losses: time, Live
+  button: Restore Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
+## air-equipment-losses/ring | expanded | last
+title: Air Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Air Equipment Losses
+  image: Air Equipment Losses
+  button: Air Equipment Losses: choose countries = Zedland
+  button: Air Equipment Losses view: Ring
+  button: Air Equipment Losses: time, Live
+  button: Restore Air Equipment Losses
+  button: Configure Air Equipment Losses
+  status: Not Recorded
 ## air-force-size/lines | least | middle
 title: Air Force Size
 body: picture
@@ -4781,7 +4979,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Mosaic
   button: Equipment Losses: time, Live
@@ -4794,7 +4992,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Mosaic
   button: Equipment Losses: time, Live
@@ -4807,7 +5005,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Mosaic
   button: Equipment Losses: time, Live
@@ -4820,7 +5018,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Mosaic
   button: Equipment Losses: time, Live
@@ -4853,7 +5051,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Parts
   button: Equipment Losses: time, Live
@@ -4866,7 +5064,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Parts
   button: Equipment Losses: time, Live
@@ -4879,7 +5077,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Parts
   button: Equipment Losses: time, Live
@@ -4892,7 +5090,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Parts
   button: Equipment Losses: time, Live
@@ -4925,7 +5123,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Ring
   button: Equipment Losses: time, Live
@@ -4938,7 +5136,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Ring
   button: Equipment Losses: time, Live
@@ -4951,7 +5149,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Ring
   button: Equipment Losses: time, Live
@@ -4964,7 +5162,7 @@ body: not-recorded
 reason: This was not available at this hour
   region: Equipment Losses
   image: Equipment Losses
-  button: Equipment Losses: measure, All Branches = All Branches
+  button: Equipment Losses: measure, Land & Air = Land & Air
   button: Equipment Losses: choose countries = Zedland
   button: Equipment Losses view: Ring
   button: Equipment Losses: time, Live
@@ -9597,6 +9795,204 @@ body: picture
   button: Restore Naval Battles
   button: Configure Naval Battles
   status: No Naval Battles
+## naval-equipment-losses/mosaic | least | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/mosaic | least | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/mosaic | normal | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Mosaic
+  button: Naval Equipment Losses: time, Live
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/mosaic | normal | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Mosaic
+  button: Naval Equipment Losses: time, Live
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/mosaic | expanded | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Mosaic
+  button: Naval Equipment Losses: time, Live
+  button: Restore Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/mosaic | expanded | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Mosaic
+  button: Naval Equipment Losses: time, Live
+  button: Restore Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/parts | least | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/parts | least | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/parts | normal | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Parts
+  button: Naval Equipment Losses: time, Live
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/parts | normal | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Parts
+  button: Naval Equipment Losses: time, Live
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/parts | expanded | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Parts
+  button: Naval Equipment Losses: time, Live
+  button: Restore Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/parts | expanded | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Parts
+  button: Naval Equipment Losses: time, Live
+  button: Restore Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/ring | least | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/ring | least | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/ring | normal | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Ring
+  button: Naval Equipment Losses: time, Live
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/ring | normal | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Ring
+  button: Naval Equipment Losses: time, Live
+  button: Expand Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/ring | expanded | middle
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Ring
+  button: Naval Equipment Losses: time, Live
+  button: Restore Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
+## naval-equipment-losses/ring | expanded | last
+title: Naval Equipment Losses
+body: not-recorded
+reason: This was not available at this hour
+  region: Naval Equipment Losses
+  image: Naval Equipment Losses
+  button: Naval Equipment Losses: choose countries = Zedland
+  button: Naval Equipment Losses view: Ring
+  button: Naval Equipment Losses: time, Live
+  button: Restore Naval Equipment Losses
+  button: Configure Naval Equipment Losses
+  status: Not Recorded
 ## naval-losses/lines | least | middle
 title: Naval Losses
 body: picture

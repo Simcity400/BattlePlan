@@ -1089,7 +1089,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
             tops.clear();
             fresh.clear();
             old.reverse();
-            let same = pb == body && ps.sort == state.sort && ps.legend_open == state.legend_open && ps.list.same_but_scroll(&state.list) && pm.spec == model.spec && pm.rows.columns() == model.rows.columns();
+            let same = pb == body && ps.expanded == state.expanded && ps.sort == state.sort && ps.legend_open == state.legend_open && ps.list.same_but_scroll(&state.list) && pm.spec == model.spec && pm.rows.columns() == model.rows.columns();
             let prior = same.then_some(Prior {
                 rows: Reuse { model: pm, next: tween_to(pm, pn), next_frame: frame(next) == frame(tween_to(pm, pn)), rows: old },
                 cols,
@@ -1149,11 +1149,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     let was_short = prior.as_ref().map(|p| p.geo.short);
     let mut geo_of = |drawn: &[usize], prior: Option<&Prior<'_>>| match prior {
         Some(p) if same_geometry_inputs((&p.rows.model.rows, &p.drawn), (t, drawn), &cols) => p.geo.clone(),
-        _ => {
-            let any = |c: Option<usize>| c.is_some_and(|c| drawn.iter().any(|&i| !matches!(t.cell(i, c), Cell::Empty)));
-            let has_media = any(cols.art) || any(cols.opp_art);
-            geometry(model, &cols, drawn, (plot_body, plot_body.width() + pad2), (has_media, !fills(form, state)), was_short, cx, &mut name_widths)
-        }
+        _ => geometry(model, &cols, drawn, (plot_body, plot_body.width() + pad2), state, was_short, cx, &mut name_widths),
     };
     let mut geo = geo_of(&drawn, prior.as_ref());
 
@@ -1186,7 +1182,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
             .map(|&c| {
                 let column = &t.columns()[c];
                 let colour = cols.part_paint(t, c).map_or(cx.ink(st.missing_mark), |p| p.resolve(cx.tokens));
-                let art = spec.part_art.iter().find(|(k, a)| *k == column.key && a.is_flag()).map(|(_, a)| a.clone());
+                let art = spec.part_art.iter().find(|(k, _)| *k == column.key).map(|(_, a)| a.clone());
                 LegendEntry { art, pattern: cols.part_pattern(spec, &column.key), ..LegendEntry::new(column.label.as_ref(), colour) }
                     .toggles(column.key.clone(), &spec.hidden)
                     .sized(Some(part_total(t, &drawn, c)))
@@ -1222,6 +1218,9 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     };
     let height_of = |geo: &Geo, i: usize, row_h: f32| {
         if is_section(t, &cols, i) {
+            if state.expanded && cell(t, i, cols.art).art().is_some() {
+                return cx.styles.table.media_art_w + st.flag_gap + st.flag_gap;
+            }
             return st.section_height;
         }
         let title = if wraps(geo, i) { wrapped - st.row_height + row_h } else { row_h };
@@ -1310,8 +1309,7 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
         _ => widget_core::natural::Natural::size(((geo.plot_left - body.x0) + st.track_max_width + (drawn_right - geo.plot_right) + (body.x1 - geo.right) - geo.held).ceil(), tall),
     }
     .growing(still)
-    .every(every)
-    .scrolling(true);
+    .every(every);
 
     let next_rows = next.map(|n| (&n.rows, if n.rows.columns() == t.columns() { cols.clone() } else { cols.mapped(t, &n.rows) }, &n.spec.0));
     let next_value = |i: usize, key: &RowKey, pick: fn(&Cols) -> Option<usize>| -> Option<f32> {
@@ -1820,7 +1818,7 @@ fn sample_total_width(t: &Table, col: Option<usize>, rows: &[usize], sample: usi
 }
 
 #[expect(clippy::too_many_arguments, reason = "geometry reads every part of the body once and keeps the measured names")]
-fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f32), (media, reading): (bool, bool), was_short: Option<bool>, cx: &Ctx<'_>, name_widths: &mut Vec<(TextValue, f32)>) -> Geo {
+fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f32), state: &BarsState, was_short: Option<bool>, cx: &Ctx<'_>, name_widths: &mut Vec<(TextValue, f32)>) -> Geo {
     let st: &BarsStyle = &cx.styles.bars;
     let spec = &model.spec.0;
     let t = &model.rows;
@@ -1832,6 +1830,11 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let ranked = spec.ranks && !withheld;
     let slots = &cx.styles.ranked_row;
     let rank_w = if ranked { slots.rank_width + slots.rank_cue_width + slots.flag_gap } else { 0.0 };
+    let reading = !fills(spec.form, state);
+    let has_media = |column: Option<usize>| column.is_some_and(|c| rows.iter().any(|&i| !matches!(t.cell(i, c), Cell::Empty) && !is_section(t, cols, i)));
+    let media = has_media(cols.art) || has_media(cols.opp_art);
+    let section_icon = state.expanded && spec.form == Form::Net && rows.first().is_some_and(|&i| is_section(t, cols, i) && cell(t, i, cols.art).art().is_some());
+    let indent = if section_icon { cx.styles.table.media_art_w + st.flag_gap } else { 0.0 };
     let media_w = match (media, spec.form) {
         (false, _) => 0.0,
         (true, Form::Net) => st.net_art_size,
@@ -1841,7 +1844,7 @@ fn geometry(model: &BarsModel, cols: &Cols, rows: &[usize], (body, w): (Rect, f3
     let media_w = if paired { media_w + st.pair_gap + cx.text.width(PAIRED, &cx.ty(st.name_font)) + st.pair_gap + st.flag_w } else { media_w };
     let media_gap = if media { st.flag_gap } else { 0.0 };
     let media_inset = if media { st.selected_edge + cx.space(scene_style::SpaceRole::Xs) } else { 0.0 };
-    let media_x = left + rank_w.max(media_inset);
+    let media_x = left + indent + rank_w.max(media_inset);
     let name_x = media_x + media_w + media_gap;
     let after_name = |width: f32, gap: f32| if width > 0.0 { name_x + width + gap } else { name_x };
     let any_readout = cols.readout.is_some_and(|c| rows.iter().copied().any(|i| !matches!(t.cell(i, c), Cell::Empty)));
@@ -2269,8 +2272,23 @@ fn place(
 
     if is_section(t, cols, i) {
         let label = cell(t, i, cols.section).text().map(name_of).map(|f| f.drawn).unwrap_or_default();
-        let text = cx.shape(&label, TypeRole::Label, Some(g.right - g.name_x));
-        r.plain(g.left, text, cx.ink(st.secondary_ink));
+        let mut x = g.left;
+        let art = cell(t, i, cols.art).art();
+        let heading = state.expanded && art.is_some();
+        if let Some(art) = art {
+            let edge = if heading { cx.styles.table.media_art_w } else { st.net_art_size }.min(height);
+            let rect = Rect::from_size(x, f32::midpoint(height, -edge).round(), edge, edge);
+            r.marks.push(Mark::Art { rect, art: art.clone(), alone: false });
+            x = rect.x1 + st.flag_gap;
+        }
+        let font = if heading { TypeRole::Title } else { TypeRole::LabelStrong };
+        let text = cx.shape(&label, font, Some((g.right - x).max(0.0)));
+        let start = x + text.width + st.flag_gap + st.flag_gap;
+        if heading && start < g.right {
+            let y = f32::midpoint(height, 0.0).round();
+            r.marks.push(Mark::Rule { rect: Rect::new(start, y, g.right, y + cx.hairline()), role: cx.styles.table.divider });
+        }
+        r.plain(x, text, cx.ink(st.primary_ink));
         let ids = Ids::of(&key);
         let spoken = Spoken { name: label, printed: String::new(), spoken: String::new() };
         return Placed { index: i, slot, last, key, top, height, held: false, marks: r.marks, labels: Vec::new(), areas: Vec::new(), entering: Vec::new(), spoken, section: true, axes: 0, head: 0, name_missing: false, art: None, opp_art: None, ids, head_stamp: Stamp::fresh(), stamp: Stamp::fresh(), selected: None, said: widget_core::tooltip::Seen::new(), printed: widget_core::tooltip::Seen::new() };

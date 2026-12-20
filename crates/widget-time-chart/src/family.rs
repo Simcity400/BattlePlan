@@ -30,6 +30,10 @@ impl Family for TimeChart {
 
     const FADES_IN_PLAY: bool = false;
 
+    fn expanded(state: &mut ChartState, on: bool) -> bool {
+        std::mem::replace(&mut state.expanded, on) != on
+    }
+
     fn played(state: &mut ChartState, hour: Option<i32>) -> bool {
         let changed = state.playback != hour;
         state.playback = hour;
@@ -603,7 +607,7 @@ fn year_rows(model: &TimeChartModel, l: &ChartLayout, col: &months::MonthCol) ->
             };
             let name = crate::facts::name_of(model.name(key)).drawn;
             let short = col.unread.contains(key).then_some(YEAR_PART_UNREAD);
-            Some(month_row(model, name, &value, short).swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned()))
+            Some(series_row(month_row(model, name, &value, short), model, l, key))
         })
         .collect()
 }
@@ -625,7 +629,7 @@ fn month_tooltip(model: &TimeChartModel, l: &ChartLayout, m: &MonthsPlace, hour:
     let annual = m.columns == months::Columns::Years && !s.folded();
     let cols = &m.cols[s.cols.0..=s.cols.1];
     if cols.iter().all(|c| c.outside) {
-        let rows = model.visible_keys().map(|key| TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable).swatch(l.paints.line(model, key)).art(model.art(key).filter(|a| a.is_flag()).cloned())).collect();
+        let rows = model.visible_keys().map(|key| series_row(TipRow::new(crate::facts::name_of(model.name(key)).drawn, TipValue::NotApplicable), model, l, key)).collect();
         return Some(Tooltip::new(title, None, rows, Rect::new(s.x0, l.plot.y0, s.x1, l.plot.y1)));
     }
     if annual {
@@ -798,7 +802,7 @@ fn pinned(printed: &[TipRow], most: usize, wanted: impl Fn(&str) -> bool, more: 
 
 fn said_row(model: &TimeChartModel, l: &ChartLayout, k: &RowKey) -> Option<TipRow> {
     let said = said_last(model, k)?;
-    Some(TipRow::of(said.name.drawn, &said.text).swatch(l.paints.line(model, k)).art(model.art(k).filter(|a| a.is_flag()).cloned()).at(said.at).about(series_fact(k)))
+    Some(series_row(TipRow::of(said.name.drawn, &said.text), model, l, k).at(said.at).about(series_fact(k)))
 }
 
 const FACT_SERIES: &str = "series";

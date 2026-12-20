@@ -30,12 +30,12 @@ impl Family for Meters {
     }
 
     fn expanded(state: &mut MeterState, on: bool) -> bool {
-        std::mem::replace(&mut state.every, on) != on
+        state.expand(on)
     }
 
     fn reduce(model: &MeterModel, layout: &MeterLayout, state: &MeterState, input: &Input<MeterTarget>, cx: &Ctx<'_>) -> (MeterState, Vec<Intent>) {
         let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
-        let mut folded = state.folded.clone();
+        let mut after = MeterState { list, ..state.clone() };
         let mut intents = Vec::new();
         for e in events {
             match e {
@@ -44,7 +44,7 @@ impl Family for Meters {
                     let Some(i) = model.rows.position(row) else { continue };
                     if is_heading(&model.rows, &layout.cols, i) {
                         if layout::foldable(&model.rows, &layout.cols, i) {
-                            folded = MeterState { list: state.list.clone(), folded, every: state.every }.toggled(row).folded;
+                            after.toggle(row);
                         }
                         continue;
                     }
@@ -55,7 +55,7 @@ impl Family for Meters {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (MeterState { list, folded, every: state.every }, intents)
+        (after, intents)
     }
 
     fn list(state: &mut MeterState) -> Option<&mut widget_core::ListState<MeterTarget>> {
@@ -67,7 +67,7 @@ impl Family for Meters {
     }
 
     fn settle(model: &MeterModel, layout: &MeterLayout, state: &MeterState) -> MeterState {
-        MeterState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone(), every: state.every }
+        MeterState { list: state.list.settled(&layout.rows(model)), ..state.clone() }
     }
 
     fn natural(_: &MeterModel, layout: &MeterLayout, _: &MeterState) -> Option<widget_core::natural::Natural> {

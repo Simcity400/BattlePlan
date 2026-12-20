@@ -2,7 +2,7 @@ use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use views::series::{self, HOLDERS, Lines, Look, Names, Parts};
 use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, Options, Program, Read, Slice, Stepping, View};
 use widget_data::Format;
-use widget_data::model::Valid;
+use widget_data::model::{Paint, Valid};
 use widget_models::time_chart::{Role, TimeChartModel};
 
 use crate::occupation_trend_race::{DIGITS, RANK, format};
@@ -55,7 +55,7 @@ pub static LINES: View = View {
 
 pub const MEASURE: OptionSpec = OptionSpec { name: "measure", label: views::MEASURE, kind: OptionKind::Measure { choices: &[("resistance", "Resistance"), ("compliance", "Compliance"), ("both", "Both")], default: "resistance" } };
 
-const BY_COLUMN: Parts = Parts::lines(Names::Columns(&OCCUPIERS));
+const BY_COLUMN: Parts = Parts::lines(Names::Arted(&OCCUPIERS, &[("GFX_resistance_icon", Paint::Series(1)), ("GFX_compliance_icon", Paint::Series(0))]));
 const RESISTED_ONLY: Parts = Parts { drawn: &[(RESISTED, Role::Primary)], ..BY_COLUMN };
 const COMPLIED_ONLY: Parts = Parts { drawn: &[(COMPLIED, Role::Primary)], ..BY_COLUMN };
 const BOTH: Parts = Parts { drawn: &[(RESISTED, Role::Primary), (COMPLIED, Role::Comparison)], ..BY_COLUMN };

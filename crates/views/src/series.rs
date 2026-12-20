@@ -71,7 +71,7 @@ pub const fn split(key: u64) -> (u64, u32) {
 #[derive(Clone, Copy, Debug)]
 pub enum Names {
     Columns(&'static Descriptor),
-    Arted(&'static Descriptor, &'static [&'static str]),
+    Arted(&'static Descriptor, &'static [(&'static str, Paint)]),
     Painted(&'static Descriptor, &'static [(u32, Paint)]),
     Labels(&'static Descriptor),
     LabelsOr(&'static Descriptor, &'static Descriptor),
@@ -91,7 +91,8 @@ impl Names {
 fn painted(names: Names, part: u32) -> Option<Paint> {
     match names {
         Names::Painted(_, paints) => paints.iter().find(|(p, _)| *p == part).map(|(_, paint)| *paint),
-        Names::Columns(_) | Names::Arted(..) | Names::Labels(_) | Names::LabelsOr(..) | Names::Family(_) => None,
+        Names::Arted(_, icons) => icons.get(part as usize).map(|(_, paint)| *paint),
+        Names::Columns(_) | Names::Labels(_) | Names::LabelsOr(..) | Names::Family(_) => None,
     }
 }
 
@@ -1383,7 +1384,7 @@ impl Lines {
                         None => TextValue::NotRecorded(reason(&format!("{} names no part {part}.", descriptor.name))),
                     };
                     let art = match (parts.names, column) {
-                        (Names::Arted(_, sprites), Some(column)) => sprites.get(usize::try_from(part).unwrap_or(usize::MAX)).map(|sprite| dataset::art::sprite(sprite, column.label)),
+                        (Names::Arted(_, icons), Some(column)) => icons.get(part as usize).map(|(sprite, _)| dataset::art::sprite(sprite, column.label)),
                         _ => None,
                     };
                     (name, painted(parts.names, part), art, role)

@@ -7,6 +7,7 @@ pub struct Drill {
 }
 
 pub const BACK_TO: &str = "Back To";
+pub const BACK: &str = "Back";
 pub const PATH_STEP: &str = " \u{203a} ";
 
 impl Drill {

@@ -27,7 +27,7 @@ impl Family for Card {
     type Target = CardTarget;
 
     fn expanded(state: &mut CardState, on: bool) -> bool {
-        std::mem::replace(&mut state.every, on) != on
+        state.expand(on)
     }
 
     fn body_heading(model: &CardModel) -> Option<&str> {
@@ -70,14 +70,14 @@ impl Family for Card {
 
     fn reduce(model: &CardModel, layout: &CardLayout, state: &CardState, input: &Input<CardTarget>, cx: &Ctx<'_>) -> (CardState, Vec<Intent>) {
         let (list, events) = state.list.reduce(input, &layout.rows(model), &ListRules::of(cx));
-        let mut folded = state.folded.clone();
+        let mut after = CardState { list, ..state.clone() };
         let mut intents = Vec::new();
         for e in events {
             match e {
                 ListEvent::Activate(CardTarget::Row(key)) => {
                     let Some(i) = model.rows.position(&key) else { continue };
                     if crate::facts::kind(&model.rows, &layout.cols, i) == RowKind::Section {
-                        folded = CardState { list: state.list.clone(), folded, every: state.every }.toggled(&key).folded;
+                        after.toggle(&key);
                         continue;
                     }
                     let meters = Meters { model: &model.meters, cols: &layout.meter_cols };
@@ -90,7 +90,7 @@ impl Family for Card {
                 ListEvent::Menu => intents.push(Intent::Control(widget_core::FrameControl::Menu)),
             }
         }
-        (CardState { list, folded, every: state.every }, intents)
+        (after, intents)
     }
 
     fn list(state: &mut CardState) -> Option<&mut widget_core::ListState<CardTarget>> {
@@ -102,7 +102,7 @@ impl Family for Card {
     }
 
     fn settle(model: &CardModel, layout: &CardLayout, state: &CardState) -> CardState {
-        CardState { list: state.list.settled(&layout.rows(model)), folded: state.folded.clone(), every: state.every }
+        CardState { list: state.list.settled(&layout.rows(model)), ..state.clone() }
     }
 
     fn natural(model: &CardModel, layout: &CardLayout, _: &CardState) -> Option<widget_core::natural::Natural> {

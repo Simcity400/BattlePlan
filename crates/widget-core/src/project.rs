@@ -186,6 +186,10 @@ fn order_of(at: &[f32]) -> Vec<usize> {
     order
 }
 
+pub fn separate_labels(at: &mut [f32], heights: &[f32], lane: (f32, f32), gap: f32) {
+    separate(at, &order_of(at), heights, lane, gap);
+}
+
 fn separate(at: &mut [f32], order: &[usize], heights: &[f32], lane: (f32, f32), gap: f32) {
     let half = |i: usize| f32::midpoint(heights[i], 0.0);
     let down = |at: &mut [f32]| {

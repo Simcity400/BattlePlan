@@ -6,7 +6,7 @@ use crate::ctx::{Ctx, baseline};
 use crate::icons::Icon;
 use crate::out::Out;
 
-pub use widget_data::frame::{BACK_TO, COUNTRIES, Count, Cut, Drill, Foot, Lead, Phrase, ROWS, Scope, TOTAL, Total, count_words, counted_scope, shown_more};
+pub use widget_data::frame::{BACK, BACK_TO, COUNTRIES, Count, Cut, Drill, Foot, Lead, Phrase, ROWS, Scope, TOTAL, Total, count_words, counted_scope, shown_more};
 
 pub const MORE_PATH: &str = "\u{2026}";
 const SEPARATOR: &str = " \u{203a} ";
@@ -157,7 +157,7 @@ pub(crate) fn foot_on_title<T: Hash + Clone>(out: &mut Out<T>, content: &FootCon
     FootPlaced { scope: Some(area), title_note: Some(text), ..FootPlaced::default() }
 }
 
-pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: Rect, hover: Option<FrameControl>, cx: &Ctx<'_>) -> (Rect, FootPlaced) {
+pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: Rect, body_total: Option<Rect>, hover: Option<FrameControl>, cx: &Ctx<'_>) -> (Rect, FootPlaced) {
     let f = &cx.styles.frame;
     let height = foot_height(content, cx).min(body.height());
     if height <= 0.0 {
@@ -171,7 +171,14 @@ pub fn foot<T: Hash + Clone>(out: &mut Out<T>, content: &FootContent<'_>, body: 
     let scope = content.left();
     let beside = scope.as_ref().filter(|_| content.path.is_none());
     let crumb = content.path.and_then(|d| d.path.last()).map_or(0.0, |name| cx.text.width(name, &cx.ty(f.foot_font)) + f.foot_slot_gap);
-    let steps = folds(beside, content.total, content.all);
+    let total_in_foot = match (body_total, content.total) {
+        (Some(area), Some(value)) => {
+            say_total(out, value, area);
+            None
+        }
+        _ => content.total,
+    };
+    let steps = folds(beside, total_in_foot, content.all);
     let kept = std::mem::take(&mut out.foot_words);
     let measured: std::cell::RefCell<Vec<FootWord>> = std::cell::RefCell::new(Vec::new());
     let word = |text: &str, style: scene_style::TypeStyle| -> ShapedText {
@@ -355,8 +362,12 @@ fn total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, short: bool, rect: Re
         x += tw + gap;
     }
     let area = Rect::new(start, rect.y0, rect.x1, rect.y1);
-    out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(total.printed(), total.said()));
+    say_total(out, total, area);
     area
+}
+
+fn say_total<T: Hash + Clone>(out: &mut Out<T>, total: &Total, area: Rect) {
+    out.node(Node::new(Key::of(("frame", "total", "said")), Role::Label, area).name(TOTAL.to_owned()).value(total.printed(), total.said()));
 }
 
 pub fn total_tooltip(total: &Total, anchor: Rect) -> crate::tooltip::Tooltip {
@@ -388,6 +399,28 @@ pub struct Placed {
     pub label: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BodyBack {
+    pub plate: Rect,
+    pub hit: Rect,
+}
+
+impl BodyBack {
+    pub fn size(cx: &Ctx<'_>) -> (f32, f32) {
+        let f = &cx.styles.frame;
+        let h = f.hit_target;
+        (h + h + f.measure_pad_x + f.measure_pad_x, h)
+    }
+
+    pub fn fitted(self, cx: &Ctx<'_>) -> Self {
+        let (w, h) = Self::size(cx);
+        let width = if self.plate.width() > self.plate.height() { w } else { h };
+        let plate = self.plate.centred(width.min(self.plate.width()), h.min(self.plate.height()));
+        let hit = Rect::new(plate.x0, self.hit.y0, plate.x1, plate.y1);
+        Self { plate, hit }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameLayout {
     pub width: f32,
@@ -397,6 +430,7 @@ pub struct FrameLayout {
     pub grip: Option<Rect>,
     pub icon: Option<Rect>,
     pub back: Option<Rect>,
+    pub body_back: Option<BodyBack>,
     pub title: Option<(f32, ShapedText)>,
     pub measure: Option<Placed>,
     pub summary: Option<(f32, ShapedText)>,
@@ -406,6 +440,10 @@ pub struct FrameLayout {
 
 
 impl FrameLayout {
+    pub fn back_rect(&self) -> Option<Rect> {
+        self.body_back.map(|b| b.plate).or(self.back)
+    }
+
     pub fn shifted(self, dx: f32) -> Self {
         let by = |r: Rect| Rect::new(r.x0 + dx, r.y0, r.x1 + dx, r.y1);
         let placed = |p: Placed| {
@@ -420,6 +458,7 @@ impl FrameLayout {
             grip: self.grip.map(by),
             icon: self.icon.map(by),
             back: self.back.map(by),
+            body_back: self.body_back.map(|b| BodyBack { plate: by(b.plate), hit: by(b.hit) }),
             title: self.title.map(|(x, t)| (x + dx, t)),
             measure: self.measure.map(placed),
             summary: self.summary.map(|(x, t)| (x + dx, t)),

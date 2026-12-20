@@ -369,6 +369,12 @@ fn figure(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, f: &Figured<'_>) -> St
     if let Some(note) = &f.note {
         let label = format!(" {}", note.text().drawn);
         let text = cc.shape(&label, st.note_font, None);
+        if cc.model.look(cc.column).subject.is_some() && !cc.col.bars {
+            let aligned = left + cc.col.slot + st.bar_gap;
+            if aligned + text.width <= right {
+                cursor = cursor.max(aligned);
+            }
+        }
         if cursor + text.width <= right {
             let ink = if f.note_tone == Tone::Plain { cc.secondary() } else { cc.tone(f.note_tone) };
             cursor += cc.text_at(cursor, text, ink);
@@ -492,10 +498,12 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     if let Some(w) = who {
         if let Some(a) = &w.art {
             let (aw, ah, gap) = cc.col.artwork(cc.model, st);
-            if !cc.model.spec().media && country.is_none() && !a.is_flag() && !a.handle.is_empty() && a.why_missing().is_none() {
-                let inset = f32::midpoint(gap, 0.0).floor();
+            let media = cc.model.spec().media;
+            let trim = !media || cc.model.look(cc.column).trim_art;
+            if trim && country.is_none() && !a.is_flag() && !a.handle.is_empty() && a.why_missing().is_none() {
+                let inset = if media { (gap - st.icon_gap).max(0.0) } else { f32::midpoint(gap, 0.0).floor() };
                 let width = aw + inset + inset;
-                let height = width.min(cc.height - gap).max(ah);
+                let height = if media { ah.min(cc.height) } else { width.min(cc.height - gap).max(ah) };
                 let rect = Rect::from_size(x - inset, cc.mid() - f32::midpoint(height, 0.0), width, height);
                 cc.trimmed_art(rect, a, facts);
             } else {
@@ -539,6 +547,22 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let sub = who.and_then(|w| w.sub.as_ref()).map(crate::facts::name_of).filter(|s| s.drawn != f.drawn);
     let sub_style = cc.cx.ty(st.sub_font);
     let name_h = cc.cx.ty(role).line_height;
+    if cc.model.look(cc.column).subject.is_some() {
+        let lines = cc.cx.wrap(&f.drawn, role, room.max(0.0));
+        let height = lines.len() as f32 * name_h;
+        if height <= cc.height {
+            let mut top = (cc.mid() - f32::midpoint(height, 0.0)).round();
+            for text in lines {
+                cc.partial |= text.truncated || text.width > room;
+                cc.marks.push(Mark::Text { origin: Point::new(x.round(), baseline(top, name_h, &text)), text, ink });
+                top += name_h;
+            }
+        } else {
+            cc.partial = true;
+            cc.text_at(x, cc.cx.fit_label(&f.drawn, role, room), ink);
+        }
+        return f.drawn.clone();
+    }
     if let Some(sub) = sub.filter(|_| !flag_only && name_h + sub_style.line_height <= cc.height) {
         let top = (cc.mid() - f32::midpoint(name_h + sub_style.line_height, 0.0)).round();
         let name = cc.fits(&f.drawn, role, room).unwrap_or_else(|| cc.cx.fit_label(&f.drawn, role, room));

@@ -180,11 +180,15 @@ fn trade_totals(named: &State, beside: &Beside<'_>, since: Option<i32>, until: O
 fn trade_flow(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<FlowModel>, views::Blocked> {
     let chosen = Chosen::of(options);
     let ic = options.choice(MEASURE.name) == IC;
-    let (flows, unit) = match Period::of(options) {
+    let (mut flows, unit) = match Period::of(options) {
         Period::Total { since, until } if ic => (trade_totals(state, beside, since, until).map_err(views::not_recorded)?, IC_TOTAL),
         _ if ic => (views::flow::rates(state, COL_IC, Some(IC_PART), TRADE_UNREAD).map_err(views::not_recorded)?, IC_PER_DAY),
         _ => (rounded(views::flow::rates(state, COL_DELIVERED, Some(PART), TRADE_UNREAD).map_err(views::not_recorded)?), UNITS_PER_DAY),
     };
+    let prefix = measure(options).parts;
+    for part in &mut flows.parts {
+        part.art = dataset::resources::column_art(&part.key, prefix);
+    }
     views::flow::project(&FLOW_LOOK, &chosen, flows, beside, hour, unit)
 }
 
@@ -237,6 +241,10 @@ fn trade_table(options: &Options, state: &State, population: &Population, beside
         .map(|&(at, col)| {
             let spec = &t.columns()[col];
             let column = b.figure(&spec.key, &spec.label, signed_fmt.clone());
+            let column = match dataset::resources::column_art(&spec.key, chosen.parts) {
+                Some(art) => column.icon(art),
+                None => column,
+            };
             let column = if chosen.value == COL_DELIVERED { column.balance() } else { column };
             (at, column.id())
         })
