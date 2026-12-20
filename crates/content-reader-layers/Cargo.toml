@@ -30,7 +30,8 @@ sha2.workspace = true
 zstd = "0.14"
 
 [features]
-test-support = ["layer-fixtures", "content-reader-image/test-support"]
+recording = []
+test-support = ["recording", "layer-fixtures", "content-reader-image/test-support"]
 layer-fixtures = []
 
 [target.'cfg(windows)'.dependencies]

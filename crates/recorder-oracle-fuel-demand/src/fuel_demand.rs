@@ -369,7 +369,7 @@ fn compare_wings(
                     expected.mission_region,
                 );
             }
-            pack.wing_rate(wing).map_err(invalid)?;
+            game_fuel::recorded::wing_rate(pack, wing).map_err(invalid)?;
         }
     }
     Ok(())
