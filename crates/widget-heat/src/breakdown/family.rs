@@ -99,7 +99,10 @@ impl Family for Breakdown {
         {
             return (back(state), Vec::new());
         }
-        let (list, events) = state.list.reduce(input, &layout.rows(), &ListRules::of(cx));
+        let (mut list, events) = state.list.reduce(input, &layout.rows(), &ListRules::of(cx));
+        if layout.dial.is_some() && matches!(input, Input::Move { .. }) {
+            list.keyboard = false;
+        }
         let mut next = BreakdownState { list, ..state.clone() };
         let mut intents = Vec::new();
         for e in events {
@@ -123,8 +126,7 @@ impl Family for Breakdown {
     }
 
     fn pointed(_model: &BreakdownModel, state: &BreakdownState, layout: &BreakdownLayout) -> Option<Piece> {
-        let held = |t: &Option<Piece>| t.clone().filter(|t| !matches!(t, Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || *t == Piece::Whole));
-        held(&state.list.hover).or_else(|| if state.list.keyboard { held(&state.list.focus) } else { None })
+        layout::hovered(state, layout.form).cloned().filter(|t| !matches!(t, Piece::Legend(_)) && (layout.index.contains_key(t) || layout.anchors.contains_key(t) || *t == Piece::Whole))
     }
 
     fn settle(model: &BreakdownModel, layout: &BreakdownLayout, state: &BreakdownState) -> BreakdownState {

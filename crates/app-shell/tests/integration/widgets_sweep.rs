@@ -274,13 +274,13 @@ fn chart_icons_stay_with_their_legend_labels_readings_and_hover_values() {
         chart.line(&icon.short, who).reading(0, Value::known(Fixed::from(80 - i as i32)));
     }
     let model = chart.build().unwrap();
-    for (width, height, expanded) in [(340.0, 360.0, false), (1200.0, 360.0, false), (1200.0, 600.0, true)] {
+    for (width, height, expanded) in [(340.0, 360.0, false), (340.0, 360.0, true), (1200.0, 360.0, false), (1200.0, 600.0, true)] {
         let mut state = ChartState::default();
         TimeChart::expanded(&mut state, expanded);
         let body = scene_marks::Rect::from_size(0.0, 0.0, width, height);
         let layout = TimeChart::layout(&model, None, &state, body, &cx, None);
         let (_, entries, hits) = layout.legend.as_ref().unwrap();
-        if expanded {
+        if expanded && width >= styles.frame.compact_width {
             assert_eq!(layout.readings.len(), icons.len());
             assert!(hits[0].1.x1 < hits[1].1.x0 && hits[1].1.x1 <= body.x1);
             for ((_, hit), reading) in hits.iter().zip(&layout.readings) {
@@ -387,6 +387,10 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
     assert!(layout.list.is_none());
     assert_eq!(layout.entries.len(), 4);
     let army = layout.entries[0].piece.clone();
+    let semantic = layout.picture.iter().find_map(|mark| match mark {
+        Mark::Said { name, key, .. } if name == "Army" => Some(*key),
+        _ => None,
+    }).unwrap();
     let labels: Vec<_> = layout.picture.iter().filter_map(|mark| match mark {
         Mark::Area { piece, rect } => Some((piece.clone(), *rect)),
         _ => None,
@@ -419,9 +423,19 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
         draw(&mut panel);
         assert!(panel.state().path.is_empty());
     }
+    panel.activate(&cx, semantic);
+    draw(&mut panel);
+    assert_eq!(panel.state().path.len(), 1);
+    panel.key(&cx, Nav::Escape, Mods::default(), 0);
+    draw(&mut panel);
+    panel.pointer_move(&cx, slice);
     panel.key(&cx, Nav::Home, Mods::default(), 0);
     panel.key(&cx, Nav::Down, Mods::default(), 1);
-    assert_eq!(panel.state().list.focus.as_ref(), Some(&panel.layout().unwrap().entries[1].piece));
+    draw(&mut panel);
+    let pointed = |panel: &Panel<Breakdown>| Breakdown::pointed(panel.model().unwrap(), panel.state(), panel.layout().unwrap());
+    assert_eq!(pointed(&panel), Some(panel.layout().unwrap().entries[1].piece.clone()));
+    panel.pointer_move(&cx, label);
+    assert_eq!(pointed(&panel), Some(army));
     panel.key(&cx, Nav::Up, Mods::default(), 2);
     panel.key(&cx, Nav::Activate, Mods::default(), 3);
     assert_eq!(panel.state().path.len(), 1);
@@ -1345,6 +1359,18 @@ fn template_comparison_pairs_recorded_details_with_exact_differences() {
             }
         }
     }
+    let single = view.options([("templates".into(), views::OptionValue::Rows(vec!["18".into()]))]).unwrap();
+    let model = project(&single, &panels, &panels.population, &beside, 0).unwrap();
+    let mut state = TableState::default();
+    TableFamily::expanded(&mut state, true);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 1000.0, 800.0);
+    let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+    let column = model.column("18").unwrap();
+    let header = layout.heads.iter().find(|h| h.column == column).unwrap();
+    assert!(header.icon.is_some() && header.rect.width() > layout.heads[0].rect.width());
+    let cell = layout.placed(&"support".into()).unwrap().outs.iter().find(|cell| cell.column == column).unwrap();
+    assert!(!cell.partial);
+
     let options = view.options([("templates".into(), views::OptionValue::Rows(vec!["absent".into(), "17".into(), "18".into()]))]).unwrap();
     let old = dataset::State::new(table(0));
     let model = project(&options, &old, &old.population, &beside, 0).unwrap();

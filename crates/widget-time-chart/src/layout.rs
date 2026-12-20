@@ -1249,7 +1249,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
     let listed: Vec<RowKey> = if shows_legend && series_legend { model.listed().filter(|k| model.role(k) != Role::Part && (form == Form::Lines || model.role(k) == Role::Ceiling || model.hidden(k) || drawn_in(model, k, window))).cloned().collect() } else { Vec::new() };
     let keyed_alike = |e: &[LegendEntry]| e.iter().filter_map(|e| e.id.as_deref()).eq(listed.iter().filter(|k| model.role(k) != Role::Tail).map(RowKey::as_str));
-    let metrics = state.expanded && body.height() >= cx.styles.frame.tile_height && in_view && form == Form::Lines && spec.months.is_none() && placed != LegendAt::Side
+    let metrics = state.expanded && !compact_stack && body.height() >= cx.styles.frame.tile_height && in_view && form == Form::Lines && spec.months.is_none() && placed != LegendAt::Side
         && listed.iter().any(|k| model.art(k).is_some_and(|a| !a.is_flag()));
     let carried = prior
         .as_mut()

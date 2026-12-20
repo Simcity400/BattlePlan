@@ -1231,6 +1231,7 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     }
     if let [(name, _), (number, _)] = sized.as_slice()
         && matches!(model.look(*name).kind, Kind::Who | Kind::Text)
+        && model.look(*number).subject.is_none()
         && (model.look(*number).kind == Kind::TwoWay || (model.look(*number).kind == Kind::Figure && (!model.look(*number).bars || total(&sized) > width || treed(model, placed))))
         && !flags_only.contains(name) && set(*name).is_none() && set(*number).is_none()
     {

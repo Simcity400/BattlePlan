@@ -258,8 +258,10 @@ pub fn key(kind: &'static str, p: &Piece) -> Key {
     Key::of(("breakdown", kind, piece_key(p).as_str()))
 }
 
-pub fn hovered(state: &BreakdownState) -> Option<&Piece> {
-    state.list.hover.as_ref().or(if state.list.keyboard { state.list.focus.as_ref() } else { None })
+pub fn hovered(state: &BreakdownState, form: Form) -> Option<&Piece> {
+    let focus = state.list.focus.as_ref().filter(|_| state.list.keyboard);
+    let hover = state.list.hover.as_ref();
+    if form == Form::Ring { focus.or(hover) } else { hover.or(focus) }
 }
 
 pub fn share_drawn(s: &Shown) -> Option<String> {
@@ -290,7 +292,7 @@ impl Cx<'_, '_> {
     }
 
     pub fn hover(&self) -> Option<&Piece> {
-        hovered(self.state)
+        hovered(self.state, self.form)
     }
 
     pub fn dim(&self, piece: &Piece) -> bool {

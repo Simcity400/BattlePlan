@@ -30,22 +30,12 @@ fn natural_dial(c: &Cx<'_, '_>) -> f32 {
     }
 }
 
-pub fn arc_bounds(centre: Point, r: f32, a0: f32, a1: f32) -> Rect {
-    let pt = |a: f32| Point::new(centre.x + r * a.cos(), centre.y + r * a.sin());
-    let mut x0 = centre.x.min(pt(a0).x).min(pt(a1).x);
-    let mut x1 = centre.x.max(pt(a0).x).max(pt(a1).x);
-    let mut y0 = centre.y.min(pt(a0).y).min(pt(a1).y);
-    let mut y1 = centre.y.max(pt(a0).y).max(pt(a1).y);
-    let mut q = (a0 / FRAC_PI_2).ceil() * FRAC_PI_2;
-    while q < a1 {
-        let p = pt(q);
-        x0 = x0.min(p.x);
-        x1 = x1.max(p.x);
-        y0 = y0.min(p.y);
-        y1 = y1.max(p.y);
-        q += FRAC_PI_2;
-    }
-    Rect::new(x0, y0, x1, y1)
+fn arc_anchor(centre: Point, inner: f32, outer: f32, a0: f32, a1: f32) -> Rect {
+    let radius = f32::midpoint(inner, outer);
+    let (sin, cos) = f32::midpoint(a0, a1).sin_cos();
+    let size = (outer - inner).min((a1 - a0) * radius);
+    let half = f32::midpoint(size, 0.0);
+    Rect::from_size(centre.x + radius * cos - half, centre.y + radius * sin - half, size, size)
 }
 
 fn spans<'a>(parts: &[&'a Shown], base: Option<f64>, from: f32, to: f32) -> Vec<(&'a Shown, f32, f32)> {
@@ -148,7 +138,7 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
         marks.push(Mark::SectorHit { key: key("arc hit", p), centre, radii: (r0, hit_edge), angles: (*a0, *a1), gap: 0.0 });
         marks.push(Mark::Sector { key: key("arc", p), centre, radii: (r0 - lift, edge), angles: (*a0, *a1), gap, colour: dimmed(fill, dim, cx) });
         marks.push(Mark::Own(None));
-        layout.anchors.insert(p.clone(), arc_bounds(centre, edge, *a0, *a1));
+        layout.anchors.insert(p.clone(), arc_anchor(centre, r0, edge, *a0, *a1));
         let mid = f32::midpoint(*a0, *a1);
         let mut has_share = false;
         if c.model.spec.0.labels && c.size >= Size::Medium
@@ -189,7 +179,7 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
             marks.push(Mark::SectorHit { key: key("outer hit", &o.piece), centre, radii: (boundary, radius), angles: (b0, b1), gap: 0.0 });
             marks.push(Mark::Sector { key: key("outer", &o.piece), centre, radii: (detail_start, edge), angles: (b0, b1), gap, colour: dimmed(fill, !lifted && c.dim(&o.piece), cx) });
             marks.push(Mark::Own(None));
-            layout.anchors.insert(o.piece.clone(), arc_bounds(centre, radius, b0, b1));
+            layout.anchors.insert(o.piece.clone(), arc_anchor(centre, detail_start, radius, b0, b1));
             if room.is_some() {
                 let mut angle = f32::midpoint(b0, b1);
                 if (angle - mid).abs() * radius < st.row_height {

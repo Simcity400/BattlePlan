@@ -137,7 +137,8 @@ pub(super) fn draw(c: &Cx<'_, '_>, room: Rect, dial: Rect, mut slices: Vec<Slice
         layout.entries.push(Entry { piece: p.clone(), name: s.name.clone(), span: (0.0, 0.0) });
         let amount = c.amount_in(s, false);
         let value = [Some(amount.spoken), layout::share_drawn(s)].into_iter().flatten().collect::<Vec<_>>().join(" ");
-        marks.push(Mark::Said { key: key("said", p), rect: layout.anchor(p), name: s.full.clone(), value, amount: amount.drawn });
+        let rect = layout.anchors.get(p).copied().unwrap_or_default();
+        marks.push(Mark::Said { key: key("said", p), rect, name: s.full.clone(), value, amount: amount.drawn });
     }
     if !c.model.spec.0.labels {
         return;
