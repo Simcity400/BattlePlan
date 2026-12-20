@@ -182,11 +182,12 @@ pub fn marks(model: &TableModel, l: &TableLayout, state: &TableState, cx: &Ctx<'
         let base = Key::of(("table", "line", &p.id));
         let cue = sorted(p).then(|| {
             let (up, down) = (base.child("up"), base.child("down"));
-            let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
-            let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
             if ranked(p) {
+                let tie = Some(u64::from(p.rank));
                 let _ = out.ranked(Ranked { row: base, with: (None, None), place: p.rank, enter: below, leave: below, up, down, tie });
             } else {
+                let shown = l.sort.and_then(|(c, _)| p.outs.iter().find(|o| o.column == usize::from(c))).and_then(|o| o.spoken.as_ref()).filter(|s| !s.printed.is_empty());
+                let tie = shown.map(|s| widget_core::pose::tie_of(&s.printed));
                 let place = u32::try_from(p.line).unwrap_or(u32::MAX).saturating_add(1);
                 out.ordered(Ranked { row: base, with: (None, None), place, enter: None, leave: None, up, down, tie });
             }

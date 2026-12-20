@@ -7,7 +7,7 @@ use widget_core::series::{Dealt, SeriesColours};
 use widget_core::value::Reason;
 use widget_core::{Fixed, TextValue, Value};
 
-use crate::breakdown::model::{BreakdownModel, Kind, col};
+use crate::breakdown::model::{BreakdownModel, DrillMeasure, Form, Kind, PATH, col};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rules {
@@ -118,9 +118,24 @@ pub struct Level {
     pub whole: Value,
     pub base: Option<f64>,
     pub parts: Vec<Shown>,
+    pub hidden: Vec<Shown>,
+    pub measure: Option<DrillMeasure>,
     pub depth: usize,
     pub assigned: Vec<(RowKey, u8)>,
     pub opened: Vec<RowKey>,
+}
+
+impl Level {
+    pub fn unit<'a>(&'a self, model: &'a BreakdownModel) -> Option<&'a str> {
+        self.measure.as_ref().map(|m| m.unit.as_ref()).or(model.spec.0.unit.as_deref())
+    }
+
+    pub fn total<'a>(&'a self, model: &'a BreakdownModel) -> &'a Value {
+        if self.depth == 0 && !self.hidden.is_empty() {
+            return &self.whole;
+        }
+        self.measure.as_ref().map_or(&model.spec.0.whole, |m| &m.whole)
+    }
 }
 
 pub struct Tree {
@@ -190,12 +205,19 @@ pub fn has_detail(m: &BreakdownModel, i: usize) -> bool {
     m.spec.0.detail(Some(&m.rows.rows()[i].key)).is_some()
 }
 
+fn changes_measure(m: &BreakdownModel, i: usize) -> bool {
+    m.spec.0.drill_measure.as_ref().is_some_and(|measure| measure.parent == m.rows.rows()[i].key)
+}
+
 pub fn drills(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
     let end = chain_end(m, tree, i);
     !tree.kids[end].is_empty() || has_detail(m, end)
 }
 
 pub fn sole(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
+    if changes_measure(m, i) {
+        return None;
+    }
     let t = &m.rows;
     match tree.kids[i].as_slice() {
         &[k] if kind_of(t, i) == Kind::Part && kind_of(t, k) == Kind::Part && value_of(t, k) == value_of(t, i) => Some(k),
@@ -216,6 +238,7 @@ pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
 
 fn skips_into(m: &BreakdownModel, tree: &Tree, parent: Option<usize>) -> Option<usize> {
     match tree.under(parent) {
+        &[only] if changes_measure(m, only) => None,
         &[only] if kind_of(&m.rows, only) == Kind::Part && (!tree.kids[only].is_empty() || parent.is_some_and(|p| lone(m, tree, p) == Some(only))) => Some(only),
         _ => None,
     }
@@ -537,9 +560,13 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let t = &m.rows;
     let resolved = resolve(m, tree, path);
     let (parent, skipped) = if resolved.other.is_some() { (resolved.parent, Vec::new()) } else { skip(m, tree, resolved.parent, None) };
+    let measure = m.spec.0.drill_measure.as_ref().filter(|measure| parent.is_some_and(|p| {
+        let key = &t.rows()[p].key;
+        *key == measure.parent || key.as_str().strip_prefix(measure.parent.as_str()).is_some_and(|rest| rest.starts_with(PATH))
+    }));
     let whole = match (resolved.other.as_ref(), parent) {
         (None, None) => m.spec.0.whole.clone(),
-        (None, Some(p)) => value_of(t, p),
+        (None, Some(p)) => measure.filter(|sub| sub.parent == t.rows()[p].key).map_or_else(|| value_of(t, p), |sub| sub.whole.clone()),
         (Some(_), _) => Value::Zero,
     };
     let from = resolved.other.as_ref().map_or(0, |(_, f)| usize::from(*f));
@@ -553,7 +580,10 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let rules = room.rules;
     let cut = split(t, &rows, rules.top());
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
-    let missing = if resolved.other.is_none() { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
+    // A project or production-line table describes its parent directly.
+    // There are no child amounts to reconcile at that leaf.
+    let detail_only = rows.is_empty() && parent.is_some_and(|i| has_detail(m, i));
+    let missing = if resolved.other.is_none() && !detail_only { unaccounted(&whole, &values, base, parent_key.clone()) } else { None };
     let level_parts = cut.shown.len() + usize::from(!cut.other.is_empty()) + cut.rest.len() + usize::from(missing.is_some());
 
     let mut book = SeriesColours::new(room.tokens);
@@ -565,6 +595,9 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let steps_of = |colour: Colour| shades(colour, rules, room.tokens).len();
     let colour_at = |i: usize| if kind_of(t, i) == Kind::Rest { Colour::Other } else { colour_of(t, i, &held) };
     let dominant = cut.shown.iter().chain(&cut.rest).copied().find(|&i| {
+        if changes_measure(m, i) {
+            return false;
+        }
         let s = share(amount(&value_of(t, i)), base);
         let was = memory.opened.contains(&t.rows()[i].key);
         tree.kids[i].len() >= rules.open_parts && sole(m, tree, i).is_none() && s.is_some_and(|s| s as f32 >= rules.opens || (was && s as f32 >= rules.closes)) && steps_of(colour_at(i)) >= rules.open_parts
@@ -592,6 +625,11 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     let mut opened = Vec::new();
     for p in &mut parts {
         let Some(i) = p.row else { continue };
+        // Child IC cannot subdivide a factory-day sector. It has its own
+        // denominator and becomes visible when the user opens the parent.
+        if changes_measure(m, i) {
+            continue;
+        }
         let snapshot = p.clone();
         match &open_cut {
             Some(c) if dominant == Some(i) => {
@@ -625,7 +663,54 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
             }
         }
     }
-    Level { parent, other: resolved.other, skipped, whole, base, parts, depth: resolved.depth, assigned, opened }
+    let mut level = Level { parent, other: resolved.other, skipped, whole, base, parts, hidden: Vec::new(), measure: measure.cloned(), depth: resolved.depth, assigned, opened };
+    if m.spec.0.form == Form::Ring && !m.spec.0.hidden.is_empty() {
+        filter_ring(&mut level, m);
+    }
+    level
+}
+
+fn filter_ring(level: &mut Level, model: &BreakdownModel) {
+    let hidden = |s: &Shown| widget_core::legend_toggle::is_hidden(&model.spec.0.hidden, &super::layout::piece_key(&s.piece));
+    let subtract = |total: &Value, removed: &Value| total.difference(removed).unwrap_or_else(|_| Value::NotRecorded(Reason::new(super::facts::UNSUMMED).expect("a fixed reason")));
+    // Filter after grouping so that a hidden entry keeps its name and colour
+    // and another category doesn't take its place in Other.
+    for mut part in std::mem::take(&mut level.parts) {
+        if hidden(&part) {
+            level.whole = subtract(&level.whole, &part.value);
+            level.hidden.push(part);
+            continue;
+        }
+        let before = level.hidden.len();
+        for child in std::mem::take(&mut part.own) {
+            if hidden(&child) {
+                part.value = subtract(&part.value, &child.value);
+                level.whole = subtract(&level.whole, &child.value);
+                level.hidden.push(child);
+            } else {
+                part.own.push(child);
+            }
+        }
+        if level.hidden.len() != before {
+            part.amount = positive(&part.value);
+            if part.own.is_empty() && part.value.is_nothing() {
+                continue;
+            }
+        }
+        level.parts.push(part);
+    }
+    if level.hidden.is_empty() {
+        return;
+    }
+    let values: Vec<_> = level.parts.iter().map(|p| p.value.clone()).collect();
+    level.base = base_of(&level.whole, &values);
+    for part in &mut level.parts {
+        part.share = share(part.amount, level.base);
+        for child in &mut part.own {
+            child.within = share(child.amount, part.amount);
+            child.share = share(child.amount, level.base.or(part.amount));
+        }
+    }
 }
 
 fn qualifiers(t: &Table, i: usize) -> Vec<String> {

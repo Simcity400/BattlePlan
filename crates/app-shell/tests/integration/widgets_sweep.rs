@@ -213,7 +213,7 @@ fn compared(golden: &str, now: &str) -> (BTreeSet<String>, Vec<String>) {
 }
 
 #[test]
-fn every_time_chart_accepts_its_legend_selection() {
+fn playback_time_charts_and_rings_accept_their_legend_selection() {
     use app_shell::catalogue;
     use app_state::layout::OptionValue;
 
@@ -223,9 +223,11 @@ fn every_time_chart_accepts_its_legend_selection() {
     ]);
     for entry in &catalogue::build().views {
         let Some(view) = catalogue::find(&entry.view) else { continue };
-        if view.family == views::Family::TimeChart {
+        if view.family == views::Family::TimeChart || entry.view.view == "ring" {
             let options = catalogue::options(view, &given).unwrap();
-            assert_eq!(options.choice(views::chart::LEGEND.name), "bottom", "{}", name(&entry.view));
+            if view.family == views::Family::TimeChart {
+                assert_eq!(options.choice(views::chart::LEGEND.name), "bottom", "{}", name(&entry.view));
+            }
             assert_eq!(options.rows(views::chart::HIDDEN.name), &[std::sync::Arc::from("first")], "{}", name(&entry.view));
         }
     }
@@ -308,6 +310,48 @@ fn chart_icons_stay_with_their_legend_labels_readings_and_hover_values() {
 }
 
 #[test]
+fn playback_clicking_an_end_label_hides_only_its_line_even_when_values_tie() {
+    use scene_marks::{Fades, Key, Point};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::panel::PanelView;
+    use widget_core::{Body, Button, Clock, Ctx, Fixed, Format, FrameContent, Paint, Panel, Subject, Value};
+    use widget_time_chart::{TimeChart, TimeChartBuilder, Who};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for tied in [false, true] {
+        let mut chart = TimeChartBuilder::lines(0, 1, "Support", Format::Integer);
+        chart.step().legend(false).end_labels(true);
+        for (i, name) in ["Stability", "Support"].into_iter().enumerate() {
+            let icon = widget_core::Art::new(format!("flag-chain/1/{name}"), name);
+            let value = if tied || i == 0 { 80 } else { 50 };
+            chart.line(name, Who::named(name, Paint::Series(i as u8)).art(icon)).reading(0, Value::known(Fixed::from(value)));
+        }
+        let subject = Subject { subject: "Support".into(), things: "Values".into(), loading_label: None, pinned: false };
+        let mut panel = Panel::<TimeChart>::new(FrameContent::default(), subject, (1000.0, 400.0));
+        panel.set_names(!tied);
+        panel.set_model(chart.build().unwrap(), None);
+        panel.set_body(Body::Picture);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        let l = panel.layout().unwrap();
+        assert_eq!(l.labels.len(), if tied { 1 } else { 2 });
+        let label = &l.labels[l.labels.len() - 1];
+        let slot = Key::of((l.stacked.ns, "label", label.key.as_str()));
+        let pos = panel.scene().transform(slot).unwrap().translate;
+        let x = pos.x + styles.time_chart.end_label_art * label.with.len() as f32;
+        let at = Point::new(x + styles.bars.flag_w * 0.5, pos.y);
+        let expected = label.with.last().unwrap_or(&label.key).clone();
+        assert_eq!(panel.over(at), Some(widget_core::Target::Body(widget_time_chart::ChartTarget::Label(expected.clone()))), "at {at:?}, tied={tied}");
+        panel.press(&cx, at, Button::Primary);
+        assert_eq!(panel.release(&cx, at, Button::Primary), [widget_core::legend_toggle::intent(&[], expected.as_str())]);
+    }
+}
+
+#[test]
 fn expanded_ring_uses_the_height_and_keeps_small_shares_selectable() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Ctx, Family, Fixed, Format, Value};
@@ -353,7 +397,7 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
     use widget_core::natural::Plate;
     use widget_core::panel::PanelView;
     use widget_core::{Body, Button, Clock, Ctx, Family, Fixed, Format, FrameContent, Mods, Nav, Panel, Subject, Target, Value};
-    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, Form, Mark, Who};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, Form, Mark, Piece, Who};
 
     app_shell::install();
     let text = scene_text::TextSystem::bundled_only();
@@ -373,7 +417,7 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
     let compact = scene_marks::Rect::from_size(0.0, 0.0, 260.0, 200.0);
     let small = Breakdown::layout(&model, None, panel.state(), compact, &cx, None);
     for parent in &small.level.parts {
-        assert!(small.picture.iter().any(|m| matches!(m, Mark::Area { piece, .. } if piece == &parent.piece)));
+        assert!(small.picture.iter().any(|m| matches!(m, Mark::Toggle { name, .. } if name == &parent.full)));
     }
     panel.set_model(model, None);
     panel.set_body(Body::Picture);
@@ -392,7 +436,7 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
         _ => None,
     }).unwrap();
     let labels: Vec<_> = layout.picture.iter().filter_map(|mark| match mark {
-        Mark::Area { piece, rect } => Some((piece.clone(), *rect)),
+        Mark::Area { piece: piece @ Piece::Legend(_), rect } => Some((piece.clone(), *rect)),
         _ => None,
     }).collect();
     assert_eq!(labels.len(), layout.entries.len(), "{labels:?}");
@@ -404,12 +448,24 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
             assert!(other.x1 <= rect.x0 || other.x0 >= rect.x1 || other.y1 <= rect.y0 || other.y0 >= rect.y1);
         }
     }
-    let label = labels.iter().find(|(piece, _)| *piece == army).unwrap().1.centre();
+    let toggle = Piece::Legend("army".into());
+    let label = labels.iter().find(|(piece, _)| *piece == toggle).unwrap().1.centre();
+    let arrow = layout.picture.iter().find_map(|m| match m {
+        Mark::Area { piece, rect } if *piece == army => Some(rect.centre()),
+        _ => None,
+    }).unwrap();
     let slice = layout.picture.iter().find_map(|m| match m {
         Mark::SectorHit { centre, radii: (a, b), .. } => Some(Point::new(centre.x + f32::midpoint(*a, *b), centre.y)),
         _ => None,
     }).unwrap();
-    for point in [label, slice] {
+    panel.pointer_move(&cx, label);
+    draw(&mut panel);
+    assert!(Breakdown::body_total(panel.layout().unwrap()).is_none());
+    panel.press(&cx, label, Button::Primary);
+    draw(&mut panel);
+    assert_eq!(panel.release(&cx, label, Button::Primary), [widget_core::legend_toggle::intent(&[], "army")]);
+    assert!(panel.state().path.is_empty());
+    for point in [arrow, slice] {
         panel.pointer_move(&cx, point);
         draw(&mut panel);
         assert_eq!(panel.pick(point).unwrap().target, Target::Body(army.clone()));
@@ -435,10 +491,104 @@ fn expanded_ring_labels_and_slices_work_without_a_list() {
     let pointed = |panel: &Panel<Breakdown>| Breakdown::pointed(panel.model().unwrap(), panel.state(), panel.layout().unwrap());
     assert_eq!(pointed(&panel), Some(panel.layout().unwrap().entries[1].piece.clone()));
     panel.pointer_move(&cx, label);
-    assert_eq!(pointed(&panel), Some(army));
+    assert_eq!(pointed(&panel), Some(toggle));
     panel.key(&cx, Nav::Up, Mods::default(), 2);
     panel.key(&cx, Nav::Activate, Mods::default(), 3);
     assert_eq!(panel.state().path.len(), 1);
+}
+
+#[test]
+fn expanded_ring_filters_children_and_keeps_restoration_available_at_zero() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Mark, Who, child_key};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = |n: i32| Value::known(Fixed::from(n));
+    let state = BreakdownState { every: true, ..Default::default() };
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 1200.0, 600.0);
+    let layout = |hidden: &[std::sync::Arc<str>]| {
+        let mut ring = BreakdownBuilder::new(0, Form::Ring, "Lost", Format::Integer);
+        ring.whole(amount(100)).hidden(hidden);
+        ring.part("army", Who::plain("Army"), amount(90));
+        ring.child("army", "armor", Who::plain("Armored Vehicles"), amount(60));
+        ring.child("army", "support", Who::plain("Support"), amount(30));
+        ring.part("air", Who::plain("Air"), amount(10));
+        let model = ring.build().unwrap();
+        let layout = Breakdown::layout(&model, None, &state, body, &cx, None);
+        assert_eq!(layout.picture.iter().filter(|m| matches!(m, Mark::Toggle { hidden: true, .. })).count(), hidden.len());
+        layout
+    };
+    let partial = layout(&[child_key("army", "armor").into()]);
+    assert_eq!(partial.level.whole, amount(40));
+    let army = &partial.level.parts[0];
+    assert_eq!(army.share, Some(0.75));
+    assert_eq!(army.own[0].within, Some(1.0));
+    let one = layout(&["army".into()]);
+    assert_eq!(one.level.parts[0].share, Some(1.0));
+    let none = layout(&["army".into(), "air".into()]);
+    assert!(none.level.parts.is_empty());
+    assert!(none.level.whole.is_zero());
+    assert!(!none.picture.iter().any(|m| matches!(m, Mark::Sector { .. })));
+}
+
+#[test]
+fn expanded_ring_construction_uses_recorded_ic_only_inside_the_factory_day_branch() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Input, Nav, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Detail, DetailCell, DetailColumn, DetailTable, Form, Step, Who, child_key};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = |n: i32| Value::known(Fixed::from(n));
+    let mut ring = BreakdownBuilder::new(0, Form::Ring, "Used", Format::Integer);
+    ring.whole(amount(100)).unit("Factory-Days");
+    ring.part("construction", Who::plain("Construction"), amount(60));
+    ring.drill_measure(views::breakdown::DrillMeasure { parent: "construction".into(), unit: "IC".into(), whole: amount(500) });
+    ring.child("construction", "new", Who::plain("New"), amount(400));
+    let new = child_key("construction", "new");
+    ring.child(&new, "a", Who::plain("Building A"), amount(300));
+    ring.child(&new, "b", Who::plain("Building B"), amount(100));
+    let building = child_key(&new, "a");
+    ring.detail(Some(&building), Detail::Table(DetailTable {
+        title: "Projects".into(), columns: vec![DetailColumn { head: "Place".into(), end: false, unit: None }],
+        rows: (1..=50).map(|n| vec![DetailCell::Figure(amount(n))]).collect(), note: None, roomy: true,
+    }));
+    ring.child("construction", "repair", Who::plain("Repair"), amount(100));
+    ring.part("other", Who::plain("Other Uses"), amount(40));
+    let model = ring.build().unwrap();
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 1200.0, 600.0);
+    let mut state = BreakdownState { every: true, ..Default::default() };
+    let layout = |state: &BreakdownState| Breakdown::layout(&model, None, state, body, &cx, None);
+    let root = layout(&state);
+    assert_eq!(root.level.unit(&model), Some("Factory-Days"));
+    assert_eq!(root.level.parts[0].share, Some(0.6));
+    assert!(root.level.parts[0].drills && root.level.parts[0].own.is_empty());
+    state.path.push(Step::Row("construction".into()));
+    let costs = layout(&state);
+    assert_eq!(costs.level.unit(&model), Some("IC"));
+    assert_eq!(costs.level.whole, amount(500));
+    assert_eq!(costs.level.parts[0].share, Some(0.8));
+    state.path.push(Step::Row(new.as_str().into()));
+    let buildings = layout(&state);
+    assert_eq!(buildings.level.unit(&model), Some("IC"));
+    assert_eq!(buildings.level.parts[0].share, Some(0.75));
+    assert_eq!(buildings.level.total(&model), &amount(500));
+    state.path.push(Step::Row(building.as_str().into()));
+    let projects = layout(&state);
+    assert!(projects.level.parts.is_empty() && projects.dial.is_none());
+    assert_eq!(projects.entries.len(), 50);
+    let end = Input::Key { nav: Nav::End, mods: Default::default(), time_ms: 0 };
+    let (mut state, _) = Breakdown::reduce(&model, &projects, &state, &end, &cx);
+    state.list.scroll.snap();
+    let last = layout(&state).list.unwrap();
+    assert!(last.scroll > 0.0);
+    assert_eq!(last.rows.last().unwrap().piece, projects.entries[49].piece);
 }
 
 #[test]
@@ -1840,6 +1990,56 @@ fn playback_inserts_a_continuous_stack_and_never_slides_a_completed_item_through
 }
 
 #[test]
+fn playback_sorted_tables_glide_and_distinct_ranks_survive_identical_printed_values() {
+    use scene_marks::{Fades, Key, Rect, Scene};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Clock, Ctx, Direction, Family, Fixed, Format, Out, Pose, Value};
+    use widget_table::{TableBuilder, TableFamily, TableState, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = Rect::from_size(0.0, 0.0, 600.0, 300.0);
+    let state = TableState::default();
+    let clock = Clock { dt: 1.0 / 60.0, interval: 0.05, playing: true, reduced: false, reset: false, fraction: 0.0 };
+    for ranked in [false, true] {
+        let mut pose = Pose::new();
+        let mut scene = Scene::new();
+        for hour in [0, 1] {
+            let mut table = TableBuilder::new(hour);
+            let who = table.who("country", "Country").pinned().id();
+            let score = table.figure("score", "Stability", Format::RecordedPercent(0)).id();
+            table.sort(score, Direction::Descending);
+            if ranked {
+                table.ranked();
+            }
+            let shift = if ranked { 1 } else { 100 };
+            for (name, number) in [("A", 6000), ("B", if hour == 0 { 6000 - shift } else { 6000 + shift })] {
+                table.row(name).who(who, Who::named(name)).value(score, Value::known(Fixed::new(number, 2).unwrap()));
+            }
+            let model = table.build().unwrap();
+            let layout = TableFamily::layout(&model, None, &state, body, &cx, None);
+            let mut out = Out::new();
+            TableFamily::marks(&model, &layout, &state, &cx, &mut out);
+            let (build, picture) = out.finish();
+            scene.reconcile(build, Fades::NONE);
+            let top = |index: usize| Key::of(("table", "line", &layout.placed.iter().find(|p| p.row == Some(index)).unwrap().id));
+            pose.apply(&picture, &clock, &tokens, &mut scene);
+            let y = |scene: &Scene| scene.transform(top(0)).unwrap().translate.y;
+            if hour == 1 {
+                let mid = y(&scene);
+                for _ in 0..60 {
+                    pose.apply(&picture, &clock, &tokens, &mut scene);
+                }
+                let first = scene.transform(top(1)).unwrap().translate.y;
+                assert!(first < mid && mid < y(&scene), "ranked={ranked}, top={first}, mid={mid}, end={}", y(&scene));
+            }
+        }
+    }
+}
+
+#[test]
 fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_overtakes() {
     use scene_marks::{Fades, Point, Presented, Rect, Role, Scene, record::kind};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
@@ -1868,6 +2068,13 @@ fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_
             }
             let model = chart.finish().unwrap();
             let layout = Bars::layout(&model, None, &state, body, &cx, None);
+            if hour == 0 {
+                let mut inspecting = BarsState::default();
+                inspecting.list.hover = Some(BarTarget::Row(layout.visible[0].key.clone()));
+                let inspected = Bars::layout(&model, None, &inspecting, body, &cx, None);
+                let counting = |i: usize| inspected.visible[i].marks.iter().any(|m| matches!(m, Mark::Text { text, .. } if text.number));
+                assert!(!counting(0) && counting(1));
+            }
             let band = layout.visible.iter().find_map(|row| row.selected).unwrap();
             assert!(layout.geo.rank_x > band.x0 + styles.bars.selected_edge);
             for row in &layout.visible {
@@ -1906,6 +2113,9 @@ fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_
                     covered.extend(top as i32..bottom as i32);
                     for y in top.max(clip.y0) as i32..bottom.min(clip.y1) as i32 {
                         assert!(painted.insert(y), "Two bars cover pixel {y} at {positions:?}");
+                        let row = positions.iter().position(|&pos| pos == slot.translate[1]).unwrap();
+                        let hit = scene.hit(Point::new(layout.axes[0].origin + 8.0, y as f32 + 0.5)).unwrap();
+                        assert_eq!(picture.target(hit), Some(Target::Body(BarTarget::Row(layout.visible[row].key.clone()))), "At {y} in {positions:?}");
                     }
                 }
                 assert!(!covered.is_empty());

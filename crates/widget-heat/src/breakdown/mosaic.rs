@@ -211,17 +211,19 @@ pub(crate) fn hidden(model: &crate::breakdown::model::BreakdownModel, s: &Shown)
     toggle_id(&s.piece).is_some_and(|id| widget_core::legend_toggle::is_hidden(&model.spec.0.hidden, &id))
 }
 
-fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<Mark>, more: &mut Option<LegendEntry>) -> f32 {
+pub(super) fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<Mark>, more: &mut Option<LegendEntry>) -> f32 {
     let cx = c.cx;
     let l = &cx.styles.legend;
     let radius = cx.radius(l.swatch_radius).min(l.swatch_radius_max);
     let (ink, hidden_ink) = (Ink::of(cx).secondary, cx.ink(l.hidden_ink));
-    let parts = &c.level.parts;
+    let ring = c.form == super::model::Form::Ring;
+    let parts = if ring { &c.level.hidden } else { &c.level.parts };
+    let id = |piece: &Piece| if ring { Some(layout::piece_key(piece).into()) } else { toggle_id(piece) };
     let entries: Vec<LegendEntry> = parts
         .iter()
         .map(|s| LegendEntry {
-            id: toggle_id(&s.piece),
-            hidden: hidden(c.model, s),
+            id: id(&s.piece),
+            hidden: ring || hidden(c.model, s),
             hatched: s.colour == Colour::Hatch,
             art: layout::flag_of(c, s),
             ..LegendEntry::new(s.name.clone(), colour_of(s, cx)).sized(s.amount)
@@ -231,7 +233,7 @@ fn legend(c: &Cx<'_, '_>, area: Rect, room: f32, at: LegendAt, marks: &mut Vec<M
     let rows = legend_rows_at(&entries, area.width(), None, at, cx).len();
     let rect = Rect::new(area.x0, area.y0, area.x1, area.y0 + rows as f32 * l.row_height);
     let places = legend_places(&entries, rect, None, at, cx);
-    let part_of = |e: &LegendEntry| parts.iter().find(|s| toggle_id(&s.piece) == e.id && (e.id.is_some() || s.name == e.label));
+    let part_of = |e: &LegendEntry| parts.iter().find(|s| id(&s.piece) == e.id && (e.id.is_some() || s.name == e.label));
     for (e, place) in entries.iter().zip(&places) {
         let (y, row_h) = (place.y0, place.height());
         let Some(s) = part_of(e).filter(|_| e.pattern != Pattern::Words) else {

@@ -78,6 +78,14 @@ pub enum Detail {
     Pair(Pair),
 }
 
+/// A drill-down whose children use a different recorded measure from their parent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DrillMeasure {
+    pub parent: RowKey,
+    pub unit: Arc<str>,
+    pub whole: Value,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct BreakdownSpec {
     pub form: Form,
@@ -95,6 +103,7 @@ pub struct BreakdownSpec {
     pub empty: Option<widget_data::body::Empty>,
     pub outside: Vec<Outside>,
     pub details: Vec<(RowKey, Detail)>,
+    pub drill_measure: Option<DrillMeasure>,
     pub placed: widget_data::legend_at::LegendAt,
     pub hidden: Vec<Arc<str>>,
     pub holds: Vec<OptionHold>,
@@ -415,6 +424,7 @@ impl BreakdownBuilder {
                 empty: None,
                 outside: Vec::new(),
                 details: Vec::new(),
+                drill_measure: None,
                 placed: widget_data::legend_at::LegendAt::Top,
                 hidden: Vec::new(),
                 holds: Vec::new(),
@@ -496,6 +506,11 @@ impl BreakdownBuilder {
 
     pub fn outside(&mut self, name: &str, value: Value, unit: &str) -> &mut Self {
         self.spec.outside.push(Outside { name: name.into(), value, unit: unit.into() });
+        self
+    }
+
+    pub fn drill_measure(&mut self, measure: DrillMeasure) -> &mut Self {
+        self.spec.drill_measure = Some(measure);
         self
     }
 

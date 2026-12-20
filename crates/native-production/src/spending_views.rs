@@ -650,9 +650,15 @@ fn projects(beside: &Beside<'_>, owner: &str, hour: i32) -> Result<Vec<Project>,
         .collect())
 }
 
-fn projects_detail(rows: Vec<Vec<DetailCell>>) -> Detail {
-    let head = |h: &str, end: bool| DetailColumn { head: h.into(), end, unit: None };
-    Detail::Table(DetailTable { title: PROJECTS.into(), columns: vec![head("Place", false), head("Levels", false), head("Factories", true), head("Status", false), head("Started", true)], rows, note: None, roomy: true })
+fn projects_detail(mut rows: Vec<Vec<DetailCell>>) -> Detail {
+    let mut columns: Vec<_> = ["Place", "Levels", "Factories", "Status", "Started"].into_iter().map(|head| DetailColumn { head: head.into(), end: false, unit: None }).collect();
+    if rows.iter().all(|r| matches!(r.get(2), Some(DetailCell::Figure(v)) if v.is_absent())) {
+        columns.remove(2);
+        for row in &mut rows {
+            row.remove(2);
+        }
+    }
+    Detail::Table(DetailTable { title: PROJECTS.into(), columns, rows, note: None, roomy: true })
 }
 
 fn text_cell(t: &widget_data::model::Table, row: usize, column: Option<usize>) -> Option<String> {
@@ -750,7 +756,20 @@ pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_
     }
     let mut details = Vec::new();
     if let Some(construction) = parts.parts.iter_mut().find(|top| top.key == civilian_use::CONSTRUCTION) {
-        details.push((Some(construction.key.clone()), construction_ic(options, beside)));
+        // Older recordings can have project IC but no factory assignments by
+        // building. Open those recorded amounts in their own unit on drill-down.
+        if form == Form::Ring
+            && matches!(construction.children.as_slice(), [only] if only.key == civilian_use::UNSPLIT)
+            && let Some(Side::Read(state)) = beside.of(&CONSTRUCTION)
+            && let Ok(spent) = breakdown::read(&CONSTRUCTION_IC, options, state)
+            && spent.parts.iter().any(|work| work.value.measured().is_some_and(|n| n > widget_data::Fixed::ZERO))
+        {
+            parts.drill_measure = Some(breakdown::DrillMeasure { parent: construction.key.as_str().into(), unit: "IC".into(), whole: spent.whole });
+            construction.title = Some(CONSTRUCTION_IC_TITLE.into());
+            construction.children = spent.parts;
+        } else {
+            details.push((Some(construction.key.clone()), construction_ic(options, beside)));
+        }
         for work in &mut construction.children {
             let repairs = work.key == civilian_use::REPAIR;
             for ty in &mut work.children {
@@ -804,7 +823,7 @@ const FACTORY_BASE: View = View {
 };
 
 pub static FACTORY_PARTS: View = FACTORY_BASE;
-pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
+pub static FACTORY_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_ring)), ..FACTORY_BASE };
 pub static FACTORY_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, SCOPE, COUNT_CONVERSIONS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(factory_mosaic)), ..FACTORY_BASE };
 
 const DOCKYARD_BASE: View = View {
@@ -820,7 +839,7 @@ const DOCKYARD_BASE: View = View {
 };
 
 pub static DOCKYARD_PARTS: View = DOCKYARD_BASE;
-pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
+pub static DOCKYARD_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_ring)), ..DOCKYARD_BASE };
 pub static DOCKYARD_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, COUNT_REFITS, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN, views::flow::SINCE], program: Program::Stamped(views::Stamped::Breakdown(dockyard_mosaic)), ..DOCKYARD_BASE };
 
 const BUILDING_BASE: View = View {
@@ -836,5 +855,5 @@ const BUILDING_BASE: View = View {
 };
 
 pub static BUILDING_PARTS: View = BUILDING_BASE;
-pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, USE_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
+pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, USE_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
 pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, USE_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };

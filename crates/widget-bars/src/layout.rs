@@ -2460,7 +2460,13 @@ fn place(
                     }
                 } else {
                     let rect = Tween::new(Rect::new(0.0, by, len(now) as f32, by + bar_h), Rect::new(0.0, by, len(then) as f32, by + bar_h));
+                    if spec.ranks {
+                        r.marks.push(Mark::Own(Some(BarTarget::Row(key.clone()))));
+                    }
                     r.marks.push(Mark::Bar { axis: 0, rect, colour: bar_colour, corners: Corners::ROUND_RIGHT, radius, sign: Sign::Any });
+                    if spec.ranks {
+                        r.marks.push(Mark::Own(None));
+                    }
                     if facts.withheld.is_some() {
                         r.shows_as(Field::Composition, Shown::Withheld);
                     }
@@ -2919,6 +2925,16 @@ fn place(
         r.shows_as(Field::Composition, Shown::Withheld);
     }
     let ids = Ids::of(&key);
+    // The tooltip omits readings already visible on the row. Inspection
+    // must therefore show the recorded digits immediately, even mid-count.
+    let inspected = |t: &BarTarget| t.row() == Some(&key);
+    if state.list.hover.as_ref().is_some_and(inspected) || (state.list.keyboard && state.list.focus.as_ref().is_some_and(inspected)) {
+        for mark in &mut r.marks[head..] {
+            if let Mark::Text { text, .. } = mark {
+                text.number = false;
+            }
+        }
+    }
     let axes = axes_of(&r.marks);
     let opp_art = facts.opp_art.clone();
     let selected = (spec.emphasis && spec.followed.as_ref() == Some(&key)).then_some(band);

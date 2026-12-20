@@ -344,7 +344,8 @@ fn row(l: &BarsLayout, p: &Placed, bars: &[Option<Key>], rows: Rect, cx: &Ctx<'_
                     BarTarget::Part(_, part) if kind == "bar" => Key::of(("bars", rk, if gone { "gone" } else { "part" }, &**part)),
                     _ => next_key(kind),
                 };
-                out.owned(t.clone(), Reach::EXACT.span_y(0.0, p.height), |out| {
+                let reach = if matches!(t, BarTarget::Row(_)) { Reach::EXACT } else { Reach::EXACT.span_y(0.0, p.height) };
+                out.owned(t.clone(), reach, |out| {
                     for m in run {
                         on_axis(l, ai, m, rows, (within, from), &mut part_key, out);
                     }

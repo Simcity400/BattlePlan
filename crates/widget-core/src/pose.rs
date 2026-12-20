@@ -405,7 +405,7 @@ impl Pose {
         let listing: Vec<(Key, f32, f32)> = picture.moving.iter().filter(|m| m.glide).map(|m| (m.key, m.y, m.offset)).chain(picture.slides.iter().filter(|s| s.listed).map(|s| (s.key, s.at.y, s.offset.y))).collect();
         let relay = !snap && (self.changes_level(picture) || (picture.row_clips.is_empty() && !clock.playing && picture.hour.is_some() && picture.hour == was && self.reordered(&listing)));
         let update = if !snap && !relay && picture.painted.is_empty() && reading_changed {
-            self.list_update(&listing)
+            self.list_update(&listing, !picture.ranked.is_empty())
         } else {
             ListUpdate::Steady
         };
@@ -612,8 +612,9 @@ impl Pose {
         moved
     }
 
-    fn list_update(&self, listing: &[(Key, f32, f32)]) -> ListUpdate {
-        if self.listed.is_empty() || (listing.len() == self.listed.len() && listing.iter().all(|(key, y, _)| self.listed.get(key).is_some_and(|l| l.target == *y))) {
+    fn list_update(&self, listing: &[(Key, f32, f32)], ordered: bool) -> ListUpdate {
+        // Sorted tables can change order without showing a rank column.
+        if self.listed.is_empty() || (listing.len() == self.listed.len() && listing.iter().all(|(key, y, _)| self.listed.get(key).is_some_and(|l| ordered || l.target == *y))) {
             return ListUpdate::Steady;
         }
         let retained = listing.iter().filter(|(key, ..)| self.listed.contains_key(key));

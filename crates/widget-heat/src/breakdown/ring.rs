@@ -5,7 +5,7 @@ use scene_style::TypeRole;
 use widget_core::frame::BodyBack;
 use widget_core::tooltip::{Of, Seen};
 
-use crate::breakdown::{facts, family, ring_labels};
+use crate::breakdown::{facts, family, mosaic, ring_labels};
 use crate::breakdown::layout::{self, BreakdownLayout, Cx, Ink, Mark, Size, colour_of, dimmed, key};
 use crate::breakdown::level::{self, Colour, Shown};
 
@@ -208,7 +208,7 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
             let section = hub.back.and_then(|_| {
                 if c.level.other.is_some() { Some(level::OTHER.to_owned()) } else { c.level.parent.map(|i| level::plain_name(&c.model.rows, i)) }
             });
-            let with_unit = |s: &str| spec.unit.as_ref().map_or_else(|| s.to_owned(), |unit| format!("{s} {unit}"));
+            let with_unit = |s: &str| c.level.unit(c.model).map_or_else(|| s.to_owned(), |unit| format!("{s} {unit}"));
             let total = if let Some(label) = section {
                 hole_text(c, &hub, &with_unit(&full.drawn), Some(&with_unit(&compact.drawn)), &label, marks)
             } else {
@@ -247,7 +247,7 @@ fn focus_text(c: &Cx<'_, '_>, layout: &BreakdownLayout, s: &Shown, hub: &Hub, ma
     let ink = Ink::of(cx);
     let accent = widget_core::ctx::readable_on(layout::ground(cx), layout::resolve(s.colour, cx), ink.primary);
     let value = c.amount_in(s, false).drawn;
-    let amount = c.model.spec.0.unit.as_ref().map_or_else(|| value.clone(), |unit| format!("{value} {unit}"));
+    let amount = c.level.unit(c.model).map_or_else(|| value.clone(), |unit| format!("{value} {unit}"));
     let fonts = [st.hole_figure_font, TypeRole::FigureLarge, TypeRole::FigureStrong, st.value_font];
     let figure = fonts.into_iter().find_map(|font| cx.fit_entire(&amount, font, hub.width))?;
     let mut seen = Seen::new().with(Of::field(family::FACT_AMOUNT), value);
@@ -376,7 +376,12 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
         return l;
     }
     let mut marks = Vec::new();
-    let content = layout::split_outside(c, body, &mut marks);
+    let mut content = layout::split_outside(c, body, &mut marks);
+    if !c.level.hidden.is_empty() {
+        let at = widget_core::legend_at::LegendAt::Top;
+        let height = mosaic::legend(c, content, content.height(), at, &mut marks, &mut l.more);
+        content.y0 = (content.y0 + height).min(content.y1);
+    }
     let whole_missing = c.level.depth == 0 && c.model.spec.0.whole.measured().is_none() && c.level.parts.is_empty();
     if whole_missing {
         layout::missing_whole(c, content, &mut marks);
@@ -385,12 +390,21 @@ pub fn layout(c: &Cx<'_, '_>, body: Rect) -> BreakdownLayout {
     }
     let details = layout::details_of(c);
     let has_parts = !c.level.parts.is_empty();
+    if !has_parts && c.level.hidden.is_empty()
+        && let [super::model::Detail::Table(table)] = details.as_slice()
+        && table.note.is_none()
+    {
+        super::detail::table(c, table, content, &mut marks, Some(&mut l));
+        l.picture = marks;
+        return l;
+    }
     let detail_h = crate::breakdown::detail::heights(c, &details, content.width(), content.height(), !has_parts);
     let upper = Rect::new(content.x0, content.y0, content.x1, (content.y1 - detail_h).max(content.y0));
     if !details.is_empty() {
         crate::breakdown::detail::draw(c, &details, Rect::new(content.x0, upper.y1, content.x1, content.y1), &mut marks);
     }
-    if !c.model.spec.0.legend && c.level.parts.iter().any(|s| s.amount.is_some_and(|n| n > 0.0)) {
+    let all_hidden = !c.level.hidden.is_empty() && !has_parts;
+    if all_hidden || (!c.model.spec.0.legend && c.level.parts.iter().any(|s| s.amount.is_some_and(|n| n > 0.0))) {
         let rect = ring_labels::dial_rect(c, upper);
         l.dial = Some(rect);
         l.centre_total = dial(c, rect, Some(upper), &mut marks, &mut l);

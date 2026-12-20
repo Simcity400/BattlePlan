@@ -244,7 +244,7 @@ macro_rules! forms {
         pub static $ring: View = View {
             view: "ring",
             label: "Ring",
-            options: &[COUNTRY, $($option,)* LABELS_ON_RING, breakdown::SHOW_LEGEND],
+            options: &[COUNTRY, $($option,)* LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN],
             program: Program::Stamped(views::Stamped::Breakdown(|o, s, _, _, h| $project(Form::Ring, o, s, h))),
             ..$parts
         };

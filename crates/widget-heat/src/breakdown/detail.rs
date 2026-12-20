@@ -1,15 +1,16 @@
-use scene_marks::{Corners, Key, Rect};
+use scene_marks::{Corners, Key, Rect, Stamp};
 use widget_core::{Format, Value};
 
 use crate::breakdown::facts;
-use crate::breakdown::layout::{Cx, Ink, Mark, Size, text_mark};
+use crate::breakdown::layout::{BreakdownLayout, Cx, Entry, Ink, ListArea, ListRow, Mark, Size, text_mark};
+use crate::breakdown::level::Piece;
 use crate::breakdown::model::{Detail, DetailCell, DetailTable, Pair};
 
 pub const RATIO: &str = "Ratio";
 
 fn shown(c: &Cx<'_, '_>, d: &Detail) -> bool {
     match d {
-        Detail::Table(t) => !t.roomy || c.size >= Size::Medium,
+        Detail::Table(t) => !t.roomy || c.size >= Size::Medium || c.level.parts.is_empty(),
         Detail::Pair(_) => true,
     }
 }
@@ -53,13 +54,17 @@ fn cell_text(c: &Cx<'_, '_>, cell: &DetailCell) -> (String, bool) {
     }
 }
 
-fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
+pub(super) fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>, leaf: Option<&mut BreakdownLayout>) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let ink = Ink::of(cx);
     let k = |s: &'static str| Key::of(("breakdown", "detail", s));
-    let top = rect.y0 + st.detail_gap;
-    marks.push(Mark::Line { key: k("rule"), from: scene_marks::Point::new(rect.x0, top - f32::midpoint(st.detail_gap, 0.0)), to: scene_marks::Point::new(rect.x1, top - f32::midpoint(st.detail_gap, 0.0)), width: cx.hairline(), colour: cx.ink(st.rule) });
+    let mut top = rect.y0;
+    if leaf.is_none() {
+        let y = top + f32::midpoint(st.detail_gap, 0.0);
+        marks.push(Mark::Line { key: k("rule"), from: scene_marks::Point::new(rect.x0, y), to: scene_marks::Point::new(rect.x1, y), width: cx.hairline(), colour: cx.ink(st.rule) });
+        top += st.detail_gap;
+    }
     let ncols = t.columns.len();
     if ncols == 0 {
         return;
@@ -76,16 +81,17 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
             widths[i] = widths[i].max(cx.text.width(text, &cx.ty(st.detail_figure_font)) + extra + unit);
         }
     }
-    let gap = st.value_gap;
+    let spare = (rect.width() - widths.iter().sum::<f32>() - st.value_gap * (ncols - 1) as f32).max(0.0);
+    let gap = st.value_gap + (spare / (ncols - 1).max(1) as f32).floor();
     let mut right = rect.x1;
     let mut xs = vec![(0.0f32, 0.0f32); ncols];
     for i in (1..ncols).rev() {
         let w = widths[i];
-        xs[i] = (right - w, right);
-        right -= w + gap;
-        if right < rect.x0 + st.detail_name_min {
+        if right - w - gap < rect.x0 + st.detail_name_min {
             break;
         }
+        xs[i] = (right - w, right);
+        right -= w + gap;
     }
     xs[0] = (rect.x0, right.max(rect.x0));
     let visible: Vec<bool> = (0..ncols).map(|i| i == 0 || xs[i].1 > xs[i].0).collect();
@@ -102,8 +108,28 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
     }
     let mut y = top + head_h;
     let row_h = st.detail_row_height;
+    // At the end of a drill-down the table owns the body. Keep the column
+    // headings fixed and use the same scroll rail as the breakdown list.
+    let mut scrolling = leaf.map(|layout| {
+        let rect = rect.with_y(y.min(rect.y1), rect.y1);
+        let extent = texts.len() as f32 * row_h;
+        let track = widget_core::list::pitch(row_h, extent, rect.height());
+        let scroll = track.clamp(c.state.list.scroll.at());
+        let list = layout.list.insert(ListArea { rect, extent, scroll, whole: track.window(scroll), rows: Vec::new(), cut: Vec::new() });
+        y = 0.0;
+        (&mut layout.entries, list)
+    });
     for (r, (row, cells)) in texts.iter().zip(&t.rows).enumerate() {
-        if y + row_h > rect.y1 + st.fit_slack {
+        let start = marks.len();
+        let offset = r as f32 * row_h;
+        if let Some((entries, list)) = &mut scrolling {
+            let piece = Piece::Row(widget_core::model::RowKey::new(format!("~detail:{r}")));
+            let name = row.first().map(|v| v.0.clone()).unwrap_or_default();
+            entries.push(Entry { piece, name, span: (offset, row_h) });
+            if offset + row_h < list.scroll || offset > list.scroll + list.whole {
+                continue;
+            }
+        } else if y + row_h > rect.y1 + st.fit_slack {
             break;
         }
         for (i, ((text, missing), cell)) in row.iter().zip(cells).enumerate().take(ncols) {
@@ -130,7 +156,21 @@ fn table(c: &Cx<'_, '_>, t: &DetailTable, rect: Rect, marks: &mut Vec<Mark>) {
             }
             marks.push(text_mark(k("cell").child((r, i)), tx, y, row_h, shaped, colour));
         }
-        y += row_h;
+        if let Some((entries, list)) = &mut scrolling {
+            let entry = &entries[r];
+            let value = row.iter().zip(&t.columns).skip(1)
+                .filter(|((s, _), _)| !s.is_empty())
+                .map(|((s, _), col)| format!("{} {s}", col.head))
+                .collect::<Vec<_>>().join(", ");
+            let bounds = rect.with_y(0.0, row_h);
+            marks.push(Mark::Said { key: k("detail row").child(r), rect: bounds, name: entry.name.clone(), value, amount: String::new() });
+            list.rows.push(ListRow {
+                piece: entry.piece.clone(), top: offset, height: row_h, marks: marks.split_off(start), stamp: Stamp::fresh(),
+                slot: k("slot").child(r), group: k("group").child(r), place: u32::try_from(r).unwrap_or(u32::MAX),
+            });
+        } else {
+            y += row_h;
+        }
     }
     if let Some(note) = &t.note
         && y + row_h * st.detail_note_ratio <= rect.y1 + st.fit_slack
@@ -195,7 +235,7 @@ fn draw_one(c: &Cx<'_, '_>, d: &Detail, rect: Rect, marks: &mut Vec<Mark>) {
         return;
     }
     match d {
-        Detail::Table(t) => table(c, t, rect, marks),
+        Detail::Table(t) => table(c, t, rect, marks, None),
         Detail::Pair(p) => pair(c, p, rect, marks),
     }
 }

@@ -58,7 +58,6 @@ pub struct ChartState {
     pub pointer_x: Option<f32>,
     pub cursor: Option<i32>,
     pub line: Option<RowKey>,
-    pub focus: Option<RowKey>,
     pub zoom: Option<Zoom>,
     pub drag: Option<Drag>,
     pub focused: bool,
@@ -236,7 +235,7 @@ fn named(before: Option<&EndLabel>, name: &str, room: f32, strong: bool) -> Opti
 }
 
 fn same_room(a: &EndLabel, b: &EndLabel) -> bool {
-    a.value_only == b.value_only && a.colour == b.colour && a.also == b.also && a.flags == b.flags && a.strong == b.strong && a.sample == b.sample && a.name_room == b.name_room && a.opacity == b.opacity && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
+    a.value_only == b.value_only && a.with == b.with && a.colour == b.colour && a.also == b.also && a.flags == b.flags && a.strong == b.strong && a.sample == b.sample && a.name_room == b.name_room && a.opacity == b.opacity && a.name.as_ref().map(|n| n.width) == b.name.as_ref().map(|n| n.width)
 }
 
 fn same_reading(a: &EndLabel, b: &EndLabel) -> bool {
@@ -653,7 +652,7 @@ pub(crate) fn shift_for(hours_per_px: f32) -> u32 {
 fn lit<'a>(model: &TimeChartModel, state: &'a ChartState) -> Option<&'a RowKey> {
     match &state.over {
         Some(ChartTarget::Legend(k) | ChartTarget::Label(k)) if !model.hidden(k) => Some(k),
-        _ => state.focus.as_ref().or(state.line.as_ref()),
+        _ => state.line.as_ref(),
     }
 }
 
@@ -1246,7 +1245,7 @@ fn layout_from(model: &TimeChartModel, next: Option<&TimeChartModel>, state: &Ch
     let ends_early = |k: &RowKey| model.role(k) != Role::Tail && seen_in(model, k, form, window) && !seen_in(model, k, form, (window.1, window.1));
     let series_legend = spec.legend || !labels_name || model.listed().any(|k| model.hidden(k)) || (page && form == Form::Lines && keys.iter().any(ends_early));
     let shows_legend = stacked.interactive() && (series_legend || !pattern_key.is_empty());
-    let legend_inputs = |s: &ChartState| (s.focus.clone(), s.line.clone(), s.legend_open);
+    let legend_inputs = |s: &ChartState| (s.line.clone(), s.legend_open);
     let listed: Vec<RowKey> = if shows_legend && series_legend { model.listed().filter(|k| model.role(k) != Role::Part && (form == Form::Lines || model.role(k) == Role::Ceiling || model.hidden(k) || drawn_in(model, k, window))).cloned().collect() } else { Vec::new() };
     let keyed_alike = |e: &[LegendEntry]| e.iter().filter_map(|e| e.id.as_deref()).eq(listed.iter().filter(|k| model.role(k) != Role::Tail).map(RowKey::as_str));
     let metrics = state.expanded && !compact_stack && body.height() >= cx.styles.frame.tile_height && in_view && form == Form::Lines && spec.months.is_none() && placed != LegendAt::Side

@@ -4,6 +4,7 @@ use dataset::State;
 use dataset::parts::{ART, NAME, OWNER, PAINT, PARENT, PART, VALUE};
 use dataset::rows::reason;
 use widget_models::breakdown::{BreakdownBuilder, BreakdownModel, Detail, Form, Who, child_key};
+pub use widget_models::breakdown::model::DrillMeasure;
 use widget_data::model::{Cell, Table, Valid};
 use widget_data::{Format, TextValue, Value};
 
@@ -112,6 +113,7 @@ pub struct Parts {
     pub whole_row: Option<usize>,
     pub parts: Vec<Part>,
     pub details: Vec<(Option<String>, Detail)>,
+    pub drill_measure: Option<DrillMeasure>,
     pub count_label: Option<(&'static str, Option<&'static str>)>,
     pub empty: Option<String>,
     pub holds: Vec<widget_data::OptionHold>,
@@ -119,7 +121,7 @@ pub struct Parts {
 
 impl Parts {
     pub fn new(format: Format, whole: Value) -> Self {
-        Self { format, whole, whole_row: None, parts: Vec::new(), details: Vec::new(), count_label: None, empty: None, holds: Vec::new() }
+        Self { format, whole, whole_row: None, parts: Vec::new(), details: Vec::new(), drill_measure: None, count_label: None, empty: None, holds: Vec::new() }
     }
 
     pub fn unrecorded(format: Format, why: &str) -> Self {
@@ -334,6 +336,9 @@ pub fn build(look: &Look, shape: &Setup<'_>, options: &Options, parts: Parts, ho
         b.empty_state(widget_data::body::nothing(look.nothing, [&parts.whole]));
     }
     b.whole(parts.whole);
+    if let Some(measure) = parts.drill_measure {
+        b.drill_measure(measure);
+    }
     for (under, d) in parts.details {
         b.detail(under.as_deref(), d);
     }

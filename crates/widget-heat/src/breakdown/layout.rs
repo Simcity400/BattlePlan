@@ -169,6 +169,14 @@ impl Rows<Piece> for EntryRows<'_> {
     }
 
     fn position(&self, target: &Piece) -> Option<usize> {
+        if let Piece::Legend(key) = target {
+            let matches = |mark: &Mark| matches!(mark, Mark::Toggle { id, .. } if *id == key.0);
+            if self.layout.picture.iter().any(matches) {
+                return Some(0);
+            }
+            let row = self.layout.list.as_ref()?.rows.iter().find(|r| r.marks.iter().any(matches))?;
+            return self.layout.index.get(&row.piece).copied();
+        }
         self.layout.index.get(target).copied()
     }
 
@@ -292,7 +300,12 @@ impl Cx<'_, '_> {
     }
 
     pub fn hover(&self) -> Option<&Piece> {
-        hovered(self.state, self.form)
+        let target = hovered(self.state, self.form)?;
+        if self.form == Form::Ring && let Piece::Legend(id) = target {
+            return self.level.parts.iter().flat_map(|p| std::iter::once(p).chain(&p.own))
+                .find(|p| piece_key(&p.piece) == id.as_str()).map(|p| &p.piece);
+        }
+        Some(target)
     }
 
     pub fn dim(&self, piece: &Piece) -> bool {
@@ -317,13 +330,12 @@ pub fn room_rows(body: Rect, cx: &Ctx<'_>) -> usize {
 pub fn layout(model: &BreakdownModel, _next: Option<&BreakdownModel>, state: &BreakdownState, body: Rect, cx: &Ctx<'_>, previous: Option<Previous<'_, Breakdown>>) -> BreakdownLayout {
     let prior = match previous {
         Some(p) if p.body == body && p.state == state && p.model == model => return p.layout,
-        other => other.map(|p| p.layout),
+        other => other.filter(|p| p.model.spec.0.hidden == model.spec.0.hidden).map(|p| p.layout),
     };
     layout_from(model, state, body, cx, prior)
 }
 
 struct Fitting<'a, 'b> {
-    model: &'a BreakdownModel,
     sizing: &'a BreakdownModel,
     tree: &'a Tree,
     memory: Memory<'a>,
@@ -379,7 +391,7 @@ impl Fitting<'_, '_> {
             Some(named) => named,
             None => self.fit(&BreakdownState { legend_open: false, ..state.clone() }, form).0,
         };
-        outweighs(&level::level(self.model, self.tree, &state.path, &self.memory, &self.room(shut, form)), self.model)
+        outweighs(&level::level(self.sizing, self.tree, &state.path, &self.memory, &self.room(shut, form)), self.sizing)
     }
 }
 
@@ -392,7 +404,7 @@ fn fitting<R>(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &C
     let rules = Rules::of(&cx.styles.breakdown, cx.tokens);
     let rows = room_rows(body, cx);
     let rules = if state.every { Rules { colours: rules.colours.max(rows), whole: true, ..rules } } else { rules };
-    then(&Fitting { model, sizing: unhidden.as_ref().unwrap_or(model), tree, memory, rows, size, small, rules, body, cx })
+    then(&Fitting { sizing: unhidden.as_ref().unwrap_or(model), tree, memory, rows, size, small, rules, body, cx })
 }
 
 fn missing_root(model: &BreakdownModel, state: &BreakdownState, tree: &Tree) -> bool {
@@ -521,11 +533,14 @@ pub fn drilled_of(model: &BreakdownModel, state: &BreakdownState) -> Option<Dril
 }
 
 pub fn shown_whole<'a>(model: &'a BreakdownModel, level: &'a Level) -> &'a Value {
-    if level.depth > 0 { &level.whole } else { &model.spec.0.whole }
+    if level.depth > 0 { &level.whole } else { level.total(model) }
 }
 
 pub(crate) fn drawn_whole(model: &BreakdownModel, level: &Level) -> Value {
     let whole = shown_whole(model, level).clone();
+    if model.spec.0.form != Form::Mosaic {
+        return whole;
+    }
     let hidden = &model.spec.0.hidden;
     level
         .parts
@@ -547,7 +562,7 @@ pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> 
 pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) -> widget_core::frame::Foot {
     use widget_core::frame::{Foot, Scope, Total};
     let spec = &model.spec.0;
-    let total = Total { value: drawn_whole(model, level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
+    let total = Total { value: drawn_whole(model, level), format: spec.format.clone(), unit: level.unit(model).map(Into::into), out: None };
     let drilled = state.path.len() > state.root && level.depth > state.root;
     let scope = if drilled || (spec.form == Form::Parts && state.path.is_empty()) {
         None
@@ -560,8 +575,11 @@ pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) 
 
 
 fn drilled_share(model: &BreakdownModel, level: &Level) -> Option<f64> {
-    let whole = level::amount(&model.spec.0.whole).filter(|w| *w > 0.0)?;
+    let whole = level::amount(level.total(model)).filter(|w| *w > 0.0)?;
     let here = level::amount(&level.whole)?;
+    if level.measure.is_some() && here == whole {
+        return None;
+    }
     Some((here / whole).clamp(0.0, 1.0))
 }
 
@@ -816,7 +834,12 @@ pub fn list(c: &Cx<'_, '_>, mut rect: Rect, cols: &Columns) -> (ListArea, Vec<En
         }
         let mut marks = Vec::new();
         let p = &s.shown.piece;
-        marks.push(Mark::Area { piece: p.clone(), rect: Rect::new(rect.x0, 0.0, rect.x1, h) });
+        let area = Rect::new(rect.x0, 0.0, rect.x1, h);
+        if c.form == Form::Ring {
+            super::ring_labels::toggle(s.shown, area, cue_w, &mut marks);
+        } else {
+            marks.push(Mark::Area { piece: p.clone(), rect: area });
+        }
         if c.state.every && !s.sub && n > 0 {
             marks.push(Mark::Line { key: key("divider", p), from: Point::new(rect.x0, 0.0), to: Point::new(rect.x1, 0.0), width: cx.hairline(), colour: cx.ink(cx.styles.table.divider) });
         }
