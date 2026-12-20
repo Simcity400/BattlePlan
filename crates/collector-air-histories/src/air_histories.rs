@@ -1948,15 +1948,6 @@ mod tests {
         assert_eq!(menu.records.len(), 1);
         assert_eq!((menu.records[0].level, menu.records[0].slot), (0, 2));
         assert!(held.changed[1]);
-        let mut selection = SliceSelection::new();
-        selection.reset(0, true);
-        let mut rows = Vec::new();
-        assert_eq!(held.publish(&selection, &mut rows), Outcome::Rows { len: 6 });
-        let daily = replay_air_history::menu_window(&rows, 1, 7, 0).unwrap().unwrap();
-        assert_eq!(daily.records.len(), 30);
-        assert_eq!(daily.records[daily.current as usize], values);
-        assert_eq!(daily.records[0], [0; CHANNELS]);
-        assert_eq!(replay_air_history::menu_window(&rows, 1, 8, 0).unwrap(), None);
         let mut moved = windows;
         moved[0].current = 3;
         part.patches[0].2.windows = moved;

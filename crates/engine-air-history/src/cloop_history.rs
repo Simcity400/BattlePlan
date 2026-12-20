@@ -284,9 +284,7 @@ fn array(
 }
 
 pub mod air_stats {
-    pub use engine_reference_values::native_values::air_history::{
-        BUILDINGS_BOMBED_DISPLAY_DIVISOR, DISPLAY_DIVISOR, FIELD_COUNT,
-    };
+    pub use engine_executable::native_values::air_history::FIELD_COUNT;
 
     pub const OUR_BUILDINGS_BOMBED: usize = 0;
     pub const OUR_TROOPS_BOMBED: usize = 1;
