@@ -10,8 +10,8 @@ pub enum Phase {
     #[default]
     NoGame,
     NotRecording,
+    WaitingForCampaign,
     Connecting,
-    Connected,
     Recording,
     Saving,
     Saved,
@@ -37,6 +37,7 @@ pub struct OmittedLoads {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub phase: Phase,
+    pub game_running: bool,
     pub campaign: Option<String>,
     pub recording: Option<String>,
     pub name: Option<String>,

@@ -980,6 +980,9 @@ pub fn rows(snapshot: &crate::snapshot::Snapshot) -> Vec<(&'static str, Notice, 
         let quantity = if earlier { Some(words::LAST_SESSION.to_owned()) } else { problem.quantity.clone() };
         rows.push(("problem", Notice { fix, quantity, ..problem.clone() }, again));
     }
+    if !snapshot.game_running && matches!(snapshot.phase, Phase::Saved | Phase::Discarded | Phase::Unsaved) {
+        rows.push(("game", Notice::new(Tone::Quiet, words::phase_name(Phase::NoGame)), None));
+    }
     if let Some(behind) = snapshot.behind.filter(|_| snapshot.live()) {
         rows.push(("behind", Notice::warning(words::FALLING_BEHIND).quantity(words::hours_text(behind)).reason(words::FALLING_BEHIND_REASON), None));
     }

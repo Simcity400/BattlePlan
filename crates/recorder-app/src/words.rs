@@ -256,7 +256,7 @@ pub fn card_size(snapshot: &Snapshot) -> Option<u64> {
     match snapshot.phase {
         Phase::Recording | Phase::Unsaved => snapshot.size_bytes,
         Phase::Saved | Phase::NotRecording => snapshot.size_bytes.or(snapshot.saved_bytes),
-        Phase::Saving | Phase::NoGame | Phase::Connecting | Phase::Connected | Phase::Discarded => None,
+        Phase::Saving | Phase::NoGame | Phase::WaitingForCampaign | Phase::Connecting | Phase::Discarded => None,
     }
 }
 
@@ -284,7 +284,7 @@ pub fn card(snapshot: &Snapshot, held: Option<u64>, answering: Option<Answering>
     let name = snapshot.name.clone().filter(|name| !name.is_empty()).or_else(|| in_game.then(|| recording_name(None)))?;
     let stopped_early = snapshot.problem.as_ref().is_some_and(|problem| problem.is(Problem::StoppedEarly));
     let (dot, state, when, action) = match snapshot.phase {
-        Phase::NoGame | Phase::Connected => return None,
+        Phase::NoGame | Phase::WaitingForCampaign => return None,
         Phase::Connecting => (Dot::Spin, "Connecting", None, None),
         Phase::NotRecording => (Dot::Grey, "Not Recording", game_clock_text(snapshot.hour), Some(CardAction::Record)),
         Phase::Recording => match answering {
@@ -310,7 +310,7 @@ pub fn phase_name(phase: Phase) -> &'static str {
         Phase::NoGame => "Game Not Running",
         Phase::NotRecording => "Not Recording",
         Phase::Connecting => "Connecting To The Game",
-        Phase::Connected => "Connected To The Game",
+        Phase::WaitingForCampaign => "Game Running",
         Phase::Recording => "Recording",
         Phase::Saving => "Saving",
         Phase::Saved => "Saved",
@@ -332,7 +332,7 @@ pub fn game_line(snapshot: &Snapshot) -> GameLine {
         Phase::NoGame => line(Dot::Grey, phase_name(Phase::NoGame), Some("Start the game, then press Record.")),
         Phase::NotRecording => line(Dot::Grey, "Game Running", Some("Not recording. No campaign is loaded.")),
         Phase::Connecting => line(Dot::Spin, phase_name(Phase::Connecting), None),
-        Phase::Connected => line(Dot::Green, phase_name(Phase::Connected), Some("Recording starts when a campaign loads.")),
+        Phase::WaitingForCampaign => line(Dot::Green, phase_name(Phase::WaitingForCampaign), Some("Waiting for a campaign to load.")),
         Phase::Recording => line(Dot::Red, phase_name(Phase::Recording), None),
         Phase::Saving => line(Dot::Spin, phase_name(Phase::Saving), None),
         Phase::Saved => line(Dot::Green, phase_name(Phase::Saved), None),

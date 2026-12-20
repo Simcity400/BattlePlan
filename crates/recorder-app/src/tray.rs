@@ -439,7 +439,7 @@ fn line(snapshot: &Snapshot, saving_to_quit: bool) -> Line {
         },
         Top::Behind(hours) => Line::Plain(format!("Falling Behind \u{b7} {}", words::hours_text(hours))),
         Top::UnknownBuild => Line::Plain("Unrecognised Game Build".into()),
-        Top::Phase(phase @ (Phase::NoGame | Phase::Connecting | Phase::Connected | Phase::Discarded)) => Line::Plain(words::phase_name(phase).into()),
+        Top::Phase(phase @ (Phase::NoGame | Phase::WaitingForCampaign | Phase::Connecting | Phase::Discarded)) => Line::Plain(words::phase_name(phase).into()),
         Top::Phase(phase) => named(words::phase_name(phase)),
     }
 }

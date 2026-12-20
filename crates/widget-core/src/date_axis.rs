@@ -150,7 +150,7 @@ pub fn label(step: Step, date: GameDate, with_year: bool, short: bool) -> String
         Unit::Month => month_tick(date.month, with_year.then_some(date.year)).unwrap_or_else(|| year(date.year)),
         Unit::Day if date.month == 1 && date.day == 1 => year(date.year),
         Unit::Day => day_tick(date, with_year),
-        Unit::Hour => format_time(date.hour.saturating_sub(1)),
+        Unit::Hour => format_time(date.hour),
     }
 }
 

@@ -1108,6 +1108,7 @@ impl Recorder {
             let automatic = shelves.settings.record_every_campaign;
             if inner.result {
                 inner.snapshot.automatic = automatic;
+                inner.snapshot.game_running = game_running;
                 if let Some(saved) = saved {
                     inner.snapshot.name = file_name(&saved);
                     inner.snapshot.recording = Some(saved.display().to_string());
@@ -1126,6 +1127,7 @@ impl Recorder {
                 } else {
                     Phase::NoGame
                 },
+                game_running,
                 problem: problem.or_else(|| inner.sticky.clone()),
                 automatic,
                 ..Snapshot::default()
@@ -1234,7 +1236,8 @@ impl Recorder {
             inner.flag_keys = None;
             inner.flag_folders = flag_folders;
             inner.snapshot = Snapshot {
-                phase: Phase::Connecting,
+                phase: if opening.is_some() { Phase::Connecting } else { Phase::WaitingForCampaign },
+                game_running: true,
                 automatic,
                 ..Snapshot::default()
             };
@@ -1298,7 +1301,11 @@ impl Recorder {
         let finished = RefCell::new(None);
         let writes_into = RefCell::new(target.clone());
         let stage = |stage: Stage<'_>| match stage {
-            Stage::Preparing => {}
+            Stage::Attaching => self.update(app, |inner| {
+                if inner.snapshot.phase == Phase::WaitingForCampaign {
+                    inner.snapshot.phase = Phase::Connecting;
+                }
+            }),
             Stage::TakingOver { session, target } => {
                 println!(
                     "Recording: taking over the recording left by a recorder that stopped ({}).",
@@ -1678,7 +1685,7 @@ fn fold_live(
     let snapshot = &mut inner.snapshot;
     snapshot.session = Some(session.display().to_string());
     if live.campaign.is_none() && snapshot.phase == Phase::Connecting {
-        snapshot.phase = Phase::Connected;
+        snapshot.phase = Phase::WaitingForCampaign;
     }
     if let Some(campaign) = live.campaign {
         if snapshot.phase != Phase::Recording {

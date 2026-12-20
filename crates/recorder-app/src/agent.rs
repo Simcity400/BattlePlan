@@ -16,7 +16,7 @@ fn phase(phase: Phase) -> &'static str {
         Phase::NoGame => "noGame",
         Phase::NotRecording => "notRecording",
         Phase::Connecting => "connecting",
-        Phase::Connected => "connected",
+        Phase::WaitingForCampaign => "waitingForCampaign",
         Phase::Recording => "recording",
         Phase::Saving => "saving",
         Phase::Saved => "saved",
