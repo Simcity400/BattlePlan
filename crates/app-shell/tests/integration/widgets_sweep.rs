@@ -693,6 +693,55 @@ fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
 }
 
 #[test]
+fn equipment_losses_keep_ship_pins_and_incomplete_naval_totals() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Bound, Ctx, Family, Fixed, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownState};
+
+    let view = catalogue::find(&ViewRef { kind: "naval-equipment-losses".into(), view: "ring".into() }).unwrap();
+    let views::Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected a loss breakdown") };
+    let options = catalogue::options(view, &BTreeMap::from([
+        ("country".into(), OptionValue::Country(Some("AAA".into()))),
+        ("splitBy".into(), OptionValue::Choice("cause".into())),
+    ])).unwrap();
+    let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let row = |value: Value| {
+        let mut row = vec![Cell::Empty; table.columns().len()];
+        row[table.column(dataset::parts::VALUE).unwrap()] = Cell::Value(value.clone());
+        row[table.column("ic").unwrap()] = Cell::Value(value);
+        row
+    };
+    let why = dataset::rows::reason("Convoys were not counted");
+    let unread = row(Value::NotRecorded(why.clone()));
+    let ship = row(Value::known(Fixed::from(1)));
+    table.push(RowKey::from("AAA#1"), unread.clone()).unwrap();
+    table.push(RowKey::from("AAA#1/sunk-convoys"), unread).unwrap();
+    let build = |table| {
+        let state = dataset::State::new(table);
+        project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap()
+    };
+    assert_eq!(build(table.clone()).spec.0.whole, Value::NotRecorded(why.clone()));
+    table.push(RowKey::from("AAA#1/sunk-ships/t1/v1"), ship.clone()).unwrap();
+    table.push(RowKey::from("AAA#1/sunk-ships/t2/v2"), ship).unwrap();
+    let model = build(table);
+    assert_eq!(model.spec.0.whole, Value::partial(Fixed::from(2), why, Bound::AtLeast));
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let pinned = Breakdown::rooted(&BreakdownState::default(), &["r:sunk-ships".into(), "n:Sunk Ships".into()]);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 1200.0, 600.0);
+    let layout = Breakdown::layout(&model, None, &pinned, body, &cx, None);
+    assert!(layout.missing_root.is_none());
+    assert_eq!(layout.level.depth, 1);
+    assert_eq!(layout.level.parts.len(), 2);
+}
+
+#[test]
 fn equipment_losses_restore_saved_naval_tiles_and_factory_drill_downs() {
     use app_state::layout::OptionValue;
     use app_state::pages::Pages;
@@ -711,7 +760,11 @@ fn equipment_losses_restore_saved_naval_tiles_and_factory_drill_downs() {
     let mut factory = catalogue.placement(&view, PlacementId(3), None).unwrap();
     factory.cell.y = pinned.cell.y + pinned.cell.h;
     factory.root = vec!["r:Military Factories".into(), "n:Military Factory IC Lost".into()];
-    saved.pages[0].layouts[0].placements = vec![tile, pinned, factory];
+    let mosaic = ViewRef { kind: "equipment-losses".into(), view: "mosaic".into() };
+    let mut filtered = catalogue.placement(&mosaic, PlacementId(4), None).unwrap();
+    filtered.cell.y = factory.cell.y + factory.cell.h;
+    filtered.options.insert("hidden".into(), OptionValue::Rows(vec!["Military Factories".into(), "Dockyards\u{1f}screen".into()]));
+    saved.pages[0].layouts[0].placements = vec![tile, pinned, factory, filtered];
     let pages = Pages::new(catalogue, Some(saved));
     let tiles = &pages.document().pages[0].layouts[0].placements;
     assert_eq!(tiles[0].view.kind, "naval-equipment-losses");
@@ -723,6 +776,9 @@ fn equipment_losses_restore_saved_naval_tiles_and_factory_drill_downs() {
     assert_eq!(tiles[1].root, ["r:Dockyards\u{1f}screen", "n:Screens"]);
     assert_eq!(tiles[2].view, view);
     assert!(tiles[2].root.is_empty());
+    assert_eq!(tiles[3].view.kind, "naval-equipment-losses");
+    assert_eq!(tiles[3].view.view, "mosaic");
+    assert_eq!(tiles[3].options["hidden"], OptionValue::Rows(vec!["Dockyards\u{1f}screen".into()]));
     assert!(tiles.iter().all(|tile| pages.catalogue().unavailable(tile).is_none()));
 }
 

@@ -324,7 +324,7 @@ pub fn resolve(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Resolved {
     let mut other: Option<(Option<RowKey>, u16)> = None;
     let mut depth = 0;
     for step in path {
-        let here = if other.is_some() { parent } else { skip(m, tree, parent).0 };
+        let here = if other.is_some() { parent } else { skip(m, tree, parent, Some(step)).0 };
         match step {
             Step::Row(k) => {
                 let Some(i) = t.position(k) else { break };
@@ -353,9 +353,12 @@ pub fn resolve(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Resolved {
     Resolved { parent, other, depth }
 }
 
-fn skip(m: &BreakdownModel, tree: &Tree, mut parent: Option<usize>) -> (Option<usize>, Vec<usize>) {
+fn skip(m: &BreakdownModel, tree: &Tree, mut parent: Option<usize>, next: Option<&Step>) -> (Option<usize>, Vec<usize>) {
     let mut skipped = Vec::new();
     while let Some(only) = skips_into(m, tree, parent) {
+        if matches!(next, Some(Step::Row(key)) if *key == m.rows.rows()[only].key) {
+            break;
+        }
         skipped.push(only);
         parent = Some(only);
     }
@@ -533,7 +536,7 @@ fn own_parts(m: &BreakdownModel, tree: &Tree, of: &Shown, level_base: Option<f64
 pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>, room: &Room<'_>) -> Level {
     let t = &m.rows;
     let resolved = resolve(m, tree, path);
-    let (parent, skipped) = if resolved.other.is_some() { (resolved.parent, Vec::new()) } else { skip(m, tree, resolved.parent) };
+    let (parent, skipped) = if resolved.other.is_some() { (resolved.parent, Vec::new()) } else { skip(m, tree, resolved.parent, None) };
     let whole = match (resolved.other.as_ref(), parent) {
         (None, None) => m.spec.0.whole.clone(),
         (None, Some(p)) => value_of(t, p),
@@ -669,7 +672,7 @@ pub fn crumbs(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Op
     let mut out = Vec::new();
     let mut parent = None;
     for (depth, step) in path.iter().enumerate() {
-        let (here, skipped) = skip(m, tree, parent);
+        let (here, skipped) = skip(m, tree, parent, Some(step));
         for s in skipped {
             out.push((plain_name(t, s), Some(s), depth));
         }
@@ -689,7 +692,7 @@ pub fn crumbs(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Vec<(String, Op
         }
     }
     if parent.is_some() {
-        out.extend(skip(m, tree, parent).1.into_iter().map(|s| (plain_name(t, s), Some(s), path.len())));
+        out.extend(skip(m, tree, parent, None).1.into_iter().map(|s| (plain_name(t, s), Some(s), path.len())));
     }
     out
 }

@@ -114,11 +114,17 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     let mut groups: BTreeMap<(usize, String), Group> = BTreeMap::new();
     let mut first_seen = HashMap::new();
     let mut unpriced_units = Fixed::ZERO;
-    let mut unclassified = false;
+    let mut missing = None;
     let prefix = format!("{owner}/");
     for (i, r) in t.rows().iter().enumerate() {
         let Some(rest) = r.key.as_str().strip_prefix(&prefix) else { continue };
-        let Some(units) = value_col.and_then(|c| t.cell(i, c).value()).and_then(Value::measured) else { continue };
+        let Some(value) = value_col.and_then(|c| t.cell(i, c).value()) else { continue };
+        let Some(units) = value.measured() else {
+            if scope == Some(EquipmentDomain::Naval) && matches!(rest, "sunk-ships" | "sunk-convoys") {
+                missing = value.reason().cloned();
+            }
+            continue;
+        };
         if units.is_zero() {
             continue;
         }
@@ -133,10 +139,9 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
         };
         let (order, key, name, art) = cat.cloned().unwrap_or_else(Cat::unknown).parts();
         let Some(domain) = domain_of(cause, &key) else {
-            unclassified = true;
+            missing.get_or_insert_with(|| reason(UNKNOWN_BRANCH));
             continue;
         };
-        // Filter the leaves before grouping or pricing. A single cause can span both production pools.
         if !scope.map_or(domain != EquipmentDomain::Naval, |wanted| domain == wanted) {
             continue;
         }
@@ -160,7 +165,6 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
                 Group { who: Who::plain(label), title, types: BTreeMap::new() }
             })
         } else {
-            // Keep the old path keys for saved drill-downs and hidden mosaic entries.
             let factory = if domain == EquipmentDomain::Naval { Factory::Dockyards } else { Factory::Military };
             groups.entry((order, child_key(factory.label(), &key))).or_insert_with(|| {
                 let label = name.text().map_or(CATEGORY_NOT_RECORDED, |t| t.as_str());
@@ -191,13 +195,11 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     }
     let parts: Vec<Part> = groups.into_iter().map(|((_, key), group)| group.into_part(key)).collect();
     let priced = sum(&parts);
-    let whole = if unclassified && parts.is_empty() {
-        Value::NotRecorded(reason(UNKNOWN_BRANCH))
-    } else if let Some(value) = priced.measured() && !unpriced_units.is_zero() {
+    let whole = if let Some(value) = priced.measured() && !unpriced_units.is_zero() {
         let units = widget_data::fact::printed(&Value::known(unpriced_units), &Format::Integer).drawn;
         Value::partial(value, reason(&unpriced(&units)), Bound::AtLeast)
-    } else if let Some(value) = priced.exact() && unclassified {
-        Value::partial(value, reason(UNKNOWN_BRANCH), Bound::AtLeast)
+    } else if let Some(why) = missing && let Some(value) = priced.exact() {
+        if parts.is_empty() { Value::NotRecorded(why) } else { Value::partial(value, why, Bound::AtLeast) }
     } else {
         priced
     };

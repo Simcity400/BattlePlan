@@ -108,19 +108,31 @@ pub struct Pages {
 }
 
 fn split_equipment_losses(placement: &mut Placement) {
-    let naval = matches!(placement.options.get("scope"), Some(OptionValue::Choice(scope)) if scope == "naval")
+    let scope = match placement.options.get("scope") {
+        Some(OptionValue::Choice(scope)) => scope.as_str(),
+        _ => "all",
+    };
+    let dockyards_only = scope == "all" && placement.view.view == "mosaic" && placement.root.is_empty()
+        && !matches!(placement.options.get("splitBy"), Some(OptionValue::Choice(split)) if split == "cause")
+        && matches!(placement.options.get("hidden"), Some(OptionValue::Rows(keys))
+            if keys.iter().any(|k| k == "Military Factories") && !keys.iter().any(|k| k == "Dockyards"));
+    let naval = scope == "naval" || dockyards_only
         || placement.root.first().is_some_and(|step| {
             matches!(step.as_str(), "r:Dockyards" | "r:sunk-ships" | "r:sunk-convoys")
                 || step.starts_with("r:Dockyards\u{1f}")
         });
     if naval {
         placement.view.kind = "naval-equipment-losses".to_owned();
-        for options in [&mut placement.options, &mut placement.aside] {
+    }
+    for options in [&mut placement.options, &mut placement.aside] {
+        if naval {
             options.remove("scope");
             options.remove("land-source");
         }
+        if let Some(OptionValue::Rows(keys)) = options.get_mut("hidden") {
+            keys.retain(|key| !matches!(key.as_str(), "Military Factories" | "Dockyards"));
+        }
     }
-    // Categories keep their original keys, but the production pool is no longer a drill step.
     placement.root.retain(|step| !matches!(step.as_str(),
         "r:Dockyards" | "r:Military Factories" | "n:Dockyard IC Lost" | "n:Military Factory IC Lost"
     ));
