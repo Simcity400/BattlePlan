@@ -34,6 +34,7 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 viewer-chrome.workspace = true
 viewer-game-windows.workspace = true
 viewer-tooltip.workspace = true
+widget-core.workspace = true
 widget-frame.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -86,7 +87,6 @@ views.workspace = true
 wgpu = "30.0.1"
 widget-bars.workspace = true
 widget-card.workspace = true
-widget-core.workspace = true
 widget-heat.workspace = true
 widget-models.workspace = true
 widget-table.workspace = true
