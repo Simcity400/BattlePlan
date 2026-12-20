@@ -236,7 +236,7 @@ impl<F: Family> Measure<F> {
         let content = foot_content(&self.frame, &foot, share, true, cx);
         let measured = if self.footers { frame::foot_height(&content, cx) } else { 0.0 };
         let body = Rect::new(full.x0, full.y0, full.x1, full.y1 - measured.min(full.height()));
-        let body_cx = Ctx { header_measure: frame::shown_measure(&self.frame, &laid_frame), has_footer: measured > 0.0, ..within(&zoomed, cx) };
+        let body_cx = Ctx { header_measure: frame::shown_measure(&self.frame, &laid_frame), footer: (measured > 0.0).then_some(&foot), ..within(&zoomed, cx) };
         let layout = F::layout(model, None, &self.state, body, &body_cx, None);
         let mut out = Out::new();
         F::marks(model, &layout, &self.state, &body_cx, &mut out);
@@ -1035,7 +1035,7 @@ impl<F: Family> Panel<F> {
     fn lay(&mut self, shows: bool, body: Rect, cx: &Ctx<'_>, origin: Option<&mut Origin<F>>) -> Option<F::Layout> {
         let model: &F::Model = self.model.as_deref().filter(|_| shows)?;
         let header_measure = self.frame_layout.as_ref().and_then(|fl| frame::shown_measure(&self.frame, fl));
-        let body_cx = Ctx { header_measure, has_footer: self.foot_height > 0.0, ..bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx) };
+        let body_cx = Ctx { header_measure, footer: (self.foot_height > 0.0).then_some(&self.foot), ..bodied(self.zoomed.as_ref(), (self.scale(), self.names), cx) };
         let layout = match origin {
             Some(origin) => {
                 let (m, n) = match &origin.inputs {

@@ -323,7 +323,7 @@ politics.power-spending?currency=political version 65546, carried across a branc
   politics.power-spending?currency=political#table
 politics.ruling-party version 2
   politics.ruling-party
-production.civilian-use version 65539, carried across a branch
+production.civilian-use version 65540, carried across a branch
   production.civilian-use
   production.civilian-use#table
 production.construction version 65544, carried across a branch

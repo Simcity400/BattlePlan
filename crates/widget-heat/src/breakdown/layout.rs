@@ -566,7 +566,7 @@ pub fn foot_of(model: &BreakdownModel, state: &BreakdownState, cx: &Ctx<'_>) -> 
 pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) -> widget_core::frame::Foot {
     use widget_core::frame::{Foot, Scope, Total};
     let spec = &model.spec.0;
-    let total = Total { value: drawn_whole(model, level), format: spec.format.clone(), unit: level.unit(model).map(Into::into), out: None };
+    let total = Total { value: drawn_whole(model, level), format: spec.format.clone(), unit: spec.unit.clone(), out: None };
     let drilled = state.path.len() > state.root && level.depth > state.root;
     let scope = if drilled || (spec.form == Form::Parts && state.path.is_empty()) {
         None
@@ -581,9 +581,6 @@ pub fn foot_from(model: &BreakdownModel, state: &BreakdownState, level: &Level) 
 fn drilled_share(model: &BreakdownModel, level: &Level) -> Option<f64> {
     let whole = level::amount(level.total(model)).filter(|w| *w > 0.0)?;
     let here = level::amount(&level.whole)?;
-    if level.measure.is_some() && here == whole {
-        return None;
-    }
     Some((here / whole).clamp(0.0, 1.0))
 }
 

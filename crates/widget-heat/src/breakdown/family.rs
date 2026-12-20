@@ -264,9 +264,9 @@ fn refusal(form: Form) -> (&'static str, &'static str) {
     (form.view(), if form == Form::Ring { facts::TOO_MANY_FOR_RING } else { facts::TOO_MANY_FOR_MOSAIC })
 }
 
-fn figure_row(model: &BreakdownModel, layout: &BreakdownLayout, v: &Value) -> TipRow {
+fn figure_row(model: &BreakdownModel, v: &Value) -> TipRow {
     let f = facts::figure(v, &model.spec.0.format, false);
-    let label = facts::measure_words(layout.level.unit(model), &model.spec.0.label);
+    let label = facts::measure_words(model.spec.0.unit.as_deref(), &model.spec.0.label);
     TipRow::of(label, &f).strong().about(widget_core::tooltip::Of::field(FACT_AMOUNT))
 }
 
@@ -410,7 +410,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
     match target {
         Piece::Whole => {
             let whole = layout::shown_whole(model, &layout.level);
-            Some(Tooltip::new(facts::TOTAL, hour, vec![figure_row(model, layout, whole)], anchor))
+            Some(Tooltip::new(facts::TOTAL, hour, vec![figure_row(model, whole)], anchor))
         }
         Piece::Legend(k) if widget_core::legend_toggle::is_more(k.as_str()) => widget_core::paint::more_tip(layout.more.as_slice(), anchor),
         Piece::Legend(k) => {
@@ -425,7 +425,7 @@ pub fn tooltip(model: &BreakdownModel, layout: &BreakdownLayout, target: &Piece)
         _ => {
             let s = layout.shown(target)?;
             let seen = row_seen(model, layout, s);
-            let mut rows = vec![figure_row(model, layout, &s.value)];
+            let mut rows = vec![figure_row(model, &s.value)];
             rows.extend(quantities(model, s));
             for share in shares(model, layout, s) {
                 let label = share.name.map_or_else(|| facts::SHARE_OF_TOTAL.to_owned(), |name| format!("{} {name}", facts::SHARE_OF));

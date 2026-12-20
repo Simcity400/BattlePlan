@@ -3246,208 +3246,208 @@ body: picture
   button: Configure Construction Log
   status: No Construction Projects
 ## construction-spending/mosaic | least | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/mosaic | least | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/mosaic | normal | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Mosaic
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Mosaic
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/mosaic | normal | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Mosaic
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Mosaic
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/mosaic | expanded | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Mosaic
-  button: Civilian Factory Use: time, Live
-  button: Restore Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Mosaic
+  button: Civilian Factory IC: time, Live
+  button: Restore Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/mosaic | expanded | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Mosaic
-  button: Civilian Factory Use: time, Live
-  button: Restore Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Mosaic
+  button: Civilian Factory IC: time, Live
+  button: Restore Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/parts | least | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/parts | least | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/parts | normal | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Parts
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Parts
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/parts | normal | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Parts
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Parts
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/parts | expanded | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Parts
-  button: Civilian Factory Use: time, Live
-  button: Restore Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Parts
+  button: Civilian Factory IC: time, Live
+  button: Restore Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/parts | expanded | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Parts
-  button: Civilian Factory Use: time, Live
-  button: Restore Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Parts
+  button: Civilian Factory IC: time, Live
+  button: Restore Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/ring | least | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/ring | least | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/ring | normal | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Ring
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Ring
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/ring | normal | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Ring
-  button: Civilian Factory Use: time, Live
-  button: Expand Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Ring
+  button: Civilian Factory IC: time, Live
+  button: Expand Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/ring | expanded | middle
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Ring
-  button: Civilian Factory Use: time, Live
-  button: Restore Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Ring
+  button: Civilian Factory IC: time, Live
+  button: Restore Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## construction-spending/ring | expanded | last
-title: Civilian Factory Use
+title: Civilian Factory IC
 body: picture
-  region: Civilian Factory Use
-  image: Civilian Factory Use
-  button: Civilian Factory Use: choose countries = Zedland
-  button: Civilian Factory Use view: Ring
-  button: Civilian Factory Use: time, Live
-  button: Restore Civilian Factory Use
-  button: Configure Civilian Factory Use
-  label: Total = Total 0 Factory-Days
+  region: Civilian Factory IC
+  image: Civilian Factory IC
+  button: Civilian Factory IC: choose countries = Zedland
+  button: Civilian Factory IC view: Ring
+  button: Civilian Factory IC: time, Live
+  button: Restore Civilian Factory IC
+  button: Configure Civilian Factory IC
+  label: Total = Total 0 IC
   status: Nothing Yet
 ## convoy-health/default | least | middle
 title: Convoy Health
@@ -9232,261 +9232,269 @@ body: picture
   cell: Delivered =  @0
   cell: Status =  @0
 ## military-factory-spending/months | least | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  button: Military Factory Spending: choose countries = Zedland
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
+  region: Military Factory IC
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
   status: 
 ## military-factory-spending/months | least | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  button: Military Factory Spending: choose countries = Zedland
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
+  region: Military Factory IC
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
   status: 
 ## military-factory-spending/months | normal | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Over Time
-  button: Military Factory Spending: time, Live
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Over Time
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
   status: 
 ## military-factory-spending/months | normal | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Over Time
-  button: Military Factory Spending: time, Live
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Over Time
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
   status: 
 ## military-factory-spending/months | expanded | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Over Time
-  button: Military Factory Spending: time, Live
-  button: Restore Military Factory Spending
-  button: Configure Military Factory Spending
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Over Time
+  button: Military Factory IC: time, Live
+  button: Restore Military Factory IC
+  button: Configure Military Factory IC
   status: 
 ## military-factory-spending/months | expanded | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Over Time
-  button: Military Factory Spending: time, Live
-  button: Restore Military Factory Spending
-  button: Configure Military Factory Spending
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Over Time
+  button: Military Factory IC: time, Live
+  button: Restore Military Factory IC
+  button: Configure Military Factory IC
   status: 
 ## military-factory-spending/mosaic | least | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  button: Military Factory Spending: choose countries = Zedland
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/mosaic | least | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  button: Military Factory Spending: choose countries = Zedland
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## military-factory-spending/mosaic | normal | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Mosaic
-  button: Military Factory Spending: time, Live
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Mosaic
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/mosaic | normal | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Mosaic
-  button: Military Factory Spending: time, Live
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Mosaic
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## military-factory-spending/mosaic | expanded | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Mosaic
-  button: Military Factory Spending: time, Live
-  button: Restore Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Mosaic
+  button: Military Factory IC: time, Live
+  button: Restore Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/mosaic | expanded | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Mosaic
-  button: Military Factory Spending: time, Live
-  button: Restore Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Mosaic
+  button: Military Factory IC: time, Live
+  button: Restore Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## military-factory-spending/parts | least | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  button: Military Factory Spending: choose countries = Zedland
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/parts | least | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  button: Military Factory Spending: choose countries = Zedland
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## military-factory-spending/parts | normal | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Parts
-  button: Military Factory Spending: time, Live
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Parts
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/parts | normal | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Parts
-  button: Military Factory Spending: time, Live
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Parts
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## military-factory-spending/parts | expanded | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Parts
-  button: Military Factory Spending: time, Live
-  button: Restore Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Parts
+  button: Military Factory IC: time, Live
+  button: Restore Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/parts | expanded | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Parts
-  button: Military Factory Spending: time, Live
-  button: Restore Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Parts
+  button: Military Factory IC: time, Live
+  button: Restore Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## military-factory-spending/ring | least | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  button: Military Factory Spending: choose countries = Zedland
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/ring | least | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  button: Military Factory Spending: choose countries = Zedland
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## military-factory-spending/ring | normal | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Ring
-  button: Military Factory Spending: time, Live
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Ring
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/ring | normal | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Ring
-  button: Military Factory Spending: time, Live
-  button: Expand Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Ring
+  button: Military Factory IC: time, Live
+  button: Expand Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## military-factory-spending/ring | expanded | middle
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Ring
-  button: Military Factory Spending: time, Live
-  button: Restore Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @24
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Ring
+  button: Military Factory IC: time, Live
+  button: Restore Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @24
 ## military-factory-spending/ring | expanded | last
-title: Military Factory Spending
+title: Military Factory IC
 body: picture
-  region: Military Factory Spending
-  image: Military Factory Spending
-  button: Military Factory Spending: measure, All = All
-  button: Military Factory Spending: choose countries = Zedland
-  button: Military Factory Spending view: Ring
-  button: Military Factory Spending: time, Live
-  button: Restore Military Factory Spending
-  button: Configure Military Factory Spending
-  list: Military Factory Spending @48
+  region: Military Factory IC
+  image: Military Factory IC
+  button: Military Factory IC: measure, All = All
+  button: Military Factory IC: choose countries = Zedland
+  button: Military Factory IC view: Ring
+  button: Military Factory IC: time, Live
+  button: Restore Military Factory IC
+  button: Configure Military Factory IC
+  list: Military Factory IC @48
 ## minefields/default | least | middle
 title: Minefields
 body: picture

@@ -25,22 +25,21 @@ pub const SCOPE: OptionSpec = OptionSpec {
     kind: OptionKind::Measure { choices: &[("all", "All"), ("land", "Land"), ("air", "Air")], default: "all" },
 };
 pub const COUNT_CONVERSIONS: OptionSpec = OptionSpec { name: "refits", label: "Count Conversions", kind: OptionKind::Toggle { default: true } };
-pub const USE_DECIMALS: OptionSpec = OptionSpec { name: IC_DECIMALS.name, label: "Decimals", kind: IC_DECIMALS.kind };
 pub const COUNT_REFITS: OptionSpec = OptionSpec { name: "refits", label: "Count Refits", kind: OptionKind::Toggle { default: true } };
 
-pub(crate) const FACTORY_CHOOSE: &str = "Choose a country to see its military factory spending.";
+pub(crate) const FACTORY_CHOOSE: &str = "Choose a country to see its military factory IC.";
 pub(crate) const DOCKYARD_CHOOSE: &str = "Choose a country to see its dockyard spending.";
-pub(crate) const BUILDING_CHOOSE: &str = "Choose a country to see where its civilian factories go.";
+pub(crate) const BUILDING_CHOOSE: &str = "Choose a country to see its civilian factory IC.";
 const REPAIR_NONE: &str = "The recording holds no dockyard repairs for";
 
-pub const FACTORY_TITLE: &str = "Military Factory Spending";
+pub const FACTORY_TITLE: &str = "Military Factory IC";
 pub const DOCKYARD_TITLE: &str = "Dockyard Spending";
-pub const BUILDING_TITLE: &str = "Civilian Factory Use";
+pub const BUILDING_TITLE: &str = "Civilian Factory IC";
 
-const FACTORY: Look = Look::country(FACTORY_TITLE, "Used", FACTORY_CHOOSE, "The recording holds no military factory spending for").unit("IC");
+const FACTORY: Look = Look::country(FACTORY_TITLE, "Used", FACTORY_CHOOSE, "The recording holds no military factory IC for").unit("IC");
 const DOCKYARD: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, "The recording holds no dockyard spending for").unit("IC");
 const REPAIR: Look = Look::country(DOCKYARD_TITLE, "Used", DOCKYARD_CHOOSE, REPAIR_NONE).unit("IC");
-const BUILDING: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no civilian factory use for").unit("Factory-Days");
+const BUILDING: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no civilian factory IC for").unit("IC");
 const CONSTRUCTION_IC: Look = Look::country(BUILDING_TITLE, "Used", BUILDING_CHOOSE, "The recording holds no construction spending for").unit("IC");
 
 pub(crate) const FACTORY_READS: &[Read] = &[
@@ -681,7 +680,10 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     let (to, part, parent, name, paint) = (t.column(views::pairs::TO), t.column(PART.key), t.column(PARENT.key), t.column(NAME.key), t.column(PAINT.key));
     let rows: Vec<usize> = (0..t.len()).filter(|&i| to.and_then(|c| t.cell(i, c).value()).and_then(Value::measured).is_some_and(|v| v.trunc() == i128::from(slot))).collect();
     if rows.is_empty() {
-        return Err(views::not_recorded(format!("The recording holds no civilian factory use for {tag} at this hour")));
+        return Err(views::not_recorded(format!("The recording holds no civilian factory IC for {tag} at this hour")));
+    }
+    if t.column(civilian_use::IC).is_none() || t.column(&views::totals::banked(civilian_use::IC)).is_none() {
+        return Err(views::not_recorded("The recording holds no civilian factory IC at this hour"));
     }
     let held = format!("{tag}#{slot}");
     let who = |row: usize| {
@@ -697,7 +699,7 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
     let mut whole = Value::NotRecorded(reason("The recording holds no whole for this country at this hour."));
     let mut by_parent: BTreeMap<String, Vec<(String, Part)>> = BTreeMap::new();
     for &row in &rows {
-        let value = civilian_use::used_at(state, row, hour);
+        let value = views::totals::ic_at(state, row, civilian_use::IC, hour);
         match text_cell(t, row, part) {
             None => whole = value,
             Some(key) if !matches!(value, Value::Zero) => {
@@ -713,29 +715,33 @@ fn civilian_parts(options: &Options, state: &State, beside: &Beside<'_>, hour: i
         level.into_iter().map(|(path, part)| { let children = nest(&path, by_parent); part.children(children) }).collect()
     }
     let parts = nest("", &mut by_parent);
-    let mut out = Parts::new(breakdown::decimals(options, &USE_DECIMALS), whole);
+    let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole);
     out.parts = parts;
     Ok((out, held))
 }
 
-fn construction_ic(options: &Options, beside: &Beside<'_>) -> Detail {
-    let head = |h: &str, end: bool, unit: Option<&str>| DetailColumn { head: h.into(), end, unit: unit.map(Into::into) };
-    let rows: Vec<Vec<DetailCell>> = match beside.of(&CONSTRUCTION) {
-        Some(views::Side::Read(state)) => match breakdown::read(&CONSTRUCTION_IC, options, state) {
-            Ok(read) => read
-                .parts
-                .iter()
-                .flat_map(|work| {
-                    let work_name = work.who.name.clone();
-                    work.children.iter().map(move |ty| vec![DetailCell::Text(ty.who.name.clone()), DetailCell::Text(work_name.clone()), DetailCell::Figure(ty.value.clone())])
-                })
-                .collect(),
-            Err(why) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(&why.to_string())))]],
-        },
-        Some(views::Side::Without(why)) => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason(why)))]],
-        None => vec![vec![DetailCell::Text(TextValue::NotRecorded(reason("This view reads no construction spending at this hour")))]],
+// Construction spending includes project-specific modifiers. Replace its allocated
+// capacity once, so every view and drill uses the same IC as the project ledger.
+fn construction_ic(parts: &mut Parts, options: &Options, beside: &Beside<'_>) {
+    let position = parts.parts.iter().position(|part| part.key == civilian_use::CONSTRUCTION);
+    let spending = match beside.of(&CONSTRUCTION) {
+        Some(Side::Read(state)) => breakdown::read(&CONSTRUCTION_IC, options, state).ok(),
+        _ => None,
     };
-    Detail::Table(DetailTable { title: CONSTRUCTION_IC_TITLE.into(), columns: vec![head("Building", false, None), head("Work", false, None), head("Used", true, Some("IC"))], rows, note: None, roomy: true })
+    let Some(spent) = spending.filter(|s| s.whole.measured().is_some()) else {
+        if let Some(index) = position {
+            parts.parts[index].who = Who::named("Construction (Allocated)", Paint::Series(0));
+        }
+        return;
+    };
+    let construction = Part::new(civilian_use::CONSTRUCTION, Who::named("Construction", Paint::Series(0)), spent.whole)
+        .title(CONSTRUCTION_IC_TITLE)
+        .children(spent.parts);
+    match position {
+        Some(index) => parts.parts[index] = construction,
+        None => parts.parts.insert(0, construction),
+    }
+    parts.whole = Value::sum(parts.parts.iter().map(|part| &part.value)).unwrap_or_else(|_| Value::NotRecorded(reason("The parts could not be added.")));
 }
 
 pub const SPLIT_NOT_RECORDED: &str = "This recording holds no split of these factories by line: it was made before the recorder read them";
@@ -750,6 +756,7 @@ fn unsplit(parts: &mut [Part]) {
 
 pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<BreakdownModel>, views::Blocked> {
     let (mut parts, owner) = civilian_parts(options, state, beside, hour)?;
+    construction_ic(&mut parts, options, beside);
     unsplit(&mut parts.parts);
     let mut listed = projects(beside, &owner, hour);
     if let Ok(listed) = &mut listed {
@@ -757,20 +764,6 @@ pub fn building(form: Form, options: &Options, state: &State, beside: &Beside<'_
     }
     let mut details = Vec::new();
     if let Some(construction) = parts.parts.iter_mut().find(|top| top.key == civilian_use::CONSTRUCTION) {
-        // Older recordings can have project IC but no factory assignments by
-        // building. Open those recorded amounts in their own unit on drill-down.
-        if form == Form::Ring
-            && matches!(construction.children.as_slice(), [only] if only.key == civilian_use::UNSPLIT)
-            && let Some(Side::Read(state)) = beside.of(&CONSTRUCTION)
-            && let Ok(spent) = breakdown::read(&CONSTRUCTION_IC, options, state)
-            && spent.parts.iter().any(|work| work.value.measured().is_some_and(|n| n > widget_data::Fixed::ZERO))
-        {
-            parts.drill_measure = Some(breakdown::DrillMeasure { parent: construction.key.as_str().into(), unit: "IC".into(), whole: spent.whole });
-            construction.title = Some(CONSTRUCTION_IC_TITLE.into());
-            construction.children = spent.parts;
-        } else {
-            details.push((Some(construction.key.clone()), construction_ic(options, beside)));
-        }
         for work in &mut construction.children {
             let repairs = work.key == civilian_use::REPAIR;
             for ty in &mut work.children {
@@ -850,11 +843,11 @@ const BUILDING_BASE: View = View {
     label: "Parts",
     family: Family::Breakdown,
     reads: BUILDING_READS,
-    options: &[COUNTRY, USE_DECIMALS, LABELS_ON_BAR],
+    options: &[COUNTRY, IC_DECIMALS, LABELS_ON_BAR],
     choose: Some(Choose { option: COUNTRY.name, prompt: BUILDING_CHOOSE }),
     program: Program::Breakdown(building_parts),
 };
 
 pub static BUILDING_PARTS: View = BUILDING_BASE;
-pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, USE_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
-pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, USE_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };
+pub static BUILDING_RING: View = View { view: "ring", label: "Ring", options: &[COUNTRY, IC_DECIMALS, LABELS_ON_RING, breakdown::SHOW_LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_ring), ..BUILDING_BASE };
+pub static BUILDING_MOSAIC: View = View { view: "mosaic", label: "Mosaic", options: &[COUNTRY, IC_DECIMALS, views::chart::LEGEND, views::chart::HIDDEN], program: Program::Breakdown(building_mosaic), ..BUILDING_BASE };

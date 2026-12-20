@@ -208,7 +208,7 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
             let section = hub.back.and_then(|_| {
                 if c.level.other.is_some() { Some(level::OTHER.to_owned()) } else { c.level.parent.map(|i| level::plain_name(&c.model.rows, i)) }
             });
-            let with_unit = |s: &str| c.level.unit(c.model).map_or_else(|| s.to_owned(), |unit| format!("{s} {unit}"));
+            let with_unit = |s: &str| c.model.spec.0.unit.as_deref().map_or_else(|| s.to_owned(), |unit| format!("{s} {unit}"));
             let total = if let Some(label) = section {
                 hole_text(c, &hub, &with_unit(&full.drawn), Some(&with_unit(&compact.drawn)), &label, marks)
             } else {
@@ -247,7 +247,7 @@ fn focus_text(c: &Cx<'_, '_>, layout: &BreakdownLayout, s: &Shown, hub: &Hub, ma
     let ink = Ink::of(cx);
     let accent = widget_core::ctx::readable_on(layout::ground(cx), layout::resolve(s.colour, cx), ink.primary);
     let value = c.amount_in(s, false).drawn;
-    let amount = c.level.unit(c.model).map_or_else(|| value.clone(), |unit| format!("{value} {unit}"));
+    let amount = c.model.spec.0.unit.as_deref().map_or_else(|| value.clone(), |unit| format!("{value} {unit}"));
     let fonts = [st.hole_figure_font, TypeRole::FigureLarge, TypeRole::FigureStrong, st.value_font];
     let figure = fonts.into_iter().find_map(|font| cx.fit_entire(&amount, font, hub.width))?;
     let mut seen = Seen::new().with(Of::field(family::FACT_AMOUNT), value);

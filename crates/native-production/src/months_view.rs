@@ -9,11 +9,11 @@ use widget_models::time_chart::TimeChartModel;
 
 use crate::month_totals::MONTH_TOTALS;
 use crate::months::{ABSENT, MONTHS};
-use crate::spending_views::SCOPE;
+use crate::spending_views::{FACTORY_TITLE, SCOPE};
 
 const DOCKYARD_PROMPT: &str = "Choose a country to see its dockyard spending over time.";
 const FACTORY_SCOPE: Param = Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" };
-const FACTORY_PROMPT: &str = "Choose a country to see its military factory spending over time.";
+const FACTORY_PROMPT: &str = "Choose a country to see its military factory IC over time.";
 
 const DOCKYARD: MonthTable<'static> = MonthTable {
     table: &MONTH_TOTALS,
@@ -33,7 +33,7 @@ const DOCKYARD: MonthTable<'static> = MonthTable {
 const FACTORY: MonthTable<'static> = MonthTable {
     prompt: FACTORY_PROMPT,
     measure: "Military Factory IC Spent",
-    nothing: "No Military Factory Spending",
+    nothing: "No Military Factory IC",
     none: "{country} spent no military factory output in these months",
     fixed: Some(&["new", "refit", "unrecorded", "converted"]),
     ..DOCKYARD
@@ -73,7 +73,7 @@ pub static DOCKYARD_MONTHS: View = View {
 pub static FACTORY_MONTHS: View = View {
     kind: "military-factory-spending",
     view: "months",
-    title: "Military Factory Spending",
+    title: FACTORY_TITLE,
     label: "Over Time",
     family: Family::TimeChart,
     reads: &[

@@ -539,7 +539,52 @@ fn expanded_ring_filters_children_and_keeps_restoration_available_at_zero() {
 }
 
 #[test]
-fn expanded_ring_construction_uses_recorded_ic_only_inside_the_factory_day_branch() {
+fn civilian_ic_banks_the_recorded_power_changes_separately_from_factory_counts() {
+    use dashboard_base::test_fixtures::{CAMPAIGN, fixture_loads_with_files};
+    use replay_data::rows::{CountryFactoriesRow, TableId, TableRows, sample_extended_table};
+    use replay_frame::frame::TableView;
+
+    let root = Dir(std::env::temp_dir().join(format!("battleplan-civilian-ic-{}", std::process::id())));
+    std::fs::create_dir_all(&root.0).unwrap();
+    let recording = root.0.join("civilian.battleplan");
+    let files = [("common/defines/zz_factories.lua", "NDefines = { NProduction = { BASE_FACTORY_SPEED = 3, POWERED_FACTORY_SPEED = 7 } }")];
+    fixture_loads_with_files(&recording, CAMPAIGN, &[(0..33, 0)], &files, &|hour, frame| {
+        let factories = [701, 801].map(|country| CountryFactoriesRow { country, civilian_unavailable: 2, consumer_goods: 2, ..Default::default() });
+        frame.tables[TableId::CountryFactories.index()] = TableView::Complete(TableRows::CountryFactories(factories.into())).into();
+        let table = TableId::CountryProductionModifiers;
+        let Some(TableRows::CountryProductionModifiers(mut rows)) = sample_extended_table(table, 0) else { unreachable!() };
+        rows.truncate(1);
+        rows[0].country = 701;
+        rows[0].power_raw = match hour {
+            0..8 => 0,
+            8..32 => 50_000,
+            _ => 100_000,
+        };
+        if hour >= 32 {
+            let mut second = rows[0].clone();
+            second.country = 801;
+            rows.push(second);
+        }
+        frame.tables[table.index()] = TableView::Complete(TableRows::CountryProductionModifiers(rows)).into();
+        if replay_data::cadence::is_refresh(table, hour) {
+            frame.metrics.table_ns[table.index()] = 1;
+        }
+    });
+    let result = ok(&root, &["data", "read", recording.to_str().unwrap(), "production.civilian-use", "--hour", "32"]);
+    let rows = result["readings"][0]["rows"].as_array().unwrap();
+    let row = |key: &str| rows.iter().find(|row| row[0] == key).unwrap();
+    let col = |key: &str| 2 + result["columns"].as_array().unwrap().iter().position(|c| c["key"] == key).unwrap();
+    let priced = row("?>7>0");
+    assert_eq!(priced[col("ic")], 14, "{result}");
+    // Two factories at 3 IC/day for eight hours, then at 5 IC/day for 24 hours.
+    assert_eq!(priced[col("banked:ic")], (6 * 8 + 10 * 24) * 100_000);
+    let missing = row("?>8>0");
+    assert_eq!(missing[col("banked:factories")], 2 * 32 * 100_000);
+    assert_eq!(missing[col("banked:ic")]["atLeast"], 0, "missing output must not become an exact zero");
+}
+
+#[test]
+fn expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_drill() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Ctx, Family, Fixed, Format, Input, Nav, Value};
     use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Detail, DetailCell, DetailColumn, DetailTable, Form, Step, Who, child_key};
@@ -550,9 +595,8 @@ fn expanded_ring_construction_uses_recorded_ic_only_inside_the_factory_day_branc
     let cx = Ctx::new(&tokens, &styles, &text, 1);
     let amount = |n: i32| Value::known(Fixed::from(n));
     let mut ring = BreakdownBuilder::new(0, Form::Ring, "Used", Format::Integer);
-    ring.whole(amount(100)).unit("Factory-Days");
-    ring.part("construction", Who::plain("Construction"), amount(60));
-    ring.drill_measure(views::breakdown::DrillMeasure { parent: "construction".into(), unit: "IC".into(), whole: amount(500) });
+    ring.whole(amount(750)).unit("IC");
+    ring.part("construction", Who::plain("Construction"), amount(500));
     ring.child("construction", "new", Who::plain("New"), amount(400));
     let new = child_key("construction", "new");
     ring.child(&new, "a", Who::plain("Building A"), amount(300));
@@ -563,25 +607,25 @@ fn expanded_ring_construction_uses_recorded_ic_only_inside_the_factory_day_branc
         rows: (1..=50).map(|n| vec![DetailCell::Figure(amount(n)), DetailCell::Figure(amount(2)), DetailCell::Figure(amount(15))]).collect(), note: None, roomy: true,
     }));
     ring.child("construction", "repair", Who::plain("Repair"), amount(100));
-    ring.part("other", Who::plain("Other Uses"), amount(40));
+    ring.part("other", Who::plain("Other Uses"), amount(250));
     let model = ring.build().unwrap();
     let body = scene_marks::Rect::from_size(0.0, 0.0, 1200.0, 600.0);
     let mut state = BreakdownState { every: true, ..Default::default() };
     let layout = |state: &BreakdownState| Breakdown::layout(&model, None, state, body, &cx, None);
     let root = layout(&state);
-    assert_eq!(root.level.unit(&model), Some("Factory-Days"));
-    assert_eq!(root.level.parts[0].share, Some(0.6));
-    assert!(root.level.parts[0].drills && root.level.parts[0].own.is_empty());
+    assert_eq!(model.spec.0.unit.as_deref(), Some("IC"));
+    assert_eq!(root.level.parts[0].share, Some(2.0 / 3.0));
+    assert!(root.level.parts[0].drills);
     state.path.push(Step::Row("construction".into()));
     let costs = layout(&state);
-    assert_eq!(costs.level.unit(&model), Some("IC"));
+    assert_eq!(costs.level.total(&model), &amount(750));
     assert_eq!(costs.level.whole, amount(500));
     assert_eq!(costs.level.parts[0].share, Some(0.8));
     state.path.push(Step::Row(new.as_str().into()));
     let buildings = layout(&state);
-    assert_eq!(buildings.level.unit(&model), Some("IC"));
+    assert_eq!(buildings.level.whole, amount(400));
     assert_eq!(buildings.level.parts[0].share, Some(0.75));
-    assert_eq!(buildings.level.total(&model), &amount(500));
+    assert_eq!(buildings.level.total(&model), &amount(750));
     state.path.push(Step::Row(building.as_str().into()));
     let projects = layout(&state);
     assert!(projects.level.parts.is_empty() && projects.dial.is_none());
@@ -2396,6 +2440,13 @@ fn race_axes_leave_units_to_the_visible_footer_and_reclaim_the_line() {
                 assert!(words.contains("Manpower"));
                 assert!((layout.body.y1 - layout.rows_top - layout.viewport - styles.bars.pad_bottom - styles.bars.axis_height).abs() < 0.01);
             }
+        }
+        if !summed {
+            // Export can hide a title that has already suppressed the unit in the footer.
+            panel.set_frame(FrameContent { title: "Manpower".into(), campaign: Some("Pinned date".into()), ..Default::default() });
+            panel.rebuild(&cx, Fades::NONE);
+            assert_eq!(panel.foot().scope.as_ref().unwrap().text(), "Pinned date");
+            assert!(panel.layout().unwrap().axis_unit.is_some());
         }
     }
 }

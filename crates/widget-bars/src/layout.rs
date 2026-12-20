@@ -1228,9 +1228,16 @@ pub fn layout(model: &BarsModel, next: Option<&BarsModel>, state: &BarsState, bo
     };
     let rows_h: f32 = drawn.iter().map(|&i| height_of(&geo, i, st.row_height)).sum();
     let room_beside = |axis_h: f32| h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_h;
-    // Without a total the race footer names the unit in its ranking or scope.
-    let in_footer = cx.has_footer && spec.total.as_ref().is_none_or(|total| total.shown() && total.unit == spec.unit && cx.offers(widget_core::frame::FOOT_TOTAL));
-    let axis_unit = spec.unit.as_deref().filter(|_| form == Form::Race && !in_footer);
+    let axis_unit = spec.unit.as_deref().filter(|&unit| {
+        use widget_core::frame::{FOOT_TOTAL, Phrase};
+        form == Form::Race && !cx.footer.is_some_and(|foot| {
+            foot.total.as_ref().is_some_and(|total| total.shown() && total.unit.as_deref() == Some(unit) && cx.offers(FOOT_TOTAL))
+                || foot.scope.as_ref().is_some_and(|scope| scope.phrases.iter().any(|phrase| match phrase {
+                    Phrase::Words(words) | Phrase::Ranked { by: Some(words), .. } => words.eq_ignore_ascii_case(unit),
+                    _ => false,
+                }))
+        })
+    });
     let unit_h = if axis_unit.is_some() { cx.ty(TypeRole::Label).line_height.ceil() } else { 0.0 };
     let axis_full = st.axis_height + unit_h;
     let want_axis = match spec.axis {
