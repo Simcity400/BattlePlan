@@ -1725,6 +1725,16 @@ mod tests {
     }
 
     #[test]
+    fn the_window_sum_clamps_after_each_record() {
+        use replay_air_history::{WINDOW_SUM_LIMIT, window_sum};
+
+        assert_eq!(window_sum([]), 0);
+        assert_eq!(window_sum([3, -1]), 2);
+        assert_eq!(window_sum([WINDOW_SUM_LIMIT, 5, -5]), WINDOW_SUM_LIMIT - 5);
+        assert_eq!(window_sum([-WINDOW_SUM_LIMIT, -1]), -WINDOW_SUM_LIMIT);
+    }
+
+    #[test]
     fn native_slot_rows_preserve_summation_order_through_the_cursor() {
         let channels = [[1, 0], [2, 0], [0, 0], [4, 4], [5, 0]].map(test_channels);
         let mut held = Held::new();
@@ -1753,7 +1763,7 @@ mod tests {
             .filter(|row| !row.is_availability_witness() && !row.is_menu())
             .map(|row| {
                 (
-                    row.summation_index(&rows).unwrap().unwrap(),
+                    replay_air_history::summation_index(row, &rows).unwrap().unwrap(),
                     row.enemy_ships_sunk_raw,
                 )
             })
@@ -1938,6 +1948,15 @@ mod tests {
         assert_eq!(menu.records.len(), 1);
         assert_eq!((menu.records[0].level, menu.records[0].slot), (0, 2));
         assert!(held.changed[1]);
+        let mut selection = SliceSelection::new();
+        selection.reset(0, true);
+        let mut rows = Vec::new();
+        assert_eq!(held.publish(&selection, &mut rows), Outcome::Rows { len: 6 });
+        let daily = replay_air_history::menu_window(&rows, 1, 7, 0).unwrap().unwrap();
+        assert_eq!(daily.records.len(), 30);
+        assert_eq!(daily.records[daily.current as usize], values);
+        assert_eq!(daily.records[0], [0; CHANNELS]);
+        assert_eq!(replay_air_history::menu_window(&rows, 1, 8, 0).unwrap(), None);
         let mut moved = windows;
         moved[0].current = 3;
         part.patches[0].2.windows = moved;

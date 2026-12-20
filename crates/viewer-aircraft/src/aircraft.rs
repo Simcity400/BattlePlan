@@ -18,7 +18,7 @@ use viewer_unit_reads::aircraft_model;
 use viewer_gpu::camera::Camera;
 use dashboard_tables::table_access::{TokenKeys, TokenNames};
 
-use game_base::air_statistics::window_sum;
+use replay_air_history::{summation_index, window_sum};
 mod launches;
 mod model_inputs;
 mod scenarios;
@@ -2348,7 +2348,7 @@ impl NavalPatrolSources {
             if row.is_availability_witness() || row.is_menu() {
                 continue;
             }
-            let Some(index) = row.summation_index(histories).map_err(invalid)? else {
+            let Some(index) = summation_index(row, histories).map_err(invalid)? else {
                 continue;
             };
             entries.entry((row.country, row.region)).or_default().push((
@@ -2360,9 +2360,9 @@ impl NavalPatrolSources {
         let mut sums = BTreeMap::new();
         for (key, mut rows) in entries {
             rows.sort_unstable();
-            let sunk: Vec<_> = rows.iter().map(|row| row.1).collect();
-            let lost: Vec<_> = rows.iter().map(|row| row.2).collect();
-            sums.insert(key, (window_sum(&sunk), window_sum(&lost)));
+            let sunk = window_sum(rows.iter().map(|row| row.1));
+            let lost = window_sum(rows.iter().map(|row| row.2));
+            sums.insert(key, (sunk, lost));
         }
         Ok(Some(Self { combats, sums }))
     }
@@ -2573,7 +2573,7 @@ impl ScenarioHistory {
             if row.is_availability_witness() || row.is_menu() {
                 continue;
             }
-            let Some(index) = row.summation_index(histories).map_err(invalid)? else {
+            let Some(index) = summation_index(row, histories).map_err(invalid)? else {
                 continue;
             };
             let [a, b, c, d, e, f, g] = match row.scenario_channels {
@@ -2601,8 +2601,7 @@ impl ScenarioHistory {
             .map(|(region, mut records)| {
                 records.sort_by_key(|record| record.0);
                 let sums = std::array::from_fn(|channel| {
-                    let words: Vec<_> = records.iter().map(|record| record.1[channel]).collect();
-                    window_sum(&words)
+                    window_sum(records.iter().map(|record| record.1[channel]))
                 });
                 (region, sums)
             })

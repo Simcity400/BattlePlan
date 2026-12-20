@@ -39,7 +39,7 @@ replay-frame.workspace = true
 shader-pipeline.workspace = true
 viewer-models.workspace = true
 viewer-scene-base.workspace = true
-game-base.workspace = true
+replay-air-history.workspace = true
 
 [lints]
 workspace = true

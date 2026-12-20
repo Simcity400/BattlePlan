@@ -405,31 +405,6 @@ impl AirNavalPatrolHistoryRow {
         self.menu = Recorded::Value(Some(std::array::from_fn(|_| extra.next().unwrap())));
     }
 
-    pub fn summation_index(&self, rows: &[Self]) -> Result<Option<u32>, &'static str> {
-        let at = rows
-            .binary_search_by_key(&(self.country, self.region, self.level, u32::MAX), |row| {
-                (row.country, row.region, row.level, row.index)
-            })
-            .map_err(|_| "air history window metadata missing")?;
-        let state = rows[at]
-            .window
-            .ok_or("air history window metadata unavailable")?;
-        state
-            .validate()
-            .map_err(|_| "air history window metadata invalid")?;
-        if self.index >= state.capacity {
-            return Err("air history native slot outside capacity");
-        }
-        Ok(if state.wrapped {
-            Some(
-                ((u64::from(self.index) + u64::from(state.capacity) - u64::from(state.current))
-                    % u64::from(state.capacity)) as u32,
-            )
-        } else {
-            (self.index < state.current).then_some(self.index)
-        })
-    }
-
     pub fn has_values(&self) -> bool {
         self.enemy_ships_sunk_raw != 0
             || self.our_fighters_lost_raw != 0
@@ -467,13 +442,6 @@ impl AirHistoryWindow {
         }
         Ok(())
     }
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct AirMenuWindow {
-    pub current: u32,
-    pub wrapped: bool,
-    pub records: Vec<[i64; AIR_MENU_CHANNELS]>,
 }
 
 pub const AIR_MISSION_TRAINING: u32 = 1 << 11;

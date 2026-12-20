@@ -1197,7 +1197,10 @@ where
     }
 
     fn awaits(&self) -> Option<i32> {
-        widget_core::page_read::awaits(self.panel.loading(), self.chip)
+        match self.chip.map(TimeChip::unwrapped) {
+            Some(TimeChip::Reading { hour, spinner: true }) if self.panel.loading() => Some(hour),
+            _ => None,
+        }
     }
 
     fn quiet(&mut self, quiet: bool) {

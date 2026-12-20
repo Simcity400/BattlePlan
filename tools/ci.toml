@@ -169,7 +169,7 @@ name = "ui-copy"
 group = "linux"
 tier = "check"
 toolchain = "python"
-inputs = ["crates/app-ui/src/**", "crates/app-base/src/**", "crates/app-content/src/**", "crates/app-kit/src/**", "crates/app-render/src/map.rs", "crates/chrome-controls/src/**", "crates/viewer/src/app/hud.rs", "crates/catalogue-native/src/**", "crates/dataset/src/**", "crates/views/src/**", "crates/widget-models/src/**", "crates/recorder-forms/src/**", "crates/native-*/src/**", "tools/check-ui-copy.py", "tools/check-label-case.py", "tools/ui-copy.allow", "crates/widget-*/src/**", "crates/app-details/src/**", "crates/app-details-ui/src/**", "crates/viewer-game-windows/src/**", "crates/viewer-window-host/src/**", "tools/ui-copy-disclaimers.json"]
+inputs = ["crates/app-ui/src/**", "crates/app-base/src/**", "crates/app-content/src/**", "crates/app-kit/src/**", "crates/app-render/src/map.rs", "crates/app-render/src/dashboard/**", "crates/chrome-controls/src/**", "crates/viewer/src/app/hud.rs", "crates/catalogue-native/src/**", "crates/dataset/src/**", "crates/views/src/**", "crates/widget-models/src/**", "crates/recorder-forms/src/**", "crates/native-*/src/**", "tools/check-ui-copy.py", "tools/check-label-case.py", "tools/ui-copy.allow", "crates/widget-*/src/**", "crates/app-details/src/**", "crates/app-details-ui/src/**", "crates/viewer-game-windows/src/**", "crates/viewer-window-host/src/**", "tools/ui-copy-disclaimers.json"]
 command = ["{python}", "tools/check-ui-copy.py"]
 
 [[job]]

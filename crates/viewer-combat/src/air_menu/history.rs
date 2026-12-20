@@ -3,9 +3,8 @@ use super::{Chart, Content, DecodedFrame, State, Vision, bind_hover, loc, text};
 use crate::binding::Bindings;
 use content_reader_localisation::localisation::Argument;
 use engine_executable::executable_tables::auxiliary::AIR_GRAPH_DISPLAYS;
-use replay_data::rows::{AirMenuWindow, tables};
-
-const LIMIT: i64 = 0x53e2_d620_fb40;
+use replay_air_history::{AirMenuWindow, WINDOW_SUM_LIMIT, window_sum};
+use replay_data::rows::tables;
 
 fn scale(value: i64, channel: usize) -> i64 {
     value.wrapping_mul(if channel == 0 || channel == 41 {
@@ -32,10 +31,7 @@ fn total(window: &AirMenuWindow, channel: usize) -> i64 {
     } else {
         0
     };
-    (0..count).fold(0_i64, |sum, at| {
-        sum.wrapping_add(window.records[(start + at) % capacity][channel])
-            .clamp(-LIMIT, LIMIT)
-    })
+    window_sum((0..count).map(|at| window.records[(start + at) % capacity][channel]))
 }
 
 fn samples(window: &AirMenuWindow, range: usize, channel: usize) -> Vec<i64> {
@@ -57,67 +53,11 @@ fn samples(window: &AirMenuWindow, range: usize, channel: usize) -> Vec<i64> {
     let mut values = vec![0; count - filled];
     values.extend((1..=filled).map(|at| {
         scale(
-            window.records[(start + at) % capacity][channel].clamp(-LIMIT, LIMIT),
+            window.records[(start + at) % capacity][channel].clamp(-WINDOW_SUM_LIMIT, WINDOW_SUM_LIMIT),
             channel,
         )
     }));
     values
-}
-
-fn window(
-    frame: &DecodedFrame,
-    ours: u32,
-    region: u32,
-    range: usize,
-) -> Result<Option<AirMenuWindow>, String> {
-    let rows = whole_rows::<tables::AirNavalPatrolHistories>(frame)?;
-    if rows
-        .binary_search_by_key(&(ours, u32::MAX, 0, u32::MAX), |row| {
-            (row.country, row.region, row.level, row.index)
-        })
-        .is_err()
-    {
-        return Err("the viewing country's air history availability was not recorded".into());
-    }
-    let first = rows.partition_point(|row| (row.country, row.region) < (ours, region));
-    let end = rows.partition_point(|row| (row.country, row.region) <= (ours, region));
-    let region_rows = &rows[first..end];
-    if region_rows.is_empty() {
-        return Ok(None);
-    }
-    let at = region_rows
-        .binary_search_by_key(&(range as u8, u32::MAX), |row| (row.level, row.index))
-        .map_err(|_| "air menu history range is unavailable")?;
-    let marker = &region_rows[at];
-    let state = marker
-        .window
-        .ok_or("air menu history ring metadata is unavailable")?;
-    state.validate().map_err(|error| error.to_string())?;
-    if !state.complete {
-        return Err("air menu history channels were unreadable".into());
-    }
-    let mut window = AirMenuWindow {
-        current: state.current,
-        wrapped: state.wrapped,
-        records: Vec::new(),
-    };
-    window
-        .records
-        .try_reserve_exact(state.capacity as usize)
-        .map_err(|error| error.to_string())?;
-    window.records.resize(
-        state.capacity as usize,
-        [0; replay_data::rows::AIR_MENU_CHANNELS],
-    );
-    let start = region_rows.partition_point(|row| row.level < range as u8);
-    for row in &region_rows[start..at] {
-        let slot = window
-            .records
-            .get_mut(row.index as usize)
-            .ok_or("air menu history slot exceeds its ring")?;
-        *slot = row.channels()?;
-    }
-    Ok(Some(window))
 }
 
 fn tooltip(
@@ -186,7 +126,8 @@ pub(super) fn bind(
             &[],
         ),
     );
-    let window = window(frame, vision.ours(), region, state.range);
+    let window = whole_rows::<tables::AirNavalPatrolHistories>(frame)
+        .and_then(|rows| replay_air_history::menu_window(rows, vision.ours(), region, state.range));
     let metadata = air_graph();
     let mut graphs = Vec::new();
     let mut maximum = 0_i64;

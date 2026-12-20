@@ -1,5 +1,6 @@
-use crate::date::{Chip, format_chip};
-use crate::frame::TimeChip;
+use app_base::chrome_host::PageNote;
+use widget_core::date::{Chip, format_chip};
+use widget_core::format::counted;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Read {
@@ -9,16 +10,10 @@ pub struct Read {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Waiting {
+    pub widget: usize,
     pub read: Read,
     pub dataset: usize,
     pub long: bool,
-}
-
-pub fn awaits(loading: bool, chip: Option<TimeChip>) -> Option<i32> {
-    match chip.map(TimeChip::unwrapped) {
-        Some(TimeChip::Reading { hour, spinner: true }) if loading => Some(hour),
-        _ => None,
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -26,22 +21,6 @@ pub struct PageRead {
     read: Read,
     asked: Vec<usize>,
     long: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PageNote {
-    pub title: String,
-    pub progress: Option<(usize, usize)>,
-}
-
-impl PageNote {
-    pub fn value(&self) -> Option<String> {
-        self.progress.map(|(read, asked)| format!("{read} of {} read", crate::format::counted(asked, "dataset", "datasets")))
-    }
-
-    pub fn fraction(&self) -> Option<f32> {
-        self.progress.filter(|(_, asked)| *asked > 0).map(|(read, asked)| read as f32 / asked as f32)
-    }
 }
 
 impl PageRead {
@@ -71,10 +50,6 @@ impl PageRead {
         Some(PageRead { read, asked, long })
     }
 
-    pub fn read(&self) -> Read {
-        self.read
-    }
-
     pub fn quiets(&self, read: Read) -> bool {
         self.read == read
     }
@@ -87,12 +62,11 @@ impl PageRead {
         left.sort_unstable();
         left.dedup();
         let read = self.asked.iter().filter(|dataset| left.binary_search(dataset).is_err()).count();
-        Some(PageNote { title: format_chip(Chip::Reading, self.read.hour), progress: Some((read, self.asked.len())) })
+        let asked = self.asked.len();
+        Some(PageNote {
+            title: format_chip(Chip::Reading, self.read.hour),
+            value: Some(format!("{read} of {} read", counted(asked, "dataset", "datasets"))),
+            progress: (asked > 0).then(|| read as f32 / asked as f32),
+        })
     }
-}
-
-pub fn settle(held: Option<PageRead>, waiting: &[Waiting], bar_taken: bool) -> (Option<PageRead>, Option<PageNote>) {
-    let read = PageRead::step(held, waiting);
-    let note = read.as_ref().filter(|_| !bar_taken).and_then(|read| read.note(waiting));
-    (read, note)
 }
