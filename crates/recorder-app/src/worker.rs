@@ -263,7 +263,7 @@ pub struct Recorder {
     control: Control,
     inner: Mutex<Inner>,
     wake: Condvar,
-    flag_content: Mutex<Option<(PathBuf, Arc<FlagContent>)>>,
+    flag_content: Mutex<Option<(FlagSource, Arc<FlagContent>)>>,
     recordings: Mutex<Recordings>,
 }
 
@@ -273,9 +273,21 @@ struct Recordings {
     saved: targets::RecordingCache,
 }
 
+struct GameCountry {
+    start: u64,
+    game_dir: Option<PathBuf>,
+    country: controller::LocalCountry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum FlagSource {
+    Session(PathBuf),
+    Game(u64),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct FlagAsk {
-    session: PathBuf,
+    source: FlagSource,
     campaign: String,
     keys: Vec<String>,
 }
@@ -291,7 +303,7 @@ fn request_flag(app: &Host, (game_dir, user_dir): (PathBuf, PathBuf), ask: FlagA
             let recorder = Arc::clone(app.recorder());
             let _priority = BackgroundPriority::enter();
             let flag = recorder
-                .flag_content(&ask.session, game_dir, user_dir)
+                .flag_content(&ask.source, game_dir, user_dir)
                 .and_then(|content| content.find(&ask.keys))
                 .unwrap_or_else(|error| {
                     eprintln!(
@@ -607,7 +619,7 @@ impl Recorder {
 
     fn flag_content(
         &self,
-        session: &Path,
+        source: &FlagSource,
         game_dir: PathBuf,
         user_dir: PathBuf,
     ) -> std::io::Result<Arc<FlagContent>> {
@@ -616,18 +628,23 @@ impl Recorder {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if let Some((owner, content)) = cached.as_ref()
-            && owner.as_path() == session
+            && owner == source
         {
             return Ok(Arc::clone(content));
         }
-        let identity = controller::session_identity(session).map_err(std::io::Error::other)?;
-        let options = content_reader_layers::ResolveOptions {
-            game_dir,
-            user_dir,
-            cache_dir: replay_settings::recorder_settings::cache_directory(),
-        };
-        let content = Arc::new(FlagContent::load(&identity, &options)?);
-        *cached = Some((session.to_path_buf(), Arc::clone(&content)));
+        let content = Arc::new(match source {
+            FlagSource::Session(session) => {
+                let identity = controller::session_identity(session).map_err(std::io::Error::other)?;
+                let options = content_reader_layers::ResolveOptions {
+                    game_dir,
+                    user_dir,
+                    cache_dir: replay_settings::recorder_settings::cache_directory(),
+                };
+                FlagContent::load(&identity, &options)?
+            }
+            FlagSource::Game(_) => FlagContent::installed(game_dir, user_dir)?,
+        });
+        *cached = Some((source.clone(), Arc::clone(&content)));
         Ok(content)
     }
 
@@ -976,13 +993,15 @@ impl Recorder {
                     &shelves,
                     true,
                     None,
+                    None,
                     Some(words::trouble(controller::trouble(&error, false), &error)),
                 ),
-                Ok(Discovery::None) => self.idle(app, &shelves, false, None, None),
+                Ok(Discovery::None) => self.idle(app, &shelves, false, None, None, None),
                 Ok(Discovery::Several(several)) => self.idle(
                     app,
                     &shelves,
                     true,
+                    None,
                     None,
                     Some(words::several_games(several.0.len(), &several.to_string())),
                 ),
@@ -1048,7 +1067,11 @@ impl Recorder {
                         blocked = BlockedFolder::of(fix, &shelves);
                         continue;
                     }
-                    self.idle(app, &shelves, true, loaded.as_ref(), None);
+                    let country = loaded.as_ref().and(probe).and_then(|probe| {
+                        let country = probe.country().ok().flatten()?;
+                        Some(GameCountry { start, game_dir: probe.game_dir(), country })
+                    });
+                    self.idle(app, &shelves, true, loaded.as_ref(), country, None);
                 }
             }
             self.wait(Duration::from_secs(1));
@@ -1083,6 +1106,7 @@ impl Recorder {
         shelves: &Shelves,
         game_running: bool,
         loaded: Option<&LoadedCampaign>,
+        country: Option<GameCountry>,
         problem: Option<Notice>,
     ) {
         let named = loaded.and_then(|loaded| {
@@ -1103,6 +1127,7 @@ impl Recorder {
             }
         };
         let saved = shown.and_then(|(folder, campaign)| self.recordings().saved.get(&folder, &campaign));
+        let mut flag_request = None;
         self.update(app, |inner| {
             inner.game_running = game_running;
             let automatic = shelves.settings.record_every_campaign;
@@ -1136,12 +1161,36 @@ impl Recorder {
                 inner.snapshot.saved_bytes = bytes;
                 inner.snapshot.continued = recording.is_some();
                 inner.snapshot.flag = inner.last_flags.get(&loaded.campaign).cloned();
-                inner.snapshot.campaign = Some(loaded.campaign);
-                inner.snapshot.name = recording.as_deref().and_then(file_name);
+                inner.snapshot.campaign = Some(loaded.campaign.clone());
+                inner.snapshot.name = recording
+                    .as_deref()
+                    .and_then(file_name)
+                    .or_else(|| country.as_ref().map(|country| country.country.name.clone()));
                 inner.snapshot.recording = recording.map(|path| path.display().to_string());
                 inner.snapshot.hour = Some(loaded.hour);
+                if let Some(country) = country {
+                    let ask = FlagAsk {
+                        source: FlagSource::Game(country.start),
+                        campaign: loaded.campaign,
+                        keys: replay_country_names::country_names::flag_keys(
+                            Some(&country.country.original_or_own),
+                            &country.country.cosmetic,
+                            country.country.group.as_deref(),
+                        ),
+                    };
+                    if inner.flag_keys.as_ref() != Some(&ask) {
+                        inner.flag_keys = Some(ask.clone());
+                        flag_request = country.game_dir.map(|game_dir| (game_dir, ask));
+                    }
+                }
             }
         });
+        let user = flag_request.as_ref().and_then(|_| {
+            shelves.folders.user.clone().or_else(|| controller::resolve_user_directory().ok())
+        });
+        if let (Some((game_dir, ask)), Some(user)) = (flag_request, user) {
+            request_flag(app, (game_dir, user), ask);
+        }
     }
 
     fn capture(
@@ -1429,7 +1478,7 @@ impl Recorder {
         let flag_request = match (&live.campaign, live.flag_keys.take()) {
             (Some(campaign), Some(keys)) => {
                 let ask = FlagAsk {
-                    session: session.to_path_buf(),
+                    source: FlagSource::Session(session.to_path_buf()),
                     campaign: campaign.clone(),
                     keys,
                 };

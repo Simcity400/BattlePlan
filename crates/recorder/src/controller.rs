@@ -143,7 +143,23 @@ impl Probe {
             },
         )
     }
+
+    pub fn country(&self) -> Result<Option<LocalCountry>, &'static str> {
+        if self.process.handle.signaled().unwrap_or(true) {
+            return Ok(None);
+        }
+        let memory = ProcessMemory(&self.process.handle);
+        let state = engine_allocation::advisory(|| {
+            engine_native::cgame_state::read_clock(&memory, self.base)
+        })
+        .ok_or("the game's clock is unreadable")?
+        .game_state;
+        let state = usize::try_from(state).map_err(|_| "the game state address is out of range")?;
+        engine_allocation::advisory(|| engine_native::ccountry::local_country(&memory, self.base, state))
+    }
 }
+
+pub use engine_native::ccountry::LocalCountry;
 
 pub fn session_identity(session: &Path) -> Result<replay_data::identity::Identity, String> {
     let config: serde_json::Value = serde_json::from_slice(
