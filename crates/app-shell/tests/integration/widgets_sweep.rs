@@ -1857,10 +1857,12 @@ fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_
         pose.pass_text(styles.ranked_row.pass_text_opacity);
         let mut scene = Scene::new();
         let clock = Clock { dt: 1.0 / 60.0, interval: 0.05, playing: true, reduced: false, reset: false, fraction: 0.0 };
-        for (hour, amount) in [(0, 50), (1, 400), (2, 50)] {
+        // The last change interrupts Central's pass after three frames, so
+        // Alpine crosses two rows before either has reached its new rank.
+        for (hour, baltic, central, frames) in [(0, 200, 50, 30), (1, 200, 400, 30), (2, 200, 50, 30), (3, 200, 400, 3), (4, 350, 400, 30)] {
             let mut chart = BarsBuilder::race(hour, "Army Size", Format::Integer);
             chart.ranked().sorted(Direction::Descending).follow("ZZC");
-            for (tag, name, value) in [("ZZA", "Alpine", 300), ("ZZB", "Baltic", 200), ("ZZC", "Central", amount)] {
+            for (tag, name, value) in [("ZZA", "Alpine", 300), ("ZZB", "Baltic", baltic), ("ZZC", "Central", central)] {
                 let country = Who::named(name, Paint::Series(0)).art(Art::new(format!("flag-chain/1/{tag}"), tag));
                 chart.row(tag, country, Value::known(Fixed::from(value)));
             }
@@ -1876,7 +1878,7 @@ fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_
             let (build, picture) = out.finish();
             scene.reconcile(build, Fades::NONE);
             let mut crossed = false;
-            for _ in 0..30 {
+            for _ in 0..frames {
                 pose.apply(&picture, &clock, &tokens, &mut scene);
                 let positions: Vec<_> = layout.visible.iter().map(|row| {
                     let label = scene.transform(row.ids.slot).unwrap();
@@ -1896,16 +1898,18 @@ fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_
                 let mut view = Presented::default();
                 view.apply(&scene.full_patch());
                 let mut covered = std::collections::BTreeSet::new();
-                let mut painted = 0;
+                let mut painted = std::collections::BTreeSet::new();
                 for (mark, slot) in view.draw_iter().filter(|(m, s)| m.kind == kind::RECT && s.translate[0] == layout.axes[0].origin) {
                     let clip = view.clips[mark.clip as usize - 1];
                     let top = mark.a[1] + slot.translate[1];
                     let bottom = mark.a[3] + slot.translate[1];
                     covered.extend(top as i32..bottom as i32);
-                    painted += (bottom.min(clip.y1) - top.max(clip.y0)).max(0.0) as usize;
+                    for y in top.max(clip.y0) as i32..bottom.min(clip.y1) as i32 {
+                        assert!(painted.insert(y), "Two bars cover pixel {y} at {positions:?}");
+                    }
                 }
                 assert!(!covered.is_empty());
-                assert_eq!(painted, covered.len());
+                assert_eq!(painted, covered, "Gap at {positions:?}");
                 for &behind in &positions[1..] {
                     if (positions[0] - behind).abs() < layout.row_height {
                         crossed = true;
@@ -1916,8 +1920,10 @@ fn playback_moves_whole_rows_at_full_opacity_and_picks_the_front_country_during_
                 }
             }
             assert_eq!(crossed, hour != 0);
-            for row in &layout.visible {
-                assert_eq!(scene.transform(row.ids.slot).unwrap().translate.y, (layout.rows_top + row.top).round());
+            if frames == 30 {
+                for row in &layout.visible {
+                    assert_eq!(scene.transform(row.ids.slot).unwrap().translate.y, (layout.rows_top + row.top).round());
+                }
             }
         }
     }

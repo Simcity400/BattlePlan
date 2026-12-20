@@ -930,15 +930,17 @@ fn clip_overtakes(clips: &[RowClip], posed: &HashMap<Key, (Transform, f32, f32)>
         let mut end = bottom.min(clip.viewport.y1);
         let (mut bar_start, mut bar_end) = (start, end);
         for &(front, _, above, below) in &rows[..index] {
-            if above >= end || below <= start {
+            if above >= bottom || below <= top {
                 continue;
             }
             let (ink_top, ink_bottom) = front.bar.map_or((above, below), |(_, y0, y1)| (above + y0, above + y1));
-            if above - start > end - below {
-                end = above.max(start);
+            // Use the original row for each comparison. Two labels can
+            // completely cover it while a sliver of bar still shows between them.
+            if above - top > bottom - below {
+                end = end.min(above);
                 bar_end = bar_end.min(ink_top);
             } else {
-                start = below.min(end);
+                start = start.max(below);
                 bar_start = bar_start.max(ink_bottom);
             }
         }
