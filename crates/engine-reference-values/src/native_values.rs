@@ -170,6 +170,7 @@ pub mod air_loss {
 }
 
 pub mod air_history {
+    pub const WINDOW_SUM_LIMIT: i64 = 0x53e2_d620_fb40;
     pub const DAILY_WINDOW_CAPACITY: u32 = 30;
     pub const FIELD_COUNT: u32 = 89;
 }

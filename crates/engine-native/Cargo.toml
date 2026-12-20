@@ -17,6 +17,7 @@ layout-fixtures = []
 test-support = ["batch-fallback-test-counts", "engine-native-memory/test-support", "layout-fixtures", "engine-native-parts/test-support"]
 
 [dependencies]
+game-land.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
 game-base.workspace = true

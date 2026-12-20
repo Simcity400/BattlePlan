@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use game_model::land_battle::PROGRESS_NOT_RECORDED;
-use game_model::land_combat_progress::land_progress;
+use game_land::combat_progress::land_progress;
 use replay_data::rows::{DivisionRow, LandCombatDetailsRow, LandCombatRow};
 
 pub const DETAILS_NOT_RECORDED: &str = "Land combat details were not recorded at this hour";

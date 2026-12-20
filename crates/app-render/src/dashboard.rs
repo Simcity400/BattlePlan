@@ -1,6 +1,10 @@
+mod page_read;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use app_base::chrome_host::PageNote;
+use page_read::{PageRead, Read, Waiting};
 use app_state::layout::{PageId, Placement, PlacementId};
 use app_state::session::{RecordingId, Role};
 use dashboard_engine::hosted::controls;
@@ -247,8 +251,8 @@ pub struct Dashboard {
     inputs: Option<Inputs>,
     turn: Turn,
     solo: Option<Solo>,
-    read: Option<widget_core::page_read::PageRead>,
-    note: Option<widget_core::page_read::PageNote>,
+    read: Option<PageRead>,
+    note: Option<PageNote>,
 }
 
 #[derive(Default)]
@@ -1442,8 +1446,7 @@ impl Dashboard {
     }
 
     fn hush(&mut self) -> bool {
-        use widget_core::page_read::{Read, Waiting};
-        let mut waiting: Vec<(usize, Waiting)> = Vec::new();
+        let mut waiting = Vec::new();
         for (at, widget) in self.widgets.iter().enumerate().filter(|(_, widget)| !is_preview(widget.placement) && !widget.excluded && !widget.hidden) {
             let track = match widget.drawn {
                 Drawn::Engine(_) => 0,
@@ -1452,11 +1455,11 @@ impl Dashboard {
             };
             let Some(hosted) = self.hosted(at) else { continue };
             if !matches!(hosted.view().body(), Body::UpdatingAnalytics { .. }) && let Some(hour) = hosted.awaits() {
-                waiting.push((at, Waiting { read: Read { track, hour }, dataset: hosted.source(), long: hosted.waited_long() }));
+                waiting.push(Waiting { widget: at, read: Read { track, hour }, dataset: hosted.source(), long: hosted.waited_long() });
             }
         }
-        let waits: Vec<Waiting> = waiting.iter().map(|(_, wait)| *wait).collect();
-        (self.read, self.note) = widget_core::page_read::settle(self.read.take(), &waits, false);
+        self.read = PageRead::step(self.read.take(), &waiting);
+        self.note = self.read.as_ref().and_then(|read| read.note(&waiting));
         let mut flipped_updating = false;
         for at in 0..self.widgets.len() {
             let quiet = match self.hosted(at).map(|hosted| hosted.view().body()) {
@@ -1464,7 +1467,7 @@ impl Dashboard {
                     flipped_updating |= *quiet;
                     false
                 }
-                _ => self.read.as_ref().is_some_and(|read| waiting.iter().any(|(held, wait)| *held == at && read.quiets(wait.read))),
+                _ => self.read.as_ref().is_some_and(|read| waiting.iter().any(|wait| wait.widget == at && read.quiets(wait.read))),
             };
             let drawn = match self.widgets[at].drawn {
                 Drawn::Engine(index) => Drawn::Engine(index),
@@ -1478,7 +1481,7 @@ impl Dashboard {
         flipped_updating
     }
 
-    pub fn page_note(&self) -> Option<&widget_core::page_read::PageNote> {
+    pub fn page_note(&self) -> Option<&PageNote> {
         self.note.as_ref()
     }
 

@@ -83,10 +83,10 @@ DOC_FIELDS = frozenset({"key", "missing", "meaning", "title"})
 PLACEHOLDER = re.compile(r"\{[^{}]*\}")
 IDENTIFIER = re.compile(r"\b(?:[A-Z][a-z0-9]+[A-Z][A-Za-z0-9]*|[a-z][a-z0-9]*_[a-z0-9_]+|[A-Z][A-Z0-9]*_[A-Z0-9_]+)\b")
 VOCABULARY = re.compile(r"\b(?:stretch(?:es)?|read (?:only )?in part|(?:only )?partly read|between reads?|datasets?|observations?)\b", re.IGNORECASE)
-WIDGET_SCANNED = ("crates/widget-data/src", "crates/widget-core/src")
+WIDGET_SCANNED = ("crates/widget-data/src", "crates/widget-core/src", "crates/app-render/src/dashboard")
 ALLOW = "tools/ui-copy.allow"
 
-DISCLAIMER_SCANNED = ("crates/widget-", "crates/views/", "crates/native-", "crates/app-details/", "crates/app-details-ui/", "crates/viewer-game-windows/", "crates/viewer-window-host/", "crates/app-ui/src/table_menu.rs", "crates/app-ui/src/popovers.rs")
+DISCLAIMER_SCANNED = ("crates/app-render/src/dashboard/page_read.rs", "crates/widget-", "crates/views/", "crates/native-", "crates/app-details/", "crates/app-details-ui/", "crates/viewer-game-windows/", "crates/viewer-window-host/", "crates/app-ui/src/table_menu.rs", "crates/app-ui/src/popovers.rs")
 BANNED = re.compile(r"\b(?:part_not_recorded|part_reasons|NOT_RECORDED_KEY|said_scope|empty_because|none_because|nothing_because|shown_note|expand_note|end_why|hit_note|gives_reason|since_words)\b|\.because\(|\bTarget::Note\b|\bTooltip::new\([^;]*\)\s*\.note\(")
 BANNED_LABELS = re.compile(r"Part Not Recorded|Parts Not Recorded|Name Not Recorded|Counted Since|Read In Part|Save Loaded|\u2014 Not Recorded|Columns Not Recorded|Hatching marks")
 DISCLAIMER = re.compile(r"not recorded|could not be read|couldn\u2019t be read|withheld|lower bound|\bat least\b|is not shown|are not shown|cannot show|before the recorder|before recording|not read\b|unread|read only in part|was made before|not counted|recording missed|recording gap", re.IGNORECASE)

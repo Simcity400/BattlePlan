@@ -332,6 +332,7 @@ engine-native-parts = { path = "crates/engine-native-parts" }
 engine-native-memory = { path = "crates/engine-native-memory" }
 game-air = { path = "crates/game-air" }
 game-base = { path = "crates/game-base" }
+game-land = { path = "crates/game-land" }
 game-model = { path = "crates/game-model" }
 unheld = { path = "crates/unheld" }
 widget-bars = { path = "crates/widget-bars" }
@@ -420,6 +421,7 @@ recorder-derive-politics = { path = "crates/recorder-derive-politics" }
 recorder-derive-world = { path = "crates/recorder-derive-world" }
 app-update = { path = "crates/app-update" }
 replay-data = { path = "crates/replay-data" }
+replay-air-history = { path = "crates/replay-air-history" }
 replay-rows-weather = { path = "crates/replay-rows-weather" }
 replay-rows-politics = { path = "crates/replay-rows-politics" }
 replay-identity = { path = "crates/replay-identity" }

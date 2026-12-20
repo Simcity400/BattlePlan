@@ -1,5 +1,4 @@
 
-pub use game_base::acclimatization;
 pub use game_base::air_participants;
 pub use game_base::air_power;
 pub mod apm;
@@ -16,7 +15,6 @@ pub use game_base::equipment_names;
 pub use game_base::fixed5;
 pub use game_base::fuel_demand;
 pub use game_base::industrial_organisations;
-pub use game_base::land_combat_progress;
 pub use game_base::lexicon;
 pub use game_base::modifier_breakdown;
 pub use game_base::modifiers;

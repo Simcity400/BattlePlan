@@ -2471,7 +2471,7 @@ impl StatusPacket {
         });
         let maximum =
             i64::from_le_bytes(object[data::MAXIMUM..data::MAXIMUM + 8].try_into().unwrap());
-        if !game_base::acclimatization::shows(weight, maximum, show_at?) {
+        if !game_land::acclimatization::shows(weight, maximum, show_at?) {
             return Ok(Camouflage { category: None });
         }
         let categories = *self.categories_loaded.get_or_insert_with(|| {
@@ -3187,7 +3187,7 @@ fn acclimatization_winner_with_vtable(
     let count = entries.count as usize;
     const SPAN: usize = 32;
     let mut bytes = [std::mem::MaybeUninit::uninit(); SPAN * entry::STRIDE];
-    let mut strongest = game_base::acclimatization::Strongest::new();
+    let mut strongest = game_land::acclimatization::Strongest::new();
     for first in (0..count).step_by(SPAN) {
         let len = (count - first).min(SPAN);
         let at = entries
@@ -3252,7 +3252,7 @@ fn weather_factor(
         return Ok(100_000);
     };
     let maximum = i64::from_le_bytes(object[data::MAXIMUM..data::MAXIMUM + 8].try_into().unwrap());
-    Ok(game_base::acclimatization::movement_factor(
+    Ok(game_land::acclimatization::movement_factor(
         weight,
         maximum,
         factors.factor(memory, active)?,

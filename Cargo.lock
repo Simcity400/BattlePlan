@@ -1487,6 +1487,7 @@ dependencies = [
  "engine-native-air",
  "engine-native-memory",
  "engine-sites",
+ "replay-air-history",
  "replay-data",
  "replay-frame",
  "replay-identity",
@@ -5344,6 +5345,7 @@ dependencies = [
  "engine-reference-values",
  "engine-sites",
  "game-base",
+ "game-land",
  "synthetic-game",
  "test-unify",
 ]
@@ -5955,6 +5957,10 @@ version = "0.1.0"
 
 [[package]]
 name = "game-base"
+version = "0.1.0"
+
+[[package]]
+name = "game-land"
 version = "0.1.0"
 
 [[package]]
@@ -7101,6 +7107,7 @@ name = "native-land"
 version = "0.1.0"
 dependencies = [
  "dataset",
+ "game-land",
  "game-model",
  "replay-data",
  "views",
@@ -8597,6 +8604,7 @@ dependencies = [
  "content-reader-save",
  "recorder-oracle-relations",
  "recorder-oracle-support",
+ "replay-air-history",
  "replay-data",
  "replay-frame",
 ]
@@ -8830,7 +8838,7 @@ dependencies = [
  "content-reader-save",
  "content-reader-script",
  "engine-native-memory",
- "game-base",
+ "game-land",
  "recorder-oracle-combat-details",
  "recorder-oracle-naval-history",
  "recorder-oracle-support",
@@ -9359,6 +9367,14 @@ dependencies = [
  "replay-frame",
  "replay-recording",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "replay-air-history"
+version = "0.1.0"
+dependencies = [
+ "engine-reference-values",
+ "replay-data",
 ]
 
 [[package]]
@@ -10883,7 +10899,7 @@ dependencies = [
  "content-reader-states",
  "dashboard-core",
  "dashboard-tables",
- "game-base",
+ "replay-air-history",
  "replay-data",
  "replay-derive",
  "replay-frame",
@@ -11000,6 +11016,7 @@ dependencies = [
  "engine-executable",
  "game-base",
  "map-content",
+ "replay-air-history",
  "replay-country-names",
  "replay-data",
  "replay-derive",
@@ -11218,7 +11235,7 @@ version = "0.1.0"
 dependencies = [
  "content-reader-defines",
  "engagement-fold",
- "game-base",
+ "game-land",
  "replay-data",
  "replay-frame",
  "viewer-foundation",
@@ -11864,7 +11881,7 @@ dependencies = [
  "content-reader-script",
  "dashboard-core",
  "dashboard-text",
- "game-base",
+ "game-land",
  "replay-country-names",
  "replay-data",
  "replay-frame",

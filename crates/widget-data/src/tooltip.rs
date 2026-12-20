@@ -538,12 +538,6 @@ impl Tooltip {
     }
 
     pub fn listed(&self, most: usize) -> Vec<TipRow> {
-        let (mut lines, states) = self.parted(most);
-        lines.extend(states);
-        lines
-    }
-
-    fn parted(&self, most: usize) -> (Vec<TipRow>, Vec<TipRow>) {
         let mut lines: Vec<TipRow> = Vec::with_capacity(self.rows.len());
         for row in &self.rows {
             let row = row.clone().with_aside();
@@ -553,37 +547,7 @@ impl Tooltip {
             }
             lines.push(TipRow { value: listed_value(row.value, most), ..row });
         }
-        (folded(lines, most), Vec::new())
-    }
-
-    pub fn summary(&self, most: usize) -> Vec<TipRow> {
-        self.summary_listed(most, usize::MAX)
-    }
-
-    pub fn summary_listed(&self, most: usize, listed: usize) -> Vec<TipRow> {
-        let (mut lines, states) = self.parted(listed);
-        let keep = most.saturating_sub(states.len()).max(1);
-        if lines.len() > keep {
-            let joins = |a: &TipRow, b: &TipRow| (a.indent && b.indent) || (!a.indent && !b.indent && !a.label.is_empty() && a.label == b.label);
-            let mut last = keep - 1;
-            if last > 0 && !lines[last - 1].strong && let Some(at) = lines[last..].iter().position(|row| row.strong && !row.value.printed().0.is_empty()) {
-                let lit = lines.remove(last + at);
-                lines.insert(last - 1, lit);
-            }
-            if last > 0 && lines[last].indent && !lines[last - 1].indent && lines[last - 1].value.printed().0.is_empty() {
-                last -= 1;
-            }
-            let cut = &lines[last..];
-            let run = last > 0 && cut.iter().all(|row| joins(&lines[last - 1], row));
-            let parents = cut.iter().any(|row| !row.indent);
-            let named = |r: &TipRow| if r.label.is_empty() || (run && !r.indent) { r.value.printed().0 } else { r.label.clone() };
-            let items = Listed::of(cut.iter().filter(|row| !parents || !row.indent).map(named));
-            let label = if run && !lines[last].indent { lines[last].label.clone() } else { String::new() };
-            lines[last] = TipRow { indent: lines[last].indent && run, ..TipRow::new(label, TipValue::List(items.capped(listed))) };
-            lines.truncate(last + 1);
-        }
-        lines.extend(states);
-        lines
+        folded(lines, most)
     }
 
     pub fn heading(&self) -> (String, Option<String>, Option<String>) {
