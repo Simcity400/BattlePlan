@@ -8558,6 +8558,7 @@ dependencies = [
  "engine-stability",
  "engine-visibility",
  "game-base",
+ "game-land",
  "libc",
  "rayon",
  "recorder-derive",

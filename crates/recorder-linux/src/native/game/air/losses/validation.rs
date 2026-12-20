@@ -7,7 +7,7 @@ use engine_air_history::{
         air_stats::{ENEMY_BUILDINGS_BOMBED, OUR_BUILDINGS_BOMBED},
     },
 };
-use game_base::air_statistics::WINDOW_SUM_LIMIT;
+use engine_executable::native_values::air_history::WINDOW_SUM_LIMIT;
 use replay_data::rows::{AirHistoryWindow, TableId, TableRows};
 use std::collections::HashMap;
 

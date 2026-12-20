@@ -66,6 +66,7 @@ engine-sites.workspace = true
 engine-stability.workspace = true
 engine-visibility.workspace = true
 game-base.workspace = true
+game-land.workspace = true
 libc.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
