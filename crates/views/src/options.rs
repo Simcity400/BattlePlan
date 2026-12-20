@@ -475,6 +475,10 @@ impl Options {
         started
     }
 
+    pub fn back_pick(&self) -> Option<widget_data::body::Pick> {
+        self.row("war").map(|_| widget_data::body::Pick::every("war", "Wars"))
+    }
+
     pub fn row(&self, name: &str) -> Option<&str> {
         match self.get(name) {
             Some(OptionValue::Row(Some(key))) => Some(key),

@@ -1,6 +1,7 @@
 ﻿use std::io;
 
 use content_reader_localisation::localisation::{Localisation, plain_text};
+use content_reader_script::scripted_keys::ScriptedKey;
 use replay_data::rows::TableId;
 use replay_frame::frame::{DecodedFrame, Metrics, not_selected};
 
@@ -110,6 +111,7 @@ pub fn not_evaluated(key: &str, why: &str) -> String {
     format!("localisation {key}: {why}")
 }
 
+#[derive(Clone, Copy)]
 pub struct Evaluation<'a> {
     pub localisation: &'a Localisation,
     pub content: &'a ScriptedContent,
@@ -160,21 +162,45 @@ pub fn expand(frame: &mut DecodedFrame, evaluation: Evaluation<'_>, probe: &mut 
     Ok(plain_text(&expanded).map_err(|reason| format!("localisation {key}: its name holds {reason}")))
 }
 
+#[derive(Clone, Copy)]
+pub enum Request<'a> {
+    Text(Evaluation<'a>),
+    FocusIcon { localisation: &'a Localisation, content: &'a ScriptedContent, tag: &'a str, icons: &'a ScriptedKey },
+}
+
+impl Request<'_> {
+    fn run(self, frame: &DecodedFrame) -> Result<String, String> {
+        match self {
+            Self::Text(Evaluation { localisation, content, scope, text, .. }) => run_in(frame, localisation, content, scope, text),
+            Self::FocusIcon { localisation, content, tag, icons } => {
+                let base = crate::triggers::inputs::unrecorded(|| ScriptedText::new(frame, localisation, content, 0));
+                let slot = base.recorded().country(tag).ok_or_else(|| format!("no country holds the tag {tag} at this hour"))?;
+                let scopes = crate::triggers::Scopes::of(crate::triggers::Scope::Country(slot));
+                let world = base.trigger_world()?;
+                icons.select(|trigger| world.evaluate(trigger, scopes).decided())?
+                    .map(str::to_owned)
+                    .ok_or_else(|| "no focus icon applies at this hour".to_owned())
+            }
+        }
+    }
+}
+
 pub fn expand_captured(
     frame: &mut DecodedFrame,
-    evaluation: Evaluation<'_>,
+    request: Request<'_>,
     read: &mut Read<'_>,
 ) -> io::Result<(Result<String, String>, Option<crate::triggers::inputs::Inputs>)> {
-    let Evaluation { localisation, content, scope, key, text } = evaluation;
-    if let Some(plain) = unscripted(key, text) {
+    if let Request::Text(Evaluation { key, text, .. }) = request
+        && let Some(plain) = unscripted(key, text)
+    {
         return Ok((plain, None));
     }
-    let mut last: Result<String, String> = Err("scripted localisation did not resolve".to_owned());
+    let mut last: Result<String, String> = Err("scripted content did not resolve".to_owned());
     let mut captured: Option<crate::triggers::inputs::Inputs> = None;
     for _ in 0..=TABLES.len() {
         let mut result = None;
         let (needed, inputs) = probe_unselected_tables_with_inputs(frame, || {
-            result = Some(run_in(frame, localisation, content, scope, text));
+            result = Some(request.run(frame));
         });
         last = result.expect("probe ran expansion");
         if needed.is_empty() {
@@ -183,6 +209,9 @@ pub fn expand_captured(
         }
         read(&needed, frame)?;
     }
+    let Request::Text(Evaluation { key, .. }) = request else {
+        return Ok((last, captured));
+    };
     let expanded = match last {
         Ok(expanded) => expanded,
         Err(why) => return Ok((Err(format!("localisation {key} holds {why}")), captured)),

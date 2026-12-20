@@ -1434,19 +1434,24 @@ fn national_focus_keeps_the_same_track_and_history_while_saving_days() {
         let body = scene_marks::Rect::from_size(0.0, 0.0, width, 380.0);
         let geometry = |active, days, limit, caption: &str, expected: Option<f32>| {
             let card = model(active, days, limit);
-            let layout = Card::layout(&card, None, &state, body, &cx, None);
+            let next = if active { model(false, 0, number(8)) } else { model(true, 3, number(70)) };
+            let layout = Card::layout(&card, Some(&next), &state, body, &cx, None);
             let mut out = widget_core::Out::new();
             Card::marks(&card, &layout, &state, &cx, &mut out);
             let wants = &out.picture().wants.art;
             assert!(wants.iter().any(|(handle, _)| handle.ends_with(dataset::art::GOAL_UNKNOWN)));
             assert_eq!(wants.iter().any(|(handle, _)| handle.ends_with("mod_active")), active);
             let lead = &layout.visible[0];
+            let following = Card::layout(&next, None, &state, body, &cx, None);
+            assert_eq!(lead.ids.slot, following.visible[0].ids.slot);
+            assert_ne!(lead.ids.marks, following.visible[0].ids.marks);
             assert!(lead.spoken.spoken.contains(caption), "{}", lead.spoken.spoken);
             let art = lead.marks.iter().find_map(|m| if let Mark::Art { rect, .. } = m { Some(*rect) } else { None }).unwrap();
             let meter = lead.marks.iter().find_map(|m| if let Mark::Meter(row) = m { Some(row) } else { None }).unwrap();
             let track = meter.marks.iter().find_map(|m| if let MeterMark::Track { rect, .. } = m { Some(*rect) } else { None }).unwrap();
-            let fill = meter.marks.iter().find_map(|m| if let MeterMark::Fill { rect, .. } = m { Some(rect.from.width()) } else { None });
-            assert_eq!(fill, expected.map(|fraction| track.width() * fraction));
+            let fill = meter.marks.iter().find_map(|m| if let MeterMark::Fill { rect, .. } = m { Some(rect) } else { None });
+            assert_eq!(fill.map(|r| r.from.width()), expected.map(|fraction| track.width() * fraction));
+            assert!(fill.is_none_or(|r| r.from == r.to), "hold the current fill until the title changes");
             (lead.key.clone(), art, track, layout.row_rect(1), layout.row_rect(2))
         };
         let active = geometry(true, 35, number(70), "Day 36 Of 70", Some(0.5));
@@ -1772,11 +1777,9 @@ fn template_comparison_pairs_recorded_details_with_exact_differences() {
     assert_eq!(cell("18").note_tone, Tone::Positive);
 }
 
-#[test]
-fn division_template_stats_use_the_composition_country_for_shared_local_battalions() {
-    use dataset::definitions::{Decision, DefinitionSource, Definitions, EquipmentStat, Focus, Goal, Hasher, Idea, LeaderTrait, Operation, TokenOf};
-    use native_land::template_stats::{Framed, Rows, Template, division::stat, stat_labels};
-    use replay_data::rows::{SimulationFeatureRow, SubunitDesign, SubunitDesignRow, TemplateSubunit, VariantStatsRow};
+fn widget_definitions() -> std::sync::Arc<dataset::definitions::Definitions> {
+    use dataset::definitions::{Decision, DefinitionSource, Definitions, EquipmentStat, Focus, FocusDetails, FocusIcon, Goal, Hasher, Idea, LeaderTrait, Operation, TokenOf};
+    use native_land::template_stats::stat_labels;
     use std::sync::Arc;
 
     struct Source;
@@ -1792,12 +1795,76 @@ fn division_template_stats_use_the_composition_country_for_shared_local_battalio
         fn idea_category(&self, _: &str) -> Result<Option<String>, String> { Ok(None) }
         fn decision(&self, _: &str) -> Result<Option<Decision>, String> { Ok(None) }
         fn focus(&self, _: &str) -> Result<Option<Focus>, String> { Ok(None) }
+        fn focus_details(&self, token: &str, _: bool, _: Option<&str>) -> Result<Option<FocusDetails>, String> {
+            let icon = FocusIcon::Scripted { fallback: Some("mod_default".into()) };
+            Ok(Some(FocusDetails { name_key: token.to_owned(), duration_fixed5: Ok(None), icon: Ok(icon) }))
+        }
         fn faction_template(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<String>, String> { Ok(None) }
         fn faction_goal(&self, _: &str, _: &mut TokenOf<'_>) -> Result<Option<Goal>, String> { Ok(None) }
         fn leader_trait(&self, _: u32) -> Result<Option<LeaderTrait>, String> { Ok(None) }
         fn operation(&self, _: &str) -> Result<Option<Operation>, String> { Ok(None) }
         fn digest(&self, _: &mut Hasher) {}
     }
+    Arc::new(Definitions::with_source(Arc::new(Source)))
+}
+
+#[test]
+fn national_focus_reselects_scripted_art_after_a_leader_change_and_rewind() {
+    use dataset::keyed::{NameKey, Named};
+    use dataset::{Facts, Names, Scripted};
+    use std::sync::Arc;
+    use widget_core::model::Cell;
+
+    struct Source;
+    impl dataset::NameSource for Source {
+        fn lookup(&self, key: &str) -> Result<Option<String>, String> { Ok(Some(key.into())) }
+        fn scripted(&self, key: &str, _: &[(&str, dataset::Arg<'_>)]) -> Option<String> {
+            (key == "dynamic_title").then(|| "[Leader]".into())
+        }
+        fn digest(&self, _: &mut blake3::Hasher) {}
+    }
+    impl dataset::ScriptedSource for Source {
+        fn expand(&self, _: dataset::Scope<'_>, hour: i32, _: &str, _: &str) -> Result<String, String> {
+            Ok(format!("Leader at {hour}"))
+        }
+        fn focus_icon(&self, tag: &str, hour: i32, _: &str, continuous: bool) -> Result<String, String> {
+            assert_eq!(tag, "ZZA");
+            assert!(!continuous);
+            match hour {
+                10 => Ok("mod_first".into()),
+                11 => Ok("mod_second".into()),
+                _ => Err("leader unavailable".into()),
+            }
+        }
+    }
+    let facts = Facts {
+        definitions: widget_definitions(),
+        names: Arc::new(Names::with_source(Arc::new(Source))),
+        scripted: Arc::new(Scripted::with_source(Arc::new(Source))),
+        ..Facts::default()
+    };
+    let resolve = catalogue_native::REGISTRY.namings.iter().find(|n| n.dataset == "politics.focus").unwrap().resolver.unwrap().resolve;
+    for token in ["plain_title", "dynamic_title"] {
+        let key = NameKey::List(vec![NameKey::Code(0), NameKey::Spelling(token.into()), NameKey::Code(0), NameKey::Recorded("ZZA".into())]);
+        for (hour, sprite) in [(10, "mod_first"), (11, "mod_second"), (12, "mod_default"), (10, "mod_first")] {
+            let Some(Named::Cells(cells)) = resolve(&facts, "ZZA#1/current", Some(&key), hour) else { panic!() };
+            let Cell::Art(art) = &cells[1] else { panic!() };
+            let title = if token == "dynamic_title" { format!("Leader at {hour}") } else { token.to_owned() };
+            assert_eq!(art.short.as_ref(), title);
+            if hour == 12 {
+                assert_eq!(dataset::art::stand_in(&art.handle).0, Some(sprite));
+                assert_eq!(dataset::art::missing_reason(&art.handle), Some("leader unavailable"));
+            } else {
+                assert!(art.handle.ends_with(sprite));
+            }
+        }
+    }
+}
+
+#[test]
+fn division_template_stats_use_the_composition_country_for_shared_local_battalions() {
+    use native_land::template_stats::{Framed, Rows, Template, division::stat};
+    use replay_data::rows::{SimulationFeatureRow, SubunitDesign, SubunitDesignRow, TemplateSubunit, VariantStatsRow};
     let battalion = |scope, hp| {
         let mut stats = vec![0; VariantStatsRow::BASE_STAT_COUNT];
         stats[stat::MAX_STRENGTH] = hp;
@@ -1808,7 +1875,7 @@ fn division_template_stats_use_the_composition_country_for_shared_local_battalio
         designs: &designs, features: &[SimulationFeatureRow::default()], variants: &[], lanes: &[], upgrades: &[],
         modules: &[], rosters: &[], lexical: &[], links: &[],
     };
-    let mut designer = Framed::new(Arc::new(Definitions::with_source(Arc::new(Source))), rows);
+    let mut designer = Framed::new(widget_definitions(), rows);
     let mut hp = |scope, local| {
         let units = [TemplateSubunit { token: 17, local, count: 1 }];
         designer.figures(&Template { scope, owner: 2, subunits: &units, excluded: &[] }).and_then(|figures| figures.raw("hp").unwrap())
@@ -2549,6 +2616,103 @@ fn playback_finishes_digit_and_row_fades_when_readings_accelerate_or_motion_is_r
     assert!(scene.is_settled());
     assert!(scene.transform(Key::of(1)).is_none());
     assert_eq!(scene.record_count(), 2);
+}
+
+#[test]
+fn war_contribution_lists_real_wars_inline_and_scrolls_to_older_choices() {
+    use scene_marks::{Fades, Point, Role};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::body::{Action, Pick, Set};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::panel::PanelView;
+    use widget_core::{Button, Clock, Ctx, Fixed, FrameContent, Intent, Mods, Nav, Panel, Step, Subject, Text, TextValue, Value};
+    use widget_table::TableFamily;
+
+    app_shell::install();
+    let view = catalogue::view("war-contribution", "sides").unwrap();
+    let table = |i: usize| Table::new(view.reads[i].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+    let word = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let mut labels = table(1);
+    let mut label = vec![Cell::Empty; labels.columns().len()];
+    for (key, value) in [("kind", "war"), ("war", "1.0"), ("label", "Northern War")] {
+        label[labels.column(key).unwrap()] = word(value);
+    }
+    labels.push(RowKey::from("1.0"), label).unwrap();
+    let sides = [views::Side::Read(dataset::State::new(labels).into()), views::Side::Without("Unavailable".into()), views::Side::Without("Unavailable".into())];
+    let beside = views::Beside::new(view.beside(), &sides);
+    let mut contributions = table(0);
+    let empty = dataset::State::new(table(0));
+    for id in 1..=40 {
+        for (side, tag) in [(0, "AAA"), (1, "BBB")] {
+            let mut row = vec![number(1); contributions.columns().len()];
+            for (key, value) in [
+                ("war", word(&format!("{id}.0"))), ("tag", word(tag)), ("name", word(&format!("{tag} {id}"))),
+                ("side", number(side)), ("attacks", number(1 - side)), ("participants", number(2)),
+                ("active", number(i32::from(id == 1))), ("as-of", number(if id == 1 { 42 } else { id })),
+                ("slot", number(side + 1)), ("outside", number(0)),
+            ] {
+                row[contributions.column(key).unwrap()] = value;
+            }
+            contributions.push(RowKey::from(format!("{id}.0:{tag}#{}", side + 1).as_str()), row).unwrap();
+        }
+    }
+    let state = dataset::State::new(contributions);
+    let options = |country: &str, id: Option<&str>| view.options([
+        ("country".into(), views::OptionValue::Country(Some(country.into()))),
+        ("war".into(), views::OptionValue::Row(id.map(Into::into))),
+    ]).unwrap();
+    let project = |view: &views::View, state: &dataset::State, o: views::Options| match view.program {
+        views::Program::Table(f) => f(&o, state, &state.population, &beside, 42).map(|_| ()),
+        views::Program::BarsAt(f) => f(&o, state, &state.population, &beside, 42).map(|_| ()),
+        _ => panic!("unexpected contribution view"),
+    };
+    let choices = project(view, &state, options("CCC", None)).unwrap_err();
+    let rows = &choices.ask().unwrap().1.rows;
+    assert_eq!(rows.len(), 40);
+    assert_eq!(&*rows[0].pick.label, "Northern War");
+    assert_eq!(&*rows[0].detail, "Active · AAA 1 vs. BBB 1");
+    assert!(rows[0].active);
+    assert_eq!(&*rows[1].pick.label, "AAA 40 vs. BBB 40");
+    for v in [view, catalogue::view("war-contribution", "measure").unwrap()] {
+        let none = project(v, &empty, options("CCC", None)).unwrap_err();
+        let ask = none.ask().unwrap().1;
+        assert!(ask.control.is_none() && ask.rows.is_empty());
+        assert_eq!(project(v, &state, options("CCC", Some("41.0"))).unwrap_err(), choices);
+        project(v, &state, options("CCC", Some("2.0"))).unwrap();
+        project(v, &state, options("AAA", None)).unwrap();
+    }
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let subject = Subject { subject: "War Contribution".into(), things: "Wars".into(), loading_label: None, pinned: false };
+    let mut panel = Panel::<TableFamily>::new(FrameContent { title: subject.subject.clone(), ..Default::default() }, subject, (340.0, 232.0));
+    panel.set_body(choices.body());
+    let draw = |panel: &mut Panel<TableFamily>| {
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock { reduced: true, ..Clock::still(0.0) });
+    };
+    let picked = |intents: Vec<Intent>, id: &str| {
+        let [Intent::State(Action::Pick(Pick { option, set: Set::Choice(key), .. }))] = intents.as_slice() else { panic!("{intents:?}") };
+        assert_eq!((&**option, &**key), ("war", id));
+    };
+    draw(&mut panel);
+    let first = panel.semantics().into_iter().find(|n| n.name == "Northern War" && n.role == Role::Button).unwrap();
+    let at = first.bounds.centre();
+    assert!(panel.wheels(at));
+    panel.press(&cx, at, Button::Primary);
+    picked(panel.release(&cx, at, Button::Primary), "1.0");
+    panel.wheel(&cx, at, Point::default(), Step::Notches(1));
+    draw(&mut panel);
+    assert!(!panel.semantics().iter().any(|n| n.key == first.key));
+    panel.key(&cx, Nav::End, Mods::default(), 0);
+    draw(&mut panel);
+    let last = panel.semantics().into_iter().find(|n| n.name == "AAA 2 vs. BBB 2").unwrap();
+    assert_eq!(last.bounds.height(), first.bounds.height());
+    picked(panel.activate(&cx, last.key), "2.0");
+    picked(panel.key(&cx, Nav::Activate, Mods::default(), 1), "2.0");
 }
 
 #[test]

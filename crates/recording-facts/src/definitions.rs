@@ -811,6 +811,7 @@ impl Decoded {
     }
 
     pub fn focus_details(&self, from: &dyn Holder, token: &str, continuous: bool, tag: Option<&str>) -> Result<Option<FocusDetails>, String> {
+        use dataset::definitions::FocusIcon;
         let focuses = self.focuses_in(from, continuous)?;
         let Some(def) = focuses.get(token).map_err(|gap| format!("focus {token}: {gap}"))? else {
             return Ok(None);
@@ -845,18 +846,21 @@ impl Decoded {
                 if let Some(why) = sprite_err {
                     Err(why)
                 } else if let Some(name) = found {
-                    Ok(Some(name))
+                    Ok(FocusIcon::Sprite(name))
                 } else {
                     match &def.icon {
                         StaticIcon::Chosen(chosen) => {
                             let candidate = chosen.as_deref().unwrap_or(content_reader_focus::focus::UNKNOWN_ICON);
                             match sprites.declared(candidate) {
-                                Ok(true) => Ok(Some(candidate.to_owned())),
+                                Ok(true) => Ok(FocusIcon::Sprite(candidate.to_owned())),
                                 Ok(false) => Err(format!("focus {token}: sprite {candidate} is not declared in the recording's content")),
                                 Err(why) => Err(why),
                             }
                         }
-                        StaticIcon::TriggerDependent => Err(format!("focus {token}: icon depends on triggers whose historical operands are not read")),
+                        StaticIcon::TriggerDependent(icons) => {
+                            let fallback = icons.cases.iter().find(|case| case.trigger.is_none()).map(|case| case.key.clone());
+                            Ok(FocusIcon::Scripted { fallback })
+                        }
                         StaticIcon::Error(why) => Err(why.to_string()),
                     }
                 }
@@ -1060,7 +1064,7 @@ pub const NAME_BY_DLC: &str = "This technology is named after an equipment its o
 pub const FOLDER_BY_TRIGGER: &str = "This technology's research folder is decided by the game's triggers: it is placed in a folder whose availability trigger names a condition other than the recorded DLC set, which is not evaluated here, so the folder is not recorded";
 
 pub(crate) struct Recorded {
-    content: Arc<crate::content::Content>,
+    pub(crate) content: Arc<crate::content::Content>,
     decoded: RwLock<Arc<Decoded>>,
     catalogues: Mutex<std::collections::HashMap<usize, Arc<content_reader_layers::content::reach::Catalogue>>>,
 }
@@ -1903,6 +1907,15 @@ impl Recorded {
 
     fn decoded(&self) -> Arc<Decoded> {
         Arc::clone(&self.decoded.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub(crate) fn focus_icons(&self, token: &str, continuous: bool) -> Result<Arc<content_reader_script::scripted_keys::ScriptedKey>, String> {
+        let decoded = self.decoded();
+        let focuses = decoded.focuses_in(&*self.content, continuous)?;
+        match focuses.get(token).map_err(|gap| format!("focus {token}: {gap}"))?.map(|def| &def.icon) {
+            Some(StaticIcon::TriggerDependent(icons)) => Ok(Arc::clone(icons)),
+            _ => Err(format!("focus {token} has no scripted icon")),
+        }
     }
 
     fn clear_decoded(&self) {

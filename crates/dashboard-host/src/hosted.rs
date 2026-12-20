@@ -12,7 +12,7 @@ use dataset::State;
 use scene_marks::{Fades, Key, Point, Rect};
 use views::stamp::Stamp;
 use views::{Beside, Blocked, Gain, Options, Side, Slice, Stepping, View, WindowSide};
-use widget_core::body::{Action, Ask, Subject};
+use widget_core::body::{Action, Subject};
 use widget_core::model::Valid;
 use widget_core::panel::PanelView;
 use widget_core::{Body, Ctx, Family, FrameContent, Intent, Panel, TimeChip, Tooltip, ViewSwitch};
@@ -429,6 +429,7 @@ where
         let presentation = Presentation::default();
         let mut panel = Panel::new(frame(placement.view, None, &presentation), subject(placement.view), size);
         panel.set_names(placement.options.names());
+        panel.set_back_pick(placement.options.back_pick());
         let all_reads = placement.view.sides();
         let (starts, campaigns) = (placement.view.starts(), placement.view.campaigns());
         let mut start_sides = Vec::new();
@@ -1039,6 +1040,7 @@ where
     fn retune(&mut self, options: views::Options) {
         self.projection.retuned(self.placement.view, &options);
         self.panel.set_names(options.names());
+        self.panel.set_back_pick(options.back_pick());
         self.placement.options = options;
         self.sync_drill();
     }
@@ -1320,7 +1322,8 @@ where
             _ => None,
         };
         let body = match (body, self.panel.body()) {
-            (Body::Waiting, shown @ Body::Blocked { ask: Ask { control: Some(Action::Choose(_)), .. }, .. }) if playing(&decision) && self.decision.is_some() => shown.clone(),
+            (Body::Waiting, shown @ Body::Blocked { ask, .. })
+                if playing(&decision) && self.decision.is_some() && (!ask.rows.is_empty() || matches!(ask.control, Some(Action::Choose(_)))) => shown.clone(),
             (body, _) => self.shown_body(body),
         };
         let frame = self.framed(Some(chip), matches!(body, Body::UpdatingAnalytics { .. }));
@@ -1369,6 +1372,7 @@ where
         let rect = self.placement.rect;
         let local = |at: Point| Point::new(at.x - rect.x0, at.y - rect.y0);
         let before = self.panel.state().clone();
+        let pick_before = self.panel.pick_focus().cloned();
         let captured = match input {
             Input::Press(at, button) | Input::Release(at, button) => button == widget_core::Button::Primary && self.panel.over(local(at)).is_some(),
             Input::Wheel { at, .. } => self.panel.wheels(local(at)),
@@ -1393,7 +1397,7 @@ where
         };
         let drilled = self.options.clone();
         self.sync_drill();
-        let used = captured || !intents.is_empty() || *self.panel.state() != before || self.options != drilled;
+        let used = captured || !intents.is_empty() || *self.panel.state() != before || self.panel.pick_focus() != pick_before.as_ref() || self.options != drilled;
         Handled { intents, used }
     }
 

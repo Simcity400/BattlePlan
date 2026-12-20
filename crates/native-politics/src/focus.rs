@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use dataset::definitions::{Definitions, NOT_OPENED};
+use dataset::definitions::{Definitions, FocusIcon, NOT_OPENED};
 use dataset::fold::{self, Dataset, Fold, HOLDER_TABLES, Holders, Hour, In, Input, Seed, Stored};
 use dataset::handover::{self, Kept, Scalars};
 use dataset::keyed::{Keyed, NameKey, Named};
@@ -147,14 +147,24 @@ fn focus_look_with_key(names: &Names, definitions: &Definitions, held: (&Scripte
                 Some(tag) => names.text_in(&details.name_key, scripted, Scope::Tag(tag), hour),
                 None => names.text(&details.name_key),
             };
-            let scripted = names.is_scripted(&details.name_key);
             let short = name.text().map(|t| t.as_str()).unwrap_or(token);
+            let sprite = |key: &str| dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite(key, short));
+            let dynamic = matches!(details.icon, Ok(FocusIcon::Scripted { .. }));
             let art = match details.icon {
-                Ok(Some(sprite)) => Some(dataset::art::standing_in(dataset::art::GOAL_UNKNOWN, dataset::art::sprite(&sprite, short))),
-                Ok(None) => Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, short)),
-                Err(why) => Some(dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why)),
+                Ok(FocusIcon::Sprite(key)) => sprite(&key),
+                Ok(FocusIcon::Scripted { fallback }) => {
+                    let chosen = tag.ok_or_else(|| format!("focus {token}: the country was not recorded"))
+                        .and_then(|tag| scripted.focus_icon(tag, hour, token, continuous));
+                    match chosen {
+                        Ok(key) => sprite(&key),
+                        Err(why) => dataset::art::unknown(fallback.as_deref().unwrap_or(dataset::art::GOAL_UNKNOWN), short, &why),
+                    }
+                }
+                Err(why) => dataset::art::unknown(dataset::art::GOAL_UNKNOWN, short, &why),
             };
-            (FocusLook { name, scripted, duration: details.duration_fixed5, art }, Some(details.name_key))
+            let scripted = dynamic || names.is_scripted(&details.name_key);
+            // The text-only cache keeps the sprite across hours. A scripted icon must be selected again.
+            (FocusLook { name, scripted, duration: details.duration_fixed5, art: Some(art) }, (!dynamic).then_some(details.name_key))
         }
         Ok(None) => (FocusLook { name: names.text(token), scripted: false, duration: Ok(None), art: Some(dataset::art::sprite(dataset::art::GOAL_UNKNOWN, token)) }, None),
         Err(why) if !continuous && why == NOT_OPENED => {

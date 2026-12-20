@@ -267,18 +267,27 @@ pub enum Block {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct PickRow {
+    pub pick: Pick,
+    pub flags: [Option<crate::Art>; 2],
+    pub detail: Arc<str>,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Ask {
     pub title: Option<Arc<str>>,
     pub control: Option<Action>,
+    pub rows: Arc<[PickRow]>,
 }
 
 impl Ask {
     pub fn titled(title: &str) -> Ask {
-        Ask { title: Some(Arc::from(title)), control: None }
+        Ask { title: Some(Arc::from(title)), ..Self::default() }
     }
 
     pub fn control(control: Action) -> Ask {
-        Ask { title: None, control: Some(control) }
+        Ask { control: Some(control), ..Self::default() }
     }
 
     pub fn offering(self, control: Action) -> Ask {

@@ -120,21 +120,8 @@ pub(crate) fn raw_value(raw: i64, partial: Option<&str>) -> Value {
     }
 }
 
-fn title_of(war_label: Option<&TextValue>, as_of: Option<&str>) -> Option<String> {
-    let name = war_label.and_then(TextValue::text).map(Text::as_str);
-    match (name, as_of) {
-        (Some(name), Some(as_of)) => Some(format!("{name} · {as_of}")),
-        (Some(name), None) => Some(name.to_owned()),
-        (None, Some(as_of)) => Some(as_of.to_owned()),
-        (None, None) => None,
-    }
-}
-
 pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    let war = match select_war(options, state, beside, hour)? {
-        views::Followed::Row(war) => war,
-        views::Followed::Absent(_) => return Err(views::choices::not_here(&crate::war_choice::WAR_OPTION)),
-    };
+    let war = select_war(options, state, beside, hour)?;
     let specs = measure_specs();
     let mut computed: Vec<([MeasureSide<usize>; 2], Option<String>)> = Vec::with_capacity(specs.len());
     for spec in &specs {
@@ -162,10 +149,8 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
 
     let mut b = TableBuilder::new(hour);
     b.bars(BarsMode::Off);
-    let as_of = as_of_text(war.as_of, hour);
-    if let Some(title) = title_of(war.label.as_ref(), as_of.as_deref()) {
-        b.title(&title);
-    }
+    let title = as_of_text(war.as_of, hour).map_or_else(|| war.label.clone(), |as_of| format!("{} · {as_of}", war.label));
+    b.title(&title);
     if let Some(note) = &war.partial_group {
         b.warn(note);
     }
@@ -179,7 +164,7 @@ pub fn sides(options: &views::Options, state: &State, _: &Population, beside: &B
     b.sort(cols[0], Direction::Descending);
 
     let raw_format = Format::Number(NumberFormat::new(5));
-    let total_label = if war.partial_group.is_some() { "Share within the recorded group" } else { "Share of the war" };
+    let total_label = if war.partial_group.is_some() { "Group Share" } else { "War Share" };
     let runs = memberships(beside, hour);
     let fallen = capitulations(beside, &war.id);
     let lane = crate::war_choice::rank(&war.id);

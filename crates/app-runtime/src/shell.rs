@@ -7522,6 +7522,7 @@ fn picked(set: &widget_core::body::Set, kind: Option<views::OptionKind>) -> Opti
     use widget_core::body::Set;
     Some(match (set, kind?) {
         (Set::Choice(choice), views::OptionKind::Choice { .. }) => OptionValue::Choice(choice.to_string()),
+        (Set::Choice(key), views::OptionKind::Row(_)) => OptionValue::Row(Some(key.to_string())),
         (Set::Toggle(on), views::OptionKind::Toggle { .. }) => OptionValue::Toggle(*on),
         (Set::Every, views::OptionKind::Country) => OptionValue::NoCountry,
         (Set::Every, views::OptionKind::Countries) => OptionValue::Countries(Vec::new()),
