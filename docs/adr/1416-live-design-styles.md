@@ -54,7 +54,7 @@ This command uses Cargo's `rustc` subcommand to select Microsoft's incremental l
 
 After one merge, expanding every changed workspace library left LINK scanning 13,305 objects on each edit. When a single workspace library changes, the adapter expands it on that link so the second edit can reuse its objects. When several change together, the adapter waits for a library to change on two consecutive links before expanding it. Switching to individual objects can require a full link. Later edits rewrite only the objects whose bytes changed.
 
-Two broad edits can still expand most of the workspace. When a library stays the same for two consecutive links, the adapter returns to its archive. This switch can cost one full link. Alternating edits to two libraries keep both sets of objects available. When just one library is expanded, edits confined to the desktop binary keep its objects available too.
+Two broad edits can still expand most of the workspace. The adapter normally returns to an archive after two links without changes to that library. Repacking even one library can force a full link. When exactly one expanded library is idle, the adapter keeps its objects. This lets a developer switch between two libraries for several edits at a time and keeps one expanded library available during edits confined to the desktop binary.
 
 The desktop binary and the integration harness each compile the same startup registrations. Only the harness groups the desktop components under `app_shell` for the tests. A leaf edit now compiles that library and links the binary directly, which lets the adapter recognize a single changed archive.
 
