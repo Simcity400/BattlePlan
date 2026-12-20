@@ -55,13 +55,13 @@ def archive_stamp(archive):
     return [info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size]
 
 
-def expand(archive, folder, cached, entry, *, single_change, keep_single):
+def expand(archive, folder, cached, entry, *, single_change, keep_idle):
     """Expand an isolated edit immediately. Wait for a repeat on a broad rebuild."""
     name = archive.stem
     if cached is None or "changed" not in cached:
         count = 0
     elif not entry["changed"]:
-        count = cached["count"] if cached["changed"] or keep_single else 0
+        count = cached["count"] if cached["changed"] or keep_idle else 0
         if not isinstance(count, int) or count < 0:
             raise ValueError("invalid object count")
     elif not single_change and not cached["count"] and not cached["changed"]:
@@ -100,8 +100,9 @@ def prepare(arguments, folder):
         stamp = archive_stamp(path)
         cached = previous.get(path.stem)
         current[path.stem] = {"stamp": stamp, "changed": cached is not None and cached["stamp"] != stamp}
-    changes = sum(entry["changed"] for entry in current.values())
-    keep_single = not changes and sum(bool(item["count"]) for item in previous.values()) == 1
+    changed = {name for name, entry in current.items() if entry["changed"]}
+    expanded = {name for name in current if name in previous and previous[name]["count"]}
+    keep_idle = len(expanded - changed) == 1
     objects = set()
     result = []
     for arg, path in zip(arguments, paths):
@@ -124,7 +125,7 @@ def prepare(arguments, folder):
             result.append(obj.name)
         elif path.suffix == ".rlib" and path.stem in current:
             inputs = expand(path, folder, previous.get(path.stem), current[path.stem],
-                            single_change=changes == 1, keep_single=keep_single)
+                            single_change=len(changed) == 1, keep_idle=keep_idle)
             result.extend(map(str, inputs))
         else:
             result.append(arg)
