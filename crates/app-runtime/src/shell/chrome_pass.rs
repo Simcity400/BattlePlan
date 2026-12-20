@@ -282,6 +282,14 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
                 shell.announcement = Some(text);
                 shell.redraw = true;
             }
+            Act::PreviewClick(pos) => {
+                if let Some(preview) = shell.chrome.catalogue_previews().iter().find(|preview| preview.clip.contains(pos) && preview.rect.contains(pos)) {
+                    let point = scene_marks::Point::new(pos.x * shell.pixels_per_point, pos.y * shell.pixels_per_point);
+                    let cx = widget_core::Ctx::new(&shell.tokens, &shell.styles, &*shell.text, shell.revision).with_art(&shell.art);
+                    shell.dashboard.click_preview(preview.placement, point, &cx);
+                    shell.redraw = true;
+                }
+            }
             Act::ActivateWidget { placement, key, stamp: _ } => {
                 if let Some(at) = shell.dashboard.widgets().iter().position(|widget| widget.placement == placement) {
                     let collected = shell.collected();

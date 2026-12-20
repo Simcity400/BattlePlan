@@ -45,7 +45,8 @@ if [[ ${GITHUB_ACTIONS:-} == true && -f /etc/apt/sources.list.d/ubuntu.sources ]
   apt+=(-o Dir::Etc::sourcelist=sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0)
 fi
 sudo_if_needed "${apt[@]}" update
-sudo_if_needed "${apt[@]}" install --no-install-recommends -y "${PACKAGES[@]}"
+sudo_if_needed "${apt[@]}" install --fix-broken --no-install-recommends -y
+sudo_if_needed "${apt[@]}" install --no-install-recommends --no-upgrade -y "${PACKAGES[@]}"
 
 if [[ -n ${1:-} ]]; then exit 0; fi
 

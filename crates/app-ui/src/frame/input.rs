@@ -87,6 +87,14 @@ pub fn sidebar_over(ctx: &egui::Context) -> bool {
     ctx.data(|data| data.get_temp::<bool>(over_id())).unwrap_or(false)
 }
 
+pub(crate) fn toggle_sidebar_overlay(ctx: &egui::Context) {
+    if sidebar_over(ctx) {
+        crate::chrome::dismiss_archive(ctx);
+    } else {
+        set_sidebar_over(ctx, true);
+    }
+}
+
 pub fn set_sidebar_over(ctx: &egui::Context, open: bool) {
     if sidebar_over(ctx) == open {
         return;
@@ -1164,8 +1172,7 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
         #[cfg(windows)]
         Ctl::Recorder if clicked => acts.push(Act::OpenRecorder),
         Ctl::Rail => rail_input(ui, laid, kit, response, acts, app_ref),
-        Ctl::Collapse if clicked && sidebar_over(&ctx) => crate::chrome::dismiss_archive(&ctx),
-        Ctl::Collapse if clicked && model.narrow => set_sidebar_over(&ctx, true),
+        Ctl::Collapse if clicked && (model.narrow || sidebar_over(&ctx)) => toggle_sidebar_overlay(&ctx),
         Ctl::Collapse if clicked => acts.push(crate::chrome::sidebar_shown(app_ref, !model.bar.sidebar_shown)),
         Ctl::Scrim if clicked => crate::chrome::dismiss_archive(&ctx),
         Ctl::Country => {

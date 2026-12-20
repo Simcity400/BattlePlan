@@ -12,6 +12,24 @@ struct StaticPreset {
 }
 
 const STATIC_PRESETS: &[StaticPreset] = &[
+    StaticPreset { id: "navy-size:grouping=class,view=mix", kind: "navy-size", view: "mix", title: "Fleet By Class", category: "Navy", choices: &[("grouping", "class")] },
+    StaticPreset { id: "navy-size:grouping=type,view=mix", kind: "navy-size", view: "mix", title: "Fleet By Role", category: "Navy", choices: &[("grouping", "type")] },
+    StaticPreset { id: "naval-losses:kind=ships,attribution=sunkBy,view=lines", kind: "naval-losses", view: "lines", title: "Ships Sunk By Country", category: "Navy", choices: &[("kind", "ships"), ("attribution", "sunkBy")] },
+    StaticPreset { id: "naval-losses:kind=ships,attribution=lost,view=lines", kind: "naval-losses", view: "lines", title: "Ships Lost By Country", category: "Navy", choices: &[("kind", "ships"), ("attribution", "lost")] },
+    StaticPreset { id: "naval-losses:attribution=sunkBy,view=mix", kind: "naval-losses", view: "mix", title: "Sunk By Type", category: "Navy", choices: &[("attribution", "sunkBy")] },
+    StaticPreset { id: "naval-losses:attribution=lost,view=mix", kind: "naval-losses", view: "mix", title: "Lost By Type", category: "Navy", choices: &[("attribution", "lost")] },
+    StaticPreset { id: "naval-losses:kind=convoys,attribution=sunkBy,view=race", kind: "naval-losses", view: "race", title: "Convoys Sunk", category: "Navy", choices: &[("kind", "convoys"), ("attribution", "sunkBy")] },
+    StaticPreset { id: "naval-losses:kind=convoys,attribution=lost,view=lines", kind: "naval-losses", view: "lines", title: "Convoys Lost", category: "Navy", choices: &[("kind", "convoys"), ("attribution", "lost")] },
+    StaticPreset { id: "research:groupBy=category,view=summary", kind: "research", view: "summary", title: "Research By Category", category: "Research", choices: &[("groupBy", "category")] },
+    StaticPreset { id: "research:groupBy=slot,view=summary", kind: "research", view: "summary", title: "Research By Slot", category: "Research", choices: &[("groupBy", "slot")] },
+    StaticPreset { id: "agency-comparison:rank=defense", kind: "agency-comparison", view: "default", title: "Counter-Intelligence", category: "Intelligence", choices: &[("rank", "defense")] },
+    StaticPreset { id: "agency-comparison:rank=active", kind: "agency-comparison", view: "default", title: "Active Operatives", category: "Intelligence", choices: &[("rank", "active")] },
+    StaticPreset { id: "espionage-log:role=owner", kind: "espionage-log", view: "default", title: "Outgoing Operations", category: "Intelligence", choices: &[("role", "owner")] },
+    StaticPreset { id: "espionage-log:role=target", kind: "espionage-log", view: "default", title: "Incoming Operations", category: "Intelligence", choices: &[("role", "target")] },
+    StaticPreset { id: "intel-network-coverage:measure=covered,basis=controlled", kind: "intel-network-coverage", view: "default", title: "Controlled States Covered", category: "Intelligence", choices: &[("measure", "covered"), ("basis", "controlled")] },
+    StaticPreset { id: "intel-network-coverage:measure=covered,basis=core", kind: "intel-network-coverage", view: "default", title: "Core States Covered", category: "Intelligence", choices: &[("measure", "covered"), ("basis", "core")] },
+    StaticPreset { id: "raid-tally:count=both,view=race", kind: "raid-tally", view: "race", title: "Raid Results", category: "Intelligence", choices: &[("count", "both")] },
+    StaticPreset { id: "raid-tally:count=succeeded,view=race", kind: "raid-tally", view: "race", title: "Successful Raids", category: "Intelligence", choices: &[("count", "succeeded")] },
     StaticPreset {
         id: "faction-strength:measure=territory",
         kind: "faction-strength",

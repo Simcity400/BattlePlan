@@ -483,29 +483,27 @@ impl Builder<'_> {
         let mut kids = vec![el(Style { size: tall(head), ..column(0.0) }, Kind::Box, top)];
         kids.push(el(Style { size: tall(self.hairline() + c.side_head_gap), flex_shrink: 0.0, ..Default::default() }, Kind::Box, vec![]));
         let mut pages_content = 0.0;
-        if campaign.is_some() {
-            let mut nav = vec![self.nav(Ctl::Map, &side.icons.map, crate::chrome::CAMPAIGN_MAP, (side.map_current, false, true), vec![])];
+        let mut nav = vec![self.nav(Ctl::Map, &side.icons.map, crate::chrome::CAMPAIGN_MAP, (side.map_current, false, true), vec![])];
+        nav.push(el(
+            Style { size: tall(self.hairline()), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
+            Kind::Rule,
+            vec![],
+        ));
+        let add = el(centred(c.lib_add_size, c.lib_add_size), Kind::Control(Ctl::AddPage, Skin::plain(Hover::Fill, c.lib_add_radius)), vec![self.icon(Icon::Plus, c.lib_add_glyph_size, Ink::Faint)]);
+        let trailing = el(Style { margin: push_right(), ..row(0.0) }, Kind::Box, vec![add, self.chevron(!side.analytics_open)]);
+        nav.push(self.nav(Ctl::Analytics, &side.icons.analytics, crate::chrome::ANALYTICS, (false, false, false), vec![trailing]));
+        if side.analytics_open && !side.pages.is_empty() {
+            pages_content = side.pages.len() as f32 * (c.nav_child_height + c.side_nav_gap) - c.side_nav_gap + c.nav_children_pad_top + c.nav_children_pad_bottom;
             nav.push(el(
-                Style { size: tall(self.hairline()), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
-                Kind::Rule,
+                Style { flex_basis: length(pages_content), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(if self.squeezed { 0.0 } else { c.nav_child_height.min(pages_content) }) }, ..Default::default() },
+                Kind::Region(Region::Pages),
                 vec![],
             ));
-            let add = el(centred(c.lib_add_size, c.lib_add_size), Kind::Control(Ctl::AddPage, Skin::plain(Hover::Fill, c.lib_add_radius)), vec![self.icon(Icon::Plus, c.lib_add_glyph_size, Ink::Faint)]);
-            let trailing = el(Style { margin: push_right(), ..row(0.0) }, Kind::Box, vec![add, self.chevron(!side.analytics_open)]);
-            nav.push(self.nav(Ctl::Analytics, &side.icons.analytics, crate::chrome::ANALYTICS, (false, false, false), vec![trailing]));
-            if side.analytics_open && !side.pages.is_empty() {
-                pages_content = side.pages.len() as f32 * (c.nav_child_height + c.side_nav_gap) - c.side_nav_gap + c.nav_children_pad_top + c.nav_children_pad_bottom;
-                nav.push(el(
-                    Style { flex_basis: length(pages_content), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(if self.squeezed { 0.0 } else { c.nav_child_height.min(pages_content) }) }, ..Default::default() },
-                    Kind::Region(Region::Pages),
-                    vec![],
-                ));
-            }
-            let pages_min = if pages_content > 0.0 && !self.squeezed { c.nav_child_height.min(pages_content) } else { 0.0 };
-            let nav_min = c.nav_parent_height + c.nav_parent_height + self.hairline() + c.side_sep_margin_y + c.side_sep_margin_y + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
-            kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(nav_min) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
-            kids.push(el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Box, vec![]));
         }
+        let pages_min = if pages_content > 0.0 && !self.squeezed { c.nav_child_height.min(pages_content) } else { 0.0 };
+        let nav_min = c.nav_parent_height + c.nav_parent_height + self.hairline() + c.side_sep_margin_y + c.side_sep_margin_y + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
+        kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(nav_min) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
+        kids.push(el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Box, vec![]));
         let add = self.ghost(Ctl::AddRecording, c.lib_add_size, true, Icon::Plus, c.lib_add_glyph_size);
         let trailing = el(Style { margin: push_right(), ..row(0.0) }, Kind::Box, vec![add, self.chevron(!side.archive)]);
         let mut library = vec![self.nav(Ctl::Archive, &side.icons.library, crate::chrome::LIBRARY, (false, false, false), vec![trailing])];
@@ -520,9 +518,8 @@ impl Builder<'_> {
         }
         let library_content = (side.library.len() as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).max(0.0);
         let list_min = if self.squeezed { 0.0 } else { (c.lib_kept_rows_count as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(library_content) };
-        let expand = if campaign.is_some() { 0.0 } else { 1.0 };
-        library.push(el(Style { flex_basis: length(library_content), flex_grow: expand, flex_shrink: 1.0, min_size: Size { width: auto(), height: length(list_min) }, ..Default::default() }, Kind::Region(Region::Library), vec![]));
-        kids.push(el(Style { padding: pad(0.0, 0.0, c.lib_pad_top, 0.0), flex_grow: expand, flex_shrink: 1.0, min_size: Size { width: auto(), height: length(library_min + list_min) }, ..column(c.lib_list_gap) }, Kind::Box, library));
+        library.push(el(Style { flex_basis: length(library_content), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(list_min) }, ..Default::default() }, Kind::Region(Region::Library), vec![]));
+        kids.push(el(Style { padding: pad(0.0, 0.0, c.lib_pad_top, 0.0), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(library_min + list_min) }, ..column(c.lib_list_gap) }, Kind::Box, library));
         let mut settings = self.nav(Ctl::Settings, &crate::icon_style::Drawn::Glyph(Icon::Settings, None), crate::chrome::SETTINGS, (side.settings_current, false, true), vec![]);
         settings.style.flex_grow = 1.0;
         settings.style.flex_shrink = 1.0;

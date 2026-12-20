@@ -19,7 +19,7 @@ pub fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static str {
     if width_of(SEARCH) <= room { SEARCH } else { SEARCH_SHORT }
 }
 pub const TIMELINE: &str = "Campaign Timeline";
-pub const NO_CAMPAIGN: &str = "Welcome To BattlePlan";
+pub const NO_CAMPAIGN: &str = "Welcome to BattlePlan";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
 pub const UPGRADING_SAVE_FORMAT: &str = "Upgrading save format";
@@ -536,7 +536,7 @@ impl Chrome {
             _ if crate::arrange::editing(shown.app).is_some_and(|(_, panel)| matches!(panel, app_state::pages::Panel::Picker { .. })) => crate::add_widgets::search_id(),
             _ => {
                 set_archive(&self.ctx, true);
-                if !shown.app.settings().value().sidebar.shown || size[0] as f32 / (pixels_per_point * zoom) < self.kit.c.shell_narrow_below {
+                if !shown.app.settings().value().sidebar.shown || shown.app.reviewing_folders() || size[0] as f32 / (pixels_per_point * zoom) < self.kit.c.shell_narrow_below {
                     crate::frame::input::set_sidebar_over(&self.ctx, true);
                 }
                 search_id()
@@ -681,7 +681,7 @@ impl Chrome {
                     None => (shown.header.map_or(&[][..], |header| &header.list), shown.header.and_then(|header| header.chosen.as_ref()).map(|country| country.tag.as_str())),
                 };
                 let chooser = crate::arrange::CountryChooser { list, rows: shown.row_choices, shown: selected, name: shown.widget_country_name };
-                let offer = crate::add_widgets::Offer { unavailable: shown.unavailable, map: shown.map_still };
+                let offer = crate::add_widgets::Offer { unavailable: shown.unavailable, map: shown.map_still, drilled: &shown.drilled_previews };
                 crate::arrange::overlays(&ctx, &kit, app, shown.spots, central, shown.cells.as_ref(), &offer, &chooser, shown.icon_menu, &mut acts);
                 if crate::arrange::editing(app).is_none() && !shell_frame.motion.grow.moving() {
                     if !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && shown.icon_menu.is_none() && !kit_ui::any_popover_open(&ctx) {
@@ -719,7 +719,7 @@ impl Chrome {
                 }
                 Location::Map | Location::Analytics => crate::settings_page::closed(&ctx),
             }
-            crate::settings_page::folder_setup(&ctx, &kit, app, &mut acts);
+            crate::welcome::settle(app, &mut acts);
             crate::theme_editor::panel(&ctx, &kit, app, &crate::theme_editor::Seen { refused: shown.draft_refused, fonts: shown.fonts, uses: shown.uses, inspected: shown.inspected }, &mut acts);
             crate::icon_style::popover(&ctx, &kit, app.settings().value(), &mut acts);
             crate::settings_page::prompt(&ctx, &kit, app, &mut acts);
@@ -1094,6 +1094,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
 
     fn dismiss_archive(&mut self) {
         dismiss_archive(&self.ctx);
+    }
+
+    fn toggle_sidebar_overlay(&mut self) {
+        crate::frame::input::toggle_sidebar_overlay(&self.ctx);
     }
 
     fn find(&self, label: &str) -> Option<egui::Pos2> {
@@ -1826,7 +1830,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
     let c = &kit.c;
     let app = shown.app;
     let sidebar = app.settings().value().sidebar;
-    let narrow = screen.width() < c.shell_narrow_below;
+    let narrow = screen.width() < c.shell_narrow_below || app.reviewing_folders();
     let dragged = crate::frame::input::dragged_width(ctx);
     let factor = app.settings().value().typography.factor();
     let room = if narrow { screen.width() } else { screen.width() - c.min_content_width };
@@ -2570,23 +2574,6 @@ fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
     }
 }
 
-fn no_campaign(ui: &mut egui::Ui, kit: &Kit, salt: &str, acts: &mut Vec<Act>) {
-    use crate::icons::Icon;
-    let open = (Some(Icon::FolderOpen), OPEN_REPLAY);
-    #[cfg(windows)]
-    let (primary, secondary) = ((Some(Icon::Recorder), RECORD_CAMPAIGN), Some(open));
-    #[cfg(not(windows))]
-    let (primary, secondary) = (open, None);
-    let state = kit_ui::EmptyState { icon: Icon::Map, title: NO_CAMPAIGN, action: Some(primary) };
-    let hint = "Drop a .battleplan file here to replay a campaign.";
-    match kit_ui::bare_empty_state(ui, kit, egui::Id::new(("empty no campaign", salt)), &state, Some(hint), secondary) {
-        #[cfg(windows)]
-        Some(kit_ui::EmptyPress::Primary) => acts.push(Act::OpenRecorder),
-        Some(_) => acts.push(Act::PickRecording { replace_failed: None }),
-        None => {}
-    }
-}
-
 fn speed_steps(app: &App, filled: f32) -> crate::frame::Steps {
     let (scale, chosen) = (app.speed_scale(), app.chosen_speed());
     crate::frame::Steps { level: scale.level_of(chosen), filled, hovers: std::array::from_fn(|at| scale.hover(u8::try_from(at + 1).unwrap_or(u8::MAX))), missing: scale.missing().map(str::to_owned), spoken: scale.spoken(chosen) }
@@ -2686,7 +2673,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             Some(app_state::map::MapView::Creating { .. }) => {
                 opening_plate(ui, kit, egui::Id::new("empty map creating"));
             }
-            _ if !open => no_campaign(ui, kit, "map", acts),
+            _ if !open => crate::welcome::show(ui, kit, app, "map", acts),
             _ => {
                 crate::access::graft(ui, shown.map_access.as_ref(), acts);
                 if let Some(refused) = shown.map_refused {
@@ -2696,7 +2683,7 @@ fn page(ui: &mut egui::Ui, kit: &Kit, shown: &Shown<'_>, acts: &mut Vec<Act>) {
             }
         },
         Location::Analytics if opening => opening_plate(ui, kit, egui::Id::new("empty analytics opening")),
-        Location::Analytics if !open => no_campaign(ui, kit, "analytics", acts),
+        Location::Analytics if !open => crate::welcome::show(ui, kit, app, "analytics", acts),
         Location::Analytics => {}
         Location::Settings(_) => {}
     }

@@ -143,6 +143,7 @@ fn run_chrome_with(chrome: &mut Chrome, app: &App, detail: Option<&FailureDetail
         widget_country_name: &|_, _| None,
         cells: None,
         unavailable: &empty_unavailable,
+        drilled_previews: Default::default(),
         map_still: None,
         header: None,
         diagnostics: None,

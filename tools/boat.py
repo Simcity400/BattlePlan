@@ -794,9 +794,10 @@ def sandbox_limit(common, size):
 def check_start():
     _, events = boat("limits", "--all")
     limit = events[-1]
-    if (not limit["canStart"] or limit["nextStartDollars"] or limit["planIncluded"]["vmHoursRemaining"] <= 0
+    runtime = limit["planIncluded"]["vmHoursRemaining"] > 0 or limit.get("packBalanceSeconds", 0) > 0
+    if (not limit["canStart"] or limit["nextStartDollars"] or not runtime
             or any(window["remaining"] <= 0 for window in limit["starts"].values() if isinstance(window, dict))):
-        raise Refused("No included Boat start or runtime available; see boat limits --all")
+        raise Refused("No free Boat start, or no included or prepaid runtime, is available; see boat limits --all")
 
 
 def run(argv):

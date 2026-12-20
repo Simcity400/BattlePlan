@@ -820,11 +820,7 @@ FunctionEnd
     ${If} $0 == '"$BpLegacyInstallDir\${BP_RECORDER_EXE}"'
     ${OrIf} $0 == '$BpLegacyInstallDir\${BP_RECORDER_EXE}'
     ${OrIf} $0 == '"$BpLegacyInstallDir\${BP_RECORDER_EXE}" --startup'
-      ${If} $BpStartRecorder == 0
-        DeleteRegValue HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}"
-      ${Else}
-        WriteRegStr HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}" '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
-      ${EndIf}
+      WriteRegStr HKCU "${BP_RUN_KEY}" "${BP_RUN_VALUE}" '"$INSTDIR\${BP_RECORDER_EXE}" --startup'
     ${EndIf}
   ${EndIf}
 

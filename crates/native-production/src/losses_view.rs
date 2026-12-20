@@ -13,6 +13,7 @@ use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
 use crate::losses::{IC, LOSSES, SOURCE};
+use crate::produced_view::{self, COUNT};
 use crate::spending_views::{CATEGORY_NOT_RECORDED, Cat, categories_of, category_of};
 
 pub const SCOPE: OptionSpec = OptionSpec {
@@ -54,17 +55,10 @@ pub fn unpriced(units: &str) -> String {
     format!("{units} lost units have no recorded production cost; the total counts only priced units")
 }
 
-struct Design {
-    key: String,
-    who: Who,
-    units: Fixed,
-    ic: Value,
-}
-
 struct Group {
     who: Who,
     title: String,
-    types: BTreeMap<String, (String, Vec<Design>)>,
+    types: BTreeMap<String, (String, Vec<Part>)>,
 }
 
 fn sum(parts: &[Part]) -> Value {
@@ -75,12 +69,7 @@ impl Group {
     fn into_part(self, key: String) -> Part {
         let mut types = Vec::new();
         for (ty, (name, designs)) in self.types {
-            let children: Vec<Part> = designs.into_iter().map(|d| {
-                let mut part = Part::new(d.key, d.who, d.ic);
-                part.count = Some(Value::known(d.units));
-                part
-            }).collect();
-            types.push(Part::new(ty, Who::plain(&name), sum(&children)).title(format!("{name} Losses")).children(children));
+            types.push(Part::new(ty, Who::plain(&name), sum(&designs)).title(format!("{name} Losses")).children(designs));
         }
         Part::new(key, self.who, sum(&types)).title(self.title).children(types)
     }
@@ -114,6 +103,7 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     let names: HashMap<&str, String> = t.rows().iter().enumerate().filter_map(|(i, r)| text(t, i, name_col).map(|n| (r.key.as_str(), n))).collect();
     let cats = categories_of(state);
     let by_cause = options.choice(SPLIT_BY.name) == "cause";
+    let by_units = options.choice(COUNT.name) == produced_view::UNITS;
     let mut groups: BTreeMap<(usize, String), Group> = BTreeMap::new();
     let mut first_seen = HashMap::new();
     let mut unpriced_units = Fixed::ZERO;
@@ -148,13 +138,18 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
         if !scope.map_or(domain != EquipmentDomain::Naval, |wanted| domain == wanted) {
             continue;
         }
-        let ic = match ic_col {
-            Some(c) => t.cell(i, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NONE))),
-            None => Value::NotRecorded(reason(FORMED_WITHOUT_IC)),
+        let amount = if by_units {
+            value.clone()
+        } else {
+            let ic = match ic_col {
+                Some(c) => t.cell(i, c).value().cloned().unwrap_or_else(|| Value::NotRecorded(reason(NONE))),
+                None => Value::NotRecorded(reason(FORMED_WITHOUT_IC)),
+            };
+            if ic.measured().is_none() {
+                unpriced_units = unpriced_units.checked_add(units).unwrap_or(unpriced_units);
+            }
+            ic
         };
-        if ic.measured().is_none() {
-            unpriced_units = unpriced_units.checked_add(units).unwrap_or(unpriced_units);
-        }
         let group = if by_cause {
             let next = first_seen.len();
             let at = *first_seen.entry(cause).or_insert(next);
@@ -181,9 +176,11 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
             let label = if cause == "sunk-convoys" { CONVOY } else { names.get(format!("{owner}/{cause}/{ty}").as_str()).map_or(ty, String::as_str) };
             (label.to_owned(), Vec::new())
         });
-        if let Some(d) = designs.iter_mut().find(|d| d.key == design) {
-            d.units = d.units.checked_add(units).unwrap_or(d.units);
-            d.ic = Value::sum([&d.ic, &ic]).unwrap_or_else(|_| Value::NotRecorded(reason(NONE)));
+        if let Some(part) = designs.iter_mut().find(|part| part.key == design) {
+            part.value = Value::sum([&part.value, &amount]).unwrap_or_else(|_| Value::NotRecorded(reason(NONE)));
+            if let Some(count) = &mut part.count {
+                *count = Value::sum([&*count, value]).unwrap_or_else(|_| Value::NotRecorded(reason(NONE)));
+            }
         } else {
             let mut who = if cause == "sunk-convoys" {
                 Who::plain(CONVOY)
@@ -193,24 +190,28 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
             if let Some(Cell::Art(a)) = art_col.map(|c| t.cell(i, c)) {
                 who.art = Some(a.clone());
             }
-            designs.push(Design { key: design.to_owned(), who, units, ic });
+            let mut part = Part::new(design, who, amount);
+            part.count = (!by_units).then(|| value.clone());
+            designs.push(part);
         }
     }
     let parts: Vec<Part> = groups.into_iter().map(|((_, key), group)| group.into_part(key)).collect();
-    let priced = sum(&parts);
-    let whole = if let Some(value) = priced.measured() && !unpriced_units.is_zero() {
+    let total = sum(&parts);
+    let whole = if let Some(value) = total.measured() && !unpriced_units.is_zero() {
         let units = widget_data::fact::printed(&Value::known(unpriced_units), &Format::Integer).drawn;
         Value::partial(value, reason(&unpriced(&units)), Bound::AtLeast)
-    } else if let Some(why) = missing && let Some(value) = priced.exact() {
+    } else if let Some(why) = missing && let Some(value) = total.exact() {
         if parts.is_empty() { Value::NotRecorded(why) } else { Value::partial(value, why, Bound::AtLeast) }
     } else {
-        priced
+        total
     };
-    let mut out = Parts::new(Format::Number(NumberFormat::new(0)), whole);
+    let look = if by_units { look.unit(UNITS) } else { look };
+    let format = if by_units { Format::Integer } else { Format::Number(NumberFormat::new(0)) };
+    let mut out = Parts::new(format, whole);
     out.parts = parts;
-    out.count_label = Some((UNITS, Some(AVERAGE_COST)));
+    out.count_label = (!by_units).then_some((UNITS, Some(AVERAGE_COST)));
     let hierarchy = if by_cause { "cause" } else { "branch" };
-    let basis = format!("{tag}:{scope:?}:{}", options.choice(LAND_SOURCE.name));
+    let basis = format!("{tag}:{scope:?}:{}:{}", options.choice(LAND_SOURCE.name), options.choice(COUNT.name));
     breakdown::build(&look, &Setup { form, basis: &basis, hierarchy }, options, out, hour)
 }
 
@@ -261,6 +262,6 @@ macro_rules! forms {
     };
 }
 
-forms!(PARTS, RING, MOSAIC, "equipment-losses", EQUIPMENT, READS, losses, [SCOPE, SPLIT_BY, LAND_SOURCE]);
+forms!(PARTS, RING, MOSAIC, "equipment-losses", EQUIPMENT, READS, losses, [SCOPE, COUNT, SPLIT_BY, LAND_SOURCE]);
 forms!(AIR_PARTS, AIR_RING, AIR_MOSAIC, "air-equipment-losses", AIR, FIXED_READS, air, [SPLIT_BY]);
 forms!(NAVAL_PARTS, NAVAL_RING, NAVAL_MOSAIC, "naval-equipment-losses", NAVAL, FIXED_READS, naval, [SPLIT_BY]);

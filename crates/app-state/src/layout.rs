@@ -11,6 +11,7 @@ use crate::widget_defaults::{bound, Key};
 pub use crate::share::Share;
 
 const GRID_COLUMNS: u32 = 12;
+const DEFAULTS_VERSION: u32 = 3;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -224,6 +225,8 @@ pub struct Page {
 pub struct PagesDocument {
     pub pages: Vec<Page>,
     pub shown: PageId,
+    #[serde(default)]
+    pub(crate) defaults_version: u32,
 }
 
 impl Eq for PagesDocument {}
@@ -333,7 +336,7 @@ impl PresetEntry {
 pub struct DefaultPage {
     pub id: PageId,
     pub label: String,
-    pub views: Vec<(ViewRef, Cell)>,
+    pub placements: Vec<Placement>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -523,8 +526,7 @@ impl Catalogue {
 
     pub fn defaults(&self, page: &PageId) -> Vec<Placement> {
         let Some(defaults) = self.pages.iter().find(|default| default.id == *page) else { return Vec::new() };
-        let placements = defaults.views.iter().enumerate().filter_map(|(at, (view, cell))| self.placement(view, PlacementId(at as u32 + 1), Some(*cell))).map(|placement| self.fitted(placement)).collect();
-        compact(placements)
+        compact(defaults.placements.iter().cloned().map(|placement| self.fitted(placement)).collect())
     }
 
     pub fn document(&self) -> PagesDocument {
@@ -533,7 +535,40 @@ impl Catalogue {
         } else {
             self.pages.iter().map(|default| blank(default.id.clone()).with(self.defaults(&default.id))).collect()
         };
-        PagesDocument { shown: pages[0].id.clone(), pages }
+        PagesDocument { shown: pages[0].id.clone(), pages, defaults_version: DEFAULTS_VERSION }
+    }
+
+    pub(crate) fn update_defaults(&self, document: &mut PagesDocument) {
+        let version = document.defaults_version;
+        if version >= DEFAULTS_VERSION {
+            return;
+        }
+        document.defaults_version = DEFAULTS_VERSION;
+        for page in &mut document.pages {
+            let Some(default) = self.pages.iter().find(|default| default.id == page.id) else { continue };
+            let [layout] = page.layouts.as_slice() else { continue };
+            if page.label.is_some() || layout.id != LayoutId(1) || layout.name.is_some() || !layout.alignment.is_calendar() {
+                continue;
+            }
+            let placements = &layout.placements;
+            let unchanged = match (version, page.id.0.as_str()) {
+                (2, id) => matches_version_two(id, placements),
+                (1, "overview" | "country-overview") => two_column_overview(default, placements),
+                (0, "overview") => original_overview(self, placements),
+                (0, "country-overview") => false,
+                _ => placements.is_empty(),
+            };
+            if unchanged {
+                page.layout_mut().placements = self.defaults(&page.id);
+            }
+        }
+        if version == 0
+            && let Some(at) = document.pages.iter().position(|page| page.id.0 == "overview")
+            && let Some(country) = self.pages.iter().find(|page| page.id.0 == "country-overview")
+            && !document.pages.iter().any(|page| page.id == country.id || self.page_label(page).eq_ignore_ascii_case(&country.label))
+        {
+            document.pages.insert(at + 1, blank(country.id.clone()).with(self.defaults(&country.id)));
+        }
     }
 
     pub fn unavailable(&self, placement: &Placement) -> Option<String> {
@@ -769,6 +804,98 @@ impl Catalogue {
     }
 }
 
+fn original_overview(catalogue: &Catalogue, placements: &[Placement]) -> bool {
+    let previous = [
+        ("scoreboard", "default", 0, 0, 4, 10),
+        ("game-score", "lines", 4, 0, 4, 10),
+        ("world-tension", "tension", 8, 0, 4, 10),
+        ("wars", "gantt", 0, 10, 8, 10),
+        ("campaign-clock", "default", 8, 10, 4, 10),
+        ("event-feed", "default", 0, 20, 8, 12),
+        ("factions", "default", 8, 20, 4, 12),
+        ("faction-strength", "lines", 0, 32, 4, 10),
+        ("territory", "lines", 4, 32, 4, 10),
+        ("factories", "lines", 8, 32, 4, 10),
+        ("army-size", "lines", 0, 42, 4, 10),
+        ("air-force-size", "lines", 4, 42, 4, 10),
+        ("navy-size", "lines", 8, 42, 4, 10),
+        ("casualties-between", "matrix", 0, 52, 8, 13),
+        ("casualties", "butterfly", 8, 52, 4, 13),
+        ("land-battles", "default", 0, 65, 4, 10),
+        ("naval-battles", "default", 4, 65, 4, 10),
+        ("peace-deals", "default", 8, 65, 4, 10),
+        ("national-focus", "default", 0, 75, 6, 10),
+        ("ruling-party", "default", 6, 75, 6, 10),
+    ];
+    placements.len() == previous.len() && placements.iter().zip(previous).enumerate().all(|(at, (saved, (kind, view, x, y, w, h)))| {
+        let cell = Cell { x: Share::new(x, GRID_COLUMNS), y, w: Share::new(w, GRID_COLUMNS), h };
+        if saved.view.kind != kind || saved.view.view != view {
+            return false;
+        }
+        let Some(mut original) = catalogue.placement(&saved.view, PlacementId(at as u32 + 1), Some(cell)) else { return false };
+        if kind == "navy-size" {
+            original.options.insert("measure".into(), OptionValue::Choice("ships".into()));
+        }
+        *saved == original
+    })
+}
+
+fn two_column_overview(default: &DefaultPage, placements: &[Placement]) -> bool {
+    let previous: &[(&str, &str, u16, u16, u32)] = if default.id.0 == "overview" {
+        &[
+            ("scoreboard", "world-tension", 0, 11, 7),
+            ("territory", "faction-strength", 11, 11, 6),
+            ("factories", "army-size", 22, 10, 6),
+            ("equipment-produced", "ships-produced", 32, 11, 6),
+            ("trade-flows", "lend-lease-balance", 43, 11, 6),
+            ("air-force-size", "navy-size", 54, 11, 6),
+            ("casualties", "air-kills-losses", 65, 11, 6),
+            ("casualties-between", "", 76, 14, 12),
+        ]
+    } else {
+        &[
+            ("factories", "construction-spending", 0, 11, 6),
+            ("military-factory-spending", "dockyard-spending", 11, 11, 6),
+            ("political-power-spending-breakdown", "equipment-losses", 22, 12, 6),
+            ("equipment-stockpile", "", 34, 13, 12),
+        ]
+    };
+    placements.len() == previous.len() * 2 - 1 && placements.iter().enumerate().all(|(i, saved)| {
+        let (left, right, y, h, split) = previous[i / 2];
+        let (kind, x, w) = if i % 2 == 0 { (left, 0, split) } else { (right, split, GRID_COLUMNS - split) };
+        let cell = Cell { x: Share::new(x, GRID_COLUMNS), y, w: Share::new(w, GRID_COLUMNS), h };
+        let previous_view = match kind {
+            "military-factory-spending" => "ring",
+            "equipment-stockpile" => "bars",
+            _ => saved.view.view.as_str(),
+        };
+        default.placements.iter().find(|p| p.view.kind == kind && p.view.view == previous_view).is_some_and(|p| {
+            *saved == Placement { id: PlacementId(i as u32 + 1), cell, ..p.clone() }
+        })
+    })
+}
+
+fn matches_version_two(id: &str, placements: &[Placement]) -> bool {
+    use sha2::{Digest, Sha256};
+    let expected = match id {
+        "overview" => "2d25de6e1397e1594d754f1ae1f48b963230a7ebf7758d2de25f0c7e758251cb",
+        "country-overview" => "711b4c9d61171946f67d3dd2d03c2ffb6d8e11e869ed65a6ea9f24ca34b0848f",
+        "politics" => "7d16b7f32f4d4c43f93f2836c15ef954cfa29a2003497c101eb96179e653faab",
+        "diplomacy" => "ac06cb2a3c39e7883768735c08cec3f1bdb75fcd7a116ab5d1e84608939e929f",
+        "economy" => "c225cbaba36b2660466099f36c004fae046547176a2b79b7fe48942d5cebbd0b",
+        "research" => "9c7292b960f728542a0e2c63b2a68dd3baeaf0904e6e60fb2dff2f45d6dc300e",
+        "army" => "606c09efed9593e04262d91d0aa7f20c5245914ae470e43252225e4f14e8c69f",
+        "air" => "9dd653f7189c32730db5b1134727b8cc52c84b2be3ef3a2ac474a1bb456f5844",
+        "navy" => "b066facf2f8ebb72baca1e77eb45d2159ab1cd867d69b0041039b2fd7c8c4ed8",
+        "occupation" => "3435a458d43261d9a0c1e687782526399396a48a527b444c6ff7e2288958e961",
+        "intelligence" => "7eaccf498f2eeb68aa9a8c211c20bc11c2e019574f6dbd012a77de7f95d50738",
+        _ => return false,
+    };
+    let Ok(bytes) = serde_json::to_vec(placements) else { return false };
+    let digest: String = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    digest == expected
+}
+
 fn blank(id: PageId) -> Page {
     Page { id, label: None, layouts: vec![Layout { id: LayoutId(1), name: None, placements: Vec::new(), alignment: crate::compare::Alignment::Calendar }], current: LayoutId(1) }
 }
@@ -799,7 +926,7 @@ impl Catalogue {
     }
 
     fn preset_title(&self, placement: &Placement) -> Option<&str> {
-        placement.preset.as_ref().and_then(|id| self.preset(id)).filter(|preset| !preset.recorded).map(|preset| preset.title.as_str())
+        placement.preset.as_ref().and_then(|id| self.preset(id)).filter(|preset| !preset.recorded && preset.matches(placement)).map(|preset| preset.title.as_str())
     }
 
     pub fn built_in_title<'a>(&'a self, placement: &'a Placement) -> Cow<'a, str> {

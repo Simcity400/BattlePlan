@@ -149,6 +149,7 @@ const MESSAGE: &str = "a sentence stays a sentence";
         self.assertIsNone(lc.lowercase_word("eAPM"))
         self.assertIsNone(lc.lowercase_word("Day/Night Cycle (HP)"))
         self.assertIsNone(lc.lowercase_word("km/h"))
+        self.assertIsNone(lc.lowercase_word("kn"))
         self.assertIsNone(lc.lowercase_word("Top Speed (km/h)"))
         self.assertEqual(lc.lowercase_word("km per Hour"), "km", "a known unit is the whole slashed unit, not its parts")
         self.assertEqual(lc.lowercase_word("Speed/h"), "h")

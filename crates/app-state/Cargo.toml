@@ -16,6 +16,7 @@ playback-clock.workspace = true
 scene-style.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2.workspace = true
 widget-data.workspace = true
 
 [lints]
