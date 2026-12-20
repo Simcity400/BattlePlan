@@ -63,6 +63,7 @@ struct Inner {
     flag_keys: Option<FlagAsk>,
     flag_folders: Option<(PathBuf, PathBuf)>,
     last_flags: BTreeMap<String, FlagImage>,
+    idle_flag: Option<(FlagAsk, Option<FlagImage>)>,
     exit: Coordinator,
     tray: u64,
 }
@@ -282,7 +283,7 @@ struct GameCountry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum FlagSource {
     Session(PathBuf),
-    Game(u64),
+    Game { start: u64, game_dir: PathBuf, user_dir: PathBuf },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -326,6 +327,13 @@ fn request_flag(app: &Host, (game_dir, user_dir): (PathBuf, PathBuf), ask: FlagA
 
 fn flag_found(inner: &mut Inner, ask: &FlagAsk, flag: Option<FlagImage>) {
     if inner.flag_keys.as_ref() != Some(ask) {
+        return;
+    }
+    if matches!(ask.source, FlagSource::Game { .. }) {
+        inner.idle_flag = Some((ask.clone(), flag.clone()));
+        if inner.snapshot.campaign.as_deref() == Some(ask.campaign.as_str()) {
+            inner.snapshot.flag = flag;
+        }
         return;
     }
     match &flag {
@@ -642,7 +650,7 @@ impl Recorder {
                 };
                 FlagContent::load(&identity, &options)?
             }
-            FlagSource::Game(_) => FlagContent::installed(game_dir, user_dir)?,
+            FlagSource::Game { .. } => FlagContent::installed(game_dir, user_dir)?,
         });
         *cached = Some((source.clone(), Arc::clone(&content)));
         Ok(content)
@@ -1127,6 +1135,9 @@ impl Recorder {
             }
         };
         let saved = shown.and_then(|(folder, campaign)| self.recordings().saved.get(&folder, &campaign));
+        let user = country.as_ref().and_then(|_| {
+            shelves.folders.user.clone().or_else(|| controller::resolve_user_directory().ok())
+        });
         let mut flag_request = None;
         self.update(app, |inner| {
             inner.game_running = game_running;
@@ -1160,7 +1171,6 @@ impl Recorder {
             if let Some((loaded, recording, bytes)) = named {
                 inner.snapshot.saved_bytes = bytes;
                 inner.snapshot.continued = recording.is_some();
-                inner.snapshot.flag = inner.last_flags.get(&loaded.campaign).cloned();
                 inner.snapshot.campaign = Some(loaded.campaign.clone());
                 inner.snapshot.name = recording
                     .as_deref()
@@ -1168,28 +1178,34 @@ impl Recorder {
                     .or_else(|| country.as_ref().map(|country| country.country.name.clone()));
                 inner.snapshot.recording = recording.map(|path| path.display().to_string());
                 inner.snapshot.hour = Some(loaded.hour);
-                if let Some(country) = country {
-                    let ask = FlagAsk {
-                        source: FlagSource::Game(country.start),
-                        campaign: loaded.campaign,
+                let ask = country.zip(user).and_then(|(country, user_dir)| {
+                    Some(FlagAsk {
+                        source: FlagSource::Game { start: country.start, game_dir: country.game_dir?, user_dir },
+                        campaign: loaded.campaign.clone(),
                         keys: replay_country_names::country_names::flag_keys(
                             Some(&country.country.original_or_own),
                             &country.country.cosmetic,
                             country.country.group.as_deref(),
                         ),
-                    };
-                    if inner.flag_keys.as_ref() != Some(&ask) {
-                        inner.flag_keys = Some(ask.clone());
-                        flag_request = country.game_dir.map(|game_dir| (game_dir, ask));
-                    }
+                    })
+                });
+                inner.snapshot.flag = match (&ask, &inner.idle_flag) {
+                    (Some(ask), Some((shown, flag))) if shown == ask => flag.clone(),
+                    _ => inner.last_flags.get(&loaded.campaign).cloned(),
+                };
+                if let Some(ask) = ask
+                    && inner.flag_keys.as_ref() != Some(&ask)
+                {
+                    inner.flag_keys = Some(ask.clone());
+                    flag_request = Some(ask);
                 }
             }
         });
-        let user = flag_request.as_ref().and_then(|_| {
-            shelves.folders.user.clone().or_else(|| controller::resolve_user_directory().ok())
-        });
-        if let (Some((game_dir, ask)), Some(user)) = (flag_request, user) {
-            request_flag(app, (game_dir, user), ask);
+        if let Some(ask) = flag_request
+            && let FlagSource::Game { game_dir, user_dir, .. } = &ask.source
+        {
+            let folders = (game_dir.clone(), user_dir.clone());
+            request_flag(app, folders, ask);
         }
     }
 
