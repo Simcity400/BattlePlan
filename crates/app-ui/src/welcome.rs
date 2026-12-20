@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use app_base::ui_types::Folder;
-use app_state::app::App;
+use app_state::app::{App, Location};
 use egui::{Layout, Sense, Stroke, Ui, Vec2};
 use scene_style::{SpaceRole, TypeRole};
 
@@ -9,15 +9,18 @@ use crate::chrome::{Act, NO_CAMPAIGN, OPEN_REPLAY};
 use crate::components::{self as kit_ui, Kind, Kit, Size};
 use crate::icons::{self, Icon};
 
+#[cfg(windows)]
 pub const PITCH: &str = "Record your campaigns and replay every hour of the war.";
+#[cfg(not(windows))]
+pub const PITCH: &str = "Replay your campaigns and follow the war hour by hour.";
 pub const DROP_HINT: &str = "Or drop a .battleplan file here.";
 pub const FIND_GAME: &str = "Find Game…";
 pub const BROWSE: &str = "Browse…";
 pub const CHANGE: &str = "Change…";
 pub const GET_STARTED: &str = "Get started";
-const GAME_MISSING: &str = "Not found yet. The map and artwork come from it.";
-const USER_MISSING: &str = "Not found yet. Mods are read from it.";
-const RECORDINGS_UNREAD: &str = "Can't be read. Choose another folder.";
+const GAME_MISSING: &str = "Choose a folder to see the map and game artwork.";
+const USER_MISSING: &str = "Choose a folder to load your mods.";
+const RECORDINGS_UNREAD: &str = "Can’t read this folder. Choose another one.";
 
 struct Row {
     folder: Folder,
@@ -28,7 +31,7 @@ struct Row {
 }
 
 pub(crate) fn greeting(app: &App) -> bool {
-    app.settings().value().review_folders && app.campaigns().shown().is_none()
+    app.settings().value().review_folders && app.campaigns().shown().is_none() && !matches!(app.location(), Location::Settings(_))
 }
 
 pub(crate) fn settle(app: &App, acts: &mut Vec<Act>) {
@@ -39,9 +42,7 @@ pub(crate) fn settle(app: &App, acts: &mut Vec<Act>) {
 }
 
 fn reviewed(app: &App) -> Act {
-    let mut next = app.settings().value().clone();
-    next.review_folders = false;
-    Act::app(app_state::app::AppEvent::Settings(next))
+    crate::chrome::changed_settings(app, |settings| settings.review_folders = false)
 }
 
 pub(crate) fn show(ui: &mut Ui, kit: &Kit, app: &App, salt: &str, acts: &mut Vec<Act>) {
@@ -68,10 +69,6 @@ pub(crate) fn show(ui: &mut Ui, kit: &Kit, app: &App, salt: &str, acts: &mut Vec
                 ui.add_space(kit.space(SpaceRole::Xxl));
                 if greeting {
                     checklist(ui, kit, app, id, width, acts);
-                    ui.add_space(kit.space(SpaceRole::Xxl));
-                    if kit_ui::button(ui, kit, Kind::Primary, Size::Regular, GET_STARTED).clicked() {
-                        acts.push(reviewed(app));
-                    }
                 } else {
                     actions(ui, kit, id, acts);
                 }
@@ -133,19 +130,26 @@ fn rows(app: &App) -> [Row; 3] {
     ]
 }
 
-fn named(path: &Path) -> String {
-    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+fn folder_name(path: &Path) -> String {
+    // The game and user folders often have the same name. Include their parent to distinguish them.
+    let short = path.ancestors().nth(2).and_then(|base| path.strip_prefix(base).ok()).unwrap_or(path);
+    short.display().to_string()
 }
 
 fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: &mut Vec<Act>) {
     let c = &kit.c;
     let ctx = ui.ctx().clone();
-    let checking = app.folders_asked().is_some();
+    let availability = kit_ui::Availability::held_if(app.folders_asked().is_some(), "Checking folders…");
+    let button = |ui: &mut Ui, kind, size, label: &str| {
+        let control = chrome_controls::Button::new(kind, size, label).held(availability);
+        chrome_controls::press(ui, c, &kit.tokens, kit.density, &control)
+    };
     let edge = Stroke::new(c.control_stroke, kit.ink(c.divider_line));
     let pad = kit.space(SpaceRole::Lg);
     let gap = kit.space(SpaceRole::Md);
     let glyph = c.empty_icon_size * 0.5;
-    let card = egui::Frame::new().stroke(edge).corner_radius(kit.radius(c.overlay_radius));
+    let opacity = if kit.tokens.mode == scene_style::Mode::Light { c.settings_group_light_opacity } else { c.settings_group_dark_opacity };
+    let card = egui::Frame::new().fill(kit.faded(c.settings_group_band, opacity)).stroke(edge).corner_radius(kit.radius(c.overlay_radius));
     card.show(ui, |ui| {
         let inner = width - c.control_stroke - c.control_stroke;
         ui.set_width(inner);
@@ -163,15 +167,15 @@ fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: 
                 ui.set_width(inner);
                 ui.set_min_height(tall);
                 ui.spacing_mut().item_spacing.x = gap;
-                ui.add_space(pad - gap);
+                ui.add_space(pad);
                 let (mark, _) = ui.allocate_exact_size(Vec2::splat(glyph), Sense::hover());
                 let (icon, ink) = if found { (Icon::Check, c.positive_ink) } else { (Icon::Alert, c.warning_ink) };
                 icons::paint(ui.painter(), mark, icon, kit.ink(ink));
                 let action = if found { CHANGE } else { row.find };
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add_space(pad - gap);
-                    let button = kit_ui::button(ui, kit, Kind::Secondary, Size::Small, action);
-                    if button.clicked() && !checking {
+                    ui.add_space(pad);
+                    let button = button(ui, Kind::Secondary, Size::Small, action);
+                    if button.clicked() {
                         acts.push(Act::PickFolder(row.folder));
                     }
                     let words = ui.with_layout(Layout::top_down(egui::Align::Min), |ui| {
@@ -179,7 +183,7 @@ fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: 
                         ui.add_space(kit.space(SpaceRole::Hair));
                         match row.path.as_deref().filter(|_| found) {
                             Some(path) => {
-                                let name = named(path);
+                                let name = folder_name(path);
                                 ui.add(egui::Label::new(kit.text(name.as_str(), TypeRole::Label, c.quiet_ink)).truncate()).on_hover_text(path.display().to_string());
                             }
                             None => {
@@ -200,6 +204,10 @@ fn checklist(ui: &mut Ui, kit: &Kit, app: &App, id: egui::Id, width: f32, acts: 
     if let Some(notice) = app.notices().about(&app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())) {
         ui.add_space(gap);
         ui.add(egui::Label::new(kit.text(notice.text.as_str(), TypeRole::Label, c.error_ink)).wrap());
+    }
+    ui.add_space(kit.space(SpaceRole::Xxl));
+    if button(ui, Kind::Primary, Size::Regular, GET_STARTED).clicked() {
+        acts.push(reviewed(app));
     }
 }
 

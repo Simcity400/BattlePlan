@@ -424,6 +424,7 @@ impl Model {
             _ => false,
         };
         self.location == other.location
+            && self.welcome == other.welcome
             && same_side
             && self.narrow == other.narrow
             && self.bar == other.bar

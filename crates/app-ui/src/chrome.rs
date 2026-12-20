@@ -19,7 +19,7 @@ pub fn search_hint(room: f32, width_of: impl Fn(&str) -> f32) -> &'static str {
     if width_of(SEARCH) <= room { SEARCH } else { SEARCH_SHORT }
 }
 pub const TIMELINE: &str = "Campaign Timeline";
-pub const NO_CAMPAIGN: &str = "Welcome To BattlePlan";
+pub const NO_CAMPAIGN: &str = "Welcome to BattlePlan";
 pub const NO_LIBRARY_FOLDER: &str = "No Recordings Folder";
 pub const OPENING: &str = "Opening The Campaign";
 pub const UPGRADING_SAVE_FORMAT: &str = "Upgrading save format";
@@ -2571,7 +2571,6 @@ fn empty_analytics_page(ui: &mut egui::Ui, kit: &Kit, acts: &mut Vec<Act>) {
         acts.push(Act::app(AppEvent::Pages(PagesEvent::Picker)));
     }
 }
-
 
 fn speed_steps(app: &App, filled: f32) -> crate::frame::Steps {
     let (scale, chosen) = (app.speed_scale(), app.chosen_speed());

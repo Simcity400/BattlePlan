@@ -663,6 +663,36 @@ fn civilian_ic_keeps_project_diagnostics_and_rows_across_background_reads() {
 }
 
 #[test]
+fn a_country_ring_keeps_its_labels_beside_mixed_precision_ic_totals() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Bound, Ctx, Family, Fixed, Format, NumberFormat, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownBuilder, BreakdownState, Form, Mark, Who};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let amount = |n: i32| Value::known(Fixed::from(n));
+    let partial = |n: i32| Value::partial(Fixed::from(n), dataset::rows::reason("Incomplete"), Bound::AtLeast);
+    let mut ring = BreakdownBuilder::new(0, Form::Ring, "Used", Format::Number(NumberFormat::new(0)));
+    ring.whole(partial(1_209_942)).unit("IC").legend(true);
+    ring.part("construction", Who::plain("Construction"), partial(692_194));
+    ring.child("construction", "new", Who::plain("New"), partial(692_194));
+    ring.part("trade", Who::plain("Trade Imports"), amount(346_348));
+    ring.part("consumer", Who::plain("Consumer Goods"), amount(158_700));
+    ring.part("licence", Who::plain("Licence Imports"), amount(12_700));
+    let model = ring.build().unwrap();
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 410.0, 260.0);
+    let layout = Breakdown::layout(&model, None, &BreakdownState::default(), body, &cx, None);
+    let list = layout.list.unwrap();
+    assert_eq!(list.rows.len(), 4);
+    for row in &list.rows {
+        assert!(row.marks.iter().all(|m| !matches!(m, Mark::Text { text, .. } if text.glyphs.is_empty() || text.truncated)), "{:?}", row.piece);
+    }
+}
+
+#[test]
 fn expanded_ring_construction_keeps_ic_and_the_same_total_through_the_project_drill() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Ctx, Family, Fixed, Format, Input, Nav, Value};

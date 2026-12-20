@@ -678,14 +678,8 @@ pub fn list_natural(c: &Cx<'_, '_>, cols: &Columns, available_height: f32) -> (f
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let specs = list_rows(c);
-    let value_w = specs
-        .iter()
-        .filter(|s| s.shown.amount.is_some() || s.shown.missing())
-        .map(|s| {
-            let font = if s.shown.missing() { st.share_font } else if s.sub { st.sub_value_font } else { st.value_font };
-            cx.text.width(&c.amount_text(s.shown).drawn, &cx.ty(font))
-        })
-        .fold(0.0f32, f32::max);
+    // The column shares its precision. Measuring each value independently can leave a label no room.
+    let (_, value_w) = column_figures(c, &specs, None);
     let figures = if cols.amount { st.value_gap + value_w } else { 0.0 } + if cols.share { st.share_width + f32::midpoint(st.value_gap, 0.0) } else { 0.0 };
     let (_, units_w) = unit_figures(c, &specs);
     let units = if units_w > 0.0 { units_w + st.units_gap } else { 0.0 };
@@ -741,7 +735,7 @@ fn name_need(c: &Cx<'_, '_>, s: &RowSpec<'_>) -> f32 {
     name_offset(c, s) + c.cx.text.width(&s.shown.name, &c.cx.ty(font))
 }
 
-fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<String> {
+fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: Option<f32>) -> (Vec<String>, f32) {
     let cx = c.cx;
     let st = &cx.styles.breakdown;
     let format = &c.model.spec.0.format;
@@ -753,16 +747,18 @@ fn column_figures(c: &Cx<'_, '_>, specs: &[RowSpec<'_>], room: f32) -> Vec<Strin
             (Some(v), Some(form)) if !matches!(s.shown.value, widget_core::Value::Partial { bound: widget_core::Bound::AtLeast, .. }) => widget_core::format::format_shared(v, format, form).unwrap_or_else(|_| c.amount_in(s.shown, compact).drawn),
             _ => c.amount_in(s.shown, compact).drawn,
         }).collect();
-        let w = texts.iter().zip(specs).filter(|(_, s)| s.shown.amount.is_some()).map(|(t, s)| cx.text.width(t, &cx.ty(if s.sub { st.sub_value_font } else { st.value_font }))).fold(0.0f32, f32::max);
+        let w = texts.iter().zip(specs).filter(|(_, s)| s.shown.amount.is_some() || s.shown.missing()).map(|(t, s)| {
+            let font = if s.shown.missing() { st.share_font } else if s.sub { st.sub_value_font } else { st.value_font };
+            cx.text.width(t, &cx.ty(font))
+        }).fold(0.0f32, f32::max);
         (texts, w)
     };
     let (full, full_w) = widest(forms.first());
-    let names = specs.iter().map(|s| name_need(c, s)).fold(0.0f32, f32::max);
-    if !c.compact() || names + st.value_gap + full_w <= room {
-        return full;
+    if !c.compact() || room.is_some_and(|width| specs.iter().all(|s| name_need(c, s) + st.value_gap + full_w <= width)) {
+        return (full, full_w);
     }
     let (short, short_w) = widest(forms.iter().find(|f| f.compacted()));
-    if full_w <= short_w + c.cx.styles.frame.fit_slack { full } else { short }
+    if full_w <= short_w + c.cx.styles.frame.fit_slack { (full, full_w) } else { (short, short_w) }
 }
 
 fn cue_room(c: &Cx<'_, '_>, specs: &[RowSpec<'_>]) -> f32 {
@@ -790,12 +786,8 @@ pub fn list(c: &Cx<'_, '_>, mut rect: Rect, cols: &Columns) -> (ListArea, Vec<En
     let ink = Ink::of(cx);
     let specs = list_rows(c);
     let cue_w = cue_room(c, &specs);
-    let amounts = column_figures(c, &specs, rect.width() - share_w_of(cols, cx) - cue_w);
+    let (amounts, value_w) = column_figures(c, &specs, Some(rect.width() - share_w_of(cols, cx) - cue_w));
     let amounts_said: Vec<String> = specs.iter().map(|s| c.amount_text(s.shown).spoken).collect();
-    let value_w = amounts.iter().zip(&specs).filter(|(_, s)| s.shown.amount.is_some() || s.shown.missing()).map(|(a, s)| {
-        let font = if s.shown.missing() { st.share_font } else if s.sub { st.sub_value_font } else { st.value_font };
-        cx.text.width(a, &cx.ty(font))
-    }).fold(0.0f32, f32::max);
     let share_x1 = rect.x1 - cue_w;
     let share_w = if cols.share { st.share_width } else { 0.0 };
     let amount_x1 = if cols.share { share_x1 - share_w - f32::midpoint(st.value_gap, 0.0) } else { share_x1 };

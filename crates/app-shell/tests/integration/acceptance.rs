@@ -3872,7 +3872,7 @@ fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
         speed_open: false, paused_by: 0.0, speed_was: None, steps: Default::default(),
     };
     let model = frame::Model {
-        location: app_state::app::Location::Map, narrow: false, maximised: false, full_screen: false, brand: None, timeline: None,
+        location: app_state::app::Location::Map, narrow: false, maximised: false, full_screen: false, brand: None, timeline: None, welcome: false,
         side: Some(frame::Side {
             width: sidebar, range: app_shell::chrome::sidebar_widths(1.0), shown: 1.0, float: frame::Float::Docked, campaign: None, tint_at: None,
             map_current: true, analytics_open: false, pages: Vec::new(), archive: false, library: Default::default(), sole: None, settings_current: false, icons: Default::default(),
@@ -5824,7 +5824,8 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     use app_shell::welcome::{BROWSE, CHANGE, FIND_GAME, GET_STARTED, PITCH};
     let steps = script([
         vec![frames(3), json!("settle"), frames(3), json!({ "snapshot": run.path("welcome.json") })],
-        vec![json!({ "press": GET_STARTED }), json!("settle"), frames(40), json!({ "snapshot": run.path("start.json") })],
+        vec![json!({ "resize": [500, 620] }), frames(4), json!({ "press": GET_STARTED }), json!("settle"), frames(40), json!({ "snapshot": run.path("narrow.json") })],
+        vec![json!({ "resize": [1280, 800] }), frames(40), json!({ "snapshot": run.path("start.json") })],
         vec![app(json!({ "Open": recording })), json!("settle"), frames(2)],
         vec![json!({ "snapshot": run.path("dashboard.json") }), json!({ "press": NOTICES }), frames(3), json!({ "snapshot": run.path("notices.json") }), json!({ "press": OPEN_FOLDER_SETTINGS }), frames(2)],
     ]);
@@ -5836,6 +5837,8 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     for hidden in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY, NOTICES] {
         assert!(find(&welcome, hidden).is_none(), "the welcome stands alone, without the sidebar or the bar's tools; {hidden} showed");
     }
+    let narrow = run.snapshot("narrow.json");
+    assert!(find(&narrow, app_shell::frame::input::OPEN_SIDEBAR).is_some(), "Get started restores access to the sidebar in a narrow window");
     let start = run.snapshot("start.json");
     for shown in [app_shell::chrome::CAMPAIGN_MAP, app_shell::chrome::ANALYTICS, app_shell::chrome::LIBRARY] {
         assert!(find(&start, shown).is_some(), "Get started brings in the app and its sidebar; missing {shown}: {:?}", labels(&start));
@@ -5853,7 +5856,6 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     let dashboard = run.snapshot("dashboard.json");
     assert_eq!(dashboard["app"]["location"], json!("Analytics"));
     assert!(find(&dashboard, FIND_GAME).is_none(), "the folder checklist goes once a campaign opens");
-    assert_ne!(end["app"]["settings"]["review_folders"], json!(true), "and it is not shown again: {:#}", end["app"]["settings"]);
     assert!(find(&dashboard, app_shell::chrome::TIMELINE).is_some());
     assert!(find(&dashboard, app_shell::chrome::PLAY).is_some());
     assert!(find(&dashboard, NOTICES).is_some(), "the bar shows the notice icon while the game folder is unset");
@@ -5870,6 +5872,23 @@ fn first_run_keeps_the_workspace_and_opens_replays_in_analytics_without_game_fol
     assert_eq!(ready["app"]["location"], json!("Map"), "when game and user folders are set, startup lands on the map");
     assert!(find(&ready, CHANGE).is_none() && find(&ready, FIND_GAME).is_none(), "the folder checklist stays gone after relaunch");
     assert!(find(&ready, app_shell::chrome::NO_CAMPAIGN).is_some(), "the welcome still greets an empty workspace");
+}
+
+#[test]
+fn first_run_opening_a_replay_directly_dismisses_the_checklist() {
+    use app_state::document::Stored;
+    use app_state::settings::Settings;
+
+    app_shell::install();
+    let run = Run::new("first-run-open");
+    let recording = run.recording("campaign");
+    let path = config(&run).join("settings.json");
+    let first = Stored(Settings { review_folders: true, ..Default::default() });
+    std::fs::write(&path, serde_json::to_vec(&first).unwrap()).unwrap();
+    let dashboard = run.play(script([vec![frames(3), app(json!({ "Open": recording })), json!("settle"), frames(3), json!("settle")]]), &[]);
+    assert!(find(&dashboard, app_shell::chrome::TIMELINE).is_some());
+    let Stored(saved): Stored<Settings> = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert!(!saved.review_folders, "opening a replay skips setup permanently");
 }
 
 #[test]
