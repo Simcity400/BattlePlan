@@ -315,8 +315,8 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
     assert_eq!(sought["state"]["kind"], "headless");
     ok(&root, &["app", "show", "analytics", "--session", "test-1"]);
     let all = ok(&root, &["app", "ui", "--session", "test-1", "--all", "--limit", "0"]);
-    assert!(all["nodes"].as_array().unwrap().iter().any(|node| node["name"] == "Ruling Party"));
-    let (_, offscreen) = cli(&root, &["app", "wait", "--shown", "Ruling Party", "--timeout", "0", "--session", "test-1"]);
+    assert!(all["nodes"].as_array().unwrap().iter().any(|node| node["name"] == "Campaign Clock"));
+    let (_, offscreen) = cli(&root, &["app", "wait", "--shown", "Campaign Clock", "--timeout", "0", "--session", "test-1"]);
     assert_eq!(offscreen["error"]["code"], "timeout", "{offscreen}");
     ok(&root, &["app", "wait", "--shown", "Scoreboard", "--timeout", "0", "--session", "test-1"]);
     let ui = ok(&root, &["app", "ui", "--session", "test-1", "--limit", "500"]);
@@ -402,7 +402,7 @@ fn compact_state_tracks_detail_windows_as_they_open_stack_and_close() {
     dashboard_base::test_fixtures::fixture_faction_recording(&recording, b"detail-stack", 48, 30);
     ok(&root, &["session", "start", "details", "--size", "1920x1080"]);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", "20", "--session", "details"]);
-    ok(&root, &["app", "show", "page:overview", "--session", "details"]);
+    ok(&root, &["app", "show", "page:diplomacy", "--session", "details"]);
     let state = || ok(&root, &["app", "state", "--fields", "details", "--session", "details"]);
     let open = |faction: &str| {
         ok(&root, &["app", "click", faction, "--within", "Factions", "--role", "list-item", "--session", "details"]);

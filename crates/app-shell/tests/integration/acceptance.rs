@@ -6345,6 +6345,7 @@ fn highlight_off_in_settings_reaches_every_following_widget_and_an_override_coun
     app_shell::install();
     let run = Run::new("widget-highlight");
     let recording = run.recording("campaign");
+    fixture::install(&run);
     let mut saved = serde_json::to_value(app_state::settings::Settings::default()).unwrap();
     saved["widgets"] = json!({ "highlight": false });
     let settle = || vec![frames(2), json!("settle"), frames(2)];
