@@ -738,7 +738,7 @@ pub fn record_failure(phase: Phase, code: Code) -> bool {
     let mut context = context();
     if context
         .campaign_id
-        .is_some_and(|id| !replay_data::identity::is_campaign_uuid(&id))
+        .is_some_and(|id| !replay_data::witness::is_campaign_uuid(&id))
     {
         context.campaign_id = None;
     }

@@ -3,6 +3,17 @@ use std::io;
 
 use crate::codec::invalid_static;
 
+pub fn is_campaign_uuid(bytes: &[u8]) -> bool {
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(i, byte)| {
+            if [8, 13, 18, 23].contains(&i) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
 pub const WITNESS_FILE_NAME: &str = "collector-failure.bin";
 pub const WITNESS_BYTES: usize = 256;
 const MAGIC: &[u8; 8] = b"H4OOM\0\0\0";
@@ -84,7 +95,7 @@ pub struct UncommittedRange {
 
 impl UncommittedRange {
     pub fn is_valid(&self) -> bool {
-        self.first_hour <= self.last_hour && crate::identity::is_campaign_uuid(&self.campaign_id)
+        self.first_hour <= self.last_hour && is_campaign_uuid(&self.campaign_id)
     }
 }
 
@@ -314,13 +325,13 @@ impl TerminalWitness {
             || witness.pending_segment.is_some() && witness.pending_campaign_id.is_none()
             || witness
                 .campaign_id
-                .is_some_and(|id| !crate::identity::is_campaign_uuid(&id))
+                .is_some_and(|id| !is_campaign_uuid(&id))
             || witness
                 .committed_campaign_id
-                .is_some_and(|id| !crate::identity::is_campaign_uuid(&id))
+                .is_some_and(|id| !is_campaign_uuid(&id))
             || witness
                 .pending_campaign_id
-                .is_some_and(|id| !crate::identity::is_campaign_uuid(&id))
+                .is_some_and(|id| !is_campaign_uuid(&id))
             || witness.uncommitted.is_some_and(|range| !range.is_valid())
         {
             return Err(invalid_static("invalid collector terminal context"));

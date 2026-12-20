@@ -21,6 +21,7 @@ engine-executable.workspace = true
 recording = { package = "recording-query", path = "../recording-query" }
 recording-facts.workspace = true
 replay-data.workspace = true
+replay-identity.workspace = true
 replay-frame.workspace = true
 replay-looks.workspace = true
 scene-marks.workspace = true

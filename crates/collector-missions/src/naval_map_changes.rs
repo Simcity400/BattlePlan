@@ -1,4 +1,4 @@
-use collector_certificates::watch_registry::WatchRegistry;
+use collector_hooks::watch_registry::WatchRegistry;
 use collector_hooks::hook::Hook;
 use engine_mutations::navy_ledger_mutations::MUTATIONS as LEDGER_WRITERS;
 use engine_native_memory::Memory;
@@ -107,13 +107,13 @@ pub fn prepare(demand: usize) {
     let ledgers_b = LEDGERS.boundary(reset || ledger_growth);
     let deferred = matches!(
         mines_b,
-        collector_certificates::watch_registry::Boundary::Deferred
+        collector_hooks::watch_registry::Boundary::Deferred
     ) || matches!(
         accidents_b,
-        collector_certificates::watch_registry::Boundary::Deferred
+        collector_hooks::watch_registry::Boundary::Deferred
     ) || matches!(
         ledgers_b,
-        collector_certificates::watch_registry::Boundary::Deferred
+        collector_hooks::watch_registry::Boundary::Deferred
     );
     let pending_offer = MINES.has_pending_offer()
         || ACCIDENTS.has_pending_offer()

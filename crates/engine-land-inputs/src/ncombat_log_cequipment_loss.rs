@@ -6,12 +6,12 @@ pub const DATE: usize = 0x18;
 pub const POOL: usize = 0x28;
 pub const SIZE: usize = 0x68;
 
-pub use game_base::calendar::{month_bucket, month_zero_based};
+pub use game_values::calendar::{month_bucket, month_zero_based};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use game_base::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
+    use game_values::calendar::{DAYS_PER_YEAR, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS};
 
     fn hour(year: i32, month: usize, day: i32, hour: i32) -> i32 {
         let days: i32 = MONTH_LENGTHS[..month - 1].iter().sum::<i32>() + day - 1;

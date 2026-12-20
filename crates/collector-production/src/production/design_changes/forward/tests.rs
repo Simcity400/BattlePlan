@@ -100,8 +100,8 @@ fn a_publisher_paused_after_admission_cas_cannot_enable_after_reset() {
 }
 
 
-static GAP_WRITERS: collector_certificates::watch_registry::WatchRegistry =
-    collector_certificates::watch_registry::WatchRegistry::new();
+static GAP_WRITERS: collector_hooks::watch_registry::WatchRegistry =
+    collector_hooks::watch_registry::WatchRegistry::new();
 static MOVE_EVENTS: AtomicU64 = AtomicU64::new(0);
 static GAP_DRAIN_SEEN: AtomicBool = AtomicBool::new(false);
 unsafe fn receive_move(writer: Writer, pointer: usize, phase: Phase) {

@@ -1,4 +1,4 @@
-use collector_certificates::dirty_set::DirtySet;
+use collector_hooks::dirty_set::DirtySet;
 use collector_hooks::hook::Hook;
 use engine_native_memory::Memory;
 use engine_native::{

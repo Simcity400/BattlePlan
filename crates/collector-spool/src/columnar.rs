@@ -3,9 +3,9 @@ use replay_journal::schema::schema;
 use replay_journal::{columnar_journal::Witness, native_frame::{self, FrameHour, FrameWriter, RowFrame}};
 use replay_columnar::envelope;
 use replay_data::{
-    identity::{IdentityCodec, SessionStart},
     rows::{TABLE_COUNT, TableId},
 };
+use replay_recording::identity::{IdentityCodec, SessionStart};
 use replay_frame::frame::FrameInput;
 use serde_json::{Value, json};
 use std::{

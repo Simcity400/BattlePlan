@@ -1,4 +1,4 @@
-pub use game_base::calendar::{
+pub use game_values::calendar::{
     DAYS_PER_WEEK, DAYS_PER_YEAR, GameDate, HOUR_EPOCH, HOURS_PER_DAY, MONTH_LENGTHS, MONTH_NAMES, engine_hour,
     first_hour_of_month, game_date, month_abbreviation as short_month, month_name,
 };

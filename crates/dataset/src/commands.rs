@@ -56,7 +56,7 @@ pub enum ActorCountry<'a> {
     Unplaced { raw: u32, tag: Option<&'a str>, reason: &'a str },
 }
 
-pub use game_base::player_name::PlayerName;
+pub use game_values::player_name::PlayerName;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActorHour<'a> {

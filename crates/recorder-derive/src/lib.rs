@@ -6,7 +6,7 @@ use recorder_derive_naval::{dockyard_repairs, naval_battles, naval_control, nava
 use recorder_derive_politics::{faction_accounts, faction_totals, game_score, peace, power_ledger, research, stability, stability_parts, threat_totals, threats};
 use recorder_derive_world::{drops, feed, groups, identity, looks, occupation, temperature_content, territory, territory_regions};
 use recorder_derive_framework::framework::{Columns, Writer, Writers, definitions::{self, Definition, Definitions, Facts}};
-use replay_data::identity::Identity;
+use replay_identity::Identity;
 
 pub fn writers() -> Writers {
     reading(Writers::new(writer_list()))

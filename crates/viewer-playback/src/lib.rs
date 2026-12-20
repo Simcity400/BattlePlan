@@ -13,7 +13,7 @@ pub mod map_icons;
 pub mod map_views;
 pub mod limitations;
 pub mod map_open;
-pub mod on_reader;
+pub use playback_frames::on_reader;
 pub mod overlay;
 pub mod playback;
 pub mod presentation;

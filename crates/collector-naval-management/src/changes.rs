@@ -1,4 +1,4 @@
-use collector_certificates::watch_registry::WatchRegistry;
+use collector_hooks::watch_registry::WatchRegistry;
 use collector_hooks::hook::{Hook, Registers, Tap};
 use collector_timing::hook_timing::{self, Family};
 use engine_native_memory::Memory;

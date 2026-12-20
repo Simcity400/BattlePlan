@@ -37,7 +37,7 @@ impl ObserverBoundaryRequest {
         // acquisition worker starts, so no certificate query or concurrent boundary can run,
         // and market, naval, and faction watches live for the full admitted hour.
         unsafe {
-            collector_certificates::watch_registry::with_quiescent_growth(|| {
+            collector_hooks::watch_registry::with_quiescent_growth(|| {
                 collector_observers::market_changes::boundary(
                     self.market_clock,
                     invalidate || self.market_refresh,

@@ -1,5 +1,5 @@
 use super::*;
-use game_base::fuel_demand::AirInputs;
+use game_values::fuel_demand::AirInputs;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FuelDemandUnit {

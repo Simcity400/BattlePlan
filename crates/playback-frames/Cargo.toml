@@ -12,9 +12,12 @@ test = false
 bench = false
 
 [dependencies]
+content-reader-layers.workspace = true
+playback-reader.workspace = true
 recording = { package = "recording-query", path = "../recording-query" }
 replay-data.workspace = true
 replay-frame.workspace = true
+replay-recording.workspace = true
 
 [lints]
 workspace = true

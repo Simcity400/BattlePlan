@@ -160,7 +160,6 @@ engine-decisions.workspace = true
 engine-deployment.workspace = true
 engine-dlc.workspace = true
 engine-events.workspace = true
-engine-fixed-layout.workspace = true
 engine-fuel.workspace = true
 engine-intelligence.workspace = true
 engine-land-inputs.workspace = true
@@ -177,6 +176,7 @@ engine-sites.workspace = true
 engine-stability.workspace = true
 engine-visibility.workspace = true
 replay-data.workspace = true
+replay-identity.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_Threading", "Win32_System_LibraryLoader", "Win32_System_Performance", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_System_SystemServices"] }

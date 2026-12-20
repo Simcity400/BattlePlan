@@ -31,4 +31,11 @@ pub struct AirInputs {
     pub context_thresholds: [i64; 24],
 }
 
-pub use crate::modifiers::RequestedOperand as Modifier;
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RequestedOperand {
+    pub raw: Option<i64>,
+    pub present: bool,
+    pub effective: i64,
+}
+
+pub use RequestedOperand as Modifier;

@@ -1,7 +1,7 @@
 use std::sync::OnceLock;
 
 use engine_executable::executable_tables::{self, Tables};
-pub use synthetic_game::Executable;
+pub use engine_executable::fixture::Executable;
 
 #[derive(Clone, Copy)]
 pub enum TriggerShape {

@@ -1,3 +1,4 @@
+use content_reader_key_names::key_name_products::{KeyNamesExt as _, shared_key_names};
 use content_reader_politics::faction_templates::FactionTemplateProducts as _;
 
 use job_priority::SpawnCarried as _;
@@ -608,7 +609,7 @@ impl ScriptedContent {
             .get_or_init(|| {
                 content_reader_scripted_localisation::scripted_localisation::lazy_names(
                     &self.layers.layers,
-                    content_reader_key_names::key_name_products::trigger_names,
+                    |layers| layers.trigger_key_names(content_reader_defines::defines::read),
                 )
                 .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
             })
@@ -636,7 +637,7 @@ impl ScriptedContent {
             });
             let t_names = allow_names.then(|| {
                 spawn(scope, || {
-                    content_reader_scripted_localisation::scripted_localisation::lazy_names(layers, content_reader_key_names::key_name_products::trigger_names)
+                    content_reader_scripted_localisation::scripted_localisation::lazy_names(layers, |layers| layers.trigger_key_names(content_reader_defines::defines::read))
                         .map_err(|error| format!("common/scripted_localisation is unreadable: {error}"))
                 })
             });
@@ -697,7 +698,7 @@ impl ScriptedContent {
 
     pub fn event_index(&self) -> &content_reader_events::events::LazyEvents {
         self.event_index.get_or_init(|| {
-            content_reader_events::events::LazyEvents::from_content(std::sync::Arc::clone(&self.layers), content_reader_key_names::key_name_products::shared_key_names)
+            content_reader_events::events::LazyEvents::from_content(std::sync::Arc::clone(&self.layers), |layers| shared_key_names(layers, content_reader_defines::defines::read))
         })
     }
 

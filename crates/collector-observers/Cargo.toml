@@ -11,7 +11,7 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-certificates/test-support", "collector-extended-support/test-support"]
+test-support = ["collector-hooks/test-support", "collector-extended-support/test-support"]
 default = ["army_stat_changes", "order_membership_changes", "opinion_changes", "character_changes", "advisor_pool_changes", "wing_changes", "roster_changes", "political_status_changes", "rail_changes", "territory_changes", "country_input_changes", "raid_changes", "naval_tree_changes", "world_input_changes", "retreat_ban_changes", "technology_changes", "focus_changes", "projects_changes", "appearance_changes", "counter_changes", "war_changes", "air_base_carry_changes", "unit_leader_changes", "census_changes", "unit_leader_trait_changes", "province_combat_changes", "weather_changes", "visibility_changes"]
 advisor_pool_changes = ["character_changes"]
 air_base_carry_changes = ["raid_changes"]
@@ -66,7 +66,6 @@ engine-resources.workspace = true
 engine-scripts.workspace = true
 replay-data.workspace = true
 serde = { workspace = true, features = ["derive"] }
-collector-certificates.workspace = true
 collector-extended-support.workspace = true
 collector-hooks.workspace = true
 collector-memory.workspace = true

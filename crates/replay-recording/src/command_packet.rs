@@ -90,7 +90,7 @@ pub struct Actor {
     pub tag: Vec<u8>,
 }
 
-pub use game_base::player_name::PlayerName;
+pub use game_values::player_name::PlayerName;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[repr(u8)]
@@ -182,7 +182,7 @@ impl Phase {
         self.start.validate()?;
         if self.qpc == 0
             || self.hour < self.start.first_hour
-            || !replay_data::identity::is_campaign_uuid(&self.campaign)
+            || !replay_data::witness::is_campaign_uuid(&self.campaign)
         {
             return Err(invalid("invalid command phase identity"));
         }

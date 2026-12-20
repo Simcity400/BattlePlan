@@ -176,7 +176,7 @@ fn layout_buffer_len() -> usize {
     if !engine_executable::executable_tables::is_initialized() {
         return 0;
     }
-    engine_fixed_layout::fixed_layout::longest_name()
+    engine_native::fixed_layout::longest_name()
 }
 
 #[derive(Clone, Copy)]
@@ -203,7 +203,7 @@ pub struct Captured {
     fresh_observations: Vec<railway_gun_counter_inputs::FreshEtaObservations>,
     named_bonuses: Vec<usize>,
     required_named_bonuses: usize,
-    fixed_layout: Option<engine_fixed_layout::fixed_layout::Report>,
+    fixed_layout: Option<engine_native::fixed_layout::Report>,
     fixed_layout_buffer: Vec<u8>,
     supply_origins: Arena<engine_native::cunit_supply_inputs::Origin>,
     combats: FirstCombatMemo,

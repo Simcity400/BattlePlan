@@ -1138,8 +1138,8 @@ impl Hooks {
             crate::crew_changes::enabled(false);
             DOMAIN.hooks.store(false, Ordering::SeqCst);
             design_source_availability(false);
-            collector_certificates::content_changes::enabled(
-                collector_certificates::content_changes::Writer::Technology,
+            collector_hooks::content_changes::enabled(
+                collector_hooks::content_changes::Writer::Technology,
                 false,
             );
             crate::world_input_changes::mio_policy_observation(false);
@@ -1168,8 +1168,8 @@ impl Hooks {
         crate::project_variable_changes::project_hooks_enabled(enabled && !self.hooks.is_empty());
         crate::crew_changes::enabled(enabled && !self.hooks.is_empty());
         design_source_availability(enabled && !self.hooks.is_empty());
-        collector_certificates::content_changes::enabled(
-            collector_certificates::content_changes::Writer::Technology,
+        collector_hooks::content_changes::enabled(
+            collector_hooks::content_changes::Writer::Technology,
             enabled && !self.hooks.is_empty(),
         );
         crate::world_input_changes::mio_policy_observation(enabled && !self.hooks.is_empty());
@@ -1252,8 +1252,8 @@ macro_rules! callback {
                 if $site == 0 {
                     design_source_invoke([first, second, third, fourth], original)
                 } else if $site == 45 {
-                    collector_certificates::content_changes::invoke(
-                        collector_certificates::content_changes::Writer::Technology,
+                    collector_hooks::content_changes::invoke(
+                        collector_hooks::content_changes::Writer::Technology,
                         [first, second, third, fourth],
                         original,
                     )

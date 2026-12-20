@@ -29,7 +29,7 @@ pub fn campaign_of(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match live::newest(path) {
         Err(error) if is_development_build(&error) => Ok(None),
         Err(error) => Err(at(path, error)),
-        Ok(newest) => Ok(newest.campaign.filter(|campaign| replay_data::identity::is_campaign_uuid(campaign))),
+        Ok(newest) => Ok(newest.campaign.filter(|campaign| replay_data::witness::is_campaign_uuid(campaign))),
     }
 }
 
@@ -146,7 +146,7 @@ pub fn unsaved_recordings(folder: &Path) -> io::Result<BTreeMap<Vec<u8>, Result<
             .file_stem()
             .and_then(|stem| stem.to_str())
             .map(|stem| stem.as_bytes().to_ascii_lowercase())
-            .filter(|stem| replay_data::identity::is_campaign_uuid(stem));
+            .filter(|stem| replay_data::witness::is_campaign_uuid(stem));
         let header = match campaign_of(&path) {
             Ok(header) => header.map(|campaign| campaign.to_ascii_lowercase()),
             Err(error) => match uncommitted(&path) {

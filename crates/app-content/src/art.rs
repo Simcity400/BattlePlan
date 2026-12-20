@@ -386,7 +386,7 @@ pub fn play(recorded: &dyn Campaign, content: &dashboard_base::products::Content
 
 pub fn catalogue_of(recorded: &dyn Campaign, played: Result<Arc<ResolvedContent>, String>, content: dashboard_base::products::ContentOptions) -> Build {
     let identity = recorded.identity().clone();
-    let sessions: Vec<replay_data::identity::Identity> = recorded.sessions().iter().map(|session| session.identity.clone()).collect();
+    let sessions: Vec<replay_identity::Identity> = recorded.sessions().iter().map(|session| session.identity.clone()).collect();
     Box::new(move || {
         let played = played.clone().map_err(std::io::Error::other)?;
         let result = dashboard_base::catalogue::installed_art(Arc::clone(&played), &identity, &sessions, &content).map(Arc::new);

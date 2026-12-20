@@ -1,5 +1,5 @@
 
-use collector_certificates::{dirty_set, watch_registry};
+use collector_hooks::{dirty_set, watch_registry};
 use collector_hooks::hook;
 use collector_primitives::world_lifetime;
 use collector_memory::terminal as allocation;

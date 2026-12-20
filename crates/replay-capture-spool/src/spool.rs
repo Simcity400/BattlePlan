@@ -1,6 +1,5 @@
 
 use replay_recording::control::ControlRecord;
-use replay_data::identity::IdentityCodec;
 use std::io::{self, Read, Seek, SeekFrom};
 #[cfg(feature = "journal")]
 use std::{
@@ -11,7 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use replay_data::{BranchId, Hour, codec::{Decoder, invalid, invalid_static}, format::FormatVersion, identity::SessionStart, rows::{TABLE_COUNT, TableId}};
+use replay_data::{BranchId, Hour, codec::{Decoder, invalid, invalid_static}, format::FormatVersion, rows::{TABLE_COUNT, TableId}};
+use replay_recording::identity::{IdentityCodec, SessionStart};
 use replay_recording::branches::{BranchStart, Gap};
 use replay_frame::frame::{Frame, Metrics, TableUpdate};
 #[cfg(feature = "journal")]

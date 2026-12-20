@@ -22,7 +22,6 @@ engine-events.workspace = true
 engine-production.workspace = true
 serde = { workspace = true, features = ["derive"] }
 collector-hooks.workspace = true
-collector-certificates.workspace = true
 collector-observers.workspace = true
 collector-timing.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Threading"] }

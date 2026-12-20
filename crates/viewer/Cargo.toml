@@ -57,7 +57,7 @@ job-priority.workspace = true
 map-display-data.workspace = true
 playhead = { path = "../playhead" }
 engine-executable.workspace = true
-game-base.workspace = true
+game-values.workspace = true
 content-reader-localisation.workspace = true
 content-reader-settings.workspace = true
 replay-data.workspace = true

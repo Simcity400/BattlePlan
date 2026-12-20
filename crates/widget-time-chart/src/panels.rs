@@ -97,7 +97,7 @@ fn held_none(s: &Summary) -> bool {
 }
 
 fn date_label(hour: i32, yearly: bool) -> String {
-    let Some(d) = game_base::calendar::game_date(hour) else { return widget_core::missing::BLANK_VALUE.to_owned() };
+    let Some(d) = game_values::calendar::game_date(hour) else { return widget_core::missing::BLANK_VALUE.to_owned() };
     if yearly { widget_core::date::year_tick(d.year) } else { widget_core::date::month_tick(d.month, Some(d.year)).unwrap_or_else(|| widget_core::date::year_tick(d.year)) }
 }
 
@@ -218,7 +218,7 @@ pub fn layout(model: &TimeChartModel, state: &ChartState, body: Rect, cx: &Ctx<'
         let xs = offsets.iter().map(|o| if w1 > w0 { plot.x0 + (o - w0) / (w1 - w0) * pw } else { plot.x1 }).collect();
         panels.push(Panel { key, head: head_rect, plot, art, name, total, total_at, xs, stacks });
     }
-    let yearly = span > (game_base::calendar::DAYS_PER_YEAR * game_base::calendar::HOURS_PER_DAY) as f32;
+    let yearly = span > (game_values::calendar::DAYS_PER_YEAR * game_values::calendar::HOURS_PER_DAY) as f32;
     let bottom = panels.iter().map(|p| p.plot.y1).fold(area.y0, f32::max);
     let start = cx.shape(&date_label(model.hour_of(w0.max(0.0) as u64), yearly), st.tick_font, None);
     let end = cx.shape(&date_label(model.hour_of(w1.max(0.0) as u64), yearly), st.tick_font, None);

@@ -10,8 +10,9 @@ use content_reader_layers::ResolveOptions;
 use content_reader_save::{self as save, Save};
 use replay::{campaign::SeekResult, campaign::recorded::Recorded as Recording};
 use replay_data::{
-    BranchId, Hour, identity::SampleBoundary, identity::Verification, rows::TableId, rows::tables,
+    BranchId, Hour, rows::TableId, rows::tables,
 };
+use replay_identity::{SampleBoundary, Verification};
 use replay_frame::frame::DecodedFrame;
 
 use self::support::*;

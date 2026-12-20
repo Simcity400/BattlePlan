@@ -1,6 +1,6 @@
 pub use recording::Reader;
 use recording::RunId;
-use replay_data::identity::{Identity, SessionStart};
+use replay_recording::identity::{Identity, SessionStart};
 use replay_data::scope::CaptureMode;
 use replay_recording::control::ControlRecord;
 

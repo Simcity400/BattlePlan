@@ -1453,7 +1453,7 @@ mod tests {
         assert!(variables_bloom_contains(watched));
         VARIABLES_WATCH.offer(cap_before * 2);
         unsafe {
-            collector_certificates::watch_registry::with_quiescent_growth(|| {
+            collector_hooks::watch_registry::with_quiescent_growth(|| {
                 boundary(clock(12), false);
             });
         }

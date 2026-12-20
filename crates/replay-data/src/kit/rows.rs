@@ -94,10 +94,6 @@ pub trait RowCodec: Default + Clone + Eq {
         self.encode_fields_reserved(output)
     }
     fn encode_fields_reserved(&self, output: &mut Vec<u8>) -> io::Result<()>;
-    fn encode_recorded_fields(&self, output: &mut Vec<u8>) -> io::Result<u64> {
-        self.encode_fields(output)?;
-        Ok(0)
-    }
     fn decode_fields(key: u128, input: &mut Decoder<'_>) -> io::Result<Self>;
     fn apply_delta(delta: &DeltaRow, previous: Option<Self>) -> io::Result<Self>;
     fn has_display_steps(&self) -> bool;
@@ -256,16 +252,6 @@ pub fn patch_typed<'a, T: RowCodec>(
         from = position + 1;
     }
     Ok(())
-}
-pub fn rows_from_wire_typed<'a, T: RowCodec>(
-    keys: &[u128],
-    wire: &mut dyn FnMut(usize, usize) -> io::Result<Field<'a>>,
-) -> io::Result<Vec<T>> {
-    let mut rows = allocation::vec(keys.len())?;
-    for (at, &key) in keys.iter().enumerate() {
-        rows.push(T::from_wire(key, &mut |field| wire(at, field))?);
-    }
-    Ok(rows)
 }
 pub fn rows_from_wire_fields_typed<'a, T: RowCodec>(
     keys: &[u128],
@@ -441,14 +427,6 @@ pub fn round_rows_to_display<T: RowCodec>(rows: &mut [T]) {
     }
 }
 
-pub fn apply_typed<T: RowCodec>(
-    previous: Vec<T>,
-    changed: &[DeltaRow],
-    deleted: &[u128],
-) -> io::Result<Vec<T>> {
-    apply_typed_at(previous, changed, deleted).map(|(rows, _)| rows)
-}
-
 pub fn apply_typed_at<T: RowCodec>(
     previous: Vec<T>,
     changed: &[DeltaRow],
@@ -506,7 +484,8 @@ pub fn validate_typed_at<T: RowCodec>(rows: &[T], at: &[usize]) -> io::Result<()
     Ok(())
 }
 
-pub fn apply_typed_shared<T: RowCodec>(
+#[cfg(test)]
+fn apply_typed_shared<T: RowCodec>(
     previous: &[T],
     changed: &[DeltaRow],
     deleted: &[u128],
@@ -578,22 +557,6 @@ pub fn merge_typed<T: RowCodec, R: std::borrow::Borrow<T>>(
         rows.push(delta.apply::<T>(None)?);
     }
     Ok(rows)
-}
-
-#[inline(never)]
-pub fn rows_at_typed<T: RowCodec>(rows: &[T], keys: &[u128]) -> io::Result<Vec<T>> {
-    let mut found = Vec::new();
-    allocation::reserve(&mut found, keys.len())?;
-    let mut from = 0;
-    for &key in keys {
-        let at = from
-            + rows[from..]
-                .binary_search_by_key(&key, |row| row.key())
-                .map_err(|_| invalid("a written key is not held"))?;
-        found.push(rows[at].try_clone_validated()?);
-        from = at + 1;
-    }
-    Ok(found)
 }
 
 #[inline(never)]
@@ -1235,19 +1198,6 @@ macro_rules! typed_codec {
                     }
                 )+
                 Ok(Some(delta))
-            }
-            fn encode_recorded_fields(&self, output: &mut Vec<u8>) -> io::Result<u64> {
-                let mut size = 0;
-                let mut skipped = 0;
-                $(match native_wire_field(&self.$($field)+) {
-                    Field::NotRecorded => skipped |= 1 << $index,
-                    field => size = allocation::add(size, field.encoded_bytes()?)?,
-                })+
-                allocation::reserve(output, size)?;
-                $(if skipped & 1 << $index == 0 {
-                    encode_native_field(&self.$($field)+, $crate::display_step!($($step)?), output).map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?;
-                })+
-                Ok(skipped)
             }
             fn encode_fields_reserved(&self, output: &mut Vec<u8>) -> io::Result<()> {
                 $(encode_native_field(&self.$($field)+, $crate::display_step!($($step)?), output).map_err($crate::kit::rows::column_error(self.key(), stringify!($($field)+)))?;)+

@@ -20,12 +20,13 @@ use replay_recording::control::ControlRecord;
 use replay_capture_spool::spool::{FileBackend, Record, SegmentBackend};
 use replay_data::rows::TABLE_COUNT;
 use replay_data::{
-    BranchId, codec::invalid_static as invalid, identity::SessionStart, identity::is_campaign_uuid,
+    BranchId, codec::invalid_static as invalid, witness::is_campaign_uuid,
     rows::BorderConflictRow, rows::CampaignRow, rows::ClockRow, rows::CountryLinkRow,
     rows::CountryRow, rows::DivisionRow, rows::FactionMemberRow, rows::FactionRow,
     rows::ProvinceRow, rows::StateRow, rows::TableId, rows::TableRows, rows::WarRelationRow,
     rows::tables,
 };
+use replay_recording::identity::SessionStart;
 use replay_recording::branches::{BranchStart, BranchTracker, Gap};
 use replay_frame::{
     frame::BaselineToken, frame::FrameEncoder, frame::FrameInput, frame::Metrics, frame::TableInput,
@@ -2843,8 +2844,8 @@ impl<S: Schedule> Processor<S> {
         if !self.campaigns.is_empty()
             || !matches!(
                 session.identity.verification,
-                replay_data::identity::Verification::Verified { .. }
-                    | replay_data::identity::Verification::Partial { .. }
+                replay_recording::identity::Verification::Verified { .. }
+                    | replay_recording::identity::Verification::Partial { .. }
             )
         {
             return Err(invalid(
@@ -5702,14 +5703,14 @@ pub(crate) fn captured(hour: i32) -> Captured {
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn session() -> SessionStart {
-    use replay_data::identity::{Identity, Verification};
+    use replay_recording::identity::{Identity, Verification};
     SessionStart {
         id: 1,
         process_id: 100,
         process_start_time: 1000,
         qpc_frequency: 10_000_000,
-        sample_boundary: replay_data::identity::SampleBoundary::EndOfHour,
-        capture_mode: replay_data::identity::CaptureMode::Full,
+        sample_boundary: replay_recording::identity::SampleBoundary::EndOfHour,
+        capture_mode: replay_recording::identity::CaptureMode::Full,
         identity: Identity {
             game_version: "fixture".into(),
             exe_hash: [1; 32],
@@ -5903,7 +5904,7 @@ mod tests {
             );
             assert!(processor.campaigns.is_empty());
             let mut verified = session();
-            verified.identity.verification = replay_data::identity::Verification::Verified {
+            verified.identity.verification = replay_recording::identity::Verification::Verified {
                 launcher: Default::default(),
                 memory: Default::default(),
             };
@@ -6003,7 +6004,7 @@ mod tests {
             std::env::temp_dir().join(format!("hoi4-command-reactivated-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let mut verified = session();
-        verified.identity.verification = replay_data::identity::Verification::Verified {
+        verified.identity.verification = replay_recording::identity::Verification::Verified {
             launcher: Default::default(),
             memory: Default::default(),
         };
@@ -6093,7 +6094,7 @@ mod tests {
                 // constructor.
                 unsafe { Processor::new(&directory, PreparedCampaigns::default(), session()) }.unwrap();
             let mut verified = session();
-            verified.identity.verification = replay_data::identity::Verification::Verified {
+            verified.identity.verification = replay_recording::identity::Verification::Verified {
                 launcher: Default::default(),
                 memory: Default::default(),
             };
@@ -6744,7 +6745,7 @@ mod tests {
             );
             return;
         }
-        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKENS)
+        synthetic_game::Executable::fixed_layout(engine_native::fixed_layout::TOKENS)
             .enter();
         let exclusive_roles = [
             Role::World,
@@ -7811,7 +7812,7 @@ mod tests {
         assert_eq!(replay.recorded_hours(reloaded).unwrap(), vec![11]);
         assert_eq!(
             replay.sessions[0].sample_boundary,
-            replay_data::identity::SampleBoundary::EndOfHour
+            replay_recording::identity::SampleBoundary::EndOfHour
         );
         let last_detach = replay
             .controls
@@ -9191,17 +9192,17 @@ mod tests {
 
     #[test]
     fn fixed_layout_refusal_survives_daily_carry_and_independent_keyframes() {
-        synthetic_game::Executable::fixed_layout(engine_fixed_layout::fixed_layout::TOKENS)
+        synthetic_game::Executable::fixed_layout(engine_native::fixed_layout::TOKENS)
             .enter();
         use replay_frame::frame::FrameDecoder;
         let (mut campaign, _) = campaign();
         let branch = campaign.observe(None, 0, Some(1)).unwrap();
         let key = engine_executable::modifier_keys::POWER_BALANCE_DAILY;
-        let mut report = engine_fixed_layout::fixed_layout::Report {
+        let mut report = engine_native::fixed_layout::Report {
             static_token_maximum: 0x6000,
             gap: Ok(()),
-            modifiers: [Ok(()); engine_fixed_layout::fixed_layout::GAP as usize],
-            tokens: [Ok(()); engine_fixed_layout::fixed_layout::TOKENS.len()],
+            modifiers: [Ok(()); engine_native::fixed_layout::GAP as usize],
+            tokens: [Ok(()); engine_native::fixed_layout::TOKENS.len()],
         };
         report.modifiers[key as usize] = Err("definition token spells a different script name");
         let mut decoder = FrameDecoder::new();

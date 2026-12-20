@@ -314,7 +314,6 @@ engine-naval-history = { path = "crates/engine-naval-history" }
 engine-map-air = { path = "crates/engine-map-air" }
 engine-intelligence = { path = "crates/engine-intelligence" }
 engine-fuel = { path = "crates/engine-fuel" }
-engine-fixed-layout = { path = "crates/engine-fixed-layout" }
 engine-equipment = { path = "crates/engine-equipment" }
 engine-dlc = { path = "crates/engine-dlc" }
 engine-dlc-features = { path = "crates/engine-dlc-features" }
@@ -335,6 +334,7 @@ game-base = { path = "crates/game-base" }
 game-fuel = { path = "crates/game-fuel" }
 game-land = { path = "crates/game-land" }
 game-model = { path = "crates/game-model" }
+game-values = { path = "crates/game-values" }
 unheld = { path = "crates/unheld" }
 widget-bars = { path = "crates/widget-bars" }
 widget-core = { path = "crates/widget-core" }
@@ -352,7 +352,6 @@ widget-card = { path = "crates/widget-card" }
 engine-allocation = { path = "crates/engine-allocation" }
 engine-heap = { path = "crates/engine-heap" }
 engine-executable = { path = "crates/engine-executable" }
-engine-availability = { path = "crates/engine-availability" }
 engine-build = { path = "crates/engine-build" }
 engine-rva = { path = "crates/engine-rva" }
 synthetic-game = { path = "crates/synthetic-game" }
@@ -424,8 +423,6 @@ app-update = { path = "crates/app-update" }
 replay-data = { path = "crates/replay-data" }
 combat-readers = { path = "crates/combat-readers" }
 replay-combat = { path = "crates/replay-combat" }
-replay-rows-weather = { path = "crates/replay-rows-weather" }
-replay-rows-politics = { path = "crates/replay-rows-politics" }
 replay-identity = { path = "crates/replay-identity" }
 libc = "0.2.189"
 libloading = "0.9.1"

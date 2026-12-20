@@ -5,7 +5,7 @@ use crate::kit::codec::{
     put_zigzag_i32, put_zigzag_i64, varint_u32_len, zigzag_i32_len, zigzag_i64_len,
 };
 use crate::kit::value::Value;
-use game_base::fuel_demand::{AirInputs, Modifier};
+use game_values::fuel_demand::{AirInputs, Modifier};
 
 crate::kit::checkpoint::values::structure!(Modifier {
     raw: Option<i64>,

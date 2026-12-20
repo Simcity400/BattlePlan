@@ -2,7 +2,8 @@ use crate::{
     recording::{self, COLLECTOR_LOADED, CaptureOptions, GAME_CLAIMED},
     windows::{Process, ProcessMemory},
 };
-use replay_data::{identity::IdentityCodec, scope::CaptureMode};
+use replay_data::scope::CaptureMode;
+use replay_recording::identity::IdentityCodec;
 use std::path::{Path, PathBuf};
 
 pub use recorder_platform::games::{
@@ -161,7 +162,7 @@ impl Probe {
 
 pub use engine_native::ccountry::LocalCountry;
 
-pub fn session_identity(session: &Path) -> Result<replay_data::identity::Identity, String> {
+pub fn session_identity(session: &Path) -> Result<replay_recording::identity::Identity, String> {
     let config: serde_json::Value = serde_json::from_slice(
         &std::fs::read(session.join("bin/collector.json")).map_err(|e| e.to_string())?,
     )
@@ -170,7 +171,7 @@ pub fn session_identity(session: &Path) -> Result<replay_data::identity::Identit
         serde_json::from_value(config["session_start"].clone()).map_err(|e| e.to_string())?;
     let mut decoder = replay_data::codec::Decoder::new(&bytes);
     let start =
-        replay_data::identity::SessionStart::decode(&mut decoder).map_err(|e| e.to_string())?;
+        replay_recording::identity::SessionStart::decode(&mut decoder).map_err(|e| e.to_string())?;
     decoder.finish().map_err(|e| e.to_string())?;
     Ok(start.identity)
 }
@@ -184,7 +185,7 @@ pub fn unsaved_bytes(session: &Path, target: &Path, campaign: &str) -> Option<u6
 }
 
 fn agreed_campaign(first: &[u8], second: &[u8]) -> Option<String> {
-    (first == second && replay_data::identity::is_campaign_uuid(first))
+    (first == second && replay_data::witness::is_campaign_uuid(first))
         .then(|| String::from_utf8(first.to_vec()).ok())
         .flatten()
 }

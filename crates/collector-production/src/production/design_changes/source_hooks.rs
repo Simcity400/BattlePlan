@@ -15,9 +15,9 @@ fn content_enabled(enabled: bool) {
 /// arguments, and every object they reach stays valid for the reads its site makes; one the
 /// original destroys is an identity only once it returns.
 unsafe fn content(
-    _writer: collector_certificates::content_changes::Writer,
+    _writer: collector_hooks::content_changes::Writer,
     [a, b, c, d]: [usize; 4],
-    original: collector_certificates::content_changes::Original,
+    original: collector_hooks::content_changes::Original,
 ) -> usize {
     let mut scope = Scope {
         flight: DESIGN_GATE.enter(true),
@@ -32,8 +32,8 @@ unsafe fn content(
     scope.complete = true;
     result
 }
-static CONTENT_FORWARDER: collector_certificates::content_changes::Forwarder =
-    collector_certificates::content_changes::Forwarder {
+static CONTENT_FORWARDER: collector_hooks::content_changes::Forwarder =
+    collector_hooks::content_changes::Forwarder {
         call: content,
         enabled: content_enabled,
     };
@@ -438,7 +438,7 @@ impl Hooks {
         collector_observers::country_input_changes::design_source_forwarder(Some(
             &COUNTRY_FORWARDER,
         ));
-        collector_certificates::content_changes::forwarder(Some(&CONTENT_FORWARDER));
+        collector_hooks::content_changes::forwarder(Some(&CONTENT_FORWARDER));
         Ok(Self { hooks })
     }
     pub fn set_enabled(&mut self, enabled: bool) -> Result<bool, &'static str> {

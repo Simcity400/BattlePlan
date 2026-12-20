@@ -562,7 +562,7 @@ fn lost_ranges_preserve_reload_origins_and_never_bridge_discontinuities() {
 fn losses_after_the_update_record_the_hour_it_ended_as_the_lost_and_loaded_hour() {
     assert_eq!(
         SAMPLE_BOUNDARY,
-        replay_data::identity::SampleBoundary::AfterHourlyUpdate
+        replay_identity::SampleBoundary::AfterHourlyUpdate
     );
     let mut batch = LossBatch::default();
     batch.push(Some(clock(20, 3).borrowed()));

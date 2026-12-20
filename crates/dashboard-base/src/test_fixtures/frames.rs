@@ -1,10 +1,10 @@
 
 use replay_capture_spool::spool::Record;
 use replay_data::{
-    identity::CaptureMode, identity::Identity, identity::Roster, identity::SampleBoundary,
-    identity::SessionStart, identity::Verification, rows::CampaignRow, rows::CountryLinkRow,
+    rows::CampaignRow, rows::CountryLinkRow,
     rows::CountryRow, rows::TableId, rows::TableRows,
 };
+use replay_recording::identity::{CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification};
 use replay_recording::branches::{BranchReason, BranchStart, Parentage};
 use replay_frame::{
     frame::DecodedFrame, frame::Frame, frame::FrameEncoder, frame::FrameInput, frame::Metrics,

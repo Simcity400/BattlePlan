@@ -19,6 +19,7 @@ blake3.workspace = true
 engine-allocation = { workspace = true, features = ["zstd"] }
 engine-reference-values.workspace = true
 game-base.workspace = true
+game-values.workspace = true
 rayon.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true

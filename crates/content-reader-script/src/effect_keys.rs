@@ -299,7 +299,7 @@ pub fn shaped(names: Option<&KeyNames>, field: &Field<'_>) -> Result<Shape<()>, 
 
 
 #[cfg(feature = "test-support")]
-pub(crate) fn synthetic_vocabulary(game: synthetic_game::Executable) -> synthetic_game::Executable {
+pub(crate) fn synthetic_vocabulary(game: engine_executable::fixture::Executable) -> engine_executable::fixture::Executable {
     let mut game = game;
     for (index, &(name, keys, class)) in key_readers::SYNTHETIC_EFFECTS.iter().enumerate() {
         let class = match (name, class) {

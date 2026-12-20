@@ -2064,8 +2064,8 @@ pub mod tests {
     }
 
     #[cfg(test)]
-    fn command_session() -> replay_data::identity::SessionStart {
-        use replay_data::identity::*;
+    fn command_session() -> replay_recording::identity::SessionStart {
+        use replay_recording::identity::*;
         SessionStart {
             id: 1,
             process_id: 1,

@@ -1,5 +1,5 @@
 
-use collector_certificates::watch_registry;
+use collector_hooks::watch_registry;
 use collector_hooks::hook;
 use collector_memory::read_accounting;
 use collector_memory::terminal as allocation;

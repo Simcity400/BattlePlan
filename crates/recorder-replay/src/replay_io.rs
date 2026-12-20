@@ -1,5 +1,4 @@
 
-use replay_data::identity::IdentityCodec;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -12,10 +11,9 @@ use replay_recording::control::ControlRecord;
 use replay_capture_spool::spool::{Recovered, Recovery};
 use replay_data::rows::TABLE_COUNT;
 use replay_data::{
-    BranchId, Hour, SessionId, format::FormatVersion, identity::Identity, identity::SessionStart,
-    identity::Verification, rows::TableId,
-    rows::tables,
+    BranchId, Hour, SessionId, format::FormatVersion, rows::TableId, rows::tables,
 };
+use replay_recording::identity::{Identity, IdentityCodec, SessionStart, Verification};
 use replay_data::{
     witness::TerminalWitness, witness::UncommittedRange, witness::WITNESS_BYTES,
     witness::WITNESS_FILE_NAME,
@@ -2182,7 +2180,7 @@ fn print_identity(label: &str, identity: &Identity) {
         identity.recorder_version,
         hex(&identity.collector_hash)
     );
-    if identity.coverage_policy == replay_data::identity::COVERAGE_POLICY_VERSION {
+    if identity.coverage_policy == replay_recording::identity::COVERAGE_POLICY_VERSION {
         println!(
             "coverage: descriptor (a mod's replace_path and dependencies only) plus map, common, history, events, localisation, interface, gfx/flags, gfx/interface, gfx/texticons, gfx/leaders, gfx/fonts, gfx/FX, gfx/posteffect_volumes.txt and every .asset and .gfx descriptor below gfx; integrated DLC and Tweaker UI roots are included in the vanilla hash under their install-relative paths; music, sound, video, loading screens, launcher, crash reporter and logs excluded"
         );

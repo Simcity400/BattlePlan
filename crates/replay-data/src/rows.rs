@@ -153,7 +153,7 @@ macro_rules! define_tables {
                 keys: &[u128],
                 wire: &mut dyn FnMut(usize, usize) -> io::Result<Field<'a>>,
             ) -> io::Result<TableRows> {
-                Ok(match self { $(Self::$table => TableRows::$table((crate::ops::$table.from_wire)(keys, wire)?)),+ })
+                self.rows_from_wire_fields(keys, self.full_mask(), wire)
             }
             pub fn rows_from_wire_fields<'a>(
                 self,
@@ -321,21 +321,15 @@ macro_rules! define_tables {
             pub fn encode_rows(&self, output: &mut Vec<u8>) -> io::Result<()> {
                 match self { $(Self::$table(rows) => (crate::ops::$table.encode)(rows, output)),+ }
             }
-            pub fn encode_row_fields(&self, index: usize, output: &mut Vec<u8>) -> io::Result<()> {
-                match self { $(Self::$table(rows) => (crate::ops::$table.encode_row_fields)(rows, index, output)),+ }
-            }
-            pub fn encode_row_recorded_fields(&self, index: usize, output: &mut Vec<u8>) -> io::Result<u64> {
-                match self { $(Self::$table(rows) => (crate::ops::$table.encode_row_recorded_fields)(rows, index, output)),+ }
-            }
-            pub fn encode_changes(&self, previous: &Self, output: &mut Vec<u8>, deleted: &mut Vec<u8>) -> io::Result<bool> {
+            pub fn encode_changes(
+                &self,
+                previous: &Self,
+                output: &mut Vec<u8>,
+                deleted: &mut Vec<u8>,
+                changed: Option<&mut ChangedRows>,
+            ) -> io::Result<bool> {
                 match self { $(Self::$table(rows) => match previous {
-                    Self::$table(previous) => (crate::ops::$table.encode_changes)(rows, previous, output, deleted, None),
-                    _ => Err(invalid("table rows have different types")),
-                }),+ }
-            }
-            pub fn encode_changes_recorded(&self, previous: &Self, output: &mut Vec<u8>, deleted: &mut Vec<u8>, changed: &mut ChangedRows) -> io::Result<bool> {
-                match self { $(Self::$table(rows) => match previous {
-                    Self::$table(previous) => (crate::ops::$table.encode_changes)(rows, previous, output, deleted, Some(changed)),
+                    Self::$table(previous) => (crate::ops::$table.encode_changes)(rows, previous, output, deleted, changed),
                     _ => Err(invalid("table rows have different types")),
                 }),+ }
             }
@@ -354,14 +348,8 @@ macro_rules! define_tables {
                 }),+ }
                 replacement
             }
-            pub fn apply_delta(self, changed: &[DeltaRow], deleted: &[u128]) -> io::Result<Self> {
-                Ok(match self { $(Self::$table(rows) => Self::$table((crate::ops::$table.apply_delta)(rows, changed, deleted)?)),+ })
-            }
             pub fn apply_delta_validated(self, changed: &[DeltaRow], deleted: &[u128]) -> io::Result<Self> {
                 Ok(match self { $(Self::$table(rows) => Self::$table((crate::ops::$table.apply_delta_validated)(rows, changed, deleted)?)),+ })
-            }
-            pub fn apply_delta_shared(&self, changed: &[DeltaRow], deleted: &[u128]) -> io::Result<Self> {
-                Ok(match self { $(Self::$table(rows) => Self::$table((crate::ops::$table.apply_delta_shared)(rows, changed, deleted)?)),+ })
             }
             pub fn apply_delta_shared_validated(&self, changed: &[DeltaRow], deleted: &[u128]) -> io::Result<Self> {
                 Ok(match self { $(Self::$table(rows) => Self::$table((crate::ops::$table.apply_delta_shared_validated)(rows, changed, deleted)?)),+ })
@@ -373,12 +361,6 @@ macro_rules! define_tables {
                         Some(RowChanges { rows: Self::$table(changed), deleted })
                     }
                     _ => None,
-                }),+ })
-            }
-            pub fn rows_at(&self, keys: &[u128], deleted: Vec<u128>) -> io::Result<RowChanges> {
-                Ok(match self { $(Self::$table(rows) => RowChanges {
-                    rows: Self::$table((crate::ops::$table.rows_at)(rows, keys)?),
-                    deleted,
                 }),+ })
             }
             pub fn apply_changes(mut self, changes: RowChanges) -> io::Result<Self> {

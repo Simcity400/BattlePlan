@@ -1,3 +1,5 @@
+pub mod availability;
+
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, io::{self, Read}};
 

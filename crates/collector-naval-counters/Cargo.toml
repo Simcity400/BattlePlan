@@ -11,9 +11,10 @@ license.workspace = true
 doctest = false
 
 [features]
-test-support = ["collector-certificates/test-support", "collector-unit-inputs/test-support", "collector-extended-support/test-support", "collector-memory/test-support", "collector-observers/test-support", "collector-primitives/test-support"]
+test-support = ["collector-hooks/test-support", "collector-unit-inputs/test-support", "collector-extended-support/test-support", "collector-memory/test-support", "collector-observers/test-support", "collector-primitives/test-support"]
 
 [dependencies]
+collector-hooks.workspace = true
 engine-native-intelligence.workspace = true
 engine-native-parts.workspace = true
 engine-native-memory.workspace = true
@@ -22,7 +23,6 @@ engine-native.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
 serde = { workspace = true, features = ["derive"] }
-collector-certificates.workspace = true
 collector-unit-inputs.workspace = true
 collector-extended-support.workspace = true
 collector-memory.workspace = true
@@ -33,10 +33,10 @@ collector-status.workspace = true
 windows-sys = { workspace = true, features = ["Win32_System_Performance"] }
 
 [dev-dependencies]
+collector-hooks = { workspace = true, features = ["test-support"] }
 engine-native = { workspace = true, features = ["batch-fallback-test-counts"] }
 collector-test-support.workspace = true
 collector-extended-support = { workspace = true, features = ["test-support"] }
-collector-certificates = { workspace = true, features = ["test-support"] }
 collector-unit-inputs = { workspace = true, features = ["test-support"] }
 collector-memory = { workspace = true, features = ["test-support"] }
 collector-observers = { workspace = true, features = ["default", "test-support"] }

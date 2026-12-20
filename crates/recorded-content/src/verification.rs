@@ -1,6 +1,6 @@
 use std::io;
 
-use replay_data::identity::{Identity, Verification, WITHHELD_LAYER_HASH, same_mod_id};
+use replay_identity::{Identity, Verification, WITHHELD_LAYER_HASH, same_mod_id};
 
 pub const WITHHELD: &str = "The game content this recording was made with could not be verified, so names and definitions read from it are withheld";
 

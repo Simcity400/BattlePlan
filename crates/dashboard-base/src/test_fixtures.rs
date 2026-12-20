@@ -26,7 +26,7 @@ pub fn content_identity(
     root: &std::path::Path,
 ) -> (
     crate::products::ContentOptions,
-    replay_data::identity::Identity,
+    replay_recording::identity::Identity,
 ) {
     content_identity_with_tables(root, recorded_tables())
 }
@@ -36,7 +36,7 @@ pub fn content_identity_with_tables(
     tables: engine_executable::executable_tables::Tables,
 ) -> (
     crate::products::ContentOptions,
-    replay_data::identity::Identity,
+    replay_recording::identity::Identity,
 ) {
     let options = crate::products::ContentOptions {
         options: content_reader_layers::ResolveOptions {
@@ -71,7 +71,7 @@ pub fn content_identity_with_tables(
 fn record_native_with_facts(
     path: &std::path::Path,
     options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
+    identity: &replay_recording::identity::Identity,
     campaign: &[u8],
     segments: &[Vec<Record>],
     tables: engine_executable::executable_tables::Tables,
@@ -82,7 +82,7 @@ fn record_native_with_facts(
 
 fn facts_pack(
     options: &crate::products::ContentOptions,
-    identity: &replay_data::identity::Identity,
+    identity: &replay_recording::identity::Identity,
     tables: engine_executable::executable_tables::Tables,
 ) -> Vec<u8> {
     let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
@@ -113,7 +113,7 @@ pub fn game_folder(
     files: &[(&str, &str)],
 ) -> (
     crate::products::ContentOptions,
-    replay_data::identity::Identity,
+    replay_recording::identity::Identity,
 ) {
     std::fs::create_dir_all(root.join("user")).unwrap();
     for (path, text) in [
@@ -635,7 +635,7 @@ fn fixture_sessions_as(path: &std::path::Path, campaign: &[u8], sessions: &[(std
         files.extend(mod_paths.iter().map(String::as_str).zip(mod_files.iter().map(|&(_, text)| text)));
     }
     let (options, mut identity) = game_folder(&root.0, &files);
-    identity.verification = replay_data::identity::Verification::Verified {
+    identity.verification = replay_recording::identity::Verification::Verified {
         launcher: identity.roster(),
         memory: identity.roster(),
     };

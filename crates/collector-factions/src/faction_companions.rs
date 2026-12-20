@@ -778,7 +778,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use collector_certificates::watch_registry::WatchRegistry;
+    use collector_hooks::watch_registry::WatchRegistry;
     use engine_native_memory::memory::SliceMemory;
     use std::cell::Cell;
     const FIRST: usize = 0x1000;

@@ -1,6 +1,6 @@
 use super::*;
 use crate::kit::codec::{put_varint_u32, put_varint_usize, put_zigzag_i64, varint_len, zigzag_i64_len};
-pub use game_base::modifier_breakdown::Node as ModifierBreakdownNode;
+pub use game_values::modifier_breakdown::Node as ModifierBreakdownNode;
 
 crate::kit::checkpoint::values::structure!(ModifierBreakdownNode {
     children: u32,

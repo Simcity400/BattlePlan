@@ -1,7 +1,7 @@
 use replay_data::rows::{CountryLinkRow, TableId};
 use std::{io};
 
-pub fn identity_build_warnings(identity: &replay_data::identity::Identity) -> Vec<String> {
+pub fn identity_build_warnings(identity: &replay_identity::Identity) -> Vec<String> {
     use engine_executable::{build, executable_tables};
     let installed = executable_tables::is_initialized().then(executable_tables::get);
     let recorded = build::RecordedBuild {

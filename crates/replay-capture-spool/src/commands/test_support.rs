@@ -2,7 +2,7 @@ use replay_recording::{
     command_packet::{Batch, Packet},
     control::ControlRecord,
 };
-use replay_data::identity::{
+use replay_recording::identity::{
     CaptureMode, Identity, Roster, SampleBoundary, SessionStart, Verification,
 };
 

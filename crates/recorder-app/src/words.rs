@@ -6,7 +6,7 @@ use crate::{
     snapshot::{OmissionReason, OmittedLoads, Phase, Snapshot},
 };
 use app_update::{Action, Status, UpdateState};
-use game_base::calendar::game_date;
+use game_values::calendar::game_date;
 use recorder::controller::Trouble;
 use replay_settings::recorder_settings::{NextLoad, RecorderSettings};
 use widget_core::date::{format_date, format_date_time, short_month};

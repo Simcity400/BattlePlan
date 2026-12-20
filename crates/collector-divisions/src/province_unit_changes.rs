@@ -1,4 +1,4 @@
-use collector_certificates::dirty_set::{Dirty, DirtySet};
+use collector_hooks::dirty_set::{Dirty, DirtySet};
 use collector_hooks::hook::Hook;
 use engine_mutations::province_unit_mutations::MUTATIONS;
 use engine_native_memory::Memory;

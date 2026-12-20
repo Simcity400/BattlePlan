@@ -1,6 +1,49 @@
 
 use crate::rows::TableId;
-pub use replay_identity::CaptureMode;
+use std::io;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum CaptureMode {
+    Full,
+    Map,
+}
+
+impl CaptureMode {
+    pub const ALL: [Self; 2] = [Self::Full, Self::Map];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Map => "map",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
+    pub const fn byte(self) -> u8 {
+        match self {
+            Self::Full => 0,
+            Self::Map => 1,
+        }
+    }
+
+    pub fn from_byte(byte: u8) -> io::Result<Self> {
+        match byte {
+            0 => Ok(Self::Full),
+            1 => Ok(Self::Map),
+            _ if engine_allocation::capture_active() => Err(io::ErrorKind::InvalidData.into()),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "unknown capture mode")),
+        }
+    }
+}
+
+impl std::fmt::Display for CaptureMode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.name())
+    }
+}
 
 pub const NOT_IN_SESSION: &str = "is not in this session of the recording";
 

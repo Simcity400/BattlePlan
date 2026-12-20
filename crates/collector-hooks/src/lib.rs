@@ -1,7 +1,10 @@
-use collector_primitives::clock;
+use collector_primitives::{clock, table_hash};
 use collector_status::status;
 
+pub mod content_changes;
+pub mod dirty_set;
 pub mod hook;
+pub mod watch_registry;
 
 #[cfg(test)]
 #[global_allocator]

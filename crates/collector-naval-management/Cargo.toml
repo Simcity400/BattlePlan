@@ -21,7 +21,6 @@ engine-allocation.workspace = true
 engine-native.workspace = true
 replay-data.workspace = true
 replay-frame = { workspace = true, features = ["capture"] }
-collector-certificates.workspace = true
 collector-hooks.workspace = true
 collector-timing.workspace = true
 
@@ -29,7 +28,6 @@ collector-timing.workspace = true
 collector-timing = { workspace = true, features = ["test-support"] }
 collector-test-support.workspace = true
 collector-hooks = { workspace = true, features = ["test-support"] }
-collector-certificates = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

@@ -7,7 +7,7 @@ mod postern;
 
 pub use image::{Image, OwnedImage};
 pub use locate::{Located, Summary};
-pub use engine_availability::{Verified, Withheld};
+pub use engine_build::availability::{Verified, Withheld};
 pub use engine_reference_values::fixed_tokens::FixedToken;
 pub use postern::{postern_1_20_2, with_postern_1_20_2};
 pub use engine_rva::Rva;

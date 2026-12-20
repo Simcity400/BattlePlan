@@ -5,7 +5,7 @@ use crate::{
     startup,
     worker::{Recorder, recordings_changed, shared_folders, shelves},
 };
-use replay_data::identity::is_campaign_uuid;
+use replay_data::witness::is_campaign_uuid;
 use replay_settings::{
     exit::What,
     recorder_settings::{NextLoad, RecorderSettings},

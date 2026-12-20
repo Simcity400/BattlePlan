@@ -1,6 +1,6 @@
 use super::*;
 use replay_capture_spool::spool::Record;
-use replay_data::{identity::CaptureMode, identity::SampleBoundary, identity::Verification};
+use replay_recording::identity::{CaptureMode, SampleBoundary, Verification};
 use std::io::Read as _;
 
 #[test]
@@ -279,7 +279,7 @@ fn session() -> SessionStart {
             vanilla_hash: [2; 32],
             dlc: Vec::new(),
             mods: Vec::new(),
-            coverage_policy: replay_data::identity::COVERAGE_POLICY_VERSION,
+            coverage_policy: replay_recording::identity::COVERAGE_POLICY_VERSION,
             language: "l_english".into(),
             recorder_version: "synthetic".into(),
             collector_hash: [3; 32],

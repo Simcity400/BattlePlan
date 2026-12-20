@@ -29,7 +29,7 @@ pub struct Added {
     pub localisation: Vec<u8>,
 }
 
-pub use game_base::occupation_effect::EffectExtra;
+pub use game_values::occupation_effect::EffectExtra;
 
 const EFFECT_CHILD_COUNT: usize = 0x24;
 const EFFECT_CUSTOM_TOOLTIP_COUNT: usize = 0x78;

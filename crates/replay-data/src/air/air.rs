@@ -142,9 +142,9 @@ pub struct AirCountryRelationRow {
     pub other: u32,
 }
 impl AirCountryRelationRow {
-    pub const DONOR: u8 = game_base::air_participants::DONOR;
-    pub const ALLY: u8 = game_base::air_participants::ALLY;
-    pub const ENEMY: u8 = game_base::air_participants::ENEMY;
+    pub const DONOR: u8 = game_values::air_participants::DONOR;
+    pub const ALLY: u8 = game_values::air_participants::ALLY;
+    pub const ENEMY: u8 = game_values::air_participants::ENEMY;
 }
 typed_codec!(AirCountryRelationRow, 66, |row| (row.country as u128) << 34 | (row.kind as u128) << 32 | row.ordinal as u128,
  |key| Self { country: (key >> 34) as u32, kind: ((key >> 32) & 3) as u8, ordinal: key as u32, ..Default::default() },
@@ -1034,9 +1034,10 @@ mod tests {
             supply_deficit_extra: Recorded::NotRecorded,
         };
         assert_eq!(legacy.supply_summary(), Recorded::Value(Some(legacy_summary)));
-        let mut legacy_wire = Vec::new();
-        let skipped = legacy.encode_recorded_fields(&mut legacy_wire).unwrap();
+        let skipped = legacy.not_recorded_fields();
         assert_eq!(skipped, 0b111100);
+        let mut legacy_wire = Vec::new();
+        legacy.visit_wire_masked(!skipped, &mut |_, field| field.encode(&mut legacy_wire)).unwrap();
         let mut decoder = Decoder::new(&legacy_wire);
         decoder.recorded_fields = 2;
         let decoded = AirGroundCrewRow::decode_fields(legacy.key(), &mut decoder).unwrap();

@@ -48,7 +48,7 @@ png = { workspace = true }
 pollster = { workspace = true }
 recorded-content.workspace = true
 recording = { package = "recording-query", path = "../recording-query" }
-playback-reader.workspace = true
+playback-frames.workspace = true
 replay-settings.workspace = true
 replay-recording.workspace = true
 replay-journal.workspace = true

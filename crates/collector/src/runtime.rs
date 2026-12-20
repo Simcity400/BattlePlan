@@ -18,8 +18,8 @@ use engine_executable::build::{PINNED_BUILD, hash_executable};
 use engine_native::cgame_state;
 use engine_native_memory::{memory::LiveMemory, read};
 use engine_native_intelligence::country_memory::SeedStatus;
-use replay_data::identity::IdentityCodec;
-use replay_data::{codec::Decoder, identity::SessionStart};
+use replay_data::codec::Decoder;
+use replay_recording::identity::{IdentityCodec, SessionStart};
 
 use crate::status_file::{write_status, write_status_bytes};
 use collector_capture::hourly_admission::{CaptureAdmission, HOURLY_ADMISSION};
@@ -2998,7 +2998,7 @@ fn decode_status_from(shared: Option<&Shared>) -> impl serde::Serialize + '_ {
         "event_windows": collector_observers::event_window_observer::status(),
         "land_combat_edges_withheld": EdgesWithheldStatus,
         "division_damage_withheld": DamageWithheldStatus,
-        "certificate_registries": collector_certificates::watch_registry::status(collector_divisions::army_stat_changes::registries()),
+        "certificate_registries": collector_hooks::watch_registry::status(collector_divisions::army_stat_changes::registries()),
     });
     #[cfg(feature = "order_membership_oracle")]
     let base = base.join(status!({

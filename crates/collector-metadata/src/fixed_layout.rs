@@ -1,6 +1,6 @@
 
 use crate::status::{self, DebugValue, DisplayValue};
-use engine_fixed_layout::fixed_layout::Report;
+use engine_native::fixed_layout::Report;
 use replay_data::rows::TABLE_COUNT;
 use replay_derive::{fixed_layout::FAMILIES, fixed_layout::Family};
 use replay_frame::{frame::TableInput, frame::TableView};
@@ -23,7 +23,7 @@ pub fn task_force_eta_guard(layout: Option<&Layout>) -> Result<(), &'static str>
 
 #[derive(Clone, Copy)]
 enum Refusal {
-    Failure(engine_fixed_layout::fixed_layout::Failure),
+    Failure(engine_native::fixed_layout::Failure),
     Unverified(&'static str),
 }
 impl fmt::Display for Refusal {
@@ -82,7 +82,7 @@ pub fn status(report: Option<&Report>) -> impl Serialize + '_ {
         "state": if report.is_verified() { "verified" } else { "refused" },
         "static_token_maximum": report.static_token_maximum,
         "modifier_keys_checked": report.modifiers.len(),
-        "static_tokens_checked": engine_fixed_layout::fixed_layout::TOKENS.len(),
+        "static_tokens_checked": engine_native::fixed_layout::TOKENS.len(),
         "layout_failures": status::sequence(report.failures().map(DisplayValue)),
         "refusals": status::sequence(FAMILIES.iter().copied().filter_map(move |family| {
             refusal(&Ok(*report), family).map(|reason| status::status!({
@@ -107,7 +107,7 @@ pub fn allocation_failure_exercise() -> io::Result<()> {
 mod tests {
     use super::*;
     use engine_executable::modifier_keys;
-    use engine_fixed_layout::{fixed_layout::GAP, fixed_layout::TOKENS};
+    use engine_native::fixed_layout::{GAP, TOKENS};
     use engine_executable::fixed_tokens::FixedToken;
     use replay_data::{rows::TableId, rows::TableRows};
     use replay_derive::fixed_layout::RESEARCH_IDLE;

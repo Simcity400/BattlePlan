@@ -21,6 +21,7 @@ recording-facts.workspace = true
 recording-identities.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
+replay-identity.workspace = true
 timeline.workspace = true
 views.workspace = true
 widget-data.workspace = true

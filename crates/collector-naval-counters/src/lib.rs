@@ -1,6 +1,6 @@
 
 #[cfg(test)]
-use collector_certificates::watch_registry;
+use collector_hooks::watch_registry;
 use collector_unit_inputs::supply_inputs;
 use collector_memory::read_accounting;
 use collector_memory::terminal as allocation;

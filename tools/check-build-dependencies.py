@@ -25,12 +25,13 @@ ROOT = Path(__file__).resolve().parents[1]
 OLD_DASHBOARD = {"dashboard-base", "dashboard-core", "dashboard-effects", "dashboard-text"}
 NEW_STACK = ("native-", "widget-", "scene-")
 NEW_STACK_CRATES = {"dataset", "views", "timeline"}
-LONGEST = 17
-DEPTH = {"app-shell": 17, "viewer": 13, "viewer-foundation": 7, "views": 5, "dataset": 4, "native-*": 10}
+LONGEST = 16
+PRODUCT_DEPTH = {"app-shell": 16, "viewer-app": 13, "recorder-app": 10, "collector": 10}
+DEPTH = {"viewer": 12, "viewer-foundation": 6, "views": 5, "dataset": 4, "native-*": 10}
 NATIVE_TEST_CLOSURE = {"native-*": 25, "native-air": 17}
 VISITORS = {"dashboard-text": 1, "replay-data": 1, "replay-frame": 4}
 VISITOR = re.compile(r"\bimpl\b[^{;]*\b(?:RowsVisit|RowsPairVisit)\b[^{;]*\bfor\b")
-ENGINE_LEAVES = {"engine-allocation", "engine-availability", "engine-build", "engine-executable", "engine-heap", "engine-reference-values"}
+ENGINE_LEAVES = {"engine-allocation", "engine-build", "engine-executable", "engine-heap", "engine-reference-values"}
 APP_SIDE = {"replay-derive", "dataset", "recorder-derive"}
 APP_SIDE_PREFIXES = ("dashboard", "viewer", "native-", "widget-", "app-", "recorder-derive-")
 
@@ -53,7 +54,7 @@ def path_to(graph, start, forbidden):
 def check(normal, all_targets):
     failures = []
     layers = {
-        "replay-data": {"replay-frame", "replay-derive", "replay"},
+        "replay-data": {"replay-frame", "replay-derive", "replay", "replay-identity", "game-base"},
         "replay-frame": {"replay-derive", "replay"},
         "replay-derive": {"replay"},
     }
@@ -104,7 +105,7 @@ def check(normal, all_targets):
         "engine-allocation", "engine-reference-values", "engine-heap", "engine-sites", "engine-tga"
     }
     for name in sorted(normal):
-        if name in {"game-base", "game-model", "replay-data"} or name.startswith("replay-rows"):
+        if name in {"game-base", "game-model", "game-values", "replay-data"} or name.startswith("replay-rows"):
             path = path_to(normal, name, readers)
             if path:
                 failures.append(" -> ".join(path) + ": row contracts must not compile native readers")
@@ -189,7 +190,7 @@ def ratchets(normal, all_targets, root):
             for reached in sorted(dependency for dependency in paths if dependency.startswith("dashboard")):
                 failures.append(" -> ".join(paths[reached]) + ": recording crates must not compile a dashboard")
     longest = depth(normal)
-    for pattern, recorded in DEPTH.items():
+    for pattern, recorded in (PRODUCT_DEPTH | DEPTH).items():
         for name in sorted(n for n in normal if n == pattern or (pattern.endswith("*") and n.startswith(pattern[:-1]))):
             found = longest(name)
             if found > recorded:
@@ -219,19 +220,27 @@ def ratchets(normal, all_targets, root):
     return failures, notes
 
 
-def affected(graph, changed):
+def dependents(graph):
     reverse = {name: set() for name in graph}
     for name, dependencies in graph.items():
         for dependency in dependencies:
             reverse[dependency].add(name)
-    pending = [changed]
-    seen = set()
-    while pending:
-        name = pending.pop()
-        if name not in seen:
-            seen.add(name)
-            pending.extend(reverse[name])
-    return sorted(seen)
+    return reverse
+
+
+def affected(graph, changed):
+    return sorted(dependencies(dependents(graph), [changed]))
+
+
+def rebuild_summary(graph, products):
+    reverse = dependents(graph)
+    reach = {name: dependencies(reverse, [name]) for name in sorted(graph)}
+    for product in [None, *products]:
+        scope = dependencies(graph, [product]) if product else set(graph)
+        counts = {name: len(reach[name] & scope) for name in reach if name in scope}
+        worst = max(counts.values())
+        names = ", ".join(name for name, count in counts.items() if count == worst)
+        yield f"{product or 'workspace'}: up to {worst} of {len(scope)} possible rebuilds from {names}"
 
 
 def dependencies(graph, roots):
@@ -337,6 +346,8 @@ def main():
     if failures:
         raise SystemExit("Compilation boundary violations:\n" + "\n".join(failures))
     print(f"PASS: {len(normal)} crates preserve compilation boundaries.")
+    for line in rebuild_summary(normal, PRODUCT_DEPTH):
+        print(line)
     if args.impact:
         if args.impact not in normal:
             parser.error(f"unknown workspace package: {args.impact}")

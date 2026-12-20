@@ -1,7 +1,7 @@
 use content_reader_layers::{ResolveOptions, ResolvedLayers};
 use content_reader_gui::flags::FlagSet;
 use content_reader_image::Rgba8Image;
-use replay_data::identity::Identity;
+use replay_identity::Identity;
 use std::io;
 use windows_sys::Win32::System::Threading::{
     GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,

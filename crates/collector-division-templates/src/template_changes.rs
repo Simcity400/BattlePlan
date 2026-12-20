@@ -1,4 +1,4 @@
-use collector_certificates::watch_registry::{Notification, WatchRegistry};
+use collector_hooks::watch_registry::{Notification, WatchRegistry};
 use collector_hooks::hook::Hook;
 use engine_executable::build::{BUILD_1_19_4_2, BUILD_1_19_5, BUILD_1_20_1};
 use engine_mutations::{

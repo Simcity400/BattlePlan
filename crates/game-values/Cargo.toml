@@ -1,5 +1,5 @@
 [package]
-name = "replay-rows-weather"
+name = "game-values"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,12 +10,6 @@ license.workspace = true
 doctest = false
 test = false
 bench = false
-
-[features]
-test-support = ["replay-data/test-support"]
-
-[dependencies]
-replay-data.workspace = true
 
 [lints]
 workspace = true

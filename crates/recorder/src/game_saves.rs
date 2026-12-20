@@ -55,7 +55,7 @@ impl<'a> SaveProbe<'a> {
         let clock = engine_allocation::advisory(|| cgame_state::read_clock(&self.memory, self.base))?;
         let campaign = std::str::from_utf8(clock.campaign_id.as_bytes())
             .ok()
-            .filter(|id| replay_data::identity::is_campaign_uuid(id.as_bytes()))?
+            .filter(|id| replay_data::witness::is_campaign_uuid(id.as_bytes()))?
             .to_owned();
         Some(Loaded { campaign, load: clock.play_session_started_at, hour: clock.hour })
     }

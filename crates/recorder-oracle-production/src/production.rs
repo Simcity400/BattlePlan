@@ -1409,7 +1409,7 @@ fn compare_efficiency(
         report,
         format!("{label}.efficiency"),
         actual.efficiency_raw,
-        game_base::production::efficiency_average(sum, count),
+        game_values::production::efficiency_average(sum, count),
     );
 }
 

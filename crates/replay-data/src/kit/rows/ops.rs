@@ -13,8 +13,6 @@ impl<
 }
 pub struct RowOps<R: 'static> {
     pub decode: fn(usize, &mut Decoder<'_>) -> io::Result<Vec<R>>,
-    pub from_wire:
-        for<'a> fn(&[u128], &mut dyn FnMut(usize, usize) -> io::Result<Field<'a>>) -> io::Result<Vec<R>>,
     pub from_wire_fields: for<'a> fn(
         &[u128],
         u64,
@@ -45,20 +43,15 @@ pub struct RowOps<R: 'static> {
     pub try_clone_validated: fn(&[R]) -> io::Result<Vec<R>>,
     pub recorded_bytes: fn(&[R]) -> io::Result<usize>,
     pub encode: fn(&[R], &mut Vec<u8>) -> io::Result<()>,
-    pub encode_row_fields: fn(&[R], usize, &mut Vec<u8>) -> io::Result<()>,
-    pub encode_row_recorded_fields: fn(&[R], usize, &mut Vec<u8>) -> io::Result<u64>,
     pub encode_changes:
         fn(&[R], &[R], &mut Vec<u8>, &mut Vec<u8>, Option<&mut ChangedRows>) -> io::Result<bool>,
     #[cfg(any(test, feature = "capture", feature = "test-support"))]
     pub encode_replacements: fn(&[R], &[R], &[usize], &mut Vec<u8>) -> io::Result<bool>,
     #[cfg(any(test, feature = "capture", feature = "test-support"))]
     pub install_replacements: fn(&mut [R], &mut [R], &[usize]),
-    pub apply_delta: fn(Vec<R>, &[DeltaRow], &[u128]) -> io::Result<Vec<R>>,
     pub apply_delta_validated: fn(Vec<R>, &[DeltaRow], &[u128]) -> io::Result<Vec<R>>,
-    pub apply_delta_shared: fn(&[R], &[DeltaRow], &[u128]) -> io::Result<Vec<R>>,
     pub apply_delta_shared_validated: fn(&[R], &[DeltaRow], &[u128]) -> io::Result<Vec<R>>,
     pub changes_since: fn(&[R], &[R]) -> io::Result<(Vec<R>, Vec<u128>)>,
-    pub rows_at: fn(&[R], &[u128]) -> io::Result<Vec<R>>,
     pub apply_changes: fn(Vec<R>, Vec<R>, &[u128]) -> io::Result<Vec<R>>,
     pub checkpoint_encode: fn(&[R], &mut Vec<u8>) -> io::Result<()>,
     pub checkpoint_decode: fn(&mut Decoder<'_>) -> io::Result<Vec<R>>,
@@ -78,7 +71,6 @@ impl<R: TableRow> RowOps<R> {
     pub const fn new() -> Self {
         Self {
             decode: decode_typed::<R>,
-            from_wire: rows_from_wire_typed::<R>,
             from_wire_fields: rows_from_wire_fields_typed::<R>,
             patch: patch_typed::<R>,
             range_fits: crate::kit::sliced::ranges::fits::<R>,
@@ -94,19 +86,14 @@ impl<R: TableRow> RowOps<R> {
             try_clone_validated: try_clone_validated::<R>,
             recorded_bytes: recorded_bytes::<R>,
             encode: encode_typed::<R>,
-            encode_row_fields: encode_row_fields::<R>,
-            encode_row_recorded_fields: encode_row_recorded_fields::<R>,
             encode_changes: encode_changes_typed::<R>,
             #[cfg(any(test, feature = "capture", feature = "test-support"))]
             encode_replacements: encode_replacements_typed::<R>,
             #[cfg(any(test, feature = "capture", feature = "test-support"))]
             install_replacements: install_replacements::<R>,
-            apply_delta: apply_typed::<R>,
             apply_delta_validated: apply_typed_validated::<R>,
-            apply_delta_shared: apply_typed_shared::<R>,
             apply_delta_shared_validated: apply_typed_shared_validated::<R>,
             changes_since: changes_typed::<R>,
-            rows_at: rows_at_typed::<R>,
             apply_changes: apply_changes_typed::<R>,
             checkpoint_encode: crate::kit::checkpoint::rows::encode_rows::<R>,
             checkpoint_decode: crate::kit::checkpoint::rows::decode_rows::<R>,
@@ -197,22 +184,6 @@ fn recorded_bytes<R: RowCodec>(rows: &[R]) -> io::Result<usize> {
         previous = row.key();
     }
     Ok(bytes)
-}
-
-fn encode_row_fields<R: RowCodec>(rows: &[R], index: usize, output: &mut Vec<u8>) -> io::Result<()> {
-    rows.get(index)
-        .ok_or_else(|| invalid("row index out of range"))?
-        .encode_fields(output)
-}
-
-fn encode_row_recorded_fields<R: RowCodec>(
-    rows: &[R],
-    index: usize,
-    output: &mut Vec<u8>,
-) -> io::Result<u64> {
-    rows.get(index)
-        .ok_or_else(|| invalid("row index out of range"))?
-        .encode_recorded_fields(output)
 }
 
 #[cfg(any(test, feature = "capture", feature = "test-support"))]
