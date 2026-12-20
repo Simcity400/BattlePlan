@@ -12,6 +12,7 @@ test = false
 bench = false
 
 [features]
+fact-writer = ["content-reader-layers/recording"]
 keep-journal = ["replay-journal/keep-journal"]
 memory-labels = ["replay-journal/memory-labels"]
 multiplied = ["replay-journal/multiplied"]
@@ -38,7 +39,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 content-reader-key-names.workspace = true
-content-reader-layers = { workspace = true, features = ["recording"] }
+content-reader-layers.workspace = true
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
 content-reader-script.workspace = true
