@@ -67,6 +67,21 @@ impl FlagContent {
         })
     }
 
+    pub fn installed(game_dir: std::path::PathBuf, user_dir: std::path::PathBuf) -> io::Result<Self> {
+        let options = content_reader_layers::content::GatherOptions {
+            game_dir,
+            user_dir,
+            cache_dir: replay_settings::recorder_settings::cache_directory(),
+            dlc_order: None,
+        };
+        let content = content_reader_layers::content::gather_cancellable(&options, std::sync::Arc::default())?;
+        let defines = content_reader_defines::defines::read(&content.layers)?;
+        Ok(Self {
+            cell: FlagSet::Normal.cell(&defines)?,
+            layers: content.layers,
+        })
+    }
+
     pub fn find(&self, keys: &[String]) -> io::Result<Option<FlagImage>> {
         search(keys, |asset| match self.layers.read_uncovered(asset) {
             Ok(bytes) => Ok(content_reader_gui::flags::decode_checked(&bytes, self.cell).ok()),
