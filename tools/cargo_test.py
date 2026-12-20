@@ -476,14 +476,20 @@ class Routing(unittest.TestCase):
         self.assertEqual(update(b"fixed", both=True)[:2], [first.name, second.name])
         self.assertEqual(second.read_bytes(), b"fixed")
         pair = [first.name, second.name, "libapp_ui-1234-0.obj", "libapp_ui-1234-1.obj"]
-        self.assertEqual(update(b"one")[:4], pair)
-        self.assertEqual(update(b"second edit")[:4], pair)
+        self.assertEqual(link_release.prepare(inputs, folder)[:4], pair)
+        self.assertEqual(link_release.prepare(inputs, folder)[:2], inputs)
+        self.assertEqual(update(b"one")[:3], [first.name, second.name, str(sibling)])
+        self.assertEqual(update(b"second edit")[:3], [first.name, second.name, str(sibling)])
         sibling.write_bytes(archive.read_bytes())
         self.assertEqual(link_release.prepare(inputs, folder)[:4], pair)
         self.assertEqual((folder / pair[3]).read_bytes(), b"second edit")
+        self.assertEqual(update(b"back to the first")[:4], pair)
+        self.assertEqual(update(b"still the first")[:4], pair)
+        for _ in range(2):
+            self.assertEqual(link_release.prepare(inputs, folder)[:4], pair)
         update(b"both again", both=True)
-        self.assertEqual(link_release.prepare(inputs, folder)[:2], [first.name, second.name])
-        self.assertEqual(link_release.prepare(inputs, folder)[:2], inputs)
+        for _ in range(2):
+            self.assertEqual(link_release.prepare(inputs, folder)[:4], pair)
         self.assertEqual(update(b"another edit")[:2], [first.name, second.name])
         self.assertEqual(update(b"native", b"external.o")[0], str(archive))
 
