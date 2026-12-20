@@ -1,8 +1,8 @@
 pub use engine_native_parts::air_fuel_inputs_layout::*;
-pub use game_air::fuel::{
+pub use game_fuel::{ace_count_factor, province_forecast};
+pub use game_fuel_terms::{
     MAXIMUM_MISSIONS, ace_term, capacity_gate, current_term, maximum_term, modified_base, period_term,
 };
-pub use game_fuel::{ace_count_factor, province_forecast};
 
 use engine_native_memory::{
     Memory,
@@ -845,7 +845,7 @@ impl<'a, M: Memory> Reader<'a, M> {
 }
 
 pub fn region_average(sum: i64, count: u32) -> i64 {
-    game_air::fuel::region_average(sum, i64::from(count))
+    game_fuel_terms::region_average(sum, i64::from(count))
 }
 
 fn cached_scalar(memory: &impl Memory, base: usize, key: Rva, value: &mut Option<Value>) -> Value {

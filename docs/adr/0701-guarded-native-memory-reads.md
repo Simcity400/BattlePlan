@@ -12,7 +12,7 @@ Both collectors use the same [sampling schedule](../../crates/replay-data/src/ca
 
 A snapshot cannot certify events between samples. Each observer accounts for the intervals it witnessed and publishes missing observations using the shared table contract. Playback and the save comparison consume that evidence on either host. The [recording comparison](../../tools/compare_recordings.py) checks the data rows and their coverage separately so an extra marker for an unobserved source cannot look like an extra equipment loss.
 
-[Factory projection](../../crates/collector-output/src/country_factories.rs) · [Fuel calculations](../../crates/game-base/src/fuel_demand.rs) · [Score projection](../../crates/collector-air-records/src/game_score.rs) · [Refresh requests](../../crates/replay-capture-spool/src/refresh.rs) · [Linux capture](../../crates/recorder-linux/src/native.rs)
+[Factory projection](../../crates/collector-output/src/country_factories.rs) · [Fuel calculations](../../crates/game-fuel/src/lib.rs) · [Shared air fuel terms](../../crates/game-fuel-terms/src/lib.rs) · [Score projection](../../crates/collector-air-records/src/game_score.rs) · [Refresh requests](../../crates/replay-capture-spool/src/refresh.rs) · [Linux capture](../../crates/recorder-linux/src/native.rs)
 
 ## Observe events in the native Linux game
 

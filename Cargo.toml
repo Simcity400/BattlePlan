@@ -333,6 +333,7 @@ engine-native-memory = { path = "crates/engine-native-memory" }
 game-air = { path = "crates/game-air" }
 game-base = { path = "crates/game-base" }
 game-fuel = { path = "crates/game-fuel" }
+game-fuel-terms = { path = "crates/game-fuel-terms" }
 game-land = { path = "crates/game-land" }
 game-model = { path = "crates/game-model" }
 unheld = { path = "crates/unheld" }

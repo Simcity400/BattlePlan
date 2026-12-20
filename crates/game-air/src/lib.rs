@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 pub mod assignment;
 pub mod compose;
-pub mod fuel;
 
 pub const SCALE: i32 = 100_000;
 pub const BAD_BELOW: i32 = 40_000;

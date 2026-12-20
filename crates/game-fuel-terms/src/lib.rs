@@ -1,4 +1,4 @@
-const ONE: i64 = crate::SCALE as i64;
+use game_base::fixed5::SCALE as ONE;
 
 pub fn capacity_gate(planes: i32, divisor: i32, threshold: i64) -> bool {
     let denominator = i64::from(divisor).wrapping_mul(100_000);
