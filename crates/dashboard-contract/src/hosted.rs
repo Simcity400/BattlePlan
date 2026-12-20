@@ -252,6 +252,7 @@ pub trait PanelControls: Sync {
     fn column_resize_cursor(&self, panel: &dyn Any) -> bool;
     fn hovered_table_detail(&self, panel: &dyn Any) -> Option<(Arc<str>, Arc<str>, u64, Option<i32>)>;
     fn chart_stats(&self, panel: &dyn Any) -> Option<(usize, u64)>;
+    fn diagnostic(&self, panel: &dyn Any) -> Option<(&'static str, Arc<str>, i32)>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

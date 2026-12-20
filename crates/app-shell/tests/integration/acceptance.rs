@@ -3034,6 +3034,63 @@ fn diagnostics_shows_what_the_app_knows_and_copies_the_snapshot() {
 }
 
 #[test]
+fn construction_log_gaps_are_only_in_shown_and_copied_diagnostics() {
+    use app_shell::settings_page::{COPY_REPORT, SHOW_REPORT};
+    use app_state::layout::{Cell, OptionValue, Share};
+    use dashboard_base::test_fixtures::{CAMPAIGN, fixture_loads_with_files};
+    use replay_data::rows::{CountryFactoriesRow, RailwayConstructionRow, TableId, TableRows, sample_extended_table};
+    use replay_frame::frame::TableView;
+
+    app_shell::install();
+    let run = Run::new("project-diagnostics");
+    let recording = run.path("projects.battleplan");
+    let files = [("common/defines/zz_factories.lua", "NDefines = { NProduction = { BASE_FACTORY_SPEED = 3, POWERED_FACTORY_SPEED = 7 } }")];
+    fixture_loads_with_files(Path::new(&recording), CAMPAIGN, &[(0..25, 0)], &files, &|hour, frame| {
+        let factories = CountryFactoriesRow { country: 701, civilian_unavailable: 2, consumer_goods: 2, ..Default::default() };
+        frame.tables[TableId::CountryFactories.index()] = TableView::Complete(TableRows::CountryFactories(vec![factories])).into();
+        let table = TableId::CountryProductionModifiers;
+        let Some(TableRows::CountryProductionModifiers(mut rows)) = sample_extended_table(table, 0) else { unreachable!() };
+        rows.truncate(1);
+        rows[0].country = 701;
+        frame.tables[table.index()] = TableView::Complete(TableRows::CountryProductionModifiers(rows)).into();
+        for read in [table, TableId::RailwayConstruction] {
+            if replay_data::cadence::is_refresh(read, hour) {
+                frame.metrics.table_ns[read.index()] = 1;
+            }
+        }
+        let railway = RailwayConstructionRow { country: 701, id: 1, amount: 1, route: vec![1, 2], ..Default::default() };
+        frame.tables[TableId::RailwayConstruction.index()] = TableView::Complete(TableRows::RailwayConstruction(vec![railway])).into();
+    });
+    let mut ring = place_view("construction-spending", "ring", 1, Cell { x: Share::ZERO, y: 0, w: Share::new(1, 1), h: 10 });
+    ring.options.insert("country".into(), OptionValue::Country(Some("ZZA".into())));
+    pages_file(&run, &custom_page(vec![ring]));
+    let end = run.play(script([opened(&recording), vec![
+        seek(12), frames(2), json!("settle"), frames(2), json!("settle"), frames(2),
+        json!({ "snapshot": run.path("ring.json") }),
+        json!({ "press": app_shell::chrome::RECORDING_DETAILS }), frames(2), json!({ "snapshot": run.path("details.json") }),
+        json!({ "key": { "name": "Escape" } }), frames(2),
+        app(json!({ "Go": { "Settings": "About" } })), frames(2), json!("settle"), frames(2),
+        json!({ "press": SHOW_REPORT }), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path("shown.json") }),
+        json!({ "press": COPY_REPORT }), frames(2),
+    ]]), &[]);
+    let reason = "Construction projects are not known at this hour";
+    let shown = diagnostics_report(&run.snapshot("shown.json"));
+    let copied: Value = serde_json::from_str(end["copied"].as_str().unwrap()).unwrap();
+    assert_eq!(shown, copied);
+    let ring = run.snapshot("ring.json");
+    assert_eq!(widget(&ring, 1)["body"], "picture", "{}", widget(&ring, 1));
+    let record = &shown["recordings"][0];
+    assert_eq!(record["widgetDiagnostics"], json!([{
+        "branch": record["branch"], "dataset": "production.construction-log", "firstHour": 12, "reason": reason,
+    }]), "{shown:#} {}", widget(&ring, 1));
+    let details = run.snapshot("details.json");
+    assert!(find(&details, app_shell::chrome::RECORDED_WITH).is_some(), "{:?}", labels(&details));
+    for snapshot in [ring, details] {
+        assert!(!snapshot.to_string().contains(reason));
+    }
+}
+
+#[test]
 fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there() {
     app_shell::install();
     let run = Run::new("key-focus");
