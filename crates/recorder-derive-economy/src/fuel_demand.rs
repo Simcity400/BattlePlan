@@ -3,7 +3,7 @@ use recorder_derive_framework::{
     deployed::{invalid, row},
     framework::{Columns, Hour, Output, Read, Rows, Value, Watch, Writer, columns},
 };
-use game_base::fuel_demand::daily_required;
+use game_fuel::{daily_required, recorded::{native_rates, wing_rate}};
 use replay_columnar::leaf::Writer as Bytes;
 use replay_data::rows::{
     CountryFuelRow, FuelDemandHour, FuelDemandPartRow, FuelDemandRead, FuelDemandUnit, Recorded, TableId, assemble_demand_parts,
@@ -64,7 +64,7 @@ fn cells(pack: Result<FuelDemandRead, Vec<u8>>, text: &mut dyn FnMut(&[u8]) -> V
             return cells;
         }
     };
-    let rates = pack.native_rates();
+    let rates = native_rates(&pack);
     let rates = [rates[0], rates[2], rates[1]];
     let causes = [&pack.army_reason, &pack.air_reason, &pack.navy_reason];
     let mut known = [0_i128; 3];
@@ -81,7 +81,7 @@ fn cells(pack: Result<FuelDemandRead, Vec<u8>>, text: &mut dyn FnMut(&[u8]) -> V
     }
     for wing in pack.sites.iter().flat_map(|site| &site.wings) {
         if wing.reason.is_empty()
-            && let Ok(rate) = pack.wing_rate(wing)
+            && let Ok(rate) = wing_rate(&pack, wing)
         {
             add(1, daily_required(rate));
         }

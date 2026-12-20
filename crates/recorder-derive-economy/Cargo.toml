@@ -16,7 +16,7 @@ engine-executable.workspace = true
 recorder-derive-framework.workspace = true
 replay-columnar.workspace = true
 replay-data.workspace = true
-game-base.workspace = true
+game-fuel = { workspace = true, features = ["recorded"] }
 
 [lints]
 workspace = true

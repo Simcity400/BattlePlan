@@ -13,6 +13,7 @@ bench = false
 
 [dependencies]
 content-reader-parser.workspace = true
+game-fuel = { workspace = true, features = ["recorded"] }
 replay-data.workspace = true
 replay-frame.workspace = true
 content-reader-save.workspace = true

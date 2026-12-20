@@ -21,7 +21,7 @@ engine-native-memory.workspace = true
 engine-native-politics.workspace = true
 engine-native-air.workspace = true
 content-reader-key-names.workspace = true
-content-reader-layers.workspace = true
+content-reader-layers = { workspace = true, features = ["recording"] }
 content-reader-map.workspace = true
 content-reader-parser.workspace = true
 content-reader-politics.workspace = true
