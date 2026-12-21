@@ -112,6 +112,7 @@ struct Descriptor {
     target: Target,
     roster: bool,
     remove_player: bool,
+    hotjoin: bool,
     clock: Option<Clock>,
 }
 
@@ -137,7 +138,7 @@ struct Shift {
 }
 
 impl Descriptor {
-    fn captured(&self) -> bool {
+    fn needs_attribution(&self) -> bool {
         !matches!(
             self.category,
             Category::System | Category::Session | Category::Automatic
@@ -246,6 +247,18 @@ impl Live {
                     format!("player command ownership unsupported: {}", native.name),
                 ));
             }
+            let token = match native.token {
+                Token::Constant(value) => value,
+                Token::Word(offset) => {
+                    read(memory, base + offset as usize).ok_or(io::ErrorKind::InvalidData)?
+                }
+            };
+            let kind = Kind {
+                id,
+                token,
+                name: engine_allocation::string(&native.name)?,
+                category,
+            };
             kinds.push(Descriptor {
                 vtable: base + native.vtable as usize,
                 id,
@@ -253,23 +266,13 @@ impl Live {
                 target: native.target,
                 roster: classes::ROSTER.contains(&name),
                 remove_player: name == classes::REMOVE_PLAYER,
+                hotjoin: kind.is_hotjoin(),
                 clock: classes::CLOCK
                     .iter()
                     .find(|&&(class, ..)| class == name)
                     .map(|&(_, control, step)| Clock { control, step }),
             });
-            let token = match native.token {
-                Token::Constant(value) => value,
-                Token::Word(offset) => {
-                    read(memory, base + offset as usize).ok_or(io::ErrorKind::InvalidData)?
-                }
-            };
-            catalog.push(Kind {
-                id,
-                token,
-                name: engine_allocation::string(&native.name)?,
-                category,
-            });
+            catalog.push(kind);
         }
         if known.iter().any(|&(.., used)| !used) {
             return Err(io::Error::new(
@@ -844,7 +847,7 @@ impl Live {
         {
             let vtable = read::<u64>(memory, command).ok_or("command envelope unreadable")?;
             let vtable = usize::try_from(vtable).map_err(|_| "command vtable overflow")?;
-            if self.kind(vtable).is_none_or(Descriptor::captured) {
+            if self.kind(vtable).is_none_or(Descriptor::needs_attribution) {
                 return Err("command accepted before the game is in play");
             }
         }
@@ -895,7 +898,19 @@ impl Live {
                         clock: control,
                     });
                 }
-                if kind.is_none_or(Descriptor::captured) {
+                if let Some(marker) = kind.filter(|kind| kind.hotjoin) {
+                    self.publish(Entry {
+                        order,
+                        world: producer.world,
+                        qpc: time,
+                        player: header.player,
+                        sequence: header.sequence,
+                        kind: marker.id,
+                        hour: producer.hour,
+                        paused: producer.paused,
+                        ..Entry::default()
+                    })?;
+                } else if kind.is_none_or(Descriptor::needs_attribution) {
                     let roster_ready = match self.roster(memory, producer, order, time) {
                         Ok(()) => true,
                         Err(reason) => {
@@ -1954,6 +1969,7 @@ pub mod tests {
                 target: Target::Unknown,
                 roster: false,
                 remove_player: false,
+                hotjoin: false,
                 clock: None,
             });
         }
@@ -2098,7 +2114,7 @@ pub mod tests {
         use replay_recording::control::ControlRecord;
         use replay_capture_spool::spool::{Record, decode_record, encode_record};
         use replay_recording::branches::{BranchReason, BranchStart, Parentage};
-        if ordinal == 0 {
+        if ordinal == 0 && group.batch.kinds.is_empty() {
             group.batch.kinds = vec![Kind {
                 id: 1,
                 token: 1,
@@ -2141,6 +2157,46 @@ pub mod tests {
             panic!("command control changed record kind");
         };
         control
+    }
+
+    #[test]
+    fn accepted_hotjoin_commands_survive_the_spool_without_a_player_roster() {
+        let session_classes = classes::CATEGORIES.iter()
+            .find(|(category, _)| *category == Category::Session).unwrap().1;
+        for site in [1, 2] {
+            for (name, marker) in [
+                ("CPostHotJoinCommand", true),
+                ("CReadyAfterHotJoinCommand", true),
+                ("CSetCoopHotJoinOptions", false),
+                ("CReopenLobbyCommand", false),
+            ] {
+                assert!(session_classes.contains(&commands::class_hash(name)));
+                let (mut live, mut memory) = accepted_fixture(Some(Category::Session));
+                let kind = Kind { id: 1, token: 99, name: name.into(), category: Category::Session };
+                live.kinds[0].hotjoin = kind.is_hotjoin();
+                let mut envelope = [0; 36];
+                envelope[..8].copy_from_slice(&0x8000_u64.to_le_bytes());
+                envelope[12..16].copy_from_slice(&4_i32.to_le_bytes());
+                envelope[28..32].copy_from_slice(&73_u32.to_le_bytes());
+                memory.0.insert(0x7000, envelope.to_vec());
+                attempt_observe(&live, &memory, site, 7, 100).unwrap();
+                live.closed_qpc.store(110, Ordering::Relaxed);
+                let mut group = Drain::default().take_live(&live, true).unwrap().remove(0);
+                assert_eq!(group.batch.events.len(), usize::from(marker));
+                group.batch.kinds.push(kind);
+                let control = command_control(group, 0);
+                let report = replay_capture_spool::commands::analyze(&[command_session()], &[control], 1).unwrap();
+                assert_eq!((report.lost_observations, report.unattributed_commands), (0, 0));
+                assert!(report.players.is_empty() && report.clock.is_empty());
+                assert_eq!(report.hotjoin_commands.len(), usize::from(marker));
+                if marker {
+                    let event = &report.hotjoin_commands[0];
+                    assert_eq!(event.command, name);
+                    assert_eq!((event.world, event.hour, event.qpc, event.paused), (7, 10, 100, true));
+                    assert_eq!((event.player_key, event.sequence), (4, 73));
+                }
+            }
+        }
     }
 
     #[test]
@@ -2482,6 +2538,7 @@ pub mod tests {
                 target: Target::Unknown,
                 roster: false,
                 remove_player: false,
+                hotjoin: false,
                 clock: Some(Clock { control, step }),
             });
         }
