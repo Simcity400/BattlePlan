@@ -634,6 +634,56 @@ pub const HOLDER_TABLES: [Input; 2] = [
     Input { table: TableId::TagNames, columns: &["tag"], keyed: true },
 ];
 
+#[derive(Default)]
+pub struct CountryAliases {
+    seen: Option<(u64, bool)>,
+    by_slot: HashMap<u32, Vec<u32>>,
+    by_id: HashMap<u32, u32>,
+}
+
+impl CountryAliases {
+    pub fn update(&mut self, holding: &Holding, links: &In<'_>) -> bool {
+        let state = (holding.version(), links.complete());
+        if self.seen == Some(state) && links.quiet() && !links.moved {
+            return false;
+        }
+        self.seen = Some(state);
+        let mut by_id = HashMap::new();
+        if links.complete() {
+            let canonical = column(TableId::CountryLinks, "canonical_slot");
+            for (row, key) in links.rows() {
+                let id = key as u32;
+                if holding.slots_of_id(id).next().is_none()
+                    && let Some(slot) = links.number(canonical, row).and_then(|v| u32::try_from(v).ok())
+                    && holding.held(slot)
+                {
+                    by_id.insert(id, slot);
+                }
+            }
+        }
+        if by_id == self.by_id {
+            return false;
+        }
+        self.by_id = by_id;
+        self.by_slot.clear();
+        for (&id, &slot) in &self.by_id {
+            self.by_slot.entry(slot).or_default().push(id);
+        }
+        for ids in self.by_slot.values_mut() {
+            ids.sort_unstable();
+        }
+        true
+    }
+
+    pub fn ids_of_slot<'a>(&'a self, holding: &'a Holding, slot: u32) -> impl Iterator<Item = u32> + 'a {
+        holding.ids_of_slot(slot).chain(self.by_slot.get(&slot).into_iter().flatten().copied())
+    }
+
+    pub fn slots_of_id<'a>(&'a self, holding: &'a Holding, id: u32) -> impl Iterator<Item = u32> + 'a {
+        holding.slots_of_id(id).chain(self.by_id.get(&id).copied())
+    }
+}
+
 impl Holding {
     fn tag_str(&self, number: u32) -> &str {
         self.tags

@@ -1,10 +1,11 @@
 use dataset::log::Filter;
 use dataset::log_read::Page;
+use dataset::log_sift::Sift;
 use dataset::rows::reason;
 use views::common::COUNTRY;
-use views::log::LogProgram;
+use views::log::{LogProgram, Sort};
 use views::series::{HOLDERS, Labels};
-use views::{Beside, Family, Options, Program, Read, View};
+use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 use widget_data::model::{Cell, Paint, Valid};
 use widget_data::{Fixed, Format, NumberFormat, Text, TextValue, Value};
 use widget_models::table::{Status, StatusMark, TableBuilder, TableModel, TipLine, TipTone, Tone, Who};
@@ -18,6 +19,17 @@ use crate::battles_log::{
 pub const DETAIL: &str = "battle:naval";
 
 const READS: &[Read] = &[Read { dataset: &BATTLES_LOG, params: &[] }, HOLDERS];
+
+const TOTAL_IC: &str = "total_ic";
+const ORDER: OptionSpec = OptionSpec {
+    name: views::log::ORDER,
+    label: "Sort By",
+    kind: OptionKind::Choice { choices: &[(TOTAL_IC, "IC Lost"), (views::log::DATE, "Date")], default: TOTAL_IC },
+};
+const SORTS: &[Sort] = &[
+    Sort { choice: TOTAL_IC, shown: TOTAL_IC, stored: COL_ATTACKER_IC, descending: true, countries: false },
+    Sort { choice: views::log::DATE, shown: "date", stored: COL_DATE, descending: true, countries: false },
+];
 
 pub const EMPTY: &str = "No Naval Battles";
 pub const SIDES: [&str; 2] = ["Atk", "Def"];
@@ -37,6 +49,14 @@ const MISSING_CELL: &str = "The naval battles log holds no reading here";
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::country(&BATTLES_LOG, KEY_COUNTRY, options, COUNTRY.name)
+}
+
+fn sift(options: &Options, beside: &Beside<'_>) -> Sift {
+    let mut sift = views::log::searched(options, beside);
+    sift.order = views::log::ordered(SORTS, options, beside).map(|order| {
+        if order.column == COL_ATTACKER_IC as u8 { order.plus(COL_DEFENDER_IC as u8) } else { order }
+    });
+    sift
 }
 
 fn text(cell: &Cell) -> TextValue {
@@ -111,11 +131,14 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let date = t.date("date", "Date").id();
     let countries = t.flags("countries", "Attacker And Defender").led().id();
     let battle = t.text("battle", "Battle").id();
-    let ships_sunk = t.pair("ships_sunk", "Ships Sunk", Format::Integer, ("Atk", "Def")).tone(Tone::Negative).id();
-    let ic_lost = t.pair("ic_lost", "IC Lost", Format::Number(NumberFormat::new(1)), ("Atk", "Def")).tone(Tone::Negative).id();
-    let ships = t.pair("ships", "Ships", Format::Integer, ("Atk", "Def")).id();
-    let result = t.status("result", "Result").keep().widest(&[WON, LOST]).id();
+    let ic = Format::Number(NumberFormat::new(1));
+    let total_ic = t.figure(TOTAL_IC, "IC Lost", ic.clone()).tone(Tone::Negative).keep().id();
+    let ic_lost = t.pair("ic_lost", "IC Lost By Side", ic, SIDES.into()).tone(Tone::Negative).optional().id();
+    let ships_sunk = t.pair("ships_sunk", "Ships Sunk", Format::Integer, SIDES.into()).tone(Tone::Negative).id();
+    let ships = t.pair("ships", "Ships", Format::Integer, SIDES.into()).id();
+    let result = t.status("result", "Result").optional().widest(&[WON, LOST]).id();
     t.title(BATTLES_LOG.title);
+    views::log::stored(&mut t, SORTS, options);
 
     views::log::gaps(&mut t, page);
 
@@ -143,6 +166,7 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
 
         let atk_ic = value(&cells[COL_ATTACKER_IC]);
         let def_ic = value(&cells[COL_DEFENDER_IC]);
+        let lost = Value::sum([&atk_ic, &def_ic]).unwrap_or_else(|_| Value::NotRecorded(reason("The combined IC loss is too large to show")));
 
         let atk_ships = value(&cells[COL_ATTACKER_SHIPS]);
         let def_ships = value(&cells[COL_DEFENDER_SHIPS]);
@@ -154,6 +178,7 @@ pub fn battles_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .at(date, battle_hour)
             .flags(countries, flags)
             .text(battle, text(&cells[COL_BATTLE]))
+            .value(total_ic, lost)
             .pair(ships_sunk, atk_sunk, def_sunk, Vec::new())
             .pair(ic_lost, atk_ic, def_ic, Vec::new())
             .pair(ships, atk_ships, def_ships, Vec::new())
@@ -183,7 +208,7 @@ pub static NAVAL_BATTLES: View = View {
     label: "Log",
     family: Family::Table,
     reads: READS,
-    options: &[views::log::SEARCH, COUNTRY],
+    options: &[views::log::SEARCH, COUNTRY, ORDER, views::log::REVERSED],
     choose: None,
-    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_table, filter, sift: views::log::searched })),
+    program: Program::Stamped(views::Stamped::Log(LogProgram { project: battles_table, filter, sift })),
 };

@@ -36,7 +36,7 @@ land.losses-months Total, carry None, serves Hours
 land.service-record Log, carry None, serves Hours, display title place
 naval.battle-details Log, carry Concatenate, serves Hours, display place
 naval.battle-links Log, carry Concatenate, serves Hours
-naval.battles-log Log, carry Concatenate, serves Hours, display battle
+naval.battles-log Log, carry None, serves Hours, display battle
 naval.convoys Series, carry Local, serves Windows
 naval.losses Points, carry None, serves Hours
 naval.refit-history Points, carry None, serves Hours, display factory category category-key type from to
@@ -44,8 +44,8 @@ naval.sinkings-log Log, carry None, serves Hours, display ship class sea_zone ca
 naval.sunk-classes Total, carry None, serves Hours
 naval.supremacy Series, carry Local, serves Windows
 players.apm Total, carry Local, serves Hours, walked: Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them
-players.clock Total, carry Local, serves Hours, walked: The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it
-players.clock-changes Total, carry Local, serves Hours, walked: Pause and speed changes are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them
+players.clock Total, carry None, serves Hours, walked: The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it
+players.clock-changes Total, carry None, serves Hours, walked: Pause and speed changes are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them
 players.player-apm Total, carry Local, serves Hours, walked: Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them
 politics.active-ideas Spans, carry None, serves Hours, display category slot description
 politics.command-power Total, carry Local, serves Windows

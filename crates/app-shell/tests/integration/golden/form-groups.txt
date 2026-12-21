@@ -34,7 +34,7 @@ air.force-parts?measure=wings&ownership=effective version 65538
 air.force-parts?measure=wings&ownership=roster version 65538
   air.force-parts?measure=wings&ownership=roster#series
   air.force-parts?measure=wings&ownership=roster#series#gone (optional)
-air.losses?causes=&regions= version 65544, carried across a branch
+air.losses?causes=&regions= version 65545, carried across a branch
   air.losses?causes=&regions=
   air.losses?causes=&regions=#table
   air.losses?causes=&regions=#series
@@ -73,7 +73,7 @@ economy.market-ledger version 9, carried across a branch
 economy.resource-series version 2
   economy.resource-series
   economy.resource-series#gone (optional)
-economy.trade-totals version 65538, carried across a branch
+economy.trade-totals version 65539, carried across a branch
   economy.trade-totals
   economy.trade-totals#table
 intelligence.agency-upgrades version 65540, carried across a branch
@@ -218,7 +218,7 @@ naval.battle-links version 4
   naval.battle-links#children
   naval.battle-links#counts
   naval.battle-links#amended (optional)
-naval.battles-log version 4
+naval.battles-log version 5, carried across a branch
   naval.battles-log
   naval.battles-log#children
   naval.battles-log#counts
@@ -267,9 +267,9 @@ players.apm?axis=real&paused=counted version 65539
   players.apm?axis=real&paused=counted
 players.apm?axis=real&paused=left-out version 65539
   players.apm?axis=real&paused=left-out
-players.clock version 65540
+players.clock version 65541
   players.clock
-players.clock-changes version 65540
+players.clock-changes version 65542
   players.clock-changes
 players.player-apm?paused=counted version 65540
   players.player-apm?paused=counted
@@ -346,61 +346,61 @@ production.losses?source=combat-log version 65546, carried across a branch
 production.losses?source=destruction version 65546, carried across a branch
   production.losses?source=destruction
   production.losses?source=destruction#table
-production.produced-models version 65542, carried across a branch
+production.produced-models version 65543, carried across a branch
   production.produced-models
   production.produced-models#table
-production.produced-types?refits=with version 65542, carried across a branch
+production.produced-types?refits=with version 65543, carried across a branch
   production.produced-types?refits=with
   production.produced-types?refits=with#table
-production.produced-types?refits=without version 65542, carried across a branch
+production.produced-types?refits=without version 65543, carried across a branch
   production.produced-types?refits=without
   production.produced-types?refits=without#table
-production.produced?count=ic&measure=day&refits=with version 8, carried across a branch
+production.produced?count=ic&measure=day&refits=with version 9, carried across a branch
   production.produced?count=ic&measure=day&refits=with
   production.produced?count=ic&measure=day&refits=with#gone (optional)
-production.produced?count=ic&measure=day&refits=without version 8, carried across a branch
+production.produced?count=ic&measure=day&refits=without version 9, carried across a branch
   production.produced?count=ic&measure=day&refits=without
   production.produced?count=ic&measure=day&refits=without#gone (optional)
-production.produced?count=ic&measure=month&refits=with version 8, carried across a branch
+production.produced?count=ic&measure=month&refits=with version 9, carried across a branch
   production.produced?count=ic&measure=month&refits=with
   production.produced?count=ic&measure=month&refits=with#gone (optional)
-production.produced?count=ic&measure=month&refits=without version 8, carried across a branch
+production.produced?count=ic&measure=month&refits=without version 9, carried across a branch
   production.produced?count=ic&measure=month&refits=without
   production.produced?count=ic&measure=month&refits=without#gone (optional)
-production.produced?count=ic&measure=total&refits=with version 8, carried across a branch
+production.produced?count=ic&measure=total&refits=with version 9, carried across a branch
   production.produced?count=ic&measure=total&refits=with
   production.produced?count=ic&measure=total&refits=with#gone (optional)
-production.produced?count=ic&measure=total&refits=without version 8, carried across a branch
+production.produced?count=ic&measure=total&refits=without version 9, carried across a branch
   production.produced?count=ic&measure=total&refits=without
   production.produced?count=ic&measure=total&refits=without#gone (optional)
-production.produced?count=ic&measure=week&refits=with version 8, carried across a branch
+production.produced?count=ic&measure=week&refits=with version 9, carried across a branch
   production.produced?count=ic&measure=week&refits=with
   production.produced?count=ic&measure=week&refits=with#gone (optional)
-production.produced?count=ic&measure=week&refits=without version 8, carried across a branch
+production.produced?count=ic&measure=week&refits=without version 9, carried across a branch
   production.produced?count=ic&measure=week&refits=without
   production.produced?count=ic&measure=week&refits=without#gone (optional)
-production.produced?count=units&measure=day&refits=with version 8, carried across a branch
+production.produced?count=units&measure=day&refits=with version 9, carried across a branch
   production.produced?count=units&measure=day&refits=with
   production.produced?count=units&measure=day&refits=with#gone (optional)
-production.produced?count=units&measure=day&refits=without version 8, carried across a branch
+production.produced?count=units&measure=day&refits=without version 9, carried across a branch
   production.produced?count=units&measure=day&refits=without
   production.produced?count=units&measure=day&refits=without#gone (optional)
-production.produced?count=units&measure=month&refits=with version 8, carried across a branch
+production.produced?count=units&measure=month&refits=with version 9, carried across a branch
   production.produced?count=units&measure=month&refits=with
   production.produced?count=units&measure=month&refits=with#gone (optional)
-production.produced?count=units&measure=month&refits=without version 8, carried across a branch
+production.produced?count=units&measure=month&refits=without version 9, carried across a branch
   production.produced?count=units&measure=month&refits=without
   production.produced?count=units&measure=month&refits=without#gone (optional)
-production.produced?count=units&measure=total&refits=with version 8, carried across a branch
+production.produced?count=units&measure=total&refits=with version 9, carried across a branch
   production.produced?count=units&measure=total&refits=with
   production.produced?count=units&measure=total&refits=with#gone (optional)
-production.produced?count=units&measure=total&refits=without version 8, carried across a branch
+production.produced?count=units&measure=total&refits=without version 9, carried across a branch
   production.produced?count=units&measure=total&refits=without
   production.produced?count=units&measure=total&refits=without#gone (optional)
-production.produced?count=units&measure=week&refits=with version 8, carried across a branch
+production.produced?count=units&measure=week&refits=with version 9, carried across a branch
   production.produced?count=units&measure=week&refits=with
   production.produced?count=units&measure=week&refits=with#gone (optional)
-production.produced?count=units&measure=week&refits=without version 8, carried across a branch
+production.produced?count=units&measure=week&refits=without version 9, carried across a branch
   production.produced?count=units&measure=week&refits=without
   production.produced?count=units&measure=week&refits=without#gone (optional)
 production.repairs version 65539, carried across a branch
@@ -645,7 +645,7 @@ wars.occupiers version 2
   wars.occupiers#gone (optional)
 wars.participants version 2, carried across a branch
   wars.participants
-wars.scoreboard version 65542, carried across a branch
+wars.scoreboard version 65543, carried across a branch
   wars.scoreboard
   wars.scoreboard#table
 wars.territory-transfers version 65538, carried across a branch

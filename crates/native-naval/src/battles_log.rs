@@ -3,14 +3,14 @@ use std::sync::Arc;
 
 use dataset::definitions::Definitions;
 use dataset::fold::{self, Hour, In, Input, Seed};
-use dataset::handover::{self, Kept, i32_of, id_of, put_i32, put_id, put_u32, unit_of};
+use dataset::handover::{self, Kept, i32_of, id_of, put_i32, put_id, put_u32};
 use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::log::{Amendment, Birth, LogOut, Occurrence};
 use dataset::rows::reason;
 use dataset::stream::Dark;
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, Names, Shape, Stream, StreamDataset};
 use game_model::battle_link::NavalBattleKey;
-use replay_data::rows::{NavalResultObservationRow, TableId};
+use replay_data::rows::{NavalCombatAirHit, NavalCombatHit, NavalCombatSideDetails, NavalResultObservationRow, TableId};
 use widget_data::model::{Cell, Codec, CodecError, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Text, TextValue, Value};
 
@@ -54,7 +54,7 @@ const SUNK_FLAG: i64 = 0x20;
 
 pub static BATTLES_LOG: Descriptor = Descriptor {
     name: "naval.battles-log",
-    version: 4,
+    version: 5,
     title: "Naval battles",
     shape: Shape::Log,
     key: "One occurrence for every live naval combat incarnation or standalone naval battle result witnessed in the stretch, amended as losses and the final result arrive",
@@ -80,7 +80,7 @@ pub static BATTLES_LOG: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "An hour whose NavalBattles or NavalResults table is not complete is marked dark and placed as a gap; missing ancillary tables (NavalCombats, NavalCombatParticipants, NavalCombatShips, VariantStats, NavalResultObservations, NavalResultCountries, CountryLinks) withhold only the affected columns by name while keeping the battle; session gaps reset open battles and emit darkness",
+    missing: "An hour whose NavalBattles or NavalResults table is not complete is marked dark and placed as a gap; a reportless convoy engagement has zero losses only when complete hit records, result sources and surviving ships with unchanged convoy kills confirm it; other unconfirmed losses remain lower bounds; missing ancillary tables withhold only the affected columns; session gaps reset open battles and emit darkness",
 };
 
 const BATTLES_AT: usize = 0;
@@ -93,12 +93,16 @@ const OBSERVATIONS_AT: usize = 6;
 const RESULT_COUNTRIES_AT: usize = 7;
 const LINKS_AT: usize = 8;
 
-const INPUTS: [Input; 9] = [
+const SHIPS_AT: usize = 9;
+const SOURCES_AT: usize = 10;
+const DETAILS_AT: usize = 11;
+
+const INPUTS: [Input; 12] = [
     Input { table: TableId::NavalBattles, columns: &["first_hour", "attacker_sunk", "defender_sunk", "attacker_convoys_sunk", "defender_convoys_sunk"], keyed: false },
     Input { table: TableId::NavalResults, columns: &["province", "result_hour", "flag_a", "winning_side"], keyed: false },
     Input { table: TableId::NavalCombats, columns: &["province"], keyed: true },
     Input { table: TableId::NavalCombatParticipants, columns: &["ship", "owner", "state"], keyed: false },
-    Input { table: TableId::NavalCombatShips, columns: &["variant"], keyed: true },
+    Input { table: TableId::NavalCombatShips, columns: &["variant", "air_hits", "naval_hits"], keyed: true },
     Input { table: TableId::VariantStats, columns: &["values[9]"], keyed: true },
     Input {
         table: TableId::NavalResultObservations,
@@ -118,16 +122,19 @@ const INPUTS: [Input; 9] = [
         keyed: true,
     },
     Input { table: TableId::NavalResultCountries, columns: &["ordinal"], keyed: false },
-    Input { table: TableId::CountryLinks, columns: &["canonical_slot"], keyed: true },
+    fold::LINKS,
+    Input { table: TableId::Ships, columns: &["strength", "sunk_convoys"], keyed: true },
+    Input { table: TableId::NavalResultSources, columns: &["combat"], keyed: false },
+    Input { table: TableId::NavalCombatDetails, columns: &["sides"], keyed: true },
 ];
 
 pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &BATTLES_LOG,
     inputs: &INPUTS,
     kind: Kind::Log,
-    seed: Seed::RunStart,
+    seed: Seed::BranchStart,
     open,
-    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Concatenate, dataset::form::Served::Hours).display(&["battle"])),
+    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["battle"])),
 };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {
@@ -140,6 +147,7 @@ enum Status {
     AttackerWon,
     DefenderWon,
     Ended,
+    NoLoss,
 }
 
 impl Status {
@@ -148,7 +156,7 @@ impl Status {
             Status::Ongoing => STATUS_ONGOING,
             Status::AttackerWon => STATUS_ATTACKER_WON,
             Status::DefenderWon => STATUS_DEFENDER_WON,
-            Status::Ended => STATUS_ENDED,
+            Status::Ended | Status::NoLoss => STATUS_ENDED,
         }
     }
 }
@@ -168,6 +176,12 @@ struct Fields {
     part_owner: usize,
     part_state: usize,
     cship_variant: usize,
+    air_hits: usize,
+    naval_hits: usize,
+    sides: usize,
+    strength: usize,
+    sunk_convoys: usize,
+    source_combat: usize,
     vstat_ic: usize,
     obs_refusal: usize,
     obs_combat: usize,
@@ -201,6 +215,12 @@ impl Fields {
             part_owner: fold::column(TableId::NavalCombatParticipants, "owner"),
             part_state: fold::column(TableId::NavalCombatParticipants, "state"),
             cship_variant: fold::column(TableId::NavalCombatShips, "variant"),
+            air_hits: fold::column(TableId::NavalCombatShips, "air_hits"),
+            naval_hits: fold::column(TableId::NavalCombatShips, "naval_hits"),
+            sides: fold::column(TableId::NavalCombatDetails, "sides"),
+            strength: fold::column(TableId::Ships, "strength"),
+            sunk_convoys: fold::column(TableId::Ships, "sunk_convoys"),
+            source_combat: fold::column(TableId::NavalResultSources, "combat"),
             vstat_ic: fold::column(TableId::VariantStats, "values[9]"),
             obs_refusal: fold::column(TableId::NavalResultObservations, "refusal"),
             obs_combat: fold::column(TableId::NavalResultObservations, "combat"),
@@ -329,7 +349,7 @@ fn battle_digest(cells: &[Cell], named: &NameKey) -> [u8; 16] {
 
 impl BattleState {
     fn cells(&self, names: &Names, definitions: &Definitions) -> Vec<Cell> {
-        let lower_bound = self.result_id.is_none();
+        let lower_bound = self.result_id.is_none() && self.status != Status::NoLoss;
         vec![
             Cell::Int(i64::from(self.date)),
             battle_text(self.province, self.port_strike, names, definitions),
@@ -381,7 +401,94 @@ fn pair_of(r: &mut Reader<'_>) -> Result<[Option<u32>; 2], CodecError> {
     Ok([r.opt(u32_read)?, r.opt(u32_read)?])
 }
 
-fn put_unit(_: &(), _: &mut Writer) {}
+#[derive(Clone, PartialEq)]
+struct LiveRoster {
+    hour: i32,
+    ships: Vec<(u64, i64)>,
+    convoy_only: bool,
+}
+
+fn put_roster(roster: &LiveRoster, w: &mut Writer) {
+    put_i32(w, &roster.hour);
+    w.bool(roster.convoy_only);
+    w.list(&roster.ships, |w, (ship, sunk)| {
+        w.u64(*ship);
+        w.i64(*sunk);
+    });
+}
+
+fn roster_of(r: &mut Reader<'_>) -> Result<LiveRoster, CodecError> {
+    Ok(LiveRoster { hour: i32_of(r)?, convoy_only: r.bool()?, ships: r.list(|r| Ok((r.u64()?, r.i64()?)))? })
+}
+
+fn nonfatal(hit: &NavalCombatHit) -> bool {
+    hit.convoy == 1 && hit.last_hit == 0
+}
+
+impl Fields {
+    fn roster(&self, at: &Hour<'_>, combat: u64, parts: &[(u128, u32)]) -> LiveRoster {
+        let participants = at.input(PARTICIPANTS_AT);
+        let members = at.input(COMBAT_SHIPS_AT);
+        let ships = at.input(SHIPS_AT);
+        let details = at.input(DETAILS_AT);
+        let mut roster = LiveRoster { hour: at.hour, ships: Vec::new(), convoy_only: false };
+        let mut clear = members.complete();
+        let mut convoy = false;
+        for &(key, slot) in parts {
+            clear = clear && participants.number(self.part_state, slot).is_some_and(|v| v & SUNK_FLAG == 0)
+                && self.convoy_hits_only(&members, key) == Some(true);
+            let ship = participants.number(self.part_ship, slot);
+            if ship == Some(0) {
+                convoy = true;
+                continue;
+            }
+            let Some((ship, count)) = ship.and_then(|id| self.ship_counter(&ships, id as u64).map(|count| (id as u64, count))) else {
+                roster.ships.clear();
+                return roster;
+            };
+            roster.ships.push((ship, count));
+        }
+        roster.convoy_only = convoy && clear && details.complete() && self.air_attacks_clear(&details, combat) == Some(true);
+        roster
+    }
+
+    fn ship_counter(&self, ships: &In<'_>, ship: u64) -> Option<i64> {
+        if !ships.complete() {
+            return None;
+        }
+        let slot = ships.find(u128::from(ship))?;
+        if ships.number(self.strength, slot)? <= 0 {
+            return None;
+        }
+        ships.number(self.sunk_convoys, slot).filter(|count| *count >= 0)
+    }
+
+    fn convoy_hits_only(&self, members: &In<'_>, key: u128) -> Option<bool> {
+        let slot = members.find(key)?;
+        let air = members.opaque::<[Vec<NavalCombatAirHit>; 2]>(self.air_hits, slot)?.ok()?;
+        let hits = members.opaque::<Vec<NavalCombatHit>>(self.naval_hits, slot)?.ok()?;
+        Some(air.iter().all(Vec::is_empty) && hits.iter().all(nonfatal))
+    }
+
+    fn air_attacks_clear(&self, details: &In<'_>, combat: u64) -> Option<bool> {
+        let slot = details.find(u128::from(combat))?;
+        let sides = details.opaque::<[NavalCombatSideDetails; 2]>(self.sides, slot)?.ok()?;
+        Some(sides.iter().flat_map(|side| &side.planes).all(|plane| plane.naval_hits.iter().all(nonfatal)))
+    }
+}
+
+impl LiveRoster {
+    fn survived(&self, at: &Hour<'_>, fields: &Fields, combat: u64) -> bool {
+        if !self.convoy_only || self.hour.checked_add(1) != Some(at.hour) || self.ships.is_empty() {
+            return false;
+        }
+        let sources = at.input(SOURCES_AT);
+        let ships = at.input(SHIPS_AT);
+        sources.complete()
+            && sources.rows().iter().all(|&(row, _)| sources.number(fields.source_combat, row).is_some_and(|id| id as u64 != combat))
+            && self.ships.iter().all(|&(ship, sunk)| fields.ship_counter(&ships, ship) == Some(sunk))
+    }
+}
 
 fn put_battle(state: &BattleState, w: &mut Writer) {
     match state.key {
@@ -419,6 +526,7 @@ fn put_battle(state: &BattleState, w: &mut Writer) {
         Status::AttackerWon => 1,
         Status::DefenderWon => 2,
         Status::Ended => 3,
+        Status::NoLoss => 4,
     });
     w.opt(&state.result_id, |w, id| w.u64(*id));
     match &state.last_digest {
@@ -457,6 +565,7 @@ fn battle_of(r: &mut Reader<'_>) -> Result<BattleState, CodecError> {
         1 => Status::AttackerWon,
         2 => Status::DefenderWon,
         3 => Status::Ended,
+        4 => Status::NoLoss,
         tag => return Err(CodecError::BadTag(tag)),
     };
     let result_id = r.opt(|r| r.u64())?;
@@ -508,7 +617,7 @@ struct BattlesFold {
     live_ids: Kept<(u64, i32), u64>,
     result_ids: Kept<u64, u64>,
     battles: Kept<u64, BattleState>,
-    active_live: Kept<(u64, i32), ()>,
+    active_live: Kept<(u64, i32), LiveRoster>,
     told: handover::Scalars,
     keyed: Keyed,
 }
@@ -542,11 +651,23 @@ impl BattlesFold {
     }
 
     fn reset(&mut self) {
-        self.next_id = 0;
         self.live_ids.clear();
         self.result_ids.clear();
         self.battles.clear();
         self.active_live.clear();
+    }
+
+    fn resume(&mut self, key: (u64, i32), province: Option<u32>, roster: &LiveRoster) {
+        let Some(old) = self.active_live.iter().find_map(|(&old, previous)| {
+            (old.0 == key.0 && previous.hour.checked_add(1) == Some(roster.hour) && previous.ships == roster.ships).then_some(old)
+        }) else { return };
+        let Some(&id) = self.live_ids.get(&old) else { return };
+        let Some(state) = self.battles.get_mut(&id) else { return };
+        if state.status == Status::Ongoing && state.province == province {
+            self.active_live.remove(&old);
+            self.live_ids.insert(key, id);
+            state.key = NavalBattleKey::Live { combat: key.0, first_hour: key.1 };
+        }
     }
 
     fn resolve_slot(&self, links: &In<'_>, raw: u32) -> Result<u32, String> {
@@ -618,9 +739,6 @@ impl Stream for BattlesFold {
     fn hour(&mut self, at: &Hour<'_>) {
         self.keyed.clear();
         self.out.begin(at.hour);
-        if at.fresh {
-            self.reset();
-        }
         let battles_in = at.input(BATTLES_AT);
         let results_in = at.input(RESULTS_AT);
         if !battles_in.complete() || !results_in.complete() {
@@ -665,6 +783,18 @@ impl Stream for BattlesFold {
             let live_key = (combat, first_hour);
             current_live.insert(live_key);
 
+            let province = if combats_in.complete() {
+                combats_in.find(u128::from(combat)).and_then(|s| u32_of(&combats_in, self.fields.combat_province, s))
+            } else {
+                None
+            };
+            let parts = parts_by_combat.get(&combat).map_or(&[][..], Vec::as_slice);
+            let roster = self.fields.roster(at, combat, parts);
+            if at.fresh && first_hour == at.hour && province.is_some() && !roster.ships.is_empty() {
+                self.resume(live_key, province, &roster);
+            }
+            self.active_live.insert(live_key, roster);
+
             let id = match self.live_ids.get(&live_key).copied() {
                 Some(id) => id,
                 None => {
@@ -700,11 +830,6 @@ impl Stream for BattlesFold {
                 continue;
             }
 
-            let province = if combats_in.complete() {
-                combats_in.find(u128::from(combat)).and_then(|s| u32_of(&combats_in, self.fields.combat_province, s))
-            } else {
-                None
-            };
             let sunk = [
                 u32_of(&battles_in, self.fields.battle_atk_sunk, row_slot),
                 u32_of(&battles_in, self.fields.battle_def_sunk, row_slot),
@@ -813,15 +938,13 @@ impl Stream for BattlesFold {
                 && self.battles.get(&id).is_some_and(|state| state.status == Status::Ongoing && state.result_id.is_none())
                 && let Some(state) = self.battles.get_mut(&id)
             {
-                state.status = Status::Ended;
+                let confirmed = state.sunk == [Some(0); 2] && state.convoys_sunk == [Some(0); 2] && state.lost_members.is_empty()
+                    && combats_in.complete() && combats_in.find(u128::from(live_key.0)).is_none()
+                    && self.active_live.get(&live_key).is_some_and(|roster| roster.survived(at, &self.fields, live_key.0));
+                state.status = if confirmed { Status::NoLoss } else { Status::Ended };
                 touched_ids.insert(id);
             }
             self.active_live.remove(&live_key);
-        }
-        for live_key in current_live {
-            if !self.active_live.contains_key(&live_key) {
-                self.active_live.insert(live_key, ());
-            }
         }
 
         let mut rc_by_result: HashMap<u64, Vec<(u8, u32, u32)>> = HashMap::new();
@@ -840,6 +963,7 @@ impl Stream for BattlesFold {
 
         let mut result_rows = results_in.rows();
         result_rows.sort_unstable_by_key(|&(_, key)| key);
+        self.result_ids.retain(|id, _| result_rows.binary_search_by_key(&u128::from(*id), |&(_, key)| key).is_ok());
         for (r_slot, key) in result_rows {
             let result_id = key as u64;
             let Some(result_hour) = results_in.number(self.fields.res_hour, r_slot).and_then(|v| i32::try_from(v).ok()) else {
@@ -1013,7 +1137,7 @@ impl Stream for BattlesFold {
             && self.live_ids.export(LIVE_IDS, out, put_id)
             && self.result_ids.export(RESULT_IDS, out, put_id)
             && self.battles.export(BATTLES, out, put_battle)
-            && self.active_live.export(ACTIVE_LIVE, out, put_unit)
+            && self.active_live.export(ACTIVE_LIVE, out, put_roster)
     }
 
     fn import(&mut self, records: &[(u128, Vec<u8>)]) -> Result<(), String> {
@@ -1025,7 +1149,7 @@ impl Stream for BattlesFold {
         self.live_ids.import(LIVE_IDS, records, id_of)?;
         self.result_ids.import(RESULT_IDS, records, id_of)?;
         self.battles.import(BATTLES, records, battle_of)?;
-        self.active_live.import(ACTIVE_LIVE, records, unit_of)
+        self.active_live.import(ACTIVE_LIVE, records, roster_of)
     }
 
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
@@ -1034,7 +1158,7 @@ impl Stream for BattlesFold {
         let live_ids = self.live_ids.changed(LIVE_IDS, out, put_id);
         let result_ids = self.result_ids.changed(RESULT_IDS, out, put_id);
         let battles = self.battles.changed(BATTLES, out, put_battle);
-        let active_live = self.active_live.changed(ACTIVE_LIVE, out, put_unit);
+        let active_live = self.active_live.changed(ACTIVE_LIVE, out, put_roster);
         scalars && log && live_ids && result_ids && battles && active_live
     }
 

@@ -412,6 +412,7 @@ struct ChildSeedPlan {
     read: Hour,
     parent_through: Hour,
     load_hour_follows: bool,
+    verified: crate::rewind::Readings,
 }
 
 #[derive(Clone)]
@@ -668,7 +669,11 @@ struct HandoffPlan {
     remaining_children: HashMap<RunId, usize>,
 }
 
-fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
+fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir], buckets: &[BucketTask]) -> HandoffPlan {
+    let mut requested = crate::rewind::Readings::default();
+    for spec in buckets.iter().flat_map(|task| &task.forms) {
+        requested.include(crate::rewind::Readings::for_dataset(spec.registration.descriptor().name));
+    }
     let dirs_by_id: HashMap<RunId, &RunDir> = ordered_runs.iter().map(|dir| (dir.run, dir)).collect();
     let mut capture_hours: HashMap<RunId, BTreeMap<Hour, CaptureNeed>> = HashMap::new();
     let mut child_plans: HashMap<RunId, ChildSeedPlan> = HashMap::new();
@@ -678,6 +683,7 @@ fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
         let Some(&parent_dir) = dirs_by_id.get(&join.parent) else { continue };
         let read = (join.hour - 1).min(parent_dir.through);
         let load_hour_follows = recording::links::rereads(src, parent_dir, dir, join.hour);
+        let verified = requested.verified(src, parent_dir, dir, join.hour).unwrap_or_default();
         if read >= parent_dir.start.first {
             let need = capture_hours.entry(join.parent).or_default().entry(read).or_default();
             need.regular_uses += 1;
@@ -686,12 +692,12 @@ fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir]) -> HandoffPlan {
             }
             need.writer = true;
         }
-        if load_hour_follows {
+        if load_hour_follows || verified.any() {
             let need = capture_hours.entry(join.parent).or_default().entry(dir.start.first).or_default();
             need.load_uses += 1;
             need.load_writer = true;
         }
-        child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows });
+        child_plans.insert(dir.run, ChildSeedPlan { parent: join.parent, read, parent_through: parent_dir.through, load_hour_follows, verified });
         *remaining_children.entry(join.parent).or_default() += 1;
     }
     for pair in ordered_runs.windows(2) {
@@ -901,7 +907,7 @@ pub fn build_groups_to_cache(
         None
     };
     let handoff_template = if any_branch_carried {
-        plan_handoffs(src, &ordered_runs)
+        plan_handoffs(src, &ordered_runs, &buckets)
     } else {
         HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
     };
@@ -1080,7 +1086,7 @@ fn rebuild_into_writer<S: Sink + Send>(
         None
     };
     let handoff_template = if stale.any_branch_carried {
-        plan_handoffs(src, &ordered_runs)
+        plan_handoffs(src, &ordered_runs, &buckets)
     } else {
         HandoffPlan { capture_hours: HashMap::new(), child_plans: HashMap::new(), remaining_children: HashMap::new() }
     };
@@ -2573,11 +2579,11 @@ fn rebuild_bucket_run<'a>(
                         outcomes.insert(d, Err(format!("the earlier session began after hour {read}")));
                     } else if parent.checkpoints.get(&read).and_then(|map| map.get(&name)).is_none() {
                         outcomes.insert(d, Err(format!("the earlier session holds no carried state of {name}")));
-                    } else if plan.load_hour_follows && dataset.fold.takes_up_load_hour() {
+                    } else if dataset.fold.takes_up_load_hour() && (plan.load_hour_follows || plan.verified.covers(dataset.registration.descriptor().name)) {
                         match parent.checkpoints.get_mut(&first).and_then(|map| map.get_mut(&name)).map(|c| &mut c.fold) {
                             Some(FoldSnapshot::Ready(folds)) => {
                                 if let Some(mut at_fold) = folds.pop() {
-                                    at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                    at_fold.joined(dataset::fold::Seam { last: first, first, handed: first });
                                     dataset.fold = at_fold;
                                     outcomes.insert(d, Ok(()));
                                     taken_up.insert(d);
@@ -2596,7 +2602,7 @@ fn rebuild_bucket_run<'a>(
                                 if let Ok(load_records) = decompress_records(blob) {
                                     let mut at_fold = Folding::open(dataset.registration, &dataset.instance, facts);
                                     if at_fold.import(&load_records).is_ok() {
-                                        at_fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                                        at_fold.joined(dataset::fold::Seam { last: first, first, handed: first });
                                         dataset.fold = at_fold;
                                         outcomes.insert(d, Ok(()));
                                         taken_up.insert(d);
@@ -2624,7 +2630,7 @@ fn rebuild_bucket_run<'a>(
                     let mut scratch = Vec::new();
                     for (d, mut fold) in replay_first.into_iter().zip(extracted) {
                         back::settle_replayed(&mut fold, &mut scratch);
-                        fold.joined(dataset::fold::Seam { last: plan.parent_through, first, handed: first });
+                        fold.joined(dataset::fold::Seam { last: first, first, handed: first });
                         group[d].fold = fold;
                         outcomes.insert(d, Ok(()));
                         taken_up.insert(d);
