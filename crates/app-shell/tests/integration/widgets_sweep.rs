@@ -1053,7 +1053,7 @@ fn drilled_headers_keep_the_measure_readable_when_it_fits() {
 fn one_country_production_counts_new_units_and_separates_rework_costs() {
     use app_shell::catalogue;
     use app_state::layout::OptionValue;
-    use dataset::categories::{CATEGORY_KEY, Category};
+    use dataset::categories::{CATEGORY_ART, CATEGORY_KEY, Category};
     use game_model::production_detail::{DesignRow, PURPOSE_CONVERTED, PURPOSE_NEW, PURPOSE_REFIT, encode_design_rows};
     use widget_core::model::{Cell, Column, RowKey, Table};
     use widget_core::{Fixed, Text, TextValue, Value};
@@ -1068,25 +1068,32 @@ fn one_country_production_counts_new_units_and_separates_rework_costs() {
         table.push(RowKey::from(holder), row).unwrap();
     }
     let line = |purpose, units, cost: i64| DesignRow { purpose, units, spent: Some(cost * 100_000), ..DesignRow::default() };
-    let mut add = |key: &str, category: Category, lines: &[DesignRow]| {
+    let mut add = |key: &str, category: Category, archetype: &str, lines: &[DesignRow]| {
         let mut row = vec![Cell::Empty; schema.len()];
         row[table.column(CATEGORY_KEY.key).unwrap()] = named(category.token());
-        row[table.column("type-key").unwrap()] = named(category.token());
+        row[table.column(CATEGORY_ART.key).unwrap()] = Cell::Art(dataset::art::sprite("category", category.token()));
+        row[table.column("type-key").unwrap()] = named(archetype);
         row[table.column("type-name").unwrap()] = named(category.token());
         row[table.column(dataset::NAME.key).unwrap()] = named(key);
+        row[table.column(dataset::ART.key).unwrap()] = Cell::Art(dataset::art::sprite("design", "Design"));
         row[table.column("payload").unwrap()] = named(&encode_design_rows(lines));
         table.push(RowKey::from(key), row).unwrap();
     };
-    add("M/AAA#1/d:1", Category::Armor, &[line(PURPOSE_NEW, 4, 40), line(PURPOSE_CONVERTED, 2, 7)]);
-    add("M/AAA#1/d:2", Category::Armor, &[line(PURPOSE_NEW, 6, 60)]);
-    add("M/AAA#1/d:3", Category::Air, &[line(PURPOSE_NEW, 3, 15)]);
-    add("M/AAA#1/d:4", Category::ScreenShips, &[line(PURPOSE_NEW, 1, 100), line(PURPOSE_REFIT, 3, 20)]);
-    add("M/BBB#2/d:5", Category::Armor, &[line(PURPOSE_NEW, 500, 5000)]);
+    add("M/AAA#1/d:1", Category::Armor, "tank", &[line(PURPOSE_NEW, 4, 40), line(PURPOSE_CONVERTED, 2, 7)]);
+    add("M/AAA#1/d:2", Category::Armor, "tank", &[line(PURPOSE_NEW, 6, 60)]);
+    add("M/AAA#1/d:3", Category::Air, "wing", &[line(PURPOSE_NEW, 3, 15)]);
+    add("M/AAA#1/d:4", Category::ScreenShips, "hull", &[line(PURPOSE_NEW, 1, 100), line(PURPOSE_REFIT, 3, 20)]);
+    add("M/BBB#2/d:5", Category::Armor, "tank", &[line(PURPOSE_NEW, 500, 5000)]);
     let state = dataset::State::new(table);
-    for (kind, scope, expected, designs) in [
-        ("equipment-produced", Some("land"), [10, 107, 7], 2),
-        ("equipment-produced", Some("air"), [3, 15, 0], 1),
-        ("ships-produced", None, [1, 120, 20], 1),
+    let mut types = Table::new(vec![Column::new("type-key", "Type"), Column::new(dataset::ART.key, "Art")]);
+    for (token, key) in ["wing", "tank", "hull"].into_iter().enumerate() {
+        types.push(RowKey::new(format!("t#{token}")), vec![named(key), Cell::Art(dataset::art::sprite(key, key))]).unwrap();
+    }
+    let sides = [views::Side::Read(dataset::State::new(types).into())];
+    for (kind, scope, expected, designs, archetype) in [
+        ("equipment-produced", Some("land"), [10, 107, 7], 2, "tank"),
+        ("equipment-produced", Some("air"), [3, 15, 0], 1, "wing"),
+        ("ships-produced", None, [1, 120, 20], 1, "hull"),
     ] {
         let view = view(kind);
         let views::Program::Stamped(views::Stamped::Table(project)) = view.program else { panic!("expected a production table") };
@@ -1095,8 +1102,18 @@ fn one_country_production_counts_new_units_and_separates_rework_costs() {
             options.insert("scope".into(), OptionValue::Choice(scope.into()));
         }
         let options = catalogue::options(view, &options).unwrap();
-        let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+        let beside = views::Beside::new(view.beside(), &sides);
+        let model = project(&options, &state, &state.population, &beside, 0).unwrap();
         assert_eq!(model.rows.len(), 1 + designs);
+        let col = model.column("type").unwrap();
+        let icon = |row| match model.rows.cell(row, col) {
+            widget_table::TableCell::Who(who) => who.art.as_ref(),
+            _ => panic!("expected an equipment row"),
+        };
+        assert_eq!(icon(0), Some(&dataset::art::sprite(archetype, archetype)));
+        assert_eq!(icon(1), Some(&dataset::art::sprite("design", "Design")));
+        let missing = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+        assert!(matches!(missing.rows.cell(0, col), widget_table::TableCell::Who(who) if who.art.is_none()));
         let actual = ["new", "spent", "rework"].map(|key| {
             let col = model.rows.columns().iter().position(|c| c.key.as_ref() == key).unwrap();
             model.rows.cell(0, col).value().unwrap().exact().unwrap()
