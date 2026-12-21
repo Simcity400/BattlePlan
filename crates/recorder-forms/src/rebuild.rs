@@ -672,7 +672,7 @@ struct HandoffPlan {
 fn plan_handoffs(src: &RecordingFile, ordered_runs: &[RunDir], buckets: &[BucketTask]) -> HandoffPlan {
     let mut requested = crate::rewind::Readings::default();
     for spec in buckets.iter().flat_map(|task| &task.forms) {
-        requested.include(crate::rewind::Readings::for_dataset(spec.registration.descriptor().name));
+        requested.request(spec.registration.descriptor().name);
     }
     let dirs_by_id: HashMap<RunId, &RunDir> = ordered_runs.iter().map(|dir| (dir.run, dir)).collect();
     let mut capture_hours: HashMap<RunId, BTreeMap<Hour, CaptureNeed>> = HashMap::new();

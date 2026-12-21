@@ -23,7 +23,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(SPENT);
 
 pub static CONSTRUCTION: Descriptor = Descriptor {
     name: "production.construction",
-    version: 8,
+    version: 9,
     title: "Construction spending",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), new buildings or repairs (TAG#slot/new, TAG#slot/repair) and the building type under each (TAG#slot/new/type)",

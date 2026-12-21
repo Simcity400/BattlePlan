@@ -129,7 +129,7 @@ pub const SHIP_TYPE_OPTION: OptionSpec = OptionSpec { name: "type", label: "Ship
 const LINES_OPTIONS_EQ: &[OptionSpec] = &[COUNT, CONVERSIONS, TYPE_OPTION, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
 const LINES_OPTIONS_SHIPS: &[OptionSpec] = &[SHIPS_COUNT, REFITS, SHIP_TYPE_OPTION, PERIOD, TOP, FOLLOW, COUNTRIES, LINES_CHART[0], LINES_CHART[1], LINES_CHART[2], LINES_CHART[3], LINES_CHART[4], LINES_CHART[5], LINES_CHART[6], LINES_CHART[7]];
 
-fn types_state<'s>(beside: &Beside<'s>) -> Option<&'s State> {
+pub(crate) fn types_state<'s>(beside: &Beside<'s>) -> Option<&'s State> {
     match beside.of(&TYPES) {
         Some(Side::Read(state)) if state.missing.is_none() => Some(state.as_ref()),
         _ => None,

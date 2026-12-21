@@ -71,16 +71,12 @@ struct Moment<'m> {
     chosen: Option<&'m TextValue>,
     targets: &'m [Who],
     seen: &'m [Who],
-    kind: Option<&'m TextValue>,
+    kind_in_title: bool,
 }
 
 impl Moment<'_> {
-    fn news(&self) -> bool {
-        !self.seen.is_empty()
-    }
-
-    fn war(&self) -> bool {
-        self.kind.is_some()
+    fn shared_news(&self) -> bool {
+        self.seen.len() > 1
     }
 
     fn title(&self) -> TextValue {
@@ -92,25 +88,41 @@ impl Moment<'_> {
         }
     }
 
-    fn title_flag(&self) -> Option<&Art> {
-        self.art().filter(|art| self.war() && art.is_flag())
+    fn secondary_flags(&self) -> &[Who] {
+        if self.kind_in_title && self.targets.is_empty() && self.art().is_some_and(Art::is_flag) {
+            return self.title.map_or(&[], std::slice::from_ref);
+        }
+        self.targets
     }
 
     fn art(&self) -> Option<&Art> {
         self.title.and_then(|w| w.art.as_ref())
     }
+
+    fn picture(&self) -> Option<&Art> {
+        self.art().filter(|art| !self.kind_in_title || !art.is_flag())
+    }
+
+    fn title_only(&self) -> bool {
+        self.kind_in_title && self.chosen.is_none()
+    }
 }
 
 fn moment(m: &TableModel, c: Cols, r: usize) -> Moment<'_> {
+    let seen = flags(m, r, c.seen);
+    let actor = match seen {
+        [recipient] => Some(recipient),
+        _ => who(m, r, c.actor),
+    };
     Moment {
         key: m.rows.key(r),
         hour: m.rows.info(r).hour.unwrap_or(m.hour),
         title: who(m, r, c.title),
-        actor: who(m, r, c.actor),
+        actor,
         chosen: text(m, r, c.chosen).filter(|t| t.text().is_some()),
         targets: flags(m, r, c.targets),
-        seen: flags(m, r, c.seen),
-        kind: text(m, r, c.kind).filter(|t| t.text().is_some()),
+        seen,
+        kind_in_title: text(m, r, c.kind).is_some_and(|t| t.text().is_some()),
     }
 }
 
@@ -159,21 +171,27 @@ fn title_lines(density: Density, cx: &Ctx<'_>) -> usize {
     if density == Density::Compact { 1 } else { cx.styles.card.title_max_lines_count as usize }
 }
 
-pub fn band_height(feed: Feed, width: f32, density: Density, cx: &Ctx<'_>) -> f32 {
+fn card_height(lines: usize, art_h: f32, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
+    let text = line_h(st.feed_title_font, cx) + lines.saturating_sub(1) as f32 * line_h(TypeRole::Label, cx);
+    (st.feed_row_pad_y + art_h.max(text) + st.feed_row_pad_y).round()
+}
+
+pub fn band_height(feed: Feed, width: f32, density: Density, cx: &Ctx<'_>) -> f32 {
     if feed == Feed::Day {
-        return st.row_height.get(density);
+        return cx.styles.table.row_height.get(density);
     }
     let (_, art) = art_size(density, width, cx);
-    let lines = title_lines(density, cx) as f32;
-    let text = line_h(st.feed_title_font, cx) + lines * line_h(TypeRole::Label, cx);
-    (st.feed_row_pad_y + art.max(text) + st.feed_row_pad_y).round()
+    card_height(title_lines(density, cx) + 1, art, cx)
 }
 
 pub fn heights(model: &TableModel, order: &Ordered, width: f32, density: Density, cx: &Ctx<'_>) -> Vec<f32> {
     let Some(feed) = of(model) else { return Vec::new() };
     let st = &cx.styles.table;
     let band = band_height(feed, width, density, cx);
+    let cols = Cols::of(model);
+    let date_lines = 1 + usize::from(size(width, cx) >= Size::Medium);
+    let title_band = card_height(title_lines(density, cx).max(date_lines), st.flag_h, cx);
     let row_h = st.row_height.get(density);
     let grouped = feed == Feed::Day && density != Density::Compact && width < st.feed_wide_min;
     let mut out = vec![row_h; order.lines.len()];
@@ -181,6 +199,10 @@ pub fn heights(model: &TableModel, order: &Ordered, width: f32, density: Density
         for i in span.start as usize..(span.end as usize).min(out.len()) {
             let l = &order.lines[i];
             out[i] = match l.kind {
+                LineKind::Row if feed == Feed::Cards => {
+                    let m = moment(model, cols, l.row as usize);
+                    if m.title_only() && m.picture().is_none() { title_band } else { band }
+                }
                 LineKind::Row if grouped && new_day(model, order, i, span.start as usize) => band + line_h(TypeRole::Label, cx) + st.subject_gap,
                 LineKind::Row => band,
                 LineKind::Gap(from, _) if crate::layout::is_marker(model, from) => cx.styles.table.marker_row_height,
@@ -206,11 +228,9 @@ impl Pen<'_, '_> {
         text
     }
 
-    fn text(&mut self, x: f32, top: f32, height: f32, text: ShapedText, ink: Color) -> f32 {
-        let w = text.width;
+    fn text(&mut self, x: f32, top: f32, height: f32, text: ShapedText, ink: Color) {
         let y = baseline(top, height, &text);
         self.marks.push((ROW, Mark::Text { origin: Point::new(x.round(), y), text, ink }));
-        w
     }
 
     fn art(&mut self, rect: Rect, art: Option<&Art>, name: &str, alone: bool) {
@@ -220,8 +240,7 @@ impl Pen<'_, '_> {
     }
 
     fn flag(&mut self, rect: Rect, w: &Who) {
-        let rect = Rect::from_size(rect.x0.round(), rect.y0.round(), rect.width(), rect.height());
-        self.art(rect, w.art.as_ref(), &words(&w.name), true);
+        self.art(widget_core::art::snapped(rect), w.art.as_ref(), &words(&w.name), true);
     }
 
     fn icon(&mut self, rect: Rect, icon: Icon, ink: Color) {
@@ -272,50 +291,60 @@ pub fn row_marks(model: &TableModel, order: &Ordered, (line, start, cued): (usiz
     }
 }
 
-fn target_cap(wide: bool, room: f32, cx: &Ctx<'_>) -> usize {
+fn arrow_width(cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    if !wide {
-        return (st.feed_target_narrow_count as usize).max(1);
-    }
-    let arrow = cx.text.width(crate::cells::ARROW, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
-    let fits = ((room - st.feed_part_gap - arrow + st.flags_gap) / (st.flag_w + st.flags_gap)).floor().max(0.0) as usize;
-    fits.min(st.feed_target_wide_count as usize).max(1)
+    st.flags_gap + st.feed_lead_chevron + st.flags_gap
 }
 
-fn targets_width(m: &Moment<'_>, cap: usize, cx: &Ctx<'_>) -> f32 {
+fn country_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, band: Rect, feed: Feed, size: Size) -> f32 {
+    let cx = pen.cx;
     let st = &cx.styles.table;
-    if m.targets.is_empty() {
-        return 0.0;
+    let flags = m.secondary_flags();
+    let y = band.y0 + f32::midpoint(band.height(), -st.flag_h);
+    let mut x = band.x0;
+    if m.actor.is_some() || flags.is_empty() {
+        lead_mark(pen, m, Rect::from_size(x, y, st.flag_w, st.flag_h));
+        x += st.flag_w;
     }
-    let shown = if m.targets.len() > cap { cap - 1 } else { m.targets.len() };
-    let arrow = cx.text.width(crate::cells::ARROW, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
-    let more = if m.targets.len() > cap { cx.text.width(&format!("+{}", m.targets.len() - shown), &cx.ty(TypeRole::Label)) } else { -st.flags_gap };
-    st.feed_part_gap + arrow + shown as f32 * (st.flag_w + st.flags_gap) + more
-}
-
-fn targets(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, top: f32, height: f32, cap: usize) {
-    let st = &pen.cx.styles.table;
-    if m.targets.is_empty() {
-        return;
+    if flags.is_empty() {
+        return x;
     }
-    let shown = if m.targets.len() > cap { cap - 1 } else { m.targets.len() };
-    let more = m.targets.len() - shown;
-    let arrow = pen.cx.shape(crate::cells::ARROW, TypeRole::Label, None);
-    let mut x = x + st.feed_part_gap;
-    x += pen.text(x, top, height, arrow, pen.cx.ink(st.tertiary_ink)) + st.feed_part_gap;
-    for w in &m.targets[..shown] {
-        pen.flag(Rect::from_size(x, top + f32::midpoint(height, -st.flag_h), st.flag_w, st.flag_h), w);
-        x += st.flag_w + st.flags_gap;
+    let arrow = if m.actor.is_some() { arrow_width(cx) } else { 0.0 };
+    let room = band.x1 - x - arrow;
+    let step = st.flag_w + st.flags_gap;
+    let cap = match feed {
+        Feed::Cards => 1,
+        Feed::Day if size == Size::Wide => {
+            let title = cx.text.width(&words(&m.title()), &cx.ty(st.name_font));
+            let fits = ((room - title + st.flags_gap) / step).floor().max(0.0) as usize;
+            fits.max(st.feed_target_narrow_count as usize).min(st.feed_target_wide_count as usize).max(1)
+        }
+        Feed::Day => (st.feed_target_narrow_count as usize).max(1),
+    };
+    let overflow = feed == Feed::Day && flags.len() > cap;
+    let shown = if overflow { cap - 1 } else { flags.len().min(cap) };
+    let more = overflow.then(|| cx.shape(&format!("+{}", flags.len() - shown), TypeRole::Label, None));
+    let needed = shown as f32 * step + more.as_ref().map_or(-st.flags_gap, |t| t.width);
+    if needed.round() > room.round() {
+        return x;
     }
-    if more > 0 {
-        let t = pen.cx.shape(&format!("+{more}"), TypeRole::Label, None);
-        pen.text(x, top, height, t, pen.cx.ink(st.tertiary_ink));
+    if arrow > 0.0 {
+        let rect = Rect::from_size(x, band.y0 + f32::midpoint(band.height(), -arrow), arrow, arrow);
+        pen.icon(rect.inset(f32::midpoint(st.flags_gap, 0.0)).round(), Icon::Arrow, cx.ink(st.tertiary_ink));
+        x += arrow;
     }
+    for (i, flag) in flags[..shown].iter().enumerate() {
+        pen.flag(Rect::from_size(x + i as f32 * step, y, st.flag_w, st.flag_h), flag);
+    }
+    if let Some(t) = more {
+        pen.text(x + shown as f32 * step, band.y0, band.height(), t, cx.ink(st.tertiary_ink));
+    }
+    x + needed
 }
 
 fn lead_mark(pen: &mut Pen<'_, '_>, m: &Moment<'_>, rect: Rect) {
     let st = &pen.cx.styles.table;
-    if m.news() {
+    if m.shared_news() {
         let s = st.flag_h;
         pen.icon(Rect::from_size((rect.x0 + f32::midpoint(rect.width(), -s)).round(), (rect.y0 + f32::midpoint(rect.height(), -s)).round(), s, s), Icon::Globe, pen.cx.ink(st.tertiary_ink));
     } else if let Some(actor) = m.actor {
@@ -326,16 +355,10 @@ fn lead_mark(pen: &mut Pen<'_, '_>, m: &Moment<'_>, rect: Rect) {
 fn title_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) {
     let st = &pen.cx.styles.table;
     let title = m.title();
-    let flag = m.title_flag().filter(|_| room >= st.flag_w + st.flag_gap);
-    let space = room - flag.map_or(0.0, |_| st.flag_w + st.flag_gap);
-    let t = pen.cx.fit_label(&words(&title), st.name_font, space.max(0.0));
+    let t = pen.cx.fit_label(&words(&title), st.name_font, room);
     let t = pen.said(widget_core::tooltip::Of::name(), words(&title), t);
     let ink = if title.text().is_some() { pen.cx.ink(st.primary_ink) } else { pen.cx.ink(st.missing_ink) };
-    let width = pen.text(x, top, height, t, ink);
-    if let Some(flag) = flag {
-        let rect = Rect::from_size(x + width + st.flag_gap, top + f32::midpoint(height, -st.flag_h), st.flag_w, st.flag_h);
-        pen.art(rect.round(), Some(flag), &flag.short, false);
-    }
+    pen.text(x, top, height, t, ink);
 }
 
 fn chosen_marks(pen: &mut Pen<'_, '_>, m: &Moment<'_>, x: f32, room: f32, top: f32, height: f32) {
@@ -365,8 +388,6 @@ fn day_row(m: &Moment<'_>, band: Rect, (date, cued, acts): (Option<bool>, bool, 
     if date.is_some() {
         x += day_w + st.feed_part_gap;
     }
-    lead_mark(pen, m, Rect::from_size(x, top + f32::midpoint(h, -st.flag_h), st.flag_w, st.flag_h));
-    x += st.flag_w + st.feed_part_gap;
     let mut right = band.x1;
     if cued {
         let (cue, ink) = widget_core::paint::drill_cue(cx);
@@ -383,27 +404,22 @@ fn day_row(m: &Moment<'_>, band: Rect, (date, cued, acts): (Option<bool>, bool, 
         pen.text(right, top, h, t, cx.ink(st.tertiary_ink));
         right -= st.feed_part_gap;
     }
-    if m.news() && size >= Size::Medium {
+    if m.shared_news() && size >= Size::Medium {
         let n = m.seen.len();
         let t = cx.shape(&countries(n), TypeRole::Label, None);
         right -= t.width;
         pen.text(right, top, h, t, cx.ink(st.tertiary_ink));
         right -= st.feed_part_gap;
     }
-    let cap = if m.war() { target_cap(size == Size::Wide, right - x - cx.text.width(&words(&m.title()), &cx.ty(st.name_font)), cx) } else { 0 };
-    let after = if m.war() { targets_width(m, cap, cx) } else { 0.0 };
-    right -= after;
-    let target_x = right;
     if size == Size::Wide && m.chosen.is_some() {
         let col = (band.width() * st.feed_chosen_ratio).round();
         let cx0 = right - col;
         chosen_marks(pen, m, cx0, col, top, h);
         right = cx0 - st.feed_part_gap;
     }
+    let flags = Rect::new(x, top, right - st.feed_part_gap, band.y1);
+    x = country_marks(pen, m, flags, Feed::Day, size) + st.feed_part_gap;
     title_marks(pen, m, x, (right - x).max(0.0), top, h);
-    if m.war() && target_x >= x {
-        targets(pen, m, target_x, top, h, cap);
-    }
 }
 
 fn countries(n: usize) -> String {
@@ -415,93 +431,76 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
     let st = &cx.styles.table;
     let width = band.width();
     let (aw, ah) = art_size(density, width, cx);
-    let top = band.y0 + st.feed_row_pad_y;
-    let art_box = Rect::from_size(band.x0, band.y0 + f32::midpoint(band.height(), -ah), aw, ah);
-    let mut flag_in_box = false;
-    match m.art().filter(|_| m.title_flag().is_none()) {
-        Some(art) => pen.art(art_box, Some(art), &words(&m.title()), false),
-        None if m.war() => {
-            let mut x = art_box.x0;
-            let y = art_box.y0 + f32::midpoint(ah, -st.flag_h);
-            if let Some(actor) = m.actor {
-                pen.flag(Rect::from_size(x, y, st.flag_w, st.flag_h), actor);
-            }
-            x += st.flag_w;
-            if let Some(target) = m.targets.first() {
-                let between = aw - st.flag_w - st.flag_w;
-                let s = st.feed_lead_chevron.min(between).max(0.0);
-                pen.icon(Rect::from_size((x + f32::midpoint(between, -s)).round(), (art_box.y0 + f32::midpoint(ah, -s)).round(), s, s), Icon::ChevronRight, cx.ink(st.tertiary_ink));
-                pen.flag(Rect::from_size(art_box.x1 - st.flag_w, y, st.flag_w, st.flag_h), target);
-            }
-        }
-        None if m.news() => lead_mark(pen, m, Rect::from_size(art_box.x0 + f32::midpoint(aw, -st.flag_w), art_box.y0 + f32::midpoint(ah, -st.flag_h), st.flag_w, st.flag_h)),
-        None => {
-            flag_in_box = true;
-            lead_mark(pen, m, Rect::from_size(art_box.x0 + f32::midpoint(aw, -st.flag_w), art_box.y0 + f32::midpoint(ah, -st.flag_h), st.flag_w, st.flag_h));
-        }
+    let pair_w = st.flag_w + arrow_width(cx) + st.flag_w;
+    let lead = Rect::from_size(band.x0, band.y0, aw.max(pair_w), band.height());
+    let picture = m.picture();
+    if let Some(art) = picture {
+        pen.art(lead.centred(aw, ah), Some(art), &words(&m.title()), false);
+    } else {
+        let w = if m.actor.is_some() && !m.secondary_flags().is_empty() { pair_w } else { st.flag_w };
+        country_marks(pen, m, lead.centred(w, band.height()), Feed::Cards, size(width, cx));
     }
-    let mut x = band.x0 + aw + cx.styles.card.gap;
+    let x = lead.x1 + cx.styles.card.gap;
     let title_lh = line_h(st.feed_title_font, cx);
     let label_lh = line_h(TypeRole::Label, cx);
     let mut right = band.x1;
-    let date = date_texts(m.hour, width, cx);
-    if let Some((day_said, hour_said)) = &date {
-        let day = cx.shape(day_said, TypeRole::Label, None);
-        let hour = cx.shape(hour_said, TypeRole::Label, None);
-        let hour = pen.said(widget_core::tooltip::Of::field(FACT_HOUR), hour_said.clone(), hour);
-        let day = pen.said(widget_core::tooltip::Of::field(FACT_DAY), day_said.clone(), day);
+    if let Some((day_said, hour_said)) = date_texts(m.hour, width, cx) {
+        let day = cx.shape(&day_said, TypeRole::Label, None);
+        let hour = cx.shape(&hour_said, TypeRole::Label, None);
+        let hour = pen.said(widget_core::tooltip::Of::field(FACT_HOUR), hour_said, hour);
+        let day = pen.said(widget_core::tooltip::Of::field(FACT_DAY), day_said, day);
         let date_width = day.width.max(hour.width);
+        let top = band.centred(date_width, title_lh + label_lh).y0;
         pen.text(right - date_width, top, title_lh, day, cx.ink(st.secondary_ink));
         pen.text(right - date_width, top + title_lh, label_lh, hour, cx.ink(st.tertiary_ink));
         right -= date_width + st.feed_part_gap;
-    }
-    if let Some(flag) = m.title_flag().filter(|_| right - x > st.flag_w + st.flag_gap) {
-        let rect = Rect::from_size(x, top + f32::midpoint(title_lh, -st.flag_h), st.flag_w, st.flag_h);
-        pen.art(rect.round(), Some(flag), &flag.short, false);
-        x += st.flag_w + st.flag_gap;
+    } else {
+        let day = cx.shape(&day_words(m.hour, false), TypeRole::Label, None);
+        if right - day.width - st.feed_part_gap > x {
+            right -= day.width;
+            pen.text(right, band.y0, band.height(), day, cx.ink(st.secondary_ink));
+            right -= st.feed_part_gap;
+        }
     }
     let room = (right - x).max(0.0);
-    let compact = density == Density::Compact;
     let title = m.title();
     let lines = cx.wrap_clamped(&words(&title), st.feed_title_font, room, title_lines(density, cx));
     if lines.last().is_some_and(|last| !last.truncated) {
         pen.said.shows(widget_core::tooltip::Of::name(), words(&title));
     }
-    let mut y = top;
-    let multiple = lines.len() > 1;
+    let show_country = !m.kind_in_title && (m.actor.is_some() || m.shared_news());
+    let show_choice = m.chosen.is_some() && room > st.feed_tick;
+    let inline_choice = show_country && show_choice && (density == Density::Compact || lines.len() > 1);
+    let detail_lines = usize::from(show_country) + usize::from(show_choice && !inline_choice);
+    let title_h = if lines.is_empty() { 0.0 } else { title_lh + (lines.len() - 1) as f32 * label_lh };
+    let mut y = band.centred(room, title_h + detail_lines as f32 * label_lh).y0;
     let ink = if title.text().is_some() { cx.ink(st.primary_ink) } else { cx.ink(st.missing_ink) };
     for (n, shaped) in lines.into_iter().enumerate() {
         let h = if n == 0 { title_lh } else { label_lh };
         pen.text(x, y, h, shaped, ink);
         y += h;
     }
+    if !show_country {
+        if show_choice {
+            chosen_marks(pen, m, x, room, y, label_lh);
+        }
+        return;
+    }
     let mut wx = x;
     let sub = &cx.styles.card;
-    let who = if m.news() {
+    let who = if m.shared_news() {
         let s = sub.sub_flag_h;
         pen.icon(Rect::from_size(wx.round(), (y + f32::midpoint(label_lh, -s)).round(), s, s), Icon::Globe, cx.ink(st.tertiary_ink));
         wx += s + sub.sub_flag_gap;
         countries(m.seen.len())
-    } else if let Some(kind) = m.kind {
-        words(kind)
     } else {
-        if let Some(actor) = m.actor.filter(|_| !flag_in_box) {
+        if let Some(actor) = m.actor.filter(|_| picture.is_some()) {
             pen.flag(Rect::from_size(wx, y + f32::midpoint(label_lh, -sub.sub_flag_h), sub.sub_flag_w, sub.sub_flag_h), actor);
             wx += sub.sub_flag_w + sub.sub_flag_gap;
         }
         m.actor.map_or_else(String::new, |a| words(&a.name))
     };
-    if date.is_none() {
-        let day = cx.shape(&day_words(m.hour, false), TypeRole::Label, None);
-        right -= day.width;
-        if right >= wx {
-            pen.text(right, y, label_lh, day, cx.ink(st.secondary_ink));
-        }
-        right -= st.feed_part_gap;
-    } else if multiple {
-        right = band.x1;
-    }
-    if m.chosen.is_some() && (compact || multiple) {
+    if inline_choice {
         let available = (right - wx).max(0.0);
         let needed = cx.text.width(&who, &cx.ty(TypeRole::Label)) + st.feed_part_gap;
         if available - needed >= st.feed_chosen_min_width {
@@ -517,8 +516,8 @@ fn card_row(m: &Moment<'_>, band: Rect, density: Density, pen: &mut Pen<'_, '_>)
         let wt = cx.fit_label(&who, TypeRole::Label, (right - wx).max(0.0));
         let wt = pen.said(widget_core::tooltip::Of::sub(), who, wt);
         pen.text(wx, y, label_lh, wt, cx.ink(st.tertiary_ink));
-        if !compact && !multiple {
-            chosen_marks(pen, m, x, (band.x1 - x).max(0.0), y + label_lh, label_lh);
+        if show_choice {
+            chosen_marks(pen, m, x, room, y + label_lh, label_lh);
         }
     }
 }
@@ -545,7 +544,7 @@ pub fn tooltip(model: &TableModel, target: &TableTarget, anchor: Rect, said: &wi
     let m = moment(model, columns, r);
     let title = m.title();
     let mut rows = Vec::new();
-    if m.news() {
+    if m.shared_news() {
         rows.push(TipRow::new("Seen By", TipValue::Text(countries(m.seen.len()))));
     }
     if let Some(answer) = m.chosen {

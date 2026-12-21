@@ -4,7 +4,7 @@ use std::sync::Arc;
 use dataset::log::{Filter, Occurrence};
 use dataset::log_read::Page;
 use dataset::rows::reason;
-use views::common::COUNTRIES;
+use views::common::{COUNTRIES, COUNTRY, FOLLOW};
 use views::log::LogProgram;
 use views::series::{Holding, LABELS, Labels};
 use views::table::kinds;
@@ -53,10 +53,13 @@ pub const KINDS: [(OptionSpec, &str); 19] = [
     (switch(kinds::GUARANTEED, "Guaranteed", true), "Guaranteed"),
 ];
 
+const ONE_COUNTRY: OptionSpec = switch("oneCountry", "Single Country", false);
 const OPTIONS: &[OptionSpec] = &[
     views::log::SEARCH,
-    COUNTRIES,
-    OptionSpec { label: "World News As", ..views::common::FOLLOW },
+    ONE_COUNTRY,
+    OptionSpec { kind: COUNTRY.kind.shown_when(views::When::on(ONE_COUNTRY.name)), ..COUNTRY },
+    OptionSpec { kind: COUNTRIES.kind.shown_when(views::When::off(ONE_COUNTRY.name)), ..COUNTRIES },
+    OptionSpec { label: "World News As", kind: FOLLOW.kind.shown_when(views::When::off(ONE_COUNTRY.name)), ..FOLLOW },
     KINDS[0].0,
     KINDS[1].0,
     KINDS[2].0,
@@ -93,7 +96,8 @@ const CHOSEN_OPTION: &str = "Chosen option";
 const OPTION_OFFERED: &str = "Option offered";
 
 fn filter(options: &Options) -> Option<Filter> {
-    views::log::countries(&FEED_LOG, "country", options, COUNTRIES.name)
+    views::log::country(&FEED_LOG, "country", options, COUNTRY.name)
+        .or_else(|| views::log::countries(&FEED_LOG, "country", options, COUNTRIES.name))
 }
 
 pub fn switch_of(kind: &str) -> Option<&'static OptionSpec> {
@@ -866,7 +870,7 @@ fn faction_flags(moments: &mut [Moment], beside: &Beside<'_>, labels: &Labels, h
 
 fn table(look: Feed, options: &Options, page: &Page, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let labels = Labels::of(beside);
-    let country = views::series::single_country_tag(options).or_else(|| options.country(views::common::FOLLOW.name));
+    let country = views::series::single_country_tag(options).or_else(|| options.country(FOLLOW.name));
     let mut moments = moments(page, perspective(&labels, country));
     moments.retain(|m| switch_of(m.kind).is_some_and(|spec| options.toggle(spec.name)));
     faction_flags(&mut moments, beside, &labels, hour);

@@ -535,7 +535,7 @@ pub fn modal(ctx: &egui::Context, kit: &Kit, app: &App, query: &str, chosen: Opt
         if shape.side {
             let side = Style { size: Size { width: length(c.catalogue_side_width), height: auto() }, padding: pad(c.catalogue_side_pad_x, c.catalogue_side_pad_y), flex_shrink: 0.0, ..column(1.0) };
             let radius = m.kit.tokens.radius.get(c.catalogue_radius);
-            let at = m.add(side, Kind::Shape { fill: Some(c.row_hover_band), line: None, radius, corners: Corners::ROUND_LEFT });
+            let at = m.add(side, Kind::Shape { fill: Some(ColourRole::GlassChromeFlat), line: None, radius, corners: Corners::ROUND_LEFT });
             m.inside(at, |m| {
                 m.add(Style { position: Position::Absolute, inset: taffy::Rect { left: auto(), right: length(0.0), top: length(0.0), bottom: length(0.0) }, size: Size { width: length(c.control_stroke), height: auto() }, ..Default::default() }, Kind::Rule);
                 search(m);
@@ -886,13 +886,12 @@ fn search_row(m: &mut Menu<'_>, id: Id, query: &str, fresh: bool, search_key: Op
 fn rail_row(m: &mut Menu<'_>, id: Id, icon: Icon, label: &str, count: usize, active: bool, faded: bool) -> egui::Response {
     let c = m.kit.c;
     let style = Style { size: Size { width: auto(), height: length(c.catalogue_rail_row_height) }, padding: pad(c.catalogue_rail_pad_x, 0.0), ..row(c.catalogue_rail_gap) };
-    let state = RowState { selected: active, availability: Availability::held_if(faded, ""), ..RowState::default() };
-    let (response, ()) = m.menu_row(id, &state, style, |m, _| {
-        let (role, ink) = if active { (TypeRole::BodyStrong, c.catalogue_mark_ink) } else { (TypeRole::Body, c.overlay_quiet_ink) };
-        m.icon(icon, c.catalogue_rail_icon_size, ink, faded);
-        m.label(label, role, ink, faded);
-        m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: count.to_string(), role: TypeRole::Label, ink: c.overlay_quiet_ink, lines: Lines::One, dim: faded });
+    let response = m.nav_row(id, active, Availability::held_if(faded, ""), style, |m| {
+        m.icon(icon, c.catalogue_rail_icon_size, if active { c.shell_ink } else { c.shell_quiet_ink }, faded);
+        m.label(label, if active { TypeRole::BodyStrong } else { TypeRole::Body }, c.shell_ink, faded);
+        m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: count.to_string(), role: TypeRole::Label, ink: c.shell_quiet_ink, lines: Lines::One, dim: faded });
     });
+    let response = m.reveal_label(response);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(WidgetType::Button, !faded, label);
         info.selected = active.then_some(true);

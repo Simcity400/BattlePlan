@@ -39,7 +39,7 @@ const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipme
 pub const IC: ColumnSpec = ColumnSpec::new(
     "ic",
     CellKind::Value,
-    "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. A design with no New Production in the recording (held from the start, captured or received) is priced at its own build cost, VariantStats.build_cost_ic as the branch first recorded it. Five decimals. A design with neither, and losses that name no design, are not recorded with the reason, and a part holding them is at least its priced IC",
+    "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. A design with no New Production in the recording (held from the start, captured or received) is priced at its own build cost, VariantStats.build_cost_ic as the branch first recorded it. Five decimals. Losses with no design or no available cost are unpriced, with the reason recorded. When a total includes unpriced losses, the priced IC is a lower bound unless a contributing average cost is partial. In that case the total is a partial estimate",
 )
 .label("IC")
 .decimals(5)
@@ -52,7 +52,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 10,
+    version: 14,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -73,13 +73,14 @@ const SHIPS: usize = EXTRA_DEFS + 3;
 const PRODUCTION: usize = EXTRA_DEFS + 4;
 const PRODUCTION_COVERAGE: usize = EXTRA_DEFS + 5;
 const BUILD_COSTS: usize = EXTRA_DEFS + 6;
+const CAMPAIGN: usize = EXTRA_DEFS + 7;
 
 const EXTRA_DEF_FIELDS: [&str; 2] = ["classifier_flags", "archetype_token"];
 const TOTAL_FIELDS: [&str; 2] = ["total", "incomplete_from"];
 const COVERAGE_FIELDS: [&str; 8] = ["land", "ungrouped", "drain", "unread", "counted_from", "withheld_from", "ended_from", "drain_state"];
 const SHIP_FIELDS: [&str; 4] = ["sink_hour", "variant", "count", "check"];
 
-const INPUTS: [Input; 21] = [
+const INPUTS: [Input; 22] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     designs::INPUTS[0],
@@ -101,6 +102,7 @@ const INPUTS: [Input; 21] = [
     design_costs::TOTALS,
     design_costs::COVERAGE,
     design_costs::STATS,
+    dataset::campaign::INPUT,
 ];
 
 pub static DATASET: Dataset = Dataset {
@@ -128,6 +130,8 @@ const IN_COMBAT: &str = "COMBAT_LOG_LOSS_REASON_COMBAT";
 const BY_ATTRITION: &str = "COMBAT_LOG_LOSS_REASON_ATTRITION";
 const DESTRUCTION_NOT_COUNTING: &str = "Equipment losses were not yet counted at this hour";
 const NO_DESTRUCTION_READ: &str = "Equipment losses were not recorded at this hour";
+pub(crate) const UNREAD_DESTRUCTION: &str = "~destruction-unread";
+pub(crate) const UNREAD_COMBAT_LOG: &str = "~combat-log-unread";
 const DOMAIN_UNKNOWN: &str = "Whether this lost equipment was land, air or naval is not known";
 const RETENTION_UNREAD: &str = "How long the game keeps its Combat Log is not known, so whether it deleted older entries is not known";
 const UNPLACED: &str = "Some equipment losses could not be placed on a country at this hour";
@@ -442,13 +446,18 @@ struct Dirty {
 
 struct Context {
     hour: i32,
-    destruction_withheld: bool,
     destruction_counting: bool,
     destruction_reason: Option<String>,
     combat_log_unread: Option<&'static str>,
     ships_unread: Option<&'static str>,
     convoys_unread: Option<&'static str>,
     lend_unread: Option<&'static str>,
+}
+
+impl Context {
+    fn counts_current(&self, cause: Cause) -> bool {
+        self.destruction_counting || !matches!(cause, Cause::Destruction(_))
+    }
 }
 
 #[derive(Default)]
@@ -556,7 +565,7 @@ fn tally(sunk: &mut BTreeMap<Pair, BTreeMap<Option<u32>, (i128, u32)>>, pair: Pa
 }
 
 fn put(tree: &mut Tree, leaves: &mut Vec<Leaf>, path: &[&Arc<Part>], lost: Value, ic: Value, price: Price, entry: Option<(Entry, Option<Arc<str>>)>) {
-    tree.add_priced_shared(path, &lost, Some(&ic));
+    tree.add_priced_shared(path, &lost, &ic);
     leaves.push(Leaf::new(path.iter().map(|part| part.code), lost, ic, price, entry));
 }
 
@@ -701,8 +710,8 @@ impl Losses {
             design_parts: HashMap::new(),
             design_part_memo: HashMap::new(),
             palette,
-            unread_combat_log_part: Arc::new(Part::named(901, "~combat-log-unread", "Unread Land Losses", None)),
-            unread_destruction_part: Arc::new(Part::named(900, "~destruction-unread", "Unread Destruction Losses", None)),
+            unread_combat_log_part: Arc::new(Part::named(901, UNREAD_COMBAT_LOG, "Unread Land Losses", None)),
+            unread_destruction_part: Arc::new(Part::named(900, UNREAD_DESTRUCTION, "Unread Destruction Losses", None)),
             ledgers: HashMap::new(),
             ledger_touched: HashSet::new(),
             pruned: false,
@@ -757,8 +766,9 @@ impl Losses {
         }
     }
 
-    fn loss_entries(&self, pair: Pair) -> Vec<Loss> {
-        let mut entries: Vec<Loss> = self.totals.get(&pair).map(|rows| rows.values().copied().collect()).unwrap_or_default();
+    fn loss_entries(&self, pair: Pair, ctx: &Context) -> Vec<Loss> {
+        let mut entries: Vec<Loss> = self.totals.get(&pair).into_iter().flat_map(|rows| rows.values())
+            .filter(|loss| ctx.counts_current(loss.cause)).copied().collect();
         if !self.loss_bank.carried() {
             return entries;
         }
@@ -910,6 +920,12 @@ impl Losses {
         }
     }
 
+    fn campaign_start(&self, at: &Hour<'_>) -> bool {
+        let mut start = dataset::campaign::Start::new(&self.definitions);
+        let _ = start.read(&at.input(CAMPAIGN));
+        start.hour() == Some(at.hour)
+    }
+
     fn ingest_coverage(&mut self, at: &Hour<'_>, dirty: &mut Dirty) {
         let cov = at.input(COVERAGE);
         if !cov.complete() || !(at.fresh || cov.whole || cov.moved || !cov.quiet()) {
@@ -936,6 +952,7 @@ impl Losses {
                 let drain_state = cov.number(f.cov_drain_state, slot_row).and_then(|v| u8::try_from(v).ok());
                 let partial = drain_state == Some(EquipmentLossCoverageRow::DRAIN_STATE_PARTIAL_INTERVAL);
                 let issue = match (drain_state, drain_text) {
+                    (_, Some(EQUIPMENT_DESTRUCTION_PARTIAL_REASON)) if partial && at.fresh && self.campaign_start(at) => None,
                     _ if partial && self.uncounted.paused_at_a_taken_up_load(at.hour) => self.uncounted.reason().map(Hole::Said),
                     _ if partial => {
                         if self.uncounted.missed(at.hour) {
@@ -1091,7 +1108,7 @@ impl Losses {
         }
     }
 
-    fn index_delta(&mut self, totals: &In<'_>, hour: i32, dirty: &mut Dirty, relost: &mut Vec<(u32, Entry, Option<i64>)>, added: &mut Vec<(Pair, Loss)>) {
+    fn index_delta(&mut self, totals: &In<'_>, ctx: &Context, dirty: &mut Dirty, relost: &mut Vec<(u32, Entry, Option<i64>)>, added: &mut Vec<(Pair, Loss)>) {
         for &(row, key) in totals.deleted() {
             let pair = pair_of_total(key);
             let variant = ((key >> 32) & 1 == 1).then_some(key as u32);
@@ -1116,11 +1133,14 @@ impl Losses {
             let was = self.totals.entry(pair).or_default().insert(row, now);
             let variant_id = variant_code(variant);
             self.loss_bank.hold((pair.0, pair.1, source_code, variant_id), [total.unwrap_or(0), i64::from(total.is_none())]);
+            if !ctx.counts_current(cause) {
+                continue;
+            }
             match was {
                 Some(was) if (was.source, was.variant, was.incomplete_from) == (now.source, now.variant, now.incomplete_from) => {
                     relost.push((pair.0, Entry { id: pair.1, source: source_code, variant: variant_id }, total));
                 }
-                None if incomplete_from.is_none_or(|from| from > hour) => {
+                None if incomplete_from.is_none_or(|from| from > ctx.hour) => {
                     let entry = Entry { id: pair.1, source: source_code, variant: variant_id };
                     match self.ledgers.get(&pair.0) {
                         Some(ledger) if ledger.entry(&entry).is_some() => {
@@ -1247,16 +1267,15 @@ impl Losses {
         });
         let destruction_reason = if destruction_withheld {
             issue.or_else(|| Some("Equipment losses were not recorded in this part of the recording".to_owned()))
-        } else if !destruction_counting {
-            issue.or_else(|| Some(if run.seen { DESTRUCTION_NOT_COUNTING } else { NO_DESTRUCTION_READ }.to_owned()))
-        } else {
+        } else if destruction_counting || (run.seen && self.uncounted.paused_at_a_taken_up_load(hour)) {
             issue
+        } else {
+            issue.or_else(|| Some(if run.seen { DESTRUCTION_NOT_COUNTING } else { NO_DESTRUCTION_READ }.to_owned()))
         };
         let unread = |bit: u8| (run.unread_mask & bit != 0).then_some("Equipment loss cause was not read at some hours");
         Context {
             hour,
-            destruction_withheld,
-            destruction_counting,
+            destruction_counting: destruction_counting && !destruction_withheld,
             destruction_reason,
             combat_log_unread: (self.mode == Mode::CombatLog).then(|| unread(EquipmentLossCoverageRow::UNREAD_COMBAT_LOG)).flatten(),
             ships_unread: unread(EquipmentLossCoverageRow::UNREAD_SHIPS),
@@ -1374,10 +1393,6 @@ impl Losses {
                 return false;
             }
             self.wakes.insert((from, slot));
-        }
-        let is_destruction = matches!(cause, Cause::Destruction(_));
-        if is_destruction && (!ctx.destruction_counting || ctx.destruction_withheld) {
-            return false;
         }
         if matches!(cause, Cause::CombatLog(_)) && self.retention.is_some() {
             return false;
@@ -1583,7 +1598,6 @@ impl Losses {
         let mut leaves = Vec::new();
         let mut inert = Vec::new();
         let mut has_placeholder = false;
-        let mut destruction_qualified = false;
         let mut combat_log_qualified = false;
 
         for &country_id in ids {
@@ -1633,7 +1647,7 @@ impl Losses {
                 has_placeholder = true;
             }
 
-            let entries = self.loss_entries(pair);
+            let entries = self.loss_entries(pair, ctx);
             let mut domain_unresolved_causes: BTreeSet<Cause> = BTreeSet::new();
             let mut emitted_convoys = false;
             let mut emitted_lend = false;
@@ -1643,11 +1657,6 @@ impl Losses {
                 }
                 variants.extend(variant);
                 let entry = Entry { id: country_id, source, variant: variant_code(variant) };
-                let is_destruction = matches!(cause, Cause::Destruction(_));
-                if is_destruction && (!ctx.destruction_counting || ctx.destruction_withheld) {
-                    inert.push(entry);
-                    continue;
-                }
                 if matches!(cause, Cause::CombatLog(_)) && self.retention.is_some() {
                     inert.push(entry);
                     continue;
@@ -1677,9 +1686,6 @@ impl Losses {
                 };
                 let leaf_issue = cause_issue.or_else(|| incomplete_from.filter(|&from| from <= ctx.hour).map(|_| "Some losses for this item were not recorded"));
                 let Some(val) = loss_value(total.map(i128::from), leaf_issue) else { continue };
-                if is_destruction && leaf_issue.is_some() {
-                    destruction_qualified = true;
-                }
                 if matches!(cause, Cause::CombatLog(_)) && leaf_issue.is_some() {
                     combat_log_qualified = true;
                 }
@@ -1714,7 +1720,6 @@ impl Losses {
             for cause in domain_unresolved_causes {
                 let part = self.cause_part(cause);
                 unread(&mut tree, &mut leaves, &[&part], DOMAIN_UNKNOWN);
-                destruction_qualified = true;
                 has_placeholder = true;
             }
             if !emitted_convoys
@@ -1743,9 +1748,7 @@ impl Losses {
             }
         }
 
-        if let Some(ref why) = ctx.destruction_reason
-            && !destruction_qualified
-        {
+        if let Some(ref why) = ctx.destruction_reason {
             let part = Arc::clone(&self.unread_destruction_part);
             unread(&mut tree, &mut leaves, &[&part], why);
             has_placeholder = true;
@@ -1950,7 +1953,7 @@ impl Fold for Losses {
             }
             let mut relost = Vec::new();
             let mut added = Vec::new();
-            self.index_delta(&totals, at.hour, &mut dirty, &mut relost, &mut added);
+            self.index_delta(&totals, &ctx, &mut dirty, &mut relost, &mut added);
             let stale = self.stale(&cost_changes.designs, relost, &mut dirty);
             if dirty.slots.is_empty() && stale.is_empty() && added.is_empty() {
                 return;

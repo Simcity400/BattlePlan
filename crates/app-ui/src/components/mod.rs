@@ -809,6 +809,10 @@ struct HoverSession {
 }
 
 pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool) -> Response {
+    on_hover_tooltip_in(response, kit, text, compact, None)
+}
+
+pub(crate) fn on_hover_tooltip_in(response: Response, kit: &Kit, text: &str, compact: bool, surface: Option<egui::Rect>) -> Response {
     let key = response.id.with("hover session");
     if !response.hovered() || response.ctx.pointer_hover_pos().is_none() {
         response.ctx.data_mut(|data| data.remove::<HoverSession>(key));
@@ -829,7 +833,7 @@ pub fn on_hover_tooltip(response: Response, kit: &Kit, text: &str, compact: bool
     });
     let opened = managed_map(&response.ctx).into_iter().any(|(_, state)| state.open && state.opener == Some(response.id));
     if ready && !opened && !text.is_empty() {
-        let surface = popover_surface(&response.ctx, response.layer_id);
+        let surface = surface.or_else(|| popover_surface(&response.ctx, response.layer_id));
         text_tooltip_in(&response.ctx, kit, response.id.with("hover tip"), text, response.rect, surface, compact);
     }
     response

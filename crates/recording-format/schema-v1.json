@@ -98,6 +98,16 @@
           "kind": "OptionalI32",
           "name": "multiplayer_random_count",
           "stored": "number"
+        },
+        {
+          "kind": "OptionalI32",
+          "name": "production_sample",
+          "stored": "number"
+        },
+        {
+          "kind": "OptionalI32",
+          "name": "construction_sample",
+          "stored": "number"
         }
       ],
       "id": 0,

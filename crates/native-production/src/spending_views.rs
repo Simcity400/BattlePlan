@@ -9,7 +9,7 @@ use views::{Beside, Choose, Family, OptionKind, OptionSpec, Options, Param, Popu
 use widget_models::breakdown::{BreakdownModel, Detail, DetailCell, DetailColumn, DetailRow, DetailTable, Form, PATH, Who};
 use widget_data::model::{Cell, Paint, RowKey, Valid};
 use widget_data::tooltip::Tone;
-use widget_data::{OptionHold, TextValue, Value};
+use widget_data::{Bound, OptionHold, TextValue, Value};
 
 use crate::civilian_use::{self, CIVILIAN_USE};
 use crate::construction::CONSTRUCTION;
@@ -343,12 +343,17 @@ fn cats_parts(cats: Cats, naval: bool, suffix: &str) -> Vec<Part> {
         .collect()
 }
 
-fn whole_of(parts: &[Part], read: &Parts) -> Value {
-    if read.whole.measured().is_none() {
-        return read.whole.clone();
-    }
+fn whole_of(parts: &[Part], source: Value) -> Value {
     let values: Vec<&Value> = parts.iter().map(|p| &p.value).collect();
-    sum(&values)
+    let recorded = sum(&values);
+    if !source.is_absent() {
+        return recorded;
+    }
+    match (&source, &recorded) {
+        (Value::NotRecorded(why), Value::Known(amount)) => Value::partial(amount.get(), why.clone(), Bound::AtLeast),
+        (Value::NotRecorded(_), Value::Partial { .. }) => recorded,
+        _ => source,
+    }
 }
 
 struct LineRow {
@@ -513,7 +518,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let mut cats = Cats::new();
     let mut open = BTreeSet::new();
     regroup(&first, &Source::of(state, &owner, false), &keep, Group::Converted, &mut open, &mut cats);
-    let mut whole = first.whole.clone();
+    let mut whole = first.whole;
     if scope == "all" {
         match beside.of(&SPENDING) {
             Some(Side::Read(s)) => {
@@ -521,7 +526,9 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
                 let air = breakdown::read(&FACTORY, options, s).unwrap_or_else(|why| Parts::unrecorded(first.format.clone(), &why.to_string()));
                 let air_owner = owner_of(s, &air);
                 regroup(&air, &Source::of(s, &air_owner, false), &keep, Group::Converted, &mut open, &mut cats);
-                whole = if whole.measured().is_some() { air.whole.clone() } else { whole };
+                if !whole.is_absent() {
+                    whole = air.whole;
+                }
             }
             Some(Side::Without(why)) => whole = Value::NotRecorded(reason(why)),
             None => {}
@@ -531,7 +538,7 @@ pub fn factory(form: Form, options: &Options, state: &State, beside: &Beside<'_>
     let mut details = Vec::new();
     let moves = if at_start(options, beside, &SPENDING, 0).is_some() { Moves { read: true, by_type: HashMap::new() } } else { conversion_moves(beside, &owner) };
     attach(&mut parts, "", false, &lines, &moves, &mut details);
-    let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), if whole.measured().is_some() { whole_of(&parts, &first) } else { whole });
+    let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, whole));
     out.parts = parts;
     out.details = details;
     out.holds = vec![hold(&COUNT_CONVERSIONS, crate::produced_view::NOTHING_CONVERTS, open)];
@@ -571,7 +578,7 @@ pub fn dockyard(form: Form, options: &Options, state: &State, beside: &Beside<'_
     let mut details = Vec::new();
     let moves = if at_start(options, beside, &SPENDING, 0).is_some() { Moves { read: true, by_type: HashMap::new() } } else { refit_moves(beside, &owner) };
     attach(&mut parts, "", true, &line_rows(beside, &owner), &moves, &mut details);
-    let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, &built));
+    let mut out = Parts::new(breakdown::decimals(options, &IC_DECIMALS), whole_of(&parts, built.whole));
     out.parts = parts;
     out.details = details;
     out.holds = vec![hold(&COUNT_REFITS, crate::produced_view::NOTHING_REFITS, open)];

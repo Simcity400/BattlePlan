@@ -126,7 +126,7 @@ impl Totals {
 
     pub fn publication(
         &self,
-        production_lines: &TableInput,
+        output: &TableInput,
     ) -> io::Result<Result<Vec<RocketProductionOutputRow>, &'static str>> {
         if let State::Withheld(reason) = self.state {
             return Ok(Err(reason));
@@ -134,7 +134,7 @@ impl Totals {
         if !self.complete {
             return Ok(Err("rocket events before this sample are still in the log"));
         }
-        if matches!(production_lines,
+        if matches!(output,
             TableInput::Sampled(TableView::Unavailable { reason })
                 if reason == replay_data::cadence::SKIPPED_REASON)
         {

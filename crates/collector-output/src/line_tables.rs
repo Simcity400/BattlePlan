@@ -86,7 +86,7 @@ impl Totals {
         tables[TableId::ProductionLineConversions.index()] = TableInput::Sampled(conversions);
         let rockets = match self
             .rocket
-            .publication(&tables[TableId::ProductionLines.index()])
+            .publication(&tables[TableId::ProductionLineOutput.index()])
         {
             Ok(Ok(rows)) => TableView::Complete(TableRows::RocketProductionOutput(rows)),
             Ok(Err(reason)) => unavailable(reason),
@@ -95,12 +95,16 @@ impl Totals {
         tables[TableId::RocketProductionOutput.index()] = TableInput::Sampled(rockets);
     }
 
+    pub fn current_sample(&self) -> Option<i32> {
+        self.shared.current_sample()
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn rocket_publication(
         &self,
-        production_lines: &TableInput,
+        output: &TableInput,
     ) -> io::Result<Result<Vec<replay_data::rows::RocketProductionOutputRow>, &'static str>> {
-        self.rocket.publication(production_lines)
+        self.rocket.publication(output)
     }
     pub fn receipt(&self, output: &TableInput) -> Receipt {
         self.shared.receipt(output)
@@ -173,22 +177,25 @@ impl Totals {
             State::Observing { since_hour, .. } => *since_hour,
             State::Withheld(reason) => return both(reason),
         };
+        if !self.shared.complete {
+            return both("production ticks before this hour's sample are still in the log");
+        }
         let census = match lines {
-            TableInput::Sampled(TableView::Complete(TableRows::ProductionLines(rows))) => rows,
+            TableInput::Sampled(TableView::Complete(TableRows::ProductionLines(rows))) => Some(rows.as_slice()),
             TableInput::SharedComplete(rows) => match &**rows {
-                TableRows::ProductionLines(rows) => rows,
+                TableRows::ProductionLines(rows) => Some(rows.as_slice()),
                 _ => return both("ProductionLines holds another table"),
             },
             TableInput::Sampled(TableView::Unavailable { reason })
                 if reason == replay_data::cadence::SKIPPED_REASON =>
             {
-                return both(replay_data::cadence::SKIPPED_REASON);
+                if !self.shared.needs_publication() {
+                    return both(replay_data::cadence::SKIPPED_REASON);
+                }
+                None
             }
             _ => return both("ProductionLines is incomplete at this hour"),
         };
-        if !self.shared.complete {
-            return both("production ticks before this hour's sample are still in the log");
-        }
         let (outputs, conversions) = match self.rows(hour, since_hour, census) {
             Ok(rows) => rows,
             Err(error) => (owned_vec(Err(error)), Vec::new()),
@@ -203,8 +210,10 @@ impl Totals {
         &mut self,
         hour: i32,
         since_hour: i32,
-        census: &[ProductionLineRow],
+        census: Option<&[ProductionLineRow]>,
     ) -> io::Result<(Vec<ProductionLineOutputRow>, Vec<ProductionLineConversionRow>)> {
+        let surveyed = census.is_some();
+        let census = census.unwrap_or_default();
         let live = |handle: u64| {
             census
                 .binary_search_by_key(&handle, |row| row.handle)
@@ -254,11 +263,9 @@ impl Totals {
         reserve_exact(&mut conversions, converting)?;
         let delivery_exact = !self.unknown_delivery;
         for (&handle, line) in &mut self.shared.lines {
-            line.ended = if live(handle) {
-                None
-            } else {
-                line.ended.or(Some(publication))
-            };
+            if surveyed {
+                line.ended = if live(handle) { None } else { line.ended.or(Some(publication)) };
+            }
             let observed_since_creation = baseline.observed_since_creation(handle, line.first_hour);
             conversions.extend(line.outputs.iter().enumerate().filter_map(|(ordinal, output)| {
                 let (state, source) = output.conversion?;
@@ -291,7 +298,7 @@ impl Totals {
         }
         rows.sort_unstable_by_key(|row| (row.line, row.ordinal));
         conversions.sort_unstable_by_key(|row| (row.line, row.ordinal));
-        self.shared.published(publication);
+        self.shared.published(publication, hour);
         Ok((rows, conversions))
     }
 }
@@ -675,10 +682,10 @@ mod tests {
                 entry(LINE_C, TANK, ORG, 1, 1),
             ],
         );
-        assert_eq!(
-            reason(assemble(&mut totals, 7, 120, &day, skipped())),
-            replay_data::cadence::SKIPPED_REASON
-        );
+        let between = rows(assemble(&mut totals, 7, 120, &day, skipped()));
+        assert_eq!(between.iter().map(|row| row.units).collect::<Vec<_>>(), [3, 0, 1]);
+        assert!(between.iter().all(|row| !row.ended));
+        assert_eq!(totals.current_sample(), Some(120));
         let next = frame(
             1,
             14,
@@ -816,6 +823,7 @@ mod tests {
                 reason(assemble(&mut totals, 7, 102, &broken, skipped())),
                 expected
             );
+            assert_eq!(totals.current_sample(), None);
             assert_eq!(
                 reason(assemble(
                     &mut totals,
@@ -885,11 +893,13 @@ mod tests {
             ],
         );
         assert_eq!(
-            reason(assemble(&mut totals, 7, 124, &short, census(&lines))),
+            reason(assemble(&mut totals, 7, 124, &short, skipped())),
             "production ticks before this hour's sample are still in the log"
         );
+        assert_eq!(totals.current_sample(), None);
         let rest = frame(1, 13, &[entry(LINE_A, TANK, ORG, 2, 2)]);
-        let published = rows(assemble(&mut totals, 7, 125, &rest, census(&lines)));
+        let published = rows(assemble(&mut totals, 7, 125, &rest, skipped()));
+        assert_eq!(totals.current_sample(), Some(125));
         assert_eq!(
             (published[0].units, published[0].mio_credit),
             (3, RetiredI64::default())

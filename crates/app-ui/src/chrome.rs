@@ -44,7 +44,7 @@ pub const EMPTY_FOLDER: &str = "No Recordings";
 pub use crate::popovers::NO_MATCHING_RECORDINGS;
 pub const READ_AGAIN: &str = "Read The Folder Again";
 pub const LIBRARY_UNREADABLE: &str = "Recordings Folder Unreadable";
-pub const HISTORY: &str = "Campaign History";
+pub const BRANCHES: &str = "Branches";
 pub const GOES_ON_FROM: &str = "Goes on from";
 pub const AS_RECORDED: &str = "As the recording decides";
 pub const NOT_OPENED: &str = "Recording Couldn’t Open";
@@ -509,13 +509,13 @@ impl Chrome {
             self.model = Some(model);
             return;
         }
-        let mut laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
+        let mut laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit, shown.text, &self.frame.scroll, rule);
         if current != self.frame.current_page {
             self.frame.current_page = current;
             if let Some(at) = current
                 && crate::frame::input::reveal_page(&mut self.frame, &laid, &self.kit.c, at)
             {
-                laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
+                laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit, shown.text, &self.frame.scroll, rule);
             }
         }
         self.frame.laid = Some(Arc::new(laid));
@@ -2007,7 +2007,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
     let notes: Vec<&Join> = branch.joins.iter().filter(|join| matches!(join.evidence, Evidence::Unconfirmed | Evidence::Unrecorded | Evidence::Chosen)).collect();
     let first = recording.branches.iter().map(|other| other.extent.first).min().unwrap_or(branch.extent.first);
     let last = recording.branches.iter().map(|other| other.extent.last).max().unwrap_or(branch.extent.last);
-    let config = kit_ui::PopoverConfig::new(id, anchor, HISTORY).align(kit_ui::PopoverAlign::Start).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
+    let config = kit_ui::PopoverConfig::new(id, anchor, BRANCHES).align(kit_ui::PopoverAlign::Start).padding(egui::Vec2::splat(c.widget_menu_pad)).opener(kit_ui::popover_opener(ctx, id));
     let branch_ids: Vec<egui::Id> = recording.branches.iter().map(|other| id.with(("branch", other.id))).collect();
     let fork = branch.fork.filter(|hour| (branch.extent.first..=branch.extent.last).contains(hour));
     let jump = id.with("jump to divergence");
@@ -2032,7 +2032,7 @@ pub(crate) fn history_popover(ctx: &egui::Context, kit: &Kit, app: &App, id: egu
             crate::menu::build::set_offset(ctx, list, (at as f32 * lines.0 - f32::midpoint(lines.1 - lines.0, 0.0)).max(0.0));
         }
         history_keys(ctx, list, &branch_ids, &choice_ids, lines);
-        m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) }, |m| m.group(HISTORY));
+        m.boxed(taffy::Style { padding: pad(m.kit.menu.pad_x, m.kit.menu.pad_y), ..column(c.menu_item_gap) }, |m| m.group(BRANCHES));
         m.list(list, recording.branches.len(), lines.0, lines.1, |m, at| {
             let other = &recording.branches[at];
             let current = other.id == branch.id;
@@ -2273,7 +2273,7 @@ pub fn recorded_with_rows(with: &crate::io::RecordedWith, limit: usize) -> Vec<W
     if !with.dlc.is_empty() {
         rows.push(row(DLC, with.dlc.len().to_string(), Some(with.dlc.join("\n"))));
     }
-    rows.push(row(HISTORIES, with.histories.to_string(), None));
+    rows.push(row(BRANCHES, with.histories.to_string(), None));
     rows
 }
 
@@ -2282,7 +2282,6 @@ pub const FORMAT: &str = "Format";
 pub const RECORDER: &str = "BattlePlan Recorder";
 pub const RECORDER_HOVER: &str = "The BattlePlan Recorder build that wrote this recording";
 pub const DLC: &str = "DLC";
-pub const HISTORIES: &str = "Histories";
 
 pub(crate) fn recording_details_body(m: &mut crate::menu::Menu<'_>, head: &DetailsHead<'_>, notices: &[Notice], reader: Option<&RecordingMeta>) {
     use crate::menu::build::{column, grow, pad, row};

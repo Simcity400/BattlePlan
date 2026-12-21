@@ -151,7 +151,7 @@ impl Ledger {
         if self.at_id.contains_key(&ids[depth]) {
             return false;
         }
-        let part_ic = tree::part_ic(self.unpriced, &ic);
+        let part_ic = tree::part_ic(self.unpriced, &lost, &ic);
         for (level, &id) in ids[..=depth].iter().enumerate() {
             if let Some(&node_at) = self.at_id.get(&id) {
                 let node = &self.nodes[node_at as usize];
@@ -171,7 +171,7 @@ impl Ledger {
                 let idx = node_at as usize;
                 let node = &mut self.nodes[idx];
                 node.sum.add(&lost);
-                node.ic.add(ic_val);
+                node.ic.add_ic(ic_val);
                 if self.marks[idx] != epoch {
                     self.marks[idx] = epoch;
                     touched.push(node_at);
@@ -181,7 +181,7 @@ impl Ledger {
                 let mut sum = Sum::default();
                 sum.add(&lost);
                 let mut ic_sum = Sum::default();
-                ic_sum.add(ic_val);
+                ic_sum.add_ic(ic_val);
                 if let Some(why) = &self.bound {
                     sum.at_least_if_measured(why);
                     ic_sum.at_least_unless_partial(why);

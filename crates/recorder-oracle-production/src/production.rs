@@ -80,9 +80,11 @@ pub fn compare(
     complete &= report.attempt("IndustrialOrganisationDetails", |report| {
         mios::compare(frame, &saved.production, links, tokens, report)
     });
-    complete &= report.attempt("producer ProductionLineOutput", |report| {
-        compare_line_output_countries(frame, &saved.production, links, report)
-    });
+    if daily_read(frame, TableId::ProductionLines) && daily_read(frame, TableId::ProductionLineOutput) {
+        complete &= report.attempt("producer ProductionLineOutput", |report| {
+            compare_line_output_countries(frame, &saved.production, links, report)
+        });
+    }
     report.limitation(
         "serialized country tags compare resolved country identity and cannot certify equivalent raw country-link aliases",
         "ProductionLines, ProductionLineOutput, AvailableEquipmentVariants, Stockpiles, DivisionEquipment, VariantDefinitions, ArmyUpgradeGroups, ArmyUpgradeRequests, ArmyUpgradeDeliveries, ArmyUpgradeProduced, ProductionLicenses, DeploymentConveyors, DeploymentLines, DeploymentManpower, IndustrialOrganisations",

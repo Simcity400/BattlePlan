@@ -135,6 +135,7 @@ impl TypeScale {
             TypeRole::ShellBrand => &mut self.shell_brand,
             TypeRole::ShellCampaign => &mut self.shell_campaign,
             TypeRole::ShellCaption => &mut self.shell_caption,
+            TypeRole::ShellSection => &mut self.shell_section,
             TypeRole::ShellNav => &mut self.shell_nav,
             TypeRole::ShellNavCurrent => &mut self.shell_nav_current,
             TypeRole::ShellNavChild => &mut self.shell_nav_child,

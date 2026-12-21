@@ -68,7 +68,7 @@ const COLUMNS: [ColumnSpec; 11] = {
 
 pub static POWER_SPENDING: Descriptor = Descriptor {
     name: "politics.power-spending",
-    version: 10,
+    version: 11,
     title: "Power spending",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), category (TAG#slot/category), the kind a category splits into where the recording's content definitions give one (TAG#slot/category/kind: a decision's category, an advisor's idea category) and item (TAG#slot/category/item, or TAG#slot/kind/item under a kind) for cumulative spending since the country's first covered hour in the branch",
@@ -2483,7 +2483,11 @@ impl Fold for PowerSpending {
         self.cov_ready = false;
         self.ordinal_meta.clear();
         self.uncounted.joined(seam);
-        if seam.missed() {
+        if seam.first <= seam.last && !seam.load_hour_taken_up() {
+            self.uncounted.missed(seam.first);
+            self.miss(Some(seam.first));
+            self.said_again();
+        } else if seam.missed() {
             for hour in seam.last.saturating_add(1)..seam.first {
                 self.uncounted.gap(hour);
             }

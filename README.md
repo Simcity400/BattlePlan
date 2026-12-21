@@ -49,10 +49,10 @@ You can continue the same recording the next time you load the campaign. If you 
 
 ## Watch a replay
 
-Choose **Open a replay…**, drop a `.battleplan` file into BattlePlan, or select a recording in **Archive**. HOI4 can be closed. On your next visit BattlePlan resumes the last campaign, history and hour unless you open another file.
+Choose **Open a replay…**, drop a `.battleplan` file into BattlePlan, or select a recording in **Archive**. HOI4 can be closed. On your next visit BattlePlan resumes the last campaign, branch and hour unless you open another file.
 
 - Use the playback controls to pause, change speed or jump to a recorded hour.
-- On campaigns with multiple histories, select **Main History** or the current history in the top bar to switch branches.
+- To switch branches, select **Main Branches** or the current branch name in the top bar.
 - Add and rearrange widgets to compare military, economic and political data.
 
 To share a replay, open the recordings menu in BattlePlan Recorder, choose **Show in folder** and send the `.battleplan` file. The file keeps the recorded game state and may include data from unpublished mods. The other person needs the matching game files, DLC and mods for the original artwork. Missing artwork shows as placeholders.
