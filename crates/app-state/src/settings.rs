@@ -716,7 +716,6 @@ pub const TEXT_SIZE: Range = 12.0..=20.0;
 pub const INTERFACE_SCALE: Range = 50.0..=300.0;
 pub const UNSCALED: u16 = 100;
 pub const DEFAULT_INTERFACE_SCALE: u16 = UNSCALED;
-// At 100% the desktop uses the density previously selected with 90%.
 const INTERFACE_BASE_PERCENT: u16 = 90;
 pub const INTERFACE_SCALES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 pub type Room = [u32; 2];

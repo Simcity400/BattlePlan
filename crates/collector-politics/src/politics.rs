@@ -298,8 +298,6 @@ impl Ledger {
         if !self.caught_up || len == 0 || last < hour {
             return None;
         }
-        // On a rewind the last census belongs to the abandoned future.
-        // The reader compares the saved hour's balances with the loaded ones.
         if last == hour {
             let balances = &captured.balances[..len];
             if len != self.balances.len() || balances.iter().any(|now| {
@@ -988,7 +986,6 @@ mod tests {
             let before = balance(5001);
             ledger.assemble(1, 10, &read(before), &mut tables);
             if paid {
-                // A payment and refund leave the balance unchanged.
                 for (from, to) in [(100, 75), (75, 100)] {
                     fixture.observe(Event { country: 5001, before: from, after: to, ..Default::default() }, &memory);
                 }

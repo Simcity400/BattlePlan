@@ -349,8 +349,6 @@ fn whole_of(parts: &[Part], source: Value) -> Value {
     if !source.is_absent() {
         return recorded;
     }
-    // An unread domain can only add spending to the identified categories.
-    // Keep their existing bound, and never turn an empty breakdown into zero.
     match (&source, &recorded) {
         (Value::NotRecorded(why), Value::Known(amount)) => Value::partial(amount.get(), why.clone(), Bound::AtLeast),
         (Value::NotRecorded(_), Value::Partial { .. }) => recorded,

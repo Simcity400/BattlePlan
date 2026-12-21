@@ -11,7 +11,6 @@ pub mod rich;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
-// Offset the desktop's default zoom when scripts use physical pixels as logical points.
 pub fn one_pixel_per_point() -> String {
     app_state::settings::interface_zoom(app_state::settings::DEFAULT_INTERFACE_SCALE).recip().to_string()
 }

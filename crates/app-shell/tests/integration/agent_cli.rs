@@ -289,7 +289,6 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             put(TableId::AirLossEvents, TableRows::AirLossEvents((hour == 10 && !child).then_some(loss).into_iter().collect()));
             put(TableId::BuildingBombingDamage, TableRows::BuildingBombingDamage(vec![]));
             put(TableId::SunkShips, TableRows::SunkShips(vec![Default::default()]));
-            // A retained count is the baseline on load, not a second sinking.
             let retained = if child && !matched { 1 } else { 2 };
             let convoys = SunkConvoyRow {
                 owner_country: 801, killer_country: 701,
@@ -327,7 +326,6 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
                 (false, 10..) if !matched => 15,
                 _ => 9,
             };
-            // Spending can change at the saved hour even when no unit finishes.
             let spent = units + if !child && hour >= 10 { extra_ic } else { 0 };
             let line = ProductionLineOutputRow {
                 line: 1, country: if child { 701 } else { 700 }, variant: 4, units, since_hour, exact: true,
@@ -487,10 +485,10 @@ fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
     let _guard = common::recording_readers();
     let root = state_only("reload-power");
     for (end, balance, epoch, log_complete, exact) in [
-        (11, 100, 2, true, true),  // Rehost at the last hour.
-        (13, 100, 2, true, true),  // Rewind to an earlier save.
-        (13, 80, 2, true, false),  // The saved balance disagrees.
-        (13, 100, 3, true, false), // An extra reset broke continuity.
+        (11, 100, 2, true, true),
+        (13, 100, 2, true, true),
+        (13, 80, 2, true, false),
+        (13, 100, 3, true, false),
         (13, 100, 2, false, false),
     ] {
         let path = root.path.join(format!("power-{end}-{balance}-{epoch}-{log_complete}.battleplan"));
@@ -498,7 +496,6 @@ fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
             let child = frame.complete::<tables::CountryFactories>().unwrap()[0].military_total_raw == 600_000;
             let first = hour == if child { 10 } else { 0 };
             let mut countries = frame.complete::<tables::Countries>().unwrap().to_vec();
-            // Spend 5 before the save and 3 after reloading.
             let (start, payment, cost) = if child { (balance, 11, 3) } else { (105, 7, 5) };
             let paid = if hour >= payment { cost } else { 0 };
             countries[0].political_power_raw = Some((start - paid) * 100_000);

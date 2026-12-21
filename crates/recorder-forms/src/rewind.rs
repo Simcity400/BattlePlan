@@ -154,8 +154,6 @@ fn partial_interval(frame: &DecodedFrame, table: TableId) -> bool {
 }
 
 fn power_matches(earlier: &DecodedFrame, loaded: &DecodedFrame) -> Option<bool> {
-    // Equal balances alone cannot exclude a payment and refund. Check both
-    // event intervals and the complete, independently sampled country census.
     for frame in [earlier, loaded] {
         if !frame.complete::<tables::CountryPowerChanges>().ok()?.is_empty()
             || !frame.complete::<tables::PowerSpendPayments>().ok()?.is_empty()
@@ -173,7 +171,6 @@ fn power_matches(earlier: &DecodedFrame, loaded: &DecodedFrame) -> Option<bool> 
     if old.is_empty() || old.len() != new.len() || old.len() != witnesses.len() || old.len() != restart.len() {
         return None;
     }
-    // Both tables are keyed by the game's country id.
     Some(old.iter().zip(new).enumerate().all(|(index, (saved, current))| {
         let prior = &witnesses[index];
         let now = &restart[index];
@@ -239,8 +236,6 @@ fn production_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &De
     let read = totals.iter().find(|r| r.country == ProducedValueRow::CLOCK)?.as_of?;
     let values = |row: &&ProducedValueRow| row.country != ProducedValueRow::CLOCK;
     let previous = before.complete::<tables::ProducedValues>().ok()?;
-    // A carried publication is exact only if the live observer still points at
-    // that very publication. A quiet last hour alone cannot cover an earlier tick.
     let current = read == hour || (read < hour
         && clock(earlier)?.production_sample == Recorded::Value(Some(read))
         && clock(loaded)?.production_sample == Recorded::Value(Some(hour)));

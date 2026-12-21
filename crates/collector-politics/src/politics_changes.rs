@@ -1327,8 +1327,6 @@ fn handoff_from_buffer(
     })
 }
 impl Handoff {
-    // The capture boundary invalidates the epoch once on a load. Any additional
-    // loss, writer in flight, or event (including offsetting payments) disqualifies it.
     pub(crate) fn quiet_restart(self, previous_epoch: u64, previous_cursor: u64) -> Option<Drained> {
         (self.idle
             && previous_epoch.checked_add(1) == Some(self.epoch)

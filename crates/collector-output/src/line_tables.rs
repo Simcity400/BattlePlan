@@ -212,7 +212,6 @@ impl Totals {
         since_hour: i32,
         census: Option<&[ProductionLineRow]>,
     ) -> io::Result<(Vec<ProductionLineOutputRow>, Vec<ProductionLineConversionRow>)> {
-        // An off-slot tick updates output. Only a census can retire a line.
         let surveyed = census.is_some();
         let census = census.unwrap_or_default();
         let live = |handle: u64| {

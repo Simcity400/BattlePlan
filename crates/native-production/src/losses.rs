@@ -767,7 +767,6 @@ impl Losses {
     }
 
     fn loss_entries(&self, pair: Pair, ctx: &Context) -> Vec<Loss> {
-        // The new run's first interval can be unread even when earlier losses are known.
         let mut entries: Vec<Loss> = self.totals.get(&pair).into_iter().flat_map(|rows| rows.values())
             .filter(|loss| ctx.counts_current(loss.cause)).copied().collect();
         if !self.loss_bank.carried() {

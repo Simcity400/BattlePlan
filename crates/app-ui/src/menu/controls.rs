@@ -1097,8 +1097,8 @@ impl Menu<'_> {
         response
     }
 
-    pub fn nav_row(&mut self, id: Id, current: bool, style: Style, f: impl FnOnce(&mut Self)) -> Response {
-        let (response, ()) = self.hit(id, Look::NavItem { current }, Sense::click(), style, |m, _| f(m));
+    pub fn nav_row(&mut self, id: Id, current: bool, availability: Availability<'_>, style: Style, f: impl FnOnce(&mut Self)) -> Response {
+        let (response, ()) = self.hit(id, Look::NavItem { current }, sense(availability, Sense::click()), style, |m, _| f(m));
         response
     }
 

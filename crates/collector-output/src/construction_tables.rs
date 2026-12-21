@@ -302,7 +302,6 @@ impl Totals {
                 observed_since_creation,
                 linked: line.linked,
                 ended: line.ended.is_some(),
-                // A completion belongs to the final row, once the queue confirms removal.
                 completion: Recorded::Value(line.completion.filter(|_| line.ended.is_some())),
                 count_reset: Recorded::Value(line.count_reset),
                 country: Recorded::Value(line.identity.map(|identity| identity.country)),

@@ -181,7 +181,6 @@ impl<L> Totals<L> {
             self.published_at = Some((hour, next));
         }
     }
-    /// Between censuses only the event log can establish whether output changed.
     pub fn needs_publication(&self) -> bool {
         matches!(self.state, State::Observing { next, .. }
             if self.complete && self.published_at.is_some_and(|(_, cursor)| cursor != next))

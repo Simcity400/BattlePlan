@@ -89,7 +89,6 @@ impl Moment<'_> {
     }
 
     fn secondary_flags(&self) -> &[Who] {
-        // Joining or leaving a faction puts its leader's flag on the event title.
         if self.kind_in_title && self.targets.is_empty() && self.art().is_some_and(Art::is_flag) {
             return self.title.map_or(&[], std::slice::from_ref);
         }
@@ -123,7 +122,6 @@ fn moment(m: &TableModel, c: Cols, r: usize) -> Moment<'_> {
         chosen: text(m, r, c.chosen).filter(|t| t.text().is_some()),
         targets: flags(m, r, c.targets),
         seen,
-        // The feed builds these titles from the event kind and the countries involved.
         kind_in_title: text(m, r, c.kind).is_some_and(|t| t.text().is_some()),
     }
 }
@@ -192,7 +190,7 @@ pub fn heights(model: &TableModel, order: &Ordered, width: f32, density: Density
     let st = &cx.styles.table;
     let band = band_height(feed, width, density, cx);
     let cols = Cols::of(model);
-    let date_lines = if size(width, cx) >= Size::Medium { 2 } else { 1 };
+    let date_lines = 1 + usize::from(size(width, cx) >= Size::Medium);
     let title_band = card_height(title_lines(density, cx).max(date_lines), st.flag_h, cx);
     let row_h = st.row_height.get(density);
     let grouped = feed == Feed::Day && density != Density::Compact && width < st.feed_wide_min;

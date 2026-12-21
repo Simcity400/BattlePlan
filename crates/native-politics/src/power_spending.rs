@@ -2484,8 +2484,6 @@ impl Fold for PowerSpending {
         self.ordinal_meta.clear();
         self.uncounted.joined(seam);
         if seam.first <= seam.last && !seam.load_hour_taken_up() {
-            // An empty backlog covers the pause alone. The saved hour must
-            // also have been certified before taking up its payments.
             self.uncounted.missed(seam.first);
             self.miss(Some(seam.first));
             self.said_again();

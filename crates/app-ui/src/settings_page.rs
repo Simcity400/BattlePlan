@@ -242,7 +242,7 @@ fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, ch
     let lead = c.nav_parent_icon_size + c.nav_item_gap;
     let (height, pad_left) = if child { (c.nav_child_height, c.nav_item_pad_left + lead - c.nav_child_indent) } else { (c.nav_parent_height, c.nav_item_pad_left) };
     let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_item_pad_right), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_item_gap) };
-    m.nav_row(id, current, style, |m| {
+    m.nav_row(id, current, Availability::Open, style, |m| {
         if let Some(icon) = icon {
             m.boxed(build::centred(build::fixed(c.nav_parent_icon_size, c.nav_parent_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, if current { c.row_ink } else { c.quiet_ink }, false));
         }

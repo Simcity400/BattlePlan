@@ -20,7 +20,6 @@ pub struct ClockRow {
     pub navy_id: Option<i32>,
     pub land_combat_id: Option<i32>,
     pub multiplayer_random_count: Option<i32>,
-    /// Last output publication still current at this hour, certified by the event logs.
     pub production_sample: Recorded<Option<i32>>,
     pub construction_sample: Recorded<Option<i32>>,
 }

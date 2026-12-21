@@ -886,8 +886,7 @@ fn search_row(m: &mut Menu<'_>, id: Id, query: &str, fresh: bool, search_key: Op
 fn rail_row(m: &mut Menu<'_>, id: Id, icon: Icon, label: &str, count: usize, active: bool, faded: bool) -> egui::Response {
     let c = m.kit.c;
     let style = Style { size: Size { width: auto(), height: length(c.catalogue_rail_row_height) }, padding: pad(c.catalogue_rail_pad_x, 0.0), ..row(c.catalogue_rail_gap) };
-    let sense = if faded { egui::Sense::hover() } else { egui::Sense::click() };
-    let (response, ()) = m.hit(id, Look::NavItem { current: active }, sense, style, |m, _| {
+    let response = m.nav_row(id, active, Availability::held_if(faded, ""), style, |m| {
         m.icon(icon, c.catalogue_rail_icon_size, if active { c.shell_ink } else { c.shell_quiet_ink }, faded);
         m.label(label, if active { TypeRole::BodyStrong } else { TypeRole::Body }, c.shell_ink, faded);
         m.add(Style { flex_shrink: 0.0, ..Default::default() }, Kind::Text { text: count.to_string(), role: TypeRole::Label, ink: c.shell_quiet_ink, lines: Lines::One, dim: faded });

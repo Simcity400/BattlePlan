@@ -492,7 +492,6 @@ impl Builder<'_> {
         );
         let mut kids = vec![brand];
         if let Some(chip) = side.campaign.as_ref().filter(|_| !side.archive || !self.squeezed) {
-            // Start navigation at the first widget, even when the archive opens.
             let header = Style {
                 min_size: Size { width: auto(), height: length(c.line_height + self.hairline() + self.tokens.grid.gap) },
                 padding: pad(0.0, 0.0, 0.0, c.side_head_gap),
