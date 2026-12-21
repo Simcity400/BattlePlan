@@ -307,7 +307,7 @@ const CAMPAIGN_OVERVIEW: &[Tile] = &[
 const COUNTRY_OVERVIEW: &[Tile] = &[
     tile("factories", "sources").options(&[Choice("group", "civilian"), Choice("side", "Used")]),
     tile("military-factory-spending", "ring"),
-    tile("equipment-produced", "country"),
+    tile("event-feed", "cards").options(&[TileOption::Toggle("oneCountry", true)]),
 
     tile("construction-spending", "ring"),
     tile("national-focus", "default"),
@@ -318,19 +318,19 @@ const COUNTRY_OVERVIEW: &[Tile] = &[
     tile("doctrine-mastery", "default"),
 
     tile("army-losses-by-month", "default").options(&[Choice("columns", "month")]),
-    tile("equipment-losses", "ring"),
+    tile("equipment-produced", "country"),
     tile("casualties-between", "opponents"),
 
     tile("ships-produced", "country"),
     tile("dockyard-spending", "ring"),
-    tile("fuel-branches", "time"),
+    tile("resource-balance", "time"),
 
     tile("idea-timeline", "default"),
     tile("political-power-spending-breakdown", "ring"),
     tile("ruling-party", "default"),
 
-    tile("event-feed", "cards").options(&[TileOption::Toggle("oneCountry", true)]),
-    tile("resource-balance", "time"),
+    tile("equipment-losses", "ring"),
+    tile("fuel-branches", "time"),
     tile("bombing-damage-breakdown", "ring"),
 ];
 

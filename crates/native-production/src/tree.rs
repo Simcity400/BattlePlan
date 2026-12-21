@@ -96,9 +96,9 @@ fn measured(value: &Value) -> Option<(Fixed, Option<(&Reason, Bound)>)> {
     }
 }
 
-pub(crate) fn part_ic(unpriced: &str, ic: &Value) -> Value {
+pub(crate) fn part_ic(unpriced: &str, lost: &Value, ic: &Value) -> Value {
     match ic {
-        Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_) => not_recorded(unpriced),
+        Value::NotRecorded(_) | Value::NotApplicable(_) | Value::Pending(_) if lost.measured().is_some() => not_recorded(unpriced),
         ic => ic.clone(),
     }
 }
@@ -118,6 +118,14 @@ pub(crate) struct Sum {
 }
 
 impl Sum {
+    pub(crate) fn add_ic(&mut self, ic: &Value) {
+        if let Value::NotRecorded(why) = ic {
+            self.at_least_unless_partial(why);
+        } else {
+            self.add(ic);
+        }
+    }
+
     pub(crate) fn add(&mut self, value: &Value) {
         let total = self.total.unwrap_or(Fixed::ZERO);
         match value {
@@ -400,20 +408,17 @@ impl Tree {
         sums
     }
 
-    pub(crate) fn add_priced_shared(&mut self, path: &[&Arc<Part>], value: &Value, ic: Option<&Value>) {
-        let part_ic = ic.map(|ic| part_ic(self.unpriced, ic));
+    pub(crate) fn add_priced_shared(&mut self, path: &[&Arc<Part>], value: &Value, ic: &Value) {
+        let part_ic = part_ic(self.unpriced, value, ic);
         self.whole.add(value);
-        if let (Some(whole), Some(ic)) = (&mut self.whole_ic, &part_ic) {
-            whole.add(ic);
+        if let Some(whole) = &mut self.whole_ic {
+            whole.add_ic(&part_ic);
         }
         let mut level = &mut self.tops;
         for (at, part) in path.iter().enumerate() {
             let branch = level.entry(part.code).or_insert_with(|| Branch { part: Arc::clone(part), sum: Sum::default(), ic: Sum::default(), kids: BTreeMap::new() });
             branch.sum.add(value);
-            match (at + 1 == path.len(), ic, &part_ic) {
-                (true, Some(ic), _) | (false, _, Some(ic)) => branch.ic.add(ic),
-                _ => {}
-            }
+            branch.ic.add_ic(if at + 1 == path.len() { ic } else { &part_ic });
             level = &mut branch.kids;
         }
     }

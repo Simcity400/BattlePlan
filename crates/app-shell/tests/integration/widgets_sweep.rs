@@ -1242,7 +1242,7 @@ fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
     use app_state::layout::OptionValue;
     use dataset::categories::{CATEGORY, CATEGORY_KEY, Category};
     use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::{Fixed, Text, TextValue, Value};
+    use widget_core::{Bound, Fixed, Text, TextValue, Value};
     use widget_models::breakdown::col;
 
     let view = catalogue::find(&ViewRef { kind: "equipment-losses".into(), view: "ring".into() }).unwrap();
@@ -1318,8 +1318,13 @@ fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
     let land = counts.position(&RowKey::from("AAA#1/lend-lease-sunk/t1/v1")).unwrap();
     counts.set(land, cost, Cell::Empty);
     counts.set(land, units, Cell::Value(Value::known(Fixed::from(7))));
+    let armour = counts.position(&RowKey::from("AAA#1/destruction-attrition/t4/v4")).unwrap();
+    counts.set(armour, cost, Cell::Value(Value::partial(Fixed::from(20), dataset::rows::reason("Incomplete average cost"), Bound::Partial)));
     let state = dataset::State::new(counts);
     let views::Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected the loss ring") };
+    let options = catalogue::options(view, &BTreeMap::from([("country".into(), OptionValue::Country(Some("AAA".into())))])).unwrap();
+    let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+    assert!(matches!(model.spec.0.whole, Value::Partial { bound: Bound::Partial, .. }));
     let options = catalogue::options(view, &BTreeMap::from([
         ("country".into(), OptionValue::Country(Some("AAA".into()))),
         ("count".into(), OptionValue::Choice("units".into())),

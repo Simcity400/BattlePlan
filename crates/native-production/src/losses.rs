@@ -52,7 +52,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 13,
+    version: 14,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -565,7 +565,7 @@ fn tally(sunk: &mut BTreeMap<Pair, BTreeMap<Option<u32>, (i128, u32)>>, pair: Pa
 }
 
 fn put(tree: &mut Tree, leaves: &mut Vec<Leaf>, path: &[&Arc<Part>], lost: Value, ic: Value, price: Price, entry: Option<(Entry, Option<Arc<str>>)>) {
-    tree.add_priced_shared(path, &lost, Some(&ic));
+    tree.add_priced_shared(path, &lost, &ic);
     leaves.push(Leaf::new(path.iter().map(|part| part.code), lost, ic, price, entry));
 }
 

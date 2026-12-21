@@ -111,6 +111,7 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     let mut groups: BTreeMap<(usize, String), Group> = BTreeMap::new();
     let mut first_seen = HashMap::new();
     let mut unpriced_units = Fixed::ZERO;
+    let mut priced_bound = Bound::AtLeast;
     let mut missing = None;
     let prefix = format!("{owner}/");
     for (i, r) in t.rows().iter().enumerate() {
@@ -158,6 +159,8 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
             };
             if ic.measured().is_none() {
                 unpriced_units = unpriced_units.checked_add(units).unwrap_or(unpriced_units);
+            } else if matches!(ic, Value::Partial { bound: Bound::Partial, .. }) {
+                priced_bound = Bound::Partial;
             }
             ic
         };
@@ -210,7 +213,7 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     let total = sum(&parts);
     let whole = if let Some(value) = total.measured() && !unpriced_units.is_zero() {
         let units = widget_data::fact::printed(&Value::known(unpriced_units), &Format::Integer).drawn;
-        Value::partial(value, reason(&unpriced(&units)), Bound::AtLeast)
+        Value::partial(value, reason(&unpriced(&units)), priced_bound)
     } else if let Some(why) = missing && let Some(value) = total.exact() {
         if parts.is_empty() { Value::NotRecorded(why) } else { Value::partial(value, why, Bound::AtLeast) }
     } else {

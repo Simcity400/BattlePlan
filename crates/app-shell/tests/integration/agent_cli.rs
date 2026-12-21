@@ -255,6 +255,7 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
 
     let _guard = common::recording_readers();
     let root = state_only("reload-totals");
+    let variant = (4_u64 << 32) | 0x46;
     for (matched, carried, extra_ic, sample) in [
         (true, false, 0, None),
         (false, false, 0, None),
@@ -309,7 +310,7 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             } else if hour == 7 || child && hour == 11 {
                 vec![EquipmentDestructionRow {
                     country: if child { 701 } else { 700 }, cause: EquipmentDestructionCause::Attrition,
-                    variant: (4 << 32) | 0x46, amount_raw: 100_000, ..Default::default()
+                    variant, amount_raw: 100_000, ..Default::default()
                 }]
             } else {
                 Vec::new()
@@ -318,7 +319,7 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
 
             let links = [(700, 7), (701, 7), (801, 8)].map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot });
             put(TableId::CountryLinks, TableRows::CountryLinks(links.to_vec()));
-            put(TableId::VariantDefinitions, TableRows::VariantDefinitions(vec![VariantDefinitionRow { id: 4, ..Default::default() }]));
+            put(TableId::VariantDefinitions, TableRows::VariantDefinitions(vec![VariantDefinitionRow { id: variant, ..Default::default() }]));
             let since_hour = if child { 10 } else { 0 };
             let units = match (child, hour) {
                 (true, _) => i64::from(hour >= 11),
@@ -328,7 +329,7 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             };
             let spent = units + if !child && hour >= 10 { extra_ic } else { 0 };
             let line = ProductionLineOutputRow {
-                line: 1, country: if child { 701 } else { 700 }, variant: 4, units, since_hour, exact: true,
+                line: 1, country: if child { 701 } else { 700 }, variant, units, since_hour, exact: true,
                 purpose: Recorded::Value(1), spent_raw: Recorded::Value(Some(spent * 100_000)), ..Default::default()
             };
             put(TableId::ProductionLineOutput, TableRows::ProductionLineOutput(vec![line]));
@@ -436,8 +437,10 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             assert_eq!(unread, !verified_production, "a land loss must not hide missing air coverage: {reading}");
             if verified_production {
                 assert_eq!(country[7], expected, "{reading}");
+                assert_eq!(country[13], expected, "{reading}");
             } else {
                 assert_eq!(country[7]["atLeast"], expected, "{reading}");
+                assert!(country[13]["partial"].is_number(), "an incomplete average cost can move either way: {reading}");
             }
         }
         if verified_production {
@@ -470,7 +473,8 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             assert_eq!(country[9]["atLeast"], 10);
         }
         let models = read("production.produced-models", &["--hour", "14"]);
-        let model = models["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "M/ZZA#7/d:4").unwrap();
+        let design = format!("M/ZZA#7/d:{variant}");
+        let model = models["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == design).unwrap();
         let entries = game_model::production_detail::decode_design_rows(model[11].as_str().unwrap()).unwrap();
         assert_eq!(entries.iter().map(|entry| entry.units).sum::<i64>(), 10);
     }

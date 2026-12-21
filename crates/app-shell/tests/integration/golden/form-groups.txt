@@ -340,10 +340,10 @@ production.conversions version 65545, carried across a branch
 production.lines version 65549, carried across a branch
   production.lines
   production.lines#table
-production.losses?source=combat-log version 65549, carried across a branch
+production.losses?source=combat-log version 65550, carried across a branch
   production.losses?source=combat-log
   production.losses?source=combat-log#table
-production.losses?source=destruction version 65549, carried across a branch
+production.losses?source=destruction version 65550, carried across a branch
   production.losses?source=destruction
   production.losses?source=destruction#table
 production.produced-models version 65544, carried across a branch

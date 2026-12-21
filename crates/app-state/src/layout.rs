@@ -11,7 +11,7 @@ use crate::widget_defaults::{bound, Key};
 pub use crate::share::Share;
 
 const GRID_COLUMNS: u32 = 12;
-const DEFAULTS_VERSION: u32 = 8;
+const DEFAULTS_VERSION: u32 = 9;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -552,7 +552,7 @@ impl Catalogue {
             }
             let placements = &layout.placements;
             let unchanged = match (version, page.id.0.as_str()) {
-                (2..=7, id) => matches_saved_default(version, id, placements),
+                (2..=8, id) => matches_saved_default(version, id, placements),
                 (1, "overview" | "country-overview") => two_column_overview(default, placements),
                 (0, "overview") => original_overview(self, placements),
                 (0, "country-overview") => false,
@@ -922,6 +922,7 @@ fn matches_saved_default(version: u32, id: &str, placements: &[Placement]) -> bo
         (5, "country-overview") => "3eb3104337e7dc628750544306a61575d421c43354259fa3b48278ba8d0f6f55",
         (6, "country-overview") => "ddead13d63856b316ca22e61352699038e29dbc59d866658091759aafbef46fd",
         (7, "country-overview") => "9747d06c4c66b63f025571c670296142b2b34587987897fa407c326c5125ea4f",
+        (8, "country-overview") => "a2cd79983b3226e5fec7692096c61bdff8b43f728f26cbc231c066e223196386",
         (4 | 5, "economy") => "400308e669e23a386b7ba09df05332c09c6e335bda388d802cebc8837c64bcac",
         (4 | 5, "army") => "7133b46b10b52ddf5b8204589bcea3b8ef27c3b24789167deae5fa6054d4b25d",
         (4 | 5, "air") => "a652b6ffc3fff57ff876b9adb99fe68edae4d50cf3c2bb2db4fdfb235d6210cb",
