@@ -3,13 +3,13 @@ mod worker;
 
 use crate::SceneAssets;
 use viewer_layer_core::{layers::{Carried, Settling, Gpu, Inputs, Layer, Published, Retirement, RetirementFlag, Upstream, View}, vision::Vision};
-use viewer_layer_core::playhead_host::{mirror::{Mirror, Mirrors}, views::{RowsFrom, Stepped, view}};
+use viewer_layer_core::playhead_host::{mirror::{Cell, Mirror, Mirrors}, views::{RowsFrom, Stepped, view}};
 use content_reader_localisation::localisation::Localisation;
 use playhead::{Step, changes::Changes};
 use replay_columnar::{manifest::Status, state::Kind};
 use replay_data::{
     BranchId, Hour,
-    rows::{MapEventPayload, TableId, tables},
+    rows::{LexicalTokenRow, MapEventPayload, TableId, TableRows, tables},
 };
 use replay_frame::frame::{DecodedFrame, Metrics, SharedView, TableView, not_declared};
 use std::{
@@ -189,19 +189,137 @@ impl MapText {
         Ok(self.worker.as_mut().expect("started"))
     }
 
-    fn hand_on(&mut self, due: Due, vision: Option<&Vision>) -> io::Result<()> {
+    fn try_inline(
+        &mut self,
+        due: &Due,
+        provinces: &[u32],
+        building_tokens: &[u32],
+        needs_viewer: bool,
+        needs_relations: bool,
+        mirrors: &Mirrors,
+        vision: &Vision,
+    ) -> Option<Presented> {
+        if self.applied != Some(due.hour) {
+            return None;
+        }
+        let seen = vision.seen_for_provinces(provinces).ok()?;
+        let mut frame = DecodedFrame {
+            branch: self.branch,
+            hour: due.hour,
+            tables: std::array::from_fn(|index| not_declared(TableId::ALL[index])),
+            metrics: Metrics::default(),
+        };
+        frame.tables[TableId::MapEvents.index()] = due.interval.clone()?;
+        for &table in &TABLES[1..] {
+            if table == TableId::LexicalTokens && building_tokens.is_empty() {
+                continue;
+            }
+            if !needs_viewer && matches!(table, TableId::CountryLinks | TableId::LocalPlayer) {
+                continue;
+            }
+            if !needs_relations
+                && matches!(
+                    table,
+                    TableId::Countries
+                        | TableId::CountryVisibility
+                        | TableId::ReservedCountryNaming
+                        | TableId::FactionMembers
+                        | TableId::CountryCounterInputs
+                        | TableId::WarRelations
+                        | TableId::RelationLinks
+                        | TableId::Subjects
+                )
+            {
+                continue;
+            }
+            let mirror = mirrors.get(table)?;
+            if mirror.head() != Some(due.hour) {
+                return None;
+            }
+            if table == TableId::LexicalTokens
+                && !mirror.in_gap()
+                && mirror.holds(0)
+                && let Some(status @ (Status::Complete | Status::Truncated { .. })) = mirror.status()
+            {
+                let col = mirror.resolve(0);
+                let mut rows = Vec::with_capacity(building_tokens.len());
+                let mut ok = true;
+                for &token in building_tokens {
+                    if let Some(slot) = mirror.slot(u128::from(token)) {
+                        match col.bits(slot) {
+                            Cell::Value(id) => {
+                                if let Some(bytes) = mirror.string(id as u32) {
+                                    rows.push(LexicalTokenRow { token, literal: bytes.to_vec() });
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            Cell::Missing | Cell::Unrecorded => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if ok {
+                    let made = match status {
+                        Status::Complete => TableView::Complete(TableRows::LexicalTokens(rows)),
+                        Status::Truncated { missing } => TableView::Truncated { rows: TableRows::LexicalTokens(rows), missing },
+                        _ => unreachable!(),
+                    };
+                    let sampled = if matches!(made, TableView::Complete(_)) { mirror.sampled() } else { None };
+                    frame.tables[table.index()] = SharedView::from(made).with_sampled_at(sampled);
+                    continue;
+                }
+            }
+            let kinds = replay_journal::column_kind::columns(table.schema()).ok()?;
+            let req = inline_required_columns(table);
+            if matches!(mirror.status(), Some(Status::Complete | Status::Truncated { .. }))
+                && !(0..kinds.len()).filter(|&c| c < 64 && req & (1 << c) != 0).all(|c| mirror.holds(c))
+            {
+                return None;
+            }
+            let mut held_mask = 0u64;
+            for c in 0..kinds.len().min(64) {
+                if mirror.holds(c) {
+                    held_mask |= 1 << c;
+                }
+            }
+            let read_mask = if matches!(table, TableId::WarRelations | TableId::Subjects) {
+                held_mask
+            } else {
+                held_mask & req
+            };
+            let (made, _) = view::make(table, mirror, (&kinds, read_mask), mirror.in_gap(), &mut self.order);
+            let sampled = if matches!(made, TableView::Complete(_)) && !mirror.in_gap() { mirror.sampled() } else { None };
+            frame.tables[table.index()] = SharedView::from(made).with_sampled_at(sampled);
+        }
+        self.marked[1] += 1;
+        let source = &*self.source;
+        let prepared = Arc::new(Prepared::read(&frame, &seen, source.text(), source.localisation(), |province| source.place(province)));
+        Some(Presented::Hour { at: (self.branch, due.hour), seek: due.seek, prepared })
+    }
+
+    fn hand_on(&mut self, due: Due, mirrors: &Mirrors, vision: Option<&Vision>) -> io::Result<()> {
         let at = (self.branch, due.hour);
         let seek = due.seek;
         let missing = |reason: String| Slot::Ready(Presented::Missing { at, seek, reason });
-        let slot = match (due.interval, vision) {
+        let slot = match (due.interval.clone(), vision) {
             (None, _) => missing(GAP.to_owned()),
             (_, None) => missing("map text presented hour failed: the vision layer is not drawn".to_owned()),
             (Some(interval), Some(vision)) => {
                 let mut frame = DecodedFrame { branch: self.branch, hour: due.hour, tables: std::array::from_fn(|index| not_declared(TableId::ALL[index])), metrics: Metrics::default() };
                 frame.tables[TableId::MapEvents.index()] = interval.clone();
-                let provinces = read_provinces(&frame);
-                match (provinces, vision.refused()) {
-                    (Some(_), _) => Slot::Pending { serial: self.worker()?.send(worker::Job { at, seek, epoch: due.epoch, interval, choice: vision.choice().clone() }) },
+                let inspected = read_provinces(&frame);
+                match (inspected, vision.refused()) {
+                    (Some((provinces, building_tokens, needs_viewer, needs_relations)), _) => {
+                        if let Some(presented) = self.try_inline(&due, &provinces, &building_tokens, needs_viewer, needs_relations, mirrors, vision) {
+                            Slot::Ready(presented)
+                        } else {
+                            Slot::Pending { serial: self.worker()?.send(worker::Job { at, seek, epoch: due.epoch, interval, choice: vision.choice().clone() }) }
+                        }
+                    }
                     (None, Some(refused)) => missing(format!("map text presented hour failed: {refused}")),
                     (None, None) => {
                         self.marked[1] += 1;
@@ -243,22 +361,67 @@ impl MapText {
     }
 }
 
-fn read_provinces(frame: &DecodedFrame) -> Option<Vec<u32>> {
+fn inline_required_columns(table: TableId) -> u64 {
+    use replay_data::rows::{
+        CountryCounterInputRow, CountryLinkRow, CountryRow, CountryVisibilityRow, FactionMemberRow,
+        LexicalTokenRow, LocalPlayerRow, RelationLinkRow, ReservedCountryNamingRow, mask,
+    };
+    match table {
+        TableId::CountryLinks => mask::<CountryLinkRow>(&["canonical_slot"]),
+        TableId::LocalPlayer => mask::<LocalPlayerRow>(&["country", "observer_country"]),
+        TableId::Countries => mask::<CountryRow>(&["canonical_slot", "tag"]),
+        TableId::CountryVisibility => mask::<CountryVisibilityRow>(&["unit_modifier"]),
+        TableId::LexicalTokens => mask::<LexicalTokenRow>(&["literal"]),
+        TableId::ReservedCountryNaming => mask::<ReservedCountryNamingRow>(&["faction", "reverse_visibility"]),
+        TableId::FactionMembers => mask::<FactionMemberRow>(&["faction"]),
+        TableId::CountryCounterInputs => mask::<CountryCounterInputRow>(&["zero_war", "zero_subject", "forward_visibility"]),
+        TableId::RelationLinks => mask::<RelationLinkRow>(&["links"]),
+        TableId::WarRelations | TableId::Subjects => 0,
+        _ => u64::MAX,
+    }
+}
+
+fn read_provinces(frame: &DecodedFrame) -> Option<(Vec<u32>, Vec<u32>, bool, bool)> {
     let rows = dashboard_text::table_access::rows::<tables::MapEvents>(frame).ok()?;
     let events: Vec<_> = rows.rows().iter().flat_map(|row| &row.events).collect();
     if events.is_empty() {
         return None;
     }
-    Some(
-        events
-            .into_iter()
-            .filter_map(|event| match &event.payload {
-                MapEventPayload::FakeDivisionRevealed(unit) | MapEventPayload::RailwayGunOverrun(unit) => Some(unit.visibility_province),
-                MapEventPayload::ParadropLanding(paradrop) => Some(paradrop.province),
-                _ => None,
-            })
-            .collect(),
-    )
+    let needs_relations = events.iter().any(|event| {
+        matches!(
+            event.payload,
+            MapEventPayload::FakeDivisionRevealed(_)
+                | MapEventPayload::RailwayGunOverrun(_)
+                | MapEventPayload::ParadropLanding(_)
+        )
+    });
+    let needs_viewer = needs_relations
+        || events.iter().any(|event| {
+            matches!(
+                event.payload,
+                MapEventPayload::GeneralCaptured(_)
+                    | MapEventPayload::ResistanceActivity(_)
+                    | MapEventPayload::BuildingDamage(_)
+            )
+        });
+    let mut building_tokens: Vec<u32> = events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            MapEventPayload::BuildingDamage(building) => Some(building.building_type),
+            _ => None,
+        })
+        .collect();
+    building_tokens.sort_unstable();
+    building_tokens.dedup();
+    let provinces = events
+        .into_iter()
+        .filter_map(|event| match &event.payload {
+            MapEventPayload::FakeDivisionRevealed(unit) | MapEventPayload::RailwayGunOverrun(unit) => Some(unit.visibility_province),
+            MapEventPayload::ParadropLanding(paradrop) => Some(paradrop.province),
+            _ => None,
+        })
+        .collect();
+    Some((provinces, building_tokens, needs_viewer, needs_relations))
 }
 
 fn touched(changes: &Changes) -> bool {
@@ -362,12 +525,12 @@ impl Layer for MapText {
         self.own = own;
     }
 
-    fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
+    fn settle_with(&mut self, mirrors: &Mirrors, upstream: &Upstream<'_>, settling: Settling) -> io::Result<()> {
         self.frame += 1;
         let vision = upstream.get::<Vision>();
         while !self.due.is_empty() {
             let due = self.due.pop_front().expect("not empty");
-            self.hand_on(due, vision)?;
+            self.hand_on(due, mirrors, vision)?;
         }
         let through = self.due.front().map_or(self.applied.map(|hour| (hour, self.epoch)), |due| Some((due.hour - 1, due.epoch)));
         if let Some((hour, epoch)) = through

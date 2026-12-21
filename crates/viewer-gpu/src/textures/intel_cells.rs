@@ -201,6 +201,10 @@ impl IntelCells {
         self.province_cells.get(&province).map_or(&[], Vec::as_slice)
     }
 
+    pub fn land_provinces(&self) -> &[u32] {
+        &self.land_provinces
+    }
+
     pub fn cell_byte(&self, cell: usize, byte: impl Fn(u32) -> u8) -> u8 {
         let mut sum = CELL_PIXELS as u32 * u32::from(u8::MAX);
         for entry in &self.entries[self.offsets[cell]..self.offsets[cell + 1]] {

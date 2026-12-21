@@ -109,8 +109,10 @@ impl HelperPool {
         let done_cv = std::sync::Condvar::new();
         let helper_panic: std::sync::Mutex<Option<Box<dyn std::any::Any + Send>>> =
             std::sync::Mutex::new(None);
+        let caller_prio = current_os_thread_priority();
 
         let helper_fn = || {
+            let _prio = TempOsThreadPriority::set_if_lower(caller_prio);
             let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
             if let Err(payload) = res {
                 let mut guard = helper_panic.lock().unwrap_or_else(|e| e.into_inner());
@@ -286,11 +288,13 @@ pub fn spawn<'scope, T: Send + 'scope>(
 
 fn carried<T>(work: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
     let caller = job_priority::Caller::current();
+    let caller_prio = current_os_thread_priority();
     let cpu = job_priority::accounting::Context::capture();
     let diagnostics = crate::content::diagnostics::Context::capture();
     let memory = engine_allocation::labels::current();
     let strict = crate::content::is_strict();
     crate::content::generation::carry(crate::stop::carry(cpu::carry(move || {
+        let _prio = TempOsThreadPriority::set_if_lower(caller_prio);
         let _memory = engine_allocation::labels::resume(memory);
         let _strict = crate::content::enter_strict(strict);
         diagnostics.enter(|| {
@@ -306,4 +310,66 @@ fn carried<T>(work: impl FnOnce() -> T + Send) -> impl FnOnce() -> T + Send {
 pub fn join<T>(task: std::thread::ScopedJoinHandle<'_, T>) -> T {
     task.join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[cfg(windows)]
+fn current_os_thread_priority() -> i32 {
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn GetThreadPriority(thread: *mut std::ffi::c_void) -> i32;
+    }
+    let prio = unsafe { GetThreadPriority(GetCurrentThread()) };
+    if prio == 0x7fff_ffff { 0 } else { prio }
+}
+
+#[cfg(not(windows))]
+fn current_os_thread_priority() -> i32 {
+    0
+}
+
+struct TempOsThreadPriority {
+    #[cfg(windows)]
+    restore: Option<i32>,
+}
+
+impl TempOsThreadPriority {
+    fn set_if_lower(target: i32) -> Self {
+        #[cfg(windows)]
+        {
+            if target < 0 {
+                unsafe extern "system" {
+                    fn GetCurrentThread() -> *mut std::ffi::c_void;
+                    fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+                }
+                let prev = current_os_thread_priority();
+                if target < prev {
+                    unsafe {
+                        SetThreadPriority(GetCurrentThread(), target);
+                    }
+                    return Self { restore: Some(prev) };
+                }
+            }
+            Self { restore: None }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = target;
+            Self {}
+        }
+    }
+}
+
+impl Drop for TempOsThreadPriority {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(prev) = self.restore {
+            unsafe extern "system" {
+                fn GetCurrentThread() -> *mut std::ffi::c_void;
+                fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
+            }
+            unsafe {
+                SetThreadPriority(GetCurrentThread(), prev);
+            }
+        }
+    }
 }

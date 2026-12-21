@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,12 +22,13 @@ pub struct ReaderClock {
     first: Hour,
     last: Hour,
     anchors: Anchors,
+    scrubbing: AtomicBool,
 }
 
 impl ReaderClock {
     pub fn new(first: Hour, last: Hour, hour: Hour) -> Self {
         let speed = 1440.0;
-        let clock = Self { clock: Mutex::new(Clock::new(first, last, speed)), epoch: AtomicU64::new(0), pace: Mutex::new((speed, step_rate())), first, last, anchors: Anchors::default() };
+        let clock = Self { clock: Mutex::new(Clock::new(first, last, speed)), epoch: AtomicU64::new(0), pace: Mutex::new((speed, step_rate())), first, last, anchors: Anchors::default(), scrubbing: AtomicBool::new(false) };
         Clocks::seek(&clock, hour);
         clock
     }
@@ -200,6 +201,14 @@ impl MapClock for ReaderClock {
     fn follow_rate(&self) {
         self.frame_rate(step_rate());
     }
+
+    fn set_scrubbing(&self, scrubbing: bool) {
+        self.scrubbing.store(scrubbing, Ordering::Release);
+    }
+
+    fn scrubbing(&self) -> bool {
+        self.scrubbing.load(Ordering::Acquire)
+    }
 }
 
 pub type Moving<'a> = (Layers<'a>, &'a [Result<BTreeSet<usize>, String>], &'a [bool]);
@@ -354,6 +363,9 @@ impl ReaderFeed {
     pub fn read(&mut self, head: Hour, applied: (Option<Hour>, u64), mirrors: &mut Arc<Mirrors>, notes: &mut dyn Notes, moving: Option<Moving<'_>>, scope: Option<Scope<'_>>) -> Result<Fed, String> {
         if scope.is_none() && let Some(ahead) = &self.ahead {
             ahead.pause();
+            if self.clock.scrubbing() {
+                ahead.cancel_directory_warm();
+            }
         }
         let still = scope.is_none() && !self.clock.playing();
         if !still || self.tables.hour() != Some(head) {
@@ -367,6 +379,9 @@ impl ReaderFeed {
             self.tables.stop_following();
             if let Some(engaged) = &mut self.engaged {
                 engaged.stop_following();
+            }
+            if !self.clock.scrubbing() && let Some(ahead) = &self.ahead {
+                ahead.warm_directory(&self.declared);
             }
         }
         let old_boost = self.stride_boost;
@@ -398,6 +413,7 @@ impl ReaderFeed {
         let partial_essential = matches!(&fed, Fed::Took { essential_behind: true, .. });
         if (self.stride_boost != old_boost || partial_essential)
             && playing
+            && !self.clock.scrubbing()
             && !self.blocking
             && !self.strict
             && let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref())
@@ -478,8 +494,12 @@ impl ReaderFeed {
             None => head,
         };
         let sought = held.is_some() || decided != epoch;
+        let scrubbing = self.clock.scrubbing();
         let playing = self.clock.live_playing();
-        let scope = scope.filter(|_| (!sought || playing) && !self.blocking && !self.strict && shown.is_some());
+        if scrubbing && let Some(ahead) = &self.ahead {
+            ahead.pause();
+        }
+        let scope = scope.filter(|_| !self.blocking && !self.strict && shown.is_some());
         let stride = if sought {
             self.jump_target = Some(head);
             if let Some(ahead) = &self.ahead {
@@ -489,7 +509,7 @@ impl ReaderFeed {
         } else {
             self.jump_target = None;
             let stride = self.effective_stride();
-            if scope.is_some() && self.ahead.is_some() {
+            if !scrubbing && scope.is_some() && self.ahead.is_some() {
                 let (first, last) = self.clock.range();
                 if stride > 1 && head < last {
                     let slot = super::ahead::on_grid(head, stride).max(first);
@@ -506,6 +526,7 @@ impl ReaderFeed {
         if !sought && shown == Some(head) {
             if self.tables.hour() == Some(head) {
                 if playing
+                    && !scrubbing
                     && let (Some(scope), Some(ahead)) = (scope.as_ref(), self.ahead.as_ref())
                 {
                     let essential_decl = self.essential_declared(scope.essential);
@@ -521,7 +542,7 @@ impl ReaderFeed {
                     if self.deferred_cooldown > 0 {
                         self.deferred_cooldown -= 1;
                     }
-                    if playing && let Some(ahead) = self.ahead.as_ref() {
+                    if playing && !scrubbing && let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }
@@ -530,6 +551,7 @@ impl ReaderFeed {
             }
         }
         let can_use_ahead = !sought
+            && !scrubbing
             && playing
             && scope.is_some()
             && shown.is_some_and(|from| from < head)
@@ -645,7 +667,7 @@ impl ReaderFeed {
             }
             Moved::Same => {
                 if let Some(scope) = scope.as_ref() {
-                    if playing && let Some(ahead) = self.ahead.as_ref() {
+                    if playing && !scrubbing && let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }
@@ -674,6 +696,7 @@ impl ReaderFeed {
                 let same = shown == Some(head) && !sought;
                 let next_epoch = if same || essential_behind { epoch } else { self.clock.taken(decided, held) };
                 if !sought
+                    && !scrubbing
                     && let (Some(scope), Some(ahead)) = (scope.as_ref().filter(|_| !essential_behind), self.ahead.as_ref())
                 {
                     let essential_decl = self.essential_declared(scope.essential);
@@ -714,7 +737,7 @@ impl ReaderFeed {
                 if !sought
                     && let Some(scope) = scope.as_ref().filter(|_| !essential_behind)
                 {
-                    if let Some(ahead) = self.ahead.as_ref() {
+                    if !scrubbing && let Some(ahead) = self.ahead.as_ref() {
                         let essential_decl = self.essential_declared(scope.essential);
                         ahead.follow(self.tables.reader().revision(), self.tables.line().id, head, stride, &essential_decl, &moving_list, false);
                     }

@@ -795,8 +795,8 @@ impl App {
 
     pub fn step(&mut self, event: AppEvent) -> Outcome<AppEffect> {
         let area = event.area();
-        let tick = matches!(event, AppEvent::Tick(_));
-        self.changes.beside_clock = !tick;
+        let clock_only = matches!(event, AppEvent::Tick(_) | AppEvent::Playback(PlaybackEvent::ScrubMove(_)));
+        self.changes.beside_clock = !clock_only;
         let outcome = if self.leaving != Leaving::Staying && !event.while_leaving() { Outcome::refuse(crate::leaving::LEAVING_NOW) } else { self.apply(event) };
         self.pages.follow_widgets(&self.settings.value().widgets);
         self.sync_keys(false);

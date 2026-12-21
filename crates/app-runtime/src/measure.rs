@@ -1150,8 +1150,11 @@ impl Session {
             turn(shell, 0.0, vec![playback(PlaybackEvent::ScrubBegin(f64::from(hours[0])))], Vec::new())?;
             let mut pace = Pace::new();
             let mut seen: BTreeMap<i32, usize> = BTreeMap::new();
-            let (mut frame_ms, mut lag_frames, mut lag_hours) = (Vec::new(), Vec::new(), Vec::new());
+            let mut distinct_shown: std::collections::BTreeSet<i32> = std::collections::BTreeSet::new();
+            let (mut frame_ms, mut gpu_ms, mut lag_frames, mut lag_hours) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             let (mut exact, mut widget_frames, mut blank, mut unknown) = (0usize, 0usize, 0usize, 0usize);
+            let (mut exact_moving, mut moving_widget_frames) = (0usize, 0usize);
+            let (mut over_budget, mut over_120hz, mut cur_streak, mut longest_streak) = (0usize, 0usize, 0usize, 0usize);
             let mut per: BTreeMap<usize, Lag> = BTreeMap::new();
             let mut work = Work::default();
             let mut passes = Passes::default();
@@ -1161,18 +1164,38 @@ impl Session {
                 let began = Instant::now();
                 turn(shell, dt, vec![playback(PlaybackEvent::ScrubMove(f64::from(hour)))], Vec::new())?;
                 presented(shell)?;
-                let _ = shell.take_gpu_frame_ms();
-                frame_ms.push(began.elapsed().as_secs_f64() * 1000.0);
+                let wall = began.elapsed();
+                if let Some(gpu) = shell.take_gpu_frame_ms() {
+                    gpu_ms.push(gpu);
+                }
+                frame_ms.push(wall.as_secs_f64() * 1000.0);
+                if wall > FRAME {
+                    over_budget += 1;
+                    cur_streak += 1;
+                    longest_streak = longest_streak.max(cur_streak);
+                } else {
+                    cur_streak = 0;
+                }
+                if wall > FRAME / 2 {
+                    over_120hz += 1;
+                }
                 work.add(shell);
                 passes.add(shell);
                 seen.insert(hour, index);
                 let census = census(shell, |shown| shown == hour);
                 for (at, standing) in &census.widgets {
                     widget_frames += 1;
+                    if index > 0 {
+                        moving_widget_frames += 1;
+                    }
                     let lag = per.entry(*at).or_default();
                     lag.frames += 1;
                     if standing.settled() {
                         exact += 1;
+                        if index > 0 {
+                            exact_moving += 1;
+                            distinct_shown.insert(hour);
+                        }
                         lag.exact += 1;
                         lags.push(Some(0));
                         continue;
@@ -1182,6 +1205,9 @@ impl Session {
                         lags.push(None);
                         continue;
                     };
+                    if index > 0 {
+                        distinct_shown.insert(shown);
+                    }
                     let behind = (hour - shown).abs();
                     lag_hours.push(f64::from(behind));
                     lag.lag_hours = lag.lag_hours.max(behind);
@@ -1210,12 +1236,19 @@ impl Session {
                 "widgetFrames": widget_frames,
                 "exact": exact,
                 "exactShare": share(exact, widget_frames),
+                "exactMoving": exact_moving,
+                "exactMovingShare": share(exact_moving, moving_widget_frames),
+                "distinctShownHours": distinct_shown.len(),
+                "framesOverBudget": over_budget,
+                "framesOver120Hz": over_120hz,
+                "longestDroppedStreak": longest_streak,
                 "withinFrames": within(&lags),
                 "blank": blank,
                 "lagFrames": spread(&mut lag_frames),
                 "lagFramesUnknown": unknown,
                 "lagHours": spread(&mut lag_hours),
                 "presentMs": spread(&mut frame_ms),
+                "gpuMs": spread(&mut gpu_ms),
                 "work": work.report(),
                 "passes": passes.report(),
                 "widgets": per.iter().map(|(at, lag)| json!({ "widget": widget(shell, *at), "exactShare": share(lag.exact, lag.frames), "maxLagFrames": lag.lag_frames, "maxLagHours": lag.lag_hours })).collect::<Vec<_>>(),
@@ -1242,6 +1275,7 @@ impl Session {
             let mut first = Some(vec![playback(PlaybackEvent::Speed(speed)), playback(PlaybackEvent::Play)]);
             let (mut frame_ms, mut frame_cpu_ms, mut gpu_ms) = (Vec::new(), Vec::new(), Vec::new());
             let (mut over, mut behind_frames, mut behind, mut widget_frames, mut frames) = (0usize, 0usize, 0usize, 0usize, 0usize);
+            let (mut cur_streak, mut longest_streak) = (0usize, 0usize);
             let mut start_ms: Option<f64> = None;
             let mut first_advance_ms: Option<f64> = None;
             let mut last = from;
@@ -1270,7 +1304,13 @@ impl Session {
                 frame_cpu_ms.push(shell.frame_cpu_ns() as f64 / 1e6);
                 work.add(shell);
                 passes.add(shell);
-                over += usize::from(wall > FRAME);
+                if wall > FRAME {
+                    over += 1;
+                    cur_streak += 1;
+                    longest_streak = longest_streak.max(cur_streak);
+                } else {
+                    cur_streak = 0;
+                }
                 let Some(sample) = playhead(shell) else { continue };
                 last = sample.hour();
                 let stride = dashboard_engine::cadence::stride(sample.hours_per_second, crate::shell::frame_rate(shell.app.settings().value(), None));
@@ -1304,6 +1344,7 @@ impl Session {
                 "hoursAdvanced": last - from,
                 "frames": frames,
                 "framesOverBudget": over,
+                "longestDroppedStreak": longest_streak,
                 "framesWithWidgetsBehind": behind_frames,
                 "widgetFramesBehind": behind,
                 "widgetFrames": widget_frames,

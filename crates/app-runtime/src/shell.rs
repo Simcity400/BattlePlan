@@ -1117,7 +1117,7 @@ pub struct Shell {
     export_preview_worker: Option<crate::export::PreviewWorker>,
     export_preview_gen: u64,
     export_preview_render_ms: Option<f64>,
-    paused_analytics_for_export: bool,
+    paused_analytics: bool,
     backdrop_pixels: Vec<crate::theme_file::Pixels>,
     main_rect: Option<scene_marks::Rect>,
     map_still: Option<MapStillHeld>,
@@ -6946,13 +6946,16 @@ impl Shell {
                 self.export_counts = None;
             }
             let export_active = matches!(state, app_state::export::Exporting::Configuring { .. } | app_state::export::Exporting::Running { .. });
-            if export_active {
+            let map_busy = (self.app.page() == Location::Map || self.app.map_place().is_some())
+                && (self.app.sample().is_some_and(|sample| sample.playing)
+                    || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. }));
+            if export_active || map_busy {
                 if !self.analytics_refreshes.is_empty() {
-                    self.paused_analytics_for_export = true;
+                    self.paused_analytics = true;
                     self.cancel_all_analytics_refreshes();
                 }
-            } else if self.paused_analytics_for_export {
-                self.paused_analytics_for_export = false;
+            } else if self.paused_analytics {
+                self.paused_analytics = false;
                 let readers: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
                 for (role, reader) in readers {
                     match reader.native().views() {
@@ -7400,7 +7403,9 @@ impl Shell {
             replies::apply(self, one);
         }
         let configuring_export = matches!(self.app.export().state(), app_state::export::Exporting::Configuring { .. });
-        if received && self.pool.in_flight() == 0 && !self.keep_shared_caches && !configuring_export {
+        let active_playback = self.app.sample().is_some_and(|sample| sample.playing)
+            || matches!(self.app.playback(), app_state::playback::Playback::Scrubbing { .. });
+        if received && self.pool.in_flight() == 0 && !self.keep_shared_caches && !configuring_export && !active_playback {
             content_reader_layers::release_playback_caches();
         }
         let update_events: VecDeque<AppEvent> = self.updates.take_events().into_iter().map(AppEvent::Update).collect();

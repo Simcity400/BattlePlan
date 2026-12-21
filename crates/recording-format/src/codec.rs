@@ -33,9 +33,9 @@ fn new_ldm_compressor(holder: &'static Holder, level: i32, window_log: u32) -> O
     Some(c)
 }
 
-pub(crate) const SETTLED_WINDOW_LOG: u32 = 22;
-const SETTLED_LDM_WINDOW_LOG: u32 = 24;
-const SETTLED_LDM_MIN: usize = 4 << 20;
+pub(crate) const SETTLED_WINDOW_LOG: u32 = 18;
+const SETTLED_LDM_WINDOW_LOG: u32 = 22;
+const SETTLED_LDM_MIN: usize = 8 << 20;
 
 pub const ZSTD_FINAL_LEVEL: i32 = 12;
 const ZSTD_BACKGROUND_SETTLED_LEVEL: i32 = 19;
@@ -227,7 +227,7 @@ pub const CHOSEN: Codec = Codec::Zstd;
 
 pub const ZSTD_LEVEL: i32 = 6;
 
-const ZSTD_WINDOW_LOG: u32 = 22;
+const ZSTD_WINDOW_LOG: u32 = 18;
 
 pub trait Compression {
     fn tag(self) -> u8;
@@ -263,6 +263,12 @@ impl Compression for Codec {
     }
 
     fn compress_settled(self, raw: Vec<u8>) -> (Codec, Vec<u8>) {
+        if self == Codec::Zstd && !raw.is_empty() && raw.len() <= (16 << 10) {
+            let lz4 = lz4_flex::block::compress(&raw);
+            if lz4.len() < raw.len() {
+                return (Codec::Lz4, lz4);
+            }
+        }
         compress_at(self, raw, ZSTD_FINAL_LEVEL)
     }
 

@@ -9243,6 +9243,7 @@ dependencies = [
  "fold-shapes",
  "lz4_flex",
  "proptest",
+ "rayon",
  "recording-index",
  "replay-data",
  "serde_json",
