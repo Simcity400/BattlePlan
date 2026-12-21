@@ -500,7 +500,7 @@ fn run(jobs: Receiver<Job>, out: landed::Sender<Product>, due: Due) {
                 }
                 Job::Step { epoch: of, step } if of == epoch => {
                     let Some(work) = &mut work else { continue };
-                    stamp = stamp.max(Some(step.last()));
+                    stamp = Some(step.last());
                     work.fold(&step);
                     drop(step);
                 }

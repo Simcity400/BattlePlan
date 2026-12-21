@@ -36,7 +36,9 @@ const COPY_BYTES: usize = 1 << 20;
 
 const STAGE_RAM_LIMIT: u64 = 4 << 20;
 
-const BUNDLE_MAX_RAW: u64 = 4 << 20;
+const BUNDLE_MAX_RAW: u64 = 512 << 10;
+
+const SPLIT_MIN_CHANGES: u32 = 200_000;
 
 const PACK_SAME_TABLE_MAX_RAW: u64 = 512 << 10;
 const PACK_CROSS_TABLE_MAX_ITEM: u64 = 64 << 10;
@@ -426,6 +428,188 @@ struct PackMember {
     first: Hour,
     keys: u32,
     parts: Vec<(Extent, Option<u16>)>,
+}
+
+fn split_oversized_epoch(
+    input: &RecordingFile,
+    entry: &EpochEntry,
+    kind: ColumnKind,
+    rule: crate::close::CloseRule,
+) -> Result<Option<Vec<(EpochEntry, Vec<u8>)>>, Refused> {
+    if !entry.closed || entry.changes < SPLIT_MIN_CHANGES || entry.parts.is_empty() {
+        return Ok(None);
+    }
+    if i64::from(entry.last) - i64::from(entry.first) < i64::from(rule.floor) {
+        return Ok(None);
+    }
+    let epoch = input.epoch(entry, crate::epoch::ALL_CHUNKS)?;
+    let init_keys = epoch.snapshot.len();
+    let mut cur_states: Vec<u8> = (0..init_keys).map(|i| epoch.snapshot.state(i)).collect();
+    let mut cur_numbers: Vec<i64> = epoch.snapshot.numbers.clone();
+    let mut cur_bytes: Vec<Vec<u8>> = if kind == ColumnKind::Bytes {
+        (0..init_keys)
+            .map(|i| match epoch.snapshot_cell(i as u32) {
+                Cell::Value(crate::cell::Value::Bytes(b)) => b.to_vec(),
+                _ => Vec::new(),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let absent_bits = crate::cell::State::Absent as u8;
+    let value_bits = crate::cell::State::Value as u8;
+    let mut live_count: u64 = cur_states.iter().filter(|&&s| s != absent_bits).count() as u64;
+    let mut held_bytes: u64 = if kind == ColumnKind::Bytes {
+        cur_states
+            .iter()
+            .enumerate()
+            .filter(|&(_, &s)| s != absent_bits)
+            .map(|(i, &s)| {
+                if s == value_bits {
+                    (cur_bytes[i].len() as u64).max(crate::close::CloseRule::NUMBER_BYTES)
+                } else {
+                    crate::close::CloseRule::NUMBER_BYTES
+                }
+            })
+            .sum()
+    } else {
+        live_count.saturating_mul(crate::close::CloseRule::NUMBER_BYTES)
+    };
+
+    let mut sub_first = entry.first;
+    let mut sub_snap_states = cur_states.clone();
+    let mut sub_snap_numbers = cur_numbers.clone();
+    let mut sub_snap_bytes = cur_bytes.clone();
+    let mut sub_run = crate::epoch::ChangeRun::new(sub_first);
+    let mut sub_applied: u64 = 0;
+    let mut out: Vec<(EpochEntry, Vec<u8>)> = Vec::new();
+
+    let chg_len = epoch.changes.len();
+    let mut idx = 0usize;
+    while idx < chg_len {
+        let hour = epoch.changes.hours[idx];
+        while idx < chg_len && epoch.changes.hours[idx] == hour {
+            let ord = epoch.changes.keys[idx];
+            let st = epoch.changes.state(idx);
+            let num = epoch.changes.numbers[idx];
+            let at = ord as usize;
+            if at >= cur_states.len() {
+                cur_states.resize(at + 1, absent_bits);
+                cur_numbers.resize(at + 1, 0);
+                if kind == ColumnKind::Bytes {
+                    cur_bytes.resize(at + 1, Vec::new());
+                }
+            }
+            let old_st = cur_states[at];
+            let old_num = cur_numbers[at];
+            let prior_cell = match crate::cell::State::from_bits(old_st) {
+                crate::cell::State::Value => match kind {
+                    ColumnKind::Number => Cell::Value(crate::cell::Value::Number(old_num)),
+                    ColumnKind::Bytes => Cell::Value(crate::cell::Value::Bytes(&cur_bytes[at])),
+                },
+                crate::cell::State::Missing => Cell::Missing(crate::cell::reason_of(old_num)),
+                crate::cell::State::Unrecorded => Cell::Unrecorded,
+                crate::cell::State::Absent => Cell::Absent,
+            };
+            let new_cell = epoch.cell(st, num);
+            let delta_cost = sub_run.push(hour, ord, new_cell, prior_cell);
+            sub_applied = sub_applied.saturating_add(delta_cost);
+
+            if kind == ColumnKind::Bytes {
+                let old_cost = if old_st == absent_bits {
+                    0
+                } else if old_st == value_bits {
+                    (cur_bytes[at].len() as u64).max(crate::close::CloseRule::NUMBER_BYTES)
+                } else {
+                    crate::close::CloseRule::NUMBER_BYTES
+                };
+                cur_states[at] = st;
+                cur_numbers[at] = num;
+                match new_cell {
+                    Cell::Value(crate::cell::Value::Bytes(b)) => {
+                        cur_bytes[at].clear();
+                        cur_bytes[at].extend_from_slice(b);
+                    }
+                    _ => cur_bytes[at].clear(),
+                }
+                let new_cost = if st == absent_bits {
+                    0
+                } else if st == value_bits {
+                    (cur_bytes[at].len() as u64).max(crate::close::CloseRule::NUMBER_BYTES)
+                } else {
+                    crate::close::CloseRule::NUMBER_BYTES
+                };
+                held_bytes = held_bytes.saturating_sub(old_cost).saturating_add(new_cost);
+            } else {
+                if old_st == absent_bits && st != absent_bits {
+                    live_count += 1;
+                } else if old_st != absent_bits && st == absent_bits {
+                    live_count = live_count.saturating_sub(1);
+                }
+                cur_states[at] = st;
+                cur_numbers[at] = num;
+                held_bytes = live_count.saturating_mul(crate::close::CloseRule::NUMBER_BYTES);
+            }
+            idx += 1;
+        }
+
+        if hour < entry.last
+            && sub_first < hour
+            && rule.closes(sub_first, hour, sub_applied, crate::close::CloseRule::held_for(held_bytes))
+        {
+            let snap = crate::epoch::encode_snapshot(kind, &sub_snap_numbers, &sub_snap_states, &sub_snap_bytes);
+            let sub_keys = sub_snap_states.len();
+            let raw = crate::epoch::encode_epoch(kind, sub_first, hour, sub_keys, &snap, &sub_run);
+            let sub_changes = sub_run.len() as u32;
+            let sub_entry = EpochEntry {
+                first: sub_first,
+                last: hour,
+                closed: true,
+                keys: sub_keys as u32,
+                changes: sub_changes,
+                parts: crate::directory::EpochParts::from_one(EpochPart {
+                    after: sub_first,
+                    through: hour,
+                    changes: sub_changes,
+                    extent: Extent::EMPTY,
+                    slot: None,
+                }),
+            };
+            out.push((sub_entry, raw));
+            sub_first = hour;
+            sub_snap_states.clone_from(&cur_states);
+            sub_snap_numbers.clone_from(&cur_numbers);
+            if kind == ColumnKind::Bytes {
+                sub_snap_bytes.clone_from(&cur_bytes);
+            }
+            sub_run = crate::epoch::ChangeRun::new(sub_first);
+            sub_applied = 0;
+        }
+    }
+
+    if out.is_empty() {
+        return Ok(None);
+    }
+    let snap = crate::epoch::encode_snapshot(kind, &sub_snap_numbers, &sub_snap_states, &sub_snap_bytes);
+    let sub_keys = sub_snap_states.len();
+    let raw = crate::epoch::encode_epoch(kind, sub_first, entry.last, sub_keys, &snap, &sub_run);
+    let sub_changes = sub_run.len() as u32;
+    let sub_entry = EpochEntry {
+        first: sub_first,
+        last: entry.last,
+        closed: entry.closed,
+        keys: sub_keys as u32,
+        changes: sub_changes,
+        parts: crate::directory::EpochParts::from_one(EpochPart {
+            after: sub_first,
+            through: entry.last,
+            changes: sub_changes,
+            extent: Extent::EMPTY,
+            slot: None,
+        }),
+    };
+    out.push((sub_entry, raw));
+    Ok(Some(out))
 }
 
 fn prepared(input: &RecordingFile, codec: Codec, settled: bool, work: Work, spent: Option<&Spent>) -> io::Result<Item> {
@@ -905,6 +1089,147 @@ impl Laying<'_, '_> {
                         })
                         .collect();
 
+                    if finished && self.settled {
+                        let run_first = dir.start.first;
+                        let mut page_lookup: HashMap<(usize, usize), usize> = pages
+                            .iter()
+                            .enumerate()
+                            .map(|(pidx, &(col, yidx, _))| ((col, yidx), pidx))
+                            .collect();
+                        let mut extra_by_year: Vec<(usize, usize, EpochEntry)> = Vec::new();
+                        for pidx in 0..pages.len() {
+                            let col = pages[pidx].0;
+                            let yidx = pages[pidx].1;
+                            if col_tail[col] {
+                                continue;
+                            }
+                            let rule = crate::close::CloseRules::LIVE.of(table.spec.columns[col].class);
+                            let kind = kinds[col];
+                            let needs_split = pages[pidx].2.epochs.iter().any(|entry| {
+                                entry.closed
+                                    && entry.changes >= SPLIT_MIN_CHANGES
+                                    && !entry.parts.is_empty()
+                                    && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                    && i64::from(entry.last) - i64::from(entry.first) >= i64::from(rule.floor)
+                            });
+                            if !needs_split {
+                                continue;
+                            }
+                            let old_epochs = std::mem::take(&mut pages[pidx].2.epochs);
+                            let mut kept = Vec::with_capacity(old_epochs.len());
+                            for entry in old_epochs {
+                                let can_split = entry.closed
+                                    && entry.changes >= SPLIT_MIN_CHANGES
+                                    && !entry.parts.is_empty()
+                                    && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                    && i64::from(entry.last) - i64::from(entry.first) >= i64::from(rule.floor)
+                                    && {
+                                        let y0 = crate::ids::year_of(run_first, entry.first) as usize;
+                                        let y1 = crate::ids::year_of(run_first, entry.last) as usize;
+                                        (y0..=y1).all(|y| {
+                                            table.columns[col]
+                                                .years
+                                                .get(y)
+                                                .and_then(|opt| *opt)
+                                                .is_none_or(|ext| ext.offset >= from)
+                                        })
+                                    };
+                                if can_split
+                                    && let Some(splits) = split_oversized_epoch(self.input, &entry, kind, rule)?
+                                {
+                                    for (mut sub, raw_bytes) in splits {
+                                        let extent = self.raw(Role::Final, raw_bytes)?;
+                                        sub.parts[0].extent = extent;
+                                        let sub_y = crate::ids::year_of(run_first, sub.first) as usize;
+                                        if sub_y == yidx {
+                                            kept.push(sub);
+                                        } else {
+                                            extra_by_year.push((col, sub_y, sub));
+                                        }
+                                    }
+                                } else {
+                                    kept.push(entry);
+                                }
+                            }
+                            pages[pidx].2.epochs = kept;
+                        }
+                        for (col, held) in table.columns.iter_mut().enumerate() {
+                            if col_tail[col] {
+                                continue;
+                            }
+                            let rule = crate::close::CloseRules::LIVE.of(table.spec.columns[col].class);
+                            let kind = kinds[col];
+                            let needs_split = held.recent.iter().any(|entry| {
+                                entry.closed
+                                    && entry.changes >= SPLIT_MIN_CHANGES
+                                    && !entry.parts.is_empty()
+                                    && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                    && i64::from(entry.last) - i64::from(entry.first) >= i64::from(rule.floor)
+                            });
+                            if !needs_split {
+                                continue;
+                            }
+                            let old_recent = std::mem::take(&mut held.recent);
+                            let mut kept = Vec::with_capacity(old_recent.len());
+                            for entry in old_recent {
+                                let can_split = entry.closed
+                                    && entry.changes >= SPLIT_MIN_CHANGES
+                                    && !entry.parts.is_empty()
+                                    && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                    && i64::from(entry.last) - i64::from(entry.first) >= i64::from(rule.floor)
+                                    && {
+                                        let y0 = crate::ids::year_of(run_first, entry.first) as usize;
+                                        let y1 = crate::ids::year_of(run_first, entry.last) as usize;
+                                        (y0..=y1).all(|y| {
+                                            held.years
+                                                .get(y)
+                                                .and_then(|opt| *opt)
+                                                .is_none_or(|ext| ext.offset >= from)
+                                        })
+                                    };
+                                if can_split
+                                    && let Some(splits) = split_oversized_epoch(self.input, &entry, kind, rule)?
+                                {
+                                    for (mut sub, raw_bytes) in splits {
+                                        let extent = self.raw(Role::Final, raw_bytes)?;
+                                        sub.parts[0].extent = extent;
+                                        if held.years.is_empty() {
+                                            kept.push(sub);
+                                        } else {
+                                            let sub_y = crate::ids::year_of(run_first, sub.first) as usize;
+                                            extra_by_year.push((col, sub_y, sub));
+                                        }
+                                    }
+                                } else {
+                                    kept.push(entry);
+                                }
+                            }
+                            held.recent = kept;
+                        }
+                        if !extra_by_year.is_empty() {
+                            let mut touched_pages: HashSet<usize> = HashSet::new();
+                            for (col, sub_y, sub) in extra_by_year {
+                                if sub_y >= table.columns[col].years.len() {
+                                    table.columns[col].years.resize(sub_y + 1, None);
+                                }
+                                let pidx = match page_lookup.get(&(col, sub_y)).copied() {
+                                    Some(pidx) => pidx,
+                                    None => {
+                                        let pidx = pages.len();
+                                        pages.push((col, sub_y, YearPage::default()));
+                                        page_lookup.insert((col, sub_y), pidx);
+                                        pidx
+                                    }
+                                };
+                                pages[pidx].2.epochs.push(sub);
+                                touched_pages.insert(pidx);
+                            }
+                            for pidx in touched_pages {
+                                pages[pidx].2.epochs.sort_by_key(|e| e.first);
+                            }
+                        }
+                    }
+
                     #[derive(Clone, Copy)]
                     enum Loc {
                         Page(usize, usize),
@@ -917,7 +1242,7 @@ impl Laying<'_, '_> {
                         }
                         for (eidx, entry) in page.epochs.iter().enumerate() {
                             if !entry.parts.is_empty()
-                                && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                && entry.parts.iter().all(|part| part.extent.offset >= from && tagged(&part.extent).is_none())
                                 && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
                             {
                                 let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
@@ -940,7 +1265,7 @@ impl Laying<'_, '_> {
                             let role = if entry.closed { closed } else { open };
                             if role == Role::Final
                                 && !entry.parts.is_empty()
-                                && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                && entry.parts.iter().all(|part| part.extent.offset >= from && tagged(&part.extent).is_none())
                                 && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
                             {
                                 let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
@@ -1025,7 +1350,7 @@ impl Laying<'_, '_> {
                         for (eidx, entry) in page.epochs.iter().enumerate() {
                             if !bundled_pages[pidx][eidx]
                                 && !entry.parts.is_empty()
-                                && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                && entry.parts.iter().all(|part| part.extent.offset >= from && tagged(&part.extent).is_none())
                                 && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
                             {
                                 let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
@@ -1044,7 +1369,7 @@ impl Laying<'_, '_> {
                             if !bundled_recent[col][eidx]
                                 && role == Role::Final
                                 && !entry.parts.is_empty()
-                                && entry.parts.iter().all(|part| part.extent.offset >= from)
+                                && entry.parts.iter().all(|part| part.extent.offset >= from && tagged(&part.extent).is_none())
                                 && !(entry.parts.len() == 1 && entry.parts[0].slot.is_some())
                             {
                                 let raw_sum: u64 = entry.parts.iter().map(|p| u64::from(p.extent.raw)).sum();
@@ -1120,7 +1445,9 @@ impl Laying<'_, '_> {
                         let kind = kinds[col];
                         let col_role = if col_tail[col] { Role::Tail } else { closed };
                         for (eidx, entry) in page.epochs.iter_mut().enumerate() {
-                            if !bundled_pages[pidx][eidx] {
+                            if !bundled_pages[pidx][eidx]
+                                && !entry.parts.iter().any(|part| tagged(&part.extent).is_some())
+                            {
                                 self.entry(kind, entry, col_role)?;
                             }
                         }
@@ -1129,7 +1456,9 @@ impl Laying<'_, '_> {
                     for (column, held) in table.columns.iter_mut().enumerate() {
                         let kind = kinds[column];
                         for (eidx, entry) in held.recent.iter_mut().enumerate() {
-                            if !bundled_recent[column][eidx] {
+                            if !bundled_recent[column][eidx]
+                                && !entry.parts.iter().any(|part| tagged(&part.extent).is_some())
+                            {
                                 let role = if col_tail[column] { Role::Tail } else if entry.closed { closed } else { open };
                                 if role == Role::Final
                                     && !entry.parts.is_empty()

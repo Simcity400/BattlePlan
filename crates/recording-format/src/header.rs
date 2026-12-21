@@ -2,7 +2,9 @@ use crate::refused::Refused;
 
 pub const MAGIC: &[u8; 8] = b"BPRECORD";
 
-pub const FORMAT: u32 = 6;
+pub const MIN_FORMAT: u32 = 6;
+
+pub const FORMAT: u32 = 7;
 
 pub const HEADER_BYTES: usize = 12;
 
@@ -30,7 +32,7 @@ pub fn check(header: &[u8]) -> Result<u32, Refused> {
     if format == 0 {
         return Err(Refused::NotARecording);
     }
-    if format < FORMAT {
+    if format < MIN_FORMAT {
         return Err(Refused::DevelopmentBuild);
     }
     if format > FORMAT {

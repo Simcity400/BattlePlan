@@ -120,6 +120,9 @@ struct Reads<'a> {
     prov_controller: Option<Vec<Option<u32>>>,
     prov_state: Option<Vec<u32>>,
     raw_to_slot: Vec<Option<u32>>,
+    zero_rows: std::sync::OnceLock<Vec<(u32, i64)>>,
+    factions: std::sync::OnceLock<Result<FastMap<u32, Result<u64, &'static str>>, &'static str>>,
+    reverse_vis: std::sync::OnceLock<Result<ReservedReverseVisibilityInputs, &'static str>>,
 }
 
 impl Reads<'_> {
@@ -195,32 +198,49 @@ impl Reads<'_> {
     }
 
     fn faction_of(&self, target: u32) -> Result<Option<u64>, &'static str> {
-        let rows = complete(self.mirrors, TableId::FactionMembers).ok_or("FactionMembers")?;
-        let mut faction = None;
-        for slot in rows.rows() {
-            let Some(key) = rows.key(slot) else { continue };
-            let country = self.slot(key as u32)?;
-            let held = rows.number(self.columns.faction, slot).value().unwrap_or(0);
-            if held == 0 {
-                return Err("FactionMembers has null faction identity");
-            }
-            if country == target {
-                if faction.is_some_and(|previous| previous != held) {
-                    return Err("FactionMembers has inconsistent faction identity");
+        let map = self.factions.get_or_init(|| {
+            let rows = complete(self.mirrors, TableId::FactionMembers).ok_or("FactionMembers")?;
+            let mut out: FastMap<u32, Result<u64, &'static str>> = FastMap::default();
+            for slot in rows.rows() {
+                let Some(key) = rows.key(slot) else { continue };
+                let country = self.slot(key as u32)?;
+                let held = rows.number(self.columns.faction, slot).value().unwrap_or(0);
+                if held == 0 {
+                    return Err("FactionMembers has null faction identity");
                 }
-                faction = Some(held);
+                match out.get_mut(&country) {
+                    Some(Ok(previous)) if *previous != held => *out.get_mut(&country).unwrap() = Err("FactionMembers has inconsistent faction identity"),
+                    Some(_) => {}
+                    None => {
+                        out.insert(country, Ok(held));
+                    }
+                }
             }
+            Ok(out)
+        });
+        match map {
+            Ok(m) => match m.get(&target) {
+                Some(&Ok(f)) => Ok(Some(f)),
+                Some(&Err(e)) => Err(e),
+                None => Ok(None),
+            },
+            Err(e) => Err(e),
         }
-        Ok(faction)
     }
 
     fn reverse_zero_shared(&self, target: u32, hour: i32) -> Result<bool, &'static str> {
-        let (rows, slot) = self.reserved()?;
-        let packet = match opaque::<Option<ReservedReverseVisibilityInputs>>(rows, self.columns.reverse_visibility, slot) {
-            Ok(Recorded::Value(Some(packet))) => packet,
-            Ok(Recorded::Value(None)) | Err(_) => return Err("ReservedCountryNaming.reverse_visibility capture refused"),
-            Ok(Recorded::NotRecorded) => return Err("ReservedCountryNaming.reverse_visibility not recorded"),
-        };
+        let packet = self
+            .reverse_vis
+            .get_or_init(|| {
+                let (rows, slot) = self.reserved()?;
+                match opaque::<Option<ReservedReverseVisibilityInputs>>(rows, self.columns.reverse_visibility, slot) {
+                    Ok(Recorded::Value(Some(packet))) => Ok(packet),
+                    Ok(Recorded::Value(None)) | Err(_) => Err("ReservedCountryNaming.reverse_visibility capture refused"),
+                    Ok(Recorded::NotRecorded) => Err("ReservedCountryNaming.reverse_visibility not recorded"),
+                }
+            })
+            .as_ref()
+            .map_err(|&e| e)?;
         if !packet.sample_hour.fresh_at(hour) {
             return Err("ReservedCountryNaming.reverse_visibility sample hour mismatch");
         }
@@ -304,7 +324,20 @@ impl Reads<'_> {
             .unwrap_or(0))
     }
 
-    fn zero_army(&self, raw_target: u32, target: u32, hour: i32, zero_rows: &[(u32, i64)]) -> Result<i64, &'static str> {
+    fn zero_rows(&self) -> &[(u32, i64)] {
+        self.zero_rows.get_or_init(|| {
+            complete(self.mirrors, TableId::CountryIntel)
+                .map(|rows| {
+                    owner_rows(rows, 0)
+                        .into_iter()
+                        .map(|(target, slot)| (target, rows.number(self.columns.army, slot).value().unwrap_or(0)))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    fn zero_army(&self, raw_target: u32, target: u32, hour: i32) -> Result<i64, &'static str> {
         if raw_target as i32 <= 0 {
             return Ok(0);
         }
@@ -324,6 +357,7 @@ impl Reads<'_> {
             return Err("ReservedCountryNaming.country_intel_sample count outside native range");
         }
         complete(self.mirrors, TableId::CountryIntel).ok_or("CountryIntel")?;
+        let zero_rows = self.zero_rows();
         if zero_rows.iter().any(|&(at, _)| at >= sample.vector_count) {
             return Err("CountryIntel owner0 keys outside admitted vector or duplicated");
         }
@@ -340,7 +374,7 @@ impl Reads<'_> {
         self.provinces.and_then(Mirror::head).unwrap_or(0)
     }
 
-    fn cutoff(&self, raw_a: u32, raw_b: u32, zero_rows: &[(u32, i64)]) -> Result<i32, &'static str> {
+    fn cutoff(&self, raw_a: u32, raw_b: u32) -> Result<i32, &'static str> {
         let Ok(fog) = &self.content.fog else { return Err("fog content (topology or NIntel defines) failed to load") };
         let cutoffs = &fog.defines.map_cutoffs;
         if cutoffs.len() < 2 {
@@ -359,7 +393,7 @@ impl Reads<'_> {
         let fraction = if shared {
             100_000
         } else {
-            let army = if a == 0 { self.zero_army(raw_b, b, self.hour(), zero_rows)? } else { self.army(a, b)? };
+            let army = if a == 0 { self.zero_army(raw_b, b, self.hour())? } else { self.army(a, b)? };
             intel_fraction(army, fog.defines.intel_maximums[1])?
         };
         Ok(map_cutoff(cutoffs, fraction))
@@ -393,25 +427,36 @@ pub(super) struct Fold {
     zero_stale: bool,
     spent: [u64; 4],
     intel_changed: Vec<(u32, u32)>,
-    zero_rows: Vec<(u32, i64)>,
     sea: BTreeMap<u64, Result<Option<u32>, &'static str>>,
     sea_dirty: BTreeSet<u64>,
     errors: BTreeMap<ErrorKey, &'static str>,
     owned: FastMap<Owner, Vec<ErrorKey>>,
     rebuild: bool,
+    direct_mode: bool,
+    direct_dirty: bool,
     since: Option<u64>,
     marked: u64,
+    scratch_present: Vec<bool>,
+    scratch_controller: Vec<Option<u32>>,
+    scratch_state: Vec<u32>,
+    scratch_raw_to_slot: Vec<Option<u32>>,
+    scratch_ctrl_slot: Vec<Option<u32>>,
+    scratch_has_additive: Vec<bool>,
+    scratch_additive_idx: Vec<u32>,
+    scratch_next_bytes: Vec<u8>,
     pub(super) changed: crate::layers::Changed,
 }
 
 impl Fold {
     pub(super) fn mark_all(&mut self, frame: u64) {
         self.rebuild = true;
+        self.direct_dirty = true;
         self.since.get_or_insert(frame);
     }
 
     pub(super) fn global_changed(&mut self, frame: u64, relations: bool) {
         self.cutoffs_stale = true;
+        self.direct_dirty = true;
         if relations {
             self.sea_dirty.extend(self.sea.keys().copied());
             self.mark_source(Source::Stationed);
@@ -485,6 +530,11 @@ impl Fold {
     }
 
     pub(super) fn status_changed(&mut self, table: TableId, mirror: &Mirror, frame: u64) -> u64 {
+        if self.direct_mode {
+            self.direct_dirty = true;
+            self.since.get_or_insert(frame);
+            return 1;
+        }
         if self.rebuild {
             return 0;
         }
@@ -552,24 +602,65 @@ impl Fold {
     }
 
     pub(super) fn apply(&mut self, table: TableId, changes: &Changes, mirror: &Mirror, columns: &Columns, frame: u64) -> u64 {
+        self.apply_inner(table, changes, mirror, columns, frame)
+    }
+
+    pub(super) fn apply_changes(&mut self, table: TableId, changes: &playhead::changes::Changes, mirror: &Mirror, columns: &Columns, frame: u64) -> u64 {
+        self.apply_inner(table, changes, mirror, columns, frame)
+    }
+
+    fn apply_inner<C: StepChanges>(&mut self, table: TableId, changes: &C, mirror: &Mirror, columns: &Columns, frame: u64) -> u64 {
+        if self.direct_mode {
+            if matches!(
+                table,
+                TableId::Provinces
+                    | TableId::States
+                    | TableId::StateVisibility
+                    | TableId::Divisions
+                    | TableId::DivisionMovement
+                    | TableId::TaskForces
+                    | TableId::Fleets
+                    | TableId::LandTheatres
+                    | TableId::TheatreAreas
+                    | TableId::StationedUnits
+                    | TableId::VolunteerHosts
+                    | TableId::RadarCoverage
+                    | TableId::CountryIntel
+                    | TableId::ReservedCountryNaming
+                    | TableId::CountryCounterInputs
+                    | TableId::FactionMembers
+            ) {
+                self.direct_dirty = true;
+                self.since.get_or_insert(frame);
+                return 1;
+            }
+            return 0;
+        }
         if self.rebuild {
             return 0;
         }
-        let keys = |changes: &Changes, wanted: &[usize]| -> Vec<u128> {
-            let mut keys: Vec<u128> = changes.deleted().keys().unwrap_or_default().iter().chain(changes.inserted().keys().unwrap_or_default()).copied().collect();
-            for written in changes.columns().iter().filter(|written| wanted.contains(&written.column())) {
-                keys.extend(written.slots().iter().filter_map(|&slot| mirror.key(slot)));
-            }
+        let keys = |changes: &C, wanted: &[usize]| -> Vec<u128> {
+            let mut keys: Vec<u128> = changes.deleted_keys().iter().chain(changes.inserted_keys().iter()).copied().collect();
+            changes.for_each_written(|col, slots| {
+                if wanted.contains(&col) {
+                    keys.extend(slots.iter().filter_map(|&slot| mirror.key(slot)));
+                }
+            });
             keys
         };
         let mut marked = 0;
         match table {
             TableId::Provinces => {
-                if !changes.deleted().is_empty() || !changes.inserted().is_empty() {
+                if !changes.deleted_slots().is_empty() || !changes.inserted_slots().is_empty() {
                     self.mark_all(frame);
                     return 1;
                 }
-                let controllers = changes.columns().iter().any(|written| written.column() == columns.controller.column && !written.is_empty());
+                let mut controllers = false;
+                changes.for_each_written(|col, slots| {
+                    if col == columns.controller.column && !slots.is_empty() {
+                        controllers = true;
+                    }
+                });
                 for key in keys(changes, &[columns.controller.column, columns.province_state.column]) {
                     marked += self.mark_source(Source::Controlled(key as u32));
                 }
@@ -595,7 +686,7 @@ impl Fold {
                 }
             }
             TableId::DivisionMovement => {
-                for &key in changes.deleted().keys().unwrap_or_default().iter().chain(changes.inserted().keys().unwrap_or_default()) {
+                for &key in changes.deleted_keys().iter().chain(changes.inserted_keys().iter()) {
                     self.sea_dirty.insert(key as u64);
                 }
                 for key in keys(changes, &[columns.path.column]) {
@@ -628,12 +719,25 @@ impl Fold {
                 }
             }
             TableId::CountryIntel => {
+                if self.cutoffs_stale {
+                    return marked;
+                }
+                if changes.deleted_slots().len() + changes.inserted_slots().len() > 2048 {
+                    self.cutoffs_stale = true;
+                    self.intel_changed.clear();
+                    return marked;
+                }
                 for key in keys(changes, &[columns.army.column]) {
                     let (owner, target) = ((key >> 32) as u32, key as u32);
                     if owner == 0 {
                         self.zero_stale = true;
                     } else {
                         self.intel_changed.push((owner, target));
+                    }
+                    if self.intel_changed.len() > 4096 {
+                        self.cutoffs_stale = true;
+                        self.intel_changed.clear();
+                        break;
                     }
                 }
             }
@@ -675,7 +779,6 @@ impl Fold {
         self.cutoffs_stale = false;
         self.zero_stale = false;
         self.intel_changed.clear();
-        self.zero_rows.clear();
         self.sea.clear();
         self.sea_dirty.clear();
         self.errors.clear();
@@ -1605,21 +1708,16 @@ impl Fold {
         if let Some((value, _)) = self.cutoffs.get(&(raw_a, raw_b)) {
             return *value;
         }
-        let value = reads.cutoff(raw_a, raw_b, &self.zero_rows);
+        let value = reads.cutoff(raw_a, raw_b);
         self.cutoffs.insert((raw_a, raw_b), (value, FastSet::default()));
         value
     }
 
     fn reread_cutoffs(&mut self, reads: &Reads<'_>, frame: u64, which: impl Fn(u32, u32) -> bool) {
-        if which(0, 0) {
-            self.zero_rows = complete(reads.mirrors, TableId::CountryIntel)
-                .map(|rows| owner_rows(rows, 0).into_iter().map(|(target, slot)| (target, rows.number(reads.columns.army, slot).value().unwrap_or(0))).collect())
-                .unwrap_or_default();
-        }
         let pairs: Vec<(u32, u32)> = self.cutoffs.keys().copied().filter(|&(a, b)| which(a, b)).collect();
         let mut stale = Vec::new();
         for pair in pairs {
-            let value = reads.cutoff(pair.0, pair.1, &self.zero_rows);
+            let value = reads.cutoff(pair.0, pair.1);
             let held = self.cutoffs.get_mut(&pair).expect("held");
             if held.0 != value {
                 held.0 = value;
@@ -1671,18 +1769,814 @@ impl Fold {
         self.set_errors(Owner::Sea(division), errors);
     }
 
+    fn try_eval_direct(&mut self, reads: &Reads<'_>, frame: u64) -> Result<(), ()> {
+        let (content, global, columns, mirrors) = (reads.content, reads.global, reads.columns, reads.mirrors);
+        let Ok(fog) = &content.fog else { return Err(()); };
+        let Ok(relations) = &global.fog_relations else { return Err(()); };
+        let Some(viewer) = global.viewer else { return Err(()); };
+        if global.relations.is_err() {
+            return Err(());
+        }
+        let Some(provinces) = complete(mirrors, TableId::Provinces) else { return Err(()); };
+        let Some(states) = complete(mirrors, TableId::States) else { return Err(()); };
+        let Some(state_vis) = complete(mirrors, TableId::StateVisibility) else { return Err(()); };
+        let Some(divisions) = complete(mirrors, TableId::Divisions) else { return Err(()); };
+        let Some(moves) = complete(mirrors, TableId::DivisionMovement) else { return Err(()); };
+        let Some(tasks) = complete(mirrors, TableId::TaskForces) else { return Err(()); };
+        let Some(fleets) = complete(mirrors, TableId::Fleets) else { return Err(()); };
+        let Some(theatres) = complete(mirrors, TableId::LandTheatres) else { return Err(()); };
+        let Some(areas) = complete(mirrors, TableId::TheatreAreas) else { return Err(()); };
+        let Some(stationed) = complete(mirrors, TableId::StationedUnits) else { return Err(()); };
+        let Some(hosts) = complete(mirrors, TableId::VolunteerHosts) else { return Err(()); };
+        let Some(radars) = complete(mirrors, TableId::RadarCoverage) else { return Err(()); };
+        if complete(mirrors, TableId::Countries).is_none() || complete(mirrors, TableId::CountryIntel).is_none() {
+            return Err(());
+        }
+        let _ = provinces;
+        let present_flags = reads.prov_present.as_deref().ok_or(())?;
+        let prov_ctrl = reads.prov_controller.as_deref().ok_or(())?;
+        let prov_state = reads.prov_state.as_deref().ok_or(())?;
+
+        let mut next_present = Vec::with_capacity(present_flags.len());
+        let mut ctrl_slot = std::mem::take(&mut self.scratch_ctrl_slot);
+        ctrl_slot.clear();
+        ctrl_slot.resize(present_flags.len(), None);
+        let mut last_id = 0usize;
+        for (id, &flag) in present_flags.iter().enumerate() {
+            if flag {
+                last_id = id;
+                next_present.push(id as u32);
+                if content.neighbors(id as u32).is_none() {
+                    self.scratch_ctrl_slot = ctrl_slot;
+                    return Err(());
+                }
+                let raw = prov_ctrl[id].unwrap_or(0);
+                let Ok(slot) = reads.owned(raw) else {
+                    self.scratch_ctrl_slot = ctrl_slot;
+                    return Err(());
+                };
+                ctrl_slot[id] = slot;
+            }
+        }
+        let cap = if next_present.is_empty() { 0 } else { last_id + 1 };
+        ctrl_slot.truncate(cap);
+
+        let max_slot = global
+            .links
+            .values()
+            .copied()
+            .chain(std::iter::once(global.ours))
+            .filter(|&s| s < 4096)
+            .max()
+            .map_or(0, |m| m as usize + 1);
+        let mut allied_dense = vec![false; max_slot];
+        let mut allied_extra: FastSet<u32> = FastSet::default();
+        if (global.ours as usize) < max_slot {
+            allied_dense[global.ours as usize] = true;
+        } else {
+            allied_extra.insert(global.ours);
+        }
+        for (&slot, natives) in global.natives.iter() {
+            if slot != global.ours && !natives.is_empty() && relations.allied_for_fog(slot, global.ours) {
+                if (slot as usize) < max_slot {
+                    allied_dense[slot as usize] = true;
+                } else {
+                    allied_extra.insert(slot);
+                }
+            }
+        }
+        let is_allied = |slot: u32| -> bool {
+            let idx = slot as usize;
+            if idx < allied_dense.len() { allied_dense[idx] } else { allied_extra.contains(&slot) }
+        };
+
+        let mut has_additive = std::mem::take(&mut self.scratch_has_additive);
+        has_additive.clear();
+        has_additive.resize(cap, false);
+        let mut additive_idx = std::mem::take(&mut self.scratch_additive_idx);
+        additive_idx.clear();
+        additive_idx.resize(cap, u32::MAX);
+        let mut additive_list: Vec<(u32, Vec<Term>)> = Vec::new();
+        let mut any_additive = false;
+
+        let mut occ_dense: Vec<Option<(u32, u32, i64)>> = Vec::new();
+        let mut occ_extra: FastMap<u32, (u32, u32, i64)> = FastMap::default();
+        let mut any_occ = false;
+        {
+            let owner_col = states.resolve_number(columns.state_owner);
+            let ctrl_col = states.resolve_number(columns.state_controller);
+            for slot in states.rows() {
+                let Some(key) = states.key(slot) else { continue };
+                let owner = owner_col.get(slot).value().unwrap_or(0);
+                let controller = ctrl_col.get(slot).value().unwrap_or(0);
+                let Ok(own_c) = reads.slot(owner) else {
+                    self.scratch_ctrl_slot = ctrl_slot;
+                    self.scratch_has_additive = has_additive;
+                    self.scratch_additive_idx = additive_idx;
+                    return Err(());
+                };
+                let Ok(ctrl_c) = reads.slot(controller) else {
+                    self.scratch_ctrl_slot = ctrl_slot;
+                    self.scratch_has_additive = has_additive;
+                    self.scratch_additive_idx = additive_idx;
+                    return Err(());
+                };
+                let Ok(owned) = reads.owned(owner) else {
+                    self.scratch_ctrl_slot = ctrl_slot;
+                    self.scratch_has_additive = has_additive;
+                    self.scratch_additive_idx = additive_idx;
+                    return Err(());
+                };
+                if own_c != ctrl_c
+                    && let Some(country) = owned
+                    && is_allied(country)
+                    && let Some(net_slot) = state_vis.slot(key)
+                {
+                    let modifier = state_vis.number(columns.network_modifier, net_slot).value().unwrap_or(0);
+                    let st = key as u32;
+                    let si = st as usize;
+                    if si < 4096 {
+                        if si >= occ_dense.len() {
+                            occ_dense.resize(si + 1, None);
+                        }
+                        occ_dense[si] = Some((country, controller, modifier));
+                    } else {
+                        occ_extra.insert(st, (country, controller, modifier));
+                    }
+                    any_occ = true;
+                }
+            }
+        }
+        let push_additive = |prov: u32, term: Term, additive_idx: &mut [u32], additive_list: &mut Vec<(u32, Vec<Term>)>| {
+            let pi = prov as usize;
+            let idx = additive_idx[pi];
+            if idx == u32::MAX {
+                let next = additive_list.len() as u32;
+                additive_idx[pi] = next;
+                let mut v = Vec::with_capacity(4);
+                v.push(term);
+                additive_list.push((prov, v));
+            } else {
+                additive_list[idx as usize].1.push(term);
+            }
+        };
+        if any_occ {
+            for &id in &next_present {
+                let st = prov_state[id as usize];
+                let si = st as usize;
+                let info = if si < occ_dense.len() { occ_dense[si] } else { occ_extra.get(&st).copied() };
+                if let Some((country, _, _)) = info {
+                    has_additive[id as usize] = true;
+                    any_additive = true;
+                    Self::for_each_walked(global, country, |order, native| {
+                        push_additive(
+                            id,
+                            Term {
+                                order: Order { phase: PHASE_OCCUPIED, a: u64::from(st), b: u64::from(id), ..order },
+                                action: Action::Network { raw_country: native, state: st },
+                            },
+                            &mut additive_idx,
+                            &mut additive_list,
+                        );
+                    });
+                }
+            }
+        }
+        for slot in radars.rows() {
+            let Some(key) = radars.key(slot) else { continue };
+            let raw = (key >> 32) as u32;
+            let Ok(owned) = reads.owned(raw) else {
+                self.scratch_ctrl_slot = ctrl_slot;
+                self.scratch_has_additive = has_additive;
+                self.scratch_additive_idx = additive_idx;
+                return Err(());
+            };
+            if let Some(country) = owned
+                && is_allied(country)
+            {
+                for (index, province) in u32s(radars, columns.radar_provinces, slot).enumerate() {
+                    let pi = province as usize;
+                    if pi >= cap {
+                        self.scratch_ctrl_slot = ctrl_slot;
+                        self.scratch_has_additive = has_additive;
+                        self.scratch_additive_idx = additive_idx;
+                        return Err(());
+                    }
+                    has_additive[pi] = true;
+                    any_additive = true;
+                    Self::for_each_walked(global, country, |order, native| {
+                        push_additive(
+                            province,
+                            Term {
+                                order: Order { phase: PHASE_RADAR, a: u64::from(key as u32), b: key as u64 >> 32, sub: index as u32, ..order },
+                                action: Action::Radar { raw_country: native },
+                            },
+                            &mut additive_idx,
+                            &mut additive_list,
+                        );
+                    });
+                }
+            }
+        }
+
+        let mut near_additive_land: Vec<bool> = Vec::new();
+        if any_additive && content.symmetric {
+            near_additive_land.resize(cap, false);
+            for &(prov, _) in &additive_list {
+                if content.land(prov)
+                    && let Some(ns) = content.neighbors(prov)
+                {
+                    for &n in ns {
+                        let ni = n as usize;
+                        if ni < cap {
+                            near_additive_land[ni] = true;
+                        }
+                    }
+                }
+            }
+        }
+        let mut next_bytes = std::mem::take(&mut self.scratch_next_bytes);
+        next_bytes.clear();
+        next_bytes.resize(cap, 0);
+        let mut cutoff_cache: FastMap<(u32, u32), i32> = FastMap::default();
+        let mut last_cut: (u32, u32, i32) = (u32::MAX, u32::MAX, 0);
+        let mut next_sea: BTreeMap<u64, Result<Option<u32>, &'static str>> = BTreeMap::new();
+
+        let eval_res = (|| -> Result<(), ()> {
+            let mut get_cutoff = |src: u32, dst: u32| -> Result<i32, ()> {
+                if src == last_cut.0 && dst == last_cut.1 {
+                    return Ok(last_cut.2);
+                }
+                if let Some(&val) = cutoff_cache.get(&(src, dst)) {
+                    last_cut = (src, dst, val);
+                    return Ok(val);
+                }
+                let val = reads.cutoff(src, dst).map_err(|_| ())?;
+                cutoff_cache.insert((src, dst), val);
+                last_cut = (src, dst, val);
+                Ok(val)
+            };
+
+            let stamp_neighbors_fast = |from: u32,
+                                        base: i32,
+                                        next_bytes: &mut [u8],
+                                        get_cutoff: &mut dyn FnMut(u32, u32) -> Result<i32, ()>|
+             -> Result<(), ()> {
+                let Some(neighbors) = content.neighbors(from) else { return Ok(()) };
+                let fi = from as usize;
+                let src_raw = prov_ctrl.get(fi).copied().flatten();
+                let src_slot = ctrl_slot.get(fi).copied().flatten();
+                for &next in neighbors {
+                    if !content.land(next) {
+                        continue;
+                    }
+                    let ni = next as usize;
+                    if ni >= cap {
+                        return Err(());
+                    }
+                    let src = src_raw.ok_or(())?;
+                    let dst = prov_ctrl[ni].ok_or(())?;
+                    if dst == src || (dst != 0 && src != 0 && ctrl_slot[ni] == src_slot) {
+                        continue;
+                    }
+                    let c = get_cutoff(src, dst)?;
+                    let val = base.wrapping_add(c).clamp(0, 255) as u8;
+                    if val > next_bytes[ni] {
+                        next_bytes[ni] = val;
+                    }
+                }
+                Ok(())
+            };
+
+            let stamp_neighbors_mixed = |from: u32,
+                                         base: i32,
+                                         order: Order,
+                                         next_bytes: &mut [u8],
+                                         additive_idx: &mut [u32],
+                                         additive_list: &mut Vec<(u32, Vec<Term>)>,
+                                         get_cutoff: &mut dyn FnMut(u32, u32) -> Result<i32, ()>|
+             -> Result<(), ()> {
+                let Some(neighbors) = content.neighbors(from) else { return Ok(()) };
+                let fi = from as usize;
+                let src_raw = prov_ctrl.get(fi).copied().flatten();
+                let src_slot = ctrl_slot.get(fi).copied().flatten();
+                for (index, &next) in neighbors.iter().enumerate() {
+                    if !content.land(next) {
+                        continue;
+                    }
+                    let ni = next as usize;
+                    if ni >= cap {
+                        return Err(());
+                    }
+                    if has_additive[ni] {
+                        push_additive(
+                            next,
+                            Term {
+                                order: Order { sub: order.sub + index as u32, ..order },
+                                action: Action::Stamp { from, base },
+                            },
+                            additive_idx,
+                            additive_list,
+                        );
+                    } else {
+                        let src = src_raw.ok_or(())?;
+                        let dst = prov_ctrl[ni].ok_or(())?;
+                        if dst == src || (dst != 0 && src != 0 && ctrl_slot[ni] == src_slot) {
+                            continue;
+                        }
+                        let c = get_cutoff(src, dst)?;
+                        let val = base.wrapping_add(c).clamp(0, 255) as u8;
+                        if val > next_bytes[ni] {
+                            next_bytes[ni] = val;
+                        }
+                    }
+                }
+                Ok(())
+            };
+
+            let touches_additive = |prov: u32, include_self: bool| -> bool {
+                if !any_additive {
+                    return false;
+                }
+                let pi = prov as usize;
+                if pi >= cap {
+                    return false;
+                }
+                if include_self && has_additive[pi] {
+                    return true;
+                }
+                if content.symmetric {
+                    near_additive_land[pi]
+                } else {
+                    content
+                        .neighbors(prov)
+                        .is_some_and(|ns| ns.iter().any(|&n| content.land(n) && (n as usize) < cap && has_additive[n as usize]))
+                }
+            };
+
+            for &id in &next_present {
+                let Some(slot) = ctrl_slot[id as usize] else { continue };
+                if !is_allied(slot) {
+                    continue;
+                }
+                if !touches_additive(id, true) {
+                    next_bytes[id as usize] = 255;
+                    stamp_neighbors_fast(id, 150, &mut next_bytes, &mut get_cutoff)?;
+                } else {
+                    let mut err = false;
+                    Self::for_each_walked(global, slot, |order, _| {
+                        if err {
+                            return;
+                        }
+                        let ord = Order { phase: PHASE_CONTROLLED, a: u64::from(id), ..order };
+                        if has_additive[id as usize] {
+                            push_additive(id, Term { order: ord, action: Action::Set }, &mut additive_idx, &mut additive_list);
+                        } else {
+                            next_bytes[id as usize] = 255;
+                        }
+                        if stamp_neighbors_mixed(id, 150, Order { sub: ord.sub + 1, ..ord }, &mut next_bytes, &mut additive_idx, &mut additive_list, &mut get_cutoff).is_err() {
+                            err = true;
+                        }
+                    });
+                    if err {
+                        return Err(());
+                    }
+                }
+            }
+
+            let mut host_orders: FastMap<u32, Vec<Order>> = FastMap::default();
+            {
+                let mut keys: Vec<(u128, u32)> = hosts.rows().filter_map(|slot| hosts.key(slot).map(|key| (key, slot))).collect();
+                if !keys.is_empty() {
+                    keys.sort_unstable();
+                    for (key, slot) in keys {
+                        let owned = reads.owned((key >> 32) as u32).map_err(|_| ())?;
+                        if owned == Some(global.ours) {
+                            let host = reads.slot(hosts.number(columns.host, slot).value().unwrap_or(0)).map_err(|_| ())?;
+                            let order = Order {
+                                foreign: false,
+                                slot: global.ours,
+                                native: viewer,
+                                phase: PHASE_HOSTS,
+                                a: (key >> 64) as u64,
+                                b: key as u64,
+                                ..Order::default()
+                            };
+                            host_orders.entry(host).or_default().push(order);
+                        }
+                    }
+                }
+            }
+            if !host_orders.is_empty() {
+                for &id in &next_present {
+                    let Some(host) = ctrl_slot[id as usize] else { continue };
+                    let Some(orders) = host_orders.get(&host) else { continue };
+                    if !touches_additive(id, true) {
+                        next_bytes[id as usize] = 255;
+                        stamp_neighbors_fast(id, 150, &mut next_bytes, &mut get_cutoff)?;
+                    } else {
+                        for &order in orders {
+                            let ord = Order { sub: id * 64, ..order };
+                            if has_additive[id as usize] {
+                                push_additive(id, Term { order: ord, action: Action::Set }, &mut additive_idx, &mut additive_list);
+                            } else {
+                                next_bytes[id as usize] = 255;
+                            }
+                            stamp_neighbors_mixed(id, 150, Order { sub: ord.sub + 1, ..ord }, &mut next_bytes, &mut additive_idx, &mut additive_list, &mut get_cutoff)?;
+                        }
+                    }
+                }
+            }
+
+            {
+                let mut theatre_rows: Vec<(u64, u32, u32, i32)> = theatres
+                    .rows()
+                    .filter_map(|slot| {
+                        let key = theatres.key(slot)? as u64;
+                        Some((
+                            key,
+                            theatres.number(columns.theatre_owner, slot).value().unwrap_or(0),
+                            theatres.number(columns.theatre_ordinal, slot).value().unwrap_or(0),
+                            theatres.number(columns.volunteers, slot).value().unwrap_or(0),
+                        ))
+                    })
+                    .collect();
+                theatre_rows.sort_unstable();
+                let mut area_theatres: Vec<u64> = Vec::new();
+                let mut stationed_chosen: BTreeMap<u32, (u32, u64)> = BTreeMap::new();
+                for &(id, owner, ordinal, volunteers) in &theatre_rows {
+                    let owned = reads.owned(owner).map_err(|_| ())?;
+                    if volunteers > 0 {
+                        let vol_slot = reads.slot(volunteers as u32).map_err(|_| ())?;
+                        if owned == Some(global.ours) {
+                            area_theatres.push(id);
+                        }
+                        if let Some(country) = owned
+                            && vol_slot == global.ours
+                            && country != global.ours
+                            && !relations.allied_for_fog(country, global.ours)
+                        {
+                            let held = stationed_chosen.entry(country).or_insert((ordinal, id));
+                            if ordinal < held.0 {
+                                *held = (ordinal, id);
+                            }
+                        }
+                    }
+                }
+                if !area_theatres.is_empty() {
+                    let mut by_theatre: FastMap<u64, Vec<(u32, u32)>> = FastMap::default();
+                    for slot in areas.rows() {
+                        if let Some(key) = areas.key(slot) {
+                            let tid = (key >> 32) as u64;
+                            if area_theatres.binary_search(&tid).is_ok() {
+                                by_theatre.entry(tid).or_default().push((key as u32, slot));
+                            }
+                        }
+                    }
+                    for id in area_theatres {
+                        let mut held = by_theatre.remove(&id).unwrap_or_default();
+                        held.sort_unstable();
+                        for (ordinal, slot) in held {
+                            let mut any = false;
+                            for (index, province) in u32s(areas, columns.area_provinces, slot).enumerate() {
+                                any = true;
+                                let pi = province as usize;
+                                if pi >= cap || !present_flags[pi] {
+                                    return Err(());
+                                }
+                                if !touches_additive(province, true) {
+                                    next_bytes[pi] = 255;
+                                    stamp_neighbors_fast(province, 150, &mut next_bytes, &mut get_cutoff)?;
+                                } else {
+                                    let ord = Order {
+                                        foreign: false,
+                                        slot: global.ours,
+                                        native: viewer,
+                                        phase: PHASE_AREAS,
+                                        a: id,
+                                        b: u64::from(ordinal),
+                                        sub: index as u32 * 64,
+                                    };
+                                    if has_additive[pi] {
+                                        push_additive(province, Term { order: ord, action: Action::Set }, &mut additive_idx, &mut additive_list);
+                                    } else {
+                                        next_bytes[pi] = 255;
+                                    }
+                                    stamp_neighbors_mixed(province, 150, Order { sub: ord.sub + 1, ..ord }, &mut next_bytes, &mut additive_idx, &mut additive_list, &mut get_cutoff)?;
+                                }
+                            }
+                            if !any {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !stationed_chosen.is_empty() {
+                    let mut wanted: Vec<u64> = stationed_chosen.values().map(|&(_, t)| t).collect();
+                    wanted.sort_unstable();
+                    wanted.dedup();
+                    let mut by_theatre: FastMap<u64, Vec<(u32, u32)>> = FastMap::default();
+                    for slot in stationed.rows() {
+                        if let Some(key) = stationed.key(slot) {
+                            let tid = (key >> 32) as u64;
+                            if wanted.binary_search(&tid).is_ok() {
+                                by_theatre.entry(tid).or_default().push((key as u32, slot));
+                            }
+                        }
+                    }
+                    for (country, (_, theatre)) in stationed_chosen {
+                        let Some(natives) = global.natives.get(&country) else { continue };
+                        if natives.is_empty() {
+                            continue;
+                        }
+                        let mut held = by_theatre.get(&theatre).cloned().unwrap_or_default();
+                        held.sort_unstable();
+                        for (ordinal, slot) in held {
+                            let unit = stationed.number(columns.stationed_unit, slot).value().unwrap_or(0);
+                            let found = divisions
+                                .slot(u128::from(unit))
+                                .map(|s| (divisions.number(columns.division_owner, s).value().unwrap_or(0), divisions.number(columns.division_province, s).value().unwrap_or(0)))
+                                .or_else(|| {
+                                    tasks.slot(u128::from(unit)).map(|s| (tasks.number(columns.task_owner, s).value().unwrap_or(0), tasks.number(columns.task_province, s).value().unwrap_or(0)))
+                                });
+                            let Some((owner, province)) = found else { return Err(()) };
+                            let owner_slot = reads.slot(owner).map_err(|_| ())?;
+                            if owner_slot == global.ours && province != 0 {
+                                let pi = province as usize;
+                                if pi >= cap || !present_flags[pi] {
+                                    return Err(());
+                                }
+                                if !touches_additive(province, true) {
+                                    next_bytes[pi] = 255;
+                                    stamp_neighbors_fast(province, 250, &mut next_bytes, &mut get_cutoff)?;
+                                } else {
+                                    for &native in natives {
+                                        let ord = Order { foreign: true, slot: country, native, phase: PHASE_STATIONED, a: u64::from(ordinal), b: 0, sub: 0 };
+                                        if has_additive[pi] {
+                                            push_additive(province, Term { order: ord, action: Action::Set }, &mut additive_idx, &mut additive_list);
+                                        } else {
+                                            next_bytes[pi] = 255;
+                                        }
+                                        stamp_neighbors_mixed(province, 250, Order { sub: 1, ..ord }, &mut next_bytes, &mut additive_idx, &mut additive_list, &mut get_cutoff)?;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            {
+                let roster_col = divisions.resolve_number(columns.roster_owner);
+                let prov_col = divisions.resolve_number(columns.division_province);
+                let skip_col = divisions.resolve_number(columns.reveal_skip);
+                let owner_col = divisions.resolve_number(columns.division_owner);
+                for slot in divisions.rows() {
+                    let Some(key) = divisions.key(slot) else { continue };
+                    let div = key as u64;
+                    let roster = roster_col.get(slot).value().unwrap_or(0);
+                    let owned = reads.owned(roster).map_err(|_| ())?;
+                    let province = prov_col.get(slot).value().unwrap_or(0);
+                    if content.sea(province) {
+                        let moving = moves.slot(u128::from(div)).ok_or(())?;
+                        let sight = if let Some(next) = u32s(moves, columns.path, moving).next()
+                            && content.land(next)
+                        {
+                            let ni = next as usize;
+                            if ni >= cap || !present_flags[ni] {
+                                return Err(());
+                            }
+                            let controller = ctrl_slot[ni].ok_or(())?;
+                            let div_owner = reads.link_slot(owner_col.get(slot).value().unwrap_or(0)).ok_or(())?;
+                            relations.at_war(controller, div_owner).then_some(next)
+                        } else {
+                            None
+                        };
+                        next_sea.insert(div, Ok(sight));
+                    }
+                    if let Some(country) = owned
+                        && is_allied(country)
+                    {
+                        let skip = skip_col.get(slot).value().unwrap_or(0);
+                        if skip == 0 && province != 0 {
+                            let pi = province as usize;
+                            if pi >= cap || !present_flags[pi] {
+                                return Err(());
+                            }
+                            if !touches_additive(province, true) {
+                                next_bytes[pi] = 255;
+                                stamp_neighbors_fast(province, 250, &mut next_bytes, &mut get_cutoff)?;
+                            } else {
+                                let mut err = false;
+                                Self::for_each_walked(global, country, |order, _| {
+                                    if err {
+                                        return;
+                                    }
+                                    let ord = Order { phase: PHASE_DIVISIONS, a: div, ..order };
+                                    if has_additive[pi] {
+                                        push_additive(province, Term { order: ord, action: Action::Set }, &mut additive_idx, &mut additive_list);
+                                    } else {
+                                        next_bytes[pi] = 255;
+                                    }
+                                    if stamp_neighbors_mixed(province, 250, Order { sub: ord.sub + 1, ..ord }, &mut next_bytes, &mut additive_idx, &mut additive_list, &mut get_cutoff).is_err() {
+                                        err = true;
+                                    }
+                                });
+                                if err {
+                                    return Err(());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            {
+                let fleet_owner_col = fleets.resolve_number(columns.fleet_owner);
+                let mut allied_fleets: FastMap<u64, u32> = FastMap::default();
+                for slot in fleets.rows() {
+                    let Some(key) = fleets.key(slot) else { continue };
+                    let owner = fleet_owner_col.get(slot).value().unwrap_or(0);
+                    let owned = reads.owned(owner).map_err(|_| ())?;
+                    if let Some(country) = owned
+                        && is_allied(country)
+                    {
+                        allied_fleets.insert(key as u64, country);
+                    }
+                }
+                if !allied_fleets.is_empty() {
+                    let tf_fleet_col = tasks.resolve_number(columns.task_fleet);
+                    let tf_prov_col = tasks.resolve_number(columns.task_province);
+                    for slot in tasks.rows() {
+                        let Some(key) = tasks.key(slot) else { continue };
+                        let fleet = tf_fleet_col.get(slot).value().unwrap_or(0);
+                        let Some(&country) = allied_fleets.get(&fleet) else { continue };
+                        let province = tf_prov_col.get(slot).value().unwrap_or(0);
+                        if province == 0 {
+                            continue;
+                        }
+                        let pi = province as usize;
+                        if pi >= cap || !present_flags[pi] {
+                            return Err(());
+                        }
+                        if !touches_additive(province, false) {
+                            stamp_neighbors_fast(province, 250, &mut next_bytes, &mut get_cutoff)?;
+                        } else {
+                            let task = key as u64;
+                            let mut err = false;
+                            Self::for_each_walked(global, country, |order, _| {
+                                if err {
+                                    return;
+                                }
+                                let ord = Order { phase: PHASE_TASKS, a: fleet, b: task, ..order };
+                                if stamp_neighbors_mixed(province, 250, ord, &mut next_bytes, &mut additive_idx, &mut additive_list, &mut get_cutoff).is_err() {
+                                    err = true;
+                                }
+                            });
+                            if err {
+                                return Err(());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !additive_list.is_empty() {
+                for (province, mut terms) in additive_list {
+                    if terms.len() > 1 {
+                        terms.sort_unstable_by_key(|term| term.order);
+                    }
+                    let pi = province as usize;
+                    let present = pi < cap && present_flags[pi];
+                    let land = content.land(province);
+                    let mut byte = 0u8;
+                    for term in &terms {
+                        match term.action {
+                            Action::Set => {
+                                if !present {
+                                    return Err(());
+                                }
+                                byte = 255;
+                            }
+                            Action::Stamp { from, base } => {
+                                let source = reads.controller(from).ok_or(())?;
+                                let other = reads.controller(province).ok_or(())?;
+                                if reads.equal(other, source).map_err(|_| ())? {
+                                    continue;
+                                }
+                                let value = base.wrapping_add(get_cutoff(source, other)?).clamp(0, 255) as u8;
+                                byte = byte.max(value);
+                            }
+                            Action::Network { raw_country, state } => {
+                                let si = state as usize;
+                                let info = if si < occ_dense.len() { occ_dense[si] } else { occ_extra.get(&state).copied() };
+                                let Some((_, controller, modifier)) = info else { continue };
+                                let term = network_term(get_cutoff(raw_country, controller)?, modifier);
+                                if !present {
+                                    return Err(());
+                                }
+                                byte = if land { saturate(byte, term) } else { 0 };
+                            }
+                            Action::Radar { raw_country } => {
+                                let controller = reads.controller(province).ok_or(())?;
+                                if reads.equal(controller, raw_country).map_err(|_| ())? {
+                                    continue;
+                                }
+                                let term = fog.defines.radar_effect.wrapping_add(get_cutoff(raw_country, controller)?);
+                                byte = if land { saturate(byte, term) } else { 0 };
+                            }
+                        }
+                    }
+                    next_bytes[pi] = byte;
+                }
+            }
+            Ok(())
+        })();
+
+        self.scratch_ctrl_slot = ctrl_slot;
+        self.scratch_has_additive = has_additive;
+        self.scratch_additive_idx = additive_idx;
+        if eval_res.is_err() {
+            self.scratch_next_bytes = next_bytes;
+            return Err(());
+        }
+
+        if !self.direct_mode {
+            self.terms = Vec::new();
+            self.sources = FastMap::default();
+            self.source_arena = Vec::new();
+            self.source_dead = 0;
+            self.controlled = FastMap::default();
+            self.states = FastMap::default();
+            self.fleet_tasks = FastMap::default();
+            self.task_fleet = FastMap::default();
+            self.host_slots = FastSet::default();
+            self.stationed_units = FastSet::default();
+            self.cutoffs = FastMap::default();
+            self.pairs = FastMap::default();
+            self.controller_of = Vec::new();
+            self.state_of = Vec::new();
+        }
+        self.source_dirty.clear();
+        self.source_marked.clear();
+        self.province_dirty.clear();
+        self.sea_dirty.clear();
+        self.intel_changed.clear();
+        self.errors.clear();
+        self.owned.clear();
+        self.cutoffs_stale = false;
+        self.zero_stale = false;
+        self.rebuild = false;
+        self.direct_mode = true;
+        self.direct_dirty = false;
+        self.since = None;
+        self.sea = next_sea;
+
+        if self.present != next_present || self.bytes.len() != cap {
+            self.present = next_present;
+            self.held.resize(cap, false);
+            self.held[..cap].copy_from_slice(&present_flags[..cap]);
+            let old_bytes = std::mem::replace(&mut self.bytes, next_bytes);
+            self.scratch_next_bytes = old_bytes;
+            self.touch_all();
+        } else {
+            for p in 0..cap {
+                if self.bytes[p] != next_bytes[p] {
+                    self.bytes[p] = next_bytes[p];
+                    self.changed.mark("province", p as u64);
+                }
+            }
+            self.scratch_next_bytes = next_bytes;
+        }
+        let _ = frame;
+        Ok(())
+    }
+
+
     pub(super) fn settle(&mut self, content: &Content, global: &Global, columns: &Columns, mirrors: &Mirrors, frame: u64) {
         if !global.fog || global.failed.is_some() {
             return;
         }
+        if self.direct_mode && !self.direct_dirty && !self.rebuild && self.source_dirty.is_empty() && self.province_dirty.len() == 0 && self.sea_dirty.is_empty() && !self.cutoffs_stale && !self.zero_stale && self.intel_changed.is_empty() {
+            return;
+        }
+        let try_direct = self.rebuild || self.direct_mode || self.source_dirty.len() >= 256;
         let bulk = self.rebuild;
         let provinces_mirror = mirrors.get(TableId::Provinces);
-        let (prov_present, prov_controller, prov_state) = if bulk || self.source_dirty.len() + self.province_dirty.len() >= 256 {
+        let (prov_present, prov_controller, prov_state) = if try_direct || bulk || self.source_dirty.len() + self.province_dirty.len() >= 256 {
             if let Some(rows) = provinces_mirror {
                 let cap = rows.slots().max(16_384);
-                let mut present = vec![false; cap];
-                let mut ctrl = vec![None; cap];
-                let mut state = vec![0u32; cap];
+                let mut present = std::mem::take(&mut self.scratch_present);
+                present.clear();
+                present.resize(cap, false);
+                let mut ctrl = std::mem::take(&mut self.scratch_controller);
+                ctrl.clear();
+                ctrl.resize(cap, None);
+                let mut state = std::mem::take(&mut self.scratch_state);
+                state.clear();
+                state.resize(cap, 0);
+                let ctrl_col = rows.resolve_number(columns.controller);
+                let state_col = rows.resolve_number(columns.province_state);
                 for slot in rows.rows() {
                     if let Some(key) = rows.key(slot) {
                         let id = key as usize;
@@ -1693,8 +2587,8 @@ impl Fold {
                             state.resize(next, 0);
                         }
                         present[id] = true;
-                        ctrl[id] = rows.number(columns.controller, slot).value();
-                        state[id] = rows.number(columns.province_state, slot).value().unwrap_or(0);
+                        ctrl[id] = ctrl_col.get(slot).value();
+                        state[id] = state_col.get(slot).value().unwrap_or(0);
                     }
                 }
                 (Some(present), Some(ctrl), Some(state))
@@ -1711,13 +2605,49 @@ impl Fold {
             .filter(|&k| k < 4096)
             .max()
             .map_or(0, |m| m as usize + 1);
-        let mut raw_to_slot = vec![None; max_raw];
+        let mut raw_to_slot = std::mem::take(&mut self.scratch_raw_to_slot);
+        raw_to_slot.clear();
+        raw_to_slot.resize(max_raw, None);
         for (&raw, &slot) in global.links.iter() {
             if (raw as usize) < max_raw {
                 raw_to_slot[raw as usize] = Some(slot);
             }
         }
-        let reads = Reads { content, global, columns, mirrors, provinces: provinces_mirror, prov_present, prov_controller, prov_state, raw_to_slot };
+        let reads = Reads {
+            content,
+            global,
+            columns,
+            mirrors,
+            provinces: provinces_mirror,
+            prov_present,
+            prov_controller,
+            prov_state,
+            raw_to_slot,
+            zero_rows: std::sync::OnceLock::new(),
+            factions: std::sync::OnceLock::new(),
+            reverse_vis: std::sync::OnceLock::new(),
+        };
+        if try_direct {
+            let t0 = std::time::Instant::now();
+            if self.try_eval_direct(&reads, frame).is_ok() {
+                self.spent[1] += t0.elapsed().as_nanos() as u64;
+                if let Some(v) = reads.prov_present {
+                    self.scratch_present = v;
+                }
+                if let Some(v) = reads.prov_controller {
+                    self.scratch_controller = v;
+                }
+                if let Some(v) = reads.prov_state {
+                    self.scratch_state = v;
+                }
+                self.scratch_raw_to_slot = reads.raw_to_slot;
+                return;
+            }
+            self.direct_mode = false;
+            self.direct_dirty = false;
+            self.rebuild = true;
+        }
+        let bulk = self.rebuild;
         if self.rebuild {
             self.start_over(&reads, frame);
         }
@@ -1955,6 +2885,16 @@ impl Fold {
             self.sea_dirty.remove(&division);
             self.settle_sea(division, &reads);
         }
+        if let Some(v) = reads.prov_present {
+            self.scratch_present = v;
+        }
+        if let Some(v) = reads.prov_controller {
+            self.scratch_controller = v;
+        }
+        if let Some(v) = reads.prov_state {
+            self.scratch_state = v;
+        }
+        self.scratch_raw_to_slot = reads.raw_to_slot;
         self.spent[3] += provinces.elapsed().as_nanos() as u64;
         if self.carried() == 0 {
             self.since = None;
@@ -1980,5 +2920,53 @@ impl Fold {
             + self.pairs.values().map(|pairs| pairs.capacity() * 8 + 32).sum::<usize>()
             + self.sea.len() * 32
             + self.errors.len() * 64
+    }
+}
+
+trait StepChanges {
+    fn deleted_slots(&self) -> &[u32];
+    fn deleted_keys(&self) -> &[u128];
+    fn inserted_slots(&self) -> &[u32];
+    fn inserted_keys(&self) -> &[u128];
+    fn for_each_written(&self, f: impl FnMut(usize, &[u32]));
+}
+
+impl StepChanges for Changes {
+    fn deleted_slots(&self) -> &[u32] {
+        self.deleted().slots()
+    }
+    fn deleted_keys(&self) -> &[u128] {
+        self.deleted().keys().unwrap_or_default()
+    }
+    fn inserted_slots(&self) -> &[u32] {
+        self.inserted().slots()
+    }
+    fn inserted_keys(&self) -> &[u128] {
+        self.inserted().keys().unwrap_or_default()
+    }
+    fn for_each_written(&self, mut f: impl FnMut(usize, &[u32])) {
+        for written in self.columns() {
+            f(written.column(), written.slots());
+        }
+    }
+}
+
+impl StepChanges for playhead::changes::Changes {
+    fn deleted_slots(&self) -> &[u32] {
+        self.deleted().slots()
+    }
+    fn deleted_keys(&self) -> &[u128] {
+        self.deleted().keys().unwrap_or_default()
+    }
+    fn inserted_slots(&self) -> &[u32] {
+        self.inserted().slots()
+    }
+    fn inserted_keys(&self) -> &[u128] {
+        self.inserted().keys().unwrap_or_default()
+    }
+    fn for_each_written(&self, mut f: impl FnMut(usize, &[u32])) {
+        for written in self.columns() {
+            f(written.column(), written.slots());
+        }
     }
 }

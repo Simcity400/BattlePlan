@@ -96,6 +96,7 @@ pub struct Content {
     start: Vec<u32>,
     neighbors: Vec<u32>,
     held: Vec<bool>,
+    symmetric: bool,
 }
 
 const LAND: u8 = 1;
@@ -103,7 +104,7 @@ const SEA: u8 = 2;
 
 impl Content {
     pub fn new(fog: Result<FogContent, String>) -> Self {
-        let mut content = Self { fog, kind: Vec::new(), start: vec![0], neighbors: Vec::new(), held: Vec::new() };
+        let mut content = Self { fog, kind: Vec::new(), start: vec![0], neighbors: Vec::new(), held: Vec::new(), symmetric: true };
         if let Ok(fog) = &content.fog {
             let topology = &fog.topology;
             let largest = topology.land.iter().chain(&topology.sea).chain(topology.neighbors.keys()).copied().max().unwrap_or(0) as usize;
@@ -124,6 +125,11 @@ impl Content {
                 }
                 content.start.push(content.neighbors.len() as u32);
             }
+            content.symmetric = (0..=largest as u32).all(|a| {
+                content.neighbors(a).is_none_or(|ns| {
+                    ns.iter().all(|&b| content.neighbors(b).is_some_and(|back| back.contains(&a)))
+                })
+            });
         }
         content
     }
@@ -601,6 +607,41 @@ impl Vision {
         self.refused().is_none().then(|| self.copy().make())
     }
 
+    pub fn seen_for_provinces(&self, provinces: &[u32]) -> Result<Seen, String> {
+        if self.fold.published() == crate::layers::Published::Nothing {
+            return Err("the vision layer has published nothing yet".into());
+        }
+        if let Some(why) = self.refused() {
+            return Err(why);
+        }
+        let global = &self.global;
+        let (visibility, visibility_gap) = if global.fog {
+            match self.fold.gap(&self.content) {
+                Some(reason) => (BTreeMap::new(), Some(reason)),
+                None => {
+                    let mut visibility = BTreeMap::new();
+                    for &p in provinces {
+                        if let Some(byte) = self.fold.byte_of_if_present(p) {
+                            visibility.insert(p, byte);
+                        }
+                    }
+                    (visibility, None)
+                }
+            }
+        } else {
+            (BTreeMap::new(), None)
+        };
+        Ok(Seen::from_parts(Parts {
+            ours: global.ours,
+            resolution: global.resolution.clone(),
+            fog: global.fog,
+            undecided: global.undecided,
+            visibility,
+            visibility_gap,
+            ..Parts::default()
+        }))
+    }
+
     pub fn shown_copy(&self) -> Result<SeenCopy, String> {
         if self.fold.published() == crate::layers::Published::Nothing {
             return Err("the vision layer has published nothing yet".into());
@@ -745,10 +786,12 @@ impl Vision {
     }
 
     pub fn sight_copy(&self) -> SightCopy {
+        let (held, bytes) = self.fold.held_and_bytes();
         SightCopy {
             keys: self.sight_keys(),
             levels: self.levels.clone(),
-            bytes: self.fold.province_bytes(),
+            held,
+            bytes,
             sight: self.fold.sight(),
         }
     }
@@ -842,9 +885,9 @@ impl Vision {
         })
     }
 
-    fn mark(&mut self, step: &Step) {
+    fn mark(&mut self, step: &Step, mirrors: &Mirrors) {
         let Some(columns) = self.columns else { return };
-        self.fold.applied(step);
+        self.fold.applied_with(step, mirrors);
         self.gap = step.gap();
         if self.gap {
             return;
@@ -921,22 +964,6 @@ impl Vision {
             self.lane_changes.extend(self.lane_slots.iter().filter_map(|&slot| lanes.key(slot)).map(|key| ((key >> 32) as u32, key as u32)));
         }
         self.lane_slots.clear();
-    }
-
-    fn settle_unit(&mut self, unit: u64, mirrors: &Mirrors) {
-        let columns = self.columns();
-        let ours = self.global.ours;
-        let level = held(mirrors, TableId::UnitIntel).and_then(|rows| {
-            let held = self.unit_rows.get_mut(&unit)?.sort_and_slice();
-            held.iter().find(|&&(_, slot)| rows.live(slot) && rows.number(columns.intel_viewer, slot).value() == Some(ours)).and_then(|&(_, slot)| rows.number(columns.intel_level, slot).value())
-        });
-        let old = match level {
-            Some(level) => self.levels.insert(unit, level),
-            None => self.levels.remove(&unit),
-        };
-        if old != level {
-            self.fold.mark("unit", unit);
-        }
     }
 
     fn read_lanes(&mut self, mirrors: &Mirrors) {
@@ -1051,7 +1078,33 @@ impl Vision {
             self.read_lane_targets(mirrors);
         }
         let mut units = std::mem::take(&mut self.units);
-        units.settle(|unit| self.settle_unit(unit, mirrors));
+        if !units.list.is_empty() {
+            let columns = self.columns();
+            let ours = self.global.ours;
+            let rows = held(mirrors, TableId::UnitIntel);
+            let resolved = rows.map(|rows| (rows, rows.resolve(columns.intel_viewer.column), rows.resolve(columns.intel_level.column)));
+            units.settle(|unit| {
+                let level = resolved.as_ref().and_then(|(rows, viewer_col, level_col)| {
+                    let held = self.unit_rows.get_mut(&unit)?.sort_and_slice();
+                    held.iter()
+                        .find(|&&(_, slot)| {
+                            rows.live(slot)
+                                && matches!(viewer_col.bits(slot), crate::playhead_host::mirror::Cell::Value(raw) if raw as u32 == ours)
+                        })
+                        .and_then(|&(_, slot)| match level_col.bits(slot) {
+                            crate::playhead_host::mirror::Cell::Value(raw) => Some(raw as i8),
+                            _ => None,
+                        })
+                });
+                let old = match level {
+                    Some(level) => self.levels.insert(unit, level),
+                    None => self.levels.remove(&unit),
+                };
+                if old != level {
+                    self.fold.mark("unit", unit);
+                }
+            });
+        }
         self.units = units;
     }
 
@@ -1115,7 +1168,8 @@ impl SightKeys {
 pub struct SightCopy {
     keys: SightKeys,
     levels: BTreeMap<u64, i8>,
-    bytes: BTreeMap<u32, u8>,
+    held: Vec<bool>,
+    bytes: Vec<u8>,
     sight: BTreeMap<u64, u32>,
 }
 
@@ -1156,10 +1210,23 @@ impl SightCopy {
             };
         }
         for &(province, byte) in &change.provinces {
+            let at = province as usize;
             match byte {
-                Some(byte) => self.bytes.insert(province, byte),
-                None => self.bytes.remove(&province),
-            };
+                Some(byte) => {
+                    if at >= self.held.len() {
+                        self.held.resize(at + 1, false);
+                        self.bytes.resize(at + 1, 0);
+                    }
+                    self.held[at] = true;
+                    self.bytes[at] = byte;
+                }
+                None => {
+                    if at < self.held.len() {
+                        self.held[at] = false;
+                        self.bytes[at] = 0;
+                    }
+                }
+            }
         }
     }
 
@@ -1183,7 +1250,8 @@ impl SightCopy {
         self.keys.refused.is_none().then(|| {
             let shared = self.keys.shares.contains_key(&owner);
             let at = self.sight.get(&unit).copied().unwrap_or(province);
-            self.keys.parts.land(owner, shared, self.levels.get(&unit).copied(), self.bytes.get(&at).copied())
+            let byte = self.held.get(at as usize).copied().unwrap_or(false).then(|| self.bytes[at as usize]);
+            self.keys.parts.land(owner, shared, self.levels.get(&unit).copied(), byte)
         })
     }
 
@@ -1201,7 +1269,7 @@ impl SightCopy {
     }
 
     pub fn bytes(&self) -> usize {
-        (self.levels.len() + self.bytes.len() + self.sight.len()) * 24
+        (self.levels.len() + self.sight.len()) * 24 + self.held.capacity() + self.bytes.capacity()
     }
 }
 
@@ -1299,15 +1367,12 @@ impl Layer for Vision {
         self.rechoose = false;
         self.fold.reset(mirrors, &columns, &self.choice);
         self.statuses.extend(mirrors.iter().map(|mirror| (mirror.table().index(), kind(mirror.status()))));
-        self.settle_dirty(mirrors);
-        if let Some(rows) = mirrors.get(TableId::UnitIntel) {
-            let read_levels = self.global.failed.is_none() && held(mirrors, TableId::UnitIntel).is_some();
-            let ours = self.global.ours;
+        let unit_intel_rows: Vec<(u64, u32, u32, Option<u32>, Option<i8>)> = if let Some(rows) = mirrors.get(TableId::UnitIntel) {
             let count = rows.slots();
             if self.unit_rows.capacity() < count {
                 self.unit_rows.reserve(count - self.unit_rows.len());
             }
-            let mut best: HashMap<u64, (u32, u32, Option<i8>), FastHash> = HashMap::with_capacity_and_hasher(if read_levels { count / 2 } else { 0 }, FastHash);
+            let mut entries = Vec::with_capacity(count);
             for slot in rows.rows() {
                 let Some(key) = rows.key(slot) else { continue };
                 let unit = (key >> 32) as u64;
@@ -1318,8 +1383,24 @@ impl Layer for Vision {
                         vac.insert(UnitSlots::One((ordinal, slot)));
                     }
                 }
-                if read_levels && rows.number(columns.intel_viewer, slot).value() == Some(ours) {
-                    let level = rows.number(columns.intel_level, slot).value();
+                entries.push((
+                    unit,
+                    ordinal,
+                    slot,
+                    rows.number(columns.intel_viewer, slot).value(),
+                    rows.number(columns.intel_level, slot).value(),
+                ));
+            }
+            entries
+        } else {
+            Vec::new()
+        };
+        self.settle_dirty(mirrors);
+        if !unit_intel_rows.is_empty() && self.global.failed.is_none() && held(mirrors, TableId::UnitIntel).is_some() {
+            let ours = self.global.ours;
+            let mut best: HashMap<u64, (u32, u32, Option<i8>), FastHash> = HashMap::with_capacity_and_hasher(unit_intel_rows.len() / 2, FastHash);
+            for (unit, ordinal, slot, viewer, level) in unit_intel_rows {
+                if viewer == Some(ours) {
                     best.entry(unit)
                         .and_modify(|entry| {
                             if (ordinal, slot) < (entry.0, entry.1) {
@@ -1329,15 +1410,13 @@ impl Layer for Vision {
                         .or_insert((ordinal, slot, level));
                 }
             }
-            if read_levels {
-                self.levels = best.into_iter().filter_map(|(unit, (_, _, level))| Some((unit, level?))).collect();
-            }
+            self.levels = best.into_iter().filter_map(|(unit, (_, _, level))| Some((unit, level?))).collect();
         }
         Ok(())
     }
 
-    fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
-        self.mark(step);
+    fn apply_with(&mut self, step: &Step, mirrors: &Mirrors, _upstream: &Upstream<'_>) {
+        self.mark(step, mirrors);
     }
 
     fn wants_ahead(&self) -> bool {

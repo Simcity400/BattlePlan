@@ -101,6 +101,9 @@ struct State {
     blocked: bool,
     snapshot_first: bool,
     produced: u64,
+    warm_dir: Option<Vec<(recording::TableId, recording::Field)>>,
+    warmed_declared: Option<BTreeMap<usize, Read>>,
+    dir_cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl State {
@@ -273,10 +276,19 @@ impl LookAhead {
                     let mut state = lock(&worker_shared.state);
                     while !state.stop && (!state.active || state.blocked || state.ready.len() >= DEPTH) {
                         if !state.active {
+                            let pending_dir = state.warm_dir.take();
+                            let dir_cancel = Arc::clone(&state.dir_cancel);
                             drop(state);
                             worker.release_while_paused();
+                            if let Some(cols) = pending_dir {
+                                worker.tables.reader().warm_directory(worker.tables.line(), &cols, &dir_cancel);
+                                if dir_cancel.load(std::sync::atomic::Ordering::Acquire) {
+                                    let mut st = lock(&worker_shared.state);
+                                    st.warmed_declared = None;
+                                }
+                            }
                             state = lock(&worker_shared.state);
-                            if state.stop || state.active {
+                            if state.stop || state.active || state.warm_dir.is_some() {
                                 break;
                             }
                         }
@@ -310,10 +322,40 @@ impl LookAhead {
                 blocked: false,
                 snapshot_first: false,
                 produced: 0,
+                warm_dir: None,
+                warmed_declared: None,
+                dir_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             }),
             wake: Condvar::new(),
             done: Condvar::new(),
         })
+    }
+
+    pub(super) fn warm_directory(&self, declared: &BTreeMap<usize, Read>) {
+        let mut state = lock(&self.shared.state);
+        if state.active || state.warmed_declared.as_ref() == Some(declared) {
+            return;
+        }
+        let mut cols = Vec::new();
+        for (&index, read) in declared {
+            let Some(&table) = TableId::ALL.get(index) else { continue };
+            let rec_table = recording::TableId::from(table);
+            cols.push((rec_table, recording::Field::Alive));
+            for &col in &read.columns {
+                if let Ok(col_u16) = u16::try_from(col) {
+                    cols.push((rec_table, recording::Field::Value(col_u16)));
+                }
+            }
+        }
+        state.warmed_declared = Some(declared.clone());
+        state.dir_cancel.store(false, std::sync::atomic::Ordering::Release);
+        state.warm_dir = Some(cols);
+        self.shared.wake.notify_one();
+    }
+
+    pub(super) fn cancel_directory_warm(&self) {
+        let state = lock(&self.shared.state);
+        state.dir_cancel.store(true, std::sync::atomic::Ordering::Release);
     }
 
     pub(super) fn pause(&self) {
@@ -332,6 +374,7 @@ impl LookAhead {
     #[expect(clippy::too_many_arguments, reason = "revision, line, anchor, cadence stride, declaration, moving list and snapshot policy define one look-ahead stream")]
     pub(super) fn follow(&self, revision: Revision, line: LineId, anchor: Hour, stride: Hour, declared: &BTreeMap<usize, Read>, moving: &[Moving], snapshot_first: bool) {
         let mut state = lock(&self.shared.state);
+        state.dir_cancel.store(true, std::sync::atomic::Ordering::Release);
         if state.active && state.config.as_ref().is_some_and(|held| held.matches(revision, line, stride.max(1), declared, moving)) {
             if let Some(pos) = state.ready.iter().position(|item| item.to == anchor) {
                 state.ready.drain(..=pos);
@@ -437,6 +480,7 @@ impl Drop for LookAhead {
             let mut state = lock(&self.shared.state);
             state.stop = true;
             state.active = false;
+            state.dir_cancel.store(true, std::sync::atomic::Ordering::Release);
             state.restart();
         }
         self.shared.wake.notify_all();

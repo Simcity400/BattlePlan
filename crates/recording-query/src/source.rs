@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use replay_data::scope::CaptureMode;
 
-pub use crate::plane::{ABSENT, Changes, MISSING, Plane, Span, UNRECORDED, Undo, VALUE, Width, Words, width};
+pub use crate::plane::{ABSENT, Changes, CompactEpoch, MISSING, Plane, Span, UNRECORDED, Undo, VALUE, Width, Words, width};
 pub use crate::reads::{Mark, Marks, TableMarks};
 pub use recording_index::{EpochEntry, EpochPart, EpochParts, Refresh};
 use crate::{Carry, Cell, ColumnId, Evidence, Facts, Field, Hour, Key, Kind, LogRow, Reason, Refused, Revision, RunId, Standing, TableId};
@@ -60,6 +60,32 @@ pub trait Source: Send + Sync {
     fn cursor(&self, run: RunId, column: ColumnId, entry: &EpochEntry, plane: &mut Plane, reuse: Option<Box<dyn Cursor>>, skip_snapshot: bool) -> io::Result<Box<dyn Cursor>> {
         let _ = (run, column, entry, plane, reuse, skip_snapshot);
         Err(io::Error::new(io::ErrorKind::Unsupported, "this source decodes whole epochs only"))
+    }
+
+    fn seek_plane(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks, _hour: Hour, _plane: &mut Plane) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    fn seek_bundle_planes(&self, _run: RunId, _requests: &[(ColumnId, &EpochEntry, Chunks, Hour)], _planes: &mut [&mut Plane]) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    fn compact_cached(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks) -> Option<Arc<CompactEpoch>> {
+        None
+    }
+
+    fn is_compact_hot(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks) -> bool {
+        false
+    }
+
+    fn note_compact_seen(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks) {}
+
+    fn build_compact_epoch(&self, _run: RunId, _column: ColumnId, _entry: &EpochEntry, _chunks: Chunks) -> io::Result<Option<Arc<CompactEpoch>>> {
+        Ok(None)
+    }
+
+    fn build_bundle_compact_epochs(&self, _run: RunId, _requests: &[(ColumnId, &EpochEntry, Chunks)]) -> io::Result<Option<Vec<Option<Arc<CompactEpoch>>>>> {
+        Ok(None)
     }
 
     fn keys(&self, run: RunId, table: TableId) -> io::Result<Vec<Key>>;

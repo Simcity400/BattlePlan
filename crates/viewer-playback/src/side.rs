@@ -197,6 +197,10 @@ impl SideThread {
         let _ = self.ask_serial(view, at, overlay, combat);
     }
 
+    pub fn wake(&self) {
+        self.shared.signal.notify_all();
+    }
+
     pub fn ask_serial(&self, view: View, at: Head, overlay: Option<overlay::Ask>, combat: Option<viewer_combat::Asking>) -> u64 {
         let mut ask = lock(&self.shared.ask);
         let next = Ask { view, at, overlay, combat, serial: 0 };
@@ -268,7 +272,8 @@ impl SideThread {
         if wait.is_zero() {
             return self.window();
         }
-        if !lock(&self.shared.done).is_some_and(|done| done >= serial) {
+        let mut reached = lock(&self.shared.done).is_some_and(|done| done >= serial);
+        if !reached {
             self.shared.ui_waiting.store(true, Ordering::Release);
             self.shared.want_frame.fetch_max(serial + 1, Ordering::Release);
             self.shared.signal.notify_all();
@@ -276,15 +281,16 @@ impl SideThread {
             let mut done = lock(&self.shared.done);
             while !done.is_some_and(|seen| seen >= serial) {
                 let Some(left) = deadline.checked_duration_since(Instant::now()) else { break };
-                let (next, timed) = self.shared.done_signal.wait_timeout(done, left).unwrap_or_else(std::sync::PoisonError::into_inner);
+                let (next, _) = self.shared.done_signal.wait_timeout(done, left).unwrap_or_else(std::sync::PoisonError::into_inner);
                 done = next;
-                if timed.timed_out() {
+                if Instant::now() >= deadline {
                     break;
                 }
             }
+            reached = done.is_some_and(|seen| seen >= serial);
         }
         let shared = Arc::clone(&self.shared);
-        let window = self.window();
+        let window = if reached { Some(self.window_blocking()) } else { self.window() };
         shared.ui_waiting.store(false, Ordering::Release);
         window
     }
@@ -832,7 +838,14 @@ fn advance(shared: &Shared) {
                 let ahead = reach.ahead(interval) + interval;
                 let (head, moving) = composed_head(at, || turn.side.head(now), |asked| turn.side.head_from(asked, ahead));
                 let fixed = matches!(at, Head::Still(_) | Head::Sample(..));
-                if rests(&turn, &ask, head, moving.is_some(), viewpoint) {
+                let scrub_rests = turn.side.clock().scrubbing()
+                    && turn.answered == Some((ask.serial, head))
+                    && !viewpoint
+                    && !turn.side.worker_composing()
+                    && !turn.side.hurrying()
+                    && !turn.side.answers_waiting()
+                    && turn.side.on_screen().is_some_and(|on| on.drawn == Some(head));
+                if scrub_rests || rests(&turn, &ask, head, moving.is_some(), viewpoint) {
                     turn = waiting(shared, turn, REST);
                     continue;
                 }
@@ -875,15 +888,19 @@ fn advance(shared: &Shared) {
                 }
                 drop(_first_stage);
                 turn.answered = Some((ask.serial, head));
-                drop(turn);
                 *lock(&shared.done) = Some(ask.serial);
                 shared.done_signal.notify_all();
-                (shared.wake)();
-                shared.signal.notify_all();
-                turn = lock(&shared.held);
-                if !turn.framed && shared.ui_waiting.load(Ordering::Acquire) {
-                    let (next, _) = shared.signal.wait_timeout(turn, Duration::from_millis(2)).unwrap_or_else(std::sync::PoisonError::into_inner);
+                let should_yield = !turn.framed
+                    && shared.ui_waiting.load(Ordering::Acquire)
+                    && shared.asked().is_none_or(|newer| newer.serial <= ask.serial);
+                if should_yield {
+                    let (next, _) = shared.signal.wait_timeout(turn, Duration::from_millis(5)).unwrap_or_else(std::sync::PoisonError::into_inner);
                     turn = next;
+                } else {
+                    drop(turn);
+                    (shared.wake)();
+                    shared.signal.notify_all();
+                    turn = lock(&shared.held);
                 }
             }
         }
@@ -934,7 +951,8 @@ fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made
         Made::Playing => side.frame(head).map(drop),
         Made::SamplePlaying => side.frame_playing(head).map(drop),
         Made::Still => {
-            let settle_in_turn = side.on_screen().is_some_and(|on| on.drawn.is_some() && on.drawn != Some(head));
+            let settle_in_turn = !side.clock().scrubbing()
+                && side.on_screen().is_some_and(|on| on.drawn.is_some() && (on.drawn != Some(head) || side.cpu_unsettled(&ask.view, head)));
             let deadline = Instant::now() + Duration::from_millis(45);
             side.frame_still(head)?;
             if settle_in_turn && side.worker_composing() {
@@ -942,7 +960,7 @@ fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made
                     if shared.asked().is_some_and(|newer| newer.serial != ask.serial) {
                         return Ok(());
                     }
-                    std::thread::sleep(Duration::from_micros(500));
+                    std::thread::sleep(Duration::from_micros(100));
                 }
                 if side.compose_ready() {
                     side.frame_still(head)?;
@@ -956,7 +974,7 @@ fn toward(shared: &Shared, side: &mut MapSide, ask: &Ask, head: Hour, made: Made
                     if side.answers_waiting() {
                         side.frame_still(head)?;
                     } else {
-                        std::thread::sleep(Duration::from_micros(500));
+                        std::thread::sleep(Duration::from_micros(100));
                     }
                 }
             }

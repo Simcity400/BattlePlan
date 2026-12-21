@@ -439,6 +439,18 @@ impl SnowCells {
         self.perm.len()
     }
 
+    pub fn offsets(&self) -> &[u32] {
+        &self.offsets
+    }
+
+    pub fn entries(&self) -> &[(u32, u8, u8)] {
+        &self.entries
+    }
+
+    pub fn perm(&self) -> &[u8] {
+        &self.perm
+    }
+
     pub fn province_cells(&self, province: u32) -> &[u32] {
         let Ok(index) = self.province_keys.binary_search(&province) else {
             return &[];

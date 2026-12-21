@@ -262,7 +262,7 @@ impl Meshes {
             if retiring.requested() || now >= until {
                 return changed;
             }
-            if !self.reader.upgrade().is_some_and(|reader| self.shared.wait(until.min(now + RetirementFlag::POLL), &reader)) {
+            if !self.reader.upgrade().is_some_and(|reader| reader.has_rows_at(applied) && self.shared.wait(until.min(now + RetirementFlag::POLL), &reader)) {
                 return changed;
             }
         }

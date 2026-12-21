@@ -1836,7 +1836,14 @@ impl Viewer {
     }
 
     pub(crate) fn set_scrubbing(&mut self, scrubbing: bool) {
+        let was = self.scrubbing;
         self.scrubbing = scrubbing;
+        if let Some(side) = &self.playhead_map {
+            side.clock().set_scrubbing(scrubbing);
+            if was && !scrubbing {
+                side.wake();
+            }
+        }
     }
 
     pub(crate) fn set_tile(&mut self, tile: bool) {
@@ -1931,9 +1938,11 @@ impl Viewer {
         let sought = generation_changed || jumped;
         let playing = sample.playing || self.scrubbing;
         let speed = if self.scrubbing { 1.0 } else { sample.hours_per_second };
+        side.clock().set_scrubbing(self.scrubbing);
         let before = side.clock().epoch();
         let epoch = side.clock().follow(sample.position, playing, speed, Instant::now(), sought);
         if sought || epoch != before {
+            side.wake();
             hosted.generations.push((epoch, sample.generation));
             hosted.reader = Some(sample.generation);
             self.animation_seek = true;
@@ -2676,7 +2685,7 @@ impl Viewer {
 
     fn scripts_owed(&self) -> bool {
         self.playhead.is_some_and(|head| self.live_map().is_some_and(|side| {
-            side.has_campaign_scripts() && (!(self.playing || self.scrubbing) || self.saves_a_frame() || side.scripts_still())
+            side.has_campaign_scripts() && (!(self.playing || self.scrubbing) || self.saves_a_frame() || (!self.scrubbing && side.scripts_still()))
                 && !self.scripts_picture_matches(side, head.hour)
         }))
     }
@@ -4904,33 +4913,7 @@ impl Viewer {
                 let presentation = Arc::clone(&self.counter_view.presentation);
                 let side = self.playhead_map.as_mut().expect("the map's side is open");
                 let settle_saved = saved && (stepped.is_some() || !(side.has_lagging_buildings() || side.has_lagging_scripts()));
-                let window = if for_export {
-                    Some(side.window_blocking())
-                } else {
-                    match (stepped, live_ask) {
-                        (Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)), _) => {
-                            side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
-                            side.stepped_window(hour)
-                        }
-                        (_, Some((view, at @ crate::playhead_host::Head::Sample(hour, playing), overlay_ask, combat_ask))) => {
-                            let serial = side.ask_serial(view, at, overlay_ask, combat_ask);
-                            let settled = side.on_screen().is_some_and(|on| {
-                                !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
-                            });
-                            let wait = if settled || (playing && !self.scrubbing) || (drawing && camera_moving) {
-                                Duration::ZERO
-                            } else if !playing && !self.scrubbing && !camera_moving {
-                                Duration::from_millis(45)
-                            } else {
-                                Duration::from_millis(4)
-                            };
-                            side.window_for(serial, wait)
-                        }
-                        _ => side.window(),
-                    }
-                };
-                laps.lap("refresh_window_poll");
-                if let Some(mut window) = { window } {
+                let mut consume = |mut window: viewer_playback::side::Window<'_>, laps: &mut Laps| {
                     if settle_saved && window.side().failure().is_none() {
                         let hour = window.side().last_frame().head;
                         unsettled = settle_models(window.side_mut(), hour, Duration::from_secs(120))
@@ -4957,17 +4940,57 @@ impl Viewer {
                         }
                     }
                     window.take(viewer_playback::side::Wants { warnings: wanted, highlight: self.highlight_wanted });
-                    withdrawn = window.take_overlay_withdrawal();
+                    if window.take_overlay_withdrawal() {
+                        withdrawn = true;
+                        installed = None;
+                    }
                     if let Some(made) = window.take_overlay() {
                         let made = made.into_inner();
                         if !Arc::ptr_eq(&presentation, &made.on) {
                             presentation.take_memory(&made.on);
                         }
+                        withdrawn = false;
                         installed = Some(made);
                     }
                     if let Some(made) = window.take_combat() {
                         self.combat.offer(made.into_inner());
                     }
+                };
+                let window = if for_export {
+                    Some(side.window_blocking())
+                } else {
+                    match (stepped, live_ask) {
+                        (Some((view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask)), _) => {
+                            side.ask(view, crate::playhead_host::Head::Stepped(hour), overlay_ask, combat_ask);
+                            side.stepped_window(hour)
+                        }
+                        (_, Some((view, at @ crate::playhead_host::Head::Sample(hour, playing), overlay_ask, combat_ask))) => {
+                            if self.scrubbing
+                                && let Some(ready) = side.window()
+                            {
+                                consume(ready, &mut laps);
+                            }
+                            let serial = side.ask_serial(view, at, overlay_ask, combat_ask);
+                            let settled = side.on_screen().is_some_and(|on| {
+                                !on.composing && on.drawn == Some(hour) && (playing || on.epoch == side.clock().epoch())
+                            });
+                            let wait = if settled || (playing && !self.scrubbing) || (!self.scrubbing && drawing && camera_moving) {
+                                Duration::ZERO
+                            } else if self.scrubbing {
+                                Duration::from_millis(10)
+                            } else if !playing && !camera_moving {
+                                Duration::from_millis(45)
+                            } else {
+                                Duration::from_millis(2)
+                            };
+                            side.window_for(serial, wait)
+                        }
+                        _ => side.window(),
+                    }
+                };
+                laps.lap("refresh_window_poll");
+                if let Some(window) = { window } {
+                    consume(window, &mut laps);
                 }
                 if installed.is_none()
                     && !withdrawn
@@ -6163,7 +6186,7 @@ impl Viewer {
         let held = self.overlay_frame.clone().zip(self.overlay_tables.clone());
         if held.is_none() {
             self.rendered = None;
-            if live_of(&self.playhead_map).is_none_or(|side| side.products().overlay_coming()) {
+            if !self.scrubbing && live_of(&self.playhead_map).is_none_or(|side| side.products().overlay_coming()) {
                 let picture = self.waiting_overlay_picture(self.scene.as_ref().map(|scene| scene.generation()));
                 if picture.is_some() {
                     self.place_picture();
@@ -7895,7 +7918,7 @@ impl Viewer {
             hud,
         };
         let mut frame = Frame { drag_box: box_stroke, over: Some(over), corner: self.corner, ..Frame::empty(rect, self.overlay_style) };
-        if !self.dashboard_map && self.exported.is_none() {
+        if !self.dashboard_map && !self.scrubbing && self.exported.is_none() {
             self.ask_live(document);
         }
         let overlay_fresh = match &now {

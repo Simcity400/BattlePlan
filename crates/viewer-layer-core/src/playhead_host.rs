@@ -129,6 +129,8 @@ pub trait MapClock: Send + Sync {
     fn anchor(&self, hour: Hour, playing: bool, speed: f64, sought: bool);
     fn follow(&self, position: f64, playing: bool, speed: f64, at: Instant, sought: bool) -> u64;
     fn follow_rate(&self);
+    fn set_scrubbing(&self, _scrubbing: bool) {}
+    fn scrubbing(&self) -> bool { false }
 }
 
 const HANDS_BACK: std::time::Duration = std::time::Duration::from_secs(2);
@@ -915,12 +917,14 @@ impl<P: PlaybackProducts> MapSide<P> {
             }
             let asked = self.ask_overlay_step(true, true, Arc::default());
             self.post_makers();
+            self.views.made();
             let ready = |side: &Self| side.applied.is_some_and(|hour| side.exact_for_request(hour));
             let answered = asked && ready(self) && self.join_overlay(Settling::Whole) && ready(self);
             if answered && self.overlay_answers_request() {
                 break;
             }
-            if Instant::now() >= until || (!answered && !self.wait_whole_progress(until).map_err(|error| error.to_string())?) {
+            let local = !self.composing && (!self.makers_home() || self.applied.is_some_and(|hour| !self.head_products_reached(hour)));
+            if Instant::now() >= until || (!answered && !local && !self.wait_whole_progress(until).map_err(|error| error.to_string())?) {
                 let loading = self.overlay.as_deref().map(Overlaying::loading).unwrap_or_default().join("; ");
                 return Err(format!(
                     "the overlay's maker was not asked for hour {:?}: composing {}, superseded {}, branch {:?}, an overlay {}{}",
@@ -1347,7 +1351,8 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn frame_playing(&mut self, head: Hour) -> io::Result<Frame> {
         self.stepped &= !self.orders_policy.may_lag();
-        self.frame_step(head, Settling::step(), true, false, true)
+        let settling = if self.clock.scrubbing() { Settling::still() } else { Settling::step() };
+        self.frame_step(head, settling, true, false, true)
     }
 
 
@@ -1366,7 +1371,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     fn frame_step(&mut self, head: Hour, settling: Settling, lay: bool, wait_compose: bool, allow_lag: bool) -> io::Result<Frame> {
         self.export_overlay_preasked = false;
         self.allow_lag = allow_lag && self.orders_policy.may_lag();
-        self.at_playing_end = self.allow_lag && settling.waits();
+        self.at_playing_end = self.allow_lag && settling.waits() && !self.clock.scrubbing();
         self.frame += 1;
         self.landed = viewer_runtime::landed::count();
         self.vision.take_made();
@@ -1460,7 +1465,6 @@ impl<P: PlaybackProducts> MapSide<P> {
         let mut compose = vec![false; self.layers.len()];
         let mut applied = Vec::new();
         let resets_before = self.resets_taken;
-        let mut after_reset = false;
         let mut moved = viewer_unit_reads::counter_move::MovedHours::default();
         let mut sought_now = false;
         let mut essential_behind_now = false;
@@ -1469,10 +1473,6 @@ impl<P: PlaybackProducts> MapSide<P> {
             moved = glide;
             sought_now = sought;
             essential_behind_now = essential_behind;
-            let backward = taken_steps.last().is_some_and(|step| self.applied.is_some_and(|prev| step.last() < prev));
-            after_reset |= taken_steps.iter().any(|step| step.reset())
-                || backward
-                || (sought && reset.as_ref().is_none_or(|tables| !tables.is_empty()));
             self.took_read(&taken_steps, epoch, reset.as_deref(), &widened, &behind, essential_behind, sought, &mut frame, &mut compose);
             applied.extend(taken_steps);
         }
@@ -1520,8 +1520,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 *again = false;
             }
         }
-        let composed_here = !after_reset
-            && self.drawn.is_some()
+        let composed_here = self.drawn.is_some()
             && !self.composing
             && !self.superseded
             && compose.contains(&true);
@@ -1542,6 +1541,17 @@ impl<P: PlaybackProducts> MapSide<P> {
         } else {
             vec![false; self.layers.len()]
         };
+        if composed_here {
+            for at in 0..self.layers.len() {
+                if skipped_apply[at]
+                    && self.upstream.iter().enumerate().all(|(dep, uppers)| {
+                        !uppers.contains(&at) || skipped_apply[dep] || self.parked[dep] || self.reads[dep].is_err()
+                    })
+                {
+                    self.layers[at].clear_changed();
+                }
+            }
+        }
         drop(apply_lap);
         watch.lap(&mut frame.stages, 2);
         timeline::applied();
@@ -1569,18 +1579,14 @@ impl<P: PlaybackProducts> MapSide<P> {
                 }
                 self.ask_overlay_step(settling.strict(), lay, Arc::new(std::mem::take(&mut moved)));
             }
+            let mut pending_views_post: Option<(Hour, replay_data::BranchId, u64)> = None;
             if !composing && let Some(hour) = self.applied {
                 if !views_posted {
-                    let _views = replay_frame::cpu::scope("side.views", Some("other"));
-                    let (store, held) = (&mut self.views, self.mirrors.as_ref().expect("the mirrors are home"));
-                    store.post(held, hour, self.branch.unwrap_or_default(), self.epoch, sought_now);
-                }
-                if lay {
-                    let engaged = self.engaged();
-                    self.combat.ask_step(&self.views, Some(hour), self.branch, self.epoch, engaged);
+                    pending_views_post = Some((hour, self.branch.unwrap_or_default(), self.epoch));
                 }
             }
-            let mirrors = self.mirrors.as_deref().expect("the mirrors are home while not composing");
+            let mirrors_arc = Arc::clone(self.mirrors.as_ref().expect("the mirrors are home while not composing"));
+            let mirrors: &Mirrors = &mirrors_arc;
             self.clear.resize(self.layers.len(), false);
             for (layer, clear) in self.layers.iter_mut().zip(&mut self.clear) {
                 if std::mem::take(clear) {
@@ -1598,11 +1604,336 @@ impl<P: PlaybackProducts> MapSide<P> {
             let mut dated = vec![false; self.layers.len()];
             let strict_export = self.feed.strict();
             let layer_settle_mode = if strict_export { Settling::Whole } else { settling };
+            let mut par_done = vec![false; self.layers.len()];
+            if !composing && !applied.is_empty() && !self.superseded && sought_now {
+                let roots: Vec<usize> = (0..self.layers.len())
+                    .filter(|&at| {
+                        self.reads[at].is_ok()
+                            && self.ready[at]
+                            && !compose[at]
+                            && !self.parked[at]
+                            && !skipped_apply[at]
+                            && self.upstream[at].is_empty()
+                            && overlay_at != Some(at)
+                    })
+                    .collect();
+                if roots.len() >= 2 {
+                    let modes: Vec<(usize, Settling, Option<u32>)> =
+                        roots.iter().map(|&at| {
+                            let (settling, bound) = self.layer_settling(at, layer_settle_mode);
+                            (at, settling, bound)
+                        }).collect();
+                    let mut slots: Vec<Option<Box<dyn Draw<P>>>> = self.layers.drain(..).map(Some).collect();
+                    type RootOut<P> = (usize, Box<dyn Draw<P>>, bool, Option<Hour>, u64, u64, usize, bool, bool, u64, bool, Option<u32>, Option<Settling>, io::Result<()>);
+                    let mut jobs: Vec<Option<(usize, Box<dyn Draw<P>>, Settling, Option<u32>, bool, Option<Hour>)>> = Vec::with_capacity(modes.len());
+                    for (at, settling, bound) in modes {
+                        let layer = slots[at].take().expect("root layer present");
+                        jobs.push(Some((at, layer, settling, bound, skipped_apply[at], self.offered[at])));
+                    }
+                    let applied_ref = &applied;
+                    let applied_now_val = self.applied;
+                    let post_args = pending_views_post.take();
+                    let views_store = &mut self.views;
+                    let post_mirrors = &mirrors_arc;
+                    let mut run_roots = || -> Vec<RootOut<P>> {
+                        viewer_runtime::parallel::map_slice_mut(&mut jobs, 1, |_, slice| {
+                            let (at, mut layer, settling, bound, skip_apply, mut offered) = slice[0].take().expect("job");
+                            let empty_upstream: &[Box<dyn Draw<P>>] = &[];
+                            let upstream = Upstream::new(&empty_upstream);
+                            let timed = layer.timed();
+                            let started = Instant::now();
+                            if !skip_apply {
+                                for step in applied_ref {
+                                    layer.apply_with(step, mirrors, &upstream);
+                                }
+                            }
+                            let apply_ns = started.elapsed().as_nanos() as u64;
+                            let fed = !skip_apply && layer.wants_ahead();
+                            if skip_apply {
+                                offered = applied_now_val;
+                            }
+                            let mut ahead_ns = 0u64;
+                            if fed && (applied_now_val.is_some() || !applied_ref.is_empty()) {
+                                let a0 = Instant::now();
+                                let mut handed = Vec::with_capacity(applied_ref.len());
+                                for step in applied_ref {
+                                    if step.first() <= step.last() {
+                                        offered = Some(step.last());
+                                    }
+                                    handed.push(Arc::clone(step));
+                                }
+                                if !handed.is_empty() {
+                                    layer.ahead(&handed);
+                                }
+                                ahead_ns = a0.elapsed().as_nanos() as u64;
+                            }
+                            let dirty = layer.carried().entities;
+                            let mut joined = false;
+                            let mut settle_ns = 0u64;
+                            let mut did_settle = false;
+                            let mut deferred_wait: Option<Settling> = None;
+                            let res = (|| -> io::Result<()> {
+                                if timed {
+                                    if fed {
+                                        deferred_wait = Some(settling);
+                                    } else {
+                                        did_settle = true;
+                                        let s0 = Instant::now();
+                                        layer.settle_with(mirrors, &upstream, settling)?;
+                                        settle_ns = s0.elapsed().as_nanos() as u64;
+                                    }
+                                } else {
+                                    joined = layer.ask_settling(mirrors, &upstream, settling)?;
+                                    if !joined {
+                                        if fed {
+                                            deferred_wait = Some(settling);
+                                        } else {
+                                            did_settle = true;
+                                            let s0 = Instant::now();
+                                            layer.settle_with(mirrors, &upstream, settling)?;
+                                            settle_ns = s0.elapsed().as_nanos() as u64;
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            })();
+                            (at, layer, timed, offered, apply_ns, ahead_ns, dirty, joined, did_settle, settle_ns, fed, bound, deferred_wait, res)
+                        })
+                    };
+                    let results = if let Some((hour, branch, epoch)) = post_args {
+                        let (_, res) = viewer_runtime::parallel::join(
+                            || {
+                                let _views = replay_frame::cpu::scope("side.views", Some("other"));
+                                views_store.post(post_mirrors, hour, branch, epoch, sought_now);
+                            },
+                            run_roots,
+                        );
+                        res
+                    } else {
+                        run_roots()
+                    };
+                    let mut first_err: Option<io::Error> = None;
+                    for (at, mut layer, timed, offered, apply_ns, ahead_ns, dirty, joined, mut did_settle, mut settle_ns, fed, bound, deferred_wait, mut res) in results {
+                        if res.is_ok()
+                            && let Some(wait_settling) = deferred_wait
+                        {
+                            let empty_upstream: &[Box<dyn Draw<P>>] = &[];
+                            let upstream = Upstream::new(&empty_upstream);
+                            did_settle = true;
+                            let s0 = Instant::now();
+                            res = layer.settle_with(mirrors, &upstream, wait_settling);
+                            settle_ns = s0.elapsed().as_nanos() as u64;
+                        }
+                        slots[at] = Some(layer);
+                        par_done[at] = true;
+                        self.offered[at] = offered;
+                        let part = &mut frame.layers[at];
+                        part.apply_ns += apply_ns;
+                        part.ahead_ns = ahead_ns;
+                        part.dirty = dirty;
+                        part.settle_ns = settle_ns;
+                        part.ready = true;
+                        joins[at] = joined;
+                        settled[at] = did_settle;
+                        if timed && applied_now.is_some() {
+                            dated[at] = true;
+                        }
+                        if let Err(err) = res {
+                            if first_err.is_none() {
+                                first_err = Some(err);
+                            }
+                            continue;
+                        }
+                        let layer_ref = slots[at].as_ref().expect("root layer restored");
+                        if self.names[at] == "vision" {
+                            let shown = layer_ref.any().downcast_ref::<crate::vision::Vision>();
+                            drop(self.vision.shown(shown, applied_now, true, false));
+                        }
+                        if !joined {
+                            counted.push((at, layer_ref.carried().entities));
+                            if fed && !applied.is_empty() {
+                                part.ready_at_hour = Some(layer_ref.published() == crate::layers::Published::Current);
+                            }
+                            let published = layer_ref.published();
+                            if let Err(err) = self.standing.settled(at, self.names[at], published, Instant::now(), bound)
+                                && first_err.is_none()
+                            {
+                                first_err = Some(err);
+                            }
+                        }
+                    }
+                    self.layers = slots.into_iter().map(|slot| slot.expect("all layers restored")).collect();
+                    if let Some(err) = first_err {
+                        return Err(err);
+                    }
+                    if let Some(vision_at) = self.names.iter().position(|&name| name == "vision").filter(|&at| par_done[at]) {
+                        let wave2: Vec<usize> = (0..self.layers.len())
+                            .filter(|&at| {
+                                !par_done[at]
+                                    && self.reads[at].is_ok()
+                                    && self.ready[at]
+                                    && !compose[at]
+                                    && !self.parked[at]
+                                    && !skipped_apply[at]
+                                    && overlay_at != Some(at)
+                                    && self.upstream[at].len() == 1
+                                    && self.upstream[at][0] == vision_at
+                            })
+                            .collect();
+                        if wave2.len() >= 2 {
+                            let modes: Vec<(usize, Settling, Option<u32>)> =
+                                wave2.iter().map(|&at| {
+                                    let (settling, bound) = self.layer_settling(at, layer_settle_mode);
+                                    (at, settling, bound)
+                                }).collect();
+                            let mut slots: Vec<Option<Box<dyn Draw<P>>>> = self.layers.drain(..).map(Some).collect();
+                            let mut jobs: Vec<Option<(usize, Box<dyn Draw<P>>, Settling, Option<u32>, bool, Option<Hour>)>> = Vec::with_capacity(modes.len());
+                            for (at, settling, bound) in modes {
+                                let layer = slots[at].take().expect("wave2 layer present");
+                                jobs.push(Some((at, layer, settling, bound, skipped_apply[at], self.offered[at])));
+                            }
+                            let vision_ref = slots[vision_at]
+                                .as_ref()
+                                .and_then(|layer| layer.any().downcast_ref::<crate::vision::Vision>());
+                            let applied_ref = &applied;
+                            let applied_now_val = self.applied;
+                            let vision_joined = joins[vision_at];
+                            let results: Vec<RootOut<P>> = viewer_runtime::parallel::map_slice_mut(&mut jobs, 1, |_, slice| {
+                                let (at, mut layer, settling, bound, skip_apply, mut offered) = slice[0].take().expect("job");
+                                let empty_upstream: &[Box<dyn Draw<P>>] = &[];
+                                let upstream = Upstream::with_vision(&empty_upstream, vision_ref);
+                                let timed = layer.timed();
+                                let started = Instant::now();
+                                if !skip_apply {
+                                    for step in applied_ref {
+                                        layer.apply_with(step, mirrors, &upstream);
+                                    }
+                                }
+                                let apply_ns = started.elapsed().as_nanos() as u64;
+                                let fed = !skip_apply && layer.wants_ahead();
+                                if skip_apply {
+                                    offered = applied_now_val;
+                                }
+                                let mut ahead_ns = 0u64;
+                                if fed && (applied_now_val.is_some() || !applied_ref.is_empty()) {
+                                    let a0 = Instant::now();
+                                    let mut handed = Vec::with_capacity(applied_ref.len());
+                                    for step in applied_ref {
+                                        if step.first() <= step.last() {
+                                            offered = Some(step.last());
+                                        }
+                                        handed.push(Arc::clone(step));
+                                    }
+                                    if !handed.is_empty() {
+                                        layer.ahead(&handed);
+                                    }
+                                    ahead_ns = a0.elapsed().as_nanos() as u64;
+                                }
+                                let dirty = layer.carried().entities;
+                                let mut joined = false;
+                                let mut settle_ns = 0u64;
+                                let mut did_settle = false;
+                                let mut deferred_wait: Option<Settling> = None;
+                                let res = (|| -> io::Result<()> {
+                                    if timed {
+                                        if fed {
+                                            deferred_wait = Some(settling);
+                                        } else {
+                                            did_settle = true;
+                                            let s0 = Instant::now();
+                                            layer.settle_with(mirrors, &upstream, settling)?;
+                                            settle_ns = s0.elapsed().as_nanos() as u64;
+                                        }
+                                    } else {
+                                        joined = layer.ask_settling(mirrors, &upstream, settling)? || vision_joined;
+                                        if !joined {
+                                            if fed {
+                                                deferred_wait = Some(settling);
+                                            } else {
+                                                did_settle = true;
+                                                let s0 = Instant::now();
+                                                layer.settle_with(mirrors, &upstream, settling)?;
+                                                settle_ns = s0.elapsed().as_nanos() as u64;
+                                            }
+                                        }
+                                    }
+                                    Ok(())
+                                })();
+                                (at, layer, timed, offered, apply_ns, ahead_ns, dirty, joined, did_settle, settle_ns, fed, bound, deferred_wait, res)
+                            });
+                            let mut first_err: Option<io::Error> = None;
+                            for (at, mut layer, timed, offered, apply_ns, ahead_ns, dirty, joined, mut did_settle, mut settle_ns, fed, bound, deferred_wait, mut res) in results {
+                                if res.is_ok()
+                                    && let Some(wait_settling) = deferred_wait
+                                {
+                                    let vision_ref = slots[vision_at]
+                                        .as_ref()
+                                        .and_then(|layer| layer.any().downcast_ref::<crate::vision::Vision>());
+                                    let empty_upstream: &[Box<dyn Draw<P>>] = &[];
+                                    let upstream = Upstream::with_vision(&empty_upstream, vision_ref);
+                                    did_settle = true;
+                                    let s0 = Instant::now();
+                                    res = layer.settle_with(mirrors, &upstream, wait_settling);
+                                    settle_ns = s0.elapsed().as_nanos() as u64;
+                                }
+                                slots[at] = Some(layer);
+                                par_done[at] = true;
+                                self.offered[at] = offered;
+                                let part = &mut frame.layers[at];
+                                part.apply_ns += apply_ns;
+                                part.ahead_ns = ahead_ns;
+                                part.dirty = dirty;
+                                part.settle_ns = settle_ns;
+                                part.ready = true;
+                                joins[at] = joined;
+                                settled[at] = did_settle;
+                                if timed && applied_now.is_some() {
+                                    dated[at] = true;
+                                }
+                                if let Err(err) = res {
+                                    if first_err.is_none() {
+                                        first_err = Some(err);
+                                    }
+                                    continue;
+                                }
+                                let layer_ref = slots[at].as_ref().expect("wave2 layer restored");
+                                if !joined {
+                                    counted.push((at, layer_ref.carried().entities));
+                                    if fed && !applied.is_empty() {
+                                        part.ready_at_hour = Some(layer_ref.published() == crate::layers::Published::Current);
+                                    }
+                                    let published = layer_ref.published();
+                                    if let Err(err) = self.standing.settled(at, self.names[at], published, Instant::now(), bound)
+                                        && first_err.is_none()
+                                    {
+                                        first_err = Some(err);
+                                    }
+                                }
+                            }
+                            self.layers = slots.into_iter().map(|slot| slot.expect("all layers restored")).collect();
+                            if let Some(err) = first_err {
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((hour, branch, epoch)) = pending_views_post {
+                let _views = replay_frame::cpu::scope("side.views", Some("other"));
+                self.views.post(&mirrors_arc, hour, branch, epoch, sought_now);
+            }
+            if !composing && lay && let Some(hour) = self.applied {
+                let engaged = self.engaged();
+                self.combat.ask_step(&self.views, Some(hour), self.branch, self.epoch, engaged);
+            }
             for at in 0..self.layers.len() {
             if overlay_at == Some(at) {
                 if let Some(overlay) = self.overlay.as_deref_mut() {
                     overlay.join(&self.layers[at..], &self.view.perspective, self.branch, settling);
                 }
+            }
+            if par_done[at] {
+                continue;
             }
             if !(self.reads[at].is_ok() && self.ready[at]) || compose[at] || self.superseded || self.parked[at] {
                 if self.reads[at].is_ok() && (!self.ready[at] || compose[at]) {
@@ -1636,7 +1967,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                 handed.clear();
                 for step in &applied {
                     if step.first() <= step.last() {
-                        self.offered[at] = self.offered[at].max(Some(step.last()));
+                        self.offered[at] = Some(step.last());
                     }
                     handed.push(Arc::clone(step));
                 }
@@ -2023,7 +2354,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             if let Some(error) = self.clock.error() {
                 return Err(io::Error::other(format!("The playhead stopped: {error}")));
             }
-            let local = !self.composing && (frame.steps > 0 || frame.swapped.is_some());
+            let local = !self.composing && (frame.steps > 0 || frame.swapped.is_some() || !self.makers_home());
             if Instant::now() < until && (local || self.wait_whole_progress(until)?) {
                 continue;
             }
@@ -2482,7 +2813,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                 frame.first = frame.first.filter(|first| *first <= step.first()).or_else(|| Some(step.first()));
             }
         }
-        let backward = self.applied.is_some_and(|prev| last_step.last() < prev);
+        let prev_applied = self.applied;
+        let backward = prev_applied.is_some_and(|prev| last_step.last() < prev);
         if !essential_behind {
             frame.applied = Some(last_step.last());
             self.applied = Some(last_step.last());
@@ -2503,7 +2835,6 @@ impl<P: PlaybackProducts> MapSide<P> {
         for (at, wanted) in compose.iter_mut().enumerate() {
             let resets = self.reads[at].as_ref().is_ok_and(|tables| {
                 any_reset
-                    || (backward && self.layers[at].timed())
                     || reset.is_some_and(|reset| tables.iter().any(|table| reset.contains(table)))
                     || (!self.ready[at] && tables.iter().any(|table| widened.contains(table)))
             });
@@ -2513,11 +2844,16 @@ impl<P: PlaybackProducts> MapSide<P> {
                 *wanted |= resets || was_parked;
                 if backward
                     && !*wanted
-                    && self.offered.get(at).and_then(|&o| o).is_some_and(|o| o > last_step.last())
-                    && let Some(mirrors) = self.mirrors.as_deref()
+                    && let Some(offered) = self.offered.get(at).and_then(|&o| o)
                 {
-                    self.layers[at].void_ahead(mirrors, Some(last_step.last()));
-                    self.offered[at] = Some(last_step.last());
+                    if prev_applied.is_none_or(|p| offered > p)
+                        && let Some(mirrors) = self.mirrors.as_deref()
+                    {
+                        self.layers[at].void_ahead(mirrors, Some(last_step.last()));
+                    }
+                    if offered > last_step.last() {
+                        self.offered[at] = Some(last_step.last());
+                    }
                 }
             }
         }
@@ -2786,6 +3122,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             || !self.makers_home()
             || !self.on_screen().is_some_and(|on| on.layers_show_at(head, false))
             || self.overlay.as_deref().is_some_and(|overlay| overlay.offered_stale(self.layer_parts(), self.branch))
+            || (!self.clock.scrubbing() && self.combat.pending_for(head, self.branch, self.epoch))
             || self.answers_waiting()
     }
 
@@ -2803,6 +3140,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         && (!overlay.stands_at(head)
                             || overlay.offered_stale(self.layer_parts(), self.branch))
                 }))
+            || (!self.clock.scrubbing() && self.combat.pending_for(head, self.branch, self.epoch))
             || self.answers_waiting()
     }
 

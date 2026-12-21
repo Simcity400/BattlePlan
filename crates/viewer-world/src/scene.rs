@@ -244,6 +244,7 @@ pub struct Scene {
     water_specular: Arc<Bound>,
     naval_dominance: Arc<Bound>,
     intel_map: Bound,
+    intel_gpu: Option<crate::intel_gpu::IntelGpu>,
     intel_installed: Option<map_display_data::Paged<u8>>,
     intel_scratch: Vec<u8>,
     settled_builds: bool,
@@ -261,6 +262,9 @@ pub struct Scene {
     heightmap: Arc<Bound>,
     terrain_ids: Arc<Bound>,
     snow_mud: Bound,
+    snow_gpu: Option<crate::snow_gpu::SnowGpu>,
+    snow_gpu_active: bool,
+    snow_unknown_zeroed: bool,
     snow_unknown: Bound,
     hatch_heights: Option<Arc<Bound>>,
     unknown_hatch: Option<(u32, Result<viewer_terrain::weather::UnknownHatch, String>)>,
@@ -1086,11 +1090,36 @@ impl Scene {
         let zeroed = |label: &str, size: [u32; 2], format, texel: u32| {
             data_texture(device, queue, label, size, format, &vec![0u8; (size[0] * size[1] * texel) as usize])
         };
-        let intel_map = zeroed("IntelMap", fow_size(assets.map), wgpu::TextureFormat::Rgba8Unorm, 4)?;
+        let intel_size = fow_size(assets.map);
+        let intel_tex = shader_pipeline::gpu::texture_2d(
+            device,
+            "IntelMap",
+            shader_pipeline::gpu::extent(intel_size),
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            &[],
+        );
+        let intel_map = Bound::of(intel_tex);
+        intel_map.write(queue, intel_size, 4, &vec![0u8; (intel_size[0] * intel_size[1] * 4) as usize]);
         let point_light_maps = viewer_scene_base::pointlights::PointLightMaps::new(device, queue)?;
 
         let snow_mud_size = map_snow::grid_size(assets.map.width, assets.map.height);
-        let snow_mud = zeroed("SnowMudData", snow_mud_size, wgpu::TextureFormat::Rgba8Unorm, 4)?;
+        let snow_mud_tex = shader_pipeline::gpu::texture_2d(
+            device,
+            "SnowMudData",
+            shader_pipeline::gpu::extent(snow_mud_size),
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            &[],
+        );
+        let snow_mud = Bound::of(snow_mud_tex);
+        snow_mud.write(queue, snow_mud_size, 4, &vec![0u8; (snow_mud_size[0] * snow_mud_size[1] * 4) as usize]);
         let snow_unknown = zeroed("unknown snow/mud cells", snow_mud_size, wgpu::TextureFormat::R8Unorm, 1)?;
         let gradient1 = zeroed("GradientBorderChannel1", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, 4)?;
         let gradient2 = zeroed("GradientBorderChannel2", [1, 1], wgpu::TextureFormat::Rgba8UnormSrgb, 4)?;
@@ -1220,6 +1249,7 @@ impl Scene {
             water_specular,
             naval_dominance,
             intel_map,
+            intel_gpu: None,
             intel_installed: None,
             intel_scratch: Vec::new(),
             settled_builds: false,
@@ -1237,6 +1267,9 @@ impl Scene {
             heightmap,
             terrain_ids,
             snow_mud,
+            snow_gpu: None,
+            snow_gpu_active: false,
+            snow_unknown_zeroed: true,
             snow_unknown,
             hatch_heights,
             unknown_hatch: None,
@@ -2143,6 +2176,43 @@ impl Scene {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments, reason = "GPU snow compute takes device, queue, cell composition, province LUT, optional edges, winter factors, refresh timing and continuity")]
+    pub fn set_snow_mud_gpu(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        cells: &map_snow::SnowCells,
+        provinces_lut: &[u32],
+        edges: Option<&[u32]>,
+        factors: &map_snow::winter::SnowFactors,
+        refresh: Option<map_snow::Refresh>,
+        continuity: Continuity,
+    ) -> io::Result<bool> {
+        let [w, h] = cells.dimensions();
+        if w == 0 || h == 0 || [self.snow_mud.texture.width(), self.snow_mud.texture.height()] != [w, h] {
+            return Ok(false);
+        }
+        let needs_init = self.snow_gpu.as_ref().is_none_or(|gpu| !gpu.matches(cells));
+        if needs_init {
+            self.snow_gpu = Some(crate::snow_gpu::SnowGpu::new(device, cells, &self.snow_mud.texture)?);
+        }
+        let effective = if !self.snow_gpu_active { Continuity::Reset } else { continuity };
+        if let Some(gpu) = self.snow_gpu.as_mut() {
+            if gpu.install(device, queue, provinces_lut, edges, refresh, effective) {
+                self.snow_mud.written();
+            }
+            if !self.snow_unknown_zeroed {
+                let usize_size = [self.snow_unknown.texture.width(), self.snow_unknown.texture.height()];
+                self.snow_unknown.write(queue, usize_size, 1, &vec![0u8; (usize_size[0] * usize_size[1]) as usize]);
+                self.snow_unknown_zeroed = true;
+            }
+            self.snow_gpu_active = true;
+            self.post.set_snow_factors(factors);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn set_snow_mud(
         &mut self,
         device: &wgpu::Device,
@@ -2150,6 +2220,8 @@ impl Scene {
         snow: &Arc<map_display_data::SnowMud>,
         continuity: Continuity,
     ) -> io::Result<()> {
+        self.snow_gpu_active = false;
+        self.snow_unknown_zeroed = false;
         Self::install_snow_mud(
             (
                 &mut self.snow_presentation,
@@ -2375,6 +2447,46 @@ impl Scene {
         Ok(())
     }
 
+    pub fn set_fog_of_war_provinces(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        province_bytes: &[u8],
+        land_provinces: &[u32],
+        fog: bool,
+    ) -> io::Result<bool> {
+        let Some(political) = self.political.as_ref() else {
+            return Ok(false);
+        };
+        let provinces = province_bytes.len();
+        if provinces == 0 {
+            self.fog = fog;
+            return Ok(true);
+        }
+        let needs_init = self.intel_gpu.as_ref().is_none_or(|gpu| gpu.provinces() != provinces);
+        if needs_init {
+            let (ids, map_w, map_h, packed) = political.province_ids_buffer();
+            self.intel_gpu = Some(crate::intel_gpu::IntelGpu::new(
+                device,
+                &ids,
+                map_w,
+                map_h,
+                packed,
+                provinces,
+                land_provinces,
+                &self.intel_map.texture,
+            )?);
+        }
+        if let Some(gpu) = self.intel_gpu.as_mut() {
+            gpu.update(device, queue, province_bytes, fog);
+            self.intel_map.written();
+            self.intel_installed = None;
+            self.fog = fog;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     pub fn set_fog_of_war(
         &mut self,
         queue: &wgpu::Queue,
@@ -2430,9 +2542,16 @@ impl Scene {
             while end < pages.len() && pages[end] == pages[end - 1] + 1 {
                 end += 1;
             }
+            let count: usize = pages[at..end].iter().map(|&page| texels.page(page).len()).sum();
             scratch.clear();
+            scratch.resize(count * 4, 0);
+            let mut offset = 0usize;
             for &page in &pages[at..end] {
-                scratch.extend(texels.page(page).iter().flat_map(|&alpha| [0, 0, 0, alpha]));
+                let src = texels.page(page);
+                for (dst, &alpha) in scratch[offset..offset + src.len() * 4].chunks_exact_mut(4).zip(src) {
+                    dst[3] = alpha;
+                }
+                offset += src.len() * 4;
             }
             write_range(
                 queue,
@@ -2787,6 +2906,8 @@ impl Scene {
             keep(Self::install_border_plans(parts, device, classes, zone));
         }
         if let Some((snow, continuity)) = snow_mud {
+            self.snow_gpu_active = false;
+            self.snow_unknown_zeroed = false;
             let parts = (
                 &mut self.snow_presentation,
                 &mut self.snow_mud,
@@ -3175,21 +3296,32 @@ impl Scene {
         camera.validate()?;
         let snow = viewer_gpu::profiling::thread_span("scene_snow_advance");
         let weather_delta = self.snow_render_delta.advance(transition_clock);
-        let changed = self.snow_presentation.advance(transition_clock, weather_delta)?;
+        let snow_mud_fade = if self.snow_gpu_active {
+            if let Some(gpu) = self.snow_gpu.as_mut() {
+                if gpu.advance(device, queue, transition_clock, weather_delta) {
+                    self.snow_mud.written();
+                }
+                gpu.fade()
+            } else {
+                0.0
+            }
+        } else {
+            let changed = self.snow_presentation.advance(transition_clock, weather_delta)?;
+            if changed {
+                let _snow_upload = viewer_gpu::profiling::thread_span("scene_snow_upload");
+                Self::upload_snow(
+                    device,
+                    queue,
+                    &mut self.snow_mud,
+                    &mut self.snow_presentation,
+                )?;
+            }
+            let hatch = viewer_gpu::profiling::thread_span("scene_snow_hatch");
+            Self::update_hatch(device, queue, &mut self.snow_unknown, &mut self.snow_presentation)?;
+            hatch.finish();
+            self.snow_presentation.fade()
+        };
         snow.finish();
-        if changed {
-            let _snow_upload = viewer_gpu::profiling::thread_span("scene_snow_upload");
-            Self::upload_snow(
-                device,
-                queue,
-                &mut self.snow_mud,
-                &mut self.snow_presentation,
-            )?;
-        }
-        let hatch = viewer_gpu::profiling::thread_span("scene_snow_hatch");
-        Self::update_hatch(device, queue, &mut self.snow_unknown, &mut self.snow_presentation)?;
-        hatch.finish();
-        let snow_mud_fade = self.snow_presentation.fade();
         for model in model_passes!(self).into_iter().flatten() {
             model.settle_builds(self.settled_builds);
         }
@@ -3218,7 +3350,12 @@ impl Scene {
             transition_time,
             arena,
         );
-        if self.snow_presentation.changing() {
+        let snow_changing = if self.snow_gpu_active {
+            self.snow_gpu.as_ref().is_some_and(crate::snow_gpu::SnowGpu::changing)
+        } else {
+            self.snow_presentation.changing()
+        };
+        if snow_changing {
             arena.request_frame();
         }
         let rails_shown = self.rail_fade.trains_visible();
@@ -3286,10 +3423,11 @@ impl Scene {
             }
         }
         let samples = self.targets.as_ref().map_or(1, Targets::samples);
-        if self
-            .snow_presentation
-            .coverage()
-            .is_some_and(viewer_terrain::weather::HatchCoverage::covered)
+        if !self.snow_gpu_active
+            && self
+                .snow_presentation
+                .coverage()
+                .is_some_and(viewer_terrain::weather::HatchCoverage::covered)
             && self
                 .unknown_hatch
                 .as_ref()
@@ -4161,10 +4299,13 @@ impl Scene {
                 })
             };
         }
-        let hatch_coverage = self
-            .snow_presentation
-            .coverage()
-            .filter(|coverage| coverage.covered());
+        let hatch_coverage = if self.snow_gpu_active {
+            None
+        } else {
+            self.snow_presentation
+                .coverage()
+                .filter(|coverage| coverage.covered())
+        };
         let unknown_hatch = &self.unknown_hatch;
         let hatch_heights = &self.hatch_heights.as_ref().unwrap_or(&self.heightmap).view;
         let (snow_unknown, hatch_grid) = (&self.snow_unknown.view, self.snow_presentation.size);

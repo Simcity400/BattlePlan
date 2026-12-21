@@ -195,7 +195,7 @@ struct Status<'s, 'f> {
     country_only_show: Vec<bool>,
     country_show: FastMap<(usize, Option<u32>), Eval>,
     target_countries: Vec<Option<Result<Option<u32>, String>>>,
-    launcher: super::launch::Launcher<'s, 'f>,
+    launcher: OnceLock<super::launch::Launcher<'s, 'f>>,
 }
 
 impl<'s, 'f> Sweep<'s, 'f> {
@@ -531,7 +531,6 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 }
             }
         }
-        let launcher = super::launch::Launcher::new(assets, world, ours, paths);
         out.status = Some(Status {
             allowed,
             unlocked,
@@ -545,7 +544,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             country_only_show: country_only_show.clone(),
             country_show,
             target_countries,
-            launcher,
+            launcher: OnceLock::new(),
         });
         out
     }
@@ -569,13 +568,25 @@ impl<'s, 'f> Sweep<'s, 'f> {
         match self.paths.hour() {
             Some(hour) if parts > 1 => self.split(status, hour, rows, parts),
             _ => {
-                let local = status.launcher.local();
                 let mut memo = FastMap::default();
                 let shown: Vec<Shown> = rows
                     .iter()
                     .map(|&at| self.shown(status, at, &mut memo))
                     .collect();
-                self.part(status, &local, rows, &shown)
+                if shown.iter().all(|s| matches!(s, Shown::Done(_))) {
+                    return shown
+                        .into_iter()
+                        .map(|s| match s {
+                            Shown::Done(ev) => (ev, Box::default()),
+                            Shown::Launch { .. } => unreachable!(),
+                        })
+                        .collect();
+                }
+                let launcher = status.launcher.get_or_init(|| {
+                    super::launch::Launcher::new(self.assets, self.world, self.ours, self.paths)
+                });
+                let local = launcher.local();
+                self.part(status, launcher, &local, rows, &shown)
             }
         }
     }
@@ -632,6 +643,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
     fn part(
         &self,
         status: &Status<'s, 'f>,
+        launcher: &super::launch::Launcher<'s, 'f>,
         local: &Local<'_, 'f>,
         rows: &[usize],
         shown: &[Shown],
@@ -641,7 +653,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .map(|(&at, shown)| {
                 let evaluation = launch(
                     self.assets,
-                    &status.launcher,
+                    launcher,
                     local,
                     &status.allowed,
                     &self.targets[at].scope,
@@ -681,6 +693,21 @@ impl<'s, 'f> Sweep<'s, 'f> {
                 items
             })
             .collect();
+        if shown.iter().flatten().all(|s| matches!(s, Shown::Done(_))) {
+            let mut out = Vec::with_capacity(rows.len());
+            for part in shown {
+                for s in part {
+                    match s {
+                        Shown::Done(ev) => out.push((ev, Box::default())),
+                        Shown::Launch { .. } => unreachable!(),
+                    }
+                }
+            }
+            return out;
+        }
+        let launcher = status.launcher.get_or_init(|| {
+            super::launch::Launcher::new(self.assets, self.world, self.ours, self.paths)
+        });
         let kinds: BTreeSet<usize> = shown
             .iter()
             .flatten()
@@ -695,7 +722,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             .into_iter()
             .map(|index| &self.assets.catalog.types[index])
             .collect();
-        let _tasks = status.launcher.prefetch(&kinds, hour, &self.workers);
+        let _tasks = launcher.prefetch(&kinds, hour, &self.workers);
         let done: Vec<OnceLock<(Vec<Evaluated>, AskedPairs, _)>> =
             chunks.iter().map(|_| OnceLock::new()).collect();
         {
@@ -703,7 +730,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             self.workers.run(chunks.len(), &|part| {
                 let ((evaluated, pairs), found) = discovery.run(|| {
                     let paths = PartPaths::new(hour, base);
-                    let evaluated = self.part(status, &Local::new(&paths), chunks[part], &shown[part]);
+                    let evaluated = self.part(status, launcher, &Local::new(&paths), chunks[part], &shown[part]);
                     (evaluated, paths.into_asked())
                 });
                 let _ = done[part].set((evaluated, pairs, found));
@@ -716,7 +743,7 @@ impl<'s, 'f> Sweep<'s, 'f> {
             replay_frame::frame::Discovery::credit(found);
             if pairs.share_a_pair(&changed) {
                 let paths = PartPaths::new(hour, asked.pairs());
-                evaluated = self.part(status, &Local::new(&paths), chunk, shown);
+                evaluated = self.part(status, launcher, &Local::new(&paths), chunk, shown);
                 pairs = paths.into_asked();
             }
             changed.absorb(pairs.clone());

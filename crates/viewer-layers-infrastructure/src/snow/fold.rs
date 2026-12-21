@@ -88,6 +88,14 @@ impl DirtyCells {
     }
 }
 
+pub(super) struct SnowGpuState {
+    pub(super) provinces_lut: Vec<u32>,
+    pub(super) edges: Option<Vec<u32>>,
+    pub(super) factors: map_snow::winter::SnowFactors,
+    pub(super) refresh: Option<Refresh>,
+    pub(super) summary: Summary,
+}
+
 pub(super) struct Fold {
     content: Arc<Content>,
     columns: Columns,
@@ -110,10 +118,12 @@ pub(super) struct Fold {
     frame: u64,
     marked: [u64; 3],
     built: Option<Arc<SnowMud>>,
+    built_gpu: Option<Arc<SnowGpuState>>,
     changed_cells: Vec<u32>,
     changed_provinces: Vec<u32>,
     changed_volumes: Vec<u32>,
     changed_rest: bool,
+    full_grid_changed: bool,
 }
 
 impl Fold {
@@ -140,11 +150,56 @@ impl Fold {
             frame: 0,
             marked: [0; 3],
             built: None,
+            built_gpu: None,
             changed_cells: Vec::new(),
             changed_provinces: Vec::new(),
             changed_volumes: Vec::new(),
             changed_rest: true,
+            full_grid_changed: false,
         }
+    }
+
+    pub(super) fn is_gpu_ready(&self) -> bool {
+        self.complete && self.refused().is_none() && !self.provinces.is_empty()
+    }
+
+    pub(super) fn gpu_state(&mut self) -> Option<Arc<SnowGpuState>> {
+        if !self.is_gpu_ready() {
+            return None;
+        }
+        let unchanged = !self.changed_rest && self.changed_provinces.is_empty() && self.changed_volumes.is_empty();
+        if let Some(built) = self.built_gpu.as_ref().filter(|_| unchanged) {
+            return Some(Arc::clone(built));
+        }
+        let provinces_lut: Vec<u32> = self
+            .provinces
+            .iter()
+            .map(|p| {
+                let [snow, mud] = p.map_or([0; 2], |p| p.display);
+                u32::from(snow) | (u32::from(mud) << 8)
+            })
+            .collect();
+        let edge_cells = self.content.boundary.len();
+        let edges = self.display.as_ref().map(|(_, raw)| {
+            let mut out = Vec::with_capacity(edge_cells);
+            for edge in 0..edge_cells {
+                out.push(u32::from(raw[edge]) | (u32::from(raw[edge_cells + edge]) << 8));
+            }
+            out
+        });
+        let factors = map_snow::winter::SnowFactors::try_from_iter(self.factors.len(), self.factors.iter().copied()).ok()?;
+        let built = Arc::new(SnowGpuState {
+            provinces_lut,
+            edges,
+            factors,
+            refresh: self.display.as_ref().map(|(refresh, _)| *refresh),
+            summary: self.summary(),
+        });
+        self.built_gpu = Some(Arc::clone(&built));
+        self.changed_provinces.clear();
+        self.changed_volumes.clear();
+        self.changed_rest = false;
+        Some(built)
     }
 
     pub(super) fn refused(&self) -> Option<String> {
@@ -181,13 +236,14 @@ impl Fold {
         if self.refused().is_some() || self.texels.is_empty() {
             return Ok((None, None));
         }
-        let unchanged = self.changed_cells.is_empty() && self.changed_provinces.is_empty() && self.changed_volumes.is_empty() && !self.changed_rest;
+        let unchanged = !self.full_grid_changed && self.changed_cells.is_empty() && self.changed_provinces.is_empty() && self.changed_volumes.is_empty() && !self.changed_rest;
         if let Some(built) = self.built.as_ref().filter(|_| unchanged) {
             return Ok((Some(Arc::clone(built)), Some(Vec::new())));
         }
         let [width, height] = self.content.cells.dimensions();
         let cells = &self.texels;
-        let edited = self.changed_cells.len().saturating_mul(2) < self.texels.len()
+        let edited = !self.full_grid_changed
+            && self.changed_cells.len().saturating_mul(2) < self.texels.len()
             && self.built.as_ref().is_some_and(|built| built.unknown.len() == self.unknown.len() && built.province_snow.len() == self.provinces.len() && built.post_factors.as_ref().is_some_and(|factors| factors.len() == self.factors.len()));
         let (texels, unknown, province_snow, post_factors) = match &self.built {
             Some(built) if edited => (
@@ -219,6 +275,7 @@ impl Fold {
         self.changed_provinces.clear();
         self.changed_volumes.clear();
         self.changed_rest = false;
+        self.full_grid_changed = false;
         Ok((Some(built), edited.then_some(changed)))
     }
 
@@ -242,7 +299,7 @@ impl Fold {
     }
 
     fn mark_cells_of(&mut self, id: u32) {
-        if self.all_cells_dirty {
+        if self.complete || self.all_cells_dirty {
             return;
         }
         for &cell in self.content.cells.province_cells(id) {
@@ -260,22 +317,32 @@ impl Fold {
         }
     }
 
+    fn ensure_cpu_buffers(&mut self) {
+        let cells = self.content.cells.cells();
+        if self.texels.len() != cells {
+            self.texels = vec![[0; 4]; cells];
+            self.unknown = vec![1; cells];
+            self.cell_dirty.resize(cells);
+            self.cell_dirty.clear();
+            self.all_cells_dirty = true;
+            self.built = None;
+        }
+    }
+
     fn mark_all(&mut self) {
         let provinces = self.content.cells.provinces();
-        let cells = self.content.cells.cells();
         let volumes = self.content.winter.records.len();
         if self.provinces.len() != provinces {
             self.provinces = vec![None; provinces];
-            self.texels = vec![[0; 4]; cells];
-            self.unknown = vec![1; cells];
             self.factors = vec![None; volumes];
-            self.cell_dirty.resize(cells);
-            self.all_cells_dirty = true;
-            self.cell_dirty.clear();
             for volume in 0..volumes as u32 {
                 self.volume_dirty.mark(volume, self.frame);
             }
             self.built = None;
+            self.built_gpu = None;
+        }
+        if !self.complete {
+            self.ensure_cpu_buffers();
         }
         for id in 0..provinces as u32 {
             self.province_dirty.mark(id, self.frame);
@@ -392,18 +459,20 @@ impl Fold {
         let edge_cells = content.boundary.len();
         let new_boundary_error = decoded.as_ref().is_some_and(|display| [display.width, display.height] != [width, height] || display.edges.len() != edge_cells * 2);
         let new_display = decoded.filter(|_| !new_boundary_error).map(|display| (Refresh { interval: display.refresh_interval, identity: display.refresh_identity }, display.edges));
-        if self.boundary_error == new_boundary_error && self.display == new_display && self.built.is_some() {
+        if self.boundary_error == new_boundary_error && self.display == new_display && (self.built.is_some() || self.built_gpu.is_some()) {
             return;
         }
         self.boundary_error = new_boundary_error;
-        if let Some((_, edges)) = &new_display {
-            for (edge, &cell) in content.boundary.iter().enumerate() {
-                let (snow, mud) = (edges[edge], edges[edge_cells + edge]);
-                self.set_cell(cell as usize, [mud, snow, snow, mud], 0);
-            }
-        } else {
-            for &cell in &content.boundary {
-                self.set_cell(cell as usize, [0; 4], 0);
+        if !self.texels.is_empty() {
+            if let Some((_, edges)) = &new_display {
+                for (edge, &cell) in content.boundary.iter().enumerate() {
+                    let (snow, mud) = (edges[edge], edges[edge_cells + edge]);
+                    self.set_cell(cell as usize, [mud, snow, snow, mud], 0);
+                }
+            } else {
+                for &cell in &content.boundary {
+                    self.set_cell(cell as usize, [0; 4], 0);
+                }
             }
         }
         self.display = new_display;
@@ -417,31 +486,33 @@ impl Fold {
         let rows = held(table);
         let complete = table.is_some_and(Table::complete);
         if self.provinces.len() != provinces {
-            let cells = self.content.cells.cells();
             let volumes = self.content.winter.records.len();
             self.provinces = vec![None; provinces];
-            self.texels = vec![[0; 4]; cells];
-            self.unknown = vec![1; cells];
             self.factors = vec![None; volumes];
-            self.cell_dirty.resize(cells);
-            self.cell_dirty.clear();
-            self.all_cells_dirty = true;
             for volume in 0..volumes as u32 {
                 self.volume_dirty.mark(volume, self.frame);
             }
             self.built = None;
+            self.built_gpu = None;
             self.usable = rows.is_some();
             self.complete = complete;
             self.changed_rest = true;
+            if !complete {
+                self.ensure_cpu_buffers();
+            }
         }
         let flipped = complete != self.complete;
         if rows.is_some() != self.usable || flipped {
             self.usable = rows.is_some();
             self.complete = complete;
             self.changed_rest = true;
+            if !complete {
+                self.ensure_cpu_buffers();
+            }
             if flipped {
                 self.all_cells_dirty = true;
                 self.cell_dirty.clear();
+                self.edges_dirty = true;
             }
         }
         self.province_dirty.clear();
@@ -451,6 +522,24 @@ impl Fold {
         let mut display_changed = 0usize;
         let half_cells = self.texels.len() / 2;
         if let Some(rows) = rows {
+            if !self.complete && !self.all_cells_dirty {
+                let mut changed_provs = 0usize;
+                for slot in rows.rows() {
+                    let Some(key) = rows.key(slot) else { continue };
+                    let id = key as u32;
+                    if id <= largest {
+                        let read = Self::read_province_at(columns, rows, slot);
+                        if self.provinces[id as usize].map_or([0; 2], |p| p.display) != read.display {
+                            changed_provs += 1;
+                            if changed_provs >= 1500 {
+                                self.all_cells_dirty = true;
+                                self.cell_dirty.clear();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
             for slot in rows.rows() {
                 let Some(key) = rows.key(slot) else { continue };
                 let id = key as u32;
@@ -459,7 +548,7 @@ impl Fold {
                     seen[id as usize] = true;
                     let prev = self.provinces[id as usize];
                     if prev != Some(read) {
-                        if !self.all_cells_dirty && prev.map_or([0; 2], |p| p.display) != read.display {
+                        if !self.complete && !self.all_cells_dirty && prev.map_or([0; 2], |p| p.display) != read.display {
                             display_changed += 1;
                             if display_changed >= 512 && self.cell_dirty.len() >= half_cells {
                                 self.all_cells_dirty = true;
@@ -510,6 +599,28 @@ impl Fold {
         }
     }
 
+    pub(super) fn apply_changes(&mut self, changes: &playhead::changes::Changes, table: &Table) {
+        let columns = self.columns;
+        for &key in changes.deleted().keys().unwrap_or_default().iter().chain(changes.inserted().keys().unwrap_or_default()) {
+            self.mark_province(key as u32);
+            if key == 0 {
+                self.edges_dirty = true;
+            }
+        }
+        let read = [columns.snow.column, columns.display_snow.column, columns.display_mud.column];
+        for written in changes.columns() {
+            if read.contains(&written.column()) {
+                for &slot in written.slots() {
+                    if let Some(key) = table.key(slot) {
+                        self.mark_province(key as u32);
+                    }
+                }
+            } else if written.column() == columns.display.column && written.slots().iter().any(|&slot| table.key(slot) == Some(0)) {
+                self.edges_dirty = true;
+            }
+        }
+    }
+
     pub(super) fn settle(&mut self, table: Option<&Table>) {
         self.frame += 1;
         let rows = held(table);
@@ -525,97 +636,85 @@ impl Fold {
                 self.cell_dirty.clear();
             }
         }
+        if !self.all_cells_dirty && self.province_dirty.len() >= 1024 {
+            self.all_cells_dirty = true;
+            self.cell_dirty.clear();
+        }
         let mut dirty = std::mem::take(&mut self.province_dirty);
-        let _ = dirty.settle(|id| {
-            self.settle_province(id, rows);
-            Ok(())
-        });
+        if dirty.len() >= 1024 && let Some(rows) = rows {
+            let columns = self.columns;
+            let provinces_len = self.provinces.len();
+            let largest = self.content.cells.largest();
+            let mut seen = vec![false; provinces_len];
+            let mut seen_beyond = BTreeSet::new();
+            for slot in rows.rows() {
+                let Some(key) = rows.key(slot) else { continue };
+                let id = key as u32;
+                let read = Self::read_province_at(columns, rows, slot);
+                if id <= largest {
+                    seen[id as usize] = true;
+                    if self.provinces[id as usize] != Some(read) {
+                        self.apply_province(id, Some(read));
+                    }
+                } else {
+                    seen_beyond.insert(id);
+                    if self.beyond.insert(id) {
+                        self.changed_rest = true;
+                    }
+                }
+            }
+            for id in 0..provinces_len {
+                if !seen[id] && self.provinces[id].is_some() {
+                    self.apply_province(id as u32, None);
+                }
+            }
+            if self.beyond != seen_beyond {
+                self.beyond = seen_beyond;
+                self.changed_rest = true;
+            }
+            dirty.clear();
+        } else {
+            let _ = dirty.settle(|id| {
+                self.settle_province(id, rows);
+                Ok(())
+            });
+        }
         self.province_dirty = dirty;
         if std::mem::take(&mut self.edges_dirty) {
             self.settle_edges(rows);
         }
-        let mut dirty = std::mem::take(&mut self.cell_dirty);
-        let all_dirty = std::mem::take(&mut self.all_cells_dirty);
-        if all_dirty || dirty.len() >= 1024 {
-            let display_by_prov: Vec<[u8; 2]> = self
-                .provinces
-                .iter()
-                .map(|p| p.map_or([0; 2], |p| p.display))
-                .collect();
-            let display_ref = display_by_prov.as_slice();
-            let complete = self.complete;
-            let content = &*self.content;
-            let provinces = &self.provinces;
-            let texels = &mut self.texels;
-            let unknown_buf = &mut self.unknown;
-            let changed_cells = &mut self.changed_cells;
-            if all_dirty || dirty.len().saturating_mul(2) >= texels.len() {
-                dirty.clear();
-                let n = texels.len();
-                let chunk_len = n.div_ceil(12).max(4096);
-                let parts: Vec<Vec<u32>> = viewer_runtime::parallel::map_chunks_mut(
-                    texels,
-                    unknown_buf,
-                    chunk_len,
-                    |start, tex_slice, unk_slice| {
-                        let mut changed = Vec::new();
-                        for local in 0..tex_slice.len() {
-                            let idx = start + local;
-                            if content.on_boundary[idx] {
-                                continue;
-                            }
-                            let [snow, mud] = content.cells.cell_bytes_slice(idx, display_ref);
-                            let unknown = if complete {
-                                0
-                            } else {
-                                content
-                                    .cells
-                                    .cell_unknown(idx, |province| provinces.get(province as usize).is_some_and(Option::is_some))
-                            };
-                            let texel = [mud, snow, snow, mud];
-                            if (tex_slice[local], unk_slice[local]) != (texel, unknown) {
-                                tex_slice[local] = texel;
-                                unk_slice[local] = unknown;
-                                changed.push(idx as u32);
-                            }
-                        }
-                        changed
-                    },
-                );
-                let total_changed: usize = parts.iter().map(Vec::len).sum();
-                changed_cells.reserve(total_changed);
-                for part in parts {
-                    changed_cells.extend(part);
-                }
-            } else if dirty.len() >= 4096 {
-                let chunk_len = 65_536usize;
-                let dirty_bits = dirty.bits();
-                let parts: Vec<Vec<u32>> = viewer_runtime::parallel::map_chunks_mut(
-                    texels,
-                    unknown_buf,
-                    chunk_len,
-                    |start, tex_slice, unk_slice| {
-                        let first_word = start >> 6;
-                        let end_idx = start + tex_slice.len();
-                        let last_word = end_idx.div_ceil(64).min(dirty_bits.len());
-                        let est: usize = dirty_bits[first_word..last_word]
-                            .iter()
-                            .map(|w| w.count_ones() as usize)
-                            .sum();
-                        if est == 0 {
-                            return Vec::new();
-                        }
-                        let mut changed = Vec::with_capacity(est);
-                        for word_idx in first_word..last_word {
-                            let mut w = dirty_bits[word_idx];
-                            while w != 0 {
-                                let tz = w.trailing_zeros() as usize;
-                                w &= w - 1;
-                                let idx = (word_idx << 6) + tz;
-                                if idx >= end_idx {
-                                    break;
+        if !self.complete {
+            self.ensure_cpu_buffers();
+            let mut dirty = std::mem::take(&mut self.cell_dirty);
+            let all_dirty = std::mem::take(&mut self.all_cells_dirty);
+            if all_dirty || dirty.len() >= 1024 {
+                let display_by_prov: Vec<[u8; 2]> = self
+                    .provinces
+                    .iter()
+                    .map(|p| p.map_or([0; 2], |p| p.display))
+                    .collect();
+                let display_ref = display_by_prov.as_slice();
+                let complete = self.complete;
+                let content = &*self.content;
+                let provinces = &self.provinces;
+                let texels = &mut self.texels;
+                let unknown_buf = &mut self.unknown;
+                let changed_cells = &mut self.changed_cells;
+                if all_dirty || dirty.len().saturating_mul(2) >= texels.len() {
+                    dirty.clear();
+                    let n = texels.len();
+                    let chunk_len = n.div_ceil(12).max(4096);
+                    let any_changed = viewer_runtime::parallel::map_chunks_mut(
+                        texels,
+                        unknown_buf,
+                        chunk_len,
+                        |start, tex_slice, unk_slice| {
+                            let mut changed = false;
+                            for local in 0..tex_slice.len() {
+                                let idx = start + local;
+                                if content.on_boundary[idx] {
+                                    continue;
                                 }
-                                let local = idx - start;
                                 let [snow, mud] = content.cells.cell_bytes_slice(idx, display_ref);
                                 let unknown = if complete {
                                     0
@@ -628,46 +727,103 @@ impl Fold {
                                 if (tex_slice[local], unk_slice[local]) != (texel, unknown) {
                                     tex_slice[local] = texel;
                                     unk_slice[local] = unknown;
-                                    changed.push(idx as u32);
+                                    changed = true;
                                 }
                             }
+                            changed
+                        },
+                    )
+                    .into_iter()
+                    .any(|c| c);
+                    if any_changed {
+                        self.full_grid_changed = true;
+                        changed_cells.clear();
+                    }
+                } else if dirty.len() >= 4096 {
+                    let chunk_len = 65_536usize;
+                    let dirty_bits = dirty.bits();
+                    let parts: Vec<Vec<u32>> = viewer_runtime::parallel::map_chunks_mut(
+                        texels,
+                        unknown_buf,
+                        chunk_len,
+                        |start, tex_slice, unk_slice| {
+                            let first_word = start >> 6;
+                            let end_idx = start + tex_slice.len();
+                            let last_word = end_idx.div_ceil(64).min(dirty_bits.len());
+                            let est: usize = dirty_bits[first_word..last_word]
+                                .iter()
+                                .map(|w| w.count_ones() as usize)
+                                .sum();
+                            if est == 0 {
+                                return Vec::new();
+                            }
+                            let mut changed = Vec::with_capacity(est);
+                            for word_idx in first_word..last_word {
+                                let mut w = dirty_bits[word_idx];
+                                while w != 0 {
+                                    let tz = w.trailing_zeros() as usize;
+                                    w &= w - 1;
+                                    let idx = (word_idx << 6) + tz;
+                                    if idx >= end_idx {
+                                        break;
+                                    }
+                                    let local = idx - start;
+                                    let [snow, mud] = content.cells.cell_bytes_slice(idx, display_ref);
+                                    let unknown = if complete {
+                                        0
+                                    } else {
+                                        content
+                                            .cells
+                                            .cell_unknown(idx, |province| provinces.get(province as usize).is_some_and(Option::is_some))
+                                    };
+                                    let texel = [mud, snow, snow, mud];
+                                    if (tex_slice[local], unk_slice[local]) != (texel, unknown) {
+                                        tex_slice[local] = texel;
+                                        unk_slice[local] = unknown;
+                                        changed.push(idx as u32);
+                                    }
+                                }
+                            }
+                            changed
+                        },
+                    );
+                    dirty.clear();
+                    let total_changed: usize = parts.iter().map(Vec::len).sum();
+                    changed_cells.reserve(total_changed);
+                    for part in parts {
+                        changed_cells.extend(part);
+                    }
+                } else {
+                    let dirty_cells = dirty.take_list();
+                    for cell in dirty_cells {
+                        let idx = cell as usize;
+                        let [snow, mud] = content.cells.cell_bytes_slice(idx, display_ref);
+                        let unknown = if complete {
+                            0
+                        } else {
+                            content
+                                .cells
+                                .cell_unknown(idx, |province| provinces.get(province as usize).is_some_and(Option::is_some))
+                        };
+                        let texel = [mud, snow, snow, mud];
+                        if (texels[idx], unknown_buf[idx]) != (texel, unknown) {
+                            texels[idx] = texel;
+                            unknown_buf[idx] = unknown;
+                            changed_cells.push(cell);
                         }
-                        changed
-                    },
-                );
-                dirty.clear();
-                let total_changed: usize = parts.iter().map(Vec::len).sum();
-                changed_cells.reserve(total_changed);
-                for part in parts {
-                    changed_cells.extend(part);
+                    }
                 }
             } else {
                 let dirty_cells = dirty.take_list();
                 for cell in dirty_cells {
-                    let idx = cell as usize;
-                    let [snow, mud] = content.cells.cell_bytes_slice(idx, display_ref);
-                    let unknown = if complete {
-                        0
-                    } else {
-                        content
-                            .cells
-                            .cell_unknown(idx, |province| provinces.get(province as usize).is_some_and(Option::is_some))
-                    };
-                    let texel = [mud, snow, snow, mud];
-                    if (texels[idx], unknown_buf[idx]) != (texel, unknown) {
-                        texels[idx] = texel;
-                        unknown_buf[idx] = unknown;
-                        changed_cells.push(cell);
-                    }
+                    self.settle_cell(cell as usize);
                 }
             }
+            self.cell_dirty = dirty;
         } else {
-            let dirty_cells = dirty.take_list();
-            for cell in dirty_cells {
-                self.settle_cell(cell as usize);
-            }
+            self.cell_dirty.clear();
+            self.all_cells_dirty = false;
         }
-        self.cell_dirty = dirty;
         let mut dirty = std::mem::take(&mut self.volume_dirty);
         let _ = dirty.settle(|volume| {
             self.settle_volume(volume as usize);

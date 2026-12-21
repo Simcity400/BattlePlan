@@ -29,15 +29,32 @@ pub struct Intel {
     staged: Option<(map_display_data::Paged<u8>, u64)>,
     shown_drawn: bool,
     upload_cells: Vec<u32>,
+    gpu_uploaded: bool,
+    gpu_dirty: bool,
 }
 
 impl Intel {
     pub fn new(content: Result<Arc<Content>, String>) -> Self {
-        Self { content, bytes: Vec::new(), drawn: false, texels: Vec::new(), fogged: 0, cells: Dirty::default(), frame: 0, marked: 0, shown: None, staged: None, shown_drawn: false, upload_cells: Vec::new() }
+        Self { content, bytes: Vec::new(), drawn: false, texels: Vec::new(), fogged: 0, cells: Dirty::default(), frame: 0, marked: 0, shown: None, staged: None, shown_drawn: false, upload_cells: Vec::new(), gpu_uploaded: false, gpu_dirty: true }
     }
 
     pub fn map(&self) -> (&[u8], bool, usize) {
-        (&self.texels, self.drawn, self.fogged)
+        let fogged = if !self.drawn {
+            0
+        } else if !self.texels.is_empty() {
+            self.fogged
+        } else if let Ok(content) = &self.content {
+            let mut count = 0usize;
+            for cell in 0..content.cells.cells() {
+                if content.cells.cell_byte(cell, |province| self.bytes.get(province as usize).copied().unwrap_or(u8::MAX)) > 0 {
+                    count += 1;
+                }
+            }
+            count
+        } else {
+            0
+        };
+        (&self.texels, self.drawn, fogged)
     }
 
     pub fn province_bytes(&self) -> Option<&[u8]> {
@@ -98,32 +115,55 @@ impl Intel {
         let content = Arc::clone(content);
         let drawn = vision.fog_drawn();
         let changed = upstream.changed::<Vision>();
+        if self.bytes.len() != content.provinces {
+            self.bytes = (0..content.provinces as u32).map(|p| vision.intel_byte(p)).collect();
+            self.drawn = drawn;
+            self.gpu_dirty = true;
+            return;
+        }
         if drawn != self.drawn {
             self.drawn = drawn;
-            for cell in 0..self.texels.len() as u32 {
-                if self.cells.mark(cell, self.frame) {
-                    self.marked += 1;
+            self.gpu_dirty = true;
+            if !self.gpu_uploaded {
+                for cell in 0..self.texels.len() as u32 {
+                    if self.cells.mark(cell, self.frame) {
+                        self.marked += 1;
+                    }
                 }
             }
         }
         let Change::Marked(changed) = changed else {
+            let mut any_changed = false;
             for province in 0..self.bytes.len() as u32 {
                 let byte = vision.intel_byte(province);
                 if self.bytes[province as usize] != byte {
                     self.bytes[province as usize] = byte;
-                    self.mark_province(&content, province);
+                    any_changed = true;
+                    if !self.gpu_uploaded {
+                        self.mark_province(&content, province);
+                    }
                 }
+            }
+            if any_changed {
+                self.gpu_dirty = true;
             }
             return;
         };
+        let mut any_changed = false;
         for province in changed.of("province").iter().map(|&id| id as u32) {
             let byte = vision.intel_byte(province);
             if let Some(held) = self.bytes.get_mut(province as usize)
                 && *held != byte
             {
                 *held = byte;
-                self.mark_province(&content, province);
+                any_changed = true;
+                if !self.gpu_uploaded {
+                    self.mark_province(&content, province);
+                }
             }
+        }
+        if any_changed {
+            self.gpu_dirty = true;
         }
     }
 
@@ -182,11 +222,45 @@ impl Intel {
 
 impl<S: viewer_layer_core::layers::Stage<Scene = viewer_world::scene::Scene>> viewer_layer_core::layers::Draw<S> for Intel {
     fn upload(&mut self, gpu: &mut Gpu<'_, S>) -> io::Result<()> {
-        if self.uploaded() || self.texels.is_empty() {
+        if self.uploaded() {
+            return Ok(());
+        }
+        if let Ok(content) = &self.content
+            && !self.bytes.is_empty()
+            && gpu.scene.set_fog_of_war_provinces(
+                gpu.device,
+                gpu.queue,
+                &self.bytes,
+                content.cells.land_provinces(),
+                self.drawn,
+            )?
+        {
+            self.gpu_uploaded = true;
+            self.gpu_dirty = false;
+            self.shown_drawn = self.drawn;
+            self.shown = None;
+            self.staged = None;
+            self.upload_cells.clear();
+            self.cells.clear();
+            return Ok(());
+        }
+        if let Ok(content) = &self.content
+            && self.texels.len() != content.cells.cells()
+            && !self.bytes.is_empty()
+        {
+            let content = Arc::clone(content);
+            let drawn = self.drawn;
+            let prev = std::mem::take(&mut self.bytes);
+            self.whole(&content, drawn, |p| prev.get(p as usize).copied().unwrap_or(u8::MAX));
+            self.stage_pending()?;
+        }
+        if self.texels.is_empty() {
             return Ok(());
         }
         let (texels, _) = self.take_pending()?;
         gpu.scene.set_hour_layers(gpu.device, gpu.queue, viewer_world::scene::HourLayers { buildings: None, political: None, border_plans: None, snow_mud: None, fog: Some((&texels, self.drawn)), unit_models: None, rails: None, names: None, orders: None })?;
+        self.gpu_uploaded = false;
+        self.gpu_dirty = false;
         self.shown = Some(texels);
         self.shown_drawn = self.drawn;
         self.upload_cells.clear();
@@ -213,63 +287,27 @@ impl Layer for Intel {
 
     fn compose_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>) -> io::Result<()> {
         let (Ok(content), Some(vision)) = (&self.content, upstream.get::<Vision>()) else { return Ok(()) };
-        let content = Arc::clone(content);
         let drawn = vision.fog_drawn();
-        if self.shown.is_some()
-            && self.texels.len() == content.cells.cells()
-            && self.bytes.len() == content.provinces
-        {
-            if drawn == self.drawn {
-                if !drawn {
-                    for province in 0..content.provinces as u32 {
-                        self.bytes[province as usize] = vision.intel_byte(province);
-                    }
-                    self.cells.clear();
-                    return Ok(());
-                }
-                self.cells.clear();
-                for province in 0..content.provinces as u32 {
-                    let byte = vision.intel_byte(province);
-                    if self.bytes[province as usize] != byte {
-                        self.bytes[province as usize] = byte;
-                        for &cell in content.cells.province_cells(province) {
-                            self.cells.mark(cell as u32, self.frame);
-                        }
-                    }
-                }
-                self.settle_cells(&content);
-                self.stage_pending()?;
-                return Ok(());
-            }
-            self.drawn = drawn;
-            self.cells.clear();
+        let mut changed = self.drawn != drawn || self.bytes.len() != content.provinces;
+        self.drawn = drawn;
+        if self.bytes.len() != content.provinces {
+            self.bytes = (0..content.provinces as u32).map(|p| vision.intel_byte(p)).collect();
+        } else {
             for province in 0..content.provinces as u32 {
-                self.bytes[province as usize] = vision.intel_byte(province);
-            }
-            if !drawn {
-                for (cell, held) in self.texels.iter_mut().enumerate() {
-                    if *held != 0 {
-                        *held = 0;
-                        self.upload_cells.push(cell as u32);
-                    }
-                }
-                self.fogged = 0;
-            } else {
-                self.fogged = 0;
-                for (cell, held) in self.texels.iter_mut().enumerate() {
-                    let byte = content.cells.cell_byte(cell, |province| self.bytes.get(province as usize).copied().unwrap_or(u8::MAX));
-                    self.fogged += usize::from(byte > 0);
-                    if *held != byte {
-                        *held = byte;
-                        self.upload_cells.push(cell as u32);
-                    }
+                let byte = vision.intel_byte(province);
+                if self.bytes[province as usize] != byte {
+                    self.bytes[province as usize] = byte;
+                    changed = true;
                 }
             }
-            self.stage_pending()?;
-            return Ok(());
         }
-        self.whole(&content, drawn, |province| vision.intel_byte(province));
-        self.stage_pending()?;
+        if changed {
+            self.gpu_dirty = true;
+            self.shown = None;
+            self.staged = None;
+            self.upload_cells.clear();
+        }
+        self.cells.clear();
         Ok(())
     }
 
@@ -280,7 +318,7 @@ impl Layer for Intel {
     fn settle_with(&mut self, _mirrors: &Mirrors, upstream: &Upstream<'_>, _settling: Settling) -> io::Result<()> {
         self.frame += 1;
         self.take_vision(upstream);
-        if let Ok(content) = &self.content {
+        if !self.gpu_uploaded && !self.texels.is_empty() && let Ok(content) = &self.content {
             let content = Arc::clone(content);
             self.settle_cells(&content);
         }
@@ -288,6 +326,9 @@ impl Layer for Intel {
     }
 
     fn uploaded(&self) -> bool {
+        if self.gpu_uploaded {
+            return !self.gpu_dirty && self.shown_drawn == self.drawn;
+        }
         self.shown.is_some() && self.staged.is_none() && self.upload_cells.is_empty() && self.shown_drawn == self.drawn
     }
 

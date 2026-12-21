@@ -427,7 +427,7 @@ pub(super) fn assemble(
         export_preview_worker: None,
         export_preview_gen: 0,
         export_preview_render_ms: None,
-        paused_analytics_for_export: false,
+        paused_analytics: false,
         backdrop_pixels: Vec::new(),
         main_rect: None,
         map_still: None,

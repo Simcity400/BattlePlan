@@ -283,8 +283,8 @@ impl Layer for BaseCountersFed {
         self.exchange(false);
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();
-        while self.waiting.front().is_some_and(|step| applied.is_some_and(|applied| step.last() <= applied)) {
-            steps.extend(self.waiting.pop_front());
+        if applied.is_some() {
+            steps.extend(self.waiting.drain(..));
         }
         let given = self.spec.vision_new.swap(false, Ordering::AcqRel).then(|| self.spec.perspective()).flatten();
         if !steps.is_empty() || given.is_some() {

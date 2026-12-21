@@ -35,7 +35,7 @@ pub use answers::{Answered, Answers};
 pub use batch::{Batch, Slot};
 pub use source::Chunks;
 pub use cache::KeyMap;
-pub use cells::{AliveAt, AliveEvents, AliveRef, ColumnAt, ColumnEvents, ColumnRef, RawBytes, RawPlane, STATE_ABSENT, STATE_MISSING, STATE_UNRECORDED, STATE_VALUE};
+pub use cells::{AliveAt, AliveEvents, AliveRef, ColumnAt, ColumnEvents, ColumnRef, KeyMapRef, RawBytes, RawPlane, STATE_ABSENT, STATE_MISSING, STATE_UNRECORDED, STATE_VALUE};
 pub use clock::{Clock, Wall};
 pub use interest::Asker;
 pub use ids::{Carry, ColumnId, Field, FormId, ReasonId, RunId, SPAN_BEGAN, SPAN_FROM, SPAN_VALUES, StringId, TableId};

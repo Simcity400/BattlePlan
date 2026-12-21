@@ -385,6 +385,7 @@ pub struct Mirror {
     watched: Vec<usize>,
     live: Bits,
     keys: Option<Vec<u128>>,
+    keymap: Option<recording::KeyMapRef>,
     index: OnceLock<KeyIndex>,
     text: bool,
     texts: MirrorTexts,
@@ -407,6 +408,7 @@ impl Mirror {
             watched: self.watched.clone(),
             live: self.live.clone(),
             keys: self.keys.clone(),
+            keymap: self.keymap.clone(),
             index: OnceLock::new(),
             text: self.text,
             texts: self.texts.clone(),
@@ -429,6 +431,7 @@ impl Mirror {
             watched: self.watched.clone(),
             live: Bits::default(),
             keys: self.keys.as_ref().map(|_| Vec::new()),
+            keymap: None,
             index: OnceLock::new(),
             text: self.text,
             texts: MirrorTexts::default(),
@@ -447,9 +450,20 @@ impl Mirror {
         self.texts.insert(id, text);
     }
 
+    pub(crate) fn apply_returning_moved(&mut self, changes: &Changes) -> bool {
+        let before = (self.status(), self.gap, changes.status().and_then(|_| self.reason.clone()));
+        self.apply(changes);
+        before != (self.status(), false, changes.status().and_then(|_| self.reason.clone()))
+    }
+
     pub fn apply(&mut self, changes: &Changes) {
         self.gap = false;
         let deleted = changes.deleted();
+        let inserted = changes.inserted();
+        let churn = deleted.slots().len() + inserted.slots().len();
+        if churn >= 256 && churn.saturating_mul(2) >= self.keys.as_ref().map_or(0, Vec::len) {
+            self.index.take();
+        }
         for &slot in deleted.slots() {
             self.live.set(slot as usize, false);
             if let (Some(keys), Some(index)) = (&self.keys, self.index.get_mut())
@@ -458,7 +472,6 @@ impl Mirror {
                 index.remove(key, slot, keys);
             }
         }
-        let inserted = changes.inserted();
         for (at, &slot) in inserted.slots().iter().enumerate() {
             self.live.set(slot as usize, true);
             if let Some(keys) = &mut self.keys {
@@ -467,6 +480,9 @@ impl Mirror {
                 }
                 let key = inserted.keys().map_or(0, |held| held[at]);
                 keys[slot as usize] = key;
+                if self.keymap.as_ref().is_some_and(|km| km.key(slot) != Some(key)) {
+                    self.keymap = None;
+                }
                 if let Some(index) = self.index.get_mut() {
                     index.set(slot, keys);
                 }
@@ -525,6 +541,7 @@ impl Mirror {
                 keys[new] = keys.get(from as usize).copied().unwrap_or(0);
             }
             keys.truncate(old.len());
+            self.keymap = None;
             self.index.take();
         }
         self.columns.iter_mut().for_each(|column| column.renumber(old, first));
@@ -571,6 +588,13 @@ impl Mirror {
 
     #[inline]
     pub fn slot(&self, key: u128) -> Option<u32> {
+        if let Some(km) = &self.keymap {
+            if self.keys.is_some() {
+                let ord = km.ordinal(key)?;
+                return self.live.get(ord as usize).then_some(ord);
+            }
+            return None;
+        }
         let keys = self.keys.as_ref()?;
         self.index.get_or_init(|| KeyIndex::from_slots(keys, self.live.ones(), self.live.count())).find(key, keys)
     }
@@ -804,6 +828,10 @@ impl Mirrors {
             .map(|prev| Box::new(Arc::try_unwrap(prev).unwrap_or_else(|shared| (*shared).clone())))
     }
 
+    pub fn take_arc(&mut self, table: usize) -> Option<Arc<Mirror>> {
+        self.tables.get_mut(table).and_then(Option::take)
+    }
+
     pub fn drop_table(&mut self, table: usize) -> Option<Box<Mirror>> {
         self.tables
             .get_mut(table)
@@ -844,6 +872,10 @@ impl Mirrors {
     }
 
     pub(crate) fn apply_noted(&mut self, step: &Step, notes: &mut dyn Notes) {
+        self.apply_noted_preapplied(step, &[], notes);
+    }
+
+    pub(crate) fn apply_noted_preapplied(&mut self, step: &Step, preapplied: &[Option<bool>], notes: &mut dyn Notes) {
         self.epoch = step.epoch();
         if step.gap() {
             self.tables.iter_mut().flatten().for_each(|mirror| Arc::make_mut(mirror).gap = true);
@@ -851,12 +883,15 @@ impl Mirrors {
             return;
         }
         for changes in step.tables() {
-            if let Some(Some(mirror_arc)) = self.tables.get_mut(changes.table()) {
+            let idx = changes.table();
+            if let Some(Some(moved)) = preapplied.get(idx).copied() {
+                notes.applied(idx, changes, moved);
+                continue;
+            }
+            if let Some(Some(mirror_arc)) = self.tables.get_mut(idx) {
                 let mirror = Arc::make_mut(mirror_arc);
-                let before = (mirror.status(), mirror.gap, changes.status().and_then(|_| mirror.reason.clone()));
-                mirror.apply(changes);
-                let moved = before != (mirror.status(), false, changes.status().and_then(|_| mirror.reason.clone()));
-                notes.applied(changes.table(), changes, moved);
+                let moved = mirror.apply_returning_moved(changes);
+                notes.applied(idx, changes, moved);
             }
         }
     }

@@ -22,7 +22,7 @@ pub enum Held {
     Keys(Arc<KeyMap>),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyRun {
     first_ord: u32,
     len: u32,
@@ -336,6 +336,99 @@ impl KeyMap {
             return r.find_sorted(key);
         }
         self.index.get_or_init(|| KeyIndex::from_slots(&self.keys, 0..self.keys.len() as u32, self.keys.len())).find(key, &self.keys)
+    }
+
+    pub fn same_keys_prefix(&self, other: &KeyMap) -> usize {
+        if std::ptr::eq(self, other) {
+            return self.len();
+        }
+        match (&self.keys, &other.keys) {
+            (CompactKeys::Runs(a), CompactKeys::Runs(b)) => {
+                if a.runs == b.runs {
+                    return a.total;
+                }
+                let mut matched = 0usize;
+                for (ra, rb) in a.runs.iter().zip(&b.runs) {
+                    if ra == rb {
+                        matched += ra.len as usize;
+                    } else if ra.first_ord == rb.first_ord && ra.start == rb.start {
+                        matched += ra.len.min(rb.len) as usize;
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                matched
+            }
+            (CompactKeys::U32(a), CompactKeys::U32(b)) => {
+                let n = a.len().min(b.len());
+                if a[..n] == b[..n] {
+                    return n;
+                }
+                let mut i = 0usize;
+                while i + 8 <= n && a[i..i + 8] == b[i..i + 8] {
+                    i += 8;
+                }
+                while i < n && a[i] == b[i] {
+                    i += 1;
+                }
+                i
+            }
+            (CompactKeys::U64(a), CompactKeys::U64(b)) => {
+                let n = a.len().min(b.len());
+                if a[..n] == b[..n] {
+                    return n;
+                }
+                let mut i = 0usize;
+                while i + 8 <= n && a[i..i + 8] == b[i..i + 8] {
+                    i += 8;
+                }
+                while i < n && a[i] == b[i] {
+                    i += 1;
+                }
+                i
+            }
+            (CompactKeys::U128(a), CompactKeys::U128(b)) => {
+                let n = a.len().min(b.len());
+                if a[..n] == b[..n] {
+                    return n;
+                }
+                let mut i = 0usize;
+                while i < n && a[i] == b[i] {
+                    i += 1;
+                }
+                i
+            }
+            _ => 0,
+        }
+    }
+
+    #[inline]
+    pub fn matches_keys_8(&self, at: usize, expected: &[Key]) -> bool {
+        if expected.len() < 8 || at + 8 > self.len() {
+            return false;
+        }
+        match &self.keys {
+            CompactKeys::U32(v) => (0..8).all(|i| u128::from(v[at + i]) == expected[i]),
+            CompactKeys::U64(v) => (0..8).all(|i| u128::from(v[at + i]) == expected[i]),
+            CompactKeys::U128(v) => v[at..at + 8] == expected[..8],
+            CompactKeys::Runs(r) => {
+                let ord = at as u32;
+                let run = if r.runs.len() == 1 {
+                    r.runs[0]
+                } else {
+                    let idx = r.runs.partition_point(|run| run.first_ord <= ord) - 1;
+                    r.runs[idx]
+                };
+                let off = ord - run.first_ord;
+                if off + 8 <= run.len {
+                    let base = u128::from(run.start + u64::from(off));
+                    (0..8).all(|i| expected[i] == base + i as u128)
+                } else {
+                    (0..8).all(|i| r.get(at + i) == Some(expected[i]))
+                }
+            }
+        }
     }
 
     pub fn held(&self) -> usize {

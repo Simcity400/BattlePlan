@@ -533,7 +533,6 @@ fn per_chunk(chunks: usize, draws: impl Iterator<Item = BorderDraw>) -> BTreeMap
 #[derive(Clone, Debug, Default)]
 pub struct ClassPlan {
     runs: Vec<Vec<PlannedRun>>,
-    warmed: Arc<Vec<Arc<wgpu::Buffer>>>,
 }
 
 impl PartialEq for ClassPlan {
@@ -542,12 +541,22 @@ impl PartialEq for ClassPlan {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 struct PlannedRun {
     source: usize,
     chunk: usize,
     fine: u32,
     indices: Planned,
+    warmed: Option<Arc<wgpu::Buffer>>,
+}
+
+impl PartialEq for PlannedRun {
+    fn eq(&self, other: &Self) -> bool {
+        self.source == other.source
+            && self.chunk == other.chunk
+            && self.fine == other.fine
+            && self.indices == other.indices
+    }
 }
 
 impl ClassPlan {
@@ -583,7 +592,7 @@ impl ClassPlan {
                 _ => Self::runs(meshes, class, draws(class.bucket()).filter(kept)),
             })
             .collect();
-        Self { runs, warmed: Arc::default() }
+        Self { runs }
     }
 
     fn runs(
@@ -602,6 +611,7 @@ impl ClassPlan {
                 chunk,
                 fine,
                 indices,
+                warmed: None,
             })
             .collect()
     }
@@ -685,6 +695,7 @@ impl ClassPlan {
                         chunk,
                         fine: fine_len,
                         indices: Arc::new(combined),
+                        warmed: None,
                     };
                 } else if let Err(place) = pos {
                     let (_, combined) = joined(std::mem::take(&mut fines[slot]), std::mem::take(&mut coarses[slot]));
@@ -695,6 +706,7 @@ impl ClassPlan {
                             chunk,
                             fine: fine_len,
                             indices: Arc::new(combined),
+                            warmed: None,
                         },
                     );
                 }
@@ -710,17 +722,27 @@ impl ClassPlan {
                         && other.indices == run.indices
                 }) {
                     run.indices = Arc::clone(&same.indices);
+                    run.warmed = same.warmed.clone();
                 }
             }
         }
     }
 
     pub fn warm_background(&mut self) {
+        if !self.runs.iter().any(|runs| runs.iter().any(|run| run.warmed.is_none())) {
+            return;
+        }
         let device = WARM_DEVICE.lock().unwrap_or_else(|error| error.into_inner()).clone();
-        if let Some(device) = device
-            && let Ok(buffers) = warm_plan(&device, self)
-        {
-            self.warmed = Arc::new(buffers);
+        if let Some(device) = device {
+            for runs in &mut self.runs {
+                for run in runs {
+                    if run.warmed.is_none()
+                        && let Ok(buffer) = planned_buffer(&device, &run.indices)
+                    {
+                        run.warmed = Some(buffer);
+                    }
+                }
+            }
         }
     }
 }

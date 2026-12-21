@@ -40,6 +40,12 @@ pub struct ProvinceGraph {
     rows: Vec<usize>,
     flat: Vec<usize>,
     edges: usize,
+    #[serde(skip)]
+    ordinal_lut: std::sync::OnceLock<Vec<u32>>,
+}
+
+thread_local! {
+    static COMP_SCRATCH: RefCell<(Vec<u64>, Vec<u64>, Vec<usize>, Vec<u32>)> = const { RefCell::new((Vec::new(), Vec::new(), Vec::new(), Vec::new())) };
 }
 
 fn mark(bits: &mut [u64], id: usize) {
@@ -127,46 +133,88 @@ impl ProvinceGraph {
             rows,
             flat,
             edges,
+            ordinal_lut: std::sync::OnceLock::new(),
         })
+    }
+
+    fn ordinal_lut(&self) -> &[u32] {
+        self.ordinal_lut.get_or_init(|| {
+            let max_id = self.ids.last().copied().unwrap_or(0) as usize;
+            if max_id > 1_000_000 {
+                return Vec::new();
+            }
+            let mut lut = vec![u32::MAX; max_id + 1];
+            for (ord, &id) in self.ids.iter().enumerate() {
+                lut[id as usize] = ord as u32;
+            }
+            lut
+        })
+    }
+
+    #[inline]
+    fn ordinal_of(&self, lut: &[u32], id: u32) -> Option<usize> {
+        let idx = id as usize;
+        if idx < lut.len() {
+            let ord = lut[idx];
+            (ord != u32::MAX).then_some(ord as usize)
+        } else {
+            self.ids.binary_search(&id).ok()
+        }
     }
 
     pub fn components(&self, members: &BTreeSet<u32>) -> Vec<Vec<u32>> {
         if members.is_empty() {
             return Vec::new();
         }
+        let lut = self.ordinal_lut();
         let words = self.ids.len().div_ceil(64);
-        let mut member = vec![0u64; words];
-        for id in members {
-            if let Ok(ordinal) = self.ids.binary_search(id) {
-                mark(&mut member, ordinal);
+        COMP_SCRATCH.with(|cell| {
+            let mut scratch = cell.borrow_mut();
+            let (member, seen, stack, member_ords) = &mut *scratch;
+            if member.len() < words {
+                member.resize(words, 0);
             }
-        }
-        let mut seen = vec![0u64; words];
-        let mut out = Vec::new();
-        for &start in members {
-            let Ok(ordinal) = self.ids.binary_search(&start) else {
-                out.push(vec![start]);
-                continue;
-            };
-            if marked(&seen, ordinal) {
-                continue;
+            if seen.len() < words {
+                seen.resize(words, 0);
             }
-            mark(&mut seen, ordinal);
-            let mut component = vec![start];
-            let mut stack = vec![ordinal];
-            while let Some(province) = stack.pop() {
-                for &next in self.row(province) {
-                    if marked(&member, next) && !marked(&seen, next) {
-                        mark(&mut seen, next);
-                        component.push(self.ids[next]);
-                        stack.push(next);
-                    }
+            member_ords.clear();
+            let mut out = Vec::new();
+            for &id in members {
+                if let Some(ordinal) = self.ordinal_of(lut, id) {
+                    mark(member, ordinal);
+                    member_ords.push(ordinal as u32);
+                } else {
+                    out.push(vec![id]);
                 }
             }
-            component.sort_unstable();
-            out.push(component);
-        }
-        out
+            for &ord_u32 in member_ords.iter() {
+                let ordinal = ord_u32 as usize;
+                if marked(seen, ordinal) {
+                    continue;
+                }
+                mark(seen, ordinal);
+                let mut component = vec![self.ids[ordinal]];
+                stack.clear();
+                stack.push(ordinal);
+                while let Some(province) = stack.pop() {
+                    for &next in self.row(province) {
+                        if marked(member, next) && !marked(seen, next) {
+                            mark(seen, next);
+                            component.push(self.ids[next]);
+                            stack.push(next);
+                        }
+                    }
+                }
+                component.sort_unstable();
+                out.push(component);
+            }
+            for &ord_u32 in member_ords.iter() {
+                let w = (ord_u32 as usize) >> 6;
+                member[w] = 0;
+                seen[w] = 0;
+            }
+            out
+        })
     }
 
     fn row(&self, ordinal: usize) -> &[usize] {

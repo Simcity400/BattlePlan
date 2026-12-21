@@ -4,7 +4,6 @@ use viewer_layer_core::playhead_host::mirror::{Cell, Mirror, Mirrors};
 use playhead::Step;
 use replay_columnar::manifest::Status;
 use replay_data::rows::{Recorded, ReverseZeroVisibilityInputs, TableId, ZeroSubjectInputs};
-use replay_derive::directed_war_derive::ReceiverWars;
 use viewer_foundation::visibility::{Families, forward_zero_shared_of};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -56,10 +55,55 @@ const ZERO: u8 = 16;
 const HOSTS: u8 = 32;
 const EVERY_PART: u8 = 63;
 
+struct IndexedWars {
+    targets: HashMap<u32, Vec<u32>>,
+    errors: HashMap<u32, String>,
+}
+
+impl IndexedWars {
+    fn build(wars: &[(u32, u32)], links: &BTreeMap<u32, u32>) -> Self {
+        let mut targets: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut errors: HashMap<u32, String> = HashMap::new();
+        for &(first_country, second_country) in wars {
+            let s1 = links.get(&first_country).copied();
+            let s2 = links.get(&second_country).copied();
+            match (s1, s2) {
+                (Some(a), Some(b)) if a != 0 && b != 0 && a == b => {
+                    errors.entry(a).or_insert_with(|| format!("WarRelations joins country slot {a} to itself"));
+                }
+                (Some(a), Some(b)) if a != 0 && b != 0 => {
+                    targets.entry(a).or_default().push(b);
+                    targets.entry(b).or_default().push(a);
+                }
+                (Some(a), Some(0)) if a != 0 => {
+                    errors.entry(a).or_insert_with(|| format!("WarRelations links country {second_country} to the reserved slot"));
+                }
+                (Some(a), None) if a != 0 => {
+                    errors.entry(a).or_insert_with(|| format!("WarRelations names country {second_country}, which CountryLinks lacks"));
+                }
+                (Some(0), Some(b)) if b != 0 => {
+                    errors.entry(b).or_insert_with(|| format!("WarRelations links country {first_country} to the reserved slot"));
+                }
+                (None, Some(b)) if b != 0 => {
+                    errors.entry(b).or_insert_with(|| format!("WarRelations names country {first_country}, which CountryLinks lacks"));
+                }
+                _ => {}
+            }
+        }
+        for list in targets.values_mut() {
+            list.sort_unstable();
+            list.dedup();
+        }
+        Self { targets, errors }
+    }
+}
+
 pub struct Facts {
     links: Arc<BTreeMap<u32, u32>>,
+    raws_by_slot: Arc<HashMap<u32, Vec<u32>>>,
     countries: Arc<Result<HashMap<u32, (u32, bool)>, String>>,
     wars: Arc<Result<Vec<(u32, u32)>, String>>,
+    indexed_wars: Arc<Result<IndexedWars, String>>,
     families: Arc<Result<Families, String>>,
     zero: (u32, Result<bool, String>),
 }
@@ -68,7 +112,6 @@ pub struct Country<'a> {
     facts: &'a Facts,
     actual: i32,
     slot: u32,
-    wars: std::cell::OnceCell<Result<ReceiverWars, String>>,
 }
 
 impl Facts {
@@ -89,12 +132,11 @@ impl Country<'_> {
         if self.slot == 0 {
             return Err(SLOT_ZERO.into());
         }
-        let wars = self.wars.get_or_init(|| {
-            let wars = Result::as_ref(&*self.facts.wars).map_err(Clone::clone)?;
-            let receiver = self.facts.links.iter().filter(|&(_, &slot)| slot == self.slot).map(|(&raw, _)| raw);
-            ReceiverWars::from_pairs(wars.iter().copied(), receiver, |raw| self.facts.links.get(&raw).copied(), self.slot)
-        });
-        Ok(wars.as_ref().map_err(Clone::clone)?.pointer_active(target))
+        let indexed = Result::as_ref(&*self.facts.indexed_wars).map_err(Clone::clone)?;
+        if let Some(err) = indexed.errors.get(&self.slot) {
+            return Err(err.clone());
+        }
+        Ok(indexed.targets.get(&self.slot).is_some_and(|list| list.binary_search(&target).is_ok()))
     }
 }
 
@@ -134,7 +176,7 @@ impl RelationFacts for Facts {
                 Some(_) => return Err("directed-war receiver Countries row duplicated".into()),
             }
         };
-        Ok(Country { facts: self, actual, slot, wars: std::cell::OnceCell::new() })
+        Ok(Country { facts: self, actual, slot })
     }
 
     fn counter_shared(&self, viewer: &Country<'_>, raw: u32) -> Result<bool, String> {
@@ -270,12 +312,14 @@ impl Relations {
         }
     }
 
-    fn raws_of(&self, slot: u32) -> Vec<u32> {
-        let mut raws: Vec<u32> = self.facts.iter().flat_map(|facts| facts.links.iter().filter(move |&(_, &held)| held == slot).map(|(&raw, _)| raw)).collect();
-        if slot == 0 {
-            raws.push(0);
+    fn raws_of(&self, slot: u32) -> &[u32] {
+        static ZERO_SLICE: [u32; 1] = [0];
+        if let Some(facts) = &self.facts {
+            if let Some(list) = facts.raws_by_slot.get(&slot) {
+                return list.as_slice();
+            }
         }
-        raws
+        if slot == 0 { &ZERO_SLICE } else { &[] }
     }
 
     fn pair(&mut self, part: u8, a: u32, b: u32) {
@@ -287,8 +331,22 @@ impl Relations {
         if part == WARS && !matches!(&self.hosts, Ok(hosts) if hosts.is_empty()) {
             self.all = true;
         }
-        let others: Vec<u32> = [(a, b), (b, a)].into_iter().filter(|&(side, _)| side == ours).flat_map(|(_, other)| self.raws_of(other)).collect();
-        self.mark(part, others);
+        self.dirty = true;
+        self.parts |= part;
+        let frame = self.recomputes;
+        for (side, other) in [(a, b), (b, a)] {
+            if side == ours {
+                if let Some(facts) = &self.facts {
+                    if let Some(list) = facts.raws_by_slot.get(&other) {
+                        for &raw in list {
+                            self.owed.mark(u64::from(raw), frame);
+                        }
+                    } else if other == 0 {
+                        self.owed.mark(0, frame);
+                    }
+                }
+            }
+        }
     }
 
     fn recompute(&mut self, mirrors: &Mirrors, ours: u32) {
@@ -301,11 +359,22 @@ impl Relations {
         };
         self.all = all;
         self.parts = 0;
-        let links = match (&old, parts & LINKS) {
-            (Some(old), 0) => Arc::clone(&old.links),
+        let (links, raws_by_slot) = match (&old, parts & LINKS) {
+            (Some(old), 0) => (Arc::clone(&old.links), Arc::clone(&old.raws_by_slot)),
             _ => match complete(mirrors, TableId::CountryLinks) {
                 Err(why) => return self.decide_nothing(why),
-                Ok(links) => Arc::new(links.rows().filter_map(|slot| Some((links.key(slot)? as u32, links.number(columns.link_slot, slot).value()?))).collect()),
+                Ok(links) => {
+                    let map: BTreeMap<u32, u32> = links
+                        .rows()
+                        .filter_map(|slot| Some((links.key(slot)? as u32, links.number(columns.link_slot, slot).value()?)))
+                        .collect();
+                    let mut by_slot: HashMap<u32, Vec<u32>> = HashMap::with_capacity(map.len());
+                    for (&raw, &slot) in &map {
+                        by_slot.entry(slot).or_default().push(raw);
+                    }
+                    by_slot.entry(0).or_default().push(0);
+                    (Arc::new(map), Arc::new(by_slot))
+                }
             },
         };
         let part = |mask: u8| old.as_ref().filter(|_| parts & mask == 0);
@@ -323,10 +392,16 @@ impl Relations {
             },
             |old| Arc::clone(&old.countries),
         );
+        let wars_rebuilt = part(WARS).is_none();
         let wars = part(WARS).map_or_else(
             || Arc::new(complete(mirrors, TableId::WarRelations).map(|wars| wars.rows().filter_map(|slot| wars.key(slot)).map(|key| ((key >> 32) as u32, key as u32)).collect())),
             |old| Arc::clone(&old.wars),
         );
+        let indexed_wars = if !wars_rebuilt && parts & LINKS == 0 && let Some(old) = &old {
+            Arc::clone(&old.indexed_wars)
+        } else {
+            Arc::new(wars.as_ref().as_ref().map(|w| IndexedWars::build(w, &links)).map_err(Clone::clone))
+        };
         let families = part(FAMILIES).map_or_else(|| Arc::new(families(mirrors, &links, columns)), |old| Arc::clone(&old.families));
         let zero = match part(ZERO) {
             Some(old) if old.zero.0 == ours => old.zero.clone(),
@@ -336,7 +411,7 @@ impl Relations {
             let read = self.read_hosts(mirrors, &links, ours, columns);
             self.all |= std::mem::replace(&mut self.hosts, read) != self.hosts;
         }
-        let facts = Facts { links, countries, wars, families, zero };
+        let facts = Facts { links, raws_by_slot, countries, wars, indexed_wars, families, zero };
         if self.all {
             self.mark_all(&facts.links);
         }
@@ -548,7 +623,16 @@ impl Layer for Relations {
             match table {
                 TableId::WarRelations | TableId::Subjects => {
                     let part = if table == TableId::WarRelations { WARS } else { FAMILIES };
-                    keys.iter().for_each(|&key| self.pair(part, (key >> 32) as u32, key as u32));
+                    if self.all {
+                        self.mark(part, []);
+                    } else {
+                        for &key in &keys {
+                            self.pair(part, (key >> 32) as u32, key as u32);
+                            if self.all {
+                                break;
+                            }
+                        }
+                    }
                 }
                 TableId::FactionMembers => {
                     self.mark(FAMILIES | ZERO, [0]);
@@ -558,7 +642,7 @@ impl Layer for Relations {
                     for raw in countries {
                         match (self.facts.as_ref().and_then(|facts| if raw == 0 { Some(0) } else { facts.links.get(&raw).copied() }), self.ours) {
                             (Some(slot), Some(ours)) if slot != ours => {
-                                let raws = self.raws_of(slot);
+                                let raws = self.raws_of(slot).to_vec();
                                 self.mark(FAMILIES, raws);
                             }
                             _ => self.all = true,
@@ -574,7 +658,7 @@ impl Layer for Relations {
                     for raw in countries {
                         match (self.facts.as_ref().and_then(|facts| if raw == 0 { Some(0) } else { facts.links.get(&raw).copied() }), self.ours) {
                             (Some(slot), Some(our)) if slot != our => {
-                                let mut raws = self.raws_of(slot);
+                                let mut raws = self.raws_of(slot).to_vec();
                                 raws.push(raw);
                                 self.mark(COUNTRIES, raws);
                             }

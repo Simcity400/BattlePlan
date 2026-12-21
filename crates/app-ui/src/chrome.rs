@@ -1846,7 +1846,7 @@ pub(crate) fn shell_model(ctx: &egui::Context, kit: &Kit, shown: &Shown<'_>, scr
         playing: sample.is_some_and(|sample| sample.playing),
         speed: app.playback().speed().label(),
         position: sample.map(|sample| sample.position),
-        follow: sample.is_some_and(|sample| sample.playing) || frame.look.scrubbing,
+        follow: sample.is_some_and(|sample| sample.playing) || frame.look.scrubbing || matches!(app.playback(), app_state::playback::Playback::Scrubbing { .. }),
         editing: crate::arrange::editing(app).is_some(),
         level: f32::from(app.speed_scale().level_of(app.chosen_speed()).unwrap_or(0)),
         surface: u8::from(app.speed_surface() == app_state::speeds::Surface::Map),

@@ -111,7 +111,7 @@ fn controls(semantics: &[scene_marks::Node], rect: egui::Rect, title: &str, ppp:
 }
 
 impl Seen {
-    pub fn follow(&mut self, dashboard: &Dashboard, app: &App, scale: (f32, f32), feed_counts: Option<&std::sync::Arc<[(std::sync::Arc<str>, u64)]>>, scrolling: bool, shown_rect: impl Fn(&crate::dashboard::Widget) -> scene_marks::Rect) {
+    pub fn follow(&mut self, dashboard: &Dashboard, app: &App, scale: (f32, f32), feed_counts: Option<&std::sync::Arc<[(std::sync::Arc<str>, u64)]>>, scrolling: bool, defer_content: bool, shown_rect: impl Fn(&crate::dashboard::Widget) -> scene_marks::Rect) {
         let (ppp, header_height) = scale;
         let generation = dashboard.generation();
         let widgets = dashboard.widgets();
@@ -124,6 +124,10 @@ impl Seen {
             let epoch = dashboard.semantics_epoch(at);
             let shown = shown_rect(widget);
             if self.widgets.get(&widget.placement).is_some_and(|held| held.holds(epoch, shown, widget, scale)) {
+                continue;
+            }
+            if defer_content && self.widgets.get(&widget.placement).is_some_and(|held| held.placed(shown, widget, scale)) {
+                self.pending_access_sync = true;
                 continue;
             }
             if let Some(held) = self.widgets.get_mut(&widget.placement)
@@ -202,7 +206,7 @@ impl Seen {
         for frame in &mut self.frames {
             frame.stamp = generation;
         }
-        if !scrolling && std::mem::take(&mut self.pending_access_sync) {
+        if !scrolling && !defer_content && std::mem::take(&mut self.pending_access_sync) {
             self.revision += 1;
             for frame in &mut self.frames {
                 frame.revision = self.revision;

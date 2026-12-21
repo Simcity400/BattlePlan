@@ -118,6 +118,10 @@ impl<'r> ColumnRef<'r> {
         self.keys.key(ordinal as usize)
     }
 
+    pub fn key_map(&self) -> KeyMapRef {
+        KeyMapRef(Arc::clone(&self.keys))
+    }
+
     pub fn read(&self, ordinal: u32) -> bool {
         self.read.as_deref().is_none_or(|read| read.state(ordinal as usize) == VALUE && read.word(ordinal as usize) != 0)
     }
@@ -164,6 +168,34 @@ impl<'r> ColumnRef<'r> {
             return Cell::Unrecorded;
         }
         plane.cell(at)
+    }
+
+    #[inline]
+    pub fn number_at(&self, ordinal: u32, optional: bool) -> Option<i64> {
+        let plane = self.plane.as_deref()?;
+        let at = ordinal as usize;
+        let state = plane.state(at);
+        if let Some(read) = self.read.as_deref()
+            && state != ABSENT
+            && (read.state(at) != VALUE || read.word(at) == 0)
+        {
+            return None;
+        }
+        match state {
+            VALUE => {
+                let word = plane.word(at);
+                match plane.kind {
+                    Kind::Bool => Some(i64::from(word != 0)),
+                    Kind::I8 => Some(i64::from(word as i8)),
+                    Kind::I16 => Some(i64::from(word as i16)),
+                    Kind::I32 | Kind::OptionalI32 => Some(i64::from(word as i32)),
+                    Kind::I64 | Kind::OptionalI64 | Kind::U8 | Kind::U16 | Kind::U32 | Kind::U64 | Kind::OptionalU32 | Kind::OptionalU64 => Some(word as i64),
+                    Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque => None,
+                }
+            }
+            ABSENT => (!optional).then_some(0),
+            _ => None,
+        }
     }
 
     pub fn touched_since(&self, hour: Hour) -> Option<&[u32]> {
@@ -323,6 +355,36 @@ pub struct ColumnAt<'r> {
 }
 
 #[derive(Clone, Debug)]
+pub struct KeyMapRef(Arc<KeyMap>);
+
+impl KeyMapRef {
+    #[inline]
+    pub fn key(&self, ordinal: u32) -> Option<Key> {
+        self.0.key(ordinal as usize)
+    }
+
+    #[inline]
+    pub fn ordinal(&self, key: Key) -> Option<u32> {
+        self.0.ordinal(key)
+    }
+
+    #[inline]
+    pub fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    #[inline]
+    pub fn same_keys_prefix(&self, other: &Self) -> usize {
+        self.0.same_keys_prefix(&other.0)
+    }
+
+    #[inline]
+    pub fn matches_keys_8(&self, at: usize, expected: &[Key]) -> bool {
+        self.0.matches_keys_8(at, expected)
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct AliveRef<'r> {
     plane: Option<Arc<Plane>>,
     keys: Arc<KeyMap>,
@@ -351,12 +413,41 @@ impl<'r> AliveRef<'r> {
         self.plane.as_deref().map(|plane| plane.states.as_slice())
     }
 
+    pub fn raw_born_u32(&self) -> Option<&[u32]> {
+        if !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        match &self.plane.as_deref()?.words {
+            Words::Four(vals) => Some(vals.as_slice()),
+            _ => None,
+        }
+    }
+
+    pub fn raw_born_u64(&self) -> Option<&[u64]> {
+        if !matches!(self.filter, Filter::All) {
+            return None;
+        }
+        match &self.plane.as_deref()?.words {
+            Words::Eight(vals) => Some(vals.as_slice()),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn opened(&self) -> Hour {
+        self.opened
+    }
+
     pub fn fill_live_keys(&self, live_words: &[u64], out: &mut [Key]) {
         self.keys.fill_live_keys(live_words, out);
     }
 
     pub fn key(&self, ordinal: u32) -> Option<Key> {
         self.keys.key(ordinal as usize)
+    }
+
+    pub fn key_map(&self) -> KeyMapRef {
+        KeyMapRef(Arc::clone(&self.keys))
     }
 
     pub fn ordinal(&self, key: Key) -> Option<u32> {

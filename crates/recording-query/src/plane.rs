@@ -208,6 +208,23 @@ impl Touched {
             }
         }
     }
+
+    fn note_u16(&mut self, ordinals: &[u16]) {
+        if self.since.is_none() {
+            return;
+        }
+        for &ordinal in ordinals {
+            let ord = u32::from(ordinal);
+            let (word, bit) = (ord as usize / 64, 1u64 << (ord % 64));
+            if word >= self.seen.len() {
+                self.seen.resize(word + 1, 0);
+            }
+            if self.seen[word] & bit == 0 {
+                self.seen[word] |= bit;
+                self.ordinals.push(ord);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -222,6 +239,7 @@ pub struct Plane {
     pub words: Words,
     pub states: Vec<u8>,
     pub reasons: Vec<(u32, u32)>,
+    default_reason: u32,
     pub heap: Vec<u8>,
     shared_heap_end: u64,
     garbage: usize,
@@ -231,7 +249,8 @@ pub struct Plane {
 
 impl PartialEq for Plane {
     fn eq(&self, other: &Self) -> bool {
-        (self.kind, &self.words, &self.states, &self.reasons, &self.heap, self.garbage) == (other.kind, &other.words, &other.states, &other.reasons, &other.heap, other.garbage)
+        (self.kind, &self.words, &self.states, &self.reasons, self.default_reason, &self.heap, self.garbage)
+            == (other.kind, &other.words, &other.states, &other.reasons, other.default_reason, &other.heap, other.garbage)
     }
 }
 
@@ -239,13 +258,13 @@ impl Eq for Plane {}
 
 impl Clone for Plane {
     fn clone(&self) -> Self {
-        Self { kind: self.kind, words: self.words.clone(), states: self.states.clone(), reasons: self.reasons.clone(), heap: self.heap.clone(), shared_heap_end: self.shared_heap_end, garbage: self.garbage, touched: self.touched.clone(), events: self.events.clone() }
+        Self { kind: self.kind, words: self.words.clone(), states: self.states.clone(), reasons: self.reasons.clone(), default_reason: self.default_reason, heap: self.heap.clone(), shared_heap_end: self.shared_heap_end, garbage: self.garbage, touched: self.touched.clone(), events: self.events.clone() }
     }
 }
 
 impl Plane {
     pub fn new(kind: Kind) -> Self {
-        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), heap: Vec::new(), shared_heap_end: 0, garbage: 0, touched: Touched::default(), events: None }
+        Self { kind, words: Words::new(width(kind)), states: Vec::new(), reasons: Vec::new(), default_reason: 0, heap: Vec::new(), shared_heap_end: 0, garbage: 0, touched: Touched::default(), events: None }
     }
 
     pub(crate) fn track(&mut self, since: Option<(Hour, Hour)>) {
@@ -359,6 +378,7 @@ impl Plane {
         self.words.resize(0);
         self.states.clear();
         self.reasons.clear();
+        self.default_reason = 0;
         self.heap.clear();
         self.shared_heap_end = 0;
         self.garbage = 0;
@@ -430,6 +450,7 @@ impl Plane {
         self.words.assign(&from.words);
         self.states.clone_from(&from.states);
         self.reasons.clone_from(&from.reasons);
+        self.default_reason = from.default_reason;
         self.heap.clone_from(&from.heap);
         self.shared_heap_end = from.shared_heap_end;
         self.garbage = from.garbage;
@@ -453,8 +474,8 @@ impl Plane {
     }
 
     pub fn reason(&self, ordinal: usize) -> u32 {
-        let Ok(ordinal) = u32::try_from(ordinal) else { return 0 };
-        self.reasons.binary_search_by_key(&ordinal, |&(held, _)| held).map_or(0, |at| self.reasons[at].1)
+        let Ok(ordinal) = u32::try_from(ordinal) else { return self.default_reason };
+        self.reasons.binary_search_by_key(&ordinal, |&(held, _)| held).map_or(self.default_reason, |at| self.reasons[at].1)
     }
 
     fn set_reason(&mut self, ordinal: u32, reason: u32) {
@@ -1234,5 +1255,239 @@ impl Changes {
 
     pub fn held(&self) -> usize {
         self.hours.capacity() * 4 + self.ordinals.capacity() * 4 + self.states.capacity() + self.words.bytes() + self.heap.capacity() + self.reasons.capacity() * 8
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CompactEpoch {
+    pub kind: Kind,
+    pub first: Hour,
+    pub last: Hour,
+    pub keys_count: usize,
+    pub snap_words: Words,
+    pub snap_states: Option<Vec<u8>>,
+    end_cache: std::sync::OnceLock<(Words, Option<Vec<u8>>)>,
+    pub hour_offsets: Vec<u32>,
+    pub keys: Vec<u16>,
+    pub xor_vals: Words,
+    pub xor_states: Option<Vec<u8>>,
+}
+
+impl CompactEpoch {
+    #[expect(clippy::too_many_arguments, reason = "compact epoch fields are constructed together once per cached epoch")]
+    pub fn new(
+        kind: Kind,
+        first: Hour,
+        last: Hour,
+        keys_count: usize,
+        snap_words: Words,
+        snap_states: Option<Vec<u8>>,
+        hour_offsets: Vec<u32>,
+        keys: Vec<u16>,
+        xor_vals: Words,
+        xor_states: Option<Vec<u8>>,
+    ) -> Self {
+        Self {
+            kind,
+            first,
+            last,
+            keys_count,
+            snap_words,
+            snap_states,
+            end_cache: std::sync::OnceLock::new(),
+            hour_offsets,
+            keys,
+            xor_vals,
+            xor_states,
+        }
+    }
+
+    fn end_snapshot(&self) -> &(Words, Option<Vec<u8>>) {
+        self.end_cache.get_or_init(|| {
+            let mut end_words = self.snap_words.clone();
+            match (&mut end_words, &self.xor_vals) {
+                (Words::One(dst), Words::One(xvs)) => {
+                    for (&k, &xv) in self.keys.iter().zip(xvs) {
+                        dst[k as usize] ^= xv;
+                    }
+                }
+                (Words::Two(dst), Words::Two(xvs)) => {
+                    for (&k, &xv) in self.keys.iter().zip(xvs) {
+                        dst[k as usize] ^= xv;
+                    }
+                }
+                (Words::Four(dst), Words::Four(xvs)) => {
+                    for (&k, &xv) in self.keys.iter().zip(xvs) {
+                        dst[k as usize] ^= xv;
+                    }
+                }
+                (Words::Eight(dst), Words::Eight(xvs)) => {
+                    for (&k, &xv) in self.keys.iter().zip(xvs) {
+                        dst[k as usize] ^= xv;
+                    }
+                }
+                _ => {}
+            }
+            let end_states = match (&self.snap_states, &self.xor_states) {
+                (None, None) => None,
+                (Some(ss), None) => Some(ss.clone()),
+                (ss_opt, Some(xs)) => {
+                    let mut es = match ss_opt {
+                        Some(ss) => ss.clone(),
+                        None => vec![VALUE; self.keys_count],
+                    };
+                    for (&k, &xst) in self.keys.iter().zip(xs) {
+                        es[k as usize] ^= xst;
+                    }
+                    (!es.iter().all(|&s| s == VALUE)).then_some(es)
+                }
+            };
+            (end_words, end_states)
+        })
+    }
+
+    pub fn has_changes(&self) -> bool {
+        !self.keys.is_empty()
+    }
+
+    pub fn bytes(&self) -> usize {
+        let end_bytes = self.end_cache.get().map_or(0, |(w, s)| w.bytes() + s.as_ref().map_or(0, Vec::capacity));
+        std::mem::size_of::<Self>()
+            + self.snap_words.bytes()
+            + self.snap_states.as_ref().map_or(0, Vec::capacity)
+            + end_bytes
+            + self.hour_offsets.capacity() * std::mem::size_of::<u32>()
+            + self.keys.capacity() * std::mem::size_of::<u16>()
+            + self.xor_vals.bytes()
+            + self.xor_states.as_ref().map_or(0, Vec::capacity)
+    }
+
+    #[inline]
+    pub fn through(&self, hour: Hour) -> usize {
+        if hour <= self.first || self.hour_offsets.len() < 2 {
+            return 0;
+        }
+        let off = ((i64::from(hour) - i64::from(self.first)) as usize).min(self.hour_offsets.len() - 2);
+        self.hour_offsets[off + 1] as usize
+    }
+
+    pub fn reset(&self, plane: &mut Plane, target: usize) {
+        let total = self.keys.len();
+        let from_end = total > 0 && target > total / 2;
+        plane.kind = self.kind;
+        plane.states.clear();
+        if from_end {
+            let (end_words, end_states) = self.end_snapshot();
+            plane.words.assign(end_words);
+            match end_states {
+                None => plane.states.resize(self.keys_count, VALUE),
+                Some(states) => plane.states.extend_from_slice(states),
+            }
+        } else {
+            plane.words.assign(&self.snap_words);
+            match &self.snap_states {
+                None => plane.states.resize(self.keys_count, VALUE),
+                Some(states) => plane.states.extend_from_slice(states),
+            }
+        }
+        plane.reasons.clear();
+        plane.default_reason = if matches!(self.kind, Kind::OptionalI32 | Kind::OptionalU32) {
+            crate::NONE_REASON.0
+        } else {
+            0
+        };
+        plane.heap.clear();
+        plane.shared_heap_end = 0;
+        plane.garbage = 0;
+        if from_end {
+            if target < total {
+                self.apply_backward(plane, target..total, false);
+            }
+        } else if target > 0 {
+            self.apply_forward(plane, 0..target, false);
+        }
+    }
+
+    pub fn step(&self, plane: &mut Plane, from: usize, to: usize) {
+        if to == from {
+            return;
+        }
+        if to > from {
+            self.apply_forward(plane, from..to, true);
+        } else {
+            self.apply_backward(plane, to..from, true);
+        }
+    }
+
+    fn apply_forward(&self, plane: &mut Plane, range: Range<usize>, mark_touched: bool) {
+        let keys = &self.keys[range.clone()];
+        match (&mut plane.words, &self.xor_vals) {
+            (Words::One(dst), Words::One(xvs)) => {
+                for (&k, &xv) in keys.iter().zip(&xvs[range.clone()]) {
+                    dst[k as usize] ^= xv;
+                }
+            }
+            (Words::Two(dst), Words::Two(xvs)) => {
+                for (&k, &xv) in keys.iter().zip(&xvs[range.clone()]) {
+                    dst[k as usize] ^= xv;
+                }
+            }
+            (Words::Four(dst), Words::Four(xvs)) => {
+                for (&k, &xv) in keys.iter().zip(&xvs[range.clone()]) {
+                    dst[k as usize] ^= xv;
+                }
+            }
+            (Words::Eight(dst), Words::Eight(xvs)) => {
+                for (&k, &xv) in keys.iter().zip(&xvs[range.clone()]) {
+                    dst[k as usize] ^= xv;
+                }
+            }
+            _ => {}
+        }
+        if let Some(xs) = &self.xor_states {
+            let states = &mut plane.states;
+            for (&k, &xst) in keys.iter().zip(&xs[range]) {
+                states[k as usize] ^= xst;
+            }
+        }
+        if mark_touched {
+            plane.touched.note_u16(keys);
+        }
+    }
+
+    fn apply_backward(&self, plane: &mut Plane, range: Range<usize>, mark_touched: bool) {
+        let keys = &self.keys[range.clone()];
+        match (&mut plane.words, &self.xor_vals) {
+            (Words::One(dst), Words::One(xvs)) => {
+                for (&k, &xv) in keys.iter().rev().zip(xvs[range.clone()].iter().rev()) {
+                    dst[k as usize] ^= xv;
+                }
+            }
+            (Words::Two(dst), Words::Two(xvs)) => {
+                for (&k, &xv) in keys.iter().rev().zip(xvs[range.clone()].iter().rev()) {
+                    dst[k as usize] ^= xv;
+                }
+            }
+            (Words::Four(dst), Words::Four(xvs)) => {
+                for (&k, &xv) in keys.iter().rev().zip(xvs[range.clone()].iter().rev()) {
+                    dst[k as usize] ^= xv;
+                }
+            }
+            (Words::Eight(dst), Words::Eight(xvs)) => {
+                for (&k, &xv) in keys.iter().rev().zip(xvs[range.clone()].iter().rev()) {
+                    dst[k as usize] ^= xv;
+                }
+            }
+            _ => {}
+        }
+        if let Some(xs) = &self.xor_states {
+            let states = &mut plane.states;
+            for (&k, &xst) in keys.iter().rev().zip(xs[range].iter().rev()) {
+                states[k as usize] ^= xst;
+            }
+        }
+        if mark_touched {
+            plane.touched.note_u16(keys);
+        }
     }
 }

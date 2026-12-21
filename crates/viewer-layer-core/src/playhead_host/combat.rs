@@ -167,6 +167,11 @@ impl<A: Asking> Combat<A> {
         self.asking.is_some()
     }
 
+    pub fn pending_for(&self, hour: Hour, branch: Option<BranchId>, epoch: u64) -> bool {
+        self.asking.is_some()
+            && !self.handed.as_ref().is_some_and(|h| h.hour == hour && Some(h.branch) == branch && h.epoch == epoch)
+    }
+
     pub fn learned(&self) -> usize {
         self.learned.len()
     }

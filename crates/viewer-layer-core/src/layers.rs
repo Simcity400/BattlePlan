@@ -557,12 +557,13 @@ pub struct Fed<P> {
     early: VecDeque<(Option<Hour>, viewer_runtime::landed::Landed<P>)>,
     taken: bool,
     stamp: Option<Hour>,
+    backward: bool,
     due: Due,
 }
 
 impl<P> Default for Fed<P> {
     fn default() -> Self {
-        Self { handed: None, handed_step: None, applied: None, composed: None, early: VecDeque::new(), taken: false, stamp: None, due: Due::default() }
+        Self { handed: None, handed_step: None, applied: None, composed: None, early: VecDeque::new(), taken: false, stamp: None, backward: false, due: Due::default() }
     }
 }
 
@@ -572,7 +573,7 @@ impl<P> Fed<P> {
     }
 
     pub fn compose(&mut self, hour: Option<Hour>) {
-        (self.handed, self.handed_step, self.applied, self.composed, self.taken, self.stamp) = (None, None, None, hour, false, None);
+        (self.handed, self.handed_step, self.applied, self.composed, self.taken, self.stamp, self.backward) = (None, None, None, hour, false, None, false);
         self.early.clear();
         self.due.put(None);
     }
@@ -582,7 +583,7 @@ impl<P> Fed<P> {
         for step in steps {
             let id = step.delivery_id();
             let dup = self.handed_step == Some(id);
-            if step.first() > step.last() || (!dup && self.handed.is_none_or(|handed| step.last() >= handed)) {
+            if step.first() > step.last() || !dup {
                 if step.first() <= step.last() {
                     self.handed = Some(step.last());
                 }
@@ -617,6 +618,7 @@ impl<P> Fed<P> {
     }
 
     pub fn applied_unpublished(&mut self, step: &Step) {
+        self.backward = self.applied.is_some_and(|prev| step.last() < prev);
         self.applied = Some(step.last());
     }
 
@@ -625,6 +627,7 @@ impl<P> Fed<P> {
     }
 
     pub fn applied_through(&mut self, hour: Hour) {
+        self.backward = self.applied.is_some_and(|prev| hour < prev);
         self.applied = Some(hour);
         self.due.put(self.applied);
     }
@@ -634,16 +637,27 @@ impl<P> Fed<P> {
     }
 
     pub fn take(&mut self, mut each: impl FnMut(viewer_runtime::landed::Landed<P>)) {
+        if self.backward {
+            while let Some((stamp, product)) = self.early.pop_front() {
+                (self.taken, self.stamp) = (true, stamp.or(self.stamp));
+                each(product);
+            }
+            return;
+        }
         while self.early.front().is_some_and(|(stamp, _)| *stamp <= self.applied) {
             let (stamp, product) = self.early.pop_front().expect("held");
-            (self.taken, self.stamp) = (true, self.stamp.max(stamp));
+            (self.taken, self.stamp) = (true, stamp.or(self.stamp));
             each(product);
         }
     }
 
     pub fn arrived(&self) -> bool {
         let newest = self.early.back().map(|(stamp, _)| *stamp).or(self.taken.then_some(self.stamp));
-        newest.is_some_and(|stamp| stamp >= self.applied)
+        if self.backward {
+            newest == Some(self.applied)
+        } else {
+            newest.is_some_and(|stamp| stamp >= self.applied)
+        }
     }
 
     pub fn published(&self) -> Published {

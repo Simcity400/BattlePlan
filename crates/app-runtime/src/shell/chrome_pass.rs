@@ -45,15 +45,14 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
         shell.presets_asked = None;
         shell.app.set_recording_presets(Vec::new());
     }
-    let playing_analytics = shell.app.location() == Location::Analytics
-        && (shell.app.sample().is_some_and(|sample| sample.playing)
-            || matches!(shell.app.playback(), app_state::playback::Playback::Scrubbing { .. }));
+    let active_playback = shell.app.sample().is_some_and(|sample| sample.playing)
+        || matches!(shell.app.playback(), app_state::playback::Playback::Scrubbing { .. });
     if !shell.keep_shared_caches
         && *shell.app.leaving() == app_state::leaving::Leaving::Staying
         && shell.first_frame_drawn
         && !shell.first_pictures_pending()
         && shell.in_flight() == 0
-        && !playing_analytics
+        && !active_playback
     {
         let live_ptrs: std::collections::HashSet<usize> = shell.readers.values().map(|r| Arc::as_ptr(r) as usize).collect();
         shell.caches_releasing.retain(|ptr| live_ptrs.contains(ptr));
@@ -125,7 +124,8 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
         }
     }
     let scale = (shell.pixels_per_point, shell.measures.header);
-    shell.seen.follow(&shell.dashboard, &shell.app, scale, feed_counts.as_ref(), shell.chrome.scrolling(), |widget| {
+    let scrubbing = matches!(shell.app.playback(), app_state::playback::Playback::Scrubbing { .. });
+    shell.seen.follow(&shell.dashboard, &shell.app, scale, feed_counts.as_ref(), shell.chrome.scrolling(), scrubbing, |widget| {
         shell.glides.get(&widget.placement).map_or_else(|| shell.dashboard.shown_rect(widget), |glide| shell.dashboard.scrolled(glide.drawn))
     });
     let tooltips = shell.tooltips();
@@ -150,7 +150,7 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
     shell.dashboard.scroll((out.scroll * shell.pixels_per_point).round(), &mut shell.renderer);
     if let Some(delay) = out.repaint {
         shell.due_for("chrome repaint", delay);
-    } else if !shell.chrome.scrolling() && (shell.seen.pending_access_sync() || shell.chrome.scrolled_this_frame()) {
+    } else if !shell.chrome.scrolling() && !scrubbing && (shell.seen.pending_access_sync() || shell.chrome.scrolled_this_frame()) {
         shell.due_for("scroll access sync", 0.0);
     }
     let mut queue = VecDeque::new();

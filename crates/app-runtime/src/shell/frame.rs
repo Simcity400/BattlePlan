@@ -171,7 +171,11 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
         shell.passes.end(Pass::Dashboard);
     }
     if !shell.analytics_refreshes.is_empty() {
+        let map_busy = (shell.app.page() == Location::Map || shell.app.map_place().is_some())
+            && (shell.app.sample().is_some_and(|sample| sample.playing)
+                || matches!(shell.app.playback(), app_state::playback::Playback::Scrubbing { .. }));
         let idle_for_refresh = shell.first_frame_drawn
+            && !map_busy
             && !shell.map.loading()
             && !shell.map.showing().is_some_and(|s| matches!(s.shown, Some((_, _, true))))
             && !shell.first_pictures_pending()
@@ -240,7 +244,10 @@ pub(super) fn draw(shell: &mut Shell, input: FrameInput, target: Option<&wgpu::T
     if matches!(shell.app.map_place(), Some(MapSurface::Page | MapSurface::Widget(_))) && out.cursor_icon == egui::CursorIcon::Default {
         out.cursor_icon = shell.map_cursor;
     }
-    if !shell.keep_shared_caches && shell.last_trim.elapsed() >= std::time::Duration::from_millis(1000) {
+    if !shell.keep_shared_caches
+        && !matches!(shell.app.playback(), app_state::playback::Playback::Scrubbing { .. })
+        && shell.last_trim.elapsed() >= std::time::Duration::from_millis(1000)
+    {
         shell.last_trim = std::time::Instant::now();
         engine_heap::return_freed();
         recording::spawn_broadcast_workers(engine_heap::return_freed);

@@ -196,6 +196,7 @@ pub struct Fed {
     phases: [(u64, u64); PHASES.len()],
     worker_held: usize,
     stopped: bool,
+    just_composed: bool,
     tally: Tally,
 }
 
@@ -219,6 +220,7 @@ impl Fed {
             phases: [(0, 0); PHASES.len()],
             worker_held: 0,
             stopped: false,
+            just_composed: false,
             tally: Tally::default(),
         }
     }
@@ -389,10 +391,12 @@ impl Layer for Fed {
         let relating = self.relating.clone();
         self.send(Job::Reset { epoch: self.epoch, model, mirrors: copies, sight, relating });
         self.exchange(true);
+        self.just_composed = true;
         Ok(())
     }
 
     fn apply_with(&mut self, step: &Step, _mirrors: &Mirrors, _upstream: &Upstream<'_>) {
+        self.just_composed = false;
         self.products.applied(step);
     }
 
@@ -412,10 +416,16 @@ impl Layer for Fed {
         self.exchange(false);
         let applied = self.products.applied_hour();
         let mut steps = Vec::new();
-        while self.waiting.front().is_some_and(|step| applied.is_some_and(|applied| step.last() <= applied)) {
-            steps.extend(self.waiting.pop_front());
+        if applied.is_some() {
+            steps.extend(self.waiting.drain(..));
         }
-        let sight = upstream.get::<VisionLayer>().filter(|_| self.spec.reads_layer).and_then(|vision| vision.sight_change(upstream.changed::<VisionLayer>(), &mut self.sight));
+        let just_composed = std::mem::take(&mut self.just_composed);
+        let sight = upstream.get::<VisionLayer>().filter(|_| self.spec.reads_layer).and_then(|vision| {
+            if just_composed && steps.is_empty() && self.sight.as_ref() == Some(&vision.sight_keys()) {
+                return None;
+            }
+            vision.sight_change(upstream.changed::<VisionLayer>(), &mut self.sight)
+        });
         let relating = upstream.get::<Relations>().map(|relations| (Arc::clone(relations.index()), relations.wars().cloned()));
         let relations_new = !matches!((&relating, &self.relating), (Some((index, wars)), Some((held, held_wars))) if Arc::ptr_eq(index, held) && wars.as_ref().map(Arc::as_ptr) == held_wars.as_ref().map(Arc::as_ptr));
         let relating = if relations_new && relating.is_some() {

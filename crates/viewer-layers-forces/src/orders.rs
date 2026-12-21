@@ -3,9 +3,9 @@ use viewer_layer_core::layers::{Inputs, Layer, Published, Retirement, Settling, 
 use viewer_layer_core::playhead_host::{OrdersPolicy, mirror::{Mirror, Mirrors}, timeline::{self, Mark}, views::{self, Need}};
 use playhead::Step;
 use replay_data::{Hour, rows::TableId};
-use replay_frame::frame::{DecodedFrame, discovering};
+use replay_frame::frame::{DecodedFrame, discovering_fields};
 use std::{
-    
+    collections::BTreeMap,
     io,
     sync::{Arc, Condvar, Mutex, MutexGuard},
     thread::JoinHandle,
@@ -115,22 +115,19 @@ fn plan_notes(own: Result<usize, String>) -> Vec<String> {
     }
 }
 
-fn declare(shared: &Shared, reader: &views::Reader, declared: &mut Vec<TableId>, learned: &[TableId], show_allied: bool) {
-    let mut tables = orders::memo_tables(show_allied);
-    tables.extend(learned.iter().copied());
-    tables.sort_unstable_by_key(|table| table.index());
-    tables.dedup();
-    if tables != *declared {
-        *declared = tables;
-        reader.declare_only(declared);
-        let _held = shared.lock();
-        shared.done.notify_all();
+fn requirements(show_allied: bool, learned: &BTreeMap<TableId, u64>) -> Vec<Need> {
+    let mut tables = learned.clone();
+    for table in orders::memo_tables(show_allied) {
+        tables.insert(table, u64::MAX);
     }
+    tables.into_iter().map(|(table, fields)| Need::columns(table, fields)).collect()
 }
 
-fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timeline::Maker, mut declared: Vec<TableId>, policy: OrdersPolicy) {
+fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timeline::Maker, mut declared: Vec<Need>, policy: OrdersPolicy) {
     let may_lag = policy.may_lag();
-    let mut learned: Vec<TableId> = Vec::new();
+    let mut learned = BTreeMap::new();
+    let mut tables: Vec<_> = declared.iter().map(|need| need.table).collect();
+    let mut allied = None;
     let mut built: Option<(TableKey, (u32, bool), u64, Option<u64>)> = None;
     let mut handled: Option<(u64, (u32, bool))> = None;
     let mut generation = 0;
@@ -149,12 +146,23 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         let Some(asked) = asked else {
             if hidden && !declared.is_empty() {
                 declared.clear();
+                allied = None;
                 reader.declare_only(&[]);
             }
             reader.wait_newer(u64::MAX, LOOK);
             continue;
         };
-        declare(shared, reader, &mut declared, &learned, asked.1);
+        if allied != Some(asked.1) {
+            let needs = requirements(asked.1, &learned);
+            if declared != needs {
+                declared = needs;
+                tables = declared.iter().map(|need| need.table).collect();
+                reader.declare_only_needs(&declared);
+                let _held = shared.lock();
+                shared.done.notify_all();
+            }
+            allied = Some(asked.1);
+        }
         let seen = handled.map_or(0, |(published, _)| published);
         let Some((newest, published, rows_generation)) = reader.newest_with_schema() else {
             reader.wait_newer(seen, LOOK);
@@ -175,7 +183,7 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         handled = Some((published, asked));
         timeline::mark(maker, Mark::Rows);
         let stands = through.max(newest.hour);
-        let key = (TableKey::of(&*newest, &declared), asked, rows_generation, may_lag.then_some(seek));
+        let key = (TableKey::of(&*newest, &tables), asked, rows_generation, may_lag.then_some(seek));
         if built.as_ref() == Some(&key) {
             let mut held = shared.lock();
             if held.generation == generation
@@ -195,7 +203,7 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         let (frame, (ours, show_allied)) = (newest, asked);
         timeline::mark(maker, Mark::BuildBegan);
         let started = Instant::now();
-        let ((plan, own), read) = discovering(|| {
+        let ((plan, own), read) = discovering_fields(|| {
             let at = replay_frame::cpu::scope("plan.own_count", Some("plan"));
             let own = viewer_layer_core::scene_content::links_of(&frame).and_then(|links| orders::own_order_count(&frame, &links, ours));
             drop(at);
@@ -205,9 +213,13 @@ fn work(shared: &Shared, plans: &dyn Plans, reader: &views::Reader, maker: timel
         timeline::mark(maker, Mark::BuildEnded);
         viewer_runtime::view_record::add("arrows", "builds", 1);
         viewer_runtime::view_record::add("arrows", "build_us", micros);
-        let missed: Vec<TableId> = read.into_iter().filter(|table| !declared.contains(table)).collect();
-        if !missed.is_empty() {
-            learned.extend(missed);
+        for (table, fields) in read {
+            if !declared.iter().any(|need| need.table == table && fields & !need.columns == 0) {
+                *learned.entry(table).or_default() |= fields;
+                allied = None;
+            }
+        }
+        if allied.is_none() {
             let mut held = shared.lock();
             (held.marked[1], held.marked[2]) = (held.marked[1] + 1, held.marked[2] + micros);
             (built, handled) = (None, None);
@@ -299,8 +311,8 @@ impl Orders {
     }
 
     pub fn set_views(&self, store: &views::Store) -> io::Result<()> {
-        let tables = if self.policy.may_lag() && (self.window || self.hidden) { Vec::new() } else { orders::memo_tables(false) };
-        let reader = Arc::new(store.reader("orders", &tables.iter().copied().map(Need::every).collect::<Vec<Need>>()));
+        let tables = if self.policy.may_lag() && (self.window || self.hidden) { Vec::new() } else { requirements(false, &BTreeMap::new()) };
+        let reader = Arc::new(store.reader("orders", &tables));
         if self.policy.may_lag() {
             reader.set_lagging(true);
         }

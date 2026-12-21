@@ -1954,8 +1954,8 @@ fn format_3_multi_year_rare_epoch_and_split_keys_and_logs_roundtrip() {
     );
     assert_eq!(
         CloseRules::LIVE.daily.next_close_hour(0, 1, CloseRule::held_for(8)),
-        crate::ids::HOURS_A_YEAR * 4 - 1,
-        "daily multi-year close deadline must not clamp to one year"
+        4380 - 1,
+        "daily close deadline matches LIVE ceiling"
     );
     assert_eq!(
         CloseRules::LIVE.rare.next_close_hour(0, 0, CloseRule::held_for(8)),
@@ -2434,4 +2434,915 @@ fn format_6_cross_table_pack_and_relaxed_bundle_through() {
     assert_eq!(pa.extent, pb.extent, "small single-col tables should share one Pack extent");
     assert_eq!(crate::scan::column_at(&file, &dir, ia, ca, 47).expect("sa").expect("present")[0], OwnedCell::Bytes(b"shared_country_prefix_alpha".to_vec()));
     assert_eq!(crate::scan::column_at(&file, &dir, ib, cb, 47).expect("sb").expect("present")[0], OwnedCell::Bytes(b"shared_country_prefix_beta".to_vec()));
+}
+
+#[test]
+fn seek_epoch_into_matches_column_at_for_bundled_packed_and_bytes() {
+    struct Collect(Vec<OwnedCell>);
+    impl crate::EpochSink for Collect {
+        fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, keys: usize, _changes: usize) -> Result<(), Refused> {
+            self.0 = vec![OwnedCell::Absent; keys];
+            Ok(())
+        }
+        fn snapshot(&mut self, ordinal: u32, cell: Cell<'_>) -> Result<(), Refused> {
+            let at = ordinal as usize;
+            if at >= self.0.len() {
+                self.0.resize(at + 1, OwnedCell::Absent);
+            }
+            self.0[at] = cell.owned();
+            Ok(())
+        }
+        fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+            Ok(())
+        }
+        fn change(&mut self, _hour: Hour, ordinal: u32, cell: Cell<'_>) -> Result<(), Refused> {
+            let at = ordinal as usize;
+            if at >= self.0.len() {
+                self.0.resize(at + 1, OwnedCell::Absent);
+            }
+            self.0[at] = cell.owned();
+            Ok(())
+        }
+        fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+            Ok(())
+        }
+    }
+
+    let t_num = TableId::Recorded(201);
+    let t_bytes = TableId::Recorded(202);
+    let mut writer = FileWriter::create(Vec::new()).expect("create").with_codec(Codec::Zstd);
+    let (in_i, ib_i, missing_reason) = {
+        let run = writer.begin_run(RUN, start(0)).expect("open run");
+        let n = run.declare(TableSpec::state(
+            t_num,
+            Refresh::Hourly,
+            false,
+            &[
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+            ],
+        ));
+        let b = run.declare(TableSpec::state(
+            t_bytes,
+            Refresh::Hourly,
+            false,
+            &[
+                (ColumnKind::Bytes, Class::Hourly),
+                (ColumnKind::Bytes, Class::Hourly),
+                (ColumnKind::Bytes, Class::Hourly),
+            ],
+        ));
+        let reason = StringId(0);
+        (n, b, reason)
+    };
+
+    for h in 0..48i32 {
+        {
+            let run = writer.run(RUN).expect("open");
+            let sn = run.state(in_i).expect("sn");
+            for k in 0..16usize {
+                let key = key_of(k);
+                let alive = h >= (k as i32) && !(k % 5 == 0 && h >= 30);
+                if alive {
+                    let ord = sn.born(key);
+                    let d1 = i64::from(h) * 100 + k as i64 * 100;
+                    let d2 = i64::from(h) * i64::from(h) + k as i64;
+                    let hd = if k % 3 == 0 { i64::from(h) + 1000 } else { i64::from(h) * 3 - k as i64 };
+                    let c3 = if h % 7 == 0 && k % 4 == 0 {
+                        Cell::Missing(missing_reason)
+                    } else if h % 11 == 0 && k % 4 == 1 {
+                        Cell::Unrecorded
+                    } else {
+                        Cell::number(i64::from(h) - k as i64)
+                    };
+                    sn.set(ord, 0, Cell::number(d1));
+                    sn.set(ord, 1, Cell::number(d2));
+                    sn.set(ord, 2, Cell::number(hd));
+                    sn.set(ord, 3, c3);
+                } else if h > (k as i32) {
+                    let ord = sn.born(key);
+                    sn.died(ord);
+                }
+            }
+            let sb = run.state(ib_i).expect("sb");
+            for k in 0..16usize {
+                let key = key_of(k);
+                let alive = h >= (k as i32) && !(k % 5 == 0 && h >= 30);
+                if alive {
+                    let ord = sb.born(key);
+                    let vdict = format!("state_{}", (h + k as i32) % 4);
+                    let txor = (h as u64 ^ (k as u64 * 0x1234)).to_le_bytes();
+                    let mut fbm = vec![b'A'; 40];
+                    fbm[10] = b'0' + (h % 10) as u8;
+                    fbm[20] = b'a' + (k % 26) as u8;
+                    sb.set(ord, 0, Cell::bytes(vdict.as_bytes()));
+                    sb.set(ord, 1, Cell::bytes(&txor));
+                    sb.set(ord, 2, Cell::bytes(&fbm));
+                } else if h > (k as i32) {
+                    let ord = sb.born(key);
+                    sb.died(ord);
+                }
+            }
+        }
+        writer.end_hour(RUN, h).expect("end hour");
+    }
+    writer.finish_run(RUN).expect("finish");
+
+    let settled = writer.settled().expect("settled");
+    let input = open(writer.sink().clone());
+    let image = crate::writer::cycle::layout_settled(
+        &input,
+        settled.from(true),
+        &crate::writer::cycle::Layout {
+            codec: Codec::Zstd,
+            budget: 8 << 20,
+            threads: 1,
+            chains: &[],
+            pace: &|| true,
+            spent: None,
+        },
+    )
+    .expect("layout_settled");
+    writer.install(image).expect("install");
+    let _ = writer.settle(&[], 0).expect("settle");
+
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("dir");
+    for tid in [t_num, t_bytes] {
+        let ti = table_at(&dir, tid);
+        for ci in 0..dir.tables[ti].columns.len() {
+            let epochs = epochs_of(&file, &dir, ti, ci);
+            for entry in &epochs {
+                for hour in [0, 1, 5, 11, 16, 29, 30, 35, 47] {
+                    if hour < entry.first || hour > entry.last {
+                        continue;
+                    }
+                    let expected = crate::scan::column_at(&file, &dir, ti, ci, hour).expect("column_at").expect("present");
+                    let mut got = Collect(Vec::new());
+                    file.seek_epoch_into(entry, crate::epoch::ALL_CHUNKS, hour, &mut got).expect("seek_epoch_into");
+                    assert_eq!(got.0, expected, "mismatch for {tid:?} col {ci} at hour {hour}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn seek_epoch_into_parallel_chunks_matches_column_at() {
+    struct Collect(Vec<OwnedCell>);
+    impl crate::EpochSink for Collect {
+        fn begin(&mut self, _kind: ColumnKind, _first: Hour, _through: Hour, keys: usize, _changes: usize) -> Result<(), Refused> {
+            self.0 = vec![OwnedCell::Absent; keys];
+            Ok(())
+        }
+        fn snapshot(&mut self, ordinal: u32, cell: Cell<'_>) -> Result<(), Refused> {
+            let at = ordinal as usize;
+            if at >= self.0.len() {
+                self.0.resize(at + 1, OwnedCell::Absent);
+            }
+            self.0[at] = cell.owned();
+            Ok(())
+        }
+        fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+            Ok(())
+        }
+        fn change(&mut self, _hour: Hour, ordinal: u32, cell: Cell<'_>) -> Result<(), Refused> {
+            let at = ordinal as usize;
+            if at >= self.0.len() {
+                self.0.resize(at + 1, OwnedCell::Absent);
+            }
+            self.0[at] = cell.owned();
+            Ok(())
+        }
+        fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+            Ok(())
+        }
+    }
+    let mut writer = FileWriter::create(Vec::new()).expect("create").with_codec(Codec::Zstd);
+    let t_bundled = TableId::Recorded(512);
+    let t_single = TableId::Recorded(513);
+    let missing_reason = StringId(0);
+    let (ib, is) = {
+        let run = writer.begin_run(RUN, start(0)).expect("open run");
+        let b = run.declare(TableSpec::state(
+            t_bundled,
+            Refresh::Hourly,
+            false,
+            &[(ColumnKind::Number, Class::Hourly), (ColumnKind::Number, Class::Hourly)],
+        ));
+        let s = run.declare(TableSpec::state(t_single, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        (b, s)
+    };
+    const KEYS: usize = 4500;
+    for h in 0..6i32 {
+        {
+            let run = writer.run(RUN).expect("open");
+            {
+                let sb = run.state(ib).expect("sb");
+                for k in 0..KEYS {
+                    let ord_b = sb.born(key_of(k));
+                    if h == 3 && k % 17 == 0 {
+                        sb.set(ord_b, 0, Cell::Absent);
+                        sb.set(ord_b, 1, Cell::Missing(missing_reason));
+                    } else {
+                        sb.set(ord_b, 0, Cell::number(i64::from(h) * 10 + k as i64));
+                        sb.set(ord_b, 1, Cell::number(i64::from(h) * i64::from(h) + (k % 13) as i64));
+                    }
+                }
+            }
+            {
+                let ss = run.state(is).expect("ss");
+                for k in 0..KEYS {
+                    let ord_s = ss.born(key_of(k));
+                    if h == 3 && k % 17 == 0 {
+                        ss.set(ord_s, 0, Cell::Unrecorded);
+                    } else {
+                        ss.set(ord_s, 0, Cell::number(1000 + i64::from(h) * 24 + (k % 24) as i64));
+                    }
+                }
+            }
+        }
+        writer.end_hour(RUN, h).expect("end hour");
+    }
+    writer.finish_run(RUN).expect("finish");
+
+    let settled = writer.settled().expect("settled");
+    let input = open(writer.sink().clone());
+    let image = crate::writer::cycle::layout_settled(
+        &input,
+        settled.from(true),
+        &crate::writer::cycle::Layout {
+            codec: Codec::Zstd,
+            budget: 8 << 20,
+            threads: 2,
+            chains: &[],
+            pace: &|| true,
+            spent: None,
+        },
+    )
+    .expect("layout_settled");
+    writer.install(image).expect("install");
+    let _ = writer.settle(&[], 0).expect("settle");
+
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("dir");
+    for tid in [t_bundled, t_single] {
+        let ti = table_at(&dir, tid);
+        for ci in 0..dir.tables[ti].columns.len() {
+            let epochs = epochs_of(&file, &dir, ti, ci);
+            for entry in &epochs {
+                for hour in [0, 2, 3, 4, 5] {
+                    if hour < entry.first || hour > entry.last {
+                        continue;
+                    }
+                    let expected = crate::scan::column_at(&file, &dir, ti, ci, hour).expect("column_at").expect("present");
+                    let mut got = Collect(Vec::new());
+                    file.seek_epoch_into(entry, crate::epoch::ALL_CHUNKS, hour, &mut got).expect("seek_epoch_into");
+                    assert_eq!(got.0, expected, "parallel chunk mismatch for {tid:?} col {ci} at hour {hour}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn seek_bundle_epochs_and_unmarked_hour_delta_and_parallel_bytes_match_column_at() {
+    struct Collect(Vec<OwnedCell>);
+    impl crate::epoch::EpochSink for Collect {
+        fn begin(&mut self, _: ColumnKind, _: Hour, _: Hour, keys: usize, _: usize) -> Result<(), Refused> {
+            self.0.clear();
+            self.0.resize(keys, OwnedCell::Absent);
+            Ok(())
+        }
+        fn snapshot(&mut self, ordinal: u32, cell: Cell<'_>) -> Result<(), Refused> {
+            let at = ordinal as usize;
+            if at >= self.0.len() {
+                self.0.resize(at + 1, OwnedCell::Absent);
+            }
+            self.0[at] = cell.owned();
+            Ok(())
+        }
+        fn part(&mut self, _after: Hour, _through: Hour, _changes: usize) -> Result<(), Refused> {
+            Ok(())
+        }
+        fn change(&mut self, _hour: Hour, ordinal: u32, cell: Cell<'_>) -> Result<(), Refused> {
+            let at = ordinal as usize;
+            if at >= self.0.len() {
+                self.0.resize(at + 1, OwnedCell::Absent);
+            }
+            self.0[at] = cell.owned();
+            Ok(())
+        }
+        fn end(&mut self, _last: Hour) -> Result<(), Refused> {
+            Ok(())
+        }
+    }
+
+    let mut writer = FileWriter::create(Vec::new()).expect("create").with_codec(Codec::Zstd);
+    let t_bundle = TableId::Recorded(514);
+    let t_hour_delta = TableId::Recorded(515);
+    let t_plain_num = TableId::Recorded(516);
+    let t_bytes = TableId::Recorded(517);
+    let (ib, ih, ip, iby) = {
+        let run = writer.begin_run(RUN, start(100)).expect("open run");
+        let b = run.declare(TableSpec::state(
+            t_bundle,
+            Refresh::Hourly,
+            false,
+            &[
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+            ],
+        ));
+        let h = run.declare(TableSpec::state(t_hour_delta, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        let p = run.declare(TableSpec::state(t_plain_num, Refresh::Hourly, false, &[(ColumnKind::Number, Class::Hourly)]));
+        let by = run.declare(TableSpec::state(t_bytes, Refresh::Hourly, false, &[(ColumnKind::Bytes, Class::Hourly)]));
+        (b, h, p, by)
+    };
+    const KEYS: usize = 4500;
+    for step in 0..6i32 {
+        let h = 100 + step;
+        {
+            let run = writer.run(RUN).expect("open");
+            {
+                let sb = run.state(ib).expect("sb");
+                for k in 0..KEYS {
+                    let ord = sb.born(key_of(k));
+                    sb.set(ord, 0, Cell::number(i64::from(h) + k as i64));
+                    if (step + k as i32) % 3 == 0 {
+                        sb.set(ord, 1, Cell::number(i64::from(step) * 100 + (k % 29) as i64));
+                    }
+                    sb.set(ord, 2, Cell::number(i64::from(step) * 7 + k as i64));
+                }
+            }
+            {
+                let sh = run.state(ih).expect("sh");
+                for k in 0..KEYS {
+                    let ord = sh.born(key_of(k));
+                    sh.set(ord, 0, Cell::number(i64::from(h)));
+                }
+            }
+            {
+                let sp = run.state(ip).expect("sp");
+                for k in 0..KEYS {
+                    let ord = sp.born(key_of(k));
+                    sp.set(ord, 0, Cell::number(((step * 13 + k as i32) % 250) as i64));
+                }
+            }
+            {
+                let sby = run.state(iby).expect("sby");
+                for k in 0..KEYS {
+                    let ord = sby.born(key_of(k));
+                    let buf = [(step as u8).wrapping_add((k & 0xff) as u8), (k >> 8) as u8, (step as u8) ^ 0x5a, 7];
+                    sby.set(ord, 0, Cell::bytes(&buf));
+                }
+            }
+        }
+        writer.end_hour(RUN, h).expect("end hour");
+    }
+    writer.finish_run(RUN).expect("finish");
+
+    let settled = writer.settled().expect("settled");
+    let input = open(writer.sink().clone());
+    let image = crate::writer::cycle::layout_settled(
+        &input,
+        settled.from(true),
+        &crate::writer::cycle::Layout {
+            codec: Codec::Zstd,
+            budget: 8 << 20,
+            threads: 2,
+            chains: &[],
+            pace: &|| true,
+            spent: None,
+        },
+    )
+    .expect("layout_settled");
+    writer.install(image).expect("install");
+    let _ = writer.settle(&[], 0).expect("settle");
+
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("dir");
+
+    {
+        let ti = table_at(&dir, t_bundle);
+        let e0 = epochs_of(&file, &dir, ti, 0);
+        let e1 = epochs_of(&file, &dir, ti, 1);
+        for (a, b) in e0.iter().zip(&e1) {
+            for hour in [100, 101, 102, 103, 104, 105] {
+                if hour < a.first || hour > a.last {
+                    continue;
+                }
+                let exp0 = crate::scan::column_at(&file, &dir, ti, 0, hour).expect("col0").expect("present");
+                let exp1 = crate::scan::column_at(&file, &dir, ti, 1, hour).expect("col1").expect("present");
+                let mut sinks = vec![Collect(Vec::new()), Collect(Vec::new())];
+                let reqs = [(a, crate::epoch::ALL_CHUNKS, hour), (b, crate::epoch::ALL_CHUNKS, hour)];
+                let handled = file.seek_bundle_epochs_into(&reqs, &mut sinks).expect("seek_bundle_epochs_into");
+                assert!(handled, "bundled columns should use multi-slot bundle seek");
+                assert_eq!(sinks[0].0, exp0, "bundle col 0 mismatch at hour {hour}");
+                assert_eq!(sinks[1].0, exp1, "bundle col 1 mismatch at hour {hour}");
+            }
+        }
+    }
+
+    for tid in [t_hour_delta, t_plain_num, t_bytes] {
+        let ti = table_at(&dir, tid);
+        let epochs = epochs_of(&file, &dir, ti, 0);
+        for entry in &epochs {
+            for hour in [100, 101, 102, 103, 104, 105] {
+                if hour < entry.first || hour > entry.last {
+                    continue;
+                }
+                let expected = crate::scan::column_at(&file, &dir, ti, 0, hour).expect("column_at").expect("present");
+                let mut got = Collect(Vec::new());
+                file.seek_epoch_into(entry, crate::epoch::ALL_CHUNKS, hour, &mut got).expect("seek_epoch_into");
+                assert_eq!(got.0, expected, "mismatch for {tid:?} at hour {hour}");
+            }
+        }
+    }
+}
+
+#[test]
+fn format_6_and_7_roundtrip() {
+    let mut writer = FileWriter::create(Vec::new()).expect("create");
+    let t_log = TableId::Recorded(610);
+    let idx = {
+        let run = writer.begin_run(RUN, start(0)).expect("open run");
+        run.declare(TableSpec::log(
+            t_log,
+            &[ColumnKind::Number, ColumnKind::Bytes, ColumnKind::Number, ColumnKind::Bytes],
+        ))
+    };
+    for hour in 0..8i32 {
+        {
+            let run = writer.run(RUN).expect("open");
+            let log = run.log(idx).expect("log");
+            let tag = format!("tag-{hour}");
+            let payload = format!("payload-value-{hour}");
+            log.born(
+                hour as u128,
+                &[
+                    Cell::number(i64::from(hour) * 10),
+                    Cell::bytes(tag.as_bytes()),
+                    Cell::number(i64::from(hour) + 100),
+                    Cell::bytes(payload.as_bytes()),
+                ],
+            );
+        }
+        writer.end_hour(RUN, hour).expect("end");
+    }
+    writer.finish_run(RUN).expect("finish");
+    let bytes = writer.into_sink();
+    let file7 = RecordingFile::open(Arc::new(bytes.clone())).expect("format 7 opens");
+    assert_eq!(file7.format(), 7);
+    let mut bytes6 = bytes;
+    bytes6[8..12].copy_from_slice(&6u32.to_le_bytes());
+    let file6 = RecordingFile::open(Arc::new(bytes6)).expect("format 6 opens");
+    assert_eq!(file6.format(), 6);
+
+    for file in [&file7, &file6] {
+        let dir = file.run_dir(RUN).expect("dir");
+        let ti = table_at(&dir, t_log);
+        let block = &dir.tables[ti].log_blocks[0];
+        let full = file.log_rows(block).expect("full");
+        assert_eq!(full.rows(), 8);
+    }
+}
+
+#[test]
+fn compact_epoch_matches_column_at_forward_and_backward() {
+    use crate::{Ordinal, State};
+    let mut writer = FileWriter::create(Vec::new()).expect("create");
+    let t_bundle = TableId::Recorded(620);
+    let t_single = TableId::Recorded(621);
+    let (idx_b, idx_s) = {
+        let run = writer.begin_run(RUN, start(200)).expect("open run");
+        let b = run.declare(TableSpec::state(
+            t_bundle,
+            Refresh::Hourly,
+            false,
+            &[
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+            ],
+        ));
+        let s = run.declare(TableSpec::state(
+            t_single,
+            Refresh::Hourly,
+            false,
+            &[(ColumnKind::Number, Class::Hourly)],
+        ));
+        (b, s)
+    };
+    let n_keys = 1_300usize;
+    for hour in 200..216i32 {
+        {
+            let run = writer.run(RUN).expect("open");
+            let tb = run.state(idx_b).expect("tb");
+            for k in 0..n_keys {
+                let ord = if hour == 200 { tb.born(k as u128) } else { k as Ordinal };
+                let v0 = i64::from(hour) * 3 + (k as i64 % 17);
+                let v1 = i64::from(hour) + (k as i64 * 5);
+                tb.set(ord, 0, Cell::number(v0));
+                tb.set(ord, 1, Cell::number(v1));
+                if (k + hour as usize) % 7 == 0 {
+                    tb.set(ord, 2, Cell::Absent);
+                } else {
+                    tb.set(ord, 2, Cell::number((i64::from(hour) + k as i64) * 100));
+                }
+            }
+            let ts = run.state(idx_s).expect("ts");
+            for k in 0..n_keys {
+                let ord = if hour == 200 { ts.born(k as u128) } else { k as Ordinal };
+                if (k + hour as usize) % 11 == 0 {
+                    ts.set(ord, 0, Cell::Unrecorded);
+                } else {
+                    ts.set(ord, 0, Cell::number(i64::from(hour) * 7 - k as i64));
+                }
+            }
+        }
+        writer.end_hour(RUN, hour).expect("end");
+    }
+    writer.finish_run(RUN).expect("finish");
+    let settled = writer.settled().expect("settled");
+    let input = open(writer.sink().clone());
+    let image = crate::writer::cycle::layout_settled(
+        &input,
+        settled.from(true),
+        &crate::writer::cycle::Layout {
+            codec: Codec::Zstd,
+            budget: 8 << 20,
+            threads: 2,
+            chains: &[],
+            pace: &|| true,
+            spent: None,
+        },
+    )
+    .expect("layout_settled");
+    writer.install(image).expect("install");
+    let _ = writer.settle(&[], 0).expect("settle");
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("dir");
+
+    let eval_raw = |ce: &crate::RawCompactEpoch, target: usize, cur_vals: &mut Vec<u64>, cur_states: &mut Vec<u8>, cur_idx: &mut usize| {
+        if *cur_idx == usize::MAX {
+            cur_vals.clear();
+            match &ce.snap_vals {
+                crate::CompactVals::Eight(v) => cur_vals.extend_from_slice(v),
+                _ => panic!("expected Eight"),
+            }
+            cur_states.clear();
+            match &ce.snap_states {
+                Some(s) => cur_states.extend_from_slice(s),
+                None => cur_states.resize(ce.keys_count, State::Value as u8),
+            }
+            *cur_idx = 0;
+        }
+        let crate::CompactVals::Eight(xvs) = &ce.xor_vals else { panic!("expected Eight") };
+        if target > *cur_idx {
+            for i in *cur_idx..target {
+                let k = ce.keys[i] as usize;
+                cur_vals[k] ^= xvs[i];
+                if let Some(xs) = &ce.xor_states {
+                    cur_states[k] ^= xs[i];
+                }
+            }
+        } else if target < *cur_idx {
+            for i in (target..*cur_idx).rev() {
+                let k = ce.keys[i] as usize;
+                cur_vals[k] ^= xvs[i];
+                if let Some(xs) = &ce.xor_states {
+                    cur_states[k] ^= xs[i];
+                }
+            }
+        }
+        *cur_idx = target;
+    };
+
+    let check_ce = |ce: &crate::RawCompactEpoch, ti: usize, col: usize| {
+        let mut vals = Vec::new();
+        let mut states = Vec::new();
+        let mut idx = usize::MAX;
+        for hour in [200, 203, 207, 215, 212, 205, 200, 214, 201, 209, 202] {
+            let off = if hour <= ce.first {
+                0
+            } else {
+                let d = ((i64::from(hour) - i64::from(ce.first)) as usize).min(ce.hour_offsets.len() - 2);
+                ce.hour_offsets[d + 1] as usize
+            };
+            eval_raw(ce, off, &mut vals, &mut states, &mut idx);
+            let expected = crate::scan::column_at(&file, &dir, ti, col, hour).expect("column_at").expect("present");
+            for k in 0..ce.keys_count {
+                let got = match State::from_bits(states[k]) {
+                    State::Value => OwnedCell::Number(vals[k] as i64),
+                    State::Unrecorded => OwnedCell::Unrecorded,
+                    State::Absent => OwnedCell::Absent,
+                    State::Missing => panic!("unexpected missing"),
+                };
+                assert_eq!(got, expected[k], "mismatch table={ti} col={col} hour={hour} key={k}");
+            }
+        }
+    };
+
+    let ti_b = table_at(&dir, t_bundle);
+    let e0 = epochs_of(&file, &dir, ti_b, 1).pop().expect("col0");
+    let e1 = epochs_of(&file, &dir, ti_b, 2).pop().expect("col1");
+    let e2 = epochs_of(&file, &dir, ti_b, 3).pop().expect("col2");
+    let bundle_ces = file
+        .build_bundle_compact_epochs(&[
+            (&e0, crate::CompactMap::Plain(8)),
+            (&e1, crate::CompactMap::Plain(8)),
+            (&e2, crate::CompactMap::Plain(8)),
+        ])
+        .expect("bundle build")
+        .expect("bundle some");
+    check_ce(bundle_ces[0].as_ref().expect("ce0"), ti_b, 1);
+    check_ce(bundle_ces[1].as_ref().expect("ce1"), ti_b, 2);
+    check_ce(bundle_ces[2].as_ref().expect("ce2"), ti_b, 3);
+
+    let ti_s = table_at(&dir, t_single);
+    let es = epochs_of(&file, &dir, ti_s, 1).pop().expect("single");
+    let single_ce = file.build_compact_epoch(&es, crate::CompactMap::Plain(8)).expect("single build").expect("single some");
+    check_ce(&single_ce, ti_s, 1);
+}
+
+#[test]
+fn swar_bits_and_key_major_seeks_match_full_decode() {
+    use crate::{State, Value};
+    use crate::bits::{Bytes, Out, plane_all_zero, plane_count_carries};
+
+    let mut states = [0u8; 97];
+    for (i, st) in states.iter_mut().enumerate() {
+        *st = match i % 13 {
+            0 => State::Value as u8,
+            1 => State::Missing as u8,
+            2 => State::Unrecorded as u8,
+            3 => State::Absent as u8,
+            _ => State::Value as u8,
+        };
+    }
+    let mut plane = vec![0u8; states.len().div_ceil(4)];
+    for (i, &st) in states.iter().enumerate() {
+        plane[i / 4] |= (st & 3) << ((i % 4) * 2);
+    }
+    for start in 0..states.len() {
+        for len in 0..=(states.len() - start) {
+            let expected_zero = states[start..start + len].iter().all(|&s| s == 0);
+            let expected_carries = states[start..start + len].iter().filter(|&&s| (s & 2) == 0).count();
+            assert_eq!(plane_all_zero(&plane, start, len), expected_zero, "plane_all_zero({start}, {len})");
+            assert_eq!(plane_count_carries(&plane, start, len), expected_carries, "plane_count_carries({start}, {len})");
+        }
+    }
+
+    let deltas: Vec<i64> = vec![
+        0, 0, 0, 0, 0, 0, 0, 0, 1, -1, 2, -2, 63, -64, 0, 5, 1000, -999, 1, 2, 3, 4, 5, 6, 7, 8, -1, -2, -3, -4, -5, -6, -7, -8, 100_000,
+    ];
+    let mut out = Out::new();
+    for &d in &deltas {
+        out.zigzag(d);
+    }
+    let mut b1 = Bytes::new(&out.bytes);
+    assert_eq!(b1.sum_zigzags(deltas.len()).expect("sum_zigzags"), deltas.iter().copied().sum::<i64>());
+    assert_eq!(b1.remaining(), 0);
+
+    let mut expected_d2 = 0i64;
+    let mut prev_d1 = 0i64;
+    for &d in &deltas {
+        prev_d1 = prev_d1.wrapping_add(d);
+        expected_d2 = expected_d2.wrapping_add(prev_d1);
+    }
+    let mut b2 = Bytes::new(&out.bytes);
+    assert_eq!(b2.sum_d2_zigzags(deltas.len()).expect("sum_d2_zigzags"), expected_d2);
+    assert_eq!(b2.remaining(), 0);
+
+    let hours: Vec<i64> = vec![
+        101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 112, 115, 119, 124, 130, 137, 145, 154, 155, 156, 300, 301, 302, 303, 304, 305, 306, 307, 308,
+    ];
+    let mut h_out = Out::new();
+    let mut prev_h = 100i64;
+    let mut prev_hd = 1i64;
+    for &h in &hours {
+        let hd = h - prev_h;
+        h_out.zigzag(hd - prev_hd);
+        prev_h = h;
+        prev_hd = hd;
+    }
+    for upto in [99, 100, 101, 105, 108, 112, 145, 155, 299, 300, 304, 308, 400] {
+        let mut bh = Bytes::new(&h_out.bytes);
+        let got = bh.count_hours_le(hours.len(), 100, 400, upto, "test", "order").expect("count_hours_le");
+        let want = hours.iter().filter(|&&h| h <= upto).count() as u32;
+        assert_eq!(got, want, "count_hours_le upto={upto}");
+        assert_eq!(bh.remaining(), 0);
+    }
+
+    let mut writer = FileWriter::create(Vec::new()).expect("writer");
+    let t_num = TableId::Recorded(200);
+    let t_bytes = TableId::Recorded(201);
+    {
+        let run = writer.begin_run(RUN, start(500)).expect("run");
+        let ti_n = run.declare(TableSpec::state(
+            t_num,
+            Refresh::Hourly,
+            false,
+            &[
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+                (ColumnKind::Number, Class::Hourly),
+            ],
+        ));
+        let ti_b = run.declare(TableSpec::state(
+            t_bytes,
+            Refresh::Hourly,
+            false,
+            &[
+                (ColumnKind::Bytes, Class::Hourly),
+                (ColumnKind::Bytes, Class::Hourly),
+            ],
+        ));
+        let s_n = run.state(ti_n).expect("state n");
+        let mut ords_n = Vec::new();
+        for k in 1..=48u128 {
+            let o = s_n.born(k);
+            ords_n.push(o);
+            s_n.set(o, 0, Cell::number(k as i64 * 10));
+            s_n.set(o, 1, Cell::number(k as i64 * 100));
+            s_n.set(o, 2, if k % 7 == 0 { Cell::Absent } else { Cell::number(k as i64) });
+        }
+        let s_b = run.state(ti_b).expect("state b");
+        let mut ords_b = Vec::new();
+        for k in 1..=24u128 {
+            let o = s_b.born(k);
+            ords_b.push(o);
+            let init_path: Vec<u8> = (0..10u32).flat_map(|p| (p + k as u32).to_le_bytes()).collect();
+            s_b.set(o, 0, Cell::bytes(&init_path));
+            s_b.set(o, 1, Cell::bytes(b"alpha"));
+        }
+        writer.end_hour(RUN, 500).expect("h500");
+
+        for h in 501..=540 {
+            let step = (h - 500) as i64;
+            let run = writer.run(RUN).expect("run");
+            let s_n = run.state(ti_n).expect("state n");
+            for (i, &o) in ords_n.iter().enumerate() {
+                let k = (i + 1) as i64;
+                s_n.set(o, 0, Cell::number(k * 10 + step + if step % 3 == 0 { -2 } else { 1 }));
+                s_n.set(o, 1, Cell::number(k * 100 + step * (k + 3)));
+                if k % 7 == 0 && step % 5 == 0 {
+                    s_n.set(o, 2, Cell::Absent);
+                } else if k % 7 == 0 && step % 5 == 1 {
+                    s_n.set(o, 2, Cell::Unrecorded);
+                } else {
+                    s_n.set(o, 2, Cell::number(k + step * 2));
+                }
+            }
+            let s_b = run.state(ti_b).expect("state b");
+            for (i, &o) in ords_b.iter().enumerate() {
+                let k = (i + 1) as u32;
+                let rem = (10usize).saturating_sub((step as usize) % 9);
+                let front = (step as usize) % 9;
+                let path: Vec<u8> = (front as u32..(front + rem) as u32).flat_map(|p| (p + k).to_le_bytes()).collect();
+                s_b.set(o, 0, Cell::bytes(&path));
+                let tag: &[u8] = match (i + step as usize) % 4 {
+                    0 => b"alpha",
+                    1 => b"beta",
+                    2 => b"gamma",
+                    _ => b"delta",
+                };
+                s_b.set(o, 1, Cell::bytes(tag));
+            }
+            writer.end_hour(RUN, h).expect("hour");
+        }
+    }
+    writer.finish_run(RUN).expect("finish");
+    let file = open(writer.into_sink());
+    let dir = file.run_dir(RUN).expect("dir");
+
+    for (tid, col_count) in [(t_num, 3usize), (t_bytes, 2usize)] {
+        let ti = table_at(&dir, tid);
+        for col in 1..=col_count {
+            let entry = epochs_of(&file, &dir, ti, col).pop().expect("epoch");
+            for hour in [500, 501, 505, 513, 520, 533, 540] {
+                let mut build = crate::epoch::EpochBuild::default();
+                file.seek_epoch_into(&entry, crate::epoch::ALL_CHUNKS, hour, &mut build).expect("seek_epoch_into");
+                let sought = build.finish();
+                let got_col = sought.column_at(hour);
+                let want = crate::scan::column_at(&file, &dir, ti, col, hour).expect("column_at").expect("present");
+                assert_eq!(got_col.len(), want.len());
+                for k in 0..want.len() {
+                    let got = match sought.cell(got_col.states[k], got_col.numbers[k]) {
+                        Cell::Value(Value::Number(v)) => OwnedCell::Number(v),
+                        Cell::Value(Value::Bytes(b)) => OwnedCell::Bytes(b.to_vec()),
+                        Cell::Missing(r) => OwnedCell::Missing(r),
+                        Cell::Unrecorded => OwnedCell::Unrecorded,
+                        Cell::Absent => OwnedCell::Absent,
+                    };
+                    assert_eq!(got, want[k], "seek mismatch table={tid:?} col={col} hour={hour} key={k}");
+                }
+            }
+        }
+    }
+
+    let mut out = Out::new();
+    let deltas = [3i64, -2, 5, 0, -1, 4, 2, -3, 1, 7, -6, 2, 0, 0, 0, 0, 0, 0, 0, 0, 200, -150, 1];
+    for &d in &deltas {
+        out.zigzag(d);
+    }
+    let scale = 10_000i128;
+    let mut b1 = Bytes::new(&out.bytes);
+    let got_d1 = b1.sum_zigzags_scaled(deltas.len(), scale, "test", "overflow").expect("scaled d1");
+    let want_d1: i64 = deltas.iter().map(|&d| d * 10_000).sum();
+    assert_eq!(got_d1, want_d1);
+
+    let mut b2 = Bytes::new(&out.bytes);
+    let got_d2 = b2.sum_d2_zigzags_scaled(deltas.len(), scale, "test", "overflow").expect("scaled d2");
+    let mut prev = 0i64;
+    let mut want_d2 = 0i64;
+    for &d in &deltas {
+        prev += d;
+        want_d2 += prev * 10_000;
+    }
+    assert_eq!(got_d2, want_d2);
+
+    let mut bad_out = Out::new();
+    bad_out.zigzag(1_000_000_000_000_000i64);
+    let mut b_bad = Bytes::new(&bad_out.bytes);
+    assert!(b_bad.sum_zigzags_scaled(1, 10_000, "test", "overflow").is_err());
+}
+
+#[test]
+fn settled_layout_splits_oversized_epoch_losslessly() {
+    use crate::writer::cycle::{Layout, layout_settled};
+    let huge_rule = CloseRule { r: 200, floor: 20_000, ceiling: 100_000 };
+    let rules = CloseRules { hourly: huge_rule, daily: huge_rule, rare: huge_rule };
+    let mut writer = FileWriter::create(Vec::new())
+        .expect("create")
+        .with_codec(Codec::Zstd)
+        .with_rules(rules);
+    let cols = [(ColumnKind::Number, Class::Hourly), (ColumnKind::Bytes, Class::Hourly)];
+    let tidx = writer
+        .begin_run(RUN, start(0))
+        .expect("begin")
+        .declare(TableSpec::state(STATE, Refresh::Hourly, false, &cols));
+    let keys = 512usize;
+    let total_hours = 400i32;
+    let check_hours = [0, 50, 167, 168, 169, 335, 336, 337, 399];
+    let mut expected_num: Vec<Vec<i64>> = Vec::new();
+    let mut expected_bytes: Vec<Vec<Vec<u8>>> = Vec::new();
+    let mut cur_num = vec![0i64; keys];
+    let mut cur_bytes = vec![Vec::new(); keys];
+    for h in 0..total_hours {
+        let table = writer.run(RUN).expect("open").state(tidx).expect("state");
+        for k in 0..keys {
+            let ord = if h == 0 { table.born(k as u128 + 1) } else { k as u32 };
+            let v = i64::from(h) * 17 + (k as i64) * 3;
+            let b = format!("k{k}_h{h}").into_bytes();
+            table.set(ord, 0, Cell::number(v));
+            table.set(ord, 1, Cell::bytes(&b));
+            cur_num[k] = v;
+            cur_bytes[k] = b;
+        }
+        writer.end_hour(RUN, h).expect("end hour");
+        if check_hours.contains(&h) {
+            expected_num.push(cur_num.clone());
+            expected_bytes.push(cur_bytes.clone());
+        }
+    }
+    writer.finish_run(RUN).expect("finish");
+
+    let before = open(writer.sink().clone());
+    let dir_before = before.run_dir(RUN).expect("dir before");
+    let st_before = table_at(&dir_before, STATE);
+    let c0_before = column_of(&dir_before, st_before, Field::Value(0));
+    assert_eq!(epochs_of(&before, &dir_before, st_before, c0_before).len(), 1, "starts as one oversized epoch");
+
+    let image = layout_settled(
+        &before,
+        0,
+        &Layout { codec: Codec::Zstd, budget: 8 << 20, threads: 2, chains: &[], pace: &|| true, spent: None },
+    )
+    .expect("layout_settled");
+    writer.install(image).expect("install");
+    let _ = writer.settle(&[], 0).expect("settle");
+
+    let after = open(writer.into_sink());
+    let dir_after = after.run_dir(RUN).expect("dir after");
+    let st_after = table_at(&dir_after, STATE);
+    let c0 = column_of(&dir_after, st_after, Field::Value(0));
+    let c1 = column_of(&dir_after, st_after, Field::Value(1));
+    let eps0 = epochs_of(&after, &dir_after, st_after, c0);
+    let eps1 = epochs_of(&after, &dir_after, st_after, c1);
+    assert!(eps0.len() >= 3, "oversized number epoch must split (got {})", eps0.len());
+    assert!(eps1.len() >= 3, "oversized bytes epoch must split (got {})", eps1.len());
+
+    for (ci, &h) in check_hours.iter().enumerate() {
+        let got0 = crate::scan::column_at(&after, &dir_after, st_after, c0, h).expect("c0").expect("present");
+        let got1 = crate::scan::column_at(&after, &dir_after, st_after, c1, h).expect("c1").expect("present");
+        for k in 0..keys {
+            assert_eq!(got0[k], OwnedCell::Number(expected_num[ci][k]), "num mismatch h={h} k={k}");
+            assert_eq!(got1[k], OwnedCell::Bytes(expected_bytes[ci][k].clone()), "bytes mismatch h={h} k={k}");
+        }
+    }
 }

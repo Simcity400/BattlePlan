@@ -4,6 +4,7 @@ pub mod cell;
 pub mod census;
 pub mod close;
 pub mod codec;
+pub mod compact;
 pub mod directory;
 pub mod envelope;
 pub mod epoch;
@@ -32,6 +33,7 @@ mod tests;
 pub use cell::{Birth, Cell, ColumnKind, OwnedCell, State, Value};
 pub use close::{Class, CloseRule, CloseRules};
 pub use codec::{Codec, Compression};
+pub use compact::{CompactMap, CompactVals, RawCompactEpoch};
 pub use directory::{
     AmendEntry, Candidate, Capture, ColumnDir, ColumnSpec, Continued, DirectoryPage, EpochEntry, EpochPart, EpochParts, Evidence, FactRef, Join, KeyBlockEntry, LogBlockEntry, Order, Refresh, Revision, Root,
     RunDir, RunRef, RunStart, Shape, StartReason, TableDir, TableSpec, YearPage,
@@ -49,3 +51,8 @@ pub use refused::Refused;
 pub use standing::{Standing, Standings};
 pub use header::FORMAT;
 pub use writer::{FileWriter, FormRegistry, FormShard, LogTable, RunWriter, ShardWriter, SharedShardSink, StateTable, TableLane};
+
+#[inline]
+pub(crate) fn allow_inner_par(work: usize, nested_min: usize) -> bool {
+    rayon::current_thread_index().is_none() || work >= nested_min
+}

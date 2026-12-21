@@ -492,6 +492,9 @@ impl Viewer {
                             retire_graphics(None, Some(&device), refused);
                         }
                         wake.request_repaint();
+                        if shown.get() {
+                            viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Refining);
+                        }
                         shown.get()
                     };
                     let show = |part: ShownPart| match part_sender.send(part) {

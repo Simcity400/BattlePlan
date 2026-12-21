@@ -159,6 +159,10 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::Map(_, MapEffect::Park { token }) => {
             shell.map.park(token);
+            for reader in shell.readers.values() {
+                reader.native().release_caches(false);
+            }
+            engine_heap::purge_all();
         }
         AppEffect::Map(_, MapEffect::Destroy { token }) => {
             let Some(teardown) = shell.map.destroy_async(token) else { return };
