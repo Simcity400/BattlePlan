@@ -997,7 +997,7 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
 #[test]
 fn invalid_shot_regions_are_refused_before_resizing_the_image() {
     let root = dir("crop-edges");
-    ok(&root, &["session", "start", "--size", "960x600"]);
+    ok(&root, &["session", "start", "--size", "960x600", "--scale", &common::one_pixel_per_point()]);
     for region in ["2000,0,10,500", "0,900,500,10", "NaN,0,50,50", "0,0,inf,20", "1,2,bad,3,4", "-55,0,10,10"] {
         let (_, refused) = cli(&root, &["app", "shot", "--region", region, "--max-edge", "128", "--session", "default"]);
         assert_eq!(refused["error"]["code"], "region.invalid", "{region}: {refused}");
