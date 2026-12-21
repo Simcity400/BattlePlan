@@ -73,6 +73,20 @@ pub struct ClockReport {
     pub country: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct HotjoinCommand {
+    pub session: u64,
+    pub capture: u64,
+    pub world: u64,
+    pub branch: u64,
+    pub hour: i32,
+    pub qpc: u64,
+    pub paused: bool,
+    pub command: String,
+    pub player_key: i32,
+    pub sequence: u32,
+}
+
 pub fn clock_word(control: Control, paused: bool, speed: Option<i32>) -> String {
     match (control, speed) {
         (Control::Pause, _) if paused => "Paused".to_owned(),
@@ -89,6 +103,7 @@ pub struct Analysis {
     pub unattributed_commands: u64,
     pub players: Vec<PlayerSummary>,
     pub clock: Vec<ClockReport>,
+    pub hotjoin_commands: Vec<HotjoinCommand>,
 }
 
 pub fn analyze(
@@ -162,6 +177,7 @@ pub fn index_line(
     let mut index: Option<Index> = None;
     for (piece, (first, last)) in pieces.iter().zip(command_hours(pieces)) {
         let mut held = index_with(sessions, controls, piece.segment, &mut check)?;
+        held.analysis.hotjoin_commands.retain(|command| (first..=last).contains(&command.hour));
         for timeline in &mut held.timelines {
             timeline.hours = (first, last);
             let kept = timeline.bounds(first, last);
@@ -183,6 +199,7 @@ pub fn index_line(
                 index.analysis.lost_observations += held.analysis.lost_observations;
                 index.analysis.unattributed_commands += held.analysis.unattributed_commands;
                 index.analysis.players.extend(held.analysis.players);
+                index.analysis.hotjoin_commands.extend(held.analysis.hotjoin_commands);
                 index.timelines.extend(held.timelines);
                 index.scanned += held.scanned;
             }
@@ -236,6 +253,7 @@ pub fn index_with(
     let mut packets = BTreeMap::new();
     let mut lost_observations = 0_u64;
     let mut unattributed_commands = 0_u64;
+    let mut hotjoin_commands = Vec::new();
     for control in controls {
         let ControlRecord::PlayerCommands { session, packet } = control else {
             continue;
@@ -375,6 +393,22 @@ pub fn index_with(
             window.clock.push(action);
         }
         for event in batch.events {
+            let kind = kinds.get(&(key, event.kind));
+            if let Some(marker) = kind.filter(|kind| kind.is_hotjoin()) {
+                hotjoin_commands.push(HotjoinCommand {
+                    session: key.0,
+                    capture: packet.capture,
+                    world: packet.world,
+                    branch,
+                    hour: event.hour,
+                    qpc: event.qpc,
+                    paused: event.paused,
+                    command: marker.name.clone(),
+                    player_key: event.player,
+                    sequence: event.sequence,
+                });
+                continue;
+            }
             if !window
                 .spans
                 .iter()
@@ -411,7 +445,7 @@ pub fn index_with(
             {
                 return Err(invalid("command actor outside its recorded lifetime"));
             }
-            let Some(kind) = kinds.get(&(key, event.kind)) else {
+            let Some(kind) = kind else {
                 if event.paused {
                     window.paused_unknown_hours.insert(event.hour);
                 } else {
@@ -567,6 +601,7 @@ pub fn index_with(
             .map(|(_, summary)| summary)
             .collect(),
         clock,
+        hotjoin_commands,
     };
     let mut timelines = engine_allocation::vec(windows.len())?;
     for ((session, capture, world), window) in windows {

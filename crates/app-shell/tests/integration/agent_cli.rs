@@ -73,6 +73,68 @@ fn ok(root: &Dir, args: &[&str]) -> Value {
     reply["result"].clone()
 }
 
+#[cfg(windows)]
+#[test]
+fn dev_commands_reports_hotjoin_evidence_without_changing_player_rates() {
+    use dashboard_base::test_fixtures::{CAMPAIGN, records, source};
+    use replay_capture_spool::spool::Record;
+    use replay_recording::command_packet::{Actor, Batch, Category, Event, Kind, Origin, Packet, Span};
+    use replay_recording::control::ControlRecord;
+
+    let _guard = common::recording_readers();
+    let root = state_only("hotjoin-commands");
+    let path = root.path.join("hotjoin.battleplan");
+    let mut input = records(1, vec![source(1, 0, None), source(1, 1, None)]);
+    let kind = |id, name: &str, category| Kind { id, token: id, name: name.into(), category };
+    let event = |qpc, kind, player, sequence, paused| Event {
+        qpc, hour: 1, kind, player, sequence, paused, actor: 0, command_country: None, origin: Origin::Unresolved,
+    };
+    let minute = 600_000_000;
+    let first = Batch {
+        kinds: vec![
+            kind(1, "CPostHotJoinCommand", Category::Session),
+            kind(2, "CReadyAfterHotJoinCommand", Category::Session),
+            kind(3, "order", Category::Army),
+        ],
+        actors: vec![Actor { id: 1, player: 4, country: 9001, since_qpc: 0, at_qpc: 0, name: b"Player".to_vec(), tag: vec![] }],
+        spans: vec![Span { hour: 0, from_qpc: 0, to_qpc: minute, paused: false, speed: Some(2), complete: true }],
+        events: vec![Event { actor: 1, hour: 0, origin: Origin::PlayerOrder, command_country: Some(9001), ..event(1, 3, 4, 1, false) }],
+        ..Default::default()
+    };
+    let second = Batch {
+        spans: vec![
+            Span { hour: 1, from_qpc: minute, to_qpc: minute + 10, paused: true, speed: Some(2), complete: true },
+            Span { hour: 1, from_qpc: minute + 10, to_qpc: minute * 2 + 10, paused: false, speed: Some(2), complete: true },
+        ],
+        events: vec![event(minute + 1, 1, 4, 2, true), event(minute + 2, 2, 4, 3, true), event(minute + 11, 2, 9, 4, false)],
+        ..Default::default()
+    };
+    for (ordinal, batch) in [first, second].into_iter().enumerate() {
+        let packet = Packet::pack(1, 5, 7, ordinal as u64, batch.spans[0].from_qpc, batch.spans.last().unwrap().to_qpc, 0, &batch).unwrap();
+        input.push(Record::Control(ControlRecord::PlayerCommands { session: 1, packet: Box::new(packet) }));
+    }
+    replay_live::fixtures::record(&path, recorder_derive::writers(), CAMPAIGN, &[input]).unwrap();
+    let output = root.command().args(["dev", "commands"]).arg(&path).output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_str(stdout.lines().next().unwrap()).unwrap();
+    let analysis = &report["analysis"];
+    let markers = analysis["hotjoin_commands"].as_array().unwrap();
+    assert_eq!(markers.len(), 3);
+    assert_eq!(markers[0]["command"], "CPostHotJoinCommand");
+    assert_eq!(markers[1]["command"], "CReadyAfterHotJoinCommand");
+    assert_eq!(markers[2], json!({
+        "session": 1, "capture": 5, "world": 7, "branch": report["branch"], "hour": 1,
+        "qpc": minute + 11, "paused": false, "command": "CReadyAfterHotJoinCommand", "player_key": 9, "sequence": 4
+    }));
+    assert_eq!(analysis["unattributed_commands"], 0);
+    assert_eq!(analysis["clock"].as_array().unwrap().len(), 2);
+    let player = &analysis["players"][0];
+    assert_eq!(player["commands"], 1);
+    assert_eq!(player["paused_orders"], 0);
+    assert_eq!(player["apm"], 0.5);
+}
+
 #[test]
 fn campaign_clock_and_changes_follow_the_selected_history_across_a_reload() {
     use dashboard_base::test_fixtures::{CAMPAIGN, records, source};

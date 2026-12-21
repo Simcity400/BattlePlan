@@ -79,6 +79,13 @@ pub struct Kind {
     pub category: Category,
 }
 
+impl Kind {
+    pub fn is_hotjoin(&self) -> bool {
+        self.category == Category::Session
+            && matches!(self.name.as_str(), "CPostHotJoinCommand" | "CReadyAfterHotJoinCommand")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Actor {
     pub id: u64,
