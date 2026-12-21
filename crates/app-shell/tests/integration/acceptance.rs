@@ -3431,12 +3431,12 @@ fn country_overview_follows_the_header_and_compares_equipment_losses_in_ic() {
     let country = &catalogue.pages[1];
     let views: Vec<_> = country.placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
     assert_eq!(views, [
-        ("factories", "sources"), ("military-factory-spending", "ring"), ("event-feed", "cards"),
-        ("construction-spending", "ring"), ("national-focus", "default"), ("equipment-stockpile", "bars"),
-        ("spirit-history", "default"), ("research", "default"), ("doctrine-mastery", "default"),
+        ("factories", "sources"), ("military-factory-spending", "ring"), ("construction-spending", "ring"),
+        ("political-power-spending-breakdown", "ring"), ("national-focus", "default"), ("dockyard-spending", "ring"),
+        ("event-feed", "cards"), ("research", "default"), ("doctrine-mastery", "default"),
         ("army-losses-by-month", "default"), ("equipment-produced", "country"), ("casualties-between", "opponents"),
-        ("ships-produced", "country"), ("dockyard-spending", "ring"), ("resource-balance", "time"),
-        ("idea-timeline", "default"), ("political-power-spending-breakdown", "ring"), ("ruling-party", "default"),
+        ("ships-produced", "country"), ("spirit-history", "default"), ("resource-balance", "time"),
+        ("idea-timeline", "default"), ("equipment-stockpile", "bars"), ("ruling-party", "default"),
         ("equipment-losses", "ring"), ("fuel-branches", "time"), ("bombing-damage-breakdown", "ring"),
     ]);
     let by_kind = |kind: &str| country.placements.iter().find(|p| p.view.kind == kind).unwrap();
@@ -3487,14 +3487,25 @@ fn previous_loss_defaults(defaults: &app_state::layout::PagesDocument, version: 
     let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
     let current = &defaults.pages[1].layout().placements;
     let country = &mut previous.pages[1].layout_mut().placements;
-    for (index, kind) in [
-        (2, "equipment-produced"), (10, "equipment-losses"), (14, "fuel-branches"),
-        (18, "event-feed"), (19, "resource-balance"),
-    ] {
+    let mut restore = |index: usize, kind: &str| {
         let tile = current.iter().find(|p| p.view.kind == kind).unwrap();
         let slot = &mut country[index];
         *slot = app_state::layout::Placement { id: slot.id, cell: slot.cell, ..tile.clone() };
+    };
+    restore(3, "construction-spending");
+    restore(5, "equipment-stockpile");
+    restore(6, "spirit-history");
+    restore(13, "dockyard-spending");
+    restore(16, "political-power-spending-breakdown");
+    if version == 9 {
+        restore(2, "event-feed");
+        return previous;
     }
+    restore(2, "equipment-produced");
+    restore(10, "equipment-losses");
+    restore(14, "fuel-branches");
+    restore(18, "event-feed");
+    restore(19, "resource-balance");
     if version == 8 {
         return previous;
     }
@@ -3523,7 +3534,7 @@ fn country_event_cards_and_loss_measures_upgrade_only_untouched_pages() {
     let defaults = app_shell::catalogue::build().document();
     let run = Run::new("country-event-cards");
     let recording = run.recording("campaign");
-    for version in [6, 7, 8] {
+    for version in [6, 7, 8, 9] {
         let mut previous = previous_loss_defaults(&defaults, version);
         for edited in [false, true] {
             if edited {
