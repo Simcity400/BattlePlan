@@ -424,34 +424,34 @@ production.spending-months?scope=dockyards version 5, carried across a branch
 production.spending-months?scope=land version 5, carried across a branch
   production.spending-months?scope=land
   production.spending-months?scope=land#gone (optional)
-production.spending?refits=with&scope=air version 65544, carried across a branch
+production.spending?refits=with&scope=air version 65545, carried across a branch
   production.spending?refits=with&scope=air
   production.spending?refits=with&scope=air#table
-production.spending?refits=with&scope=dockyard-purposes version 65544, carried across a branch
+production.spending?refits=with&scope=dockyard-purposes version 65545, carried across a branch
   production.spending?refits=with&scope=dockyard-purposes
   production.spending?refits=with&scope=dockyard-purposes#table
-production.spending?refits=with&scope=dockyards version 65544, carried across a branch
+production.spending?refits=with&scope=dockyards version 65545, carried across a branch
   production.spending?refits=with&scope=dockyards
   production.spending?refits=with&scope=dockyards#table
-production.spending?refits=with&scope=land version 65544, carried across a branch
+production.spending?refits=with&scope=land version 65545, carried across a branch
   production.spending?refits=with&scope=land
   production.spending?refits=with&scope=land#table
-production.spending?refits=with&scope=military version 65544, carried across a branch
+production.spending?refits=with&scope=military version 65545, carried across a branch
   production.spending?refits=with&scope=military
   production.spending?refits=with&scope=military#table
-production.spending?refits=without&scope=air version 65544, carried across a branch
+production.spending?refits=without&scope=air version 65545, carried across a branch
   production.spending?refits=without&scope=air
   production.spending?refits=without&scope=air#table
-production.spending?refits=without&scope=dockyard-purposes version 65544, carried across a branch
+production.spending?refits=without&scope=dockyard-purposes version 65545, carried across a branch
   production.spending?refits=without&scope=dockyard-purposes
   production.spending?refits=without&scope=dockyard-purposes#table
-production.spending?refits=without&scope=dockyards version 65544, carried across a branch
+production.spending?refits=without&scope=dockyards version 65545, carried across a branch
   production.spending?refits=without&scope=dockyards
   production.spending?refits=without&scope=dockyards#table
-production.spending?refits=without&scope=land version 65544, carried across a branch
+production.spending?refits=without&scope=land version 65545, carried across a branch
   production.spending?refits=without&scope=land
   production.spending?refits=without&scope=land#table
-production.spending?refits=without&scope=military version 65544, carried across a branch
+production.spending?refits=without&scope=military version 65545, carried across a branch
   production.spending?refits=without&scope=military
   production.spending?refits=without&scope=military#table
 production.stockpile version 65548

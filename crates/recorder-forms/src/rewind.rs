@@ -15,7 +15,10 @@ impl Readings {
     pub(super) fn for_dataset(name: &str) -> Self {
         Self {
             air: name == "air.losses",
-            production: matches!(name, "production.produced" | "production.produced-types" | "production.produced-models" | "wars.scoreboard"),
+            production: matches!(
+                name,
+                "production.produced" | "production.produced-types" | "production.produced-models" | "production.spending" | "wars.scoreboard"
+            ),
         }
     }
 

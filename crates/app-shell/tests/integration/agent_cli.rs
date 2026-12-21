@@ -247,14 +247,14 @@ fn campaign_clock_and_changes_follow_the_selected_history_across_a_reload() {
 fn reloaded_totals_need_evidence_for_each_measurement() {
     use replay_data::rows::{
         AirLossEventRow, AirNavalPatrolHistoryRow, ClockRow, CountryLinkRow, NavalCombatDetailsRow, NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow,
-        ProductionLineOutputRow, Recorded, ResourceExchangeRow, RocketProductionOutputRow, ShipRow, TableId, TableRows,
+        ProductionLineOutputRow, Recorded, ResourceExchangeRow, RocketProductionOutputRow, ShipRow, TableId, TableRows, VariantDefinitionRow,
     };
     use replay_frame::frame::TableView;
 
     let _guard = common::recording_readers();
     let root = state_only("reload-totals");
-    for (matched, carried) in [(true, false), (false, false), (true, true)] {
-        let path = root.path.join(format!("rewind-{matched}-{carried}.battleplan"));
+    for (matched, carried, extra_ic) in [(true, false, 0), (false, false, 0), (true, true, 0), (true, false, 1)] {
+        let path = root.path.join(format!("rewind-{matched}-{carried}-{extra_ic}.battleplan"));
         dashboard_base::test_fixtures::fixture_loads_with(&path, b"rewind-totals", &[(0..13, 0), (10..15, 1)], &|hour, frame| {
             let child = frame.complete::<replay_data::rows::tables::CountryFactories>().unwrap()[0].military_total_raw == 600_000;
             let mut countries = frame.complete::<replay_data::rows::tables::Countries>().unwrap().to_vec();
@@ -276,6 +276,7 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
 
             let links = [(700, 7), (701, 7), (801, 8)].map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot });
             put(TableId::CountryLinks, TableRows::CountryLinks(links.to_vec()));
+            put(TableId::VariantDefinitions, TableRows::VariantDefinitions(vec![VariantDefinitionRow { id: 4, ..Default::default() }]));
             let since_hour = if child { 10 } else { 0 };
             let units = match (child, hour) {
                 (true, _) => i64::from(hour >= 11),
@@ -283,9 +284,11 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
                 (false, 10..) if !matched => 15,
                 _ => 9,
             };
+            // Spending can change at the saved hour even when no unit finishes.
+            let spent = units + if !child && hour >= 10 { extra_ic } else { 0 };
             let line = ProductionLineOutputRow {
                 line: 1, country: if child { 701 } else { 700 }, variant: 4, units, since_hour, exact: true,
-                purpose: Recorded::Value(1), spent_raw: Recorded::Value(Some(units * 100_000)), ..Default::default()
+                purpose: Recorded::Value(1), spent_raw: Recorded::Value(Some(spent * 100_000)), ..Default::default()
             };
             put(TableId::ProductionLineOutput, TableRows::ProductionLineOutput(vec![line]));
             let rockets = RocketProductionOutputRow { since_hour, exact: true, units_exact: true, ..Default::default() };
@@ -354,14 +357,25 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
         let produced = read("production.produced", &["--hour", "14", "--param", "count=units", "--param", "measure=total"]);
         let rows = produced["readings"][0]["rows"].as_array().unwrap();
         let total = rows.iter().find(|r| r[5] == 7 && r[6] == u32::MAX).unwrap();
-        if matched && !carried {
+        let verified_production = matched && !carried && extra_ic == 0;
+        if verified_production {
             assert_eq!(total[4], 10, "{produced}");
         } else {
             assert_eq!(total[4]["atLeast"], 10, "{produced}");
         }
+        let spending = read("production.spending", &["--hour", "14", "--param", "scope=military"]);
+        let rows = spending["readings"][0]["rows"].as_array().unwrap();
+        for key in ["ZZA#7", "ZZA#7/land"] {
+            let row = rows.iter().find(|r| r[0] == key).unwrap();
+            if verified_production {
+                assert_eq!(row[7], 10, "{spending}");
+            } else {
+                assert_eq!(row[7]["atLeast"], 10, "{spending}");
+            }
+        }
         let score = read("wars.scoreboard", &["--hour", "14"]);
         let country = score["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "ZZA#7").unwrap();
-        if matched && !carried {
+        if verified_production {
             assert_eq!(country[9], 10);
         } else {
             assert_eq!(country[9]["atLeast"], 10);
