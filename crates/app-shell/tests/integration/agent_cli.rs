@@ -74,6 +74,244 @@ fn ok(root: &Dir, args: &[&str]) -> Value {
 }
 
 #[test]
+fn campaign_clock_and_changes_follow_the_selected_history_across_a_reload() {
+    use dashboard_base::test_fixtures::{CAMPAIGN, records, source};
+    use replay_capture_spool::spool::Record;
+    use replay_data::rows::{ClockRow, TableId, TableRows};
+    use replay_frame::frame::TableView;
+    use replay_recording::branches::{BranchReason, Parentage};
+    use replay_recording::command_packet::{Batch, Category, Kind, Packet, Span};
+    use replay_recording::control::ControlRecord;
+
+    let _guard = common::recording_readers();
+    let root = state_only("campaign-clock");
+    let segment = |branch, hours: std::ops::Range<i32>, packet_start: u64, spans: Vec<Span>| {
+        let frames = hours.map(|hour| {
+            let mut frame = source(branch, hour, None);
+            let clock = ClockRow { hour, unit: Some(hour), ..Default::default() };
+            frame.tables[TableId::Clock.index()] = TableView::Complete(TableRows::Clock(vec![clock])).into();
+            frame
+        }).collect();
+        let mut input = records(branch, frames);
+        if branch == 2 {
+            input.remove(0);
+            let Record::BranchStart(load) = &mut input[0] else { unreachable!() };
+            load.session = 1;
+            load.reason = BranchReason::LoadSignal;
+            load.loaded_hour = Some(load.first_hour);
+            load.parent = Parentage::Probable { branch: 1, hour: load.first_hour };
+        }
+        let kinds = vec![Kind { id: 1, token: 1, name: "pause".into(), category: Category::Session }];
+        let batch = Batch { spans, kinds, ..Default::default() };
+        let packet = Packet::pack(branch, 1, branch, 0, packet_start * 10_000_000, batch.spans.last().unwrap().to_qpc, 0, &batch).unwrap();
+        input.push(Record::Control(ControlRecord::PlayerCommands { session: 1, packet: Box::new(packet) }));
+        input
+    };
+    let span = |hour, from: u64, to: u64, paused, speed| Span {
+        hour, from_qpc: from * 10_000_000, to_qpc: to * 10_000_000, paused, speed: Some(speed), complete: true,
+    };
+    let original = || segment(1, 0..4, 0, vec![
+        span(0, 0, 10, false, 2), span(1, 10, 15, true, 2), span(1, 15, 20, false, 2),
+        span(2, 20, 80, true, 2), span(3, 80, 100, false, 2),
+    ]);
+    let loaded = |packet_start| segment(2, 2..5, packet_start, vec![
+        span(2, 120, 125, false, 2), span(3, 125, 128, true, 2),
+        span(3, 128, 130, false, 2), span(4, 130, 135, false, 3),
+    ]);
+    let reading = |path: &std::path::Path, name: &str, branch: &str, hour: &str| {
+        let data = ok(&root, &["data", "read", path.to_str().unwrap(), name, "--branch", branch, "--hour", hour]);
+        data["readings"][0].clone()
+    };
+    let read = |path: &std::path::Path, name: &str, branch: &str, hour: &str| reading(path, name, branch, hour)["rows"].clone();
+
+    let rehost = root.path.join("rehost.battleplan");
+    replay_live::fixtures::record(&rehost, recorder_derive::writers(), CAMPAIGN, &[original(), loaded(100)]).unwrap();
+    let clock = read(&rehost, "players.clock", "1", "4");
+    assert_eq!(&clock[0].as_array().unwrap()[2..], &[json!(35), json!(27), json!(8), json!(2), json!(1), json!("Complete")]);
+    let log = reading(&rehost, "players.clock-changes", "1", "4");
+    assert!(log["notes"]["refused"].is_null(), "{log}");
+    let times: Vec<_> = log["rows"].as_array().unwrap().iter().map(|row| row[3].clone()).collect();
+    assert_eq!(times, [30, 28, 25, 15, 10]);
+
+    let rewind = root.path.join("rewind.battleplan");
+    replay_live::fixtures::record(&rewind, recorder_derive::writers(), CAMPAIGN, &[original(), loaded(120)]).unwrap();
+    assert_eq!(read(&rewind, "players.clock", "0", "3")[0][2], 100);
+    assert_eq!(read(&rewind, "players.clock", "1", "1")[0][2], 20);
+    let clock = read(&rewind, "players.clock", "1", "4");
+    assert_eq!(clock[0][0], "0", "{clock}");
+    for (column, expected) in [(2, 35), (3, 27), (4, 8), (5, 2), (6, 1)] {
+        assert_eq!(clock[0][column]["partial"], expected, "{clock}");
+    }
+    let log = reading(&rewind, "players.clock-changes", "1", "4");
+    assert!(log["notes"]["refused"].is_object(), "{log}");
+    let changes = &log["rows"];
+    assert_eq!(changes.as_array().unwrap().len(), 5);
+    for (row, expected) in [30, 28, 25].into_iter().enumerate() {
+        assert_eq!(changes[row][3]["partial"], expected, "{changes}");
+    }
+    assert_eq!(changes[3][3], 15);
+    assert_eq!(changes[4][3], 10);
+
+    for lost in [0, 1] {
+        let path = root.path.join(format!("waiting-{lost}.battleplan"));
+        let mut waiting = original();
+        for (ordinal, from, to, dropped) in [(1, 100, 110, lost), (2, 110, 120, 0)] {
+            let packet = Packet::pack(1, 1, 1, ordinal, from * 10_000_000, to * 10_000_000, dropped, &Batch::default()).unwrap();
+            waiting.push(Record::Control(ControlRecord::PlayerCommands { session: 1, packet: Box::new(packet) }));
+        }
+        replay_live::fixtures::record(&path, recorder_derive::writers(), CAMPAIGN, &[waiting, loaded(120)]).unwrap();
+        let clock = read(&path, "players.clock", "1", "4");
+        if lost == 0 {
+            assert_eq!(clock[0][7], "Complete");
+        } else {
+            assert_eq!(clock[0][7]["partial"], "Incomplete");
+        }
+    }
+
+    let joined = root.path.join("joined.battleplan");
+    let before = segment(1, 0..2, 0, vec![span(0, 0, 10, false, 2), span(1, 10, 15, true, 2)]);
+    let after = segment(2, 1..3, 15, vec![span(1, 15, 18, true, 2), span(1, 18, 20, false, 2), span(2, 20, 30, false, 2)]);
+    replay_live::fixtures::record(&joined, recorder_derive::writers(), CAMPAIGN, &[before, after]).unwrap();
+    assert_eq!(read(&joined, "players.clock", "1", "1")[0][2], 20);
+    let clock = read(&joined, "players.clock", "1", "2");
+    assert_eq!(&clock[0].as_array().unwrap()[2..], &[json!(30), json!(22), json!(8), json!(1), json!(0), json!("Complete")]);
+    let changes = read(&joined, "players.clock-changes", "1", "2");
+    assert_eq!(changes.as_array().unwrap().len(), 2);
+    assert_eq!(changes[0][3], 18);
+    assert_eq!(changes[1][3], 10);
+}
+
+#[test]
+fn reloaded_totals_need_evidence_for_each_measurement() {
+    use replay_data::rows::{
+        AirLossEventRow, AirNavalPatrolHistoryRow, ClockRow, CountryLinkRow, NavalCombatDetailsRow, NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow,
+        ProductionLineOutputRow, Recorded, ResourceExchangeRow, RocketProductionOutputRow, ShipRow, TableId, TableRows,
+    };
+    use replay_frame::frame::TableView;
+
+    let _guard = common::recording_readers();
+    let root = state_only("reload-totals");
+    for (matched, carried) in [(true, false), (false, false), (true, true)] {
+        let path = root.path.join(format!("rewind-{matched}-{carried}.battleplan"));
+        dashboard_base::test_fixtures::fixture_loads_with(&path, b"rewind-totals", &[(0..13, 0), (10..15, 1)], &|hour, frame| {
+            let child = frame.complete::<replay_data::rows::tables::CountryFactories>().unwrap()[0].military_total_raw == 600_000;
+            let mut countries = frame.complete::<replay_data::rows::tables::Countries>().unwrap().to_vec();
+            if !child {
+                countries[0].id = 700;
+            }
+            let mut put = |id: TableId, rows| frame.tables[id.index()] = TableView::Complete(rows).into();
+            put(TableId::Countries, TableRows::Countries(countries));
+            put(TableId::Clock, TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]));
+            let mut history = AirNavalPatrolHistoryRow { country: 701, region: 3, index: 2, ..Default::default() };
+            let losses = if hour >= 10 && (!child || matched) { 200_000 } else { 0 };
+            history.set_channels(&std::array::from_fn(|channel| if matches!(channel, 3 | 6) { losses } else { 0 }));
+            put(TableId::AirNavalPatrolHistories, TableRows::AirNavalPatrolHistories(vec![history]));
+            let loss = AirLossEventRow {
+                id: 1, game_hour: 10, country: 701, region: 3, daily_slot: 2, family_base: 3, native_cause: 3,
+                amount_raw: 200_000, opponent: Some(801), ..Default::default()
+            };
+            put(TableId::AirLossEvents, TableRows::AirLossEvents((hour == 10 && !child).then_some(loss).into_iter().collect()));
+
+            let links = [(700, 7), (701, 7), (801, 8)].map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot });
+            put(TableId::CountryLinks, TableRows::CountryLinks(links.to_vec()));
+            let since_hour = if child { 10 } else { 0 };
+            let units = match (child, hour) {
+                (true, _) => i64::from(hour >= 11),
+                (false, ..8) => 0,
+                (false, 10..) if !matched => 15,
+                _ => 9,
+            };
+            let line = ProductionLineOutputRow {
+                line: 1, country: if child { 701 } else { 700 }, variant: 4, units, since_hour, exact: true,
+                purpose: Recorded::Value(1), spent_raw: Recorded::Value(Some(units * 100_000)), ..Default::default()
+            };
+            put(TableId::ProductionLineOutput, TableRows::ProductionLineOutput(vec![line]));
+            let rockets = RocketProductionOutputRow { since_hour, exact: true, units_exact: true, ..Default::default() };
+            put(TableId::RocketProductionOutput, TableRows::RocketProductionOutput(vec![rockets]));
+
+            let live = (9..=10).contains(&hour);
+            let combat = NavalCombatRow { id: 77, province: 42, ..Default::default() };
+            let detail = NavalCombatDetailsRow { combat: 77, province: 42, custom_sea_error: 1, ..Default::default() };
+            put(TableId::NavalCombats, TableRows::NavalCombats(live.then_some(combat).into_iter().collect()));
+            put(TableId::NavalCombatDetails, TableRows::NavalCombatDetails(live.then_some(detail).into_iter().collect()));
+            let mut participants = Vec::new();
+            let mut members = Vec::new();
+            if live {
+                for (side, ship, owner) in [(0, 19, 701), (1, 0, 801)] {
+                    participants.push(NavalCombatParticipantRow { combat: 77, ship, owner, side, ..Default::default() });
+                    members.push(NavalCombatShipRow { combat: 77, ship, owner, side, ..Default::default() });
+                }
+            }
+            put(TableId::NavalCombatParticipants, TableRows::NavalCombatParticipants(participants));
+            put(TableId::NavalCombatShips, TableRows::NavalCombatShips(members));
+            put(TableId::NavalResults, TableRows::NavalResults(vec![]));
+            put(TableId::NavalResultSources, TableRows::NavalResultSources(vec![]));
+            let ship = ShipRow { id: 19, strength: 100_000, sunk_convoys: i32::from(!matched && hour >= 11), ..Default::default() };
+            put(TableId::Ships, TableRows::Ships(vec![ship]));
+
+            let deals = [1, 2].map(|resource| ResourceExchangeRow {
+                id: u64::from(resource), exporter: 701, importer: 801, resource, delivered: 800_000,
+                assigned_factories: i32::from(resource == 1), ..Default::default()
+            });
+            put(TableId::ResourceExchanges, TableRows::ResourceExchanges(deals.to_vec()));
+            put(TableId::CountryProductionModifiers, TableRows::CountryProductionModifiers(vec![]));
+            if !carried || child || hour <= 8 {
+                frame.metrics.table_ns[TableId::ProductionLineOutput.index()] = 1;
+                frame.metrics.table_ns[TableId::RocketProductionOutput.index()] = 1;
+            }
+            if child && hour == 10 {
+                frame.tables[TableId::AirLossEvents.index()] = TableView::Unavailable { reason: "event ledger first/branch/recovery interval is partial".into() }.into();
+            }
+        });
+        let read = |dataset: &str, extra: &[&str]| {
+            let mut args = vec!["data", "read", path.to_str().unwrap(), dataset, "--branch", "1", "--limit", "0"];
+            args.extend_from_slice(extra);
+            ok(&root, &args)
+        };
+        let air = read("air.losses", &["--hour", "14"]);
+        let row = air["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "ZZA#7").unwrap();
+        if matched {
+            assert_eq!(row[5], 2, "{air}");
+        } else {
+            assert_eq!(row[5]["atLeast"], 0, "{air}");
+        }
+        let naval = read("naval.battles-log", &["--from", "0", "--to", "14"]);
+        assert_eq!(naval["count"], 1, "{naval}");
+        let battle = &naval["occurrences"][0];
+        assert_eq!(battle["born"], 9);
+        assert_eq!(battle["cells"][14], "Ended");
+        if matched {
+            assert_eq!(battle["cells"][12], 0, "{naval}");
+        } else {
+            assert_eq!(battle["cells"][10]["atLeast"], 0, "{naval}");
+        }
+        let trade = read("economy.trade-totals", &["--hour", "14"]);
+        let pair = &trade["readings"][0]["rows"][0];
+        assert_eq!(pair[6]["atLeast"], 0, "{trade}");
+        assert_eq!(pair.as_array().unwrap().last().unwrap(), 0, "{trade}");
+        let produced = read("production.produced", &["--hour", "14", "--param", "count=units", "--param", "measure=total"]);
+        let rows = produced["readings"][0]["rows"].as_array().unwrap();
+        let total = rows.iter().find(|r| r[5] == 7 && r[6] == u32::MAX).unwrap();
+        if matched && !carried {
+            assert_eq!(total[4], 10, "{produced}");
+        } else {
+            assert_eq!(total[4]["atLeast"], 10, "{produced}");
+        }
+        let score = read("wars.scoreboard", &["--hour", "14"]);
+        let country = score["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "ZZA#7").unwrap();
+        if matched && !carried {
+            assert_eq!(country[9], 10);
+        } else {
+            assert_eq!(country[9]["atLeast"], 10);
+        }
+        let models = read("production.produced-models", &["--hour", "14"]);
+        let model = models["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "M/ZZA#7/d:4").unwrap();
+        let entries = game_model::production_detail::decode_design_rows(model[11].as_str().unwrap()).unwrap();
+        assert_eq!(entries.iter().map(|entry| entry.units).sum::<i64>(), 10);
+    }
+}
+
+#[test]
 fn a_headless_wait_advances_the_clock_once_including_a_fractional_frame() {
     let root = state_only("wait-clock");
     let recording = root.path.join("campaign.battleplan");
@@ -315,8 +553,8 @@ fn a_headless_session_opens_seeks_lists_and_shoots_and_cleans_up_after_itself() 
     assert_eq!(sought["state"]["kind"], "headless");
     ok(&root, &["app", "show", "analytics", "--session", "test-1"]);
     let all = ok(&root, &["app", "ui", "--session", "test-1", "--all", "--limit", "0"]);
-    assert!(all["nodes"].as_array().unwrap().iter().any(|node| node["name"] == "Campaign Clock"));
-    let (_, offscreen) = cli(&root, &["app", "wait", "--shown", "Campaign Clock", "--timeout", "0", "--session", "test-1"]);
+    assert!(all["nodes"].as_array().unwrap().iter().any(|node| node["name"] == "World Tension"));
+    let (_, offscreen) = cli(&root, &["app", "wait", "--shown", "World Tension", "--timeout", "0", "--session", "test-1"]);
     assert_eq!(offscreen["error"]["code"], "timeout", "{offscreen}");
     ok(&root, &["app", "wait", "--shown", "Scoreboard", "--timeout", "0", "--session", "test-1"]);
     let ui = ok(&root, &["app", "ui", "--session", "test-1", "--limit", "500"]);

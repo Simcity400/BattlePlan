@@ -22,6 +22,61 @@ struct Read {
 }
 
 #[test]
+fn pauses_and_speed_keep_earlier_changes_and_coverage_when_playback_resumes() {
+    use dataset::commands::{ClockChange, ClockControl, Commands, Span, TimelineInput};
+    use dataset::{Facts, Hour, Registration};
+
+    app_shell::install();
+    let Registration::Chain(log) = catalogue::dataset("players.clock-changes").unwrap() else { panic!("expected the pause and speed table") };
+    let instance = log.descriptor.instance(log.descriptor.params([]).unwrap());
+    let spans = (0..=200).filter(|&hour| hour != 2 && hour != 180).map(|hour| {
+        let from_qpc = hour as u64 * 10;
+        Span { from_qpc, to_qpc: from_qpc + 10, hour, paused: false, speed: Some(2), complete: true }
+    }).collect();
+    let pause = ClockChange { qpc: 11, hour: 1, control: ClockControl::Pause, paused: true, speed: Some(2), complete: true, by: None };
+    let resume = ClockChange { qpc: 14, paused: false, ..pause.clone() };
+    let speed = ClockChange { hour: 200, qpc: 2001, control: ClockControl::Speed, speed: Some(3), ..resume.clone() };
+    let timeline = TimelineInput {
+        hours: (0, 200), load_from_qpc: None, session: 1, capture: 1, world: 1, frequency: 10, spans, actors: vec![],
+        unknown_hours: vec![], paused_unknown_hours: vec![], clock: vec![pause, resume, speed],
+    };
+    let restart = TimelineInput {
+        hours: (200, 200), session: 2, frequency: 2,
+        spans: vec![Span { hour: 200, from_qpc: 0, to_qpc: 10, paused: false, speed: Some(3), complete: true }],
+        clock: vec![ClockChange { hour: 200, qpc: 4, paused: true, ..timeline.clock[0].clone() }],
+        ..timeline.clone()
+    };
+    let facts = Facts { commands: Commands::new(true, vec![timeline, restart], vec![]).into(), ..Facts::default() };
+    let mut before = (log.open)(&instance, &facts);
+    for hour in 0..=100 {
+        before.step_into(&Hour::without_tables(hour, hour == 0));
+    }
+    before.finish_steps();
+    before.settle();
+    assert_eq!(before.shown().table.len(), 2);
+    let mut checkpoint = Vec::new();
+    assert!(before.export(&mut |key, bytes| checkpoint.push((key, bytes.to_vec()))));
+    let mut after = (log.open)(&instance, &facts);
+    after.import(&checkpoint).unwrap();
+    for hour in 101..=200 {
+        after.hour(&Hour::without_tables(hour, false));
+        after.settle();
+    }
+    let state = after.shown();
+    let keys: Vec<_> = state.table.rows().iter().map(|row| row.key.as_str()).collect();
+    assert_eq!(keys, ["2-4-pause", "1-2001-speed", "1-14-pause", "1-11-pause"]);
+    let time = state.table.column("time").unwrap();
+    let seconds = |row| state.table.cell(row, time).value().unwrap().measured().unwrap().trunc();
+    assert_eq!(seconds(1), 198, "the earlier session excludes both missing hours and the later session");
+    assert_eq!(seconds(0), 201, "the restart resumes after all 199 recorded seconds");
+    assert!(state.population.refused.as_ref().unwrap().as_str().contains("in some hours from"));
+    after.hour(&Hour::without_tables(0, true));
+    after.settle();
+    assert!(after.shown().table.is_empty());
+    assert!(after.shown().population.refused.is_none());
+}
+
+#[test]
 fn every_dataset_answers_and_answers_the_same_as_last_time() {
     let root = std::env::temp_dir().join(format!("battleplan-datasets-sweep-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

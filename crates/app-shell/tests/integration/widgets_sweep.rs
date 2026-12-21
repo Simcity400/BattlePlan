@@ -1450,6 +1450,72 @@ fn lend_lease_labels_completed_equipment_once_and_preserves_active_rates() {
 }
 
 #[test]
+fn naval_battles_rank_combined_ic_before_paging_and_keep_results_in_the_expanded_table() {
+    use dataset::log::{Birth, Entry};
+    use dataset::log_read::{Ask, Page};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::Cell;
+    use widget_core::{Ctx, Family, Fixed, Text, TextValue, Value};
+    use widget_table::{TableFamily, TableState};
+
+    app_shell::install();
+    let view = catalogue::view("naval-battles", "default").unwrap();
+    let program = view.program.log().unwrap();
+    let options = view.options([]).unwrap();
+    let sift = (program.sift)(&options, &views::Beside::NONE);
+    let columns = view.reads[0].dataset.columns;
+    let index = |key: &str| columns.iter().position(|column| column.key == key).unwrap();
+    let battle = |hour: i32, name: &str, attacker: Option<i32>, defender: Option<i32>| {
+        let mut cells = vec![Cell::Empty; columns.len()];
+        let amount = |ic: Option<i32>| Cell::Value(match ic {
+            Some(ic) => Value::known(Fixed::from(ic)),
+            None => Value::NotRecorded(dataset::rows::reason("IC unavailable")),
+        });
+        cells[index("date")] = Cell::Int(i64::from(hour));
+        cells[index("battle")] = Cell::Text(TextValue::Known(Text::new(name).unwrap()));
+        cells[index("attacker_ic")] = amount(attacker);
+        cells[index("defender_ic")] = amount(defender);
+        cells[index("result")] = Cell::Text(TextValue::Known(Text::new("Attacker Won").unwrap()));
+        Entry::Born(Birth { id: hour as u64, index: vec![], cells, children: vec![] })
+    };
+    let events = [
+        battle(1, "Oldest", Some(60), Some(60)),
+        battle(2, "West", Some(100), Some(0)),
+        battle(3, "East", Some(0), Some(100)),
+        battle(4, "Unknown", None, None),
+    ];
+    let page = Page {
+        hour: 0, ask: Ask { limit: 2, sift, ..Default::default() }, total: 0, bounded: false,
+        rows: vec![], gaps: vec![], light: None, cost: Default::default(),
+    };
+    let page = page.stepped(events.iter().enumerate().map(|(i, e)| (i as i32 + 1, std::slice::from_ref(e))), 4).unwrap();
+    assert_eq!(page.total, 4);
+    assert_eq!(page.rows.iter().map(|row| row.occurrence.id).collect::<Vec<_>>(), [1, 3]);
+    let model = (program.project)(&options, &page, &views::Beside::NONE, 4).unwrap();
+    let total = model.column("total_ic").unwrap();
+    let result = model.column("result").unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let layout = |width, expanded| {
+        let mut state = TableState::default();
+        TableFamily::expanded(&mut state, expanded);
+        TableFamily::layout(&model, None, &state, scene_marks::Rect::from_size(0.0, 0.0, width, 320.0), &cx, None)
+    };
+    let compact = layout(320.0, false);
+    assert!(compact.fit.cols.iter().any(|c| c.column == total));
+    assert!(compact.fit.cols.iter().all(|c| c.column != result));
+    let first = compact.order.lines[0].row as usize;
+    let widget_models::table::TableCell::Figure(figure) = model.rows().cell(first, total) else { panic!("expected a combined IC loss") };
+    assert_eq!(figure.value.measured(), Some(Fixed::from(120)));
+    let expanded = layout(1400.0, true);
+    for column in [total, result, model.column("ic_lost").unwrap()] {
+        assert!(expanded.fit.cols.iter().any(|c| c.column == column));
+    }
+}
+
+#[test]
 fn battle_hovers_keep_both_sides_and_only_show_distinct_times() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Ctx, Family, Fixed, Format, TipValue, Tone, Value};
@@ -1719,7 +1785,9 @@ fn expanded_clock_groups_the_readings_and_restores_the_custom_scale() {
     panel.set_body(Body::Picture);
     panel.rebuild(&cx, Fades::NONE);
     let compact = panel.layout().unwrap();
-    assert!(compact.head.playback.is_none());
+    let (track, share) = compact.head.playback.unwrap();
+    assert_eq!(share, 0.75);
+    assert!(track.y1 < compact.head.heroes[1].rect.y0);
     let playing = compact.hero_rect("playing").unwrap();
     panel.resize(full);
     panel.set_plate(Some(Plate::Whole));

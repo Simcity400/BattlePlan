@@ -8,8 +8,8 @@ use widget_models::table::{TableBuilder, TableModel, Who};
 
 use crate::clock_log::{CHANGE, CLOCK_CHANGES, DATE, PLAYER, SLOT, SPEED_UNRECORDED, TIME};
 
-pub const EMPTY: &str = "No Pause & Speed Changes In The Last Seven Days";
-pub const NO_PAUSES: &str = "No Pauses In The Last Seven Days";
+pub const EMPTY: &str = "No Pauses Or Speed Changes";
+pub const NO_PAUSES: &str = "No Pauses";
 const NOT_STORED: &str = "Not recorded";
 
 const READS: &[Read] = &[Read { dataset: &CLOCK_CHANGES, params: &[] }, views::series::HOLDERS];

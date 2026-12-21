@@ -793,10 +793,13 @@ fn head_layout(model: &CardModel, next: Option<&CardModel>, body: Rect, state: &
         let count = readings.len();
         let width = right - left;
         let mut primary = st.hero_figure_y + f32::midpoint(cx.ty(st.hero_font).line_height, 0.0) + st.hero_gap;
-        if state.expanded() && width > 0.0 && let Some(share) = playing_share(model) {
-            let track = Rect::from_size(left, primary, width, st.lead_bar_height);
+        if width > 0.0 && let Some(share) = playing_share(model) {
+            let y = if state.expanded() { primary } else { primary - f32::midpoint(st.hero_gap, st.lead_bar_height) };
+            let track = Rect::from_size(left, y, width, st.lead_bar_height);
             playback = Some((track, share));
-            primary = track.y1 + st.hero_gap;
+            if state.expanded() {
+                primary = track.y1 + st.hero_gap;
+            }
         }
         let font = if state.expanded() { st.lead_figure_font } else { cx.styles.table.figure_font };
         let minimum = readings.iter().map(|h| {

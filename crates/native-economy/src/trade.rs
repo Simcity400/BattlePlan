@@ -48,7 +48,7 @@ pub static TRADE: Descriptor = Descriptor {
 
 pub static TRADE_TOTALS: Descriptor = Descriptor {
     name: "economy.trade-totals",
-    version: 2,
+    version: 3,
     title: "Trade paid in IC over time",
     shape: Shape::Table,
     key: "from>to for every directed trade pair the branch has held: the exporter's and the importer's canonical slots",
@@ -64,7 +64,7 @@ pub static TRADE_TOTALS: Descriptor = Descriptor {
     cadence: Cadence::Hourly,
     content: true,
     params: &[],
-    missing: "The sums run from the branch's first hour, across loads; an hour economy.trade refuses, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why; a pair that stops trading keeps its total",
+    missing: "The sums run from the branch's first hour, across loads; an hour economy.trade refuses, a gap or hours missed at a load count nothing and leave every later total at least what was counted, naming why; a missing payment rate affects its resource and the pair total; a pair that stops trading keeps its total",
 };
 
 pub static TOTALS_DATASET: Dataset = Dataset {
@@ -73,7 +73,7 @@ pub static TOTALS_DATASET: Dataset = Dataset {
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
     series: false,
-    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Trade::new(facts)), crate::totals::Spec { measured: |key| key == COL_IC || key.starts_with(IC_PART), named: &[], descriptor: &TRADE_TOTALS, gap: recording_line::GAP }), facts, TOTALS_DATASET.inputs),
+    open: |_, facts| fold::lent(crate::totals::Totals::new(Box::new(Trade::new(facts)), crate::totals::Spec { measured: |key| key == COL_IC || key.starts_with(IC_PART), named: &[], descriptor: &TRADE_TOTALS, gap: recording_line::GAP }).independent_rates(), facts, TOTALS_DATASET.inputs),
 };
 
 const INPUTS: [Input; 7] = [
@@ -295,7 +295,7 @@ impl Trade {
     }
 
     fn update_outputs(&mut self, mods_in: &In<'_>, links_in: &In<'_>) -> bool {
-        if self.outputs_read && mods_in.quiet() && links_in.quiet() && !mods_in.whole && !links_in.whole && !mods_in.moved && !links_in.moved {
+        if self.outputs_read && self.outputs_refused.is_none() && mods_in.complete() && links_in.complete() && mods_in.quiet() && links_in.quiet() && !mods_in.moved && !links_in.moved {
             return false;
         }
         let was_read = self.outputs_read;
@@ -350,13 +350,16 @@ impl Trade {
             };
             self.outputs.insert(canonical, merged);
         }
-        self.outputs != earlier || self.outputs_refused != earlier_refused
+        raw_changed || self.outputs != earlier || self.outputs_refused != earlier_refused
     }
 
-    fn buyer_output(&self, slot: u32) -> Option<Output> {
+    fn buyer_output(&self, slot: u32, buyer: u32) -> Option<Output> {
+        if let Ok(speed) = &self.speed && speed.powered == speed.unpowered {
+            return Some(Ok(speed.powered));
+        }
         match &self.outputs_refused {
             Some(why) => Some(Err(Arc::clone(why))),
-            None => self.outputs.get(&slot).cloned(),
+            None => self.raw_outputs.get(&u128::from(buyer)).or_else(|| self.outputs.get(&slot)).cloned(),
         }
     }
 }
@@ -409,7 +412,7 @@ impl Fold for Trade {
                 continue;
             }
             dealt.insert(resource);
-            let output = self.buyer_output(buyer_slot);
+            let output = self.buyer_output(buyer_slot, field_of_key(key, 32));
             pairs.entry((seller_slot, buyer_slot)).or_default().entry(resource).or_insert(Amount::ZERO).add(deal, output.as_ref());
         }
 

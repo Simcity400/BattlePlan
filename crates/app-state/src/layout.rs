@@ -11,7 +11,7 @@ use crate::widget_defaults::{bound, Key};
 pub use crate::share::Share;
 
 const GRID_COLUMNS: u32 = 12;
-const DEFAULTS_VERSION: u32 = 3;
+const DEFAULTS_VERSION: u32 = 4;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -552,7 +552,7 @@ impl Catalogue {
             }
             let placements = &layout.placements;
             let unchanged = match (version, page.id.0.as_str()) {
-                (2, id) => matches_version_two(id, placements),
+                (2 | 3, id) => matches_saved_default(version, id, placements),
                 (1, "overview" | "country-overview") => two_column_overview(default, placements),
                 (0, "overview") => original_overview(self, placements),
                 (0, "country-overview") => false,
@@ -836,6 +836,10 @@ fn original_overview(catalogue: &Catalogue, placements: &[Placement]) -> bool {
         if kind == "navy-size" {
             original.options.insert("measure".into(), OptionValue::Choice("ships".into()));
         }
+        if kind == "naval-battles" {
+            original.options.remove("sort");
+            original.options.remove("reversed");
+        }
         *saved == original
     })
 }
@@ -870,25 +874,40 @@ fn two_column_overview(default: &DefaultPage, placements: &[Placement]) -> bool 
             _ => saved.view.view.as_str(),
         };
         default.placements.iter().find(|p| p.view.kind == kind && p.view.view == previous_view).is_some_and(|p| {
-            *saved == Placement { id: PlacementId(i as u32 + 1), cell, ..p.clone() }
+            let mut original = Placement { id: PlacementId(i as u32 + 1), cell, ..p.clone() };
+            if kind == "trade-flows" {
+                original.options.remove("top");
+            }
+            *saved == original
         })
     })
 }
 
-fn matches_version_two(id: &str, placements: &[Placement]) -> bool {
+fn matches_saved_default(version: u32, id: &str, placements: &[Placement]) -> bool {
     use sha2::{Digest, Sha256};
-    let expected = match id {
-        "overview" => "2d25de6e1397e1594d754f1ae1f48b963230a7ebf7758d2de25f0c7e758251cb",
-        "country-overview" => "711b4c9d61171946f67d3dd2d03c2ffb6d8e11e869ed65a6ea9f24ca34b0848f",
-        "politics" => "7d16b7f32f4d4c43f93f2836c15ef954cfa29a2003497c101eb96179e653faab",
-        "diplomacy" => "ac06cb2a3c39e7883768735c08cec3f1bdb75fcd7a116ab5d1e84608939e929f",
-        "economy" => "c225cbaba36b2660466099f36c004fae046547176a2b79b7fe48942d5cebbd0b",
-        "research" => "9c7292b960f728542a0e2c63b2a68dd3baeaf0904e6e60fb2dff2f45d6dc300e",
-        "army" => "606c09efed9593e04262d91d0aa7f20c5245914ae470e43252225e4f14e8c69f",
-        "air" => "9dd653f7189c32730db5b1134727b8cc52c84b2be3ef3a2ac474a1bb456f5844",
-        "navy" => "b066facf2f8ebb72baca1e77eb45d2159ab1cd867d69b0041039b2fd7c8c4ed8",
-        "occupation" => "3435a458d43261d9a0c1e687782526399396a48a527b444c6ff7e2288958e961",
-        "intelligence" => "7eaccf498f2eeb68aa9a8c211c20bc11c2e019574f6dbd012a77de7f95d50738",
+    let expected = match (version, id) {
+        (2, "overview") => "2d25de6e1397e1594d754f1ae1f48b963230a7ebf7758d2de25f0c7e758251cb",
+        (2, "country-overview") => "711b4c9d61171946f67d3dd2d03c2ffb6d8e11e869ed65a6ea9f24ca34b0848f",
+        (2, "politics") => "7d16b7f32f4d4c43f93f2836c15ef954cfa29a2003497c101eb96179e653faab",
+        (2, "diplomacy") => "ac06cb2a3c39e7883768735c08cec3f1bdb75fcd7a116ab5d1e84608939e929f",
+        (2, "economy") => "c225cbaba36b2660466099f36c004fae046547176a2b79b7fe48942d5cebbd0b",
+        (2, "research") => "9c7292b960f728542a0e2c63b2a68dd3baeaf0904e6e60fb2dff2f45d6dc300e",
+        (2, "army") => "606c09efed9593e04262d91d0aa7f20c5245914ae470e43252225e4f14e8c69f",
+        (2, "air") => "9dd653f7189c32730db5b1134727b8cc52c84b2be3ef3a2ac474a1bb456f5844",
+        (2, "navy") => "b066facf2f8ebb72baca1e77eb45d2159ab1cd867d69b0041039b2fd7c8c4ed8",
+        (2, "occupation") => "3435a458d43261d9a0c1e687782526399396a48a527b444c6ff7e2288958e961",
+        (2, "intelligence") => "7eaccf498f2eeb68aa9a8c211c20bc11c2e019574f6dbd012a77de7f95d50738",
+        (3, "overview") => "c1e4ed0860a3c4bf60c4c0539052e20f684595f1874b65a3e6c091ee7fc3803d",
+        (3, "country-overview") => "bdb1d5874ec9ba57f8556ed724df8844726bd0020fa9ae99fbae83dfa6b413fd",
+        (3, "politics") => "3acf5c36b9d4def79972054fb5470c2e08020ad201f61ce24f41e6d0b1b56eca",
+        (3, "diplomacy") => "b1d334bcc26f8b4be1edc6d5f6af8382ee2a6020ff65391c705c10ef72fbd997",
+        (3, "economy") => "6225c85e95a204615dcf8dbd90d88a79f97b8fd65c4a22b0dff6c2a63678fc72",
+        (3, "research") => "869805be4cd6d9f4cb942b97dcad0ae52b489d478b617063835d757beae2fdc0",
+        (3, "army") => "762859f102b90aae2bf4dcdeee0f1330c684f9e43a1ae947b9ad0aabe5cf246a",
+        (3, "air") => "6a3027b172825f9ce9eb740953d3e4de1f7fd41add9d01768c479cb715f1ace2",
+        (3, "navy") => "5f9d9938033ca7d6abfad17d85f3ac41ae1d13eed042171eb28acf1eec5016e7",
+        (3, "occupation") => "461c7794338ed5e575b4e1b8c9f7e8a30799bd92200d22a90980b32061f7aff0",
+        (3, "intelligence") => "3baa848a52513f1da8561833998045a6692001c18e69f1f2a9c650e5a783cab0",
         _ => return false,
     };
     let Ok(bytes) = serde_json::to_vec(placements) else { return false };

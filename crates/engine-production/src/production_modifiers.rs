@@ -307,9 +307,6 @@ pub fn demand(memory: &impl Memory, base: usize, state: usize) -> Result<Demand,
         let roster_at = at(status, cproduction_status::LINES)?;
         let roster = Array::read(memory, roster_at, 8)
             .ok_or("production modifier line roster unreadable or invalid")?;
-        if roster.count == 0 {
-            continue;
-        }
         add(&mut demand.countries, 1)?;
         add(&mut demand.requests, KEYS.len())?;
         add(&mut demand.lines, roster.count as usize)?;
@@ -406,9 +403,6 @@ fn capture_buffer(
         let status = cproduction_status::manager(memory, base, country)?;
         let roster = Array::read(memory, at(status, cproduction_status::LINES)?, 8)
             .ok_or("production modifier line roster unreadable or invalid")?;
-        if roster.count == 0 {
-            continue;
-        }
         if context.is_none() {
             *context = Some(match provided {
                 Some(read) => read?,

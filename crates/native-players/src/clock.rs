@@ -9,7 +9,7 @@ use widget_data::model::{Cell, CodecError, Column, Reader, RowKey, Writer};
 use widget_data::{Bound, Fixed, Format, Text, TextValue, Value};
 
 pub const OVERLAP_REASON: &str = "Overlapping recordings prevent a unique campaign clock total.";
-pub const INCOMPLETE_WARNING: &str = "Some time was not recorded, so totals count only the time recorded.";
+pub const INCOMPLETE_WARNING: &str = "Clock coverage is incomplete. Totals include only recorded intervals in the selected history.";
 pub const PAUSE_UNKNOWN_REASON: &str = "Whether the game was paused is not known for some of this time, so playing and paused totals are not known.";
 pub const NO_COMMANDS_REASON: &str = "Player commands were not recorded in this recording.";
 pub const SPEED_UNRECORDED_REASON: &str = "This history was recorded before the recorder kept game speed";
@@ -22,26 +22,26 @@ pub const PLAYING: ColumnSpec = ColumnSpec::new("playing", CellKind::Value, "Unp
 pub const PAUSED: ColumnSpec = ColumnSpec::new("paused", CellKind::Value, "Paused wall-clock time elapsed since this history's first hour").label("Paused").unit("Seconds");
 pub const PAUSES: ColumnSpec = ColumnSpec::new("pauses", CellKind::Value, "Times the game was paused since this history's first hour, by a player or by the game").label("Pauses");
 pub const SPEED_CHANGES: ColumnSpec = ColumnSpec::new("speed-changes", CellKind::Value, "Times the game speed changed since this history's first hour").label("Speed Changes");
-pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Whether every recorded hour of the stretch has continuous, classified campaign clock coverage").label("Coverage");
+pub const COVERAGE: ColumnSpec = ColumnSpec::new("coverage", CellKind::Text, "Whether every hour of the selected history has continuous, classified campaign clock coverage. Verified waits between games during a reload are excluded.").label("Coverage");
 
 pub static CLOCK: Descriptor = Descriptor {
     name: "players.clock",
-    version: 4,
+    version: 5,
     title: "Campaign clock",
     shape: Shape::Table,
-    key: "The stretch's first recorded hour; one row holding the running totals since that hour",
+    key: "The selected history's first recorded hour, with one row holding running totals across loads through the requested hour",
     columns: &[NAME, RECORDED, PLAYING, PAUSED, PAUSES, SPEED_CHANGES, COVERAGE],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "Withheld when commands were not recorded, when no clock interval has been seen in the stretch, or when overlapping sessions prevent a unique total; playing and paused are not recorded when any recorded interval has unknown pause state; gaps or unclassified spans mark coverage incomplete, never zero, and leave the pause and speed change counts partial; speed changes are not recorded for a stretch any part of which predates game speed in the recording",
+    missing: "Withheld when commands were not recorded, when no clock interval has been seen in this history, or when overlapping sessions prevent a unique total. Unknown pause states withhold playing and paused time. Gaps mark coverage incomplete and totals include only recorded intervals. Speed changes count only periods with recorded speed.",
 };
 
 pub static DATASET: Dataset = Dataset {
     descriptor: &CLOCK,
     inputs: &[],
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Hours).walked("The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it")),
-    seed: Seed::RunStart,
+    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours).walked("The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it")),
+    seed: Seed::BranchStart,
     series: false,
     open,
 };
@@ -60,7 +60,7 @@ struct TimelineRegion {
     complete: bool,
 }
 
-struct Stretch {
+pub(super) struct Stretch {
     first_hour: i32,
     key: RowKey,
     label: Text,
@@ -73,7 +73,7 @@ struct Stretch {
 }
 
 impl Stretch {
-    fn new(first_hour: i32) -> Self {
+    pub(super) fn new(first_hour: i32) -> Self {
         let label = match widget_data::date::game_date(first_hour) {
             Some(_) => widget_data::date::format_date_time(first_hour),
             None => format!("Hour {first_hour}"),
@@ -99,10 +99,10 @@ impl Stretch {
         }
     }
 
-    fn absorb_one(&mut self, hour: i32, reading: &ClockReading) {
+    pub(super) fn absorb_one(&mut self, hour: i32, reading: &ClockReading) -> bool {
         self.speedless |= !reading.controls;
         self.speedful |= reading.controls;
-        match self.regions.get_mut(&reading.timeline) {
+        let continuous = match self.regions.get_mut(&reading.timeline) {
             Some(region) => {
                 let continuous = reading.from_qpc == region.to_qpc
                     && i64::from(hour) <= i64::from(region.last_hour) + 1;
@@ -110,24 +110,48 @@ impl Stretch {
                 region.from_qpc = region.from_qpc.min(reading.from_qpc);
                 region.to_qpc = region.to_qpc.max(reading.to_qpc);
                 region.complete &= reading.complete && continuous;
+                continuous
             }
             None => {
+                let follows = self.regions.is_empty() || self.regions.values().any(|before| {
+                    before.session == reading.session && before.to_qpc == reading.coverage_from_qpc
+                        && before.last_hour.abs_diff(hour) <= 1
+                });
                 self.regions.insert(
                     reading.timeline,
                     TimelineRegion {
                         session: reading.session,
                         first_hour: hour,
                         last_hour: hour,
-                        from_qpc: reading.from_qpc,
+                        from_qpc: reading.coverage_from_qpc,
                         to_qpc: reading.to_qpc,
                         complete: reading.complete,
                     },
                 );
+                follows
             }
-        }
+        };
         let (recorded, playing) = self.clocks.entry(reading.frequency).or_insert((0, Some(0)));
         *recorded = recorded.saturating_add(reading.recorded_ticks);
         *playing = playing.zip(reading.playing_ticks).map(|(a, b)| a.saturating_add(b));
+        reading.complete && continuous
+    }
+
+    pub(super) fn time_at_change(&self, commands: &Commands, at: &ClockChangeHour<'_>) -> Cell {
+        if self.regions.get(&at.timeline).is_none_or(|region| region.last_hour != at.change.hour) {
+            return Cell::Value(Value::NotRecorded(reason(NO_CLOCK_YET_REASON)));
+        }
+        let complete = match self.check_continuity(at.change.hour) {
+            Ok(complete) => complete,
+            Err(why) => return Cell::Value(Value::NotRecorded(reason(why))),
+        };
+        let seconds = sum_seconds(self.clocks.iter().map(|(&frequency, &(recorded, _))| {
+            (frequency, recorded - commands.recorded_after_change(at, frequency))
+        }));
+        match seconds {
+            Ok(value) => figure(value, complete),
+            Err(why) => Cell::Value(Value::NotRecorded(reason(why))),
+        }
     }
 
     fn check_continuity(&self, at_hour: i32) -> Result<bool, &'static str> {
@@ -154,7 +178,7 @@ impl Stretch {
         let mut last_hour: Option<i32> = None;
         for region in &regions {
             while let Some(&Reverse((end, session))) = ends.peek() {
-                if end >= region.first_hour {
+                if end > region.first_hour {
                     break;
                 }
                 ends.pop();
@@ -180,7 +204,7 @@ impl Stretch {
     }
 }
 
-fn put_stretch(w: &mut Writer, stretch: &Stretch) {
+pub(super) fn put_stretch(w: &mut Writer, stretch: &Stretch) {
     w.i64(i64::from(stretch.first_hour));
     w.list(&stretch.regions.iter().collect::<Vec<_>>(), |w, (timeline, region)| {
         w.u64(u64::from(**timeline));
@@ -202,7 +226,7 @@ fn put_stretch(w: &mut Writer, stretch: &Stretch) {
     w.bool(stretch.speedful);
 }
 
-fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
+pub(super) fn take_stretch(r: &mut Reader<'_>) -> Result<Stretch, CodecError> {
     let hour = |r: &mut Reader<'_>| i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber);
     let mut stretch = Stretch::new(hour(r)?);
     stretch.regions = r
@@ -303,7 +327,7 @@ struct ClockFold {
 impl ClockFold {
     fn new(commands: Arc<Commands>) -> Self {
         let columns = vec![
-            Column::new(NAME.key, "Stretch"),
+            Column::new(NAME.key, "History Start"),
             Column::new(RECORDED.key, RECORDED.label).format(Format::ClockSeconds),
             Column::new(PLAYING.key, PLAYING.label).format(Format::ClockSeconds),
             Column::new(PAUSED.key, PAUSED.label).format(Format::ClockSeconds),
@@ -352,7 +376,9 @@ impl Fold for ClockFold {
             self.stretch = Some(Stretch::new(at.hour));
         }
         let stretch = self.stretch.as_mut().expect("stretch initialised");
-        self.commands.for_each_clock(at.hour, |reading| stretch.absorb_one(at.hour, &reading));
+        self.commands.for_each_clock(at.hour, |reading| {
+            stretch.absorb_one(at.hour, &reading);
+        });
         self.commands.for_each_clock_change(at.hour, |change| stretch.count_one(&change));
         self.pending_hour = Some(at.hour);
     }

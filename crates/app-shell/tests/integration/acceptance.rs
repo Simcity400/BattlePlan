@@ -3322,17 +3322,26 @@ fn a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next() {
     assert_eq!((overview.id.0.as_str(), overview.label.as_str()), ("overview", "Campaign Overview"));
     let views: Vec<_> = overview.placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
     assert_eq!(views, [
-        ("scoreboard", "default"), ("world-tension", "tension"), ("faction-strength", "lines"),
-        ("territory", "lines"), ("factories", "race"), ("army-size", "race"),
-        ("equipment-produced", "mix"), ("ships-produced", "mix"), ("trade-flows", "flow"),
-        ("air-force-size", "lines"), ("navy-size", "lines"), ("lend-lease-balance", "default"),
-        ("casualties", "butterfly"), ("air-kills-losses", "butterfly"), ("casualties-between", "matrix"),
-        ("peace-deals", "default"), ("territory-transfers", "default"), ("game-score", "lines"),
-        ("campaign-clock", "default"), ("clock-changes", "default"), ("eapm", "players"),
+        ("scoreboard", "default"), ("factories", "race"), ("campaign-clock", "default"), ("clock-changes", "default"),
+        ("equipment-produced", "mix"), ("trade-flows", "flow"), ("ships-produced", "mix"),
+        ("army-size", "race"), ("air-force-size", "lines"), ("navy-size", "lines"),
+        ("casualties", "butterfly"), ("air-kills-losses", "butterfly"), ("naval-battles", "default"),
+        ("territory", "lines"), ("casualties-between", "matrix"), ("game-score", "lines"),
+        ("peace-deals", "default"), ("territory-transfers", "default"), ("lend-lease-balance", "default"),
+        ("eapm", "players"), ("world-tension", "tension"), ("faction-strength", "lines"),
     ]);
-    use app_state::layout::{OptionValue, PlacementId, TimeMode};
+    use app_state::layout::{Cell, OptionValue, PlacementId, Share, TimeMode};
     let placements = catalogue.defaults(&overview.id);
     let by_kind = |kind: &str| placements.iter().find(|p| p.view.kind == kind).unwrap();
+    let clock = by_kind("campaign-clock");
+    let changes = by_kind("clock-changes");
+    assert_eq!(clock.cell, Cell { x: Share::new(2, 3), y: 0, w: Share::new(1, 3), h: 5 });
+    assert_eq!(changes.cell, Cell { y: clock.cell.h, h: 7, ..clock.cell });
+    assert_eq!((clock.time, changes.time), (TimeMode::Follow, TimeMode::Follow));
+    assert_eq!(by_kind("naval-battles").options["country"], OptionValue::NoCountry);
+    for (column, kind) in ["scoreboard", "factories"].into_iter().enumerate() {
+        assert_eq!(by_kind(kind).cell, Cell { x: Share::new(column as u32, 3), y: 0, w: clock.cell.w, h: clock.cell.h + changes.cell.h });
+    }
     let choice = |kind: &str, name: &str, expected: &str| {
         assert_eq!(by_kind(kind).options[name], OptionValue::Choice(expected.to_owned()), "{kind} {name}");
     };
@@ -3348,6 +3357,7 @@ fn a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next() {
     }
     let trade = by_kind("trade-flows");
     assert_eq!(trade.time, TimeMode::Campaign);
+    assert_eq!(trade.options["top"], OptionValue::Count(Some(5)));
     let separate = catalogue.placement(&trade.view, PlacementId(1), None).unwrap();
     assert_eq!(separate.time, TimeMode::Follow);
     assert_eq!(separate.options["measure"], OptionValue::Choice("units".into()), "the overview only configures its own copy");
@@ -3363,16 +3373,19 @@ fn a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next() {
         let defaults = catalogue.defaults(&page.id);
         let mut kinds = std::collections::BTreeSet::new();
         assert!(!defaults.is_empty(), "{} has no defaults", page.label);
-        assert_eq!(defaults.len() % 3, 0, "{} has an incomplete row", page.label);
         assert_eq!(defaults, page.placements, "{} changed during layout", page.label);
-        for row in defaults.chunks(3) {
+        for tile in &defaults {
+            assert!(kinds.insert(&tile.view.kind), "{} appears twice on {}", tile.view.kind, page.label);
+            missing.remove(tile.view.kind.as_str());
+            assert_eq!(catalogue.unavailable(tile), None, "{} on {}", tile.view.kind, page.label);
+        }
+        let rows = if page.id == overview.id { &defaults[4..] } else { &defaults[..] };
+        assert_eq!(rows.len() % 3, 0, "{} has an incomplete row", page.label);
+        for row in rows.chunks(3) {
             for (column, tile) in row.iter().enumerate() {
-                assert!(kinds.insert(&tile.view.kind), "{} appears twice on {}", tile.view.kind, page.label);
-                missing.remove(tile.view.kind.as_str());
-                assert_eq!(tile.cell.x, app_state::layout::Share::new(column as u32, 3));
-                assert_eq!(tile.cell.w, app_state::layout::Share::new(1, 3));
+                assert_eq!(tile.cell.x, Share::new(column as u32, 3));
+                assert_eq!(tile.cell.w, Share::new(1, 3));
                 assert_eq!((tile.cell.y, tile.cell.h), (row[0].cell.y, row[0].cell.h));
-                assert_eq!(catalogue.unavailable(tile), None, "{} on {}", tile.view.kind, page.label);
             }
         }
     }
@@ -3400,13 +3413,13 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
     let country = &catalogue.pages[1];
     let views: Vec<_> = country.placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
     assert_eq!(views, [
-        ("equipment-produced", "country"), ("ships-produced", "country"), ("equipment-stockpile", "bars"),
-        ("military-factory-spending", "ring"), ("construction-spending", "ring"), ("dockyard-spending", "ring"),
-        ("factories", "sources"), ("resource-balance", "time"), ("fuel-branches", "time"),
-        ("army-losses-by-month", "equipment"), ("equipment-losses", "ring"), ("bombing-damage-breakdown", "ring"),
-        ("casualties-between", "opponents"), ("research", "default"), ("doctrine-mastery", "default"),
-        ("national-focus", "default"), ("event-choices", "default"), ("political-power-spending-breakdown", "ring"),
-        ("ruling-party", "default"), ("idea-timeline", "default"), ("spirit-history", "default"),
+        ("equipment-produced", "country"), ("military-factory-spending", "ring"), ("equipment-stockpile", "bars"),
+        ("factories", "sources"), ("construction-spending", "ring"), ("resource-balance", "time"),
+        ("ships-produced", "country"), ("dockyard-spending", "ring"), ("fuel-branches", "time"),
+        ("army-losses-by-month", "equipment"), ("equipment-losses", "ring"), ("casualties-between", "opponents"),
+        ("national-focus", "default"), ("political-power-spending-breakdown", "ring"), ("ruling-party", "default"),
+        ("research", "default"), ("doctrine-mastery", "default"), ("idea-timeline", "default"),
+        ("event-choices", "default"), ("spirit-history", "default"), ("bombing-damage-breakdown", "ring"),
     ]);
     for ring in country.placements.iter().filter(|p| p.view.view == "ring") {
         assert_eq!(ring.options["showLegend"], OptionValue::Toggle(true));
@@ -3479,28 +3492,57 @@ fn an_existing_profile_keeps_its_campaign_edits_and_can_remove_country_overview(
 
 #[test]
 fn upgrading_the_three_column_layout_replaces_only_unedited_defaults() {
+    use app_state::layout::{Cell, Placement, PlacementId, Share};
     app_shell::install();
     let defaults = app_shell::catalogue::build().document();
+    let previous_order = [
+        "scoreboard", "world-tension", "faction-strength",
+        "territory", "factories", "army-size",
+        "equipment-produced", "ships-produced", "trade-flows",
+        "air-force-size", "navy-size", "lend-lease-balance",
+        "casualties", "air-kills-losses", "casualties-between",
+        "peace-deals", "territory-transfers", "game-score",
+        "campaign-clock", "clock-changes", "eapm",
+    ];
     let mut previous = defaults.clone();
     let tiles = &mut previous.pages[0].layout_mut().placements;
-    tiles.truncate(18);
-    tiles[17] = place_view("eapm", "players", 18, tiles[17].cell);
+    tiles.clear();
+    let mut y = 0;
+    for (row, h) in previous_order.chunks(3).zip([11, 11, 11, 11, 13, 11, 11]) {
+        for (column, &kind) in row.iter().enumerate() {
+            let widget = defaults.pages[0].layout().placements.iter().find(|p| p.view.kind == kind).unwrap();
+            let cell = Cell { x: Share::new(column as u32, 3), y, w: Share::new(1, 3), h };
+            let mut previous = Placement { id: PlacementId(tiles.len() as u32 + 1), cell, ..widget.clone() };
+            if kind == "trade-flows" {
+                previous.options.remove("top");
+            }
+            tiles.push(previous);
+        }
+        y += h;
+    }
     previous.pages[1].layout_mut().placements.clear();
-    let mut document = serde_json::to_value(previous).unwrap();
-    document["defaults_version"] = json!(2);
-    let mut previous: app_state::layout::PagesDocument = serde_json::from_value(document).unwrap();
     let run = Run::new("three-column-upgrade");
     let recording = run.recording("campaign");
-    for edited in [false, true] {
-        if edited {
-            previous.pages[0].layout_mut().placements[0].zoom = 125;
+    for version in [2, 3] {
+        let mut document = serde_json::to_value(&previous).unwrap();
+        document["defaults_version"] = json!(version);
+        let mut profile: app_state::layout::PagesDocument = serde_json::from_value(document).unwrap();
+        if version == 2 {
+            let tiles = &mut profile.pages[0].layout_mut().placements;
+            tiles.truncate(18);
+            tiles[17] = place_view("eapm", "players", 18, tiles[17].cell);
         }
-        pages_file(&run, &previous);
-        run.play(script([opened(&recording), vec![json!({ "press": "Politics" }), frames(2), json!("settle")]]), &[]);
-        let saved = written_pages(&run);
-        let expected = if edited { &previous.pages[0] } else { &defaults.pages[0] };
-        assert_eq!(saved["pages"][0], serde_json::to_value(expected).unwrap(), "a zoom change counts as a custom layout");
-        assert_eq!(saved["pages"][1], serde_json::to_value(&previous.pages[1]).unwrap(), "an intentionally cleared page stays empty");
+        for edited in [false, true] {
+            if edited {
+                profile.pages[0].layout_mut().placements[0].zoom = 125;
+            }
+            pages_file(&run, &profile);
+            run.play(script([opened(&recording), vec![json!({ "press": "Politics" }), frames(2), json!("settle")]]), &[]);
+            let saved = written_pages(&run);
+            let expected = if edited { &profile.pages[0] } else { &defaults.pages[0] };
+            assert_eq!(saved["pages"][0], serde_json::to_value(expected).unwrap(), "a zoom change counts as a custom layout in version {version}");
+            assert_eq!(saved["pages"][1], serde_json::to_value(&profile.pages[1]).unwrap(), "an intentionally cleared page stays empty");
+        }
     }
 }
 

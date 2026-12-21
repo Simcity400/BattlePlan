@@ -158,6 +158,9 @@ impl Counts {
 
 pub struct Timeline {
     pub hours: (i32, i32),
+    pub load_from_qpc: Option<u64>,
+    pub(super) first_packet_from: Option<u64>,
+    pub(super) last_packet_to: Option<u64>,
     pub session: u64,
     pub capture: u64,
     pub world: u64,

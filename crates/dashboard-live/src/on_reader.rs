@@ -459,7 +459,13 @@ impl OnReader {
             return Err(refused(UNREADABLE, format!("{instance} was asked at hour {hour}, outside every stretch of its line")));
         };
         self.reached(hour)?;
-        match self.walks.state_until(dataset, instance, &self.facts, (stretch.first, stretch.last), hour, || asked.load() != generation) {
+        let range = if dataset.seed == dataset::Seed::BranchStart {
+            let span = self.span().expect("the requested hour belongs to this line");
+            (span.first(), span.last())
+        } else {
+            (stretch.first, stretch.last)
+        };
+        match self.walks.state_until(dataset, instance, &self.facts, range, hour, || asked.load() != generation) {
             Ok(Some(state)) => Ok((state, crate::live::Standing::Complete)),
             Ok(None) => Err(Refusal::Cancelled),
             Err(why) => Err(refused(UNREADABLE, why)),

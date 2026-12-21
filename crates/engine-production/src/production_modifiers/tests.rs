@@ -211,6 +211,18 @@ fn acquire(
     (result, sample)
 }
 #[test]
+fn civilian_output_is_captured_without_production_lines() {
+    let fixture = Fixture::new(2, false);
+    let needed = demand(&fixture, fixture.world.module, fixture.world.game_state()).unwrap();
+    assert_eq!((needed.countries, needed.lines, needed.requests), (2, 0, 2 * KEYS.len()));
+    let (result, sample) = acquire(&fixture, 2, 0);
+    assert_eq!(result, Ok(()));
+    assert_eq!(sample.countries.len(), 2);
+    assert_eq!(sample.requests.len(), needed.requests);
+    assert!(sample.lines.is_empty());
+}
+
+#[test]
 fn reader_acquires_authenticated_countries_and_their_ordered_retained_inputs() {
     let mut fixture = Fixture::new(2, true);
     fixture.fault = Some(fixture.bonuses + 8 * 16);

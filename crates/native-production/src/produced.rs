@@ -71,7 +71,7 @@ pub const AMOUNT: ColumnSpec = ColumnSpec::new(
 
 pub static PRODUCED: Descriptor = Descriptor {
     name: "production.produced",
-    version: 8,
+    version: 9,
     title: "Equipment produced by country",
     shape: Shape::Series,
     key: "(slot << 32) | equipment type: the slot holding the country's id (matching #slot in world.holders and world.countries) and the recorded token of the equipment type's name, or 4294967295 for every type together, or bit 31 with the high word of a design's recorded variant handle (whose low word is the game's equipment reference type) for that design alone, counted from ProductionTotals and RocketProductionOutput as ProducedValues counts its type; counting factory IC, 4294967292 for every type military factories build and 4294967293 for every type dockyards build, each the sum of those types' amounts, at least that when a produced type's factories are not known; a country whose id no slot holds is not shown",
@@ -95,7 +95,7 @@ const FIELDS: [&str; 10] = [
     "as_of",
 ];
 
-const INPUTS: [Input; 8] = [
+const INPUTS: [Input; 9] = [
     HOLDER_TABLES[0],
     HOLDER_TABLES[1],
     Input { table: TableId::ProducedValues, columns: &FIELDS, keyed: false },
@@ -104,8 +104,10 @@ const INPUTS: [Input; 8] = [
     designs::INPUTS[1],
     designs::INPUTS[2],
     designs::INPUTS[3],
+    fold::LINKS,
 ];
 const DESIGN_TABLES: usize = 4;
+const LINKS_AT: usize = DESIGN_TABLES + designs::INPUTS.len();
 
 pub static DATASET: StreamDataset = StreamDataset {
     descriptor: &PRODUCED,
@@ -341,6 +343,7 @@ pub struct Produced {
     factories: BTreeMap<u32, Option<Factory>>,
     out: SeriesOut,
     holding: Holding,
+    aliases: fold::CountryAliases,
     value_col: usize,
     reason_col: usize,
     since_col: usize,
@@ -381,6 +384,7 @@ impl Produced {
             factories: BTreeMap::new(),
             out: SeriesOut::new(ABSENT),
             holding: Holding::default(),
+            aliases: fold::CountryAliases::default(),
             value_col: fold::column(TableId::ProducedValues, value),
             reason_col: fold::column(TableId::ProducedValues, reason),
             since_col: fold::column(TableId::ProducedValues, "since"),
@@ -472,15 +476,15 @@ impl Produced {
     }
 
     fn tokens_of(&self, slot: u32) -> BTreeSet<u32> {
-        self.holding
-            .ids_of_slot(slot)
+        self.aliases
+            .ids_of_slot(&self.holding, slot)
             .flat_map(|id| self.readings.range((id, 0)..=(id, u32::MAX)).map(|(&(_, token), _)| token).chain(self.bank.banked_range((id, 0)..=(id, u32::MAX)).map(|(&(_, token), _)| token)))
             .collect()
     }
 
     fn held(&self, slot: u32, token: u32) -> Point {
         let mut sum: Option<i128> = None;
-        for id in self.holding.ids_of_slot(slot) {
+        for id in self.aliases.ids_of_slot(&self.holding, slot) {
             if let Some(&[before, unknown]) = self.bank.banked(&(id, token)) {
                 if unknown > 0 {
                     return Point::Held(Reading::Missing(Arc::from(BANKED_UNKNOWN)));
@@ -538,7 +542,7 @@ impl Produced {
 
     fn rekey(&mut self, slots: &BTreeSet<u32>, hour: i32) {
         for &slot in slots {
-            let mut ids: Vec<u32> = self.holding.ids_of_slot(slot).collect();
+            let mut ids: Vec<u32> = self.aliases.ids_of_slot(&self.holding, slot).collect();
             ids.sort_unstable();
             if !self.holding.held(slot) {
                 if let Some((was_from, _)) = self.holders.remove(&slot) {
@@ -700,7 +704,8 @@ impl Stream for Produced {
             self.settle();
             return;
         }
-        let listing = self.out.lit() || rows.whole;
+        let aliases_changed = self.aliases.update(&self.holding, &at.input(LINKS_AT));
+        let listing = self.out.lit() || rows.whole || aliases_changed;
         let mut touched_parts: BTreeSet<(u32, u32)> = BTreeSet::new();
         self.bank.fresh();
         if listing {
@@ -749,7 +754,7 @@ impl Stream for Produced {
         }
         let mut current: BTreeMap<u64, Point> = BTreeMap::new();
         if listing {
-            let changed: BTreeSet<u32> = self.readings.keys().chain(self.bank.banked_keys()).flat_map(|&(id, _)| self.holding.slots_of_id(id)).filter(|&slot| self.holding.held(slot)).collect();
+            let changed: BTreeSet<u32> = self.readings.keys().chain(self.bank.banked_keys()).flat_map(|&(id, _)| self.aliases.slots_of_id(&self.holding, id)).filter(|&slot| self.holding.held(slot)).collect();
             for &slot in &changed {
                 let tokens: BTreeSet<u32> = self.tokens_of(slot).into_iter().chain(self.out.keys_range(key_of(slot, 0)..=key_of(slot, u32::MAX)).map(|key| key as u32)).collect();
                 for token in tokens.into_iter().filter(|&token| !is_total(token)) {
@@ -781,7 +786,7 @@ impl Stream for Produced {
             }
             let mut factory_slots: BTreeSet<u32> = BTreeSet::new();
             for (id, token) in touched_parts {
-                for slot in self.holding.slots_of_id(id) {
+                for slot in self.aliases.slots_of_id(&self.holding, id) {
                     if rekeyed.contains(&slot) {
                         continue;
                     }
