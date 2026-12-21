@@ -509,13 +509,13 @@ impl Chrome {
             self.model = Some(model);
             return;
         }
-        let mut laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
+        let mut laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit, shown.text, &self.frame.scroll, rule);
         if current != self.frame.current_page {
             self.frame.current_page = current;
             if let Some(at) = current
                 && crate::frame::input::reveal_page(&mut self.frame, &laid, &self.kit.c, at)
             {
-                laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit.tokens, &self.kit.c, shown.text, &self.frame.scroll, rule);
+                laid = crate::frame::lay_out(&model, (screen.width(), screen.height()), &self.kit, shown.text, &self.frame.scroll, rule);
             }
         }
         self.frame.laid = Some(Arc::new(laid));

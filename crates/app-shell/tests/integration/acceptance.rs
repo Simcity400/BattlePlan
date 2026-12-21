@@ -193,6 +193,8 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
     assert_eq!(end["app"]["page"]["id"], fixture::PAGE);
     assert_eq!(widgets.len(), placements.len(), "every placement on the shown page is drawn");
     assert_eq!(widgets.len(), fixture::VIEWS.len());
+    let map = pixel_bounds(&end, find(&end, app_shell::chrome::CAMPAIGN_MAP).unwrap());
+    assert_eq!(map[1].round(), widgets[0]["rect"][1].as_f64().unwrap(), "Campaign Map starts at the top of the first widget");
     for widget in widgets {
         assert!(widget["body"].is_string(), "every widget names its body: {widget:#}");
         assert!(widget["faults"].is_null(), "no widget has scene faults: {widget:#}");
@@ -3972,6 +3974,7 @@ fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
     let text = scene_text::TextSystem::bundled_only();
     let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
+    let kit = app_shell::components::Kit::new(&tokens, &styles, false);
     let sidebar = f32::from(app_state::settings::Settings::default().sidebar.width);
     let tools = frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, false)), overlays: false, export: true, muted: Some(false), pane_cut: None };
     let list = tools.list();
@@ -3991,7 +3994,7 @@ fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
         },
     };
     for width in [1000.0, 1200.0, 1700.0] {
-        let layout = frame::lay_out(&model, (width, 850.0), &tokens, &styles.chrome, &text, &frame::Scroll::default(), false);
+        let layout = frame::lay_out(&model, (width, 850.0), &kit, &text, &frame::Scroll::default(), false);
         let play = layout.rect_of(Ctl::Play).unwrap();
         let speed = layout.rect_of(Ctl::Speed).unwrap();
         assert!((play.x0.midpoint(speed.x1) - sidebar.midpoint(width)).abs() <= 0.5, "{width}: {play:?} {speed:?}");

@@ -4,6 +4,7 @@ use taffy::prelude::*;
 use widget_core::art::Art;
 use widget_core::icons::Icon;
 
+use crate::components::Kit;
 use super::{Ctl, Enter, Float, Lead, LibLine, Model, Scroll, Tool};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -238,6 +239,7 @@ fn grow() -> Style {
 struct Builder<'a> {
     tokens: &'a Tokens,
     c: &'a ChromeStyle,
+    widget_header_height: f32,
     text: &'a dyn TextMeasure,
     squeezed: bool,
 }
@@ -472,10 +474,10 @@ impl Builder<'_> {
         )
     }
 
-    fn side_rule(&self) -> El {
+    fn side_rule(&self, above: f32) -> El {
         let c = self.c;
         el(
-            Style { size: tall(self.hairline()), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, c.side_sep_margin_y, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
+            Style { size: tall(self.hairline()), margin: edge(c.side_sep_margin_x, c.side_sep_margin_x, above, c.side_sep_margin_y), flex_shrink: 0.0, ..Default::default() },
             Kind::Rule,
             vec![],
         )
@@ -489,17 +491,23 @@ impl Builder<'_> {
             vec![el(centred(c.side_brand_tile_size, c.side_brand_tile_size), Kind::Brand(brand), vec![]), self.text(crate::chrome::app_name(), c.side_brand_font, Ink::Text)],
         );
         let mut kids = vec![brand];
-        if let Some(chip) = side.campaign.as_ref().filter(|_| !side.archive) {
-            let mut campaign = self.campaign_head(chip, side.width);
-            campaign.style.margin = edge(0.0, 0.0, c.side_head_gap, c.side_head_gap);
-            kids.push(campaign);
+        if let Some(chip) = side.campaign.as_ref().filter(|_| !side.archive || !self.squeezed) {
+            // Start navigation at the first widget, even when the archive opens.
+            let header = Style {
+                min_size: Size { width: auto(), height: length(c.line_height + self.hairline() + self.tokens.grid.gap) },
+                padding: pad(0.0, 0.0, 0.0, c.side_head_gap),
+                justify_content: JustifyContent::CENTER,
+                ..column(0.0)
+            };
+            kids.push(el(header, Kind::Box, vec![self.campaign_head(chip, side.width)]));
         }
+        let mut map = self.nav(Ctl::Map, &side.icons.map, crate::chrome::CAMPAIGN_MAP, side.map_current, true);
+        map.style.size = tall((self.widget_header_height - self.hairline()).max(c.nav_parent_height));
+        kids.push(map);
+        kids.push(self.side_rule(0.0));
+
         let mut pages_content = 0.0;
-        let mut nav = vec![
-            self.nav(Ctl::Map, &side.icons.map, crate::chrome::CAMPAIGN_MAP, side.map_current, true),
-            self.side_rule(),
-            self.section(Ctl::Analytics, &side.icons.analytics, crate::chrome::ANALYTICS, side.analytics_open, Ctl::AddPage),
-        ];
+        let mut nav = vec![self.section(Ctl::Analytics, &side.icons.analytics, crate::chrome::ANALYTICS, side.analytics_open, Ctl::AddPage)];
         if side.analytics_open && !side.pages.is_empty() {
             pages_content = side.pages.len() as f32 * (c.nav_child_height + c.side_nav_gap) - c.side_nav_gap + c.nav_children_pad_top + c.nav_children_pad_bottom;
             nav.push(el(
@@ -509,7 +517,7 @@ impl Builder<'_> {
             ));
         }
         let pages_min = if pages_content > 0.0 && !self.squeezed { c.nav_child_height.min(pages_content) } else { 0.0 };
-        let nav_min = c.nav_parent_height + c.nav_parent_height + self.hairline() + c.side_sep_margin_y + c.side_sep_margin_y + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
+        let nav_min = c.nav_parent_height + (nav.len() - 1) as f32 * c.side_nav_gap + pages_min;
         kids.push(el(Style { flex_shrink: 1.0, min_size: Size { width: auto(), height: length(nav_min) }, ..column(c.side_nav_gap) }, Kind::Box, nav));
         kids.push(el(Style { flex_grow: 1.0, ..Default::default() }, Kind::Box, vec![]));
         let mut library = vec![self.section(Ctl::Archive, &side.icons.library, crate::chrome::LIBRARY, side.archive, Ctl::AddRecording)];
@@ -526,7 +534,7 @@ impl Builder<'_> {
         let list_min = if self.squeezed { 0.0 } else { (c.lib_kept_rows_count as f32 * (c.lib_row_height + c.lib_list_gap) - c.lib_list_gap).min(library_content) };
         library.push(el(Style { flex_basis: length(library_content), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(list_min) }, ..Default::default() }, Kind::Region(Region::Library), vec![]));
         kids.push(el(Style { padding: pad(0.0, 0.0, c.lib_pad_top, 0.0), flex_shrink: 1.0, min_size: Size { width: auto(), height: length(library_min + list_min) }, ..column(c.lib_list_gap) }, Kind::Box, library));
-        kids.push(self.side_rule());
+        kids.push(self.side_rule(c.side_sep_margin_y));
         let mut settings = self.nav(Ctl::Settings, &crate::icon_style::Drawn::Glyph(Icon::Settings, None), crate::chrome::SETTINGS, side.settings_current, true);
         settings.style.flex_grow = 1.0;
         settings.style.flex_shrink = 1.0;
@@ -870,12 +878,13 @@ fn words_move_play(b: &Builder<'_>, model: &Model, size: (f32, f32), items: &[Pl
     play_at(items, b.c.bar_left_gap) != play_at(&shell(b, &alone, size, Fold::default()).0, b.c.bar_left_gap)
 }
 
-pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
+pub fn lay_out(model: &Model, size: (f32, f32), kit: &Kit, text: &dyn TextMeasure, scroll: &Scroll, analytics_rule: bool) -> Laid {
     if model.full_screen {
         let whole = Rect::new(0.0, 0.0, size.0, size.1);
         return Laid { size, bar: Rect::new(0.0, 0.0, size.0, 0.0), main: whole, ..Laid::default() };
     }
-    let mut b = Builder { tokens, c, text, squeezed: false };
+    let c = &kit.c;
+    let mut b = Builder { tokens: &kit.tokens, c, widget_header_height: kit.bar, text, squeezed: false };
     let docked = model.side.as_ref().filter(|side| side.float == Float::Docked && docked_width(side) >= 1.0);
     let (mut items, mut contents) = shell(&b, model, size, Fold::default());
     if docked.is_some() && settings_below(&items, 0, size.1) {
@@ -980,7 +989,7 @@ pub fn lay_out(model: &Model, size: (f32, f32), tokens: &Tokens, c: &ChromeStyle
         let mut old = model.clone();
         old.bar.page_actions = was;
         old.bar.actions_was = None;
-        let old_items = lay_out(&old, size, tokens, c, text, scroll, analytics_rule).items;
+        let old_items = lay_out(&old, size, kit, text, scroll, analytics_rule).items;
         laid.leaving = region(&old_items, 0, Region::Actions).map(|root| subtree(&old_items, root)).unwrap_or_default();
     }
     laid.items = items;
