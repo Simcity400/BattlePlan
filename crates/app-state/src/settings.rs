@@ -699,7 +699,7 @@ impl Default for Settings {
             sidebar: Sidebar { shown: true, width: 232, library_open: true },
             folders: Folders::default(),
             review_folders: false,
-            map: MapSettings { vsync: true, interface_scale: 100, map_scale: Some(100), frame_limit: None, fog: true, diagnostics: false, muted: map_muted(), choices: crate::map_settings::MapChoices::default(), overlay: None },
+            map: MapSettings { vsync: true, interface_scale: DEFAULT_INTERFACE_SCALE, map_scale: Some(UNSCALED), frame_limit: None, fog: true, diagnostics: false, muted: map_muted(), choices: crate::map_settings::MapChoices::default(), overlay: None },
             channel: Channel::Stable,
             export_backend: ExportBackend::Auto,
             catalogue: CatalogueView::default(),
@@ -715,6 +715,7 @@ pub type Range = std::ops::RangeInclusive<f32>;
 pub const TEXT_SIZE: Range = 12.0..=20.0;
 pub const INTERFACE_SCALE: Range = 50.0..=300.0;
 pub const UNSCALED: u16 = 100;
+pub const DEFAULT_INTERFACE_SCALE: u16 = 90;
 pub const INTERFACE_SCALES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 pub type Room = [u32; 2];
 

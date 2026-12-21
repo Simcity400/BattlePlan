@@ -153,6 +153,11 @@ fn collapse_name(model: &Model, laid: &Laid) -> &'static str {
     }
 }
 
+fn page_description(page: &super::PageRow) -> String {
+    let count = if page.count == 1 { "1 widget".to_owned() } else { format!("{} widgets", page.count) };
+    if page.unsaved { format!("{count}, {}", crate::chrome::PAGE_NOT_SAVED) } else { count }
+}
+
 fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame) -> Named {
     let side = model.side.as_ref();
     let bar = &model.bar;
@@ -170,7 +175,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
         Ctl::Page(at) => match side.and_then(|side| side.pages.get(at)) {
             Some(page) => Named::button(page.label.clone()).with(|n| {
                 n.selected = Some(page.current);
-                n.description = Some(if page.unsaved { format!("{} widgets, {}", page.count, crate::chrome::PAGE_NOT_SAVED) } else { format!("{} widgets", page.count) });
+                n.description = Some(page_description(page));
             }),
             None => Named::button(String::new()),
         },
@@ -647,6 +652,10 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         let flying = model.bar.aircraft.as_ref().is_some_and(|chip| chip.open);
         let opened = (ctl == Ctl::More && laid.aircraft_folded && flying) || (ctl == Ctl::Aircraft && flying);
         let tip = match ctl {
+            Ctl::Page(at) if response.hovered() => model.side.as_ref().and_then(|side| side.pages.get(at)).filter(|page| !page.renaming).map(|page| {
+                let description = page_description(page);
+                if shows_label(&ctx, kit, &laid, ctl, &page.label) { description } else { format!("{} · {description}", page.label) }
+            }),
             Ctl::Country => model.bar.country.as_ref().filter(|chip| !chip.open).map(|chip| match &chip.note {
                 Some(note) => format!("{} · {note}", chip.spoken),
                 None => chip.spoken.clone(),
@@ -673,7 +682,10 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         }
         .filter(|tip| !(opened || response.hovered() && shows_label(&ctx, kit, &laid, ctl, tip)));
         let response = match tip {
-            Some(tip) if !tip.is_empty() => kit_ui::on_hover_tooltip(response, kit, &tip, true),
+            Some(tip) if !tip.is_empty() => {
+                let side = laid.side.filter(|_| matches!(ctl, Ctl::Page(_) | Ctl::AddPage | Ctl::AddRecording | Ctl::Recorder));
+                kit_ui::on_hover_tooltip_in(response, kit, &tip, true, side.map(egui_rect))
+            }
             _ => response,
         };
         if matches!(ctl, Ctl::Close(_) | Ctl::Pin(_) | Ctl::Upgrade(_)) && response.hovered() {
@@ -1465,7 +1477,7 @@ fn page(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &
             app(acts, AppEvent::Pages(PagesEvent::MovePage(page.id.clone(), Shift::To(to))));
         } else if to != at {
             let y = region.y0 + kit.c.nav_children_pad_top + gap as f32 * step - offset - super::half(kit.c.side_nav_gap);
-            ui.painter().hline(egui::Rangef::new(region.x0 + kit.c.nav_child_indent, region.x1), y, egui::Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)));
+            ui.painter().hline(egui::Rangef::new(region.x0, region.x1), y, egui::Stroke::new(kit.c.focus_stroke, kit.ink(kit.c.focus_line)));
         }
     }
 }

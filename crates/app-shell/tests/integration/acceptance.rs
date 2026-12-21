@@ -21,6 +21,16 @@ impl Run {
         self.dir.join("data")
     }
 
+    // Dashboard snapshots give physical pixels. Scripts that feed those rectangles
+    // directly back as pointer positions need one pixel per logical point.
+    fn unscaled(name: &str) -> Self {
+        let run = Self::new(name);
+        let mut settings = app_state::settings::Settings::default();
+        settings.map.interface_scale = app_state::settings::UNSCALED;
+        std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+        run
+    }
+
     fn path(&self, name: &str) -> String {
         self.dir.join(name).to_string_lossy().into_owned()
     }
@@ -848,7 +858,7 @@ fn a_settled_app_draws_nothing_and_an_event_draws_then_settles_again() {
 fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
     app_shell::install();
     use app_state::layout::Cell;
-    let run = Run::new("scroll");
+    let run = Run::unscaled("scroll");
     let recording = run.recording("campaign");
     let mut document = fixture::document();
     document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: app_state::layout::Share::ZERO, y: at * 10, w: app_state::layout::Share::WHOLE, h: 10 })).collect();
@@ -993,7 +1003,7 @@ fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
 #[test]
 fn a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone_and_esc_closes_its_menu_before_restoring() {
     app_shell::install();
-    let run = Run::new("expand");
+    let run = Run::unscaled("expand");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = opened_dashboard(&run, &recording);
@@ -1240,7 +1250,7 @@ fn a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_
     let dot = |surface: &str| {
         let snapshot = run.snapshot(&format!("{surface}.json"));
         let speed = find(&snapshot, "Speed").unwrap_or_else(|| panic!("the speed steps are named on the {surface}"));
-        let [_, y0, x1, _] = rect(speed).unwrap();
+        let [_, y0, x1, _] = pixel_bounds(&snapshot, speed);
         let shot = app_capture::Shot::read_png(&run.dir.join(format!("{surface}.png"))).unwrap();
         let at = ((y0 + 3.0) as u32 * shot.width + (x1 - 3.0) as u32) as usize * 4;
         let [r, g, b] = [0, 1, 2].map(|k| i32::from(shot.rgba[at + k]));
@@ -1253,7 +1263,7 @@ fn a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_
 #[test]
 fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
     app_shell::install();
-    let run = Run::new("offscreen");
+    let run = Run::unscaled("offscreen");
     let recording = run.recording("campaign");
     let grid_top = opened_dashboard(&run, &recording)["dashboard"]["widgets"][0]["shown"][1].as_f64().unwrap();
     pages_file(&run, &fixture::stacked());
@@ -1278,7 +1288,7 @@ fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
 #[test]
 fn hovering_a_widget_draws_its_tooltip_from_the_data() {
     app_shell::install();
-    let run = Run::new("tooltip");
+    let run = Run::unscaled("tooltip");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![frames(3), json!("settle"), frames(3)]]), &[]);
@@ -1304,7 +1314,7 @@ fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment
     use app_state::layout::{Cell, OptionValue, Share};
 
     app_shell::install();
-    let run = Run::new("legend-toggle");
+    let run = Run::unscaled("legend-toggle");
     let recording = run.dir.join("score.battleplan");
     common::rich::recording(&recording, b"legend-toggle");
     let recording = recording.to_str().unwrap();
@@ -1411,7 +1421,7 @@ fn a_line_charts_hover_keeps_one_row_order_wherever_the_pointer_is() {
     use replay_data::rows::{CountryFactoriesRow, TableId, TableRows};
     use replay_frame::frame::TableView;
     app_shell::install();
-    let run = Run::new("tooltip-order");
+    let run = Run::unscaled("tooltip-order");
     let recording = run.dir.join("crossing.battleplan");
     let factories = |count: i32| i64::from(count.max(1)) * 100_000;
     dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..40, 0)], &|hour, frame| {
@@ -1470,7 +1480,7 @@ fn hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_plac
     use replay_data::rows::{CountryFactoriesRow, TableId, TableRows};
     use replay_frame::frame::TableView;
     app_shell::install();
-    let run = Run::new("tooltip-on-line");
+    let run = Run::unscaled("tooltip-on-line");
     let recording = run.dir.join("many.battleplan");
     const TAGS: [&str; 10] = ["TAA", "TAB", "TAC", "TAD", "TAE", "TAF", "TAG", "TAH", "TAI", "TAJ"];
     let ids: Vec<u32> = (0..10).map(|at| 900 + at).collect();
@@ -2218,7 +2228,7 @@ fn compared_widgets_follow_their_campaign_and_player_slot() {
     use app_state::session::Role;
 
     app_shell::install();
-    let run = Run::new("compared-countries");
+    let run = Run::unscaled("compared-countries");
     let first = run.dir.join("first.battleplan");
     let late = run.dir.join("late.battleplan");
     let origin = i64::from(common::player_campaign(&first, dashboard_base::test_fixtures::CAMPAIGN, "1936.1.1", 701));
@@ -2386,7 +2396,7 @@ fn an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub() {
 #[test]
 fn a_gutter_press_cannot_release_onto_a_widget() {
     app_shell::install();
-    let run = Run::new("gutter-press");
+    let run = Run::unscaled("gutter-press");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
@@ -2404,7 +2414,7 @@ fn a_gutter_press_cannot_release_onto_a_widget() {
 #[test]
 fn widget_release_reaches_the_placement_that_received_the_press() {
     app_shell::install();
-    let run = Run::new("capture");
+    let run = Run::unscaled("capture");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
@@ -2559,7 +2569,7 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
 #[test]
 fn in_edit_mode_the_wheel_over_a_widget_scrolls_the_page() {
     app_shell::install();
-    let run = Run::new("edit-wheel");
+    let run = Run::unscaled("edit-wheel");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::stacked());
     let edit = vec![opened(&recording), vec![json!({ "press": app_shell::arrange::EDIT }), frames(3)]];
@@ -2575,7 +2585,7 @@ fn in_edit_mode_the_wheel_over_a_widget_scrolls_the_page() {
 fn a_widget_held_at_the_bottom_edge_scrolls_the_page_and_stays_under_the_pointer() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("drag-edge");
+    let run = Run::unscaled("drag-edge");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::stacked());
     let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(3)]];
@@ -2602,7 +2612,7 @@ fn a_widget_held_at_the_bottom_edge_scrolls_the_page_and_stays_under_the_pointer
 fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("drag");
+    let run = Run::unscaled("drag");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
@@ -2656,7 +2666,7 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
 fn dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("edit-swap");
+    let run = Run::unscaled("edit-swap");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(18)]];
@@ -2692,7 +2702,7 @@ fn dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row() {
 fn the_entire_widget_header_drags_and_its_buttons_still_take_clicks() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("edit-header");
+    let run = Run::unscaled("edit-header");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(18)]];
@@ -2723,7 +2733,7 @@ fn the_entire_widget_header_drags_and_its_buttons_still_take_clicks() {
 fn editing_a_wrapped_page_keeps_the_visible_grid_and_respects_the_resize_minimum() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("edit-wrapped");
+    let run = Run::unscaled("edit-wrapped");
     let recording = run.recording("campaign");
     let mut doc = fixture::document();
     let widgets = &mut doc.pages[0].layout_mut().placements;
@@ -2789,9 +2799,9 @@ fn the_first_widget_and_its_settings_actions_have_a_complete_focus_ring() {
         json!({ "key": { "name": "Delete" } }), frames(20), json!({ "shot": run.path("action.png") }),
     ]]), &[]);
     let check_top = |picture: &str, snapshot: &Value, label: &str| {
-        let [left, top, right, _] = rect(find(snapshot, label).unwrap()).unwrap();
+        let [left, top, right, _] = pixel_bounds(snapshot, find(snapshot, label).unwrap());
         let shot = app_capture::Shot::read_png(&run.dir.join(picture)).unwrap();
-        let x = ((left + right) / 2.0) as u32;
+        let x = left.midpoint(right) as u32;
         let accent = (top as u32 - 6..top as u32).any(|y| {
             let i = ((y * shot.width + x) * 4) as usize;
             shot.rgba[i + 2].saturating_sub(shot.rgba[i]) > 80
@@ -2840,6 +2850,11 @@ fn rect(node: &Value) -> Option<[f64; 4]> {
     Some([b[0].as_f64()?, b[1].as_f64()?, b[2].as_f64()?, b[3].as_f64()?])
 }
 
+fn pixel_bounds(snapshot: &Value, node: &Value) -> [f64; 4] {
+    let scale = snapshot["app"]["settings"]["map"]["interface_scale"].as_f64().unwrap() / f64::from(app_state::settings::UNSCALED);
+    rect(node).unwrap().map(|point| point * scale)
+}
+
 fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
@@ -2866,7 +2881,7 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
     assert_eq!(named(&closed, &titles[..2]), 0, "closed, no notice is drawn over the page");
     let failed = usize::from(closed["app"]["writes"]["settings"]["state"] == "failed");
     assert_eq!(named(&closed, &titles[2..]), failed, "a failed save alone stays in view, on its card, while the save stands failed");
-    let icon = find(&closed, app_shell::chrome::NOTICES).and_then(rect).expect("the notices icon is in the top bar");
+    let icon = pixel_bounds(&closed, find(&closed, app_shell::chrome::NOTICES).expect("the notices icon is in the top bar"));
     let frames: Vec<[f64; 4]> = closed["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
         let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         [r[0], r[1], r[2], r[3]]
@@ -2882,7 +2897,7 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
 fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_and_nothing_covers_its_rows() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("edit-chrome");
+    let run = Run::unscaled("edit-chrome");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let end = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3), json!({ "shot": run.path("edit.png") })]]), &[]);
@@ -3140,7 +3155,7 @@ fn construction_log_gaps_are_only_in_shown_and_copied_diagnostics() {
 #[test]
 fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there() {
     app_shell::install();
-    let run = Run::new("key-focus");
+    let run = Run::unscaled("key-focus");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
@@ -3620,7 +3635,7 @@ fn opened_dashboard(run: &Run, recording: &str) -> Value {
 fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_family(id: &str) {
     let catalogue = fixture::every_view();
     let page = catalogue.pages.iter().find(|page| page.id.0 == id).unwrap_or_else(|| panic!("the catalogue has the default page “{id}”"));
-    let run = Run::new(&format!("every-family-{id}"));
+    let run = Run::unscaled(&format!("every-family-{id}"));
     let recording = run.recording("campaign");
     pages_file(&run, &catalogue.document());
     let initial = 3200u32;
@@ -3941,7 +3956,8 @@ fn the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar(
         let play = bounds(app_shell::chrome::PLAY);
         let steps = bounds(app_shell::frame::input::SPEED_LEVELS);
         let speed = bounds(app_state::speeds::Surface::Pages.speed_name());
-        assert!((play[0].midpoint(speed[2]) - left.midpoint(f64::from(width))).abs() <= 0.5);
+        let right = bounds(app_shell::frame::input::CLOSE_WINDOW)[2];
+        assert!((play[0].midpoint(speed[2]) - left.midpoint(right)).abs() <= 0.5);
         assert!(play[2] <= steps[0] && steps[2] <= speed[0]);
         assert!(speed[2] < bounds(app_shell::frame::input::EXPORT_PAGE)[0]);
     }
@@ -4591,8 +4607,8 @@ fn replacing_a_recording_during_open_cannot_mix_two_campaigns() {
 fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
     let probe = run.play(script([opened(recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false && w["shown"][3].as_f64().unwrap() < 780.0).map(|w| {
-        let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-        (w["placement"].as_u64().unwrap(), (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+        let [left, top, right, bottom] = rect(find(&probe, w["name"].as_str().unwrap()).unwrap()).unwrap();
+        (w["placement"].as_u64().unwrap(), left.midpoint(right), top.midpoint(bottom))
     }).collect()
 }
 
@@ -5029,7 +5045,7 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
     app_shell::install();
     use app_state::layout::Cell;
     use app_shell::header::FIND_COUNTRY;
-    let run = Run::new("choose-country-prompt");
+    let run = Run::unscaled("choose-country-prompt");
     let recording = run.recording("campaign");
     pages_file(&run, &custom_page(vec![place_view("factories", "country", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 10 })]));
 
@@ -5106,7 +5122,7 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
     app_shell::install();
     use app_state::layout::{Cell, OptionValue};
     use app_shell::header::{CHOOSE_COUNTRY, HEADER};
-    let run = Run::new("header-reaches-cards");
+    let run = Run::unscaled("header-reaches-cards");
     let recording = run.recording("campaign");
     let table = place_view("army-size", "table", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 10 });
     let following = place_view("factories", "country", 2, Cell { x: app_state::layout::Share::new(1, 2), y: 0, w: app_state::layout::Share::new(1, 2), h: 10 });
@@ -5173,7 +5189,7 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
     app_shell::install();
     use app_state::layout::Cell;
     use app_shell::arrange::{TITLE, ZOOM};
-    let run = Run::new("title-and-zoom");
+    let run = Run::unscaled("title-and-zoom");
     let recording = run.recording("campaign");
     pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(2, 3), h: 10 })]));
 
@@ -5254,12 +5270,13 @@ fn ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both() {
     let recording = run.recording("campaign");
     fixture::install(&run);
     let before = opened_dashboard(&run, &recording);
-    let tile = &widget(&before, 1)["shown"];
-    let x = f64::midpoint(tile[0].as_f64().unwrap(), tile[2].as_f64().unwrap());
-    let top = tile[1].as_f64().unwrap();
-    let body = f64::midpoint(top, tile[3].as_f64().unwrap());
+    let first = widget(&before, 1)["name"].as_str().unwrap();
+    let [left, top, right, bottom] = rect(find(&before, first).unwrap()).unwrap();
+    let x = left.midpoint(right);
+    let body = top.midpoint(bottom);
     let wheel = |x: f64, y: f64, dy: f64| json!({ "wheel": { "x": x, "y": y, "dy": dy, "unit": "line", "ctrl": true } });
-    let half = json!({ "wheel": { "x": x, "y": body, "dy": app_state::export::WHEEL_PIXELS_PER_LINE / 2.0, "ctrl": true } });
+    let scale = f32::from(app_state::settings::DEFAULT_INTERFACE_SCALE) / f32::from(app_state::settings::UNSCALED);
+    let half = json!({ "wheel": { "x": x, "y": body, "dy": app_state::export::WHEEL_PIXELS_PER_LINE / scale / 2.0, "ctrl": true } });
     let end = run.play(script([
         opened(&recording),
         vec![frames(2), wheel(x, body, 2.0), frames(3), json!({ "snapshot": run.path("body.json") })],
@@ -5272,19 +5289,22 @@ fn ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both() {
         let placements = &state["documents"]["layouts"]["pages"][0]["layouts"][0]["placements"];
         json!([placements[0]["zoom"], placements[1]["zoom"], state["app"]["settings"]["map"]["interface_scale"]])
     };
-    assert_eq!(zooms(&run.snapshot("body.json")), json!([110, 100, 100]));
-    assert_eq!(zooms(&run.snapshot("header.json")), json!([105, 100, 100]));
-    assert_eq!(zooms(&run.snapshot("saved.json")), json!([110, 100, 100]), "two half steps zoom the draft under the edit controls");
-    assert_eq!(zooms(&run.snapshot("sidebar.json")), json!([110, 100, 110]));
-    assert_eq!(zooms(&end), json!([110, 100, 90]));
+    assert_eq!(zooms(&before), json!([100, 100, 90]));
+    assert_eq!(zooms(&run.snapshot("body.json")), json!([110, 100, 90]));
+    assert_eq!(zooms(&run.snapshot("header.json")), json!([105, 100, 90]));
+    assert_eq!(zooms(&run.snapshot("saved.json")), json!([110, 100, 90]), "two half steps zoom the draft under the edit controls");
+    assert_eq!(zooms(&run.snapshot("sidebar.json")), json!([110, 100, 100]));
+    assert_eq!(zooms(&end), json!([110, 100, 80]));
     assert_eq!(zooms(&opened_dashboard(&run, &recording)), zooms(&end), "both zoom levels survive reopening the app");
+    let reset = run.play(script([opened(&recording), vec![json!({ "key": { "name": "0", "ctrl": true } }), frames(3), json!("settle")]]), &[]);
+    assert_eq!(zooms(&reset), json!([110, 100, 90]), "Ctrl+0 restores the default interface scale and preserves widget zoom");
 }
 
 #[test]
 fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c() {
     app_shell::install();
     use app_state::layout::{Cell, OptionValue};
-    let run = Run::new("table-wheel-keys");
+    let run = Run::unscaled("table-wheel-keys");
     let recording = twenty_armies(&run);
     let mut table = place_view("army-size", "table", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 7 });
     table.options.insert("top".into(), OptionValue::Count(None));

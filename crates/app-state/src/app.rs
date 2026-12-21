@@ -1801,7 +1801,7 @@ impl App {
                 Some(step) => next.map.interface_scale = step,
                 None => return Vec::new(),
             },
-            Action::InterfaceReset => next.map.interface_scale = 100,
+            Action::InterfaceReset => next.map.interface_scale = crate::settings::DEFAULT_INTERFACE_SCALE,
             _ => return Vec::new(),
         }
         self.settings.step(SaveEvent::Change(next)).effects().into_iter().map(AppEffect::Settings).collect()

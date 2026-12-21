@@ -558,7 +558,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "overview",
         label: "Campaign Overview",
-        icon: Icon::Grid,
+        icon: Icon::Globe,
         kinds: &[
             kind("map", Icon::Globe, Time::Campaign),
             Kind { views: &[shown("default").switcher(Icon::List), shown("cards").switcher(Icon::Cards)], ..kind("event-feed", Icon::Clock, Time::Range) },
@@ -734,7 +734,7 @@ const CATEGORIES: &[Category] = &[
     Category {
         id: "occupation",
         label: "Occupation",
-        icon: Icon::Flag,
+        icon: Icon::Shield,
         kinds: &[
             Kind { views: &[shown("race"), shown("lines"), shown("share"), shown("ring"), shown("mosaic")], ..kind("territory", Icon::Map, Time::Range) },
             kind("occupied-states", Icon::Globe, Time::Campaign),

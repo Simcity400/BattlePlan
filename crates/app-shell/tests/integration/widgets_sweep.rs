@@ -3340,7 +3340,10 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
     let profile = root.0.join("profile");
     let config = platform::Folders::under(&profile, &profile).config().expect("a profile config folder");
     std::fs::create_dir_all(&config).unwrap();
-    std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(app_state::settings::Settings::default())).unwrap()).unwrap();
+    // Compare the same widget sizes against the golden file across changes to the default zoom.
+    let mut settings = app_state::settings::Settings::default();
+    settings.map.interface_scale = app_state::settings::UNSCALED;
+    std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
     std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(document)).unwrap()).unwrap();
     ok(&root, &["session", "start", SESSION, "--size", FRAME, "--scale", "1", "--idle", "60", "--from-profile", "--data", profile.to_str().unwrap()]);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", &at[0].to_string(), "--timeout", "180"]);
