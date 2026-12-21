@@ -1,39 +1,92 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use recording::{At, Choices, Generation, Limits, Reader, Threads, links};
 use recording_format::{Hour, RecordingFile, RunDir};
-use replay_data::rows::{AirNavalPatrolHistoryRow, ProducedValueRow, ProductionCoverageRow, TableId, tables};
+use replay_data::rows::{
+    AirNavalPatrolHistoryRow, ClockRow, EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentLossCoverageRow, NavalLossTotalRow,
+    PoliticsCaptureCoverageRow, ProducedValueRow, ProductionCoverageRow, Recorded, TableId, tables,
+};
 use replay_frame::frame::{DecodedFrame, TableView};
 
-#[derive(Clone, Copy, Default)]
-pub(super) struct Readings {
-    air: bool,
-    production: bool,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Reading {
+    Air,
+    Bombing,
+    Production,
+    Lines,
+    Refits,
+    Months,
+    Construction,
+    Equipment,
+    Power,
+    Naval,
+    Battles,
 }
 
+impl Reading {
+    fn for_dataset(name: &str) -> Option<Self> {
+        Some(match name {
+            "air.losses" => Self::Air,
+            "air.bombing" | "air.bombing-totals" => Self::Bombing,
+            "production.produced" | "production.produced-types" | "production.produced-models"
+            | "production.spending" | "wars.scoreboard" => Self::Production,
+            "production.lines" | "production.conversions" => Self::Lines,
+            "naval.refit-history" => Self::Refits,
+            "production.spending-months" | "production.spending-month-totals" => Self::Months,
+            "production.construction" => Self::Construction,
+            "production.losses" => Self::Equipment,
+            "politics.power-spending" => Self::Power,
+            "naval.losses" | "naval.sunk-classes" => Self::Naval,
+            "land.leader-choices" | "land.leader-career" => Self::Battles,
+            _ => return None,
+        })
+    }
+
+    fn tables(self) -> &'static [TableId] {
+        use TableId::*;
+        match self {
+            Self::Air => &[AirNavalPatrolHistories, AirLossEvents, AirLossTotals],
+            Self::Bombing => &[BuildingBombingDamage, BombingTotals],
+            Self::Production => &[Clock, ProducedValues, ProductionCoverage, ProductionTotals, ProductionLineOutput, RocketProductionOutput],
+            Self::Lines => &[ProductionLines, ProductionLineConversions],
+            Self::Refits => &[NavalRefitProgress, NavalRefitShips],
+            Self::Months => &[DockyardRepairRates],
+            Self::Construction => &[Clock, ConstructionLineOutput, ConstructionSpend],
+            Self::Equipment => &[EquipmentLossTotals, EquipmentLossCoverage, EquipmentDestruction, ShipLosses, LendLeaseEquipment],
+            Self::Power => &[Countries, PoliticsCaptureCoverage, CountryPowerChanges, PowerSpendPayments, PowerSpendDays, PowerSpendGains],
+            Self::Naval => &[SunkShips, SunkConvoys, NavalLossTotals],
+            Self::Battles => &[LeaderBattleTotals, LandCombatDetails, NavalCombatDetails],
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Readings(BTreeSet<Reading>);
+
 impl Readings {
-    pub(super) fn for_dataset(name: &str) -> Self {
-        Self {
-            air: name == "air.losses",
-            production: matches!(name, "production.produced" | "production.produced-types" | "production.produced-models" | "wars.scoreboard"),
+    pub(super) fn request(&mut self, name: &str) {
+        let Some(reading) = Reading::for_dataset(name) else { return };
+        self.0.insert(reading);
+        if matches!(reading, Reading::Lines | Reading::Refits | Reading::Months | Reading::Equipment) {
+            self.0.insert(Reading::Production);
+        }
+        if reading == Reading::Refits {
+            self.0.insert(Reading::Lines);
+        }
+        if reading == Reading::Equipment {
+            self.0.insert(Reading::Naval);
         }
     }
 
-    pub(super) fn include(&mut self, other: Self) {
-        self.air |= other.air;
-        self.production |= other.production;
+    pub(super) fn any(&self) -> bool {
+        !self.0.is_empty()
     }
 
-    pub(super) fn any(self) -> bool {
-        self.air || self.production
+    pub(super) fn covers(&self, name: &str) -> bool {
+        Reading::for_dataset(name).is_some_and(|reading| self.0.contains(&reading))
     }
 
-    pub(super) fn covers(self, name: &str) -> bool {
-        let wanted = Self::for_dataset(name);
-        (wanted.air && self.air) || (wanted.production && self.production)
-    }
-
-    pub(super) fn verified(self, src: &RecordingFile, parent: &RunDir, child: &RunDir, hour: Hour) -> Option<Self> {
+    pub(super) fn verified(&self, src: &RecordingFile, parent: &RunDir, child: &RunDir, hour: Hour) -> Option<Self> {
         if !self.any() || parent.through <= hour || parent.start.first >= hour || child.start.first != hour || child.start.loaded.is_some_and(|h| h != hour) {
             return None;
         }
@@ -45,13 +98,9 @@ impl Readings {
         if reader.file()?.revision() != src.revision() {
             return None;
         }
-        let mut tables = Vec::new();
-        if self.air {
-            tables.extend([TableId::AirNavalPatrolHistories, TableId::AirLossEvents, TableId::AirLossTotals]);
-        }
-        if self.production {
-            tables.extend([TableId::ProducedValues, TableId::ProductionCoverage, TableId::ProductionTotals, TableId::ProductionLineOutput, TableId::RocketProductionOutput]);
-        }
+        let mut tables: Vec<_> = self.0.iter().flat_map(|reading| reading.tables().iter().copied()).collect();
+        tables.sort_unstable_by_key(|table| table.index());
+        tables.dedup();
         let tables: Vec<_> = tables.into_iter().map(recording::TableId::from).collect();
         let frame = |dir: &RunDir, hour| {
             let alone = Choices { parents: BTreeMap::from([(dir.run, None)]) };
@@ -64,17 +113,87 @@ impl Readings {
         let before = frame(parent, hour - 1)?;
         let earlier = frame(parent, hour)?;
         let loaded = frame(child, hour)?;
-        Some(Self {
-            air: self.air && air_matches(&before, &earlier, &loaded) == Some(true),
-            production: self.production && production_matches(&before, &earlier, &loaded) == Some(true),
-        })
+        let production = self.0.contains(&Reading::Production) && production_matches(&before, &earlier, &loaded) == Some(true);
+        let lines = production && self.0.contains(&Reading::Lines)
+            && same(&before, &earlier, TableId::ProductionLineConversions)
+            && same(&earlier, &loaded, TableId::ProductionLines);
+        let naval = self.0.contains(&Reading::Naval) && naval_matches(&before, &earlier, &loaded) == Some(true);
+        let verified = self.0.iter().copied().filter(|reading| match reading {
+            Reading::Air => air_matches(&before, &earlier, &loaded) == Some(true),
+            Reading::Bombing => bombing_matches(&before, &earlier, &loaded) == Some(true),
+            Reading::Production => production,
+            Reading::Lines => lines,
+            Reading::Refits => lines && same(&earlier, &loaded, TableId::NavalRefitProgress) && same(&earlier, &loaded, TableId::NavalRefitShips),
+            Reading::Months => production && same(&earlier, &loaded, TableId::DockyardRepairRates),
+            Reading::Construction => construction_matches(&before, &earlier, &loaded) == Some(true),
+            Reading::Equipment => production && naval && equipment_matches(&before, &earlier, &loaded) == Some(true),
+            Reading::Power => power_matches(&earlier, &loaded) == Some(true),
+            Reading::Naval => naval,
+            Reading::Battles => same(&before, &earlier, TableId::LeaderBattleTotals)
+                && same(&earlier, &loaded, TableId::LandCombatDetails)
+                && same(&earlier, &loaded, TableId::NavalCombatDetails)
+                && loaded.complete::<tables::LeaderBattleTotals>().is_ok_and(|rows| rows.is_empty()),
+        }).collect();
+        Some(Self(verified))
     }
+}
+
+fn same(a: &DecodedFrame, b: &DecodedFrame, table: TableId) -> bool {
+    let left = &*a.tables[table.index()];
+    matches!(left, TableView::Complete(_)) && left == &*b.tables[table.index()]
+}
+
+fn clock(frame: &DecodedFrame) -> Option<&ClockRow> {
+    let [clock] = frame.complete::<tables::Clock>().ok()? else { return None };
+    (clock.hour == frame.hour).then_some(clock)
+}
+
+fn partial_interval(frame: &DecodedFrame, table: TableId) -> bool {
+    matches!(&*frame.tables[table.index()], TableView::Unavailable { reason }
+        if reason == "event ledger first/branch/recovery interval is partial")
+}
+
+fn power_matches(earlier: &DecodedFrame, loaded: &DecodedFrame) -> Option<bool> {
+    for frame in [earlier, loaded] {
+        if !frame.complete::<tables::CountryPowerChanges>().ok()?.is_empty()
+            || !frame.complete::<tables::PowerSpendPayments>().ok()?.is_empty()
+            || !frame.complete::<tables::PowerSpendDays>().ok()?.is_empty()
+            || !frame.complete::<tables::PowerSpendGains>().ok()?.is_empty()
+        {
+            return None;
+        }
+    }
+    let old = earlier.complete::<tables::Countries>().ok()?;
+    let new = loaded.complete::<tables::Countries>().ok()?;
+    let witnesses = earlier.complete::<tables::PoliticsCaptureCoverage>().ok()?;
+    let restart = loaded.complete::<tables::PoliticsCaptureCoverage>().ok()?;
+    let streams = PoliticsCaptureCoverageRow::PP | PoliticsCaptureCoverageRow::CP;
+    if old.is_empty() || old.len() != new.len() || old.len() != witnesses.len() || old.len() != restart.len() {
+        return None;
+    }
+    Some(old.iter().zip(new).enumerate().all(|(index, (saved, current))| {
+        let prior = &witnesses[index];
+        let now = &restart[index];
+        saved.id == current.id && saved.canonical_slot == current.canonical_slot
+            && saved.political_power_raw.is_some() && saved.political_power_raw == current.political_power_raw
+            && saved.command_power_raw == current.command_power_raw
+            && prior.country == saved.id && now.country == current.id && prior.instance == now.instance
+            && prior.through_hour == earlier.hour && prior.since_hour < earlier.hour
+            && prior.streams & streams == streams && prior.epoch.checked_add(1) == Some(now.epoch)
+            && now.since_hour == loaded.hour && now.through_hour == loaded.hour
+    }))
+}
+
+fn bombing_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &DecodedFrame) -> Option<bool> {
+    Some(earlier.complete::<tables::BuildingBombingDamage>().ok()?.is_empty()
+        && same(before, earlier, TableId::BombingTotals)
+        && partial_interval(loaded, TableId::BuildingBombingDamage)
+        && loaded.complete::<tables::BombingTotals>().ok()?.is_empty())
 }
 
 fn air_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &DecodedFrame) -> Option<bool> {
     let events = earlier.complete::<tables::AirLossEvents>().ok()?;
-    if events.is_empty()
-        || !matches!(&*loaded.tables[TableId::AirLossEvents.index()], TableView::Unavailable { .. })
+    if !partial_interval(loaded, TableId::AirLossEvents)
         || !loaded.complete::<tables::AirLossTotals>().ok()?.is_empty()
     {
         return None;
@@ -83,6 +202,9 @@ fn air_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &DecodedFr
     let history = earlier.complete::<tables::AirNavalPatrolHistories>().ok()?;
     if history != loaded.complete::<tables::AirNavalPatrolHistories>().ok()? {
         return None;
+    }
+    if events.is_empty() {
+        return Some(same(before, earlier, TableId::AirLossTotals));
     }
     let mut changes = BTreeMap::new();
     for event in events {
@@ -114,12 +236,15 @@ fn production_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &De
     let read = totals.iter().find(|r| r.country == ProducedValueRow::CLOCK)?.as_of?;
     let values = |row: &&ProducedValueRow| row.country != ProducedValueRow::CLOCK;
     let previous = before.complete::<tables::ProducedValues>().ok()?;
-    if read != hour
+    let current = read == hour || (read < hour
+        && clock(earlier)?.production_sample == Recorded::Value(Some(read))
+        && clock(loaded)?.production_sample == Recorded::Value(Some(hour)));
+    if !current
         || totals.iter().filter(values).ne(previous.iter().filter(values))
-        || earlier.complete::<tables::ProductionLineOutput>().ok()? != before.complete::<tables::ProductionLineOutput>().ok()?
-        || earlier.complete::<tables::ProductionCoverage>().ok()? != before.complete::<tables::ProductionCoverage>().ok()?
-        || earlier.complete::<tables::ProductionTotals>().ok()? != before.complete::<tables::ProductionTotals>().ok()?
-        || earlier.complete::<tables::RocketProductionOutput>().ok()? != before.complete::<tables::RocketProductionOutput>().ok()?
+        || !same(before, earlier, TableId::ProductionLineOutput)
+        || !same(before, earlier, TableId::ProductionCoverage)
+        || !same(before, earlier, TableId::ProductionTotals)
+        || !same(before, earlier, TableId::RocketProductionOutput)
     {
         return None;
     }
@@ -138,7 +263,62 @@ fn production_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &De
     }
     let reset = loaded.complete::<tables::ProducedValues>().ok()?.iter().find(|r| r.country == ProducedValueRow::CLOCK)?;
     Some(reset.since == Some(hour) && reset.as_of == Some(hour)
-        && loaded.complete::<tables::ProductionLineOutput>().ok()?.iter().all(|r| r.since_hour == hour && r.units == 0 && r.exact)
-        && loaded.complete::<tables::ProductionTotals>().ok()?.iter().all(|r| r.units == 0 && r.spent == replay_data::rows::Recorded::Value(0))
-        && loaded.complete::<tables::RocketProductionOutput>().ok()?.iter().all(|r| r.units == 0 && r.spent_raw == 0))
+        && loaded.complete::<tables::ProductionLineOutput>().ok()?.iter().all(|r| r.since_hour == hour && r.units == 0 && r.exact && r.spent_raw == Recorded::Value(Some(0)))
+        && loaded.complete::<tables::ProductionTotals>().ok()?.iter().all(|r| r.units == 0 && r.spent == Recorded::Value(0))
+        && loaded.complete::<tables::RocketProductionOutput>().ok()?.iter().all(|r| r.since_hour == hour && r.units == 0 && r.spent_raw == 0 && r.exact && r.units_exact))
+}
+
+fn construction_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &DecodedFrame) -> Option<bool> {
+    let hour = loaded.hour;
+    let Recorded::Value(Some(read)) = clock(earlier)?.construction_sample else { return None };
+    Some(read <= hour && (read == hour || clock(before)?.construction_sample == Recorded::Value(Some(read)))
+        && clock(loaded)?.construction_sample == Recorded::Value(Some(hour))
+        && same(before, earlier, TableId::ConstructionLineOutput)
+        && same(before, earlier, TableId::ConstructionSpend)
+        && loaded.complete::<tables::ConstructionLineOutput>().ok()?.iter().all(|r| {
+            r.since_hour == hour && r.exact && !r.linked && r.ticks == 0 && r.repair_ticks == 0
+                && r.construction_raw == 0 && r.repair_raw == 0 && r.bank_raw == 0 && r.instant_raw == 0 && r.carry_raw == 0
+        })
+        && loaded.complete::<tables::ConstructionSpend>().ok()?.iter().all(|r| r.total == Recorded::Value(0) && r.unknown == 0))
+}
+
+fn naval_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &DecodedFrame) -> Option<bool> {
+    use NavalLossTotalRow as Loss;
+    if !same(before, earlier, TableId::NavalLossTotals)
+        || !same(earlier, loaded, TableId::SunkShips) || !same(earlier, loaded, TableId::SunkConvoys)
+    {
+        return None;
+    }
+    for (frame, restart) in [(earlier, false), (loaded, true)] {
+        let totals = frame.complete::<tables::NavalLossTotals>().ok()?;
+        for kind in [Loss::SHIPS, Loss::CONVOYS] {
+            let run = totals.iter().find(|r| r.slot == Loss::RUN && r.country == Loss::RUN && r.kind == kind)?;
+            let Recorded::Value(since) = run.counted_from else { return None };
+            if run.known != Recorded::Value(true) || since > frame.hour || (restart && since != frame.hour) || run.lost_from != Recorded::Value(None) {
+                return None;
+            }
+        }
+    }
+    Some(loaded.complete::<tables::NavalLossTotals>().ok()?.iter().all(|r| r.slot == Loss::RUN))
+}
+
+fn equipment_matches(before: &DecodedFrame, earlier: &DecodedFrame, loaded: &DecodedFrame) -> Option<bool> {
+    use EquipmentLossCoverageRow as Coverage;
+    for (frame, expected, reason) in [
+        (earlier, Coverage::DRAIN_STATE_COMPLETE, ""),
+        (loaded, Coverage::DRAIN_STATE_PARTIAL_INTERVAL, EQUIPMENT_DESTRUCTION_PARTIAL_REASON),
+    ] {
+        let run = frame.complete::<tables::EquipmentLossCoverage>().ok()?.iter()
+            .find(|r| r.slot == Coverage::RUN && r.country == Coverage::RUN)?;
+        if run.drain_state != Recorded::Value(expected) || run.withheld_from != Recorded::Value(None)
+            || !matches!(&run.drain, Recorded::Value(text) if text == reason.as_bytes())
+        {
+            return None;
+        }
+    }
+    Some(earlier.complete::<tables::EquipmentDestruction>().ok()?.is_empty()
+        && earlier.complete::<tables::ShipLosses>().ok()?.is_empty()
+        && same(before, earlier, TableId::EquipmentLossTotals)
+        && same(earlier, loaded, TableId::LendLeaseEquipment)
+        && loaded.complete::<tables::EquipmentLossTotals>().is_ok())
 }

@@ -2014,7 +2014,7 @@ fn the_capture_paths_write_their_pinned_bytes() {
     every_table_walks_each_form_of_its_rows();
     masked_slice_updates_write_what_each_staging_writes();
     let (bytes, hasher) = WRITTEN.take().expect("the digest was started");
-    assert_eq!((bytes, hasher.finalize()), (3_327_461, 1_898_898_934));
+    assert_eq!((bytes, hasher.finalize()), (3_328_091, 2_910_888_984));
 }
 
 #[test]

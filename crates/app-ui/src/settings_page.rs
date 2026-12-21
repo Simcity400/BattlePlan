@@ -68,7 +68,7 @@ pub const FRAME_LIMIT: &str = "Frame Rate Limit";
 pub const NO_LIMIT: &str = "No Limit";
 pub const FPS: &str = "FPS";
 pub const RECORDING: &str = "Recording";
-pub const HISTORY_SHOWN: &str = "History Shown";
+pub const HISTORY_SHOWN: &str = "Branch Shown";
 pub const AUTOMATIC: &str = "Automatic";
 pub const MEDIA_FOUNDATION: &str = "Windows Media Foundation";
 pub const FFMPEG: &str = "FFmpeg";
@@ -242,9 +242,9 @@ fn nav_row(m: &mut Menu<'_>, id: egui::Id, icon: Option<Icon>, current: bool, ch
     let lead = c.nav_parent_icon_size + c.nav_item_gap;
     let (height, pad_left) = if child { (c.nav_child_height, c.nav_item_pad_left + lead - c.nav_child_indent) } else { (c.nav_parent_height, c.nav_item_pad_left) };
     let style = Style { min_size: taffy::Size { width: auto(), height: length(height) }, padding: taffy::Rect { left: length(pad_left), right: length(c.nav_item_pad_right), top: length(0.0), bottom: length(0.0) }, ..build::row(c.nav_item_gap) };
-    m.nav_row(id, current, style, |m| {
+    m.nav_row(id, current, Availability::Open, style, |m| {
         if let Some(icon) = icon {
-            m.boxed(build::centred(build::fixed(c.nav_parent_icon_size, c.nav_parent_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, if current { c.shell_tint_ink } else { c.quiet_ink }, false));
+            m.boxed(build::centred(build::fixed(c.nav_parent_icon_size, c.nav_parent_icon_size)), |m| m.icon(icon, c.nav_parent_icon_size, if current { c.row_ink } else { c.quiet_ink }, false));
         }
         m.boxed(build::grow(build::row(0.0)), add);
     })
@@ -299,7 +299,7 @@ fn nav(m: &mut Menu<'_>, app: &App, at: Section, height: f32, acts: &mut Vec<Act
                     let on_map = matches!(section, Section::Map(_)) && matches!(at, Section::Map(_));
                     let current = same_section(section, at) && !on_map;
                     let font = if same_section(section, at) { c.nav_parent_current_font } else { c.nav_child_font };
-                    let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, if current { c.shell_tint_ink } else { c.row_ink }, false));
+                    let response = nav_row(m, egui::Id::new(("settings nav", label)), Some(section_icon(section)), current, false, |m| m.label(label, font, c.row_ink, false));
                     nav_info(&response, label, same_section(section, at));
                     if response.clicked() && !same_section(section, at) {
                         acts.push(Act::app(AppEvent::Go(Location::Settings(section))));
@@ -393,7 +393,7 @@ fn map_children(m: &mut Menu<'_>, at: Section, acts: &mut Vec<Act>) {
             for &(page, label) in MAP_PAGES {
                 let current = at == Section::Map(page);
                 let font = if current { c.nav_child_current_font } else { c.nav_child_font };
-                let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, if current { c.shell_tint_ink } else { c.quiet_ink }, false));
+                let response = nav_row(m, egui::Id::new(("settings nav map", label)), None, current, true, |m| m.label(label, font, if current { c.row_ink } else { c.quiet_ink }, false));
                 nav_info(&response, label, current);
                 if response.clicked() && !current {
                     acts.push(Act::app(AppEvent::Go(Location::Settings(Section::Map(page)))));

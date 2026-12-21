@@ -71,6 +71,7 @@ static ACTIVE_GATE: collector_primitives::asymmetric::FlightGate =
 pub fn active() -> usize {
     ACTIVE_GATE.active()
 }
+pub(crate) const RESTARTED: &str = "politics observation restarted";
 static LOG_SERIAL: AtomicU64 = AtomicU64::new(1);
 static LOG: AtomicUsize = AtomicUsize::new(0);
 static OFFERED: AtomicUsize = AtomicUsize::new(0);
@@ -1221,6 +1222,7 @@ pub struct Handoff {
     lanes: usize,
     shared_rejected: u64,
     final_for_log: bool,
+    idle: bool,
 }
 pub(crate) fn handoff_growing(cursors: &mut Vec<LaneCursor>) -> Result<Handoff, &'static str> {
     handoff_buffer(engine_native_memory::walk::Buffer::Growing(cursors))
@@ -1321,9 +1323,26 @@ fn handoff_from_buffer(
         lanes: count,
         shared_rejected,
         final_for_log,
+        idle: active() == 0,
     })
 }
 impl Handoff {
+    pub(crate) fn quiet_restart(self, previous_epoch: u64, previous_cursor: u64) -> Option<Drained> {
+        (self.idle
+            && previous_epoch.checked_add(1) == Some(self.epoch)
+            && self.epoch == EPOCH.load(Ordering::Acquire)
+            && previous_cursor == self.cursor)
+            .then_some(Drained {
+                epoch: self.epoch,
+                first: self.cursor,
+                cursor: self.cursor,
+                copied: 0,
+                bytes: 0,
+                pending: 0,
+                keys_required: 0,
+            })
+    }
+
     pub(crate) fn pending(self) -> usize {
         let log = unsafe { &*(self.log as *const Log) };
         self.cursor.wrapping_sub(log.consumed_frontier()) as usize
@@ -1450,7 +1469,7 @@ fn drain_until(
         release_through(cursor);
         log.shared.advance(bound.shared_rejected);
         spilled.retain(|(record, _)| record.sequence > cursor);
-        return Err("politics observation restarted");
+        return Err(RESTARTED);
     }
     release_through(first);
     spilled.retain(|(record, _)| record.sequence > first);

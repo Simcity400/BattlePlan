@@ -11,6 +11,10 @@ pub mod rich;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+pub fn one_pixel_per_point() -> String {
+    app_state::settings::interface_zoom(app_state::settings::DEFAULT_INTERFACE_SCALE).recip().to_string()
+}
+
 pub fn recording_readers() -> MutexGuard<'static, ()> {
     static READERS: Mutex<()> = Mutex::new(());
     app_shell::install();

@@ -34,7 +34,7 @@ const COLUMNS: [ColumnSpec; 8] = parts::columns(VALUE_SPEC);
 
 pub static BOMBING: Descriptor = Descriptor {
     name: "air.bombing",
-    version: 7,
+    version: 8,
     title: "Bombing damage breakdown",
     shape: Shape::Table,
     key: "A parts table keyed by owner (TAG#slot), building type (TAG#slot/building:<token_or_id>) and state (TAG#slot/building:<token_or_id>/state:<id>) for cumulative aircraft bombing damage since the branch began",

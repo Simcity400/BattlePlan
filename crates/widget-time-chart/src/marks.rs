@@ -747,6 +747,11 @@ fn label_x(e: &EndLabel, cx: &Ctx<'_>) -> (f32, f32) {
     (art, art + e.name.as_ref().map_or(0.0, |n| n.width + st.end_label_inner_gap))
 }
 
+fn label_baseline(e: &EndLabel, cx: &Ctx<'_>) -> f32 {
+    let height = cx.styles.time_chart.end_label_height;
+    baseline(-f32::midpoint(height, 0.0), height, e.name.as_ref().unwrap_or(&e.value))
+}
+
 fn label_reach(cx: &Ctx<'_>) -> Reach {
     Reach::EXACT.at_least(cx.styles.time_chart.end_label_height)
 }
@@ -786,7 +791,6 @@ fn who_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTa
     let b = &cx.styles.bars;
     let h = cx.styles.time_chart.end_label_height;
     let k = Key::of((ns, "label-marks", e.key.as_str()));
-    let row = (-f32::midpoint(h, 0.0), h);
     if let Some(first) = &e.art {
         for (n, a) in std::iter::once(first).chain(&e.flags).enumerate() {
             let r = Rect::from_size(cx.styles.time_chart.end_label_art * n as f32, (-f32::midpoint(b.flag_h, 0.0)).round(), b.flag_w, b.flag_h);
@@ -820,7 +824,7 @@ fn who_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTa
         }
     }
     if let Some(n) = &e.name {
-        out.b.text(k.child("name"), Point::new(label_x(e, cx).0.round(), baseline(row.0, row.1, n)), n, faded(cx.ink(cx.styles.time_chart.name_ink), e.opacity));
+        out.b.text(k.child("name"), Point::new(label_x(e, cx).0.round(), label_baseline(e, cx)), n, faded(cx.ink(cx.styles.time_chart.name_ink), e.opacity));
     }
 }
 
@@ -847,11 +851,9 @@ fn lead(e: &EndLabel, slot: Key, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<C
 }
 
 fn label_marks(e: &EndLabel, ns: &'static str, cx: &Ctx<'_>, out: &mut Out<ChartTarget>) {
-    let h = cx.styles.time_chart.end_label_height;
     let k = Key::of((ns, "label-marks", e.key.as_str()));
-    let row = (-f32::midpoint(h, 0.0), h);
     let x = if e.value_only { 0.0 } else { label_x(e, cx).1 };
-    out.b.text(k.child("value"), Point::new(x.round(), baseline(row.0, row.1, &e.value)), &e.value, faded(e.value_ink, e.opacity));
+    out.b.text(k.child("value"), Point::new(x.round(), label_baseline(e, cx)), &e.value, faded(e.value_ink, e.opacity));
 }
 
 fn legend_entries(out: &mut Out<ChartTarget>, l: &ChartLayout, cx: &Ctx<'_>) {

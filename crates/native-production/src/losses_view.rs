@@ -12,7 +12,7 @@ use widget_models::breakdown::{BreakdownModel, Form, Who, child_key};
 use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
-use crate::losses::{IC, LOSSES, SOURCE};
+use crate::losses::{IC, LOSSES, SOURCE, UNREAD_COMBAT_LOG, UNREAD_DESTRUCTION};
 use crate::produced_view::{self, COUNT};
 use crate::spending_views::{CATEGORY_NOT_RECORDED, Cat, categories_of, category_of};
 
@@ -69,7 +69,11 @@ impl Group {
     fn into_part(self, key: String) -> Part {
         let mut types = Vec::new();
         for (ty, (name, designs)) in self.types {
-            types.push(Part::new(ty, Who::plain(&name), sum(&designs)).title(format!("{name} Losses")).children(designs));
+            let mut equipment = Part::new(ty, Who::plain(&name), sum(&designs)).title(format!("{name} Losses"));
+            if designs.iter().all(|part| part.count.is_some()) {
+                equipment.count = Value::sum(designs.iter().filter_map(|part| part.count.as_ref())).ok();
+            }
+            types.push(equipment.children(designs));
         }
         Part::new(key, self.who, sum(&types)).title(self.title).children(types)
     }
@@ -107,13 +111,21 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     let mut groups: BTreeMap<(usize, String), Group> = BTreeMap::new();
     let mut first_seen = HashMap::new();
     let mut unpriced_units = Fixed::ZERO;
+    let mut priced_bound = Bound::AtLeast;
     let mut missing = None;
     let prefix = format!("{owner}/");
     for (i, r) in t.rows().iter().enumerate() {
         let Some(rest) = r.key.as_str().strip_prefix(&prefix) else { continue };
         let Some(value) = value_col.and_then(|c| t.cell(i, c).value()) else { continue };
         let Some(units) = value.measured() else {
-            if scope == Some(EquipmentDomain::Naval) && matches!(rest, "sunk-ships" | "sunk-convoys") {
+            let relevant = match rest {
+                "sunk-ships" | "sunk-convoys" => scope == Some(EquipmentDomain::Naval),
+                UNREAD_DESTRUCTION => scope != Some(EquipmentDomain::Naval)
+                    && !(scope == Some(EquipmentDomain::Land) && options.choice(LAND_SOURCE.name) == "combat-log"),
+                UNREAD_COMBAT_LOG => matches!(scope, None | Some(EquipmentDomain::Land)),
+                _ => false,
+            };
+            if relevant {
                 missing = value.reason().cloned();
             }
             continue;
@@ -147,6 +159,8 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
             };
             if ic.measured().is_none() {
                 unpriced_units = unpriced_units.checked_add(units).unwrap_or(unpriced_units);
+            } else if matches!(ic, Value::Partial { bound: Bound::Partial, .. }) {
+                priced_bound = Bound::Partial;
             }
             ic
         };
@@ -199,7 +213,7 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
     let total = sum(&parts);
     let whole = if let Some(value) = total.measured() && !unpriced_units.is_zero() {
         let units = widget_data::fact::printed(&Value::known(unpriced_units), &Format::Integer).drawn;
-        Value::partial(value, reason(&unpriced(&units)), Bound::AtLeast)
+        Value::partial(value, reason(&unpriced(&units)), priced_bound)
     } else if let Some(why) = missing && let Some(value) = total.exact() {
         if parts.is_empty() { Value::NotRecorded(why) } else { Value::partial(value, why, Bound::AtLeast) }
     } else {

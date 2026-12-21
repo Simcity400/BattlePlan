@@ -34,7 +34,7 @@ impl CensusCheck {
     }
 
     pub(super) fn observe(&mut self, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
-        if !daily_read(frame, TableId::ProductionLineOutput) {
+        if !daily_read(frame, TableId::ProductionLineOutput) || !daily_read(frame, TableId::ProductionLines) {
             return Ok(());
         }
         if self.branch.is_some_and(|branch| branch != frame.branch) {

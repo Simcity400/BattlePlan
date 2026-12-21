@@ -3,13 +3,16 @@ use std::collections::BTreeMap;
 use dataset::State;
 use dataset::categories::{Category, Factory};
 use views::common::COUNTRY;
-use views::{Beside, Choose, Family, Options, Population, Program, Read, Stamped, View};
+use views::{Beside, Choose, Family, Options, Param, Population, Program, Read, Stamped, View};
 use widget_data::model::Valid;
-use widget_data::{Direction, Format};
+use widget_data::{Art, Direction, Format};
 use widget_models::table::{TableBuilder, TableModel, Who};
 
-use super::{Leaf, Produced, Purpose, Sum, qualified};
-use crate::detail::produced::PRODUCED_MODELS;
+use super::{Leaf, Produced, Purpose, Sum, qualified, text};
+use crate::detail::produced::{PRODUCED_MODELS, TYPE_KEY};
+use crate::produced::REFITS;
+use crate::produced_types::TYPES;
+use crate::produced_view::types_state;
 use crate::spending_views::SCOPE;
 
 #[derive(Default)]
@@ -35,7 +38,14 @@ struct ByType {
     designs: BTreeMap<usize, Output>,
 }
 
-fn table(factory: Factory, options: &Options, state: &State, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+fn type_art<'a>(beside: &Beside<'a>) -> BTreeMap<&'a str, &'a Art> {
+    let Some(types) = types_state(beside) else { return BTreeMap::new() };
+    let table = &types.table;
+    let (Some(key), Some(art)) = (table.column(TYPE_KEY.key), table.column(dataset::ART.key)) else { return BTreeMap::new() };
+    table.rows().iter().filter_map(|row| Some((text(&row.cells[key])?, row.cells[art].art()?))).collect()
+}
+
+fn table(factory: Factory, options: &Options, state: &State, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
     let tag = options.country(COUNTRY.name).ok_or_else(views::common::choose_country)?;
     let produced = Produced::read(state, hour).map_err(views::not_recorded)?;
     let mut held = produced.countries.iter().enumerate().filter(|(_, c)| c.key.split('#').next() == Some(tag));
@@ -80,12 +90,13 @@ fn table(factory: Factory, options: &Options, state: &State, hour: i32) -> Resul
         b.empty("No Production");
     }
     let value = |sum: &Sum| qualified(sum.value(), country.missed.as_ref());
+    let icons = type_art(beside);
     for (kind, group) in types {
         let ty = &produced.kinds[kind];
         let key = format!("{}/{}", ty.category.token(), ty.key);
         let mut label = Who::new(ty.name.clone());
-        if let Some(art) = produced.category_art(ty.category) {
-            label = label.art(art);
+        if let Some(&art) = icons.get(ty.key.as_ref()) {
+            label = label.art(art.clone());
         }
         b.row(&key).who(first, label).value(made, value(&group.total.units)).value(spent, value(&group.total.spent)).value(changed, value(&group.total.rework)).branch();
         for (index, output) in group.designs {
@@ -100,12 +111,12 @@ fn table(factory: Factory, options: &Options, state: &State, hour: i32) -> Resul
     b.build().map_err(views::not_built)
 }
 
-fn equipment(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    table(Factory::Military, options, state, hour)
+fn equipment(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    table(Factory::Military, options, state, beside, hour)
 }
 
-fn ships(options: &Options, state: &State, _: &Population, _: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
-    table(Factory::Dockyards, options, state, hour)
+fn ships(options: &Options, state: &State, _: &Population, beside: &Beside<'_>, hour: i32) -> Result<Valid<TableModel>, views::Blocked> {
+    table(Factory::Dockyards, options, state, beside, hour)
 }
 
 pub static EQUIPMENT: View = View {
@@ -114,7 +125,7 @@ pub static EQUIPMENT: View = View {
     title: "Equipment Produced",
     label: "One Country",
     family: Family::Table,
-    reads: &[Read { dataset: &PRODUCED_MODELS, params: &[] }],
+    reads: &[Read { dataset: &PRODUCED_MODELS, params: &[] }, Read { dataset: &TYPES, params: &[(REFITS.name, Param::Fixed("with"))] }],
     options: &[COUNTRY, SCOPE],
     choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see what it produced." }),
     program: Program::Stamped(Stamped::Table(equipment)),

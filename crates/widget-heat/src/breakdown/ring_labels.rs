@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use scene_marks::{Point, Rect, ShapedText};
 use widget_core::{Art, paint};
 
@@ -10,7 +12,6 @@ pub(super) struct Slice<'a> {
     pub angle: f32,
     pub parent: bool,
     pub edge: f32,
-    pub has_share: bool,
     pub length: f32,
 }
 
@@ -61,7 +62,7 @@ fn measure<'a>(c: &Cx<'_, '_>, slice: Slice<'a>, width: f32) -> Option<Label<'a>
         return None;
     }
     let name_w = lines.iter().map(|t| t.width).fold(0.0, f32::max) + prefix;
-    let share = layout::share_drawn(s).filter(|_| !slice.has_share).map(|t| cx.shape(&t, st.share_font, None));
+    let share = layout::share_drawn(s).map(|t| cx.shape(&t, st.share_font, None));
     let available = width - cue - share.as_ref().map_or(0.0, |t| st.art_gap + t.width);
     let full = cx.fit_entire(&c.amount_in(s, false).drawn, number, available);
     let exact = full.is_some();
@@ -140,8 +141,9 @@ fn paint_label(c: &Cx<'_, '_>, label: Label<'_>, rect: Rect, dial: Rect, marks: 
     }
 }
 
-pub(super) fn draw(c: &Cx<'_, '_>, room: Rect, dial: Rect, mut slices: Vec<Slice<'_>>, layout: &mut BreakdownLayout, marks: &mut Vec<Mark>) {
+pub(super) fn draw<'a>(c: &Cx<'_, '_>, room: Rect, dial: Rect, mut slices: Vec<Slice<'a>>, layout: &mut BreakdownLayout, marks: &mut Vec<Mark>) -> HashSet<&'a Piece> {
     let st = &c.cx.styles.breakdown;
+    let mut shares = HashSet::new();
     for s in c.level.parts.iter().flat_map(|p| std::iter::once(p).chain(&p.own)) {
         let p = &s.piece;
         layout.entries.push(Entry { piece: p.clone(), name: s.name.clone(), span: (0.0, 0.0) });
@@ -151,7 +153,7 @@ pub(super) fn draw(c: &Cx<'_, '_>, room: Rect, dial: Rect, mut slices: Vec<Slice
         marks.push(Mark::Said { key: key("said", p), rect, name: s.full.clone(), value, amount: amount.drawn });
     }
     if !c.model.spec.0.labels {
-        return;
+        return shares;
     }
     let gap = st.art_gap;
     let gutter = st.value_gap.max((dial.x0 - room.x0 - st.detail_name_min).min(st.ring_list_gap));
@@ -182,7 +184,11 @@ pub(super) fn draw(c: &Cx<'_, '_>, room: Rect, dial: Rect, mut slices: Vec<Slice
         for (label, y) in labels.into_iter().zip(positions) {
             let x = if side == 0 { dial.x0 - gutter - label.width } else { dial.x1 + gutter };
             let rect = Rect::from_size(x, y - f32::midpoint(label.height, 0.0), label.width, label.height);
+            if label.slice.parent && label.share.is_some() {
+                shares.insert(&label.slice.shown.piece);
+            }
             paint_label(c, label, rect, dial, marks);
         }
     }
+    shares
 }

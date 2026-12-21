@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 struct Run {
     dir: PathBuf,
+    unscaled: bool,
 }
 
 impl Run {
@@ -14,11 +15,17 @@ impl Run {
         let dir = std::env::temp_dir().join(format!("battleplan-shell-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
-        Self { dir }
+        Self { dir, unscaled: false }
     }
 
     fn data(&self) -> PathBuf {
         self.dir.join("data")
+    }
+
+    fn unscaled(name: &str) -> Self {
+        let mut run = Self::new(name);
+        run.unscaled = true;
+        run
     }
 
     fn path(&self, name: &str) -> String {
@@ -50,6 +57,9 @@ impl Run {
         let elsewhere = self.dir.join("elsewhere");
         let mut command = Command::new(battleplan());
         command.arg("--headless").arg("--data").arg(data).arg("--script").arg(&script).arg("--snapshot").arg(end).arg("--size").arg("1280x800");
+        if self.unscaled {
+            command.arg("--scale").arg(common::one_pixel_per_point());
+        }
         command.args(extra);
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
@@ -183,6 +193,8 @@ fn an_opened_recording_shows_its_dashboard_page_with_every_widget_in_a_named_sta
     assert_eq!(end["app"]["page"]["id"], fixture::PAGE);
     assert_eq!(widgets.len(), placements.len(), "every placement on the shown page is drawn");
     assert_eq!(widgets.len(), fixture::VIEWS.len());
+    let map = pixel_bounds(&end, find(&end, app_shell::chrome::CAMPAIGN_MAP).unwrap());
+    assert_eq!(map[1].round(), widgets[0]["rect"][1].as_f64().unwrap(), "Campaign Map starts at the top of the first widget");
     for widget in widgets {
         assert!(widget["body"].is_string(), "every widget names its body: {widget:#}");
         assert!(widget["faults"].is_null(), "no widget has scene faults: {widget:#}");
@@ -848,7 +860,7 @@ fn a_settled_app_draws_nothing_and_an_event_draws_then_settles_again() {
 fn a_tall_grid_scrolls_and_the_widgets_outside_the_area_are_not_shown() {
     app_shell::install();
     use app_state::layout::Cell;
-    let run = Run::new("scroll");
+    let run = Run::unscaled("scroll");
     let recording = run.recording("campaign");
     let mut document = fixture::document();
     document.pages[0].layouts[0].placements = (0..12u16).map(|at| fixture::placement(0, u32::from(at) + 1, Cell { x: app_state::layout::Share::ZERO, y: at * 10, w: app_state::layout::Share::WHOLE, h: 10 })).collect();
@@ -993,7 +1005,7 @@ fn pointer_and_keys_reach_the_widget_under_them_through_the_page() {
 #[test]
 fn a_widget_expanded_by_ctrl_enter_or_a_header_double_click_fills_the_area_alone_and_esc_closes_its_menu_before_restoring() {
     app_shell::install();
-    let run = Run::new("expand");
+    let run = Run::unscaled("expand");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = opened_dashboard(&run, &recording);
@@ -1240,7 +1252,7 @@ fn a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_
     let dot = |surface: &str| {
         let snapshot = run.snapshot(&format!("{surface}.json"));
         let speed = find(&snapshot, "Speed").unwrap_or_else(|| panic!("the speed steps are named on the {surface}"));
-        let [_, y0, x1, _] = rect(speed).unwrap();
+        let [_, y0, x1, _] = pixel_bounds(&snapshot, speed);
         let shot = app_capture::Shot::read_png(&run.dir.join(format!("{surface}.png"))).unwrap();
         let at = ((y0 + 3.0) as u32 * shot.width + (x1 - 3.0) as u32) as usize * 4;
         let [r, g, b] = [0, 1, 2].map(|k| i32::from(shot.rgba[at + k]));
@@ -1253,7 +1265,7 @@ fn a_recording_without_the_game_s_speed_levels_marks_the_map_s_speed_steps_with_
 #[test]
 fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
     app_shell::install();
-    let run = Run::new("offscreen");
+    let run = Run::unscaled("offscreen");
     let recording = run.recording("campaign");
     let grid_top = opened_dashboard(&run, &recording)["dashboard"]["widgets"][0]["shown"][1].as_f64().unwrap();
     pages_file(&run, &fixture::stacked());
@@ -1278,7 +1290,7 @@ fn a_widget_outside_the_area_is_hidden_and_makes_no_request_and_no_patch() {
 #[test]
 fn hovering_a_widget_draws_its_tooltip_from_the_data() {
     app_shell::install();
-    let run = Run::new("tooltip");
+    let run = Run::unscaled("tooltip");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![frames(3), json!("settle"), frames(3)]]), &[]);
@@ -1304,7 +1316,7 @@ fn clicking_a_compact_legend_hides_and_restores_the_selected_line_or_bar_segment
     use app_state::layout::{Cell, OptionValue, Share};
 
     app_shell::install();
-    let run = Run::new("legend-toggle");
+    let run = Run::unscaled("legend-toggle");
     let recording = run.dir.join("score.battleplan");
     common::rich::recording(&recording, b"legend-toggle");
     let recording = recording.to_str().unwrap();
@@ -1411,7 +1423,7 @@ fn a_line_charts_hover_keeps_one_row_order_wherever_the_pointer_is() {
     use replay_data::rows::{CountryFactoriesRow, TableId, TableRows};
     use replay_frame::frame::TableView;
     app_shell::install();
-    let run = Run::new("tooltip-order");
+    let run = Run::unscaled("tooltip-order");
     let recording = run.dir.join("crossing.battleplan");
     let factories = |count: i32| i64::from(count.max(1)) * 100_000;
     dashboard_base::test_fixtures::fixture_loads_with(&recording, dashboard_base::test_fixtures::CAMPAIGN, &[(0..40, 0)], &|hour, frame| {
@@ -1470,7 +1482,7 @@ fn hovering_directly_on_a_cut_line_brings_that_country_into_the_card_in_its_plac
     use replay_data::rows::{CountryFactoriesRow, TableId, TableRows};
     use replay_frame::frame::TableView;
     app_shell::install();
-    let run = Run::new("tooltip-on-line");
+    let run = Run::unscaled("tooltip-on-line");
     let recording = run.dir.join("many.battleplan");
     const TAGS: [&str; 10] = ["TAA", "TAB", "TAC", "TAD", "TAE", "TAF", "TAG", "TAH", "TAI", "TAJ"];
     let ids: Vec<u32> = (0..10).map(|at| 900 + at).collect();
@@ -2218,7 +2230,7 @@ fn compared_widgets_follow_their_campaign_and_player_slot() {
     use app_state::session::Role;
 
     app_shell::install();
-    let run = Run::new("compared-countries");
+    let run = Run::unscaled("compared-countries");
     let first = run.dir.join("first.battleplan");
     let late = run.dir.join("late.battleplan");
     let origin = i64::from(common::player_campaign(&first, dashboard_base::test_fixtures::CAMPAIGN, "1936.1.1", 701));
@@ -2386,7 +2398,7 @@ fn an_occluded_or_lost_device_release_ends_the_actual_timeline_scrub() {
 #[test]
 fn a_gutter_press_cannot_release_onto_a_widget() {
     app_shell::install();
-    let run = Run::new("gutter-press");
+    let run = Run::unscaled("gutter-press");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
@@ -2404,7 +2416,7 @@ fn a_gutter_press_cannot_release_onto_a_widget() {
 #[test]
 fn widget_release_reaches_the_placement_that_received_the_press() {
     app_shell::install();
-    let run = Run::new("capture");
+    let run = Run::unscaled("capture");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording)]), &[]);
@@ -2559,7 +2571,7 @@ fn random_user_sequences_end_settled_with_every_document_as_the_app_holds_it() {
 #[test]
 fn in_edit_mode_the_wheel_over_a_widget_scrolls_the_page() {
     app_shell::install();
-    let run = Run::new("edit-wheel");
+    let run = Run::unscaled("edit-wheel");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::stacked());
     let edit = vec![opened(&recording), vec![json!({ "press": app_shell::arrange::EDIT }), frames(3)]];
@@ -2575,7 +2587,7 @@ fn in_edit_mode_the_wheel_over_a_widget_scrolls_the_page() {
 fn a_widget_held_at_the_bottom_edge_scrolls_the_page_and_stays_under_the_pointer() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("drag-edge");
+    let run = Run::unscaled("drag-edge");
     let recording = run.recording("campaign");
     pages_file(&run, &fixture::stacked());
     let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(3)]];
@@ -2602,7 +2614,7 @@ fn a_widget_held_at_the_bottom_edge_scrolls_the_page_and_stays_under_the_pointer
 fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_escape_cancels() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("drag");
+    let run = Run::unscaled("drag");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let probe = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3)]]), &[]);
@@ -2656,7 +2668,7 @@ fn a_widget_drags_to_a_cell_and_resizes_by_its_corner_with_one_change_each_and_e
 fn dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("edit-swap");
+    let run = Run::unscaled("edit-swap");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(18)]];
@@ -2692,7 +2704,7 @@ fn dragging_by_the_title_swaps_matching_widgets_and_undo_restores_the_row() {
 fn the_entire_widget_header_drags_and_its_buttons_still_take_clicks() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("edit-header");
+    let run = Run::unscaled("edit-header");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let edit = vec![opened(&recording), vec![json!({ "press": EDIT }), frames(18)]];
@@ -2723,7 +2735,7 @@ fn the_entire_widget_header_drags_and_its_buttons_still_take_clicks() {
 fn editing_a_wrapped_page_keeps_the_visible_grid_and_respects_the_resize_minimum() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("edit-wrapped");
+    let run = Run::unscaled("edit-wrapped");
     let recording = run.recording("campaign");
     let mut doc = fixture::document();
     let widgets = &mut doc.pages[0].layout_mut().placements;
@@ -2789,9 +2801,9 @@ fn the_first_widget_and_its_settings_actions_have_a_complete_focus_ring() {
         json!({ "key": { "name": "Delete" } }), frames(20), json!({ "shot": run.path("action.png") }),
     ]]), &[]);
     let check_top = |picture: &str, snapshot: &Value, label: &str| {
-        let [left, top, right, _] = rect(find(snapshot, label).unwrap()).unwrap();
+        let [left, top, right, _] = pixel_bounds(snapshot, find(snapshot, label).unwrap());
         let shot = app_capture::Shot::read_png(&run.dir.join(picture)).unwrap();
-        let x = ((left + right) / 2.0) as u32;
+        let x = left.midpoint(right) as u32;
         let accent = (top as u32 - 6..top as u32).any(|y| {
             let i = ((y * shot.width + x) * 4) as usize;
             shot.rgba[i + 2].saturating_sub(shot.rgba[i]) > 80
@@ -2840,6 +2852,12 @@ fn rect(node: &Value) -> Option<[f64; 4]> {
     Some([b[0].as_f64()?, b[1].as_f64()?, b[2].as_f64()?, b[3].as_f64()?])
 }
 
+fn pixel_bounds(snapshot: &Value, node: &Value) -> [f64; 4] {
+    let percent = snapshot["app"]["settings"]["map"]["interface_scale"].as_u64().unwrap();
+    let scale = f64::from(app_state::settings::interface_zoom(u16::try_from(percent).unwrap()));
+    rect(node).unwrap().map(|point| point * scale)
+}
+
 fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
 }
@@ -2866,7 +2884,7 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
     assert_eq!(named(&closed, &titles[..2]), 0, "closed, no notice is drawn over the page");
     let failed = usize::from(closed["app"]["writes"]["settings"]["state"] == "failed");
     assert_eq!(named(&closed, &titles[2..]), failed, "a failed save alone stays in view, on its card, while the save stands failed");
-    let icon = find(&closed, app_shell::chrome::NOTICES).and_then(rect).expect("the notices icon is in the top bar");
+    let icon = pixel_bounds(&closed, find(&closed, app_shell::chrome::NOTICES).expect("the notices icon is in the top bar"));
     let frames: Vec<[f64; 4]> = closed["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false).map(|w| {
         let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
         [r[0], r[1], r[2], r[3]]
@@ -2882,7 +2900,7 @@ fn notices_wait_behind_a_top_bar_icon_and_list_in_its_popover() {
 fn in_edit_mode_a_card_is_one_named_node_with_a_grip_in_its_header_and_a_corner_and_nothing_covers_its_rows() {
     app_shell::install();
     use app_shell::arrange::*;
-    let run = Run::new("edit-chrome");
+    let run = Run::unscaled("edit-chrome");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let end = run.play(script([opened(&recording), vec![json!({ "press": EDIT }), frames(3), json!({ "shot": run.path("edit.png") })]]), &[]);
@@ -3140,7 +3158,7 @@ fn construction_log_gaps_are_only_in_shown_and_copied_diagnostics() {
 #[test]
 fn a_key_after_a_click_goes_to_the_surface_clicked_and_escape_in_a_popover_stops_there() {
     app_shell::install();
-    let run = Run::new("key-focus");
+    let run = Run::unscaled("key-focus");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let first = run.play(script([opened(&recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
@@ -3405,7 +3423,7 @@ fn a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next() {
 }
 
 #[test]
-fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
+fn country_overview_follows_the_header_and_compares_equipment_losses_in_ic() {
     app_shell::install();
     use app_shell::header::{CHOOSE_COUNTRY, HEADER};
     use app_state::layout::OptionValue;
@@ -3413,21 +3431,31 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
     let country = &catalogue.pages[1];
     let views: Vec<_> = country.placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
     assert_eq!(views, [
-        ("equipment-produced", "country"), ("military-factory-spending", "ring"), ("equipment-stockpile", "bars"),
-        ("factories", "sources"), ("construction-spending", "ring"), ("resource-balance", "time"),
-        ("ships-produced", "country"), ("dockyard-spending", "ring"), ("fuel-branches", "time"),
-        ("army-losses-by-month", "equipment"), ("equipment-losses", "ring"), ("casualties-between", "opponents"),
-        ("national-focus", "default"), ("political-power-spending-breakdown", "ring"), ("ruling-party", "default"),
-        ("research", "default"), ("doctrine-mastery", "default"), ("idea-timeline", "default"),
-        ("event-choices", "default"), ("spirit-history", "default"), ("bombing-damage-breakdown", "ring"),
+        ("factories", "sources"), ("military-factory-spending", "ring"), ("construction-spending", "ring"),
+        ("political-power-spending-breakdown", "ring"), ("national-focus", "default"), ("dockyard-spending", "ring"),
+        ("event-feed", "cards"), ("research", "default"), ("doctrine-mastery", "default"),
+        ("army-losses-by-month", "default"), ("equipment-produced", "country"), ("casualties-between", "opponents"),
+        ("ships-produced", "country"), ("spirit-history", "default"), ("resource-balance", "time"),
+        ("idea-timeline", "default"), ("equipment-stockpile", "bars"), ("ruling-party", "default"),
+        ("equipment-losses", "ring"), ("fuel-branches", "time"), ("bombing-damage-breakdown", "ring"),
     ]);
-    for ring in country.placements.iter().filter(|p| p.view.view == "ring") {
-        assert_eq!(ring.options["showLegend"], OptionValue::Toggle(true));
+    let by_kind = |kind: &str| country.placements.iter().find(|p| p.view.kind == kind).unwrap();
+    assert_eq!(by_kind("research").options["byCategory"], OptionValue::Toggle(true));
+    assert_eq!(by_kind("army-losses-by-month").options["columns"], OptionValue::Choice("month".into()));
+    let feed = by_kind("event-feed");
+    let view = app_shell::catalogue::find(&feed.view).unwrap();
+    let filter = |placement| {
+        let header = app_state::country::Followed::Country { tag: "ZZA#7", slot: 7 };
+        let options = catalogue.effective_options(placement, header, None);
+        let options = app_shell::catalogue::options(view, &options).unwrap();
+        (view.program.log().unwrap().filter)(&options)
+    };
+    assert_eq!(filter(feed).unwrap().values(), &[7]);
+    let diplomacy = catalogue.pages.iter().find(|page| page.id.0 == "diplomacy").unwrap();
+    assert_eq!(filter(diplomacy.placements.iter().find(|tile| tile.view == feed.view).unwrap()), None);
+    for losses in catalogue.pages.iter().flat_map(|page| &page.placements).filter(|p| p.view.kind == "equipment-losses") {
+        assert_eq!(losses.options["count"], OptionValue::Choice("ic".into()));
     }
-    let losses = country.placements.iter().find(|p| p.view.kind == "equipment-losses").unwrap();
-    assert_eq!(losses.options["count"], OptionValue::Choice("units".into()));
-    let standalone = catalogue.placement(&losses.view, losses.id, None).unwrap();
-    assert_eq!(standalone.options["count"], OptionValue::Choice("ic".into()));
 
     let run = Run::new("country-overview");
     let recording = run.recording("campaign");
@@ -3449,6 +3477,161 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
             let drawn = widget(&snapshot, u64::from(tile.id.0));
             assert_eq!(drawn["resolved"]["country"], json!({ "Country": tag }), "{}", tile.view.kind);
         }
+    }
+}
+
+fn previous_loss_defaults(defaults: &app_state::layout::PagesDocument, version: u32) -> app_state::layout::PagesDocument {
+    use app_state::layout::OptionValue;
+    let mut saved = serde_json::to_value(defaults).unwrap();
+    saved["defaults_version"] = json!(version);
+    let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
+    let current = &defaults.pages[1].layout().placements;
+    let country = &mut previous.pages[1].layout_mut().placements;
+    let mut restore = |index: usize, kind: &str| {
+        let tile = current.iter().find(|p| p.view.kind == kind).unwrap();
+        let slot = &mut country[index];
+        *slot = app_state::layout::Placement { id: slot.id, cell: slot.cell, ..tile.clone() };
+    };
+    restore(3, "construction-spending");
+    restore(5, "equipment-stockpile");
+    restore(6, "spirit-history");
+    restore(13, "dockyard-spending");
+    restore(16, "political-power-spending-breakdown");
+    if version == 9 {
+        restore(2, "event-feed");
+        return previous;
+    }
+    restore(2, "equipment-produced");
+    restore(10, "equipment-losses");
+    restore(14, "fuel-branches");
+    restore(18, "event-feed");
+    restore(19, "resource-balance");
+    if version == 8 {
+        return previous;
+    }
+    for page in &mut previous.pages {
+        let country = page.id.0 == "country-overview";
+        for tile in &mut page.layout_mut().placements {
+            match tile.view.kind.as_str() {
+                "equipment-losses" => {
+                    tile.options.insert("count".into(), OptionValue::Choice("units".into()));
+                }
+                "army-losses-by-month" if country => {
+                    *tile = place_view("army-losses-by-month", "equipment", tile.id.0, tile.cell);
+                    tile.options.insert("columns".into(), OptionValue::Choice("month".into()));
+                }
+                "event-feed" if country && version < 7 => *tile = place_view("event-choices", "default", tile.id.0, tile.cell),
+                _ => {}
+            }
+        }
+    }
+    previous
+}
+
+#[test]
+fn country_event_cards_and_loss_measures_upgrade_only_untouched_pages() {
+    app_shell::install();
+    let defaults = app_shell::catalogue::build().document();
+    let run = Run::new("country-event-cards");
+    let recording = run.recording("campaign");
+    for version in [6, 7, 8, 9] {
+        let mut previous = previous_loss_defaults(&defaults, version);
+        for edited in [false, true] {
+            if edited {
+                for tile in previous.pages.iter_mut().flat_map(|page| &mut page.layout_mut().placements).filter(|p| p.view.kind == "equipment-losses") {
+                    tile.zoom = 125;
+                }
+            }
+            pages_file(&run, &previous);
+            run.play(script([opened(&recording), vec![json!({ "press": "Country Overview" }), frames(2), json!("settle")]]), &[]);
+            let expected = if edited { &previous } else { &defaults };
+            assert_eq!(written_pages(&run)["pages"], serde_json::to_value(&expected.pages).unwrap());
+        }
+    }
+}
+
+#[test]
+fn rings_default_to_direct_labels_and_keep_custom_legends() {
+    use app_state::layout::{OptionValue, PlacementId};
+    app_shell::install();
+    let catalogue = app_shell::catalogue::build();
+    for entry in catalogue.views.iter().filter(|entry| entry.view.view == "ring") {
+        let ring = catalogue.placement(&entry.view, PlacementId(1), None).unwrap();
+        let options = catalogue.resolved(&ring);
+        assert_eq!(options["showLegend"], OptionValue::Toggle(false), "{}", entry.view.kind);
+        assert_eq!(options["labels"], OptionValue::Toggle(true), "{}", entry.view.kind);
+    }
+
+    let defaults = catalogue.document();
+    let mut previous = previous_loss_defaults(&defaults, 5);
+    for page in &mut previous.pages {
+        let country = page.id.0 == "country-overview";
+        for ring in page.layout_mut().placements.iter_mut().filter(|p| p.view.view == "ring") {
+            assert_eq!(ring.options["showLegend"], OptionValue::Toggle(false), "{}", ring.view.kind);
+            let direct = country && matches!(ring.view.kind.as_str(), "military-factory-spending" | "dockyard-spending");
+            ring.options.insert("showLegend".into(), OptionValue::Toggle(!direct));
+        }
+    }
+    let run = Run::new("ring-legends");
+    let recording = run.recording("campaign");
+    for edited in [false, true] {
+        if edited {
+            let rings = &mut previous.pages[1].layout_mut().placements;
+            let military = rings.iter_mut().find(|p| p.view.kind == "military-factory-spending").unwrap();
+            military.options.insert("showLegend".into(), OptionValue::Toggle(true));
+        }
+        pages_file(&run, &previous);
+        run.play(script([opened(&recording), vec![json!({ "press": "Country Overview" }), frames(2), json!("settle")]]), &[]);
+        let written = written_pages(&run);
+        for (i, page) in defaults.pages.iter().enumerate() {
+            let expected = if edited && page.id.0 == "country-overview" { &previous.pages[i] } else { page };
+            assert_eq!(written["pages"][i], serde_json::to_value(expected).unwrap(), "{}", page.id.0);
+        }
+    }
+}
+
+#[test]
+fn only_an_untouched_country_overview_adopts_the_new_production_rows() {
+    use app_state::layout::OptionValue;
+    app_shell::install();
+    let defaults = app_shell::catalogue::build().document();
+    let mut previous = previous_loss_defaults(&defaults, 4);
+    previous.pages[0].layout_mut().placements.clear();
+    let old_order = [
+        "equipment-produced", "military-factory-spending", "equipment-stockpile",
+        "factories", "construction-spending", "resource-balance",
+        "ships-produced", "dockyard-spending", "fuel-branches",
+        "army-losses-by-month", "equipment-losses", "casualties-between",
+        "national-focus", "political-power-spending-breakdown", "ruling-party",
+        "research", "doctrine-mastery", "idea-timeline",
+        "event-choices", "spirit-history", "bombing-damage-breakdown",
+    ];
+    let current = previous.pages[1].layout().placements.clone();
+    for (slot, kind) in previous.pages[1].layout_mut().placements.iter_mut().zip(old_order) {
+        let tile = current.iter().find(|p| p.view.kind == kind).unwrap();
+        *slot = app_state::layout::Placement { id: slot.id, cell: slot.cell, ..tile.clone() };
+        if slot.view.view == "ring" {
+            slot.options.insert("showLegend".into(), OptionValue::Toggle(true));
+        }
+        if kind == "research" {
+            slot.options.insert("byCategory".into(), OptionValue::Toggle(false));
+        }
+        if kind == "army-losses-by-month" {
+            slot.options.insert("columns".into(), OptionValue::Choice("year".into()));
+        }
+    }
+    let run = Run::new("country-upgrade");
+    let recording = run.recording("campaign");
+    for edited in [false, true] {
+        if edited {
+            previous.pages[1].layout_mut().placements[1].options.insert("showLegend".into(), OptionValue::Toggle(false));
+        }
+        pages_file(&run, &previous);
+        run.play(script([opened(&recording), vec![json!({ "press": "Country Overview" }), frames(2), json!("settle")]]), &[]);
+        let written = written_pages(&run);
+        let expected = if edited { &previous.pages[1] } else { &defaults.pages[1] };
+        assert_eq!(written["pages"][1], serde_json::to_value(expected).unwrap());
+        assert_eq!(written["pages"][0], serde_json::to_value(&previous.pages[0]).unwrap());
     }
 }
 
@@ -3569,7 +3752,7 @@ fn opened_dashboard(run: &Run, recording: &str) -> Value {
 fn every_widget_on_the_page_hovers_presses_and_opens_its_popover_whatever_its_family(id: &str) {
     let catalogue = fixture::every_view();
     let page = catalogue.pages.iter().find(|page| page.id.0 == id).unwrap_or_else(|| panic!("the catalogue has the default page “{id}”"));
-    let run = Run::new(&format!("every-family-{id}"));
+    let run = Run::unscaled(&format!("every-family-{id}"));
     let recording = run.recording("campaign");
     pages_file(&run, &catalogue.document());
     let initial = 3200u32;
@@ -3890,7 +4073,8 @@ fn the_whole_playback_pill_is_centred_in_the_header_with_or_without_the_sidebar(
         let play = bounds(app_shell::chrome::PLAY);
         let steps = bounds(app_shell::frame::input::SPEED_LEVELS);
         let speed = bounds(app_state::speeds::Surface::Pages.speed_name());
-        assert!((play[0].midpoint(speed[2]) - left.midpoint(f64::from(width))).abs() <= 0.5);
+        let right = bounds(app_shell::frame::input::CLOSE_WINDOW)[2];
+        assert!((play[0].midpoint(speed[2]) - left.midpoint(right)).abs() <= 0.5);
         assert!(play[2] <= steps[0] && steps[2] <= speed[0]);
         assert!(speed[2] < bounds(app_shell::frame::input::EXPORT_PAGE)[0]);
     }
@@ -3905,6 +4089,7 @@ fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
     let text = scene_text::TextSystem::bundled_only();
     let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
     let styles = FamilyStyles::at(Scale::ONE);
+    let kit = app_shell::components::Kit::new(&tokens, &styles, false);
     let sidebar = f32::from(app_state::settings::Settings::default().sidebar.width);
     let tools = frame::Tools { restart: false, popout: Some(false), full_screen: true, camera: Some((0, false)), overlays: false, export: true, muted: Some(false), pane_cut: None };
     let list = tools.list();
@@ -3924,7 +4109,7 @@ fn the_ready_map_keeps_the_playback_pill_centred_and_every_tool_reachable() {
         },
     };
     for width in [1000.0, 1200.0, 1700.0] {
-        let layout = frame::lay_out(&model, (width, 850.0), &tokens, &styles.chrome, &text, &frame::Scroll::default(), false);
+        let layout = frame::lay_out(&model, (width, 850.0), &kit, &text, &frame::Scroll::default(), false);
         let play = layout.rect_of(Ctl::Play).unwrap();
         let speed = layout.rect_of(Ctl::Speed).unwrap();
         assert!((play.x0.midpoint(speed.x1) - sidebar.midpoint(width)).abs() <= 0.5, "{width}: {play:?} {speed:?}");
@@ -4540,8 +4725,8 @@ fn replacing_a_recording_during_open_cannot_mix_two_campaigns() {
 fn widget_centres(run: &Run, recording: &str) -> Vec<(u64, f64, f64)> {
     let probe = run.play(script([opened(recording), vec![frames(2), json!("settle"), frames(2)]]), &[]);
     probe["dashboard"]["widgets"].as_array().unwrap().iter().filter(|w| w["hidden"] == false && w["shown"][3].as_f64().unwrap() < 780.0).map(|w| {
-        let r: Vec<f64> = w["shown"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
-        (w["placement"].as_u64().unwrap(), (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
+        let [left, top, right, bottom] = rect(find(&probe, w["name"].as_str().unwrap()).unwrap()).unwrap();
+        (w["placement"].as_u64().unwrap(), left.midpoint(right), top.midpoint(bottom))
     }).collect()
 }
 
@@ -4978,7 +5163,7 @@ fn choosing_a_country_from_the_prompt_draws_the_tile_and_unknown_countries_say_s
     app_shell::install();
     use app_state::layout::Cell;
     use app_shell::header::FIND_COUNTRY;
-    let run = Run::new("choose-country-prompt");
+    let run = Run::unscaled("choose-country-prompt");
     let recording = run.recording("campaign");
     pages_file(&run, &custom_page(vec![place_view("factories", "country", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 10 })]));
 
@@ -5055,7 +5240,7 @@ fn the_header_country_reaches_unpinned_cards_while_pinned_cards_and_multi_countr
     app_shell::install();
     use app_state::layout::{Cell, OptionValue};
     use app_shell::header::{CHOOSE_COUNTRY, HEADER};
-    let run = Run::new("header-reaches-cards");
+    let run = Run::unscaled("header-reaches-cards");
     let recording = run.recording("campaign");
     let table = place_view("army-size", "table", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 10 });
     let following = place_view("factories", "country", 2, Cell { x: app_state::layout::Share::new(1, 2), y: 0, w: app_state::layout::Share::new(1, 2), h: 10 });
@@ -5122,7 +5307,7 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
     app_shell::install();
     use app_state::layout::Cell;
     use app_shell::arrange::{TITLE, ZOOM};
-    let run = Run::new("title-and-zoom");
+    let run = Run::unscaled("title-and-zoom");
     let recording = run.recording("campaign");
     pages_file(&run, &custom_page(vec![place_view("factories", "race", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(2, 3), h: 10 })]));
 
@@ -5197,18 +5382,41 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
 }
 
 #[test]
+fn a_saved_90_percent_interface_opens_at_the_same_size_as_the_new_100_percent() {
+    app_shell::install();
+    let run = Run::new("interface-baseline");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    let fresh = opened_dashboard(&run, &recording);
+    let mut old = app_state::settings::Settings::default();
+    old.map.interface_scale = 90;
+    old.map.map_scale = Some(125);
+    let document = serde_json::to_string(&old).unwrap();
+    std::fs::write(config(&run).join("settings.json"), format!(r#"{{"version":1,"document":{document}}}"#)).unwrap();
+    let restored = opened_dashboard(&run, &recording);
+    assert_eq!(restored["app"]["settings"]["map"]["map_scale"], 125);
+    for snapshot in [&fresh, &restored] {
+        assert_eq!(snapshot["app"]["settings"]["map"]["interface_scale"], 100);
+        let close = find(snapshot, app_shell::frame::input::CLOSE_WINDOW).unwrap();
+        assert!((rect(close).unwrap()[2] * 0.9 - 1280.0).abs() <= 1.0);
+    }
+    assert_eq!(fresh["dashboard"]["area"], restored["dashboard"]["area"]);
+}
+
+#[test]
 fn ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both() {
     app_shell::install();
     let run = Run::new("ctrl-wheel-zoom");
     let recording = run.recording("campaign");
     fixture::install(&run);
     let before = opened_dashboard(&run, &recording);
-    let tile = &widget(&before, 1)["shown"];
-    let x = f64::midpoint(tile[0].as_f64().unwrap(), tile[2].as_f64().unwrap());
-    let top = tile[1].as_f64().unwrap();
-    let body = f64::midpoint(top, tile[3].as_f64().unwrap());
+    let first = widget(&before, 1)["name"].as_str().unwrap();
+    let [left, top, right, bottom] = rect(find(&before, first).unwrap()).unwrap();
+    let x = left.midpoint(right);
+    let body = top.midpoint(bottom);
     let wheel = |x: f64, y: f64, dy: f64| json!({ "wheel": { "x": x, "y": y, "dy": dy, "unit": "line", "ctrl": true } });
-    let half = json!({ "wheel": { "x": x, "y": body, "dy": app_state::export::WHEEL_PIXELS_PER_LINE / 2.0, "ctrl": true } });
+    let scale = app_state::settings::interface_zoom(app_state::settings::DEFAULT_INTERFACE_SCALE);
+    let half = json!({ "wheel": { "x": x, "y": body, "dy": app_state::export::WHEEL_PIXELS_PER_LINE / scale / 2.0, "ctrl": true } });
     let end = run.play(script([
         opened(&recording),
         vec![frames(2), wheel(x, body, 2.0), frames(3), json!({ "snapshot": run.path("body.json") })],
@@ -5221,19 +5429,22 @@ fn ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both() {
         let placements = &state["documents"]["layouts"]["pages"][0]["layouts"][0]["placements"];
         json!([placements[0]["zoom"], placements[1]["zoom"], state["app"]["settings"]["map"]["interface_scale"]])
     };
+    assert_eq!(zooms(&before), json!([100, 100, 100]));
     assert_eq!(zooms(&run.snapshot("body.json")), json!([110, 100, 100]));
     assert_eq!(zooms(&run.snapshot("header.json")), json!([105, 100, 100]));
     assert_eq!(zooms(&run.snapshot("saved.json")), json!([110, 100, 100]), "two half steps zoom the draft under the edit controls");
     assert_eq!(zooms(&run.snapshot("sidebar.json")), json!([110, 100, 110]));
     assert_eq!(zooms(&end), json!([110, 100, 90]));
     assert_eq!(zooms(&opened_dashboard(&run, &recording)), zooms(&end), "both zoom levels survive reopening the app");
+    let reset = run.play(script([opened(&recording), vec![json!({ "key": { "name": "0", "ctrl": true } }), frames(3), json!("settle")]]), &[]);
+    assert_eq!(zooms(&reset), json!([110, 100, 100]), "Ctrl+0 restores the default interface scale and preserves widget zoom");
 }
 
 #[test]
 fn tables_scroll_down_with_the_wheel_take_typeahead_letters_and_copy_on_ctrl_c() {
     app_shell::install();
     use app_state::layout::{Cell, OptionValue};
-    let run = Run::new("table-wheel-keys");
+    let run = Run::unscaled("table-wheel-keys");
     let recording = twenty_armies(&run);
     let mut table = place_view("army-size", "table", 1, Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 7 });
     table.options.insert("top".into(), OptionValue::Count(None));
@@ -5374,7 +5585,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let left = held.iter().find(|branch| branch["main"] == false).expect("and one was left behind");
     let (main_id, left_id) = (main["id"].as_u64().unwrap(), left["id"].as_u64().unwrap());
     assert_eq!(shown_branch(&probe), Some(main_id), "the main history is shown first");
-    let title = labelled(&probe, app_shell::chrome::HISTORY).first().map(|label| (*label).to_owned()).expect("the transport offers the recording's histories");
+    let title = labelled(&probe, app_shell::chrome::BRANCHES).first().map(|label| (*label).to_owned()).expect("the transport offers the recording's branches");
     let fork = held.iter().find_map(|branch| branch["fork"].as_i64()).map(|hour| i32::try_from(hour).unwrap()).expect("the left history records where it forked");
     assert!(labels(&probe).contains(&app_shell::chrome::loaded_a_save(fork)), "the fork is marked on the timeline at its date: {:?}", labels(&probe));
 

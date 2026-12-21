@@ -1445,6 +1445,11 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
             captured.extended.line_output(),
             &mut source.tables,
         );
+        if let TableInput::Sampled(TableView::Complete(TableRows::Clock(rows))) = &mut source.tables[TableId::Clock.index()] {
+            for clock in rows {
+                clock.production_sample = self.line_output.current_sample().into();
+            }
+        }
     }
 
     fn assemble_construction_ic(&mut self, source: &mut FrameInput, captured: &Captured) {
@@ -1454,6 +1459,11 @@ impl<B: SegmentBackend, S: Schedule> Campaign<B, S> {
             captured.extended.construction_ic(),
             &mut source.tables,
         );
+        if let TableInput::Sampled(TableView::Complete(TableRows::Clock(rows))) = &mut source.tables[TableId::Clock.index()] {
+            for clock in rows {
+                clock.construction_sample = self.construction_ic.current_sample().into();
+            }
+        }
     }
 
     fn try_apply_staggered_inputs(
@@ -5178,6 +5188,8 @@ fn core_tables(
                 navy_id: counters.and_then(|c| c.navy_id),
                 land_combat_id: counters.and_then(|c| c.land_combat_id),
                 multiplayer_random_count: counters.and_then(|c| c.multiplayer_random_count),
+                production_sample: None.into(),
+                construction_sample: None.into(),
             },
         )
         .into(),
@@ -9231,7 +9243,7 @@ mod tests {
     }
 
     #[test]
-    fn line_output_totals_publish_with_the_census_and_carry_off_its_slot() {
+    fn line_output_publishes_ticks_between_censuses_and_certifies_quiet_hours() {
         use collector_output::line_output::{Drained, Entry};
         use replay_data::{rows::ProductionLineRow, rows::TableRows};
         use replay_frame::frame::FrameDecoder;
@@ -9245,7 +9257,7 @@ mod tests {
         unsafe { Captured::new() };
         let mut decoder = FrameDecoder::new();
         let mut published = Vec::new();
-        for (hour, first, ticks, skip) in [(0, 10, 1, false), (1, 11, 2, true), (2, 13, 0, false)] {
+        for (hour, first, ticks, skip) in [(0, 10, 1, false), (1, 11, 2, true), (2, 13, 0, true), (3, 13, 0, false)] {
             let entries = vec![
                 Entry {
                     line: LINE,
@@ -9287,21 +9299,27 @@ mod tests {
             }
             campaign.assemble_line_output(&mut source, &captured);
             campaign.apply_staggered_inputs(&mut source);
+            for table in [TableId::ProductionLineOutput, TableId::ProductionLineConversions, TableId::RocketProductionOutput] {
+                assert_eq!(source.metrics.table_ns[table.index()] != 0, hour != 2, "{table:?}");
+            }
             let frame = campaign.encoder.encode_input(source, hour == 0).unwrap();
             let decoded = decoder.apply(&frame).unwrap();
             let rows = decoded.complete::<tables::ProductionLineOutput>().unwrap();
             assert_eq!(rows[0].country, 5001);
+            let clock = &decoded.complete::<tables::Clock>().unwrap()[0];
+            assert_eq!(clock.production_sample, Some(if hour == 2 { 1 } else { hour }).into());
+            assert!(!rows[0].ended);
             published.push((rows[0].units, rows[0].mio_credit, rows[0].since_hour));
         }
         let retired = replay_data::rows::RetiredI64::default();
         assert_eq!(
             published,
-            [(0, retired, 0), (0, retired, 0), (4, retired, 0)]
+            [(0, retired, 0), (4, retired, 0), (4, retired, 0), (4, retired, 0)]
         );
     }
 
     #[test]
-    fn construction_output_publishes_with_the_queues_and_carries_off_their_slot() {
+    fn construction_output_publishes_ticks_between_censuses_and_certifies_quiet_hours() {
         use collector_output::construction_ic::{Drained, Entry};
         use replay_data::{
             rows::BuildingConstructionRow, rows::RailwayConstructionRow, rows::TableRows,
@@ -9317,7 +9335,7 @@ mod tests {
         unsafe { Captured::new() };
         let mut decoder = FrameDecoder::new();
         let mut published = Vec::new();
-        for (hour, first, days, skip) in [(0, 10, 1, false), (1, 11, 2, true), (2, 13, 0, false)] {
+        for (hour, first, days, skip) in [(0, 10, 1, false), (1, 11, 2, true), (2, 13, 0, true), (3, 13, 0, false)] {
             let entries: Vec<Entry> = (0..days)
                 .map(|day| Entry {
                     line: if day == 0 { LINE } else { RAIL },
@@ -9359,11 +9377,15 @@ mod tests {
             }
             campaign.assemble_construction_ic(&mut source, &captured);
             campaign.apply_staggered_inputs(&mut source);
+            assert_eq!(source.metrics.table_ns[TableId::ConstructionLineOutput.index()] != 0, hour != 2);
             let frame = campaign.encoder.encode_input(source, hour == 0).unwrap();
             let decoded = decoder.apply(&frame).unwrap();
             let rows = decoded
                 .complete::<tables::ConstructionLineOutput>()
                 .unwrap();
+            let clock = &decoded.complete::<tables::Clock>().unwrap()[0];
+            assert_eq!(clock.construction_sample, Some(if hour == 2 { 1 } else { hour }).into());
+            assert!(rows.iter().all(|row| !row.ended));
             published.push(
                 rows.iter()
                     .map(|row| (row.line, row.railway, row.construction_raw, row.bank_raw))
@@ -9371,17 +9393,8 @@ mod tests {
             );
         }
         let zero = vec![(LINE, false, 0, 0), (RAIL, true, 0, 0)];
-        assert_eq!(
-            published,
-            [
-                zero.clone(),
-                zero,
-                vec![
-                    (LINE, false, 130_000, 20_000),
-                    (RAIL, true, 130_000, 20_000)
-                ]
-            ]
-        );
+        let work = vec![(LINE, false, 130_000, 20_000), (RAIL, true, 130_000, 20_000)];
+        assert_eq!(published, [zero, work.clone(), work.clone(), work]);
     }
 
     #[test]

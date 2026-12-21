@@ -101,6 +101,7 @@ pub struct Totals<L> {
     pub census: Baseline,
     pub lines: OutputMap<L>,
     publications: u64,
+    published_at: Option<(i32, u64)>,
     held: Option<u64>,
     written_through: u64,
     retired_through: u64,
@@ -114,6 +115,7 @@ impl<L> Default for Totals<L> {
             census: Baseline::default(),
             lines: OutputMap::default(),
             publications: 0,
+            published_at: None,
             held: None,
             written_through: 0,
             retired_through: 0,
@@ -144,6 +146,7 @@ impl<L> Totals<L> {
         if matches!(progress, Progress::Restart) {
             self.lines.clear();
             self.census = Baseline::default();
+            self.published_at = None;
             self.held = None;
         }
         progress
@@ -172,8 +175,23 @@ impl<L> Totals<L> {
     pub fn take_held(&mut self) -> Option<u64> {
         self.held.take()
     }
-    pub fn published(&mut self, publication: u64) {
+    pub fn published(&mut self, publication: u64, hour: i32) {
         self.held = Some(publication);
+        if let State::Observing { next, .. } = self.state {
+            self.published_at = Some((hour, next));
+        }
+    }
+    pub fn needs_publication(&self) -> bool {
+        matches!(self.state, State::Observing { next, .. }
+            if self.complete && self.published_at.is_some_and(|(_, cursor)| cursor != next))
+    }
+    pub fn current_sample(&self) -> Option<i32> {
+        self.held?;
+        let (hour, cursor) = self.published_at?;
+        match self.state {
+            State::Observing { next, .. } if self.complete && next == cursor => Some(hour),
+            _ => None,
+        }
     }
     pub fn carry(&mut self, output: &TableView, carried: Option<u64>) {
         if let TableView::Unavailable { reason } = output

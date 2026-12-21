@@ -353,7 +353,11 @@ impl Painter<'_> {
             let live = Live { hovered: self.look.hovered == Some(ctl), hover_amount: Some(amount), pressed: self.look.pressed == Some(ctl), held: !enabled, ring: false };
             button_face(&mut out.b, &self.kit(), key, rect, radius, kind, live);
         } else if skin.tint {
-            out.b.rect(key, rect, &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(radius));
+            if matches!(ctl, Ctl::Line(_)) {
+                out.b.rect(key, rect, &RectStyle::fill(self.colour(self.c.side_hover_band)).radius(radius));
+            } else {
+                self.nav_selection(&mut out.b, key, rect);
+            }
         } else if enabled {
             let fill = match skin.hover {
                 Hover::Glow if amount > 0.0 => Some(faded(self.colour(self.c.side_hover_band), amount)),
@@ -437,12 +441,15 @@ impl Painter<'_> {
         out.b.text(Key::of("zoom-label"), Point::new(x.round(), baseline.round()), &label, ink);
     }
 
+    fn nav_selection(&self, b: &mut scene_marks::SceneBuilder, key: Key, rect: Rect) {
+        b.rect(key, rect, &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(self.c.nav_item_radius * self.s));
+    }
+
     fn tint_rect(&self) -> Option<(Rect, Rect)> {
         if let (Some(at), Some((region, clip, offset))) = (self.model.side.as_ref().and_then(|s| s.tint_at), self.laid.pages_clip) {
             let step = self.c.nav_child_height + self.c.side_nav_gap;
-            let x = region.x0 + self.c.nav_child_indent;
             let y = region.y0 + self.c.nav_children_pad_top + at * step - offset;
-            return Some((Rect::new(x, y, region.x1, y + self.c.nav_child_height), clip));
+            return Some((Rect::new(region.x0, y, region.x1, y + self.c.nav_child_height), clip));
         }
         self.laid.tint
     }
@@ -472,7 +479,7 @@ impl Painter<'_> {
             if let Some((tint, clip)) = self.tint_rect() {
                 let clip = out.b.clip(self.r(clip));
                 out.b.set_clip(clip);
-                out.b.rect(Key::of("page-tint"), self.r(tint), &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(self.c.nav_item_radius * self.s));
+                self.nav_selection(&mut out.b, Key::of("page-tint"), self.r(tint));
                 out.b.set_clip(ClipId::WIDGET);
             }
             let (build, picture) = out.finish();
