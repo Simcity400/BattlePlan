@@ -660,7 +660,7 @@ world.factories version 65539
 world.tension version 3
   world.tension
   world.tension#gone (optional)
-world.threat-events version 3
+world.threat-events version 4
   world.threat-events
   world.threat-events#children
   world.threat-events#counts

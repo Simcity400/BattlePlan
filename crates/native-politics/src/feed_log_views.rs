@@ -7,7 +7,7 @@ use dataset::rows::reason;
 use views::common::COUNTRY as CHOSEN;
 use views::log::{LogProgram, REVERSED, SEARCH, Sort};
 use views::table::kinds;
-use views::series::{LABELS, Labels};
+use views::series::{HISTORICAL_HOLDERS, LABELS, Labels};
 use views::{Beside, Family, OptionKind, OptionSpec, Options, Program, Read, View};
 use widget_data::date::{format_date_time, format_day};
 use widget_data::format::format_shown;
@@ -127,7 +127,7 @@ fn choice_sift(options: &Options, beside: &Beside<'_>) -> Sift {
 }
 
 const DECISION_READS: &[Read] = &[Read { dataset: &DECISIONS, params: &[] }, LABELS];
-const CHOICE_READS: &[Read] = &[Read { dataset: &CHOICES, params: &[] }, LABELS];
+const CHOICE_READS: &[Read] = &[Read { dataset: &CHOICES, params: &[] }, HISTORICAL_HOLDERS];
 
 fn decision_filter(options: &Options) -> Option<Filter> {
     views::log::country(&DECISIONS, "country", options, CHOSEN.name)
@@ -168,20 +168,9 @@ fn who_item(name: TextValue, art: Option<Art>) -> Who {
     }
 }
 
-fn who(labels: &Labels, cell: &Cell) -> Option<Who> {
+fn who(labels: &Labels, cell: &Cell, when: i32) -> Option<Who> {
     match cell {
-        Cell::Int(slot) => {
-            let (name, paint, art) = labels.who(u64::try_from(*slot).ok()?);
-            let who = Who::new(name);
-            let who = match paint {
-                Some(paint) => who.paint(paint),
-                None => who,
-            };
-            Some(match art {
-                Some(art) => who.art(art),
-                None => who,
-            })
-        }
+        Cell::Int(slot) => Some(crate::feed_view::flag(labels, u64::try_from(*slot).ok()?, when)),
         Cell::Text(text) => Some(Who::new(text.clone())),
         _ => None,
     }
@@ -287,6 +276,7 @@ pub fn choice_words(state: &ChoiceState, option: TextValue) -> TextValue {
     match state {
         ChoiceState::Awaiting { .. } => known(feed_logs::AWAITING),
         ChoiceState::Expired { .. } => known(feed_logs::EXPIRED),
+        ChoiceState::Offers(TextValue::NotApplicable(why)) if why.as_str() == feed_logs::NO_OPTIONS => known("No choice offered"),
         ChoiceState::Offers(value) => value.clone(),
         ChoiceState::Chosen { .. } => option,
     }
@@ -436,8 +426,8 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
         let cells = &o.cells;
         let when = hour_of(&cells[decision::DATE], o.born);
         let mut parties = Vec::new();
-        parties.extend(who(&labels, &cells[decision::ACTOR]));
-        parties.extend(who(&labels, &cells[decision::TARGET]));
+        parties.extend(who(&labels, &cells[decision::ACTOR], when));
+        parties.extend(who(&labels, &cells[decision::TARGET], when));
         let title = text(&cells[decision::NAME]);
         let pictured = art_of(&cells[decision::ART]).filter(|_| artwork);
         let left_value = days_left(cells, hour);
@@ -480,7 +470,7 @@ pub fn decisions_table(options: &Options, page: &Page, beside: &Beside<'_>, hour
 }
 
 
-fn event_shown(cells: &[Cell], state: &ChoiceState, labels: &Labels) -> Option<EventShown> {
+fn event_shown(cells: &[Cell], state: &ChoiceState, receiver: Option<&Who>) -> Option<EventShown> {
     let news = match word_of(&cells[choice::KIND])? {
         NEWS_EVENT => true,
         COUNTRY_EVENT => false,
@@ -490,10 +480,7 @@ fn event_shown(cells: &[Cell], state: &ChoiceState, labels: &Labels) -> Option<E
         ChoiceState::Chosen { .. } => vec![(shown_text(&text(&cells[choice::OPTION])), true)],
         _ => Vec::new(),
     };
-    let seen = match &cells[choice::RECEIVER] {
-        Cell::Int(slot) if news => u64::try_from(*slot).map(|slot| vec![widget_models::table::name_of(&labels.who(slot).0).drawn]).unwrap_or_default(),
-        _ => Vec::new(),
-    };
+    let seen = receiver.filter(|_| news).and_then(|who| who.name.text()).map(|name| name.as_str().to_owned()).into_iter().collect();
     Some(EventShown {
         news,
         offered: false,
@@ -511,13 +498,16 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
     let labels = Labels::of(beside);
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Date").keep().id();
-    let name = t.who("event", "Event").keep().id();
-    let kind = t.who("kind", "Kind").id();
+    let name = t.who("event", "Event").pinned().id();
+    let kind = t.text("kind", "Kind").id();
     let country = t.flags("country", "Country").id();
-    let option = t.text("choice", "Choice").keep().id();
+    let option = t.text("choice", "Choice").tone(Tone::Secondary).keep().id();
     let resolved = t.date("resolved", "Resolved").inapplicable("").id();
     let view = t.action("view", VIEW).id();
     t.title(CHOICES.title);
+    if artwork {
+        t.landscape_rows(name);
+    }
     views::log::stored(&mut t, CHOICE_SORTS, options);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
@@ -525,10 +515,15 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
         let key = format!("{}-{}", o.born, o.id);
         let cells = &o.cells;
         let when = hour_of(&cells[choice::DATE], o.born);
-        let mut parties = Vec::new();
-        parties.extend(who(&labels, &cells[choice::RECEIVER]));
-        parties.extend(who(&labels, &cells[choice::SENDER]));
+        let receiver = who(&labels, &cells[choice::RECEIVER], when);
         let state = choice_state(cells);
+        let shown = event_shown(cells, &state, receiver.as_ref());
+        let picture = if artwork {
+            art_of(&cells[choice::ART]).or_else(|| receiver.as_ref()?.art.clone())
+        } else {
+            None
+        };
+        let parties = receiver.into_iter().chain(who(&labels, &cells[choice::SENDER], when)).collect();
         let picked = choice_words(&state, text(&cells[choice::OPTION]));
         let timing = |at: i32, what: &str| {
             let days = day_of(at) - day_of(when);
@@ -550,12 +545,12 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
             .row(&key)
             .hour(when)
             .at(date, when)
-            .who(name, Who::new(text(&cells[choice::NAME])))
-            .who(kind, who_item(text(&cells[choice::KIND]), art_of(&cells[choice::ART]).filter(|_| artwork)))
+            .who(name, who_item(text(&cells[choice::NAME]), picture))
+            .text(kind, text(&cells[choice::KIND]))
             .flags(country, parties)
             .text(option, lettered(&cells[choice::LETTER], picked))
             .tips(tips);
-        let r = match event_shown(cells, &state, &labels) {
+        let r = match shown {
             Some(shown) => r.action(view, VIEW).detail(EVENT_DETAIL, "Event", &shown.subject()),
             None => r,
         };
@@ -572,7 +567,7 @@ pub fn choices_table(options: &Options, page: &Page, beside: &Beside<'_>, hour: 
                 .hour(child.hour)
                 .at(date, child.hour)
                 .who(name, Who::new(text(&child.cells[choice::NAME])))
-                .who(kind, Who::new(text(&child.cells[choice::KIND])))
+                .text(kind, text(&child.cells[choice::KIND]))
                 .flags(country, Vec::new())
                 .text(option, text(&child.cells[choice::OPTION]))
                 .date(resolved, Value::NotApplicable(reason(feed_logs::NO_CHOICE)));

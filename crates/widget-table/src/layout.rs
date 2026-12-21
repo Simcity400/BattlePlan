@@ -789,7 +789,7 @@ fn heads_whole(model: &TableModel, fit: &Fit, sorted: Option<usize>, cx: &Ctx<'_
 
 pub fn row_height(model: &TableModel, choices: &Choices, st: &TableStyle) -> f32 {
     let d = choices.density(model);
-    if model.spec().media { st.media_row_height.get(d) } else { st.row_height.get(d) }
+    if model.spec().media.is_some() { st.media_row_height.get(d) } else { st.row_height.get(d) }
 }
 
 fn line_height(model: &TableModel, line: &Line, st: &TableStyle, base: f32) -> f32 {
@@ -1142,7 +1142,7 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
         _ => fit::fit(model, (pane_w - cue_room(model, &fitted, cx), if title_row.is_some() { (0.0, 0.0) } else { more_room(model, &state.choices, cx) }), sorted, (&fitted, if spec.log.is_some() { &measured } else { &fitted }), (&state.choices, &state.forms), cx),
     };
     let fit = if feed.is_some() || fit_reused { fit } else { names_beside_flags(model, fit, (&fitted, sorted), cx) };
-    let taller = fit.stacked_log || (feed.is_none() && !spec.media && names_cut(model, &fit, &fitted, cx));
+    let taller = fit.stacked_log || (feed.is_none() && spec.media.is_none() && names_cut(model, &fit, &fitted, cx));
     let base = if taller {
         let two = if fit.stacked_log { st.row_height.get(state.choices.density(model)) + cx.ty(TypeRole::Label).line_height + st.subject_gap } else { st.media_row_height.get(state.choices.density(model)) };
         widget_core::list::whole(two)
@@ -1660,6 +1660,9 @@ fn names_beside_flags(model: &TableModel, fit: Fit, (drawn, sorted): (&[usize], 
 }
 
 pub(crate) fn flagged_column(model: &TableModel, column: usize, drawn: &[usize]) -> bool {
+    if model.illustrated(column) {
+        return false;
+    }
     let flag = |row: usize| match model.rows.cell(row, column) {
         TableCell::Who(w) => w.art.as_ref().map(|a| a.is_flag() || model.rows.info(row).country.as_deref() == Some(&*a.short)),
         TableCell::Flags(_) => Some(true),
@@ -1677,7 +1680,7 @@ fn named_beside_flags(model: &TableModel, mut fit: Fit, drawn: &[usize], cx: &Ct
     let acting = acts_in(model, fit.cols.iter().map(|c| c.column));
     for (ci, c) in fit.cols.iter_mut().enumerate() {
         let kind = model.look(c.column).kind;
-        if !matches!(kind, Kind::Who | Kind::Flags) || !c.names {
+        if !matches!(kind, Kind::Who | Kind::Flags) || !c.names || model.illustrated(c.column) {
             continue;
         }
         let (a, b) = c.inner();

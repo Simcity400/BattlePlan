@@ -10,18 +10,19 @@ use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Facts, Instance, Kind, 
 use replay_data::rows::TableId;
 use views::common::COUNTRY as CHOSEN;
 use views::log::LogProgram;
-use views::series::{HOLDERS, Labels};
+use views::series::{HISTORICAL_HOLDERS, Labels};
 use views::{Beside, Family, Options, Program, Read, View};
 use widget_data::date::format_day;
 use widget_data::model::{Cell, Codec, CodecError, Reader, Valid, Writer};
 use widget_data::{Bound, Fixed, Format, NumberFormat, Percent, Text, TextValue, Value};
-use widget_models::table::{Figure, TableBuilder, TableModel, Who};
+use widget_models::table::{Figure, TableBuilder, TableModel, Tone, Who};
 
 pub const CREATED: usize = 0;
 pub const SLOT: usize = 1;
 pub const REASON: usize = 2;
 pub const ADDED: usize = 3;
 pub const UNTIL: usize = 4;
+pub const TARGET: usize = 5;
 
 pub const FIXED5: u8 = 5;
 pub const EMPTY: &str = "No Matching Threat Events";
@@ -41,7 +42,7 @@ const NOT_A_FIGURE: &str = "Not recorded";
 
 pub static THREAT_EVENTS: Descriptor = Descriptor {
     name: "world.threat-events",
-    version: 3,
+    version: 4,
     title: "Threat events",
     shape: Shape::Log,
     key: "One occurrence for each threat source incarnation recorded in ThreatSources, born when first listed and amended when its final contribution changes or it leaves the list",
@@ -51,6 +52,7 @@ pub static THREAT_EVENTS: Descriptor = Descriptor {
         ColumnSpec::new("reason", CellKind::Text, "The game's recorded threat reason stripped of inline colour, flag and icon control codes").label("Event"),
         ColumnSpec::new("added", CellKind::Value, "Signed threat contribution added once its ramp ends, in percentage points (hundred-thousandths)").label("Adds").unit("%").decimals(FIXED5),
         ColumnSpec::new("until", CellKind::Value, "The last game hour this threat source was listed before leaving ThreatSources; empty while still listed, or not recorded with the reason when it left during unrecorded hours").label("Listed Until"),
+        ColumnSpec::new("target", CellKind::Value, "The target country's holder slot when the threat source was first recorded, if the source names a target").label("Target"),
     ],
     cadence: Cadence::Hourly,
     content: false,
@@ -95,6 +97,7 @@ struct OpenEvent {
     id: u64,
     created: Cell,
     slot: Cell,
+    target: Cell,
     reason: Cell,
     added_raw: Option<i64>,
     added: Cell,
@@ -103,7 +106,7 @@ struct OpenEvent {
 
 impl OpenEvent {
     fn cells(&self) -> Vec<Cell> {
-        vec![self.created.clone(), self.slot.clone(), self.reason.clone(), self.added.clone(), self.until.clone()]
+        vec![self.created.clone(), self.slot.clone(), self.reason.clone(), self.added.clone(), self.until.clone(), self.target.clone()]
     }
 
     fn marker_reading(&self, hour: i32) -> Vec<Child> {
@@ -134,6 +137,7 @@ fn put_event(event: &OpenEvent, w: &mut Writer) {
     w.u64(event.id);
     event.created.encode(w);
     event.slot.encode(w);
+    event.target.encode(w);
     event.reason.encode(w);
     w.opt(&event.added_raw, |w, &raw| w.i64(raw));
     event.added.encode(w);
@@ -148,6 +152,7 @@ fn event_of(r: &mut Reader<'_>) -> Result<OpenEvent, CodecError> {
         id: r.u64()?,
         created: Cell::decode(r)?,
         slot: Cell::decode(r)?,
+        target: Cell::decode(r)?,
         reason: Cell::decode(r)?,
         added_raw: r.opt(|r| r.i64())?,
         added: Cell::decode(r)?,
@@ -218,18 +223,18 @@ impl ThreatEvents {
         self.blind_since = None;
     }
 
-    fn resolve_slot(&self, country: u32) -> (Cell, Vec<(u8, u64)>) {
-        if country == 0 {
-            return (Cell::Text(TextValue::NotApplicable(reason(NO_COUNTRY))), Vec::new());
+    fn resolve_slot(&self, country: u32) -> Cell {
+        if country as i32 <= 0 {
+            return Cell::Text(TextValue::NotApplicable(reason(NO_COUNTRY)));
         }
         if let Some(why) = self.holding.refused() {
-            return (Cell::Text(TextValue::NotRecorded(reason(why))), Vec::new());
+            return Cell::Text(TextValue::NotRecorded(reason(why)));
         }
         let mut slots = self.holding.slots_of_id(country);
         match (slots.next(), slots.next()) {
-            (Some(slot), None) => (Cell::Int(i64::from(slot)), vec![(SLOT as u8, u64::from(slot))]),
-            (None, _) => (Cell::Text(TextValue::NotRecorded(reason(NO_SLOT))), Vec::new()),
-            (Some(_), Some(_)) => (Cell::Text(TextValue::NotRecorded(reason(MANY_SLOTS))), Vec::new()),
+            (Some(slot), None) => Cell::Int(i64::from(slot)),
+            (None, _) => Cell::Text(TextValue::NotRecorded(reason(NO_SLOT))),
+            (Some(_), Some(_)) => Cell::Text(TextValue::NotRecorded(reason(MANY_SLOTS))),
         }
     }
 }
@@ -373,14 +378,19 @@ impl Stream for ThreatEvents {
             }
             let id = self.next_id;
             self.next_id += 1;
-            let (slot, index) = self.resolve_slot(identity.country);
+            let slot = self.resolve_slot(identity.country);
+            let target = self.resolve_slot(identity.second_country);
+            let index = match slot {
+                Cell::Int(slot) => vec![(SLOT as u8, slot as u64)],
+                _ => Vec::new(),
+            };
             let created = match date_opt {
                 Some(hour) => Cell::Int(i64::from(hour)),
                 None => Cell::Text(TextValue::NotRecorded(reason(MISSING_DATE))),
             };
             let reason_cell = Cell::Text(if has_reason { strip_display_codes(&identity.reason) } else { TextValue::NotRecorded(reason(MISSING_REASON)) });
             let added = amount_cell(final_raw);
-            let event = OpenEvent { identity: identity.clone(), born: at.hour, id, created, slot, reason: reason_cell, added_raw: final_raw, added, until: Cell::Empty };
+            let event = OpenEvent { identity: identity.clone(), born: at.hour, id, created, slot, target, reason: reason_cell, added_raw: final_raw, added, until: Cell::Empty };
             self.out.born(Birth { id, index, cells: event.cells(), children: event.marker_reading(at.hour) });
             self.listed.insert(identity, id);
             self.open.insert(id, event);
@@ -437,7 +447,7 @@ impl Stream for ThreatEvents {
     }
 }
 
-const READS: &[Read] = &[Read { dataset: &THREAT_EVENTS, params: &[] }, HOLDERS];
+const READS: &[Read] = &[Read { dataset: &THREAT_EVENTS, params: &[] }, HISTORICAL_HOLDERS];
 
 fn filter(options: &Options) -> Option<Filter> {
     views::log::country(&THREAT_EVENTS, "country", options, CHOSEN.name)
@@ -459,26 +469,24 @@ fn text(cell: &Cell) -> TextValue {
     }
 }
 
-fn who(labels: &Labels, cell: &Cell, at: i32) -> Who {
-    match cell {
-        Cell::Int(slot) => match u64::try_from(*slot) {
-            Ok(slot) => {
-                let (name, paint, art) = labels.who_at(slot, at);
-                let who = Who::new(name);
-                let who = match paint {
-                    Some(paint) => who.paint(paint),
-                    None => who,
-                };
-                match art {
-                    Some(art) => who.art(art),
-                    None => who,
-                }
-            }
-            Err(_) => Who::new(TextValue::NotRecorded(reason(NO_SLOT))),
-        },
-        Cell::Text(text) => Who::new(text.clone()),
-        _ => Who::new(TextValue::NotRecorded(reason(NO_SLOT))),
-    }
+fn who(labels: &Labels, cell: &Cell, born: i32, created: i32) -> Who {
+    use views::series::Holding::One;
+    let slot = match cell {
+        Cell::Int(slot) if *slot >= 0 => *slot as u64,
+        Cell::Text(text) => return Who::new(text.clone()),
+        _ => return Who::new(TextValue::NotRecorded(reason(NO_SLOT))),
+    };
+    let at = if created < born
+        && let Some(history) = labels.tenancy()
+        && let One(id) = history.at(slot, born)
+        && history.at(slot, created) == One(id)
+    {
+        created
+    } else {
+        born
+    };
+    let (name, paint, art) = labels.who_at(slot, at);
+    Who { paint, art, ..Who::new(name) }
 }
 
 fn date_value(cell: &Cell) -> Value {
@@ -507,21 +515,29 @@ pub fn events_table(_: &Options, page: &Page, beside: &Beside<'_>, hour: i32) ->
     let added_fmt = Format::Number(NumberFormat::new(FIXED5).signed().percent(Percent::Points));
     let mut t = TableBuilder::log(hour, None);
     let date = t.date("date", "Created").id();
-    let country = t.who("country", "Country").id();
-    let event = t.text("reason", "Event").id();
-    let added = t.figure("added", "Adds", added_fmt).id();
-    let until = t.text("until", "Listed Until").id();
+    let country = t.flags("country", "Countries").led().flags_only().keep().id();
+    let event = t.text("reason", "Event").pinned().id();
+    let added = t.figure("added", "Change", added_fmt).balance().keep().id();
+    let until = t.text("until", "Listed Until").tone(Tone::Secondary).id();
     t.title(THREAT_EVENTS.title);
     views::log::gaps(&mut t, page);
     for row in page.rows.iter().rev() {
         let o = &row.occurrence;
         let key = format!("{}-{}", o.born, o.id);
         let cells = &o.cells;
-        let look_hour = o.born.min(hour);
+        let born = o.born.min(hour);
+        let created = match cells[CREATED] {
+            Cell::Int(at) => i32::try_from(at).unwrap_or(born),
+            _ => born,
+        };
+        let mut parties = vec![who(&labels, &cells[SLOT], born, created)];
+        if !matches!(cells[TARGET], Cell::Text(TextValue::NotApplicable(_))) {
+            parties.push(who(&labels, &cells[TARGET], born, created));
+        }
         t.row(&key)
             .hour(o.born)
             .date(date, date_value(&cells[CREATED]))
-            .who(country, who(&labels, &cells[SLOT], look_hour))
+            .flags(country, parties)
             .text(event, text(&cells[REASON]))
             .figure(added, Figure::of(value(&cells[ADDED])))
             .text(until, until_text(&cells[UNTIL]));

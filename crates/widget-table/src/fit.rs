@@ -6,7 +6,7 @@ use widget_core::TextValue;
 
 use crate::cells::{ARROW, day_of};
 use crate::choices::Choices;
-use crate::model::{BarsMode, FlagList, HeadGroup, Icons, Kind, Narrow, NarrowMode, Ranks, TableCell, TableModel, Width};
+use crate::model::{BarsMode, FlagList, HeadGroup, Icons, Kind, Media, Narrow, NarrowMode, Ranks, TableCell, TableModel, Width};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Col {
@@ -32,8 +32,8 @@ pub struct Col {
 
 impl Col {
     pub fn artwork(&self, model: &TableModel, st: &TableStyle) -> (f32, f32, f32) {
-        let height = if model.spec().media { st.media_art_h } else { st.flag_h };
-        let width = if model.spec().media && self.pad < st.cell_pad_x { height } else { who_art(model, st) };
+        let height = if model.spec().media.is_some() { st.media_art_h } else { st.flag_h };
+        let width = if model.spec().media.is_some() && self.pad < st.cell_pad_x { height } else { who_art(model, st) };
         (width, height, st.flag_gap.min(self.pad))
     }
 
@@ -68,7 +68,7 @@ pub(crate) fn country_tag<'m>(model: &'m TableModel, row: usize, who: &crate::mo
 }
 
 fn pictured(model: &TableModel, column: usize, placed: &[usize]) -> bool {
-    model.look(column).kind == Kind::Who && placed.iter().any(|&i| matches!(model.rows.cell(i, column), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| !a.is_flag())))
+    model.look(column).kind == Kind::Who && placed.iter().any(|&i| matches!(model.rows.cell(i, column), TableCell::Who(w) if w.art.as_ref().is_some_and(|a| model.illustrated(column) || !a.is_flag())))
 }
 
 pub(crate) fn flags_alone(model: &TableModel, column: usize, sorted: Option<usize>, lanes: f32, cx: &Ctx<'_>) -> f32 {
@@ -76,7 +76,11 @@ pub(crate) fn flags_alone(model: &TableModel, column: usize, sorted: Option<usiz
 }
 
 fn who_art(model: &TableModel, st: &TableStyle) -> f32 {
-    if model.spec().media { st.media_art_w } else { st.flag_w }
+    match model.spec().media {
+        None => st.flag_w,
+        Some(Media::Standard) => st.media_art_w,
+        Some(Media::Landscape { .. }) => st.feed_art_compressed_w,
+    }
 }
 
 fn who_lead(model: &TableModel, column: usize, st: &TableStyle) -> f32 {

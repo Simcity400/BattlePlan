@@ -11,7 +11,7 @@ use crate::widget_defaults::{bound, Key};
 pub use crate::share::Share;
 
 const GRID_COLUMNS: u32 = 12;
-const DEFAULTS_VERSION: u32 = 10;
+const DEFAULTS_VERSION: u32 = 13;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -552,7 +552,7 @@ impl Catalogue {
             }
             let placements = &layout.placements;
             let unchanged = match (version, page.id.0.as_str()) {
-                (2..=9, id) => matches_saved_default(version, id, placements),
+                (2..=12, id) => matches_saved_default(version, id, placements),
                 (1, "overview" | "country-overview") => two_column_overview(default, placements),
                 (0, "overview") => original_overview(self, placements),
                 (0, "country-overview") => false,
@@ -924,6 +924,8 @@ fn matches_saved_default(version: u32, id: &str, placements: &[Placement]) -> bo
         (7, "country-overview") => "9747d06c4c66b63f025571c670296142b2b34587987897fa407c326c5125ea4f",
         (8, "country-overview") => "a2cd79983b3226e5fec7692096c61bdff8b43f728f26cbc231c066e223196386",
         (9, "country-overview") => "9a45d29a983e575f2b5e2f053019479706005f3434d8e34564cdfbb549f1777e",
+        (4..=10, "politics") => "e7c50fa6251c52ac9db656d8e193b2506ca142dc720ee1de596fcb9e40ed0ae8",
+        (11 | 12, "politics") => "d52202133dc8f728be073b6fdd4e0cf64edf0de0e9a3be92f1e1bb32687f606a",
         (4 | 5, "economy") => "400308e669e23a386b7ba09df05332c09c6e335bda388d802cebc8837c64bcac",
         (4 | 5, "army") => "7133b46b10b52ddf5b8204589bcea3b8ef27c3b24789167deae5fa6054d4b25d",
         (4 | 5, "air") => "a652b6ffc3fff57ff876b9adb99fe68edae4d50cf3c2bb2db4fdfb235d6210cb",
@@ -931,6 +933,7 @@ fn matches_saved_default(version: u32, id: &str, placements: &[Placement]) -> bo
         (4 | 5, "navy") => "792bf0ee1d80097176a92ff3166b09f89d10f3ee1d1afc1926d5e2afa43d2d7f",
         (4 | 5, "occupation") => "d6feaf2b308dbb6bab824b2cefd73917e031893aa1f534628e3683950ac55240",
         (6 | 7, "army") => "2d3dc36c9b59fcd89b1e9e6da28e42c75ccdd9bc1b54933c425aeddfa411e6c4",
+        (8..=11, "army") => "db16c2cc8d016dd9a24528a49cdad4ee189d3f864eb2b4b88f4f1e0cc62dd548",
         (6 | 7, "occupation") => "35db904c473b3c7f8fa3c861cdef168d0fc905377571920b07139635fa2b89af",
         _ => return false,
     };

@@ -11857,6 +11857,82 @@ reason: country identity or politics coverage unavailable
   button: Restore Political Power Spending
   button: Configure Political Power Spending
   status: Not Recorded
+## political-power/country | least | middle
+title: Political Power
+body: picture
+  region: Political Power
+  image: Political Power
+  button: Political Power: choose countries = Zedland
+  button: Political Power: time, Live
+  button: Expand Political Power
+  button: Configure Political Power
+  button: Zedland = Shown
+  chart: Political Power: 1 series, Hour 0 – Hour 24 @24
+  series: Zedland =  @0
+## political-power/country | least | last
+title: Political Power
+body: picture
+  region: Political Power
+  image: Political Power
+  button: Political Power: choose countries = Zedland
+  button: Political Power: time, Live
+  button: Expand Political Power
+  button: Configure Political Power
+  button: Zedland = Shown
+  chart: Political Power: 1 series, Hour 0 – Hour 48 @48
+  series: Zedland =  @0
+## political-power/country | normal | middle
+title: Political Power
+body: picture
+  region: Political Power
+  image: Political Power
+  button: Political Power: choose countries = Zedland
+  button: Political Power view: One Country
+  button: Political Power: time, Live
+  button: Expand Political Power
+  button: Configure Political Power
+  button: Zedland = Shown
+  chart: Political Power: 1 series, Hour 0 – Hour 24 @24
+  series: Zedland =  @0
+## political-power/country | normal | last
+title: Political Power
+body: picture
+  region: Political Power
+  image: Political Power
+  button: Political Power: choose countries = Zedland
+  button: Political Power view: One Country
+  button: Political Power: time, Live
+  button: Expand Political Power
+  button: Configure Political Power
+  button: Zedland = Shown
+  chart: Political Power: 1 series, Hour 0 – Hour 48 @48
+  series: Zedland =  @0
+## political-power/country | expanded | middle
+title: Political Power
+body: picture
+  region: Political Power
+  image: Political Power
+  button: Political Power: choose countries = Zedland
+  button: Political Power view: One Country
+  button: Political Power: time, Live
+  button: Restore Political Power
+  button: Configure Political Power
+  button: Zedland = Shown
+  chart: Political Power: 1 series, Hour 0 – Hour 24 @24
+  series: Zedland =  @0
+## political-power/country | expanded | last
+title: Political Power
+body: picture
+  region: Political Power
+  image: Political Power
+  button: Political Power: choose countries = Zedland
+  button: Political Power view: One Country
+  button: Political Power: time, Live
+  button: Restore Political Power
+  button: Configure Political Power
+  button: Zedland = Shown
+  chart: Political Power: 1 series, Hour 0 – Hour 48 @48
+  series: Zedland =  @0
 ## political-power/default | least | middle
 title: Political Power
 body: picture
@@ -11885,6 +11961,7 @@ body: picture
   region: Political Power
   image: Political Power
   button: Political Power: choose countries = Top 10
+  button: Political Power view: Lines
   button: Political Power: time, Live
   button: Expand Political Power
   button: Configure Political Power
@@ -11897,6 +11974,7 @@ body: picture
   region: Political Power
   image: Political Power
   button: Political Power: choose countries = Top 10
+  button: Political Power view: Lines
   button: Political Power: time, Live
   button: Expand Political Power
   button: Configure Political Power
@@ -11909,6 +11987,7 @@ body: picture
   region: Political Power
   image: Political Power
   button: Political Power: choose countries = Top 10
+  button: Political Power view: Lines
   button: Political Power: time, Live
   button: Restore Political Power
   button: Configure Political Power
@@ -11921,6 +12000,7 @@ body: picture
   region: Political Power
   image: Political Power
   button: Political Power: choose countries = Top 10
+  button: Political Power view: Lines
   button: Political Power: time, Live
   button: Restore Political Power
   button: Configure Political Power
