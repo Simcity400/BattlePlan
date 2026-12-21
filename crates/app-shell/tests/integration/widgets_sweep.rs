@@ -310,6 +310,43 @@ fn chart_icons_stay_with_their_legend_labels_readings_and_hover_values() {
 }
 
 #[test]
+fn chart_end_labels_draw_the_name_and_number_on_one_baseline() {
+    use scene_marks::{Fades, Key};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::panel::PanelView;
+    use widget_core::{Body, Clock, Ctx, Fixed, Format, FrameContent, Paint, Panel, Subject, Value};
+    use widget_time_chart::{TimeChart, TimeChartBuilder, Who};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    for scale in [Scale::ONE, Scale::new(1.25).unwrap()] {
+        let tokens = Tokens::resolve(Theme::dark(), scale);
+        let styles = FamilyStyles::at(scale);
+        let cx = Ctx::new(&tokens, &styles, &text, 1);
+        let mut chart = TimeChartBuilder::stacked(0, 1, "Factories", Format::Integer);
+        chart.step().end_labels(true);
+        for (i, (name, count)) in [("Trade Imports", 146), ("Available", 46)].into_iter().enumerate() {
+            chart.line(name, Who::named(name, Paint::Series(i as u8))).reading(0, Value::known(Fixed::from(count)));
+        }
+        let subject = Subject { subject: "Factories".into(), things: "Factories".into(), loading_label: None, pinned: false };
+        let mut panel = Panel::<TimeChart>::new(FrameContent::default(), subject, (scale.px(560.0), scale.px(340.0)));
+        panel.set_model(chart.build().unwrap(), None);
+        panel.set_body(Body::Picture);
+        panel.rebuild(&cx, Fades::NONE);
+        panel.pose(&cx, &Clock::still(0.0));
+        let layout = panel.layout().unwrap();
+        assert_eq!(layout.labels.len(), 2);
+        for label in &layout.labels {
+            let key = Key::of((layout.stacked.ns, "label-marks", label.key.as_str()));
+            let top = |part: &'static str| panel.scene().painted_bounds(key.child(part)).unwrap().0.y0;
+            let name = top("name") + label.name.as_ref().unwrap().ascent;
+            let value = top("value") + label.value.ascent;
+            assert_eq!(name.round(), value.round(), "{} at {scale:?}", label.full_name);
+        }
+    }
+}
+
+#[test]
 fn playback_clicking_an_end_label_hides_only_its_line_even_when_values_tie() {
     use scene_marks::{Fades, Key, Point};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
