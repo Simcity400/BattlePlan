@@ -367,8 +367,8 @@ impl Builder<'_> {
             (false, true) => (c.nav_parent_height, c.nav_parent_icon_size, c.nav_parent_current_font),
             (false, false) => (c.nav_parent_height, c.nav_parent_icon_size, c.nav_parent_font),
         };
-        let lead = self.nav_icon(icon, glyph, if current { Ink::Accent } else { Ink::Quiet });
-        let text = self.fill_text(label, role, if current { Ink::Accent } else { Ink::Text });
+        let lead = self.nav_icon(icon, glyph, if current { Ink::Text } else { Ink::Quiet });
+        let text = self.fill_text(label, role, Ink::Text);
         let skin = match (current, tinted) {
             (true, true) => Skin::tinted(c.nav_item_radius),
             (true, false) => Skin::plain(Hover::None, c.nav_item_radius),

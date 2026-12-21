@@ -442,12 +442,7 @@ impl Painter<'_> {
     }
 
     fn nav_selection(&self, b: &mut scene_marks::SceneBuilder, key: Key, rect: Rect) {
-        let width = self.c.nav_indicator_width * self.s;
-        let half_height = half(self.c.nav_child_icon_size * self.s);
-        let y = rect.centre().y;
-        let marker = Rect::new(rect.x0, y - half_height, rect.x0 + width, y + half_height);
         b.rect(key, rect, &RectStyle::fill(self.colour(self.c.shell_tint_band)).radius(self.c.nav_item_radius * self.s));
-        b.rect(key.child("indicator"), marker, &RectStyle::fill(self.ink(Ink::Accent)).radius(half(width)));
     }
 
     fn tint_rect(&self) -> Option<(Rect, Rect)> {

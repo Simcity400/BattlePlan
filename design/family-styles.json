@@ -2739,7 +2739,6 @@
   "navItemPadLeft": 12,
   "navItemPadRight": 8,
   "navItemGap": 10,
-  "navIndicatorWidth": 3,
   "navItemRadius": 7,
   "shellJoinRadius": 12,
   "navChildIndent": 8,
@@ -2892,7 +2891,8 @@
   "shellInk": {
    "role": "text-primary",
    "on": [
-    "chrome"
+    "chrome",
+    "chrome+shellTintBand"
    ]
   },
   "shellQuietInk": {
@@ -2920,8 +2920,8 @@
   "speedStepTrack": "axis",
   "speedStepOnMark": {"role": "accent", "on": ["chrome"]},
   "speedDotMark": {"role": "warning", "on": ["chrome"]},
-  "shellTintBand": "row-selected",
-  "shellTintInk": {"role": "accent-ink", "on": ["chrome+shellTintBand"]},
+  "shellTintBand": "fill-press",
+  "shellTintInk": {"role": "accent-ink", "on": ["chrome+rowSelectedBand"]},
   "lineLoadDotInk": {"role": "warning", "on": ["chrome"]},
   "scrimLightBand": "scrim-light",
   "shellFocusTint": "focus-ring",
