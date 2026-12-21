@@ -335,29 +335,25 @@ const COUNTRY_OVERVIEW: &[Tile] = &[
 ];
 
 const POLITICS: &[Tile] = &[
-    tile("national-focus", "default"),
     tile("stability", "default"),
+    tile("national-focus", "default"),
     tile("ruling-party", "default"),
 
     tile("idea-timeline", "default"),
-    tile("national-spirits", "default"),
+    tile("political-power-spending-breakdown", "ring"),
     tile("spirit-history", "default"),
 
-    tile("political-power", "default"),
-    tile("political-power-spending", "default"),
     tile("decisions", "default"),
-
+    tile("political-power", "country"),
     tile("event-choices", "default"),
-    tile("world-tension", "events"),
-    tile("next-elections", "default"),
 
     tile("command-power", "default"),
-    tile("command-power-spending", "default"),
-    tile("balance-of-power", "default"),
+    tile("next-elections", "default"),
+    tile("autonomy", "meters"),
 
     tile("civil-wars", "default"),
     tile("subjects", "default"),
-    tile("autonomy", "meters"),
+    tile("balance-of-power", "default"),
 ];
 
 const DIPLOMACY: &[Tile] = &[
@@ -453,7 +449,7 @@ const ARMY: &[Tile] = &[
 
     tile("generals", "default"),
     tile("general-career", "dossier"),
-    tile("experience", "default"),
+    tile("command-power-spending", "default"),
 
     tile("division-template", "default"),
     tile("template-comparison", "default"),
@@ -585,11 +581,10 @@ const CATEGORIES: &[Category] = &[
             kind("national-focus", Icon::Target, Time::Campaign).compact_card(),
             kind("ruling-party", Icon::Palette, Time::Range),
             Kind { views: &[shown("default"), shown("factors")], ..kind("stability", Icon::ChartLine, Time::Range) },
-            kind("political-power", Icon::ChartLine, Time::Range),
+            Kind { views: &[shown("default"), shown("country")], ..kind("political-power", Icon::ChartLine, Time::Range) },
             Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("political-power-spending-breakdown", Icon::Sunburst, Time::Campaign) },
             kind("political-power-spending", Icon::ChartLine, Time::Hour),
             kind("command-power", Icon::ChartLine, Time::Range),
-            kind("command-power-spending", Icon::ChartLine, Time::Hour).rows(7),
             kind("national-spirits", Icon::Star, Time::Campaign).rows(11),
             kind("spirit-history", Icon::History, Time::Range),
             kind("idea-timeline", Icon::Layers, Time::Range),
@@ -679,6 +674,7 @@ const CATEGORIES: &[Category] = &[
             kind("supply-health", Icon::Shield, Time::Range),
             kind("generals", Icon::Star, Time::Campaign),
             Kind { views: &[shown("timeline"), shown("dossier")], ..kind("general-career", Icon::History, Time::Campaign).rows(8).compact_card() },
+            kind("command-power-spending", Icon::ChartLine, Time::Hour).rows(7),
             Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("casualties-breakdown", Icon::Sunburst, Time::Campaign).rows(7) },
             Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("equipment-losses", Icon::Sunburst, Time::Campaign) },
             kind("division-log", Icon::Shield, Time::Range),
@@ -1002,7 +998,9 @@ pub fn stacked(catalogue: &Catalogue, widget: &app_state::layout::Placement, vie
             pane.options.insert(option.name.clone(), value.clone());
         }
     }
-    pane.countries = widget.countries.clone();
+    if widget.countries.group().is_none() || Catalogue::countries_option(entry).is_some() {
+        pane.countries = widget.countries.clone();
+    }
     pane.zoom = widget.zoom;
     pane.reads = widget.reads;
     pane.time = app_state::layout::kept_time(widget.time, &entry.times_for(&pane.options));

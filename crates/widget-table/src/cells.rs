@@ -498,7 +498,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     if let Some(w) = who {
         if let Some(a) = &w.art {
             let (aw, ah, gap) = cc.col.artwork(cc.model, st);
-            let media = cc.model.spec().media;
+            let media = cc.model.spec().media.is_some();
             let trim = !media || cc.model.look(cc.column).trim_art;
             if trim && country.is_none() && !a.is_flag() && !a.handle.is_empty() && a.why_missing().is_none() {
                 let inset = if media { (gap - st.icon_gap).max(0.0) } else { f32::midpoint(gap, 0.0).floor() };
@@ -539,7 +539,7 @@ fn text(cc: &mut CellCx<'_, '_>, facts: &CellFacts<'_>, value: &Item<'_>, note: 
     let role = if cc.top > 0.0 { TypeRole::Label } else if cc.strong && status.is_none() { TypeRole::BodyStrong } else { st.name_font };
     cc.shown(Field::Value, facts::shown(f));
     let tag = country.filter(|_| !f.look.is_missing());
-    let flagged = who.and_then(|w| w.art.as_ref()).is_some_and(|a| a.is_flag() || tag.is_some());
+    let flagged = !cc.model.illustrated(cc.column) && who.and_then(|w| w.art.as_ref()).is_some_and(|a| a.is_flag() || tag.is_some());
     let least = cc.col.least.get(&cc.row).copied().unwrap_or(f.drawn.len());
     let room = right - x;
     let clipped_name = flagged && cc.col.names && cc.cx.names && cc.cx.least_width(&f.drawn, least, role) > room;

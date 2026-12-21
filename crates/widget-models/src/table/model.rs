@@ -270,6 +270,12 @@ pub enum Feed {
     Cards,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Media {
+    Standard,
+    Landscape { column: usize },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Empty {
     pub message: Arc<str>,
@@ -286,7 +292,7 @@ pub struct TableSpec {
     pub density: Density,
     pub bars: BarsMode,
     pub narrow: NarrowMode,
-    pub media: bool,
+    pub media: Option<Media>,
     pub head: bool,
     pub top: Option<u32>,
     pub groups: Arc<[Group]>,
@@ -326,7 +332,7 @@ impl Default for TableSpec {
             density: scene_style::CONTROL_DENSITY,
             bars: BarsMode::Sorted,
             narrow: NarrowMode::Hide,
-            media: false,
+            media: None,
             head: true,
             top: None,
             groups: Arc::from([]),
@@ -1064,6 +1070,10 @@ impl TableModel {
 
     pub fn columns(&self) -> &[Column] {
         self.rows.columns()
+    }
+
+    pub fn illustrated(&self, column: usize) -> bool {
+        self.spec().media == Some(Media::Landscape { column })
     }
 
     pub fn look(&self, column: usize) -> &Look {

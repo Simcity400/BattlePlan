@@ -3407,7 +3407,12 @@ fn a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next() {
             }
         }
     }
-    assert!(missing.is_empty(), "widget types missing from all default pages: {missing:?}");
+    assert_eq!(missing, ["national-spirits", "political-power-spending"].into_iter().collect(), "only these widgets are exclusive to Add Widgets");
+    let army = catalogue.pages.iter().find(|page| page.id.0 == "army").unwrap();
+    let spending = &army.placements[11];
+    assert_eq!(spending.view.kind, "command-power-spending");
+    assert_eq!(catalogue.view(&spending.view).unwrap().category, army.label);
+    assert!(catalogue.follows_header(spending));
     let run = Run::new("campaign-overview");
     let recording = run.recording("campaign");
     let end = run.play(script([opened(&recording), vec![json!({ "resize": [1280, 3200] }), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)]]), &[]);
@@ -3480,11 +3485,100 @@ fn country_overview_follows_the_header_and_compares_equipment_losses_in_ic() {
     }
 }
 
+fn previous_politics() -> Vec<app_state::layout::Placement> {
+    use app_state::layout::{Cell, Share};
+    let old = [
+        "national-focus", "stability", "ruling-party",
+        "idea-timeline", "national-spirits", "spirit-history",
+        "political-power", "political-power-spending", "decisions",
+        "event-choices", "world-tension", "next-elections",
+        "command-power", "command-power-spending", "balance-of-power",
+        "civil-wars", "subjects", "autonomy",
+    ];
+    old.iter().enumerate().map(|(i, &kind)| {
+        let view = match kind {
+            "world-tension" => "events",
+            "autonomy" => "meters",
+            _ => "default",
+        };
+        let cell = Cell { x: Share::new(i as u32 % 3, 3), y: i as u16 / 3 * 11, w: Share::new(1, 3), h: 11 };
+        place_view(kind, view, i as u32 + 1, cell)
+    }).collect()
+}
+
+#[test]
+fn politics_upgrades_only_the_original_layout_and_tracks_the_selected_country() {
+    use app_shell::header::HEADER;
+    use app_state::layout::{Countries, Group, PlacementId};
+    app_shell::install();
+    let catalogue = app_shell::catalogue::build();
+    let defaults = catalogue.document();
+    let politics = &defaults.pages[2];
+    assert_eq!(politics.id.0, "politics");
+    let views: Vec<_> = politics.layout().placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
+    assert_eq!(views, [
+        ("stability", "default"), ("national-focus", "default"), ("ruling-party", "default"),
+        ("idea-timeline", "default"), ("political-power-spending-breakdown", "ring"), ("spirit-history", "default"),
+        ("decisions", "default"), ("political-power", "country"), ("event-choices", "default"),
+        ("command-power", "default"), ("next-elections", "default"), ("autonomy", "meters"),
+        ("civil-wars", "default"), ("subjects", "default"), ("balance-of-power", "default"),
+    ]);
+    let mut saved = serde_json::to_value(&defaults).unwrap();
+    saved["defaults_version"] = json!(10);
+    let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
+    previous.pages[2].layout_mut().placements = previous_politics();
+    let mut lines = previous.pages[2].layout().placements[6].clone();
+    lines.countries = Countries::Group(Group::Humans);
+    let single = &politics.layout().placements[7].view;
+    let pane = app_shell::catalogue::stacked(&catalogue, &lines, single, PlacementId(20)).unwrap();
+    assert!(catalogue.follows_header(&pane));
+    assert!(catalogue.unavailable(&pane).is_none());
+    let run = Run::new("politics-layout");
+    let recording = run.dir.join("politics.battleplan");
+    common::rich::recording(&recording, b"politics-layout");
+    let recording = recording.to_str().unwrap();
+    pages_file(&run, &previous);
+    let end = run.play(script([
+        opened(recording),
+        vec![
+            json!({ "resize": [1920, 1080] }), seek(24), frames(2),
+            json!({ "press": "Politics" }), frames(2), json!("settle"), frames(2),
+            json!({ "snapshot": run.path("zedland.json") }),
+            json!({ "press": format!("{HEADER}: Zedland (ZZA)") }), frames(2),
+            json!({ "press": "Bexmark (ZZB)" }), frames(2), json!("settle"), frames(2),
+        ],
+    ]), &[]);
+    assert_eq!(written_pages(&run)["pages"][2], serde_json::to_value(politics).unwrap());
+    for (snapshot, tag, name) in [(run.snapshot("zedland.json"), "ZZA", "Zedland"), (end, "ZZB", "Bexmark")] {
+        let power = widget(&snapshot, 8);
+        assert_eq!(power["resolved"]["country"], json!({ "Country": tag }));
+        let series: Vec<_> = power["semantics"].as_array().unwrap().iter().filter(|node| node["role"] == "Series").map(|node| &node["name"]).collect();
+        assert_eq!(series, [name]);
+    }
+    previous.pages[2].layout_mut().placements[0].zoom = 125;
+    pages_file(&run, &previous);
+    run.play(script([opened(recording), vec![json!({ "press": "Politics" }), frames(2), json!("settle")]]), &[]);
+    assert_eq!(written_pages(&run)["pages"][2], serde_json::to_value(&previous.pages[2]).unwrap());
+
+    let mut saved = serde_json::to_value(&defaults).unwrap();
+    saved["defaults_version"] = json!(12);
+    let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
+    let tiles = &mut previous.pages[2].layout_mut().placements;
+    tiles[11] = place_view("balance-of-power", "default", 12, tiles[11].cell);
+    tiles[14] = place_view("autonomy", "meters", 15, tiles[14].cell);
+    pages_file(&run, &previous);
+    run.play(script([opened(recording), vec![json!({ "press": "Politics" }), frames(2), json!("settle")]]), &[]);
+    assert_eq!(written_pages(&run)["pages"][2], serde_json::to_value(politics).unwrap());
+}
+
 fn previous_loss_defaults(defaults: &app_state::layout::PagesDocument, version: u32) -> app_state::layout::PagesDocument {
     use app_state::layout::OptionValue;
     let mut saved = serde_json::to_value(defaults).unwrap();
     saved["defaults_version"] = json!(version);
     let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
+    let army = previous.pages.iter_mut().find(|page| page.id.0 == "army").unwrap();
+    let spending = &mut army.layout_mut().placements[11];
+    *spending = place_view("experience", "default", spending.id.0, spending.cell);
     let current = &defaults.pages[1].layout().placements;
     let country = &mut previous.pages[1].layout_mut().placements;
     let mut restore = |index: usize, kind: &str| {
@@ -3564,6 +3658,7 @@ fn rings_default_to_direct_labels_and_keep_custom_legends() {
 
     let defaults = catalogue.document();
     let mut previous = previous_loss_defaults(&defaults, 5);
+    previous.pages[2].layout_mut().placements = previous_politics();
     for page in &mut previous.pages {
         let country = page.id.0 == "country-overview";
         for ring in page.layout_mut().placements.iter_mut().filter(|p| p.view.view == "ring") {

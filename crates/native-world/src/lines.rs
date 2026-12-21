@@ -1,7 +1,7 @@
 use views::chart;
-use views::common::{COUNTRIES, FOLLOW, TOP};
+use views::common::{COUNTRIES, COUNTRY, FOLLOW, TOP};
 use views::series::{self, HOLDERS, Lines, Look};
-use views::{Beside, Family, Gain, OptionKind, OptionSpec, Options, Param, Program, Read, Slice, Stepping, View};
+use views::{Beside, Choose, Family, Gain, OptionKind, OptionSpec, OptionValue, Options, Param, Program, Read, Slice, Stepping, View};
 use widget_data::{Format, NumberFormat};
 use widget_data::model::Valid;
 use widget_models::time_chart::{TimeChartDelta, TimeChartModel};
@@ -149,12 +149,21 @@ fn political_power_look(options: &Options) -> Look {
     Look { format: power_format(options), ..POLITICAL_POWER }
 }
 
+fn power_lines(options: &Options, beside: &Beside<'_>) -> Result<Lines, views::Blocked> {
+    let lines = Lines::of(options, beside);
+    match options.get(COUNTRY.name) {
+        Some(OptionValue::Country(Some(tag))) => Ok(lines.choosing(std::slice::from_ref(tag))),
+        Some(OptionValue::Country(None)) => Err(views::common::choose_country()),
+        _ => Ok(lines),
+    }
+}
+
 fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
     if series::single_country_tag(options).is_some() {
         widget_data::missing::met(game_model::chart_markers::POWER_SPEND_MARKERS, None, None);
     }
-    let mut model = series::chart(&political_power_look(options), &Lines::of(options, beside), slice, hour)?;
-    if options.toggle(AREA.name) && options.countries(COUNTRIES.name).len() == 1 {
+    let mut model = series::chart(&political_power_look(options), &power_lines(options, beside)?, slice, hour)?;
+    if options.toggle(AREA.name) && (options.country(COUNTRY.name).is_some() || options.countries(COUNTRIES.name).len() == 1) {
         let mut spec = model.spec().clone();
         spec.area = true;
         model.apply(&TimeChartDelta { spec: Some(spec), ..TimeChartDelta::default() }).map_err(|e| e.to_string()).map_err(views::not_recorded)?;
@@ -163,10 +172,10 @@ fn political_power(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: 
 }
 
 fn political_power_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, gains: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {
-    series::step(&political_power_look(options), &Lines::of(options, beside), slice, model, gains, hour)
+    series::step(&political_power_look(options), &power_lines(options, beside)?, slice, model, gains, hour)
 }
 
-pub static POLITICAL_POWER_LINES: View = View {
+pub const POLITICAL_POWER_LINES: View = View {
     kind: "political-power",
     view: "default",
     title: "Political Power",
@@ -176,4 +185,12 @@ pub static POLITICAL_POWER_LINES: View = View {
     options: POLITICAL_POWER_OPTIONS,
     choose: None,
     program: Program::TimeChart(Stepping { project: political_power, step: political_power_step, trailing: chart::trailing }),
+};
+
+pub static POLITICAL_POWER_COUNTRY: View = View {
+    view: "country",
+    label: "One Country",
+    options: &[COUNTRY, chart::WINDOW, AREA, chart::END_LABELS, POWER_DECIMALS, chart::FROM, chart::TO, chart::LOG, chart::LEGEND, chart::HIDDEN],
+    choose: Some(Choose { option: COUNTRY.name, prompt: "Choose a country to see its political power." }),
+    ..POLITICAL_POWER_LINES
 };

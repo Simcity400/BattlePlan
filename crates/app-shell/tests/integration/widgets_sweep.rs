@@ -2931,6 +2931,80 @@ fn event_feed_groups_both_flags_ahead_of_the_event() {
 }
 
 #[test]
+fn compact_event_tables_keep_the_picture_and_the_source_and_target_flags() {
+    use dataset::log::Occurrence;
+    use dataset::log_read::{Page, Row};
+    use dataset::tenures::{Tenure, Tenures};
+    use scene_style::{ColourRole, FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Paint};
+    use widget_core::{Art, Ctx, Family, Fixed, Text, TextValue, Value};
+    use widget_table::{Mark, TableFamily};
+
+    app_shell::install();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let word = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+    let number = |n: i32| Cell::Value(Value::known(Fixed::from(n)));
+    let mut identities = dataset::Identities::default();
+    identities.known(0, 200);
+    for (slot, tag, from, flag) in [(1, "ZZA", 0, "Old"), (1, "ZZA", 110, "New"), (2, "ZZB", 0, "ZZB")] {
+        identities.push_slot(tag, slot, from, dataset::Identity {
+            name: TextValue::Known(Text::new(tag).unwrap()), paint: Paint::Role(ColourRole::Missing),
+            art: Some(Art::new(format!("flag-chain/1/{flag}"), flag)),
+        });
+    }
+    let tenures = Tenures::new(vec![
+        Tenure { slot: 1, tag: "ZZA".into(), first: 0, last: 200 },
+        Tenure { slot: 2, tag: "ZZB".into(), first: 0, last: 200 },
+    ]);
+    let facts = dataset::Facts { tenures: tenures.into(), identities: identities.into(), ..Default::default() };
+    let pictures = |kind, variant, values: &[(&str, Cell)], options: Vec<(String, views::OptionValue)>| {
+        let view = catalogue::view(kind, variant).unwrap();
+        let options = view.options(options).unwrap();
+        let sources = view.sources(&options).unwrap();
+        let mut holders = (dataset::holders::DATASET.open)(&sources[1], &facts);
+        holders.gap_at(150, "Read the holder history at the playhead");
+        holders.settle();
+        let sides = [views::Side::Read(holders.state())];
+        let columns = view.reads[0].dataset.columns;
+        let mut cells = vec![Cell::Empty; columns.len()];
+        for (key, value) in values {
+            cells[columns.iter().position(|c| c.key == *key).unwrap()] = value.clone();
+        }
+        let rows = (0..2).map(|id| Row {
+            position: id, occurrence: Occurrence { born: 120, id, index: vec![], cells: cells.clone(), children: vec![], amended: None },
+        }).collect();
+        let page = Page { hour: 150, ask: Default::default(), total: 2, bounded: false, rows, gaps: vec![], light: None, cost: Default::default() };
+        let beside = views::Beside::new(view.beside(), &sides);
+        let model = (view.program.log().unwrap().project)(&options, &page, &beside, 150).unwrap();
+        let bounds = scene_marks::Rect::from_size(0.0, 0.0, 560.0, 260.0);
+        let cx = Ctx { names: false, ..cx };
+        let layout = TableFamily::layout(&model, None, &Default::default(), bounds, &cx, None);
+        let row = layout.placed(&"120-0".into()).unwrap();
+        if kind == "event-choices" {
+            let title = row.outs.iter().find(|cell| &*model.columns()[cell.column].key == "event").unwrap();
+            assert!(title.marks.iter().any(|mark| matches!(mark, Mark::Text { text, .. } if !text.glyphs.is_empty())));
+        }
+        row.outs.iter().flat_map(|cell| &cell.marks).filter_map(|mark| match mark {
+            Mark::Art { art, .. } => Some(art.short.to_string()),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let mut event = vec![("date", Cell::Int(100)), ("receiver", Cell::Int(1)), ("event", word("An event")), ("kind", word("News event")), ("option", word("Accept"))];
+    event.push(("art", Cell::Art(dataset::art::sprite("GFX_event", "Picture"))));
+    assert_eq!(pictures("event-choices", "default", &event, vec![]), ["Picture"]);
+    assert!(pictures("event-choices", "default", &event, vec![("art".into(), views::OptionValue::Toggle(false))]).is_empty());
+    event.pop();
+    assert_eq!(pictures("event-choices", "default", &event, vec![]), ["Old"]);
+    let mut threat = [("created", Cell::Int(100)), ("country", Cell::Int(1)), ("target", Cell::Int(2)), ("reason", word("War declared")), ("added", number(3))];
+    assert_eq!(pictures("world-tension", "events", &threat, vec![]), ["Old", "ZZB"]);
+    threat[0].1 = Cell::Int(120);
+    assert_eq!(pictures("world-tension", "events", &threat, vec![]), ["New", "ZZB"]);
+}
+
+#[test]
 fn table_icons_use_more_of_the_row_without_moving_the_label() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Art, Ctx, Family};
