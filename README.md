@@ -25,7 +25,7 @@ BattlePlan is in early alpha, so expect bugs.
 | Platform | Download | Included |
 | --- | --- | --- |
 | Windows x64 | Run the setup `.exe`, choose your shortcuts, then select **Finish** to open BattlePlan | BattlePlan and BattlePlan Recorder |
-| Linux x86-64 | Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay and analysis, plus the command-line tool |
+| Linux x86-64 (Experimental and playback only)| Make the `.AppImage` executable and run it, or install the `.deb` with apt | Replay and analysis, plus the command-line tool |
 
 On first launch, review the game, Paradox user and recordings folders, then choose **Get started**. Use the button beside a folder to choose a different location. You can change these later in **Settings → Folders**.
 
