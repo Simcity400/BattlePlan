@@ -162,7 +162,10 @@ fn counted_change(a: &replay_data::rows::Recorded<Option<i64>>, b: &replay_data:
 
 impl OutputCheck {
     pub(super) fn observe(&mut self, frame: &DecodedFrame, report: &mut Report) -> io::Result<()> {
-        if !super::daily_read(frame, TableId::ConstructionLineOutput) {
+        if !super::daily_read(frame, TableId::ConstructionLineOutput)
+            || !super::daily_read(frame, TableId::BuildingConstruction)
+            || !super::daily_read(frame, TableId::RailwayConstruction)
+        {
             return Ok(());
         }
         let (Ok(rows), Ok(buildings), Ok(railways)) = (

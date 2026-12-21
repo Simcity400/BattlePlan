@@ -52,7 +52,7 @@ const COLUMNS: [ColumnSpec; 13] = {
 
 pub static LOSSES: Descriptor = Descriptor {
     name: "production.losses",
-    version: 12,
+    version: 13,
     title: "Equipment losses",
     shape: Shape::Table,
     key: "A parts table: the owner's whole (TAG#slot), the loss cause (TAG#slot/cause), the equipment type under it (TAG#slot/cause/type) and the design under that (TAG#slot/cause/type/design)",
@@ -1598,7 +1598,6 @@ impl Losses {
         let mut leaves = Vec::new();
         let mut inert = Vec::new();
         let mut has_placeholder = false;
-        let mut destruction_qualified = false;
         let mut combat_log_qualified = false;
 
         for &country_id in ids {
@@ -1658,7 +1657,6 @@ impl Losses {
                 }
                 variants.extend(variant);
                 let entry = Entry { id: country_id, source, variant: variant_code(variant) };
-                let is_destruction = matches!(cause, Cause::Destruction(_));
                 if matches!(cause, Cause::CombatLog(_)) && self.retention.is_some() {
                     inert.push(entry);
                     continue;
@@ -1688,9 +1686,6 @@ impl Losses {
                 };
                 let leaf_issue = cause_issue.or_else(|| incomplete_from.filter(|&from| from <= ctx.hour).map(|_| "Some losses for this item were not recorded"));
                 let Some(val) = loss_value(total.map(i128::from), leaf_issue) else { continue };
-                if is_destruction && leaf_issue.is_some() {
-                    destruction_qualified = true;
-                }
                 if matches!(cause, Cause::CombatLog(_)) && leaf_issue.is_some() {
                     combat_log_qualified = true;
                 }
@@ -1725,7 +1720,6 @@ impl Losses {
             for cause in domain_unresolved_causes {
                 let part = self.cause_part(cause);
                 unread(&mut tree, &mut leaves, &[&part], DOMAIN_UNKNOWN);
-                destruction_qualified = true;
                 has_placeholder = true;
             }
             if !emitted_convoys
@@ -1754,9 +1748,7 @@ impl Losses {
             }
         }
 
-        if let Some(ref why) = ctx.destruction_reason
-            && !destruction_qualified
-        {
+        if let Some(ref why) = ctx.destruction_reason {
             let part = Arc::clone(&self.unread_destruction_part);
             unread(&mut tree, &mut leaves, &[&part], why);
             has_placeholder = true;

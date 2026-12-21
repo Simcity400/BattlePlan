@@ -11,7 +11,7 @@ use crate::widget_defaults::{bound, Key};
 pub use crate::share::Share;
 
 const GRID_COLUMNS: u32 = 12;
-const DEFAULTS_VERSION: u32 = 7;
+const DEFAULTS_VERSION: u32 = 8;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -552,7 +552,7 @@ impl Catalogue {
             }
             let placements = &layout.placements;
             let unchanged = match (version, page.id.0.as_str()) {
-                (2..=6, id) => matches_saved_default(version, id, placements),
+                (2..=7, id) => matches_saved_default(version, id, placements),
                 (1, "overview" | "country-overview") => two_column_overview(default, placements),
                 (0, "overview") => original_overview(self, placements),
                 (0, "country-overview") => false,
@@ -885,6 +885,9 @@ fn two_column_overview(default: &DefaultPage, placements: &[Placement]) -> bool 
             if original.view.view == "ring" {
                 original.options.insert("showLegend".into(), OptionValue::Toggle(true));
             }
+            if kind == "equipment-losses" {
+                original.options.insert("count".into(), OptionValue::Choice("units".into()));
+            }
             *saved == original
         })
     })
@@ -918,12 +921,15 @@ fn matches_saved_default(version: u32, id: &str, placements: &[Placement]) -> bo
         (4, "country-overview") => "837e11d3eaa078daed212c16bc14cc9ac40bfab276388c612f52d9e2a80d580b",
         (5, "country-overview") => "3eb3104337e7dc628750544306a61575d421c43354259fa3b48278ba8d0f6f55",
         (6, "country-overview") => "ddead13d63856b316ca22e61352699038e29dbc59d866658091759aafbef46fd",
+        (7, "country-overview") => "9747d06c4c66b63f025571c670296142b2b34587987897fa407c326c5125ea4f",
         (4 | 5, "economy") => "400308e669e23a386b7ba09df05332c09c6e335bda388d802cebc8837c64bcac",
         (4 | 5, "army") => "7133b46b10b52ddf5b8204589bcea3b8ef27c3b24789167deae5fa6054d4b25d",
         (4 | 5, "air") => "a652b6ffc3fff57ff876b9adb99fe68edae4d50cf3c2bb2db4fdfb235d6210cb",
         (4 | 5, "navy") if placements.iter().any(|p| p.view.kind == "naval-battles" && !p.options.contains_key("sort")) => "a92986b674f9b4e4dc637f4f6bc63bd6d6ddee0988bc9f296dec358ed5f7cc05",
         (4 | 5, "navy") => "792bf0ee1d80097176a92ff3166b09f89d10f3ee1d1afc1926d5e2afa43d2d7f",
         (4 | 5, "occupation") => "d6feaf2b308dbb6bab824b2cefd73917e031893aa1f534628e3683950ac55240",
+        (6 | 7, "army") => "2d3dc36c9b59fcd89b1e9e6da28e42c75ccdd9bc1b54933c425aeddfa411e6c4",
+        (6 | 7, "occupation") => "35db904c473b3c7f8fa3c861cdef168d0fc905377571920b07139635fa2b89af",
         _ => return false,
     };
     let Ok(bytes) = serde_json::to_vec(placements) else { return false };

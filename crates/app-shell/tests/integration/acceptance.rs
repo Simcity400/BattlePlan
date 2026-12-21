@@ -3423,7 +3423,7 @@ fn a_fresh_profile_lands_on_the_campaign_overview_with_country_overview_next() {
 }
 
 #[test]
-fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
+fn country_overview_follows_the_header_and_compares_equipment_losses_in_ic() {
     app_shell::install();
     use app_shell::header::{CHOOSE_COUNTRY, HEADER};
     use app_state::layout::OptionValue;
@@ -3434,7 +3434,7 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
         ("factories", "sources"), ("military-factory-spending", "ring"), ("equipment-produced", "country"),
         ("construction-spending", "ring"), ("national-focus", "default"), ("equipment-stockpile", "bars"),
         ("spirit-history", "default"), ("research", "default"), ("doctrine-mastery", "default"),
-        ("army-losses-by-month", "equipment"), ("equipment-losses", "ring"), ("casualties-between", "opponents"),
+        ("army-losses-by-month", "default"), ("equipment-losses", "ring"), ("casualties-between", "opponents"),
         ("ships-produced", "country"), ("dockyard-spending", "ring"), ("fuel-branches", "time"),
         ("idea-timeline", "default"), ("political-power-spending-breakdown", "ring"), ("ruling-party", "default"),
         ("event-feed", "cards"), ("resource-balance", "time"), ("bombing-damage-breakdown", "ring"),
@@ -3453,10 +3453,9 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
     assert_eq!(filter(feed).unwrap().values(), &[7]);
     let diplomacy = catalogue.pages.iter().find(|page| page.id.0 == "diplomacy").unwrap();
     assert_eq!(filter(diplomacy.placements.iter().find(|tile| tile.view == feed.view).unwrap()), None);
-    let losses = by_kind("equipment-losses");
-    assert_eq!(losses.options["count"], OptionValue::Choice("units".into()));
-    let standalone = catalogue.placement(&losses.view, losses.id, None).unwrap();
-    assert_eq!(standalone.options["count"], OptionValue::Choice("ic".into()));
+    for losses in catalogue.pages.iter().flat_map(|page| &page.placements).filter(|p| p.view.kind == "equipment-losses") {
+        assert_eq!(losses.options["count"], OptionValue::Choice("ic".into()));
+    }
 
     let run = Run::new("country-overview");
     let recording = run.recording("campaign");
@@ -3481,31 +3480,49 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
     }
 }
 
-fn before_country_event_cards(defaults: &app_state::layout::PagesDocument, version: u32) -> app_state::layout::PagesDocument {
+fn previous_loss_defaults(defaults: &app_state::layout::PagesDocument, version: u32) -> app_state::layout::PagesDocument {
+    use app_state::layout::OptionValue;
     let mut saved = serde_json::to_value(defaults).unwrap();
     saved["defaults_version"] = json!(version);
     let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
-    let feed = previous.pages[1].layout_mut().placements.iter_mut().find(|p| p.view.kind == "event-feed").unwrap();
-    *feed = place_view("event-choices", "default", feed.id.0, feed.cell);
+    for page in &mut previous.pages {
+        let country = page.id.0 == "country-overview";
+        for tile in &mut page.layout_mut().placements {
+            match tile.view.kind.as_str() {
+                "equipment-losses" => {
+                    tile.options.insert("count".into(), OptionValue::Choice("units".into()));
+                }
+                "army-losses-by-month" if country => {
+                    *tile = place_view("army-losses-by-month", "equipment", tile.id.0, tile.cell);
+                    tile.options.insert("columns".into(), OptionValue::Choice("month".into()));
+                }
+                "event-feed" if country && version < 7 => *tile = place_view("event-choices", "default", tile.id.0, tile.cell),
+                _ => {}
+            }
+        }
+    }
     previous
 }
 
 #[test]
-fn country_event_cards_upgrade_only_an_untouched_overview() {
+fn country_event_cards_and_loss_measures_upgrade_only_untouched_pages() {
     app_shell::install();
     let defaults = app_shell::catalogue::build().document();
-    let mut previous = before_country_event_cards(&defaults, 6);
     let run = Run::new("country-event-cards");
     let recording = run.recording("campaign");
-    for edited in [false, true] {
-        if edited {
-            let choices = previous.pages[1].layout_mut().placements.iter_mut().find(|p| p.view.kind == "event-choices").unwrap();
-            choices.options.insert("worldNews".into(), app_state::layout::OptionValue::Toggle(false));
+    for version in [6, 7] {
+        let mut previous = previous_loss_defaults(&defaults, version);
+        for edited in [false, true] {
+            if edited {
+                for tile in previous.pages.iter_mut().flat_map(|page| &mut page.layout_mut().placements).filter(|p| p.view.kind == "equipment-losses") {
+                    tile.zoom = 125;
+                }
+            }
+            pages_file(&run, &previous);
+            run.play(script([opened(&recording), vec![json!({ "press": "Country Overview" }), frames(2), json!("settle")]]), &[]);
+            let expected = if edited { &previous } else { &defaults };
+            assert_eq!(written_pages(&run)["pages"], serde_json::to_value(&expected.pages).unwrap());
         }
-        pages_file(&run, &previous);
-        run.play(script([opened(&recording), vec![json!({ "press": "Country Overview" }), frames(2), json!("settle")]]), &[]);
-        let expected = if edited { &previous } else { &defaults };
-        assert_eq!(written_pages(&run)["pages"][1], serde_json::to_value(&expected.pages[1]).unwrap());
     }
 }
 
@@ -3522,7 +3539,7 @@ fn rings_default_to_direct_labels_and_keep_custom_legends() {
     }
 
     let defaults = catalogue.document();
-    let mut previous = before_country_event_cards(&defaults, 5);
+    let mut previous = previous_loss_defaults(&defaults, 5);
     for page in &mut previous.pages {
         let country = page.id.0 == "country-overview";
         for ring in page.layout_mut().placements.iter_mut().filter(|p| p.view.view == "ring") {
@@ -3554,7 +3571,7 @@ fn only_an_untouched_country_overview_adopts_the_new_production_rows() {
     use app_state::layout::OptionValue;
     app_shell::install();
     let defaults = app_shell::catalogue::build().document();
-    let mut previous = before_country_event_cards(&defaults, 4);
+    let mut previous = previous_loss_defaults(&defaults, 4);
     previous.pages[0].layout_mut().placements.clear();
     let old_order = [
         "equipment-produced", "military-factory-spending", "equipment-stockpile",

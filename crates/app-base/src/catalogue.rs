@@ -317,8 +317,8 @@ const COUNTRY_OVERVIEW: &[Tile] = &[
     tile("research", "default").options(&[TileOption::Toggle("byCategory", true)]),
     tile("doctrine-mastery", "default"),
 
-    tile("army-losses-by-month", "equipment").options(&[Choice("columns", "month")]),
-    tile("equipment-losses", "ring").options(&[Choice("count", "units"), Choice("splitBy", "branch")]),
+    tile("army-losses-by-month", "default").options(&[Choice("columns", "month")]),
+    tile("equipment-losses", "ring"),
     tile("casualties-between", "opponents"),
 
     tile("ships-produced", "country"),
@@ -448,7 +448,7 @@ const ARMY: &[Tile] = &[
     tile("casualties-breakdown", "mosaic").options(&[Choice("splitBy", "enemy")]),
 
     tile("equipment-produced", "country").options(&[Choice("scope", "land")]),
-    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("count", "units"), Choice("splitBy", "cause")]),
+    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("splitBy", "cause")]),
     tile("division-equipment", "equipment"),
 
     tile("generals", "default"),
@@ -518,7 +518,7 @@ const OCCUPATION: &[Tile] = &[
     tile("territory-transfers", "default"),
 
     tile("occupation-reserve-manpower", "main"),
-    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("count", "units"), Choice("splitBy", "cause")]),
+    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("splitBy", "cause")]),
     tile("espionage-log", "default").options(&[Choice("role", "target")]),
 
     tile("subjects", "default"),

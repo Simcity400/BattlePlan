@@ -9,7 +9,7 @@ pub fn compare_line_output(
     report: &mut Report,
 ) -> io::Result<()> {
     report.limitation(
-        "the save keeps no per-line spending or delivered count; the branch self-check pairs each publication's live output rows with the same read's ProductionLines census, while current cost compares with the save separately",
+        "the save keeps no per-line spending or delivered count. The branch self-check compares live output rows with ProductionLines when both were read together. Current cost is checked against the save separately",
         "ProductionLineOutput",
     );
     report.limitation(

@@ -69,7 +69,11 @@ impl Group {
     fn into_part(self, key: String) -> Part {
         let mut types = Vec::new();
         for (ty, (name, designs)) in self.types {
-            types.push(Part::new(ty, Who::plain(&name), sum(&designs)).title(format!("{name} Losses")).children(designs));
+            let mut equipment = Part::new(ty, Who::plain(&name), sum(&designs)).title(format!("{name} Losses"));
+            if designs.iter().all(|part| part.count.is_some()) {
+                equipment.count = Value::sum(designs.iter().filter_map(|part| part.count.as_ref())).ok();
+            }
+            types.push(equipment.children(designs));
         }
         Part::new(key, self.who, sum(&types)).title(self.title).children(types)
     }

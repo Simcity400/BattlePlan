@@ -1300,9 +1300,14 @@ fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
                 let rows = &model.rows;
                 let count = rows.column(col::COUNT).unwrap();
                 let cost = rows.column(col::VALUE).unwrap();
-                let leaves = (0..rows.len()).filter(|&i| rows.cell(i, count).value().is_some());
-                let total = Value::sum(leaves.map(|i| rows.cell(i, cost).value().unwrap())).unwrap();
-                assert_eq!(total, model.spec.0.whole);
+                let parent = rows.column(col::PARENT).unwrap();
+                let designs = rows.rows().iter().filter_map(|row| {
+                    let key = row.cells[parent].key();
+                    assert_eq!(row.cells[count].value().is_some(), key.is_some(), "units belong only to types and designs");
+                    let group = rows.row(key?).unwrap();
+                    group.cells[parent].key().map(|_| row.cells[cost].value().unwrap())
+                });
+                assert_eq!(Value::sum(designs).unwrap(), model.spec.0.whole);
             }
         }
     }
@@ -1328,8 +1333,9 @@ fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
 fn equipment_losses_distinguish_an_unread_interval_from_zero() {
     use app_shell::catalogue;
     use app_state::layout::OptionValue;
+    use dataset::categories::{CATEGORY, CATEGORY_KEY, Category};
     use widget_core::model::{Cell, Column, RowKey, Table};
-    use widget_core::Value;
+    use widget_core::{Bound, Fixed, Text, TextValue, Value};
 
     let why = dataset::rows::reason("The first hour was only partly recorded");
     for (kind, expected) in [
@@ -1345,6 +1351,14 @@ fn equipment_losses_distinguish_an_unread_interval_from_zero() {
         row[table.column(dataset::parts::VALUE).unwrap()] = Cell::Value(Value::NotRecorded(why.clone()));
         table.push(RowKey::from("AAA#1"), row.clone()).unwrap();
         table.push(RowKey::from("AAA#1/~destruction-unread"), row).unwrap();
+        if kind == "air-equipment-losses" {
+            let mut land = vec![Cell::Empty; table.columns().len()];
+            let category = Cell::Text(TextValue::Known(Text::new(Category::Land.token()).unwrap()));
+            land[table.column(CATEGORY_KEY.key).unwrap()] = category.clone();
+            land[table.column(CATEGORY.key).unwrap()] = category;
+            land[table.column(dataset::parts::VALUE).unwrap()] = Cell::Value(Value::partial(Fixed::from(1), why.clone(), Bound::AtLeast));
+            table.push(RowKey::from("AAA#1/destruction-attrition/t1/v1"), land).unwrap();
+        }
         let state = dataset::State::new(table);
         let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
         assert_eq!(model.spec.0.whole, expected, "{kind}");

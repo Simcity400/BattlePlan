@@ -432,6 +432,8 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             let reading = losses["readings"].as_array().unwrap().iter().find(|r| r["hour"] == hour).unwrap();
             let rows = reading["rows"].as_array().unwrap();
             let country = rows.iter().find(|r| r[0] == "ZZA#7").unwrap();
+            let unread = rows.iter().any(|r| r[0] == "ZZA#7/~destruction-unread");
+            assert_eq!(unread, !verified_production, "a land loss must not hide missing air coverage: {reading}");
             if verified_production {
                 assert_eq!(country[7], expected, "{reading}");
             } else {
