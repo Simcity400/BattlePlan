@@ -79,7 +79,7 @@ pub fn history_labels(branches: &[Branch]) -> BTreeMap<u64, String> {
     let names: Vec<String> = branches
         .iter()
         .map(|branch| match (branch.main, branch.fork) {
-            (true, _) => "Main History".to_owned(),
+            (true, _) => "Main Branches".to_owned(),
             (false, Some(fork)) => format!("Left Behind {}", format_day(fork)),
             (false, None) => format!("Separate From {}", format_day(branch.extent.first)),
         })

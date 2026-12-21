@@ -229,7 +229,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             }),
             None => Named::button("Country"),
         },
-        Ctl::History => Named::button(crate::chrome::HISTORY).with(|n| {
+        Ctl::History => Named::button(crate::chrome::BRANCHES).with(|n| {
             n.role = Role::ComboBox;
             n.value = bar.history.clone();
         }),
@@ -660,7 +660,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
                 Some(note) => format!("{} · {note}", chip.spoken),
                 None => chip.spoken.clone(),
             }),
-            Ctl::History => model.bar.history.as_ref().map(|history| format!("{} · {history}", crate::chrome::HISTORY)),
+            Ctl::History => model.bar.history.as_ref().map(|history| format!("{} · {history}", crate::chrome::BRANCHES)),
             Ctl::Play => {
                 let label = name(&ctx, model, &laid, ctl, frame).label;
                 Some(match play_shortcut {

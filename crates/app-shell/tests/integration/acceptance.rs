@@ -5448,7 +5448,7 @@ fn a_fork_s_chosen_history_is_the_one_the_map_and_the_dashboard_show_and_reopeni
     let left = held.iter().find(|branch| branch["main"] == false).expect("and one was left behind");
     let (main_id, left_id) = (main["id"].as_u64().unwrap(), left["id"].as_u64().unwrap());
     assert_eq!(shown_branch(&probe), Some(main_id), "the main history is shown first");
-    let title = labelled(&probe, app_shell::chrome::HISTORY).first().map(|label| (*label).to_owned()).expect("the transport offers the recording's histories");
+    let title = labelled(&probe, app_shell::chrome::BRANCHES).first().map(|label| (*label).to_owned()).expect("the transport offers the recording's branches");
     let fork = held.iter().find_map(|branch| branch["fork"].as_i64()).map(|hour| i32::try_from(hour).unwrap()).expect("the left history records where it forked");
     assert!(labels(&probe).contains(&app_shell::chrome::loaded_a_save(fork)), "the fork is marked on the timeline at its date: {:?}", labels(&probe));
 
