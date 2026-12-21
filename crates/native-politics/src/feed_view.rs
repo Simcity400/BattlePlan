@@ -708,7 +708,7 @@ fn title(m: &Moment, labels: &Labels) -> TextValue {
     }
 }
 
-fn flag(labels: &Labels, slot: u64, hour: i32) -> Who {
+pub(super) fn flag(labels: &Labels, slot: u64, hour: i32) -> Who {
     let (name, paint, art) = if labels.tenancy().is_some() { labels.who_at(slot, hour) } else { labels.who(slot) };
     let who = Who::new(name);
     let who = match paint {

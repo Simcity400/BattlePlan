@@ -4,7 +4,7 @@ use widget_data::missing::Missing;
 use widget_data::model::{Cell, Column, RowKey};
 use widget_data::{Fixed, Text, TextValue, Value};
 
-use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, Shape, TAG};
+use crate::descriptor::{ART, Cadence, CellKind, ColumnSpec, Descriptor, NAME, PAINT, ParamSpec, Shape, TAG};
 use crate::fold::{Dataset, Fold, HOLDER_TABLES, Hour, Input, Seed, Stored};
 use crate::rows::{Population, reason};
 use crate::state::Shown;
@@ -12,19 +12,22 @@ use crate::tenures::{Tenure, Tenures};
 use crate::Identities;
 
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The recorded slot the tag held");
-pub const FIRST: ColumnSpec = ColumnSpec::new("first", CellKind::Value, "The first hour the tag held the slot");
-pub const LAST: ColumnSpec = ColumnSpec::new("last", CellKind::Value, "The last hour the tag held the slot; empty while it still holds it at the hour");
+pub const FIRST: ColumnSpec = ColumnSpec::new("first", CellKind::Value, "The first hour of this stretch for the tag and slot");
+pub const LAST: ColumnSpec = ColumnSpec::new("last", CellKind::Value, "The last hour of this stretch, empty while it is ongoing");
 
 pub static HOLDERS: Descriptor = Descriptor {
     name: "world.holders",
     version: 1,
     title: "Holders",
     shape: Shape::Table,
-    key: "The tag, its recorded slot and the first hour it held that slot (TAG#slot@first): one row for each stretch of hours a tag held a slot up to the hour, from the recording's holder history read by the same rule that keys every country series by slot. A stretch still held at the hour has no last hour; its name, colour and flag are the country's at the hour, and an ended stretch keeps those of its last hour",
+    key: "The tag, its recorded slot and the first hour of the stretch (TAG#slot@first). Each stretch ends when the tag stops holding that slot or, with appearance=history, when the country's appearance changes. An ongoing stretch has no last hour. The name, colour and flag are from the last hour of the stretch shown.",
     columns: &[NAME, PAINT, ART, TAG, SLOT, FIRST, LAST],
     cadence: Cadence::Hourly,
     content: true,
-    params: &[],
+    params: &[ParamSpec {
+        name: "appearance", choices: &["latest", "history"], default: "latest",
+        meaning: "Use the latest appearance for each holder or keep each recorded change of name, colour or flag for dated events.",
+    }],
     missing: "Every hour is refused, naming why, when the recording's holder history cannot be read; an hour no stretch covers is one no tag held the slot, or one the holders were not known",
 };
 
@@ -36,7 +39,10 @@ pub static DATASET: Dataset = Dataset {
     stored: Stored::Nothing,
     seed: Seed::HourBefore,
     series: false,
-    open: |_, facts| Box::new(HolderHistory::new(Arc::clone(&facts.tenures), Arc::clone(&facts.identities))),
+    open: |instance, facts| {
+        let mode = if instance.params.get("appearance") == Some("history") { Split::Appearances } else { Split::Holders };
+        Box::new(HolderHistory::with_split(Arc::clone(&facts.tenures), Arc::clone(&facts.identities), mode))
+    },
 };
 
 pub fn row_key(tenure: &Tenure) -> RowKey {
@@ -56,13 +62,19 @@ fn number(n: i64) -> Cell {
 }
 
 pub fn split_vacancies(tenures: &Tenures, identities: &Identities) -> Option<Tenures> {
-    split(tenures, identities, false)
+    split(tenures, identities, Split::Vacancies)
 }
 
-fn split(tenures: &Tenures, identities: &Identities, keep_row_key: bool) -> Option<Tenures> {
+enum Split {
+    Vacancies,
+    Holders,
+    Appearances,
+}
+
+fn split(tenures: &Tenures, identities: &Identities, mode: Split) -> Option<Tenures> {
     let mut stretches = None;
     for (index, tenure) in tenures.list().iter().enumerate() {
-        let mut first = if keep_row_key {
+        let mut first = if matches!(mode, Split::Holders) {
             Some(tenure.first)
         } else {
             identities.country_from_slot(&tenure.tag, tenure.slot, tenure.first, tenure.last)
@@ -71,14 +83,17 @@ fn split(tenures: &Tenures, identities: &Identities, keep_row_key: bool) -> Opti
             stretches.get_or_insert_with(|| tenures.list()[..index].to_vec());
         }
         while let Some(start) = first {
-            let vacancy = identities.vacancy_after_slot(&tenure.tag, tenure.slot, start, tenure.last);
-            if vacancy.is_none() && stretches.is_none() {
+            let next = match mode {
+                Split::Appearances => identities.appearance_after_slot(&tenure.tag, tenure.slot, start, tenure.last),
+                Split::Vacancies | Split::Holders => identities.vacancy_after_slot(&tenure.tag, tenure.slot, start, tenure.last),
+            };
+            if next.is_none() && stretches.is_none() {
                 break;
             }
             let list = stretches.get_or_insert_with(|| tenures.list()[..index].to_vec());
-            let last = vacancy.map_or(tenure.last, |hour| hour - 1);
+            let last = next.map_or(tenure.last, |hour| hour - 1);
             list.push(Tenure { first: start, last, ..tenure.clone() });
-            first = vacancy.and_then(|hour| identities.country_from_slot(&tenure.tag, tenure.slot, hour, tenure.last));
+            first = next.and_then(|hour| identities.country_from_slot(&tenure.tag, tenure.slot, hour, tenure.last));
         }
     }
     stretches.map(Tenures::new)
@@ -86,7 +101,11 @@ fn split(tenures: &Tenures, identities: &Identities, keep_row_key: bool) -> Opti
 
 impl HolderHistory {
     pub fn new(tenures: Arc<Tenures>, identities: Arc<Identities>) -> Self {
-        let tenures = split(&tenures, &identities, true).map(Arc::new).unwrap_or(tenures);
+        Self::with_split(tenures, identities, Split::Holders)
+    }
+
+    fn with_split(tenures: Arc<Tenures>, identities: Arc<Identities>, mode: Split) -> Self {
+        let tenures = split(&tenures, &identities, mode).map(Arc::new).unwrap_or(tenures);
         let mut by_last: Vec<u32> = (0..u32::try_from(tenures.list().len()).unwrap_or(u32::MAX)).collect();
         by_last.sort_by_key(|&i| tenures.list()[i as usize].last);
         Self { tenures, identities, by_last, shown: Shown::new(HOLDERS.columns.iter().map(|c| Column::new(c.key, c.label)).collect()), at: None }

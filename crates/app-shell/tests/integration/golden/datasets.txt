@@ -74616,7 +74616,7 @@
       "date": null,
       "hour": 0
     },
-    "instance": "world.holders",
+    "instance": "world.holders?appearance=latest",
     "kind": "table",
     "readings": [
       {
@@ -74715,7 +74715,7 @@
       "date": null,
       "hour": 0
     },
-    "instance": "world.holders",
+    "instance": "world.holders?appearance=latest",
     "kind": "table",
     "readings": [
       {
@@ -74814,7 +74814,304 @@
       "date": null,
       "hour": 0
     },
-    "instance": "world.holders",
+    "instance": "world.holders?appearance=latest",
+    "kind": "table",
+    "readings": [
+      {
+        "date": null,
+        "hour": 48,
+        "quality": "exact",
+        "rows": [
+          [
+            "ZZA#7@0",
+            "Zedland",
+            "#3f7fbfff",
+            "flag-chain/1/ZZA_zeal;ZZA",
+            "ZZA",
+            7,
+            0,
+            null
+          ],
+          [
+            "ZZB#8@0",
+            "Bexmark",
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            "ZZB",
+            8,
+            0,
+            null
+          ]
+        ],
+        "shownDate": null,
+        "shows": 48
+      }
+    ],
+    "reasons": [],
+    "to": {
+      "date": null,
+      "hour": 48
+    },
+    "truncated": false,
+    "version": 1
+  },
+  "schemaVersion": 2
+}
+
+== world.holders appearance=history @ 0
+{
+  "command": "data read",
+  "ok": true,
+  "result": {
+    "branch": 0,
+    "columns": [
+      {
+        "decimals": 0,
+        "key": "paint",
+        "kind": "paint",
+        "label": "paint",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "art",
+        "kind": "art",
+        "label": "art",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "tag",
+        "kind": "text",
+        "label": "tag",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "slot",
+        "kind": "value",
+        "label": "slot",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "first",
+        "kind": "value",
+        "label": "first",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "last",
+        "kind": "value",
+        "label": "last",
+        "unit": null
+      }
+    ],
+    "dataset": "world.holders",
+    "from": {
+      "date": null,
+      "hour": 0
+    },
+    "instance": "world.holders?appearance=history",
+    "kind": "table",
+    "readings": [
+      {
+        "date": null,
+        "hour": 0,
+        "quality": "exact",
+        "rows": [
+          [
+            "ZZA#7@0",
+            "Zedland",
+            "#3f7fbfff",
+            "flag-chain/1/ZZA_zeal;ZZA",
+            "ZZA",
+            7,
+            0,
+            null
+          ],
+          [
+            "ZZB#8@0",
+            "Bexmark",
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            "ZZB",
+            8,
+            0,
+            null
+          ]
+        ],
+        "shownDate": null,
+        "shows": 0
+      }
+    ],
+    "reasons": [],
+    "to": {
+      "date": null,
+      "hour": 48
+    },
+    "truncated": false,
+    "version": 1
+  },
+  "schemaVersion": 2
+}
+
+== world.holders appearance=history @ 24
+{
+  "command": "data read",
+  "ok": true,
+  "result": {
+    "branch": 0,
+    "columns": [
+      {
+        "decimals": 0,
+        "key": "paint",
+        "kind": "paint",
+        "label": "paint",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "art",
+        "kind": "art",
+        "label": "art",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "tag",
+        "kind": "text",
+        "label": "tag",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "slot",
+        "kind": "value",
+        "label": "slot",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "first",
+        "kind": "value",
+        "label": "first",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "last",
+        "kind": "value",
+        "label": "last",
+        "unit": null
+      }
+    ],
+    "dataset": "world.holders",
+    "from": {
+      "date": null,
+      "hour": 0
+    },
+    "instance": "world.holders?appearance=history",
+    "kind": "table",
+    "readings": [
+      {
+        "date": null,
+        "hour": 24,
+        "quality": "exact",
+        "rows": [
+          [
+            "ZZA#7@0",
+            "Zedland",
+            "#3f7fbfff",
+            "flag-chain/1/ZZA_zeal;ZZA",
+            "ZZA",
+            7,
+            0,
+            null
+          ],
+          [
+            "ZZB#8@0",
+            "Bexmark",
+            "#bf593fff",
+            "flag-chain/1/ZZB_calm;ZZB",
+            "ZZB",
+            8,
+            0,
+            null
+          ]
+        ],
+        "shownDate": null,
+        "shows": 24
+      }
+    ],
+    "reasons": [],
+    "to": {
+      "date": null,
+      "hour": 48
+    },
+    "truncated": false,
+    "version": 1
+  },
+  "schemaVersion": 2
+}
+
+== world.holders appearance=history @ 48
+{
+  "command": "data read",
+  "ok": true,
+  "result": {
+    "branch": 0,
+    "columns": [
+      {
+        "decimals": 0,
+        "key": "paint",
+        "kind": "paint",
+        "label": "paint",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "art",
+        "kind": "art",
+        "label": "art",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "tag",
+        "kind": "text",
+        "label": "tag",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "slot",
+        "kind": "value",
+        "label": "slot",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "first",
+        "kind": "value",
+        "label": "first",
+        "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "last",
+        "kind": "value",
+        "label": "last",
+        "unit": null
+      }
+    ],
+    "dataset": "world.holders",
+    "from": {
+      "date": null,
+      "hour": 0
+    },
+    "instance": "world.holders?appearance=history",
     "kind": "table",
     "readings": [
       {
@@ -79804,6 +80101,13 @@
         "kind": "value",
         "label": "Listed Until",
         "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "target",
+        "kind": "value",
+        "label": "Target",
+        "unit": null
       }
     ],
     "count": 3,
@@ -79828,7 +80132,10 @@
             "notRecorded": 1
           },
           -92233720368547.75808,
-          null
+          null,
+          {
+            "notApplicable": 0
+          }
         ],
         "children": [],
         "date": null,
@@ -79847,7 +80154,10 @@
             "notRecorded": 3
           },
           -0.00001,
-          null
+          null,
+          {
+            "notRecorded": 2
+          }
         ],
         "children": [],
         "date": null,
@@ -79860,13 +80170,16 @@
         "cells": [
           2147483647,
           {
-            "notRecorded": 2
+            "notApplicable": 0
           },
           {
             "notRecorded": 4
           },
           92233720368547.75807,
-          null
+          null,
+          {
+            "notApplicable": 0
+          }
         ],
         "children": [
           {
@@ -79875,6 +80188,7 @@
               null,
               null,
               92233720368547.75807,
+              null,
               null
             ],
             "date": null,
@@ -79898,7 +80212,7 @@
       "hour": 0
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -79948,6 +80262,13 @@
         "kind": "value",
         "label": "Listed Until",
         "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "target",
+        "kind": "value",
+        "label": "Target",
+        "unit": null
       }
     ],
     "count": 1,
@@ -79972,7 +80293,10 @@
             "notRecorded": 1
           },
           -0.00001,
-          null
+          null,
+          {
+            "notRecorded": 0
+          }
         ],
         "children": [],
         "date": null,
@@ -79989,7 +80313,7 @@
       "hour": 24
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }
@@ -80039,6 +80363,13 @@
         "kind": "value",
         "label": "Listed Until",
         "unit": null
+      },
+      {
+        "decimals": 0,
+        "key": "target",
+        "kind": "value",
+        "label": "Target",
+        "unit": null
       }
     ],
     "count": 1,
@@ -80063,7 +80394,10 @@
             "notRecorded": 1
           },
           -0.00001,
-          null
+          null,
+          {
+            "notRecorded": 0
+          }
         ],
         "children": [],
         "date": null,
@@ -80080,7 +80414,7 @@
       "hour": 48
     },
     "truncated": false,
-    "version": 3
+    "version": 4
   },
   "schemaVersion": 2
 }

@@ -211,6 +211,19 @@ impl Identities {
         runs[at..].iter().take_while(|run| run.from <= through).find(|run| run.look == Look::Vacant).map(|run| run.from)
     }
 
+    pub(crate) fn appearance_after_slot(&self, tag: &str, slot: u32, hour: i32, through: i32) -> Option<i32> {
+        let held = self.held();
+        let at = held.known.partition_point(|&(_, end)| end < hour);
+        let &(first, last) = held.known.get(at)?;
+        if hour < first {
+            return (first <= through).then_some(first);
+        }
+        let next = held.histories(tag, Some(slot)).next().and_then(|runs| {
+            runs.get(runs.partition_point(|run| run.from <= hour)).map(|run| run.from)
+        });
+        next.filter(|&from| from <= last).or_else(|| last.checked_add(1)).filter(|&from| from <= through)
+    }
+
     pub fn holds_country(&self, tag: &str, hour: i32) -> bool {
         self.country_from(tag, hour, hour).is_some()
     }

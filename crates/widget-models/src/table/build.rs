@@ -278,6 +278,11 @@ impl ColumnMut<'_, kind::Who> {
 }
 
 impl ColumnMut<'_, kind::Flags> {
+    pub fn flags_only(mut self) -> Self {
+        self.look().names = false;
+        self
+    }
+
     pub fn led(mut self) -> Self {
         self.look().led = true;
         self
@@ -353,7 +358,9 @@ impl RowMut<'_> {
 
 
     pub fn who(self, col: Col<kind::Who>, who: Who) -> Self {
-        self.b.spec.media |= self.row.is_some() && who.sub.is_some();
+        if self.row.is_some() && who.sub.is_some() {
+            self.b.spec.media.get_or_insert(Media::Standard);
+        }
         self.put(col.index(), TableCell::Who(Box::new(who)))
     }
 
@@ -701,7 +708,12 @@ impl TableBuilder {
     }
 
     pub fn media_rows(&mut self) -> &mut Self {
-        self.spec.media = true;
+        self.spec.media = Some(Media::Standard);
+        self
+    }
+
+    pub fn landscape_rows(&mut self, title: Col<kind::Who>) -> &mut Self {
+        self.spec.media = Some(Media::Landscape { column: title.index() });
         self
     }
 
