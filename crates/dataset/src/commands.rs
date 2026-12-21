@@ -40,6 +40,7 @@ pub struct Ticks {
 pub struct ClockReading {
     pub timeline: u32,
     pub session: u64,
+    pub coverage_from_qpc: u64,
     pub recorded_ticks: u128,
     pub playing_ticks: Option<u128>,
     pub frequency: u64,
@@ -210,6 +211,7 @@ impl ActorTimeline {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineInput {
     pub hours: (i32, i32),
+    pub load_from_qpc: Option<u64>,
     pub session: u64,
     pub capture: u64,
     pub world: u64,
@@ -242,7 +244,6 @@ struct Timing {
     recorded: Vec<u128>,
     faults: Vec<u32>,
     gaps: Vec<u32>,
-    missing_ticks: Vec<(u32, u128)>,
 }
 
 impl Timing {
@@ -252,7 +253,6 @@ impl Timing {
         let mut recorded = Vec::with_capacity(len);
         let mut faults = Vec::with_capacity(len);
         let mut gaps = Vec::with_capacity(len);
-        let mut missing_ticks = Vec::new();
         ticks.push(0);
         recorded.push(0);
         faults.push(0);
@@ -264,15 +264,9 @@ impl Timing {
             recorded.push(recorded.last().copied().unwrap_or(0) + u128::from(span.to_qpc.saturating_sub(span.from_qpc)));
             faults.push(faults.last().copied().unwrap_or(0) + u32::from(!span.complete));
             let gap = previous.is_some_and(|prev| prev.to_qpc < span.from_qpc || i64::from(prev.hour) + 1 < i64::from(span.hour));
-            if let Some(prev) = previous.filter(|p| p.to_qpc < span.from_qpc) {
-                let held = missing_ticks.last().map_or(0, |&(_, total)| total) + u128::from(span.from_qpc - prev.to_qpc);
-                if let Ok(at) = u32::try_from(index) {
-                    missing_ticks.push((at, held));
-                }
-            }
             gaps.push(gaps.last().copied().unwrap_or(0) + u32::from(gap));
         }
-        Self { ticks, recorded, faults, gaps, missing_ticks }
+        Self { ticks, recorded, faults, gaps }
     }
 
     fn memory_bytes(&self) -> usize {
@@ -280,7 +274,6 @@ impl Timing {
             + self.recorded.capacity() * size_of::<u128>()
             + self.faults.capacity() * size_of::<u32>()
             + self.gaps.capacity() * size_of::<u32>()
-            + self.missing_ticks.capacity() * size_of::<(u32, u128)>()
     }
 }
 
@@ -296,6 +289,7 @@ struct HourSpans {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Timeline {
     hours: (i32, i32),
+    load_from_qpc: Option<u64>,
     session: u64,
     frequency: u64,
     spans: Vec<Span>,
@@ -324,6 +318,7 @@ impl Timeline {
         Self {
             controls,
             hours: input.hours,
+            load_from_qpc: input.load_from_qpc,
             session: input.session,
             frequency: input.frequency,
             spans: input.spans,
@@ -344,17 +339,13 @@ impl Timeline {
         let (from, to) = (bounds.from, bounds.to);
         let start = &self.spans[from];
         let end = &self.spans[to - 1];
-        let missing = |at: usize| {
-            let at = u32::try_from(at).unwrap_or(u32::MAX);
-            let pos = self.timing.missing_ticks.partition_point(|&(index, _)| index < at);
-            pos.checked_sub(1).map_or(0, |i| self.timing.missing_ticks[i].1)
-        };
-        let recorded_ticks = u128::from(end.to_qpc.saturating_sub(start.from_qpc)) - (missing(to) - missing(from + 1));
+        let recorded_ticks = self.timing.recorded[to] - self.timing.recorded[from];
         let playing = self.timing.ticks[to] - self.timing.ticks[from];
         let classified = self.timing.faults[to] == self.timing.faults[from];
         Some(ClockReading {
             timeline,
             session: self.session,
+            coverage_from_qpc: if from == 0 { self.load_from_qpc.unwrap_or(start.from_qpc) } else { start.from_qpc },
             recorded_ticks,
             playing_ticks: classified.then_some(playing),
             frequency: self.frequency,
@@ -761,6 +752,19 @@ impl Commands {
         let mut out = Vec::new();
         self.for_each_clock(hour, |reading| out.push(reading));
         out
+    }
+
+    pub fn recorded_after_change(&self, at: &ClockChangeHour<'_>, frequency: u64) -> u128 {
+        self.inner().timelines.iter().enumerate()
+            .filter(|(_, timeline)| timeline.frequency == frequency)
+            .filter_map(|(index, timeline)| {
+                let bounds = timeline.hour_spans(at.change.hour)?;
+                if timeline.session == at.session {
+                    return timeline.measure_in(&bounds, at.change.qpc, bounds.to_qpc).map(|ticks| ticks.present);
+                }
+                (index > at.timeline as usize).then(|| timeline.timing.recorded[bounds.to] - timeline.timing.recorded[bounds.from])
+            })
+            .sum()
     }
 
     pub fn for_each_clock_change<'a>(&'a self, hour: i32, mut f: impl FnMut(ClockChangeHour<'a>)) {

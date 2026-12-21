@@ -9,7 +9,7 @@ pub use replay_capture_spool::commands::LinePiece;
 use replay_capture_spool::commands::{self as spool, CountSeries, Index};
 use replay_recording::identity::SessionStart;
 use replay_data::rows::TableId as RecordedTable;
-use replay_recording::branches::BranchStart;
+use replay_recording::branches::{BranchReason, BranchStart};
 use replay_recording::control::ControlRecord;
 
 pub const GAP_REASON: &str = "This hour was not recorded";
@@ -93,6 +93,7 @@ pub fn timelines(index: &Index) -> Vec<TimelineInput> {
                 .collect();
             TimelineInput {
                 hours: timeline.hours,
+                load_from_qpc: timeline.load_from_qpc,
                 session: timeline.session,
                 capture: timeline.capture,
                 world: timeline.world,
@@ -163,12 +164,14 @@ pub fn pieces(line: &Line, runs: &[recording::Run], branches: &[BranchStart]) ->
     let mut pieces: Vec<LinePiece> = Vec::with_capacity(segments.len());
     for &segment in &segments {
         let Some((first, last)) = extent(segment) else { continue };
-        let start = branches.iter().find(|start| start.id == segment).map_or(first, |start| start.first_hour);
+        let start = branches.iter().find(|start| start.id == segment);
+        let declared = start.map_or(first, |start| start.first_hour.min(first));
+        let load_session = start.filter(|start| start.reason == BranchReason::LoadSignal).map(|start| start.session);
         let shares_first = pieces.last().is_some_and(|before| line.joins.iter().any(|join| join.rereads && join.hour == first && spool_branch(join.child) == Some(segment) && spool_branch(join.parent) == Some(before.segment)));
         if let Some(before) = pieces.last_mut() {
             before.last_hour = before.last_hour.min(if shares_first { first } else { first - 1 });
         }
-        pieces.push(LinePiece { segment, first_hour: first, last_hour: last, declared: start.min(first), shares_first });
+        pieces.push(LinePiece { segment, first_hour: first, last_hour: last, declared, shares_first, load_session });
     }
     pieces
 }

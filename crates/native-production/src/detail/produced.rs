@@ -42,7 +42,7 @@ const UNNAMED: [Cell; NAMED] = [Cell::Empty, Cell::Empty, Cell::Empty, Cell::Emp
 
 pub static PRODUCED_MODELS: Descriptor = Descriptor {
     name: "production.produced-models",
-    version: 6,
+    version: 7,
     title: "Equipment produced by model",
     shape: Shape::Table,
     key: "Country summary row C/TAG#slot and model rows M/TAG#slot/d:variant or M/TAG#slot/r:variant for every held country with recorded production in the branch",
@@ -278,6 +278,7 @@ pub struct ProducedModels {
     fields: Fields,
     shown: Shown<(u8, u32, u8, u64)>,
     keyed: Keyed,
+    aliases: fold::CountryAliases,
     designs_bank: Banked<DesignKey, 4>,
     rockets_bank: Banked<RocketKey, 3>,
     uncounted: dataset::uncounted::Uncounted,
@@ -327,6 +328,7 @@ impl ProducedModels {
             fields: Fields::new(),
             shown: Shown::compact(table_columns()),
             keyed: Keyed::default(),
+            aliases: fold::CountryAliases::default(),
             designs_bank: Banked::default(),
             uncounted: dataset::uncounted::Uncounted::new(),
             rockets_bank: Banked::default(),
@@ -450,7 +452,7 @@ impl ProducedModels {
             }
             return;
         };
-        let ids: Vec<u32> = holders.holding().ids_of_slot(slot).filter(|&id| self.id_active(id)).collect();
+        let ids: Vec<u32> = self.aliases.ids_of_slot(holders.holding(), slot).filter(|&id| self.id_active(id)).collect();
         if ids.is_empty() {
             if let Some(old) = old {
                 for (id, key) in old {
@@ -481,24 +483,21 @@ impl ProducedModels {
         self.shown.set(c_id, c_key.clone(), c_cells);
         new_emitted.insert(c_id, c_key);
 
-        let mut models: Vec<(u8, u64, u32, String, i64, Option<u32>)> = Vec::new();
+        let mut designs = BTreeMap::new();
+        let mut rockets = BTreeMap::new();
         for &id in &ids {
             let mut dkeys: BTreeSet<DesignKey> = self.now_designs.range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).map(|(&k, _)| k).collect();
             dkeys.extend(self.designs_bank.banked_range((id, 0, 0)..=(id, u64::MAX, u8::MAX)).map(|(&k, _)| k));
-            let mut by_variant: BTreeMap<u64, (Vec<DesignRow>, Option<u32>)> = BTreeMap::new();
             for key in dkeys {
                 let reason = self.reasons.get(&key).copied().unwrap_or(0);
                 let now = self.now_designs.get(&key).copied();
                 let row = merged(self.designs_bank.banked(&key), reason, now.map(|(r, _)| r), key.2);
-                let entry = by_variant.entry(key.1).or_insert_with(|| (Vec::new(), None));
-                entry.0.push(row);
+                let (owner, rows, token) = designs.entry(key.1).or_insert_with(|| (id, Vec::new(), None));
+                rows.push(row);
                 if let Some((_, arch)) = now {
-                    entry.1 = Some(entry.1.unwrap_or(0).max(arch));
+                    *owner = id;
+                    *token = Some(token.unwrap_or(0).max(arch));
                 }
-            }
-            for (variant, (rows, arch)) in by_variant {
-                let fresh = arch.map(|a| self.archetype_of(&definitions, a, variant));
-                models.push((DESIGN, variant, id, encode_design_rows(&rows), 0, fresh));
             }
 
             let mut rkeys: BTreeSet<RocketKey> = self.now_rockets.range((id, 0)..=(id, u64::MAX)).map(|(&k, _)| k).collect();
@@ -513,13 +512,22 @@ impl ProducedModels {
                     }
                     (None, None) => continue,
                 };
-                let fresh = now.map(|_| self.archetype_of(&definitions, 0, key.1));
-                models.push((ROCKET, key.1, id, encode_rocket_row(row), 2, fresh));
+                let (owner, total, token) = rockets.entry(key.1).or_insert((id, RocketRow { units: 0, units_exact: true, spent: 0 }, None));
+                total.units = total.units.saturating_add(row.units);
+                total.units_exact &= row.units_exact;
+                total.spent = total.spent.saturating_add(row.spent);
+                if now.is_some() {
+                    *owner = id;
+                    *token = Some(0);
+                }
             }
         }
 
         let country_key = country.key.as_str().to_owned();
-        for (kind, variant, id, payload, flag, fresh) in models {
+        let designs = designs.into_iter().map(|(v, (id, rows, token))| (DESIGN, v, id, encode_design_rows(&rows), 0, token));
+        let rockets = rockets.into_iter().map(|(v, (id, row, token))| (ROCKET, v, id, encode_rocket_row(row), 2, token));
+        for (kind, variant, id, payload, flag, token) in designs.chain(rockets) {
+            let fresh = token.map(|a| self.archetype_of(&definitions, a, variant));
             let (name_key, named, recorded) = self.look(at, (id, kind, variant), fresh);
             let payload = Text::new(payload.as_str()).map_or(Cell::Empty, |t| Cell::Text(TextValue::Known(t)));
             let letter = if kind == DESIGN { 'd' } else { 'r' };
@@ -716,7 +724,7 @@ impl ProducedModels {
         let mut slots: BTreeSet<u32> = BTreeSet::new();
         for id in all_ids {
             let mut placed = false;
-            for slot in holders.holding().slots_of_id(id) {
+            for slot in self.aliases.slots_of_id(holders.holding(), id) {
                 if holders.country(slot).is_some() {
                     slots.insert(slot);
                     placed = true;
@@ -793,7 +801,9 @@ impl Fold for ProducedModels {
             && (lexical.deleted().iter().any(|&(_, key)| self.arch_tokens.contains(&(key as u32)))
                 || lexical.touched().iter().any(|&(_, key)| self.arch_tokens.contains(&(key as u32))));
 
-        let rebuild_all = self.refused
+        let aliases_changed = self.aliases.update(holders.holding(), &links);
+        let rebuild_all = aliases_changed
+            || self.refused
             || at.fresh
             || holders.whole()
             || holders.renamed()
@@ -963,13 +973,13 @@ impl Fold for ProducedModels {
         }
         for &slot in holders.changed() {
             dirty_slots.insert(slot);
-            for id in holders.holding().ids_of_slot(slot) {
+            for id in self.aliases.ids_of_slot(holders.holding(), slot) {
                 dirty_ids.insert(id);
             }
         }
         if !holders.changed().is_empty() {
             dirty_ids.extend(self.unplaced.iter().copied());
-            dirty_ids.extend(self.active_ids().into_iter().filter(|&id| !holders.holding().slots_of_id(id).any(|slot| holders.country(slot).is_some())));
+            dirty_ids.extend(self.active_ids().into_iter().filter(|&id| !self.aliases.slots_of_id(holders.holding(), id).any(|slot| holders.country(slot).is_some())));
         }
         if dirty_ids.is_empty() && dirty_slots.is_empty() {
             return;
@@ -978,14 +988,14 @@ impl Fold for ProducedModels {
         for id in dirty_ids {
             let active = self.id_active(id);
             let mut placed = false;
-            for slot in holders.holding().slots_of_id(id) {
+            for slot in self.aliases.slots_of_id(holders.holding(), id) {
                 if holders.country(slot).is_some() {
                     placed = true;
                     let can_incremental = active
                         && !country_row_dirty_ids.contains(&id)
                         && !dirty_slots.contains(&slot)
                         && self.emitted.contains_key(&slot)
-                        && holders.holding().ids_of_slot(slot).filter(|&other| self.id_active(other)).count() == 1;
+                        && self.aliases.ids_of_slot(holders.holding(), slot).filter(|&other| self.id_active(other)).count() == 1;
                     if can_incremental {
                         for &(_, kind, variant) in dirty_models.range((id, 0, 0)..=(id, u8::MAX, u64::MAX)) {
                             incremental.push((slot, id, kind, variant));

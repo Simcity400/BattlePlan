@@ -380,7 +380,7 @@ fn reading_hero(facts: &HeroFacts<'_>, icon: Icon, rect: Rect, expanded: bool, c
     let room = rect.width() - st.gap;
     if room >= size + st.gap + cx.text.width(facts.label, &cx.ty(st.label_font)) {
         let rect = Rect::from_size(x, (cy - f32::midpoint(size, 0.0)).round(), size, size);
-        let ink = if expanded && icon == Icon::Play { st.running_mark } else { st.label_ink };
+        let ink = if icon == Icon::Play { st.running_mark } else { st.label_ink };
         pen.marks.push(Mark::Icon { rect, icon, ink: cx.ink(ink) });
         x = rect.x1 + st.gap;
     }

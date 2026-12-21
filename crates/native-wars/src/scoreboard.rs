@@ -31,7 +31,7 @@ pub const MEASURES: [ColumnSpec; 10] = [MANPOWER, STATES, PLANES, SHIPS, PRODUCE
 
 pub static SCOREBOARD: Descriptor = Descriptor {
     name: "wars.scoreboard",
-    version: 6,
+    version: 7,
     title: "Scoreboard measures by country",
     shape: Shape::Table,
     key: "The holder's tag and recorded slot (TAG#slot); one row for every slot a country holds that ArmyTotals, TerritoryTotals, AirForceTotals or NavyTotals has a row for at the hour, each keyed by the holder slot",
@@ -95,6 +95,7 @@ pub static DATASET: Dataset = Dataset {
         Input { table: TableId::Countries, columns: &["political_power_raw", "command_power_raw"], keyed: false },
         Input { table: TableId::CountryStability, columns: &["stability", "war_support"], keyed: false },
         Input { table: TableId::CountryNukeTotals, columns: &["total"], keyed: false },
+        fold::LINKS,
     ],
     stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
     seed: Seed::BranchStart,
@@ -151,40 +152,41 @@ impl Measure {
         }
     }
 
-    fn mark(&self, owner: u32, holding: &Holding, dirty: &mut BTreeSet<u32>) {
+    fn mark(&self, owner: u32, holding: &Holding, aliases: &fold::CountryAliases, dirty: &mut BTreeSet<u32>) {
         match self.source.by {
             By::Slot => {
                 dirty.insert(owner);
             }
-            By::Id | By::Whole => dirty.extend(holding.slots_of_id(owner)),
+            By::Id => dirty.extend(holding.slots_of_id(owner)),
+            By::Whole => dirty.extend(aliases.slots_of_id(holding, owner)),
         }
     }
 
-    fn mark_all(&self, holding: &Holding, dirty: &mut BTreeSet<u32>) {
+    fn mark_all(&self, holding: &Holding, aliases: &fold::CountryAliases, dirty: &mut BTreeSet<u32>) {
         for &owner in self.values.keys() {
-            self.mark(owner, holding, dirty);
+            self.mark(owner, holding, aliases, dirty);
         }
     }
 
-    fn update(&mut self, input: &In<'_>, recovering: bool, holding: &Holding, dirty: &mut BTreeSet<u32>) -> bool {
+    fn update(&mut self, input: &In<'_>, recovering: bool, holding: &Holding, aliases: &fold::CountryAliases, dirty: &mut BTreeSet<u32>) -> bool {
         if !input.complete() {
             let why = input.refusal();
             let flipped = self.refusal.as_deref() != Some(why.as_str());
             if flipped {
-                self.mark_all(holding, dirty);
+                self.mark_all(holding, aliases, dirty);
                 self.values.clear();
                 self.refusal = Some(why.to_string());
             }
             return flipped;
         }
         if input.whole || input.moved || recovering || self.refusal.is_some() {
-            self.mark_all(holding, dirty);
+            self.mark_all(holding, aliases, dirty);
             self.values.clear();
             self.refusal = None;
             for (slot, key) in input.rows() {
                 if let Some(owner) = self.owner(key) {
                     self.values.insert(owner, input.number(self.column, slot));
-                    self.mark(owner, holding, dirty);
+                    self.mark(owner, holding, aliases, dirty);
                 }
             }
             return true;
@@ -195,14 +197,14 @@ impl Measure {
         for &(_, key) in input.deleted() {
             if let Some(owner) = self.owner(key) {
                 self.values.remove(&owner);
-                self.mark(owner, holding, dirty);
+                self.mark(owner, holding, aliases, dirty);
             }
         }
         for (slot, key) in input.touched() {
             if let Some(owner) = self.owner(key) {
                 let value = input.number(self.column, slot);
                 if self.values.insert(owner, value) != Some(value) {
-                    self.mark(owner, holding, dirty);
+                    self.mark(owner, holding, aliases, dirty);
                 }
             }
         }
@@ -227,12 +229,12 @@ impl Measure {
         }
     }
 
-    fn produced(&self, slot: u32, holding: &Holding, bank: &Banked<u32, 2>, uncounted: &Uncounted) -> Cell {
+    fn produced(&self, ids: impl Iterator<Item = u32>, bank: &Banked<u32, 2>, uncounted: &Uncounted) -> Cell {
         if let Some(why) = &self.refusal {
             return Cell::Value(Value::NotRecorded(reason(why)));
         }
         let mut sum: Option<i128> = None;
-        for id in holding.ids_of_slot(slot) {
+        for id in ids {
             if let Some(&[before, unknown]) = bank.banked(&id) {
                 if unknown > 0 {
                     return Cell::Value(Value::NotRecorded(reason(BANKED_UNKNOWN)));
@@ -279,6 +281,7 @@ pub struct Scoreboard {
     measures: [Measure; 10],
     refused: Option<widget_data::missing::Missing>,
     seen: u64,
+    aliases: fold::CountryAliases,
     bank: Banked<u32, 2>,
     uncounted: Uncounted,
     told: handover::Scalars,
@@ -286,7 +289,7 @@ pub struct Scoreboard {
 
 impl Default for Scoreboard {
     fn default() -> Self {
-        Self { shown: Shown::new(table_columns()), measures: measures(), refused: None, seen: u64::MAX, bank: Banked::default(), uncounted: Uncounted::new(), told: handover::Scalars::default() }
+        Self { shown: Shown::new(table_columns()), measures: measures(), refused: None, seen: u64::MAX, aliases: fold::CountryAliases::default(), bank: Banked::default(), uncounted: Uncounted::new(), told: handover::Scalars::default() }
     }
 }
 
@@ -353,7 +356,7 @@ impl Scoreboard {
         let holding = holders.holding();
         let mut cells = Vec::with_capacity(4 + MEASURES.len());
         cells.extend(country.cells.iter().cloned());
-        cells.extend(self.measures.iter().enumerate().map(|(at, m)| if at == PRODUCED_AT { m.produced(slot, holding, &self.bank, &self.uncounted) } else { m.cell(slot, holding) }));
+        cells.extend(self.measures.iter().enumerate().map(|(at, m)| if at == PRODUCED_AT { m.produced(self.aliases.ids_of_slot(holding, slot), &self.bank, &self.uncounted) } else { m.cell(slot, holding) }));
         let key = country.key.clone();
         self.shown.set(slot, key, cells);
     }
@@ -365,9 +368,9 @@ impl Fold for Scoreboard {
         let holding = held.holding();
         let recovering = self.refused.is_some();
         let mut dirty: BTreeSet<u32> = BTreeSet::new();
-        let mut all = false;
+        let mut all = self.aliases.update(holding, &at.input(10));
         for measure in &mut self.measures {
-            all |= measure.update(&at.input(measure.source.input), recovering, holding, &mut dirty);
+            all |= measure.update(&at.input(measure.source.input), recovering, holding, &self.aliases, &mut dirty);
         }
         let produced = at.input(self.measures[PRODUCED_AT].source.input);
         self.bank_produced(&produced, recovering || produced.whole || produced.moved);
@@ -388,7 +391,7 @@ impl Fold for Scoreboard {
         if all {
             dirty.extend(self.shown.ids());
             for measure in &self.measures {
-                measure.mark_all(holding, &mut dirty);
+                measure.mark_all(holding, &self.aliases, &mut dirty);
             }
             self.shown.populate(Population { refused: holding.unresolved().map(|why| reason(&why)), unplaced: 0, breakdown: None });
         }

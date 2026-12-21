@@ -32,6 +32,7 @@ pub struct Keep {
 pub struct Order {
     pub column: u8,
     pub descending: bool,
+    pub addend: Option<u8>,
     pub ranks: Option<Arc<[(i64, u32)]>>,
     pub signed: Option<Signed>,
     pub vacant: Option<Vacant>,
@@ -113,7 +114,12 @@ impl Keep {
 
 impl Order {
     pub fn new(column: u8, descending: bool) -> Order {
-        Order { column, descending, ranks: None, signed: None, vacant: None }
+        Order { column, descending, addend: None, ranks: None, signed: None, vacant: None }
+    }
+
+    pub fn plus(mut self, column: u8) -> Order {
+        self.addend = Some(column);
+        self
     }
 
     pub fn signed(mut self, negative: u8, positive: u8, slots: impl IntoIterator<Item = i64>) -> Order {
@@ -139,6 +145,13 @@ impl Order {
 
     fn key(&self, cells: &[Cell]) -> Option<Key> {
         let held = cells.get(usize::from(self.column))?;
+        if let Some(other) = self.addend {
+            let pair = [held.value(), cells.get(usize::from(other))?.value()];
+            if pair.iter().all(Option::is_none) {
+                return None;
+            }
+            return Value::sum(pair.into_iter().flatten()).ok()?.measured().map(Key::Number);
+        }
         let zero = Cell::Value(Value::Zero);
         let cell = match (held, self.vacant) {
             (Cell::Value(Value::NotApplicable(_)), Some(Vacant::Zero)) => &zero,

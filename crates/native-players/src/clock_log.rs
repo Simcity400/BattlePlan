@@ -1,82 +1,76 @@
-use std::collections::VecDeque;
 use std::sync::Arc;
 
 use dataset::commands::{ActorCountry, ClockChangeHour, ClockControl, Commands};
 use dataset::{Cadence, CellKind, ColumnSpec, Dataset, Descriptor, Facts, Fold, Hour, Instance, Seed, Shape, Shown, Stored, handover};
 use dataset::rows::{Population, reason};
-use widget_data::model::{Cell, Column, RowKey};
+use widget_data::model::{Cell, CodecError, Column, Reader, RowKey};
 use widget_data::{Fixed, Format, Text, TextValue, Value};
 
-use crate::clock::NO_COMMANDS_REASON;
+use crate::clock::{NO_COMMANDS_REASON, Stretch, put_stretch, take_stretch};
 
-pub const WINDOW: i32 = 7 * 24;
 pub const NO_PLAYER: &str = "No player's pause or speed command was seen making this change: the game made it, or the recording could not tell whose command did.";
 pub const OBSERVER: &str = "The player was observing, with no country.";
 pub const EARLIER: &str = "This part of the recording was made before pause and speed commands were recorded, so the player who made this change is not known.";
 pub const SPEED_UNRECORDED: &str = "The recorder did not yet keep game speed";
 pub const UNROSTERED_PLAYER: &str = "The player who made this change was not on the recorded player roster.";
 pub const UNROSTERED: &str = "The player who made this change was not on the recorded player roster, so their country is not known.";
-const MISSED: u8 = 0;
-const SPEEDLESS: u8 = 1;
-const PART: u8 = 2;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Trouble {
-    Missed,
-    Speedless,
-    Part,
+#[derive(Clone, Copy, Default)]
+struct Hours {
+    first: i32,
+    last: i32,
+    count: u64,
 }
 
-impl Trouble {
-    fn of(code: u8) -> Trouble {
-        match code {
-            MISSED => Trouble::Missed,
-            SPEEDLESS => Trouble::Speedless,
-            _ => Trouble::Part,
+impl Hours {
+    fn include(&mut self, hour: i32) {
+        if self.count == 0 {
+            self.first = hour;
+        } else if self.last == hour {
+            return;
+        }
+        self.last = hour;
+        self.count += 1;
+    }
+
+    fn span(self) -> Option<String> {
+        use widget_data::date::{format_date_time, format_hour_span};
+        let Self { first, last, count } = self;
+        match count {
+            0 => None,
+            1 => Some(format!("at {}", format_date_time(first))),
+            _ if u64::from(last.abs_diff(first)) + 1 == count => Some(format!("from {}", format_hour_span(first, last))),
+            _ => Some(format!("in some hours from {}", format_hour_span(first, last))),
         }
     }
-}
 
-pub fn coverage(trouble: Trouble, hours: impl Iterator<Item = i32>) -> String {
-    let (mut first, mut last, mut count) = (i32::MAX, i32::MIN, 0i64);
-    for hour in hours {
-        (first, last, count) = (first.min(hour), last.max(hour), count + 1);
-    }
-    let span = match count {
-        0 => "in these seven days".to_owned(),
-        1 => format!("at {}", widget_data::date::format_date_time(first)),
-        _ if i64::from(last) - i64::from(first) + 1 == count => format!("from {}", widget_data::date::format_hour_span(first, last)),
-        _ => format!("in some hours from {}", widget_data::date::format_hour_span(first, last)),
-    };
-    match trouble {
-        Trouble::Missed => format!("Pause and speed were not recorded {span}, so changes then are not listed"),
-        Trouble::Speedless => format!("{SPEED_UNRECORDED} {span}, so speed changes then are not listed"),
-        Trouble::Part => format!("The recording is incomplete {span}, so pause or speed changes may be missing"),
+    fn read(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let first = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+        let last = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+        Ok(Self { first, last, count: r.u64()? })
     }
 }
-const TOO_LONG: &str = "The real time of this change exceeds the supported range.";
-const MICROS: u128 = 1_000_000;
 
 pub const DATE: ColumnSpec = ColumnSpec::new("date", CellKind::Value, "The game hour of the change").label("Date");
-pub const TIME: ColumnSpec = ColumnSpec::new("time", CellKind::Value, "Real time from the first recorded moment of the play the change belongs to (a session, restarted by a load) to the change, cut to millionths of a second").label("Real Time").unit("Seconds");
+pub const TIME: ColumnSpec = ColumnSpec::new("time", CellKind::Value, "Recorded time on the campaign clock at the change, across loads in the selected history, cut to millionths of a second").label("Real Time").unit("Seconds");
 pub const CHANGE: ColumnSpec = ColumnSpec::new("change", CellKind::Text, "The state the change left the game in: Paused, Unpaused, or Speed 1 to Speed 5 as the game numbers them").label("Change");
 pub const PLAYER: ColumnSpec = ColumnSpec::new("player", CellKind::Text, "The in-game name of the player whose pause or speed command made the change; not recorded where no player's command was seen making it").label("Player");
 pub const SLOT: ColumnSpec = ColumnSpec::new("slot", CellKind::Value, "The holder slot of that player's country at the hour, named by the view through world.holders; not applicable for an observer").label("Country");
 
 pub static CLOCK_CHANGES: Descriptor = Descriptor {
     name: "players.clock-changes",
-    version: 4,
+    version: 6,
     title: "Pause and speed changes",
     shape: Shape::Table,
-    key: "One row for every pause, unpause and game speed change the recording saw in the seven game days up to the hour (within the stretch), newest first, keyed by its session, real time and control",
+    key: "One row for every recorded pause, unpause and game speed change from the start of the selected history through the requested hour, newest first, keyed by session, real time and control",
     columns: &[DATE, TIME, CHANGE, PLAYER, SLOT],
     cadence: Cadence::Hourly,
     content: false,
     params: &[],
-    missing: "Withheld when player commands were not recorded or the command index is unreadable; seven days holding hours pause and speed were not recorded for, or with incomplete coverage, keep their rows and name what was not recorded and for which hours; a change made in unrecorded time is not listed; a change no player's command was seen making names no player, never a guessed one; where a recording predates game speed, its speed changes are not listed and its pauses name no player",
+    missing: "Withheld when player commands were not recorded or the command index is unreadable. The table keeps known changes and identifies hours with missing or incomplete coverage. It names a player only when the recording ties a command to the change. Recordings that predate game speed show pauses without player names and omit speed changes.",
 };
 
-pub static DATASET: Dataset = Dataset { descriptor: &CLOCK_CHANGES, inputs: &[], stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::Local, dataset::form::Served::Hours).walked("Pause and speed changes are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them")), seed: Seed::RunStart, series: false, open };
+pub static DATASET: Dataset = Dataset { descriptor: &CLOCK_CHANGES, inputs: &[], stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours).walked("Pause and speed changes are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them")), seed: Seed::BranchStart, series: false, open };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Fold> {
     Box::new(ChangesFold::new(Arc::clone(&facts.commands)))
@@ -84,14 +78,6 @@ fn open(_: &Instance, facts: &Facts) -> Box<dyn Fold> {
 
 fn not_recorded(why: &str) -> Cell {
     Cell::Text(TextValue::NotRecorded(reason(why)))
-}
-
-fn seconds(ticks: u128, frequency: u64) -> Cell {
-    let units = ticks.saturating_mul(MICROS) / u128::from(frequency.max(1));
-    Cell::Value(match i128::try_from(units).ok().and_then(|units| Fixed::new(units, 6).ok()) {
-        Some(value) => Value::known(value),
-        None => Value::NotRecorded(reason(TOO_LONG)),
-    })
 }
 
 fn slot(at: &ClockChangeHour<'_>) -> Cell {
@@ -105,7 +91,7 @@ fn slot(at: &ClockChangeHour<'_>) -> Cell {
     })
 }
 
-fn cells(hour: i32, at: &ClockChangeHour<'_>) -> Vec<Cell> {
+fn cells(hour: i32, at: &ClockChangeHour<'_>, time: Cell) -> Vec<Cell> {
     let change = at.change;
     let player = match &change.by {
         None if !at.controls => not_recorded(EARLIER),
@@ -116,7 +102,7 @@ fn cells(hour: i32, at: &ClockChangeHour<'_>) -> Vec<Cell> {
         },
     };
     let word = Text::new(change.word()).expect("a change is named");
-    vec![Cell::Value(Value::known(Fixed::integer(i128::from(hour)))), seconds(at.into_session.ticks, at.into_session.frequency), Cell::Text(TextValue::Known(word)), player, slot(at)]
+    vec![Cell::Value(Value::known(Fixed::integer(i128::from(hour)))), time, Cell::Text(TextValue::Known(word)), player, slot(at)]
 }
 
 fn row_key(at: &ClockChangeHour<'_>) -> RowKey {
@@ -129,10 +115,12 @@ fn row_key(at: &ClockChangeHour<'_>) -> RowKey {
 
 struct ChangesFold {
     commands: Arc<Commands>,
+    clock: Option<Stretch>,
     shown: Shown<u64>,
     seen: u64,
-    rows: VecDeque<(i32, u64)>,
-    troubled: VecDeque<(i32, u8)>,
+    missed: Hours,
+    incomplete: Hours,
+    speedless: Hours,
     pending_population: bool,
 }
 
@@ -145,14 +133,17 @@ impl ChangesFold {
             Column::new(PLAYER.key, PLAYER.label),
             Column::new(SLOT.key, SLOT.label).format(Format::Integer),
         ];
-        Self { commands, shown: Shown::new(columns), seen: 0, rows: VecDeque::new(), troubled: VecDeque::new(), pending_population: false }
+        Self { commands, clock: None, shown: Shown::new(columns), seen: 0, missed: Hours::default(), incomplete: Hours::default(), speedless: Hours::default(), pending_population: false }
     }
 
     fn restart(&mut self) {
+        self.clock = None;
         self.seen = 0;
-        self.rows.clear();
-        self.troubled.clear();
+        self.missed = Hours::default();
+        self.incomplete = Hours::default();
+        self.speedless = Hours::default();
         self.shown.clear();
+        self.shown.populate(Population::default());
         self.pending_population = false;
     }
 
@@ -181,36 +172,29 @@ impl Fold for ChangesFold {
             self.restart();
         }
         self.shown.refuse(None);
-        let start = at.hour.saturating_sub(WINDOW - 1);
-        while let Some(&(_, id)) = self.rows.front().filter(|&&(hour, _)| hour < start) {
-            self.shown.remove(id);
-            self.rows.pop_front();
-        }
-        while self.troubled.front().is_some_and(|&(hour, _)| hour < start) {
-            self.troubled.pop_front();
-        }
-        if !self.commands.observed(at.hour) {
-            self.troubled.push_back((at.hour, MISSED));
-        } else {
-            let (mut any_incomplete, mut any_speedless) = (false, false);
-            self.commands.for_each_clock(at.hour, |reading| {
-                any_incomplete |= !reading.complete;
-                any_speedless |= !reading.controls;
-            });
-            if any_incomplete {
-                self.troubled.push_back((at.hour, PART));
+        let clock = self.clock.get_or_insert_with(|| Stretch::new(at.hour));
+        let mut covered = false;
+        self.commands.for_each_clock(at.hour, |reading| {
+            covered = true;
+            if !clock.absorb_one(at.hour, &reading) {
+                self.incomplete.include(at.hour);
+                self.pending_population = true;
             }
-            if any_speedless {
-                self.troubled.push_back((at.hour, SPEEDLESS));
+            if !reading.controls {
+                self.speedless.include(at.hour);
+                self.pending_population = true;
             }
+        });
+        if !covered {
+            self.missed.include(at.hour);
+            self.pending_population = true;
         }
         self.commands.for_each_clock_change(at.hour, |change| {
             self.seen += 1;
             let id = u64::MAX - self.seen;
-            self.shown.set(id, row_key(&change), cells(at.hour, &change));
-            self.rows.push_back((at.hour, id));
+            let time = clock.time_at_change(&self.commands, &change);
+            self.shown.set(id, row_key(&change), cells(at.hour, &change, time));
         });
-        self.pending_population = true;
     }
 
     fn finish_steps(&mut self) {
@@ -218,11 +202,14 @@ impl Fold for ChangesFold {
             return;
         }
         let mut warnings = Vec::new();
-        for code in [MISSED, PART, SPEEDLESS] {
-            let mut hours = self.troubled.iter().filter_map(|&(hour, trouble)| (trouble == code).then_some(hour)).peekable();
-            if hours.peek().is_some() {
-                warnings.push(coverage(Trouble::of(code), hours));
-            }
+        if let Some(span) = self.missed.span() {
+            warnings.push(format!("Pause and speed were not recorded {span}, so changes then are not listed"));
+        }
+        if let Some(span) = self.incomplete.span() {
+            warnings.push(format!("The recording is incomplete {span}, so pause or speed changes may be missing"));
+        }
+        if let Some(span) = self.speedless.span() {
+            warnings.push(format!("{SPEED_UNRECORDED} {span}, so speed changes then are not listed"));
         }
         let refused = (!warnings.is_empty()).then(|| reason(&warnings.join(". ")));
         self.shown.populate(Population { refused, unplaced: 0, breakdown: None });
@@ -250,14 +237,12 @@ impl Fold for ChangesFold {
         }
         out(handover::key(handover::OWN, 0), &handover::bytes(|w| {
             w.u64(self.seen);
-            w.list(&self.rows.iter().collect::<Vec<_>>(), |w, (hour, id)| {
-                w.i64(i64::from(*hour));
-                w.u64(*id);
-            });
-            w.list(&self.troubled.iter().collect::<Vec<_>>(), |w, (hour, trouble)| {
-                w.i64(i64::from(*hour));
-                w.u8(*trouble);
-            });
+            w.opt(&self.clock, put_stretch);
+            for hours in [self.missed, self.incomplete, self.speedless] {
+                w.i64(i64::from(hours.first));
+                w.i64(i64::from(hours.last));
+                w.u64(hours.count);
+            }
         }));
         true
     }
@@ -266,14 +251,9 @@ impl Fold for ChangesFold {
         handover::claimed(records, &[handover::SHOWN, handover::OWN])?;
         self.shown.import(handover::SHOWN, records)?;
         let (_, own) = handover::of(records, handover::OWN).next().ok_or_else(|| "the handed-over pause and speed changes hold no count".to_owned())?;
-        let hour = |r: &mut widget_data::model::Reader<'_>| i32::try_from(r.i64()?).map_err(|_| widget_data::model::CodecError::BadNumber);
-        let (seen, rows, troubled) = handover::read("pause and speed changes", own, |r| {
-            let seen = r.u64()?;
-            let rows = r.list(|r| Ok((hour(r)?, r.u64()?)))?;
-            let troubled = r.list(|r| Ok((hour(r)?, r.u8()?)))?;
-            Ok((seen, rows, troubled))
+        (self.seen, self.clock, self.missed, self.incomplete, self.speedless) = handover::read("pause and speed changes", own, |r| {
+            Ok((r.u64()?, r.opt(take_stretch)?, Hours::read(r)?, Hours::read(r)?, Hours::read(r)?))
         })?;
-        (self.seen, self.rows, self.troubled) = (seen, rows.into(), troubled.into());
         self.pending_population = false;
         Ok(())
     }

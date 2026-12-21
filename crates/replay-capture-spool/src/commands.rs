@@ -114,6 +114,7 @@ pub struct LinePiece {
     pub last_hour: i32,
     pub declared: i32,
     pub shares_first: bool,
+    pub load_session: Option<u64>,
 }
 
 pub fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
@@ -131,6 +132,24 @@ pub fn command_hours(pieces: &[LinePiece]) -> Vec<(i32, i32)> {
             (piece.declared.min(piece.first_hour), last)
         })
         .collect()
+}
+
+fn load_from_qpc(before: &Timeline, after: &Timeline, session: u64) -> Option<u64> {
+    if before.session != session
+        || after.session != session
+        || before.capture != after.capture
+        || before.world >= after.world
+        || before.last_packet_to? < after.first_packet_from?
+    {
+        return None;
+    }
+    let resumed = after.spans.first()?;
+    if resumed.hour != after.hours.0 || before.spans.last()?.to_qpc > resumed.from_qpc {
+        return None;
+    }
+    let kept = before.clock(before.hours.0, before.hours.1)?;
+    let adjacent = resumed.hour == kept.last_hour || resumed.hour == kept.last_hour.saturating_add(1);
+    (kept.last_hour == before.hours.1 && adjacent).then_some(kept.to_qpc)
 }
 
 pub fn index_line(
@@ -154,6 +173,12 @@ pub fn index_line(
         match &mut index {
             None => index = Some(held),
             Some(index) => {
+                if let Some(session) = piece.load_session
+                    && let Some(before) = index.timelines.last()
+                    && let Some(after) = held.timelines.first_mut()
+                {
+                    after.load_from_qpc = load_from_qpc(before, after, session);
+                }
                 index.analysis.recorded |= held.analysis.recorded;
                 index.analysis.lost_observations += held.analysis.lost_observations;
                 index.analysis.unattributed_commands += held.analysis.unattributed_commands;
@@ -179,6 +204,8 @@ pub fn index_with(
     struct Window {
         spans: Vec<Span>,
         intervals: Vec<(u64, u64)>,
+        first_packet_from: Option<u64>,
+        last_packet_to: Option<u64>,
         complete: bool,
         next: u64,
         to: Option<u64>,
@@ -235,9 +262,6 @@ pub fn index_with(
             && packet.lost == 0
             && window.to.is_none_or(|to| to == packet.from_qpc);
         window.complete &= packet_complete;
-        if window.to.is_some_and(|to| to != packet.from_qpc) {
-            window.complete = false;
-        }
         window.to = Some(packet.to_qpc);
         window.next = packet
             .ordinal
@@ -311,6 +335,16 @@ pub fn index_with(
         }
         if packet.branch != branch {
             continue;
+        }
+        if window.spans.is_empty() {
+            if !packet_complete {
+                window.first_packet_from = None;
+            } else if packet.ordinal == 0 {
+                window.first_packet_from = Some(packet.from_qpc);
+            }
+        }
+        if !batch.spans.is_empty() || window.last_packet_to.is_some() {
+            window.last_packet_to = packet_complete.then_some(packet.to_qpc);
         }
         lost_observations = lost_observations
             .checked_add(packet.lost)
@@ -550,6 +584,9 @@ pub fn index_with(
             .collect();
         let mut timeline = Timeline {
             hours: (i32::MIN, i32::MAX),
+            load_from_qpc: None,
+            first_packet_from: window.first_packet_from,
+            last_packet_to: window.last_packet_to,
             session,
             capture,
             world,
