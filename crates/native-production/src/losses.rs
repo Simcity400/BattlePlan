@@ -39,7 +39,7 @@ const LOST: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Equipme
 pub const IC: ColumnSpec = ColumnSpec::new(
     "ic",
     CellKind::Value,
-    "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. A design with no New Production in the recording (held from the start, captured or received) is priced at its own build cost, VariantStats.build_cost_ic as the branch first recorded it. Five decimals. A design with neither, and losses that name no design, are not recorded with the reason, and a part holding them is at least its priced IC",
+    "The production cost of what was lost: each design's lost units times its average production cost so far, the IC every country spent on New Production of the design (ProductionTotals.spent, purpose New) divided by the units it produced, from the branch's start to the hour and across loads; sunk convoys at that average over every convoy design. A design with no New Production in the recording (held from the start, captured or received) is priced at its own build cost, VariantStats.build_cost_ic as the branch first recorded it. Five decimals. Losses with no design or no available cost are unpriced, with the reason recorded. When a total includes unpriced losses, the priced IC is a lower bound unless a contributing average cost is partial. In that case the total is a partial estimate",
 )
 .label("IC")
 .decimals(5)
