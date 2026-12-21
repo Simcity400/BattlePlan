@@ -307,32 +307,32 @@ const CAMPAIGN_OVERVIEW: &[Tile] = &[
 ];
 
 const COUNTRY_OVERVIEW: &[Tile] = &[
+    tile("factories", "sources").options(&[Choice("group", "civilian"), Choice("side", "Used")]),
+    tile("military-factory-spending", "ring"),
     tile("equipment-produced", "country"),
-    tile("military-factory-spending", "ring").options(&[LEGEND]),
+
+    tile("construction-spending", "ring").options(&[LEGEND]),
+    tile("national-focus", "default"),
     tile("equipment-stockpile", "bars"),
 
-    tile("factories", "sources").options(&[Choice("group", "civilian"), Choice("side", "Used")]),
-    tile("construction-spending", "ring").options(&[LEGEND]),
-    tile("resource-balance", "time"),
+    tile("spirit-history", "default"),
+    tile("research", "default").options(&[TileOption::Toggle("byCategory", true)]),
+    tile("doctrine-mastery", "default"),
 
-    tile("ships-produced", "country"),
-    tile("dockyard-spending", "ring").options(&[LEGEND]),
-    tile("fuel-branches", "time"),
-
-    tile("army-losses-by-month", "equipment"),
+    tile("army-losses-by-month", "equipment").options(&[Choice("columns", "month")]),
     tile("equipment-losses", "ring").options(&[Choice("count", "units"), Choice("splitBy", "branch"), LEGEND]),
     tile("casualties-between", "opponents"),
 
-    tile("national-focus", "default"),
+    tile("ships-produced", "country"),
+    tile("dockyard-spending", "ring"),
+    tile("fuel-branches", "time"),
+
+    tile("idea-timeline", "default"),
     tile("political-power-spending-breakdown", "ring").options(&[LEGEND]),
     tile("ruling-party", "default"),
 
-    tile("research", "default"),
-    tile("doctrine-mastery", "default"),
-    tile("idea-timeline", "default"),
-
     tile("event-choices", "default"),
-    tile("spirit-history", "default"),
+    tile("resource-balance", "time"),
     tile("bombing-damage-breakdown", "ring").options(&[LEGEND]),
 ];
 

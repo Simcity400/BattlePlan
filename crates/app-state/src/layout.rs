@@ -11,7 +11,7 @@ use crate::widget_defaults::{bound, Key};
 pub use crate::share::Share;
 
 const GRID_COLUMNS: u32 = 12;
-const DEFAULTS_VERSION: u32 = 4;
+const DEFAULTS_VERSION: u32 = 5;
 pub const ZOOMS: std::ops::RangeInclusive<u16> = 50..=200;
 pub const COUNTRY_OPTION: &str = "country";
 pub const FOLLOW_OPTION: &str = "follow";
@@ -552,7 +552,7 @@ impl Catalogue {
             }
             let placements = &layout.placements;
             let unchanged = match (version, page.id.0.as_str()) {
-                (2 | 3, id) => matches_saved_default(version, id, placements),
+                (2..=4, id) => matches_saved_default(version, id, placements),
                 (1, "overview" | "country-overview") => two_column_overview(default, placements),
                 (0, "overview") => original_overview(self, placements),
                 (0, "country-overview") => false,
@@ -878,6 +878,9 @@ fn two_column_overview(default: &DefaultPage, placements: &[Placement]) -> bool 
             if kind == "trade-flows" {
                 original.options.remove("top");
             }
+            if matches!(kind, "military-factory-spending" | "dockyard-spending") {
+                original.options.insert("showLegend".into(), OptionValue::Toggle(true));
+            }
             *saved == original
         })
     })
@@ -908,6 +911,7 @@ fn matches_saved_default(version: u32, id: &str, placements: &[Placement]) -> bo
         (3, "navy") => "5f9d9938033ca7d6abfad17d85f3ac41ae1d13eed042171eb28acf1eec5016e7",
         (3, "occupation") => "461c7794338ed5e575b4e1b8c9f7e8a30799bd92200d22a90980b32061f7aff0",
         (3, "intelligence") => "3baa848a52513f1da8561833998045a6692001c18e69f1f2a9c650e5a783cab0",
+        (4, "country-overview") => "837e11d3eaa078daed212c16bc14cc9ac40bfab276388c612f52d9e2a80d580b",
         _ => return false,
     };
     let Ok(bytes) = serde_json::to_vec(placements) else { return false };

@@ -3413,18 +3413,22 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
     let country = &catalogue.pages[1];
     let views: Vec<_> = country.placements.iter().map(|p| (p.view.kind.as_str(), p.view.view.as_str())).collect();
     assert_eq!(views, [
-        ("equipment-produced", "country"), ("military-factory-spending", "ring"), ("equipment-stockpile", "bars"),
-        ("factories", "sources"), ("construction-spending", "ring"), ("resource-balance", "time"),
-        ("ships-produced", "country"), ("dockyard-spending", "ring"), ("fuel-branches", "time"),
+        ("factories", "sources"), ("military-factory-spending", "ring"), ("equipment-produced", "country"),
+        ("construction-spending", "ring"), ("national-focus", "default"), ("equipment-stockpile", "bars"),
+        ("spirit-history", "default"), ("research", "default"), ("doctrine-mastery", "default"),
         ("army-losses-by-month", "equipment"), ("equipment-losses", "ring"), ("casualties-between", "opponents"),
-        ("national-focus", "default"), ("political-power-spending-breakdown", "ring"), ("ruling-party", "default"),
-        ("research", "default"), ("doctrine-mastery", "default"), ("idea-timeline", "default"),
-        ("event-choices", "default"), ("spirit-history", "default"), ("bombing-damage-breakdown", "ring"),
+        ("ships-produced", "country"), ("dockyard-spending", "ring"), ("fuel-branches", "time"),
+        ("idea-timeline", "default"), ("political-power-spending-breakdown", "ring"), ("ruling-party", "default"),
+        ("event-choices", "default"), ("resource-balance", "time"), ("bombing-damage-breakdown", "ring"),
     ]);
     for ring in country.placements.iter().filter(|p| p.view.view == "ring") {
-        assert_eq!(ring.options["showLegend"], OptionValue::Toggle(true));
+        let direct = matches!(ring.view.kind.as_str(), "military-factory-spending" | "dockyard-spending");
+        assert_eq!(ring.options["showLegend"], OptionValue::Toggle(!direct), "{}", ring.view.kind);
     }
-    let losses = country.placements.iter().find(|p| p.view.kind == "equipment-losses").unwrap();
+    let by_kind = |kind: &str| country.placements.iter().find(|p| p.view.kind == kind).unwrap();
+    assert_eq!(by_kind("research").options["byCategory"], OptionValue::Toggle(true));
+    assert_eq!(by_kind("army-losses-by-month").options["columns"], OptionValue::Choice("month".into()));
+    let losses = by_kind("equipment-losses");
     assert_eq!(losses.options["count"], OptionValue::Choice("units".into()));
     let standalone = catalogue.placement(&losses.view, losses.id, None).unwrap();
     assert_eq!(standalone.options["count"], OptionValue::Choice("ic".into()));
@@ -3449,6 +3453,53 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
             let drawn = widget(&snapshot, u64::from(tile.id.0));
             assert_eq!(drawn["resolved"]["country"], json!({ "Country": tag }), "{}", tile.view.kind);
         }
+    }
+}
+
+#[test]
+fn only_an_untouched_country_overview_adopts_the_new_production_rows() {
+    use app_state::layout::OptionValue;
+    app_shell::install();
+    let defaults = app_shell::catalogue::build().document();
+    let mut saved = serde_json::to_value(&defaults).unwrap();
+    saved["defaults_version"] = json!(4);
+    let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
+    previous.pages[0].layout_mut().placements.clear();
+    let old_order = [
+        "equipment-produced", "military-factory-spending", "equipment-stockpile",
+        "factories", "construction-spending", "resource-balance",
+        "ships-produced", "dockyard-spending", "fuel-branches",
+        "army-losses-by-month", "equipment-losses", "casualties-between",
+        "national-focus", "political-power-spending-breakdown", "ruling-party",
+        "research", "doctrine-mastery", "idea-timeline",
+        "event-choices", "spirit-history", "bombing-damage-breakdown",
+    ];
+    let current = &defaults.pages[1].layout().placements;
+    for (slot, kind) in previous.pages[1].layout_mut().placements.iter_mut().zip(old_order) {
+        let tile = current.iter().find(|p| p.view.kind == kind).unwrap();
+        *slot = app_state::layout::Placement { id: slot.id, cell: slot.cell, ..tile.clone() };
+        if slot.view.view == "ring" {
+            slot.options.insert("showLegend".into(), OptionValue::Toggle(true));
+        }
+        if kind == "research" {
+            slot.options.insert("byCategory".into(), OptionValue::Toggle(false));
+        }
+        if kind == "army-losses-by-month" {
+            slot.options.insert("columns".into(), OptionValue::Choice("year".into()));
+        }
+    }
+    let run = Run::new("country-upgrade");
+    let recording = run.recording("campaign");
+    for edited in [false, true] {
+        if edited {
+            previous.pages[1].layout_mut().placements[1].options.insert("showLegend".into(), OptionValue::Toggle(false));
+        }
+        pages_file(&run, &previous);
+        run.play(script([opened(&recording), vec![json!({ "press": "Country Overview" }), frames(2), json!("settle")]]), &[]);
+        let written = written_pages(&run);
+        let expected = if edited { &previous.pages[1] } else { &defaults.pages[1] };
+        assert_eq!(written["pages"][1], serde_json::to_value(expected).unwrap());
+        assert_eq!(written["pages"][0], serde_json::to_value(&previous.pages[0]).unwrap());
     }
 }
 
