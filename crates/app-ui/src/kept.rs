@@ -350,7 +350,7 @@ struct Header {
     flag: Option<Result<egui::TextureId, String>>,
     campaign_flag: Option<egui::TextureId>,
     shield: Option<crate::shield_flag::Shield>,
-    list: Arc<[crate::header::Country]>,
+    has_list: bool,
 }
 
 impl Header {
@@ -365,7 +365,7 @@ impl Header {
             flag: flag.clone(),
             campaign_flag: *campaign_flag,
             shield: *shield,
-            list: Arc::clone(list),
+            has_list: !list.is_empty(),
         }
     }
 
@@ -378,7 +378,7 @@ impl Header {
             && self.flag == header.flag
             && self.campaign_flag == header.campaign_flag
             && self.shield == header.shield
-            && (Arc::ptr_eq(&self.list, &header.list) || self.list == header.list)
+            && self.has_list == !header.list.is_empty()
     }
 }
 
@@ -463,7 +463,7 @@ impl Inputs {
             map_access: _,
             map_ring,
             details,
-            aircraft: _,
+            aircraft,
             recording: _,
             export: _,
             map_inputs: _,
@@ -475,7 +475,26 @@ impl Inputs {
             full_screen: _,
             agent,
         } = shown;
-        agent.is_none() && app.page() == app_state::app::Location::Analytics && !matches!(app.frames(), app_state::frame::Frames::Open { .. }) && tooltips.is_empty() && row_choices.is_none() && cells.is_none() && detail.is_none() && icon_menu.is_none() && map_ring.is_none() && details.is_empty() && uses.is_empty() && inspected.is_none()
+        let live_map_motion = app.page() == app_state::app::Location::Map
+            && matches!(shown.map, Some(app_state::map::MapView::Ready { .. }))
+            && shown.map_refused.is_none()
+            && shown.map_loading.is_none()
+            && !shown.full_screen
+            && (matches!(app.playback(), app_state::playback::Playback::Scrubbing { .. })
+                || app.sample().is_some_and(|sample| sample.playing));
+        agent.is_none()
+            && (app.page() == app_state::app::Location::Analytics || live_map_motion)
+            && aircraft.as_ref().is_none_or(|a| !a.open)
+            && !matches!(app.frames(), app_state::frame::Frames::Open { .. })
+            && tooltips.is_empty()
+            && row_choices.is_none()
+            && cells.is_none()
+            && detail.is_none()
+            && icon_menu.is_none()
+            && map_ring.is_none()
+            && details.is_empty()
+            && uses.is_empty()
+            && inspected.is_none()
     }
 
     pub fn of(shown: &Shown<'_>, frame: Frame) -> Self {

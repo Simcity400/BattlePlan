@@ -384,12 +384,14 @@ pub struct Political {
     zone_at: Option<Hour>,
     pending_zone: Option<(Hour, HashSet<u32>)>,
     raws: Vec<[u32; 2]>,
-    by_link: BTreeSet<(u32, u32)>,
+    link_slot: Vec<u32>,
     natives: BTreeSet<(u32, u32)>,
+    slot_native: Vec<u32>,
     native_slot: HashMap<u32, u32>,
     relations: Relations,
     appearance_gap: Option<String>,
     demilitarized: HashSet<u32>,
+    demilitarized_bits: Vec<u64>,
     provinces: Dirty,
     keys: Dirty,
     edges: Dirty,
@@ -461,12 +463,14 @@ impl Political {
             zone_at: None,
             pending_zone: None,
             raws: Vec::new(),
-            by_link: BTreeSet::new(),
+            link_slot: Vec::new(),
             natives: BTreeSet::new(),
+            slot_native: Vec::new(),
             native_slot: HashMap::new(),
             relations: Relations::default(),
             appearance_gap: None,
             demilitarized: HashSet::new(),
+            demilitarized_bits: Vec::new(),
             provinces: Dirty::default(),
             keys: Dirty::default(),
             edges: Dirty::default(),
@@ -625,10 +629,13 @@ impl Political {
         self.void_hours();
         let columns = self.columns();
         let old_links = std::mem::take(&mut self.links);
+        self.link_slot.clear();
         if let Some(links) = mirrors.get(TableId::CountryLinks) {
             for slot in links.rows() {
                 if let (Some(key), Some(canonical)) = (links.key(slot), links.number(columns.link_slot, slot).value()) {
-                    self.links.insert(key as u32, canonical);
+                    let raw = key as u32;
+                    self.links.insert(raw, canonical);
+                    self.set_link_dense(raw, Some(canonical));
                 }
             }
         }
@@ -645,6 +652,7 @@ impl Political {
         }
         let old_natives = std::mem::take(&mut self.natives);
         self.native_slot.clear();
+        self.slot_native.clear();
         if let Some(countries) = mirrors.get(TableId::Countries) {
             for slot in countries.rows() {
                 if let (Some(key), Some(canonical)) = (countries.key(slot), countries.number(columns.country_slot, slot).value()) {
@@ -653,6 +661,7 @@ impl Political {
                 }
             }
         }
+        self.rebuild_slot_native();
         let mut changed_slots: HashSet<u32> = HashSet::new();
         for &(slot, native) in &old_natives {
             if !self.natives.contains(&(slot, native)) {
@@ -731,6 +740,7 @@ impl Political {
         self.keys.clear();
         self.edges.clear();
         self.demilitarized.clear();
+        self.demilitarized_bits.clear();
         self.relations = Relations::default();
         self.appearance_gap = None;
         self.statuses = mirrors.iter().filter_map(|mirror| mirror.status().map(|status| (mirror.table().index(), status))).collect();
@@ -741,18 +751,21 @@ impl Political {
         self.recorded.clear();
         self.void_hours();
         self.raws.clear();
-        self.by_link.clear();
         let columns = self.columns();
         self.links.clear();
+        self.link_slot.clear();
         if let Some(links) = mirrors.get(TableId::CountryLinks) {
             for slot in links.rows() {
                 if let (Some(key), Some(canonical)) = (links.key(slot), links.number(columns.link_slot, slot).value()) {
-                    self.links.insert(key as u32, canonical);
+                    let raw = key as u32;
+                    self.links.insert(raw, canonical);
+                    self.set_link_dense(raw, Some(canonical));
                 }
             }
         }
         self.natives.clear();
         self.native_slot.clear();
+        self.slot_native.clear();
         if let Some(countries) = mirrors.get(TableId::Countries) {
             for slot in countries.rows() {
                 if let (Some(key), Some(canonical)) = (countries.key(slot), countries.number(columns.country_slot, slot).value()) {
@@ -761,6 +774,7 @@ impl Political {
                 }
             }
         }
+        self.rebuild_slot_native();
         self.beyond.clear();
         if let Some(provinces) = mirrors.get(TableId::Provinces) {
             let max = self.content.max_defined;
@@ -789,11 +803,6 @@ impl Political {
         self.owner_of.resize(count, 0);
         self.state_of.resize(count, 0);
         self.recorded.resize(count, None);
-        for id in count..self.raws.len() {
-            for raw in self.raws[id] {
-                self.by_link.remove(&(raw, id as u32));
-            }
-        }
         self.raws.resize(count, [0; 2]);
         for id in self.count..count {
             self.provinces.mark(id as u32, self.frame);
@@ -839,8 +848,84 @@ impl Political {
         }
     }
 
+    #[inline]
+    fn set_link_dense(&mut self, raw: u32, canonical: Option<u32>) {
+        let idx = raw as usize;
+        if idx < 8192 {
+            if let Some(slot) = canonical {
+                if idx >= self.link_slot.len() {
+                    self.link_slot.resize(idx + 1, NONE);
+                }
+                self.link_slot[idx] = slot;
+            } else if idx < self.link_slot.len() {
+                self.link_slot[idx] = NONE;
+            }
+        }
+    }
+
+    #[inline]
+    fn link_of(&self, raw: u32) -> Option<u32> {
+        let idx = raw as usize;
+        if idx < self.link_slot.len() {
+            let s = self.link_slot[idx];
+            (s != NONE).then_some(s)
+        } else if idx < 8192 {
+            None
+        } else {
+            self.links.get(&raw).copied()
+        }
+    }
+
+    fn rebuild_slot_native(&mut self) {
+        self.slot_native.clear();
+        for &(slot, native) in &self.natives {
+            let idx = slot as usize;
+            if idx < 4096 {
+                if idx >= self.slot_native.len() {
+                    self.slot_native.resize(idx + 1, NONE);
+                }
+                self.slot_native[idx] = native;
+            }
+        }
+    }
+
+    fn refresh_slot_native(&mut self, slot: u32) {
+        let idx = slot as usize;
+        if idx < 4096 {
+            let max_native = self.natives.range((slot, 0)..=(slot, u32::MAX)).next_back().map_or(NONE, |&(_, n)| n);
+            if max_native != NONE && idx >= self.slot_native.len() {
+                self.slot_native.resize(idx + 1, NONE);
+            }
+            if idx < self.slot_native.len() {
+                self.slot_native[idx] = max_native;
+            }
+        }
+    }
+
+    #[inline]
     fn by_slot(&self, slot: u32) -> Option<u32> {
-        self.natives.range((slot, 0)..=(slot, u32::MAX)).next_back().map(|&(_, native)| native)
+        let idx = slot as usize;
+        if idx < self.slot_native.len() {
+            let n = self.slot_native[idx];
+            (n != NONE).then_some(n)
+        } else if idx < 4096 {
+            None
+        } else {
+            self.natives.range((slot, 0)..=(slot, u32::MAX)).next_back().map(|&(_, native)| native)
+        }
+    }
+
+    #[inline]
+    fn is_demilitarized(&self, state: u32) -> bool {
+        let idx = state as usize;
+        let word = idx >> 6;
+        if word < self.demilitarized_bits.len() {
+            (self.demilitarized_bits[word] & (1u64 << (idx & 63))) != 0
+        } else if idx < 65536 {
+            false
+        } else {
+            self.demilitarized.contains(&state)
+        }
     }
 
     fn paint(&mut self, id: u32, mirrors: &Mirrors) {
@@ -864,16 +949,7 @@ impl Political {
         let kind = self.content.kind(id);
         let mut unresolved = false;
         let links = row.map(|row| [row.owner.unwrap_or(0), row.controller.unwrap_or(0)]).unwrap_or([0; 2]);
-        let held = self.raws[id as usize];
-        if held != links {
-            for raw in held.into_iter().filter(|&raw| raw != 0) {
-                self.by_link.remove(&(raw, id));
-            }
-            for raw in links.into_iter().filter(|&raw| raw != 0) {
-                self.by_link.insert((raw, id));
-            }
-            self.raws[id as usize] = links;
-        }
+        self.raws[id as usize] = links;
         let painted: Result<[u32; 3], String> = match row {
             None if id != 0 && kind != 0 => Err(format!("hour {} has no recorded row for map province {id}", self.hour)),
             None => Ok([0; 3]),
@@ -887,14 +963,14 @@ impl Political {
                         return Ok(paint);
                     }
                     if owner != 0 {
-                        let slot = *self.links.get(&owner).ok_or_else(|| missing_link(owner, "owner"))?;
+                        let slot = self.link_of(owner).ok_or_else(|| missing_link(owner, "owner"))?;
                         paint[1] = slot.checked_add(1).ok_or("owner country slot exceeds the border key range")?;
                     }
                     paint[2] = state;
                     if controller == 0 {
                         unresolved = true;
                     } else {
-                        let slot = *self.links.get(&controller).ok_or_else(|| missing_link(controller, "controller"))?;
+                        let slot = self.link_of(controller).ok_or_else(|| missing_link(controller, "controller"))?;
                         if self.by_slot(slot).is_none() {
                             return Err(format!("political fill country link {controller} resolves to missing country slot {slot}"));
                         }
@@ -1016,7 +1092,7 @@ impl Political {
         let state = |province: u32| self.state_of.get(province as usize).copied().unwrap_or(0);
         let owner = |province: u32| self.owner_of.get(province as usize).copied().unwrap_or(0);
         let land = |province: u32| content.kind(province) == LAND;
-        let zoned = |province: u32| self.demilitarized.contains(&state(province));
+        let zoned = |province: u32| self.is_demilitarized(state(province));
         let split = !self.demilitarized.is_empty() && land(a) && land(b) && zoned(a) != zoned(b);
         let class = if split {
             LEFT_OUT
@@ -1050,7 +1126,7 @@ impl Political {
         let state = |province: u32| self.state_of.get(province as usize).copied().unwrap_or(0);
         let owner = |province: u32| self.owner_of.get(province as usize).copied().unwrap_or(0);
         let land = |province: u32| content.kind(province) == LAND;
-        let zoned = |province: u32| self.demilitarized.contains(&state(province));
+        let zoned = |province: u32| self.is_demilitarized(state(province));
         let draws: Vec<(BorderClass, u32)> = (0..self.state_of.len() as u32).filter(|&province| zoned(province)).flat_map(|province| content.draws_of(province).iter().copied()).collect();
         let class = |a: u32, b: u32| {
             if owner(a) != owner(b) {
@@ -1067,6 +1143,17 @@ impl Political {
     fn rezone(&mut self, zone: HashSet<u32>) {
         let moved: HashSet<u32> = zone.symmetric_difference(&self.demilitarized).copied().collect();
         self.demilitarized = zone;
+        self.demilitarized_bits.clear();
+        for &state in &self.demilitarized {
+            let idx = state as usize;
+            if idx < 65536 {
+                let word = idx >> 6;
+                if word >= self.demilitarized_bits.len() {
+                    self.demilitarized_bits.resize(word + 1, 0);
+                }
+                self.demilitarized_bits[word] |= 1u64 << (idx & 63);
+            }
+        }
         self.zone_plan_stale = true;
         self.changed = stamp();
         let content = Arc::clone(&self.content);
@@ -1545,6 +1632,9 @@ impl Layer for Political {
             keys.sort_unstable_by_key(|&(key, _)| key);
             keys.dedup_by_key(|&mut (key, _)| key);
         }
+        if self.dated.is_some_and(|prev| hour < prev) {
+            (self.undated_from, self.voided_from) = (None, None);
+        }
         let from = match whole.is_some() {
             true => self.voided_from.take().map_or(hour, |voided| voided.min(hour)),
             false => self.undated_from.take().map_or(hour, |undated| undated.min(hour)),
@@ -1630,7 +1720,20 @@ impl Installer {
         let took = !taken.is_empty();
         for set in taken {
             built_ns += set.built_ns;
-            self.sets.push_back(set);
+            if self.sets.back().is_some_and(|prev| set.hour < prev.hour) {
+                while self.sets.len() > 1
+                    && let Some(newer) = self.sets.remove(1)
+                {
+                    self.sets[0].fold(newer);
+                }
+                if let Some(first) = self.sets.front_mut() {
+                    first.fold(set);
+                } else {
+                    self.sets.push_back(set);
+                }
+            } else {
+                self.sets.push_back(set);
+            }
         }
         let composed = self.generation.load(Ordering::Acquire);
         let recomposed = std::mem::replace(&mut self.composed, composed) != composed;
@@ -2345,6 +2448,9 @@ impl Political {
                 changed.insert(canonical);
             }
         }
+        for &slot in &changed {
+            self.refresh_slot_native(slot);
+        }
         let lost: BTreeSet<u32> = changed.into_iter().filter(|&slot| self.by_slot(slot).is_none() && self.references.get(slot as usize + 1).is_some_and(|&count| count > 0)).map(|slot| slot + 1).collect();
         if !lost.is_empty() {
             let gone: Vec<u32> = (0..self.count as u32).filter(|&id| lost.contains(&self.country_of[id as usize])).collect();
@@ -2359,7 +2465,9 @@ impl Political {
         let mut changed = HashSet::new();
         for &key in changes.deleted().keys().unwrap_or_default() {
             if mirror.slot(key).is_none() {
-                self.links.remove(&(key as u32));
+                let raw = key as u32;
+                self.links.remove(&raw);
+                self.set_link_dense(raw, None);
             }
             changed.insert(key as u32);
         }
@@ -2367,16 +2475,28 @@ impl Political {
         let written: Vec<u32> = changes.inserted().slots().iter().chain(rewritten).copied().collect();
         for slot in written {
             let (Some(key), true) = (mirror.key(slot), mirror.live(slot)) else { continue };
+            let raw = key as u32;
             match mirror.number(columns.link_slot, slot).value() {
-                Some(canonical) => self.links.insert(key as u32, canonical),
-                None => self.links.remove(&(key as u32)),
+                Some(canonical) => {
+                    self.links.insert(raw, canonical);
+                    self.set_link_dense(raw, Some(canonical));
+                }
+                None => {
+                    self.links.remove(&raw);
+                    self.set_link_dense(raw, None);
+                }
             };
-            changed.insert(key as u32);
+            changed.insert(raw);
         }
         if changed.is_empty() {
             return;
         }
-        let touched: Vec<u32> = changed.iter().flat_map(|&raw| self.by_link.range((raw, 0)..=(raw, u32::MAX)).map(|&(_, id)| id)).collect();
+        let touched: Vec<u32> = self
+            .raws
+            .iter()
+            .enumerate()
+            .filter_map(|(id, &[o, c])| ((o != 0 && changed.contains(&o)) || (c != 0 && changed.contains(&c))).then_some(id as u32))
+            .collect();
         touched.into_iter().for_each(|id| self.mark_province(id));
         let errors: Vec<u32> = self.errors.keys().copied().collect();
         errors.into_iter().for_each(|id| self.mark_province(id));

@@ -111,6 +111,7 @@ pub struct Labels {
     notes_stale: bool,
     capitals: BTreeSet<u32>,
     candidates: BTreeMap<u32, LabelCandidate>,
+    name_keys: FastMap<u32, (Option<Box<[u8]>>, Result<Option<String>, String>)>,
     controller_of: FastMap<u32, u32>,
     allegiances: BTreeMap<u32, u32>,
     next_war_end: Option<Hour>,
@@ -163,6 +164,7 @@ impl Labels {
             notes_stale: true,
             capitals: BTreeSet::new(),
             candidates: BTreeMap::new(),
+            name_keys: FastMap::default(),
             controller_of: FastMap::default(),
             allegiances: BTreeMap::new(),
             next_war_end: None,
@@ -329,28 +331,49 @@ impl Labels {
                 }
             }
         }
-        self.state_provinces.clear();
-        self.province_state.clear();
+        let prev_candidates = std::mem::take(&mut self.candidates);
+        let prev_name_keys = std::mem::take(&mut self.name_keys);
         self.drawn_stale = true;
-        self.candidates.clear();
         self.controller_of.clear();
         self.provinces.clear();
         self.moved.clear();
         self.renamed_states.clear();
         let mut vp_by_prov: FastMap<u32, i32> = FastMap::default();
         if let Some(provinces) = mirrors.get(TableId::Provinces) {
-            self.province_state.reserve(provinces.slots().saturating_sub(self.province_state.len()));
-            for slot in provinces.rows() {
-                let (Some(key), Some(state)) = (provinces.key(slot), provinces.number(columns.state, slot).value()) else { continue };
-                let id = key as u32;
-                self.province_state.insert(id, state);
-                self.state_provinces.entry(state).or_default().push(id);
-                let points = provinces.number(columns.points, slot).value().unwrap_or(0);
-                if points > 0 {
-                    vp_by_prov.insert(id, points);
-                    self.provinces.mark(id, self.frame);
+            let mut states_changed = self.province_state.len() != provinces.slots();
+            if !states_changed {
+                for slot in provinces.rows() {
+                    let (Some(key), Some(state)) = (provinces.key(slot), provinces.number(columns.state, slot).value()) else { continue };
+                    let id = key as u32;
+                    if self.province_state.get(&id).copied() != Some(state) {
+                        states_changed = true;
+                        break;
+                    }
+                    let points = provinces.number(columns.points, slot).value().unwrap_or(0);
+                    if points > 0 {
+                        vp_by_prov.insert(id, points);
+                    }
                 }
             }
+            if states_changed {
+                self.state_provinces.clear();
+                self.province_state.clear();
+                vp_by_prov.clear();
+                self.province_state.reserve(provinces.slots().saturating_sub(self.province_state.len()));
+                for slot in provinces.rows() {
+                    let (Some(key), Some(state)) = (provinces.key(slot), provinces.number(columns.state, slot).value()) else { continue };
+                    let id = key as u32;
+                    self.province_state.insert(id, state);
+                    self.state_provinces.entry(state).or_default().push(id);
+                    let points = provinces.number(columns.points, slot).value().unwrap_or(0);
+                    if points > 0 {
+                        vp_by_prov.insert(id, points);
+                    }
+                }
+            }
+        } else {
+            self.state_provinces.clear();
+            self.province_state.clear();
         }
         let slots: Vec<u32> = self.raws_of_slot.keys().copied().collect();
         self.original_tags.clear();
@@ -399,8 +422,62 @@ impl Labels {
             }
         }
         self.capitals = self.stars.values().copied().collect();
-        for &id in &self.capitals {
-            self.provinces.mark(id, self.frame);
+        if let Some(provinces) = mirrors.get(TableId::Provinces) {
+            let names_mirror = rows(mirrors.get(TableId::ProvinceNames));
+            let mut active: Vec<u32> = vp_by_prov.keys().copied().collect();
+            for &id in &self.capitals {
+                if !vp_by_prov.contains_key(&id) {
+                    active.push(id);
+                }
+            }
+            for id in active {
+                let Some(row) = provinces.slot(u128::from(id)) else { continue };
+                let points = vp_by_prov.get(&id).copied().unwrap_or(0);
+                let capital = self.capitals.contains(&id);
+                if points <= 0 && !capital {
+                    continue;
+                }
+                let state = provinces.number(columns.state, row).value().unwrap_or(0);
+                let controller = provinces.number(columns.controller, row).value().unwrap_or(0);
+                let recorded = names_mirror.and_then(|names| {
+                    let row = names.slot(u128::from(id))?;
+                    Some(match names.text(columns.override_name, row) {
+                        Cell::Value(text) => names.string(text).unwrap_or(&[]),
+                        _ => &[],
+                    })
+                });
+                let tag = if recorded.is_some_and(overrides_ladder) { Ok(None) } else { self.victory_point_tag(mirrors, state).map(Some) };
+                let reused = prev_name_keys.get(&id).is_some_and(|(prev_rec, prev_tag)| {
+                    prev_rec.as_deref() == recorded
+                        && match (prev_tag, &tag) {
+                            (Ok(a), Ok(b)) => a.as_deref() == *b,
+                            (Err(a), Err(b)) => a == b,
+                            _ => false,
+                        }
+                });
+                let name = if reused && let Some(prev_cand) = prev_candidates.get(&id) {
+                    self.name_keys.insert(id, prev_name_keys.get(&id).unwrap().clone());
+                    prev_cand.name.clone()
+                } else {
+                    let built = match tag.as_ref().map(|t| *t).map_err(Clone::clone).and_then(|t| label_name(&self.localisation, recorded, t, id).map_err(|refusal| refusal.to_string())) {
+                        Ok(text) => LabelName::Value { text },
+                        Err(reason) => LabelName::Refused { reason },
+                    };
+                    self.name_keys.insert(id, (recorded.map(Box::from), tag.map(|t| t.map(str::to_owned))));
+                    built
+                };
+                self.controller_of.insert(id, controller);
+                self.candidates.insert(
+                    id,
+                    LabelCandidate {
+                        province: id,
+                        victory_points: points,
+                        capital,
+                        controller: self.links.get(&controller).copied(),
+                        name,
+                    },
+                );
+            }
         }
         self.unreadable.clear();
         self.renamed.clear();
@@ -529,6 +606,7 @@ impl Labels {
         let Some(row) = row.filter(|_| points > 0 || capital) else {
             self.drawn_stale = true;
             self.candidates.remove(&id);
+            self.name_keys.remove(&id);
             self.controller_of.remove(&id);
             return;
         };
@@ -542,7 +620,8 @@ impl Labels {
             })
         });
         let tag = if recorded.is_some_and(overrides_ladder) { Ok(None) } else { self.victory_point_tag(mirrors, state).map(Some) };
-        let name = tag.and_then(|tag| label_name(&self.localisation, recorded, tag, id).map_err(|refusal| refusal.to_string()));
+        let name = tag.as_ref().map(|t| *t).map_err(Clone::clone).and_then(|tag| label_name(&self.localisation, recorded, tag, id).map_err(|refusal| refusal.to_string()));
+        self.name_keys.insert(id, (recorded.map(Box::from), tag.map(|t| t.map(str::to_owned))));
         self.controller_of.insert(id, controller);
         self.drawn_stale = true;
         self.candidates.insert(

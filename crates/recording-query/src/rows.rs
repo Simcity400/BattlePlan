@@ -1,6 +1,7 @@
 use std::io;
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use replay_columnar::store::Value;
 use replay_frame::frame::{DecodedFrame, Metrics, OperandStatus, Rowset, SharedView, TableView, Tables, not_selected};
 use crate::columns::{check_table_field, rows_of_fields, value_field};
@@ -223,13 +224,10 @@ pub(crate) fn answer(
     });
     let mut views: [SharedView; replay_frame::rows::TABLE_COUNT] = std::array::from_fn(|_| not_selected());
     let mut unchanged = [false; replay_frame::rows::TABLE_COUNT];
-    for planned in tables {
-        let made = match table_view(ctx, at, run, &planned, planes, same_run_since) {
+    let build_one = |planned: &Planned| -> Result<(usize, Option<SharedView>), Refusal> {
+        let made = match table_view(ctx, at, run, planned, planes, same_run_since) {
             Ok(Some(made)) => made,
-            Ok(None) => {
-                unchanged[planned.recorded.index()] = true;
-                continue;
-            }
+            Ok(None) => return Ok((planned.recorded.index(), None)),
             Err(Refusal::Refused { name, detail }) => TableView::Unavailable { reason: format!("{name}: {detail}") },
             Err(refusal) => return Err(refusal),
         };
@@ -239,7 +237,25 @@ pub(crate) fn answer(
             let sampled = ctx.table(run, planned.table).ok().and_then(|(_, info)| crate::reads::last_read(ctx, run, info, at.hour, placed.readings_from()));
             shared = shared.with_sampled_at(sampled);
         }
-        views[planned.recorded.index()] = shared;
+        Ok((planned.recorded.index(), Some(shared)))
+    };
+    let built: Vec<Result<(usize, Option<SharedView>), Refusal>> = if ctx.inner.threads.spread(tables.len(), 6) {
+        ctx.inner.threads.run(|| {
+            tables
+                .par_iter()
+                .with_max_len(1)
+                .map(build_one)
+                .collect()
+        })
+    } else {
+        tables.iter().map(build_one).collect()
+    };
+    for item in built {
+        let (index, made) = item?;
+        match made {
+            Some(shared) => views[index] = shared,
+            None => unchanged[index] = true,
+        }
     }
     Ok(HourRows { frame: DecodedFrame { branch: placed.line.branch, hour: at.hour, tables: views, metrics: Metrics::default() }, unchanged })
 }

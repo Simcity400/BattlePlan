@@ -971,6 +971,7 @@ impl<'r> Ctx<'r> {
             }
         }
         let order = &s.order;
+        let built_compact_this_batch = std::sync::atomic::AtomicBool::new(false);
         let serve = |(_, lane, range): &mut (LaneKey, Lane, Range<usize>)| {
             lane.served.clear();
             for &at in &order[range.clone()] {
@@ -983,30 +984,327 @@ impl<'r> Ctx<'r> {
                     Some(Ok(epoch)) => Some(epoch),
                     _ => None,
                 };
+                let compact_val_bytes: u64 = match need.kind {
+                    Kind::Bool | Kind::U8 | Kind::I8 => 1,
+                    Kind::U16 | Kind::I16 => 2,
+                    Kind::U32 | Kind::I32 | Kind::OptionalU32 | Kind::OptionalI32 => 4,
+                    _ => 8,
+                };
+                let est_compact_bytes = u64::from(entry.changes)
+                    .saturating_mul(2 + compact_val_bytes)
+                    .saturating_add(u64::from(entry.keys).saturating_mul(compact_val_bytes + 1));
+                let compact_eligible = cursors
+                    && epoch.is_none()
+                    && !need.events
+                    && need.chunks == Chunks::ALL
+                    && !entry.parts.is_empty()
+                    && entry.changes >= 150_000
+                    && est_compact_bytes <= (3 << 20)
+                    && entry.keys <= 65_535
+                    && entry.last > entry.first
+                    && (entry.last - entry.first) >= 1_000
+                    && (entry.last - entry.first) <= 65_535
+                    && !matches!(
+                        need.kind,
+                        Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque | Kind::OptionalI64 | Kind::OptionalU64
+                    );
+                let compact = if cursors && epoch.is_none() && !need.events && need.chunks == Chunks::ALL && !entry.parts.is_empty() {
+                    if let Some(found) = self.inner.source.compact_cached(need.run, need.column, entry, need.chunks) {
+                        Some(found)
+                    } else if compact_eligible
+                        && self.inner.source.is_compact_hot(need.run, need.column, entry, need.chunks)
+                        && !built_compact_this_batch.swap(true, std::sync::atomic::Ordering::AcqRel)
+                    {
+                        match self.inner.source.build_compact_epoch(need.run, need.column, entry, need.chunks) {
+                            Ok(found) => found,
+                            Err(error) => {
+                                lane.served.push(Err(unreadable(&error).into()));
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let seek = |plane: &mut Plane| {
+                    self.admit()?;
+                    if compact_eligible {
+                        self.inner.source.note_compact_seen(need.run, need.column, entry, need.chunks);
+                    }
+                    self.inner.source.seek_plane(need.run, need.column, entry, need.chunks, need.hour, plane).map_err(|error| unreadable(&error).into())
+                };
                 let open = |plane: &mut Plane, reuse, skip_snapshot| {
                     self.admit()?;
                     self.inner.source.cursor(need.run, need.column, entry, plane, reuse, skip_snapshot).map_err(|error| unreadable(&error).into())
                 };
                 let via = (epoch.is_some() && lane.crossing(entry.first, self.follow)).then(|| self.closing(need, entry.first)).flatten();
-                let via_cursor = (epoch.is_none() && lane.crossing(entry.first, self.follow)).then(|| self.closing_entry(need, entry.first).map(|entry| entry.first)).flatten();
-                let plane = lane.serve(need.kind, entry.first, entry.last, epoch, via.as_ref(), via_cursor, need.hour, need.events, self.follow, &self.inner.work, open);
+                let via_cursor = (epoch.is_none() && compact.is_none() && lane.crossing(entry.first, self.follow)).then(|| self.closing_entry(need, entry.first).map(|entry| entry.first)).flatten();
+                let bundled = entry.parts.first().is_some_and(|part| part.slot.is_some());
+                let plane = lane.serve(need.kind, entry.first, entry.last, entry.keys, entry.changes, bundled, epoch, compact.as_ref(), via.as_ref(), via_cursor, need.hour, need.events, self.follow, &self.inner.work, seek, open);
                 lane.served.push(plane);
             }
         };
-        if !self.inner.threads.spread(s.lanes.len(), self.inner.inline) {
-            s.lanes.iter_mut().for_each(serve);
+        enum LaneWork {
+            Single((LaneKey, Lane, Range<usize>)),
+            Bundle(RunId, Vec<(LaneKey, Lane, Range<usize>, usize)>),
+        }
+        let mut work_items: Vec<LaneWork> = Vec::with_capacity(s.lanes.len());
+        if cursors && s.lanes.len() >= 2 {
+            let mut by_extent: HashMap<(RunId, u64, u32), Vec<usize>> = HashMap::new();
+            for (li, (_, lane, range)) in s.lanes.iter().enumerate() {
+                if range.len() != 1 {
+                    continue;
+                }
+                let need = &needs[order[range.start]];
+                if need.epoch.is_some() || need.events || need.kind == Kind::Bytes {
+                    continue;
+                }
+                let Some(Ok(entry)) = &need.entry else { continue };
+                let Some(part0) = entry.parts.first() else { continue };
+                if part0.slot.is_none() {
+                    continue;
+                }
+                if !lane.can_bundle_seek(entry.first, entry.changes, need.hour, self.follow) {
+                    continue;
+                }
+                if need.chunks == Chunks::ALL
+                    && !entry.parts.is_empty()
+                    && self.inner.source.compact_cached(need.run, need.column, entry, need.chunks).is_some()
+                {
+                    continue;
+                }
+                by_extent.entry((need.run, part0.extent.offset, part0.extent.stored)).or_default().push(li);
+            }
+            let mut slots: Vec<Option<(LaneKey, Lane, Range<usize>)>> = s.lanes.drain(..).map(Some).collect();
+            for ((run, _, _), indices) in by_extent {
+                if indices.len() < 2 {
+                    continue;
+                }
+                let mut group = Vec::with_capacity(indices.len());
+                for li in indices {
+                    let (key, mut lane, range) = slots[li].take().expect("bundle lane present");
+                    let need = &needs[order[range.start]];
+                    let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                    let buf_idx = lane.begin_bundle_seek(need.kind, entry.first, need.hour, self.follow);
+                    group.push((key, lane, range, buf_idx));
+                }
+                work_items.push(LaneWork::Bundle(run, group));
+            }
+            for item in slots.into_iter().flatten() {
+                work_items.push(LaneWork::Single(item));
+            }
         } else {
-            s.lanes.sort_unstable_by(|a, b| {
-                let est = |range: &Range<usize>| -> u64 {
-                    order[range.clone()]
-                        .iter()
-                        .map(|&at| match &needs[at].entry {
-                            Some(Ok(e)) => u64::from(e.keys).saturating_add(u64::from(e.changes)),
-                            _ => 0,
-                        })
-                        .sum()
+            for item in s.lanes.drain(..) {
+                work_items.push(LaneWork::Single(item));
+            }
+        }
+
+        let serve_bundle = |run: RunId, group: &mut Vec<(LaneKey, Lane, Range<usize>, usize)>| {
+            let admit = self.admit();
+            if let Err(refusal) = admit {
+                for (_, lane, _, buf_idx) in group.iter_mut() {
+                    lane.fail_bundle_seek(*buf_idx, refusal.clone());
+                }
+                return;
+            }
+            let is_eligible = |range: &Range<usize>| {
+                let need = &needs[order[range.start]];
+                let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                let val_bytes: u64 = match need.kind {
+                    Kind::Bool | Kind::U8 | Kind::I8 => 1,
+                    Kind::U16 | Kind::I16 => 2,
+                    Kind::U32 | Kind::I32 | Kind::OptionalU32 | Kind::OptionalI32 => 4,
+                    _ => 8,
                 };
-                est(&b.2).cmp(&est(&a.2))
+                let est_bytes = u64::from(entry.changes)
+                    .saturating_mul(2 + val_bytes)
+                    .saturating_add(u64::from(entry.keys).saturating_mul(val_bytes + 1));
+                need.chunks == Chunks::ALL
+                    && !entry.parts.is_empty()
+                    && entry.changes >= 150_000
+                    && est_bytes <= (3 << 20)
+                    && entry.keys <= 65_535
+                    && entry.last > entry.first
+                    && (entry.last - entry.first) >= 1_000
+                    && (entry.last - entry.first) <= 65_535
+                    && !matches!(
+                        need.kind,
+                        Kind::Bytes | Kind::U32List | Kind::U64List | Kind::Opaque | Kind::OptionalI64 | Kind::OptionalU64
+                    )
+            };
+            let eligible_indices: Vec<usize> = group
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, (_, _, range, _))| is_eligible(range).then_some(idx))
+                .collect();
+            let bundle_worth_compact = !eligible_indices.is_empty();
+            let bundle_hot = eligible_indices.len() >= 2
+                && bundle_worth_compact
+                && eligible_indices.iter().any(|&idx| {
+                    let need = &needs[order[group[idx].2.start]];
+                    let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                    self.inner.source.is_compact_hot(run, need.column, entry, need.chunks)
+                })
+                && !built_compact_this_batch.swap(true, std::sync::atomic::Ordering::AcqRel);
+            if bundle_hot {
+                let compact_reqs: Vec<(ColumnId, &EpochEntry, Chunks)> = eligible_indices
+                    .iter()
+                    .map(|&idx| {
+                        let need = &needs[order[group[idx].2.start]];
+                        let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                        (need.column, &**entry, need.chunks)
+                    })
+                    .collect();
+                match self.inner.source.build_bundle_compact_epochs(run, &compact_reqs) {
+                    Ok(Some(built)) => {
+                        let mut done = vec![false; group.len()];
+                        for (&idx, ce_opt) in eligible_indices.iter().zip(built) {
+                            if let Some(ce) = ce_opt {
+                                let (_, lane, range, buf_idx) = &mut group[idx];
+                                let need = &needs[order[range.start]];
+                                let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                                lane.finish_bundle_compact(*buf_idx, ce, entry.first, entry.last, need.hour, &self.inner.work);
+                                done[idx] = true;
+                            }
+                        }
+                        let remaining: Vec<usize> = (0..group.len()).filter(|&idx| !done[idx]).collect();
+                        if remaining.is_empty() {
+                            return;
+                        }
+                        if remaining.len() >= 2 {
+                            let reqs: Vec<(ColumnId, &EpochEntry, Chunks, Hour)> = remaining
+                                .iter()
+                                .map(|&idx| {
+                                    let need = &needs[order[group[idx].2.start]];
+                                    let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                                    (need.column, &**entry, need.chunks, need.hour)
+                                })
+                                .collect();
+                            let res = {
+                                let mut planes: Vec<&mut Plane> = Vec::with_capacity(remaining.len());
+                                for (idx, (_, lane, _, buf_idx)) in group.iter_mut().enumerate() {
+                                    if !done[idx] {
+                                        planes.push(lane.bundle_plane_mut(*buf_idx));
+                                    }
+                                }
+                                self.inner.source.seek_bundle_planes(run, &reqs, &mut planes)
+                            };
+                            match res {
+                                Ok(true) => {
+                                    for &idx in &remaining {
+                                        let (_, lane, range, buf_idx) = &mut group[idx];
+                                        let need = &needs[order[range.start]];
+                                        let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                                        lane.finish_bundle_seek(*buf_idx, entry.first, entry.last, entry.changes, need.hour, &self.inner.work);
+                                    }
+                                    return;
+                                }
+                                Ok(false) => {}
+                                Err(error) => {
+                                    let refusal: Refusal = unreadable(&error).into();
+                                    for &idx in &remaining {
+                                        let (_, lane, _, buf_idx) = &mut group[idx];
+                                        lane.fail_bundle_seek(*buf_idx, refusal.clone());
+                                    }
+                                    return;
+                                }
+                            }
+                        }
+                        for &idx in &remaining {
+                            let (key, lane, range, buf_idx) = &mut group[idx];
+                            lane.cancel_bundle_seek(*buf_idx);
+                            let mut tmp = (*key, std::mem::take(lane), range.clone());
+                            serve(&mut tmp);
+                            *lane = tmp.1;
+                        }
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let refusal: Refusal = unreadable(&error).into();
+                        for (_, lane, _, buf_idx) in group.iter_mut() {
+                            lane.fail_bundle_seek(*buf_idx, refusal.clone());
+                        }
+                        return;
+                    }
+                }
+            }
+            let reqs: Vec<(ColumnId, &EpochEntry, Chunks, Hour)> = group
+                .iter()
+                .map(|(_, _, range, _)| {
+                    let need = &needs[order[range.start]];
+                    let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                    (need.column, &**entry, need.chunks, need.hour)
+                })
+                .collect();
+            let res = {
+                let mut planes: Vec<&mut Plane> = group.iter_mut().map(|(_, lane, _, buf_idx)| lane.bundle_plane_mut(*buf_idx)).collect();
+                self.inner.source.seek_bundle_planes(run, &reqs, &mut planes)
+            };
+            match res {
+                Ok(true) => {
+                    for (_, lane, range, buf_idx) in group.iter_mut() {
+                        let need = &needs[order[range.start]];
+                        let entry = need.entry.as_ref().and_then(|e| e.as_ref().ok()).expect("entry checked");
+                        if bundle_worth_compact && is_eligible(range) {
+                            self.inner.source.note_compact_seen(run, need.column, entry, need.chunks);
+                        }
+                        lane.finish_bundle_seek(*buf_idx, entry.first, entry.last, entry.changes, need.hour, &self.inner.work);
+                    }
+                }
+                Ok(false) => {
+                    for (key, lane, range, buf_idx) in group.iter_mut() {
+                        lane.cancel_bundle_seek(*buf_idx);
+                        let mut tmp = (*key, std::mem::take(lane), range.clone());
+                        serve(&mut tmp);
+                        *lane = tmp.1;
+                    }
+                }
+                Err(error) => {
+                    let refusal: Refusal = unreadable(&error).into();
+                    for (_, lane, _, buf_idx) in group.iter_mut() {
+                        lane.fail_bundle_seek(*buf_idx, refusal.clone());
+                    }
+                }
+            }
+        };
+
+        let total_lanes: usize = work_items
+            .iter()
+            .map(|item| match item {
+                LaneWork::Single(_) => 1,
+                LaneWork::Bundle(_, group) => group.len(),
+            })
+            .sum();
+        let has_bundle = work_items.iter().any(|item| matches!(item, LaneWork::Bundle(..)));
+        let inline_cap = if (has_bundle && total_lanes >= 4) || total_lanes > self.inner.inline { 1 } else { self.inner.inline };
+        if !self.inner.threads.spread(work_items.len(), inline_cap) {
+            for item in &mut work_items {
+                match item {
+                    LaneWork::Single(lane) => serve(lane),
+                    LaneWork::Bundle(run, group) => serve_bundle(*run, group),
+                }
+            }
+        } else {
+            let est_range = |range: &Range<usize>| -> u64 {
+                order[range.clone()]
+                    .iter()
+                    .map(|&at| match &needs[at].entry {
+                        Some(Ok(e)) => u64::from(e.keys).saturating_add(u64::from(e.changes)),
+                        _ => 0,
+                    })
+                    .sum()
+            };
+            work_items.sort_unstable_by(|a, b| {
+                let est = |item: &LaneWork| -> u64 {
+                    match item {
+                        LaneWork::Single((_, _, range)) => est_range(range),
+                        LaneWork::Bundle(_, group) => group.iter().map(|(_, _, range, _)| est_range(range)).sum(),
+                    }
+                };
+                est(b).cmp(&est(a))
             });
             struct CollectOnDrop;
             impl Drop for CollectOnDrop {
@@ -1014,15 +1312,25 @@ impl<'r> Ctx<'r> {
                     engine_allocation::collect();
                 }
             }
-            let lanes = &mut s.lanes;
             self.inner.threads.run(|| {
-                lanes.par_iter_mut().with_max_len(1).for_each_init(
+                work_items.par_iter_mut().with_max_len(1).for_each_init(
                     || CollectOnDrop,
-                    |_, lane| {
-                        serve(lane);
+                    |_, item| match item {
+                        LaneWork::Single(lane) => serve(lane),
+                        LaneWork::Bundle(run, group) => serve_bundle(*run, group),
                     },
                 );
             });
+        }
+        for item in work_items {
+            match item {
+                LaneWork::Single(lane) => s.lanes.push(lane),
+                LaneWork::Bundle(_, group) => {
+                    for (key, lane, range, _) in group {
+                        s.lanes.push((key, lane, range));
+                    }
+                }
+            }
         }
         for (_, lane, range) in &mut s.lanes {
             for (&at, plane) in order[range.clone()].iter().zip(lane.served.drain(..)) {

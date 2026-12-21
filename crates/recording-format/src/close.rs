@@ -87,9 +87,9 @@ impl CloseRules {
     pub const START: CloseRules = CloseRules { hourly: CloseRule::START, daily: CloseRule::START, rare: CloseRule::START };
 
     pub const LIVE: CloseRules = CloseRules {
-        hourly: CloseRule { r: 32, floor: 720, ceiling: HOURS_A_YEAR },
-        daily: CloseRule { r: 48, floor: 1440, ceiling: HOURS_A_YEAR * 4 },
-        rare: CloseRule { r: 64, floor: 2160, ceiling: HOURS_A_YEAR * 20 },
+        hourly: CloseRule { r: 4, floor: 168, ceiling: 2160 },
+        daily: CloseRule { r: 6, floor: 360, ceiling: 4380 },
+        rare: CloseRule { r: 8, floor: 720, ceiling: HOURS_A_YEAR * 20 },
     };
 
     pub fn of(&self, class: Class) -> CloseRule {

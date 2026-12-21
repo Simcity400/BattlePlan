@@ -4,7 +4,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 
 use crate::interest::Interests;
-use crate::plane::{Plane, Undo};
+use crate::plane::{CompactEpoch, Plane, Undo};
 use crate::reader::unreadable;
 use crate::source::{Chunks, Cursor, Epoch};
 use crate::{ColumnId, Hour, Kind, Refusal, RunId};
@@ -19,11 +19,14 @@ pub struct Buffer {
     epoch_changed: bool,
     held: Option<Arc<Epoch>>,
     cursor: usize,
+    compact: Option<Arc<CompactEpoch>>,
+    compact_cursor: usize,
     decoder: Option<Box<dyn Cursor>>,
     decoder_valid: bool,
     decoding: bool,
     finished: bool,
     hour: Hour,
+    forward_streak: u8,
     used: u64,
     followed: Option<Follow>,
     undo: Undo,
@@ -35,7 +38,7 @@ fn refusal(error: std::io::Error) -> Refusal {
 
 impl Buffer {
     fn fresh(kind: Kind) -> Self {
-        Self { plane: Arc::new(Plane::new(kind)), epoch: None, epoch_last: Hour::MIN, epoch_changed: false, held: None, cursor: 0, decoder: None, decoder_valid: false, decoding: false, finished: false, hour: Hour::MIN, used: 0, followed: None, undo: Undo::new(kind) }
+        Self { plane: Arc::new(Plane::new(kind)), epoch: None, epoch_last: Hour::MIN, epoch_changed: false, held: None, cursor: 0, compact: None, compact_cursor: 0, decoder: None, decoder_valid: false, decoding: false, finished: false, hour: Hour::MIN, forward_streak: 0, used: 0, followed: None, undo: Undo::new(kind) }
     }
 
     fn constant(&self, first: Hour, hour: Hour) -> bool {
@@ -57,6 +60,8 @@ impl Buffer {
     fn cost(&self, epoch: Hour, hour: Hour) -> u64 {
         if self.epoch == Some(epoch) && (self.hour == hour || self.constant(epoch, hour)) {
             0
+        } else if self.epoch == Some(epoch) && self.compact.is_some() {
+            1 + u64::try_from((i64::from(hour) - i64::from(self.hour)).abs()).unwrap_or(u64::MAX - 1)
         } else if (self.epoch == Some(epoch) || self.meets(epoch)) && self.hour < hour {
             1 + u64::try_from(i64::from(hour) - i64::from(self.hour)).unwrap_or(u64::MAX - 1)
         } else if self.epoch == Some(epoch) && self.undo.valid && hour < self.hour {
@@ -66,15 +71,31 @@ impl Buffer {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "epoch bounds, optional decoded epoch, target hour, event and crossing flags, the reader's work counters and cursor opener are one buffer move")]
-    fn move_to(&mut self, first: Hour, last: Hour, epoch: Option<&Arc<Epoch>>, hour: Hour, events: bool, continued: bool, work: &Work, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>, bool) -> Result<Box<dyn Cursor>, Refusal>) -> Result<(), Refusal> {
+    #[expect(clippy::too_many_arguments, reason = "epoch bounds, optional decoded epoch, target hour, event and crossing flags, the reader's work counters, direct point-seek and cursor opener are one buffer move")]
+    fn move_to(
+        &mut self,
+        first: Hour,
+        last: Hour,
+        entry_keys: u32,
+        entry_changes: u32,
+        bundled: bool,
+        epoch: Option<&Arc<Epoch>>,
+        compact: Option<&Arc<CompactEpoch>>,
+        hour: Hour,
+        events: bool,
+        continued: bool,
+        work: &Work,
+        seek: impl FnOnce(&mut Plane) -> Result<bool, Refusal>,
+        open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>, bool) -> Result<Box<dyn Cursor>, Refusal>,
+    ) -> Result<(), Refusal> {
+        const FOLLOW_UNDO_CAP: usize = 64 * 1024;
         let constant = self.constant(first, hour);
         let meets = !constant && self.meets(first) && self.hour <= hour;
         let forward = self.epoch == Some(first) && self.hour <= hour;
         let (mut rebuilt, mut applied) = (false, None);
         let plane = Arc::get_mut(&mut self.plane).expect("a buffer is moved only while no answer holds it");
         let from = Some((self.hour, hour));
-        let keep_undo = self.followed.is_none();
+        let keep_undo = self.followed.is_none() || self.undo.held() <= FOLLOW_UNDO_CAP;
         if !keep_undo {
             self.undo.invalidate();
         }
@@ -91,7 +112,35 @@ impl Buffer {
             plane.track(from);
             plane.track_events(events.then_some((self.hour, hour)));
             Ok(())
-        } else if let (true, Some(decoder)) = (forward && self.decoding && self.decoder_valid, self.decoder.as_mut()) {
+        } else if let Some(ce) = compact.filter(|_| !events) {
+            let target = ce.through(hour);
+            if self.epoch == Some(first) && self.compact.as_ref().is_some_and(|held| Arc::ptr_eq(held, ce)) {
+                plane.track(from);
+                plane.track_events(None);
+                ce.step(plane, self.compact_cursor, target);
+                applied = Some(target.abs_diff(self.compact_cursor));
+            } else {
+                rebuilt = true;
+                plane.track(None);
+                plane.track_events(None);
+                ce.reset(plane, target);
+                applied = Some(target);
+            }
+            self.compact = Some(Arc::clone(ce));
+            self.compact_cursor = target;
+            self.held = None;
+            self.decoder = None;
+            self.decoder_valid = false;
+            self.decoding = false;
+            self.epoch_last = last;
+            self.epoch_changed = ce.has_changes();
+            self.finished = !ce.has_changes();
+            self.undo.invalidate();
+            Ok(())
+        } else if let (true, Some(decoder)) = (
+            forward && self.decoding && self.decoder_valid && (events || i64::from(hour) - i64::from(self.hour) <= 48 || entry_changes < 8_192),
+            self.decoder.as_mut(),
+        ) {
             plane.track(from);
             plane.track_events(events.then_some((self.hour, hour)));
             let undo = keep_undo.then_some(&mut self.undo);
@@ -112,7 +161,7 @@ impl Buffer {
                     plane.apply(&epoch.changes, 0..target);
                 }
                 applied = Some(target);
-            } else if forward && !self.decoding && self.cursor <= target {
+            } else if forward && !self.decoding && self.held.as_ref().is_some_and(|held| Arc::ptr_eq(held, epoch)) && self.cursor <= target {
                 plane.track(from);
                 plane.track_events(events.then_some((self.hour, hour)));
                 if self.cursor < target {
@@ -126,7 +175,7 @@ impl Buffer {
                     }
                 }
                 applied = Some(target - self.cursor);
-            } else if self.epoch == Some(first) && !self.decoding && target <= self.cursor && self.undo.valid && self.undo.len() == self.cursor {
+            } else if self.epoch == Some(first) && !self.decoding && self.held.as_ref().is_some_and(|held| Arc::ptr_eq(held, epoch)) && target <= self.cursor && self.undo.valid && self.undo.len() == self.cursor {
                 plane.track(from);
                 plane.track_events(None);
                 plane.revert(&mut self.undo, target);
@@ -145,6 +194,8 @@ impl Buffer {
                 applied = Some(target);
             }
             self.held = Some(Arc::clone(epoch));
+            self.compact = None;
+            self.compact_cursor = 0;
             self.decoder_valid = false;
             self.decoding = false;
             self.epoch_last = last;
@@ -162,7 +213,7 @@ impl Buffer {
             }
             applied = Some(undone);
             Ok(())
-        } else if meets && self.decoding && (self.decoder_valid || self.finished) {
+        } else if meets && self.decoding && (self.decoder_valid || self.finished) && (events || i64::from(hour) - i64::from(self.hour) <= 48) {
             if keep_undo {
                 self.undo.clear();
             }
@@ -194,20 +245,53 @@ impl Buffer {
             self.epoch_changed = false;
             self.epoch_last = last;
             self.held = None;
+            self.compact = None;
+            self.compact_cursor = 0;
             rebuilt = true;
-            let opened = match self.decoder.take() {
-                Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(refusal),
-                reuse => open(plane, reuse, false),
+            let step_hours = i64::from(hour) - i64::from(self.hour);
+            let sparse_cursor = !bundled
+                && entry_changes > 0
+                && entry_changes <= 8_192
+                && u64::from(entry_changes).saturating_mul(4) <= u64::from(entry_keys);
+            let sequential_forward = forward && self.hour < hour && self.forward_streak >= 2 && step_hours <= 48;
+            let direct = if !events && !sparse_cursor && !sequential_forward {
+                seek(plane)
+            } else {
+                Ok(false)
             };
-            opened.and_then(|held| {
-                self.decoding = true;
-                self.decoder_valid = true;
-                plane.track(Some((first, hour)));
-                plane.track_events(events.then_some((first, hour)));
-                let undo = keep_undo.then_some(&mut self.undo);
-                self.decoder.insert(held).advance(plane, undo, hour).map_err(refusal)
-            })
+            match direct {
+                Ok(true) => {
+                    self.undo.invalidate();
+                    self.decoding = false;
+                    self.decoder = None;
+                    self.decoder_valid = false;
+                    self.epoch_changed = entry_changes > 0;
+                    self.finished = entry_changes == 0;
+                    if entry_changes == 0 {
+                        plane.track(Some((first, last)));
+                    }
+                    Ok(())
+                }
+                Ok(false) => {
+                    let opened = match self.decoder.take() {
+                        Some(mut held) if held.first() == first => held.restart(plane).map(|()| held).map_err(refusal),
+                        reuse => open(plane, reuse, false),
+                    };
+                    opened.and_then(|held| {
+                        self.decoding = true;
+                        self.decoder_valid = true;
+                        plane.track(Some((first, hour)));
+                        plane.track_events(events.then_some((first, hour)));
+                        let undo = keep_undo.then_some(&mut self.undo);
+                        self.decoder.insert(held).advance(plane, undo, hour).map_err(refusal)
+                    })
+                }
+                Err(error) => Err(error),
+            }
         };
+        if self.followed.is_some() && self.undo.held() > FOLLOW_UNDO_CAP {
+            self.undo.invalidate();
+        }
         work.count(rebuilt, applied.unwrap_or_else(|| plane.touched()), plane);
         plane.compact_if_bloated();
         match moved {
@@ -221,6 +305,13 @@ impl Buffer {
                         self.finished = true;
                     }
                 }
+                self.forward_streak = if self.epoch == Some(first) && hour > self.hour && i64::from(hour) - i64::from(self.hour) <= 48 {
+                    self.forward_streak.saturating_add(1)
+                } else if self.epoch == Some(first) && hour == self.hour {
+                    self.forward_streak
+                } else {
+                    0
+                };
                 self.epoch = Some(first);
                 self.hour = hour;
                 Ok(())
@@ -230,10 +321,13 @@ impl Buffer {
                 self.epoch_last = Hour::MIN;
                 self.epoch_changed = false;
                 self.held = None;
+                self.compact = None;
+                self.compact_cursor = 0;
                 self.decoder = None;
                 self.decoder_valid = false;
                 self.decoding = false;
                 self.finished = false;
+                self.undo.invalidate();
                 Err(refusal)
             }
         }
@@ -310,8 +404,26 @@ impl Lane {
         follow.is_some() && self.buffers.iter().any(|buffer| buffer.free() && buffer.followed == follow && buffer.epoch.is_some_and(|held| held < first) && buffer.hour < first)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "the plane's kind, the epoch, its last hour and the hour it is moved to, whether its events are kept, the epoch that closes where it opens, which follower asks it, the reader's work counters and the decoder it may open")]
-    pub fn serve(&mut self, kind: Kind, first: Hour, last: Hour, epoch: Option<&Arc<Epoch>>, via: Option<&Arc<Epoch>>, via_cursor: Option<Hour>, hour: Hour, events: bool, follow: Option<Follow>, work: &Work, open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>, bool) -> Result<Box<dyn Cursor>, Refusal>) -> Result<Arc<Plane>, Refusal> {
+    #[expect(clippy::too_many_arguments, reason = "the plane's kind, the epoch, its last hour, change count and target hour, whether its events are kept, the epoch that closes where it opens, which follower asks it, the reader's work counters, direct seek and decoder opener")]
+    pub fn serve(
+        &mut self,
+        kind: Kind,
+        first: Hour,
+        last: Hour,
+        entry_keys: u32,
+        entry_changes: u32,
+        bundled: bool,
+        epoch: Option<&Arc<Epoch>>,
+        compact: Option<&Arc<CompactEpoch>>,
+        via: Option<&Arc<Epoch>>,
+        via_cursor: Option<Hour>,
+        hour: Hour,
+        events: bool,
+        follow: Option<Follow>,
+        work: &Work,
+        seek: impl FnOnce(&mut Plane) -> Result<bool, Refusal>,
+        open: impl FnOnce(&mut Plane, Option<Box<dyn Cursor>>, bool) -> Result<Box<dyn Cursor>, Refusal>,
+    ) -> Result<Arc<Plane>, Refusal> {
         let moves = self.moves;
         if let Some(follow) = follow
             && self.followed[follow.at()] != moves
@@ -344,13 +456,13 @@ impl Lane {
         buffer.used = moves;
         buffer.followed = follow.or(buffer.followed);
         let (crossed, continued) = if let Some(via) = via.filter(|via| buffer.epoch == Some(via.first) && buffer.hour < first && via.last == first) {
-            (buffer.move_to(via.first, via.last, Some(via), first, events, false, work, |_, _, _| Err(Refusal::Late)), true)
+            (buffer.move_to(via.first, via.last, via.snapshot.len() as u32, via.changes.len() as u32, false, Some(via), None, first, events, false, work, |_| Ok(false), |_, _, _| Err(Refusal::Late)), true)
         } else if let Some(via_first) = via_cursor.filter(|&via_first| buffer.epoch == Some(via_first) && buffer.hour < first && buffer.decoding && (buffer.decoder_valid || buffer.finished)) {
-            (buffer.move_to(via_first, first, None, first, events, false, work, |_, _, _| Err(Refusal::Late)), true)
+            (buffer.move_to(via_first, first, 0, 1, false, None, None, first, events, false, work, |_| Ok(false), |_, _, _| Err(Refusal::Late)), true)
         } else {
             (Ok(()), false)
         };
-        let moved = crossed.and_then(|()| buffer.move_to(first, last, epoch, hour, events, continued, work, open));
+        let moved = crossed.and_then(|()| buffer.move_to(first, last, entry_keys, entry_changes, bundled, epoch, compact, hour, events, continued, work, seek, open));
         self.direction = match self.last.map(|last| hour.cmp(&last)) {
             Some(std::cmp::Ordering::Greater) => 1,
             Some(std::cmp::Ordering::Less) => -1,
@@ -358,6 +470,174 @@ impl Lane {
         };
         self.last = Some(hour);
         moved.map(|()| Arc::clone(&buffer.plane))
+    }
+
+    pub fn can_bundle_seek(&self, first: Hour, entry_changes: u32, hour: Hour, follow: Option<Follow>) -> bool {
+        if entry_changes == 0 {
+            return false;
+        }
+        let moves = self.moves;
+        let followed_reset = follow.is_some_and(|f| self.followed[f.at()] != moves);
+        let best = self
+            .buffers
+            .iter()
+            .filter(|buffer| {
+                buffer.used != moves
+                    && buffer.free()
+                    && (buffer.followed.is_none() || buffer.followed == follow || (followed_reset && buffer.followed == follow))
+            })
+            .min_by_key(|buffer| (buffer.cost(first, hour), buffer.used));
+        let Some(buffer) = best else {
+            return true;
+        };
+        if buffer.constant(first, hour) {
+            return false;
+        }
+        if buffer.epoch == Some(first) && (buffer.hour == hour || buffer.compact.is_some()) {
+            return false;
+        }
+        let step_hours = i64::from(hour) - i64::from(buffer.hour);
+        let forward = buffer.epoch == Some(first) && buffer.hour <= hour;
+        if forward && buffer.decoding && (buffer.finished || (buffer.decoder_valid && buffer.decoder.is_some() && step_hours <= 48)) {
+            return false;
+        }
+        if buffer.epoch == Some(first) && buffer.decoding && hour < buffer.hour && buffer.undo.valid {
+            return false;
+        }
+        if buffer.meets(first) && buffer.hour <= hour && buffer.decoding && (buffer.decoder_valid || buffer.finished) && step_hours <= 48 {
+            return false;
+        }
+        let sequential_forward = forward && buffer.hour < hour && buffer.forward_streak >= 2 && step_hours <= 48;
+        !sequential_forward
+    }
+
+    pub fn begin_bundle_seek(&mut self, kind: Kind, first: Hour, hour: Hour, follow: Option<Follow>) -> usize {
+        let moves = self.moves;
+        if let Some(follow) = follow
+            && self.followed[follow.at()] != moves
+        {
+            self.followed[follow.at()] = moves;
+            for buffer in self.buffers.iter_mut().filter(|buffer| buffer.followed == Some(follow)) {
+                buffer.followed = None;
+            }
+        }
+        let best = self
+            .buffers
+            .iter()
+            .enumerate()
+            .filter(|(_, buffer)| buffer.used != moves && buffer.free() && (buffer.followed.is_none() || buffer.followed == follow))
+            .min_by_key(|(_, buffer)| (buffer.cost(first, hour), buffer.used))
+            .map(|(at, _)| at);
+        let at = match best {
+            Some(at) => at,
+            None => {
+                self.buffers.push(Buffer::fresh(kind));
+                self.buffers.len() - 1
+            }
+        };
+        let buffer = &mut self.buffers[at];
+        buffer.used = moves;
+        buffer.followed = follow.or(buffer.followed);
+        at
+    }
+
+    pub fn bundle_plane_mut(&mut self, idx: usize) -> &mut Plane {
+        Arc::get_mut(&mut self.buffers[idx].plane).expect("a buffer is moved only while no answer holds it")
+    }
+
+    pub fn cancel_bundle_seek(&mut self, idx: usize) {
+        self.buffers[idx].used = 0;
+    }
+
+    pub fn finish_bundle_seek(&mut self, idx: usize, first: Hour, last: Hour, entry_changes: u32, hour: Hour, work: &Work) {
+        let buffer = &mut self.buffers[idx];
+        buffer.finished = entry_changes == 0;
+        buffer.decoder = None;
+        buffer.decoder_valid = false;
+        buffer.decoding = false;
+        buffer.epoch_changed = entry_changes > 0;
+        buffer.epoch_last = last;
+        buffer.held = None;
+        buffer.compact = None;
+        buffer.compact_cursor = 0;
+        buffer.undo.invalidate();
+        let plane = Arc::get_mut(&mut buffer.plane).expect("a buffer is moved only while no answer holds it");
+        plane.track(None);
+        plane.track_events(None);
+        if entry_changes == 0 {
+            plane.track(Some((first, last)));
+        }
+        work.count(true, plane.touched(), plane);
+        plane.compact_if_bloated();
+        buffer.forward_streak = if buffer.epoch == Some(first) && hour > buffer.hour && i64::from(hour) - i64::from(buffer.hour) <= 48 {
+            buffer.forward_streak.saturating_add(1)
+        } else if buffer.epoch == Some(first) && hour == buffer.hour {
+            buffer.forward_streak
+        } else {
+            0
+        };
+        buffer.epoch = Some(first);
+        buffer.hour = hour;
+        self.direction = match self.last.map(|last| hour.cmp(&last)) {
+            Some(std::cmp::Ordering::Greater) => 1,
+            Some(std::cmp::Ordering::Less) => -1,
+            _ => self.direction,
+        };
+        self.last = Some(hour);
+        self.served.clear();
+        self.served.push(Ok(Arc::clone(&buffer.plane)));
+    }
+
+    pub fn finish_bundle_compact(&mut self, idx: usize, ce: Arc<CompactEpoch>, first: Hour, last: Hour, hour: Hour, work: &Work) {
+        let target = ce.through(hour);
+        let buffer = &mut self.buffers[idx];
+        let plane = Arc::get_mut(&mut buffer.plane).expect("a buffer is moved only while no answer holds it");
+        plane.track(None);
+        plane.track_events(None);
+        ce.reset(plane, target);
+        buffer.compact = Some(Arc::clone(&ce));
+        buffer.compact_cursor = target;
+        buffer.finished = !ce.has_changes();
+        buffer.decoder = None;
+        buffer.decoder_valid = false;
+        buffer.decoding = false;
+        buffer.epoch_changed = ce.has_changes();
+        buffer.epoch_last = last;
+        buffer.held = None;
+        buffer.undo.invalidate();
+        work.count(true, target, plane);
+        plane.compact_if_bloated();
+        buffer.forward_streak = 0;
+        buffer.epoch = Some(first);
+        buffer.hour = hour;
+        self.direction = match self.last.map(|last| hour.cmp(&last)) {
+            Some(std::cmp::Ordering::Greater) => 1,
+            Some(std::cmp::Ordering::Less) => -1,
+            _ => self.direction,
+        };
+        self.last = Some(hour);
+        self.served.clear();
+        self.served.push(Ok(Arc::clone(&buffer.plane)));
+    }
+
+    pub fn fail_bundle_seek(&mut self, idx: usize, refusal: Refusal) {
+        let buffer = &mut self.buffers[idx];
+        buffer.epoch = None;
+        buffer.epoch_last = Hour::MIN;
+        buffer.epoch_changed = false;
+        buffer.held = None;
+        buffer.compact = None;
+        buffer.compact_cursor = 0;
+        buffer.decoder = None;
+        buffer.decoder_valid = false;
+        buffer.decoding = false;
+        buffer.finished = false;
+        buffer.undo.invalidate();
+        let plane = Arc::get_mut(&mut buffer.plane).expect("a buffer is moved only while no answer holds it");
+        plane.track(None);
+        plane.track_events(None);
+        self.served.clear();
+        self.served.push(Err(refusal));
     }
 
     fn keep(&mut self, keep: fn(Option<Follow>) -> bool) {
@@ -402,6 +682,8 @@ impl Lane {
         for buffer in &mut self.buffers {
             buffer.decoder = None;
             buffer.decoder_valid = false;
+            buffer.compact = None;
+            buffer.compact_cursor = 0;
         }
         self.decoders = 0;
     }

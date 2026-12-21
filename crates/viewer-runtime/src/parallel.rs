@@ -112,6 +112,23 @@ where
         .for_each(|item| job_priority::with_context(context, || work(item)));
 }
 
+pub fn join<A, B, RA, RB>(a: A, b: B) -> (RA, RB)
+where
+    A: FnOnce() -> RA + Send,
+    B: FnOnce() -> RB + Send,
+    RA: Send,
+    RB: Send,
+{
+    if usable_processors() <= 1 {
+        return (a(), b());
+    }
+    let context = job_priority::context();
+    rayon::join(
+        move || job_priority::with_context(context, a),
+        move || job_priority::with_context(context, b),
+    )
+}
+
 pub fn usable_processors() -> usize {
     job_priority::usable_processors()
 }
