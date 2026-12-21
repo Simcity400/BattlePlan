@@ -20,6 +20,9 @@ pub struct ClockRow {
     pub navy_id: Option<i32>,
     pub land_combat_id: Option<i32>,
     pub multiplayer_random_count: Option<i32>,
+    /// Last output publication still current at this hour, certified by the event logs.
+    pub production_sample: Recorded<Option<i32>>,
+    pub construction_sample: Recorded<Option<i32>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -169,7 +172,7 @@ pub struct StateRowAt141 {
     pub infrastructure: Recorded<Option<StateInfrastructure>>,
 }
 
-row_codec!(ClockRow, 0, |_row| 0, |_key| {  }, {0 => hour: I32, 1 => play_time: U64, 2 => play_session_started_at: I64, 3 => seed: I32, 4 => speed: I32, 5 => debug_current_ref_id: OptionalU32, 6 => unit: OptionalI32, 7 => order_index: OptionalI32, 8 => front_index: OptionalI32, 9 => theatre_index: OptionalI32, 10 => theater_group_index: OptionalI32, 11 => military_deployment_line_index: OptionalI32, 12 => military_deployment_conveyor_index: OptionalI32, 13 => equipment_variant_index: OptionalI32, 14 => country_leader_index: OptionalI32, 15 => navy_id: OptionalI32, 16 => land_combat_id: OptionalI32, 17 => multiplayer_random_count: OptionalI32}, |_row| Ok(()));
+row_codec!(ClockRow, 0, |_row| 0, |_key| {  }, {0 => hour: I32, 1 => play_time: U64, 2 => play_session_started_at: I64, 3 => seed: I32, 4 => speed: I32, 5 => debug_current_ref_id: OptionalU32, 6 => unit: OptionalI32, 7 => order_index: OptionalI32, 8 => front_index: OptionalI32, 9 => theatre_index: OptionalI32, 10 => theater_group_index: OptionalI32, 11 => military_deployment_line_index: OptionalI32, 12 => military_deployment_conveyor_index: OptionalI32, 13 => equipment_variant_index: OptionalI32, 14 => country_leader_index: OptionalI32, 15 => navy_id: OptionalI32, 16 => land_combat_id: OptionalI32, 17 => multiplayer_random_count: OptionalI32, 18 => production_sample: OptionalI32, 19 => construction_sample: OptionalI32}, |_row| Ok(()));
 
 row_codec!(CampaignRow, 0, |_row| 0, |_key| {  }, {0 => id: Bytes, 1 => start: OptionalI32}, |_row| Ok(()));
 

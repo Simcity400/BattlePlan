@@ -1254,7 +1254,7 @@ fn restored<T: Document>(path: &Path) -> Restored<T> {
 }
 
 fn zoom(app: &App) -> f32 {
-    f32::from(app.interface_scale()) / 100.0
+    app_state::settings::interface_zoom(app.interface_scale())
 }
 
 

@@ -146,6 +146,10 @@ impl Totals {
         tables[TableId::ConstructionLineOutput.index()] = TableInput::Sampled(published);
     }
 
+    pub fn current_sample(&self) -> Option<i32> {
+        self.shared.current_sample()
+    }
+
     pub fn receipt(&self, output: &TableInput) -> Receipt {
         self.shared.receipt(output)
     }
@@ -186,6 +190,9 @@ impl Totals {
             State::Observing { since_hour, .. } => *since_hour,
             State::Withheld(reason) => return unavailable(reason),
         };
+        if !self.shared.complete {
+            return unavailable("construction output before this hour's sample is still in the log");
+        }
         let buildings = census(
             buildings,
             |table| match table {
@@ -202,8 +209,9 @@ impl Totals {
             },
             "RailwayConstruction is incomplete at this hour",
         );
-        let (buildings, railways) = match (buildings, railways) {
-            (Census::Rows(buildings), Census::Rows(railways)) => (buildings, railways),
+        let queues = match (buildings, railways) {
+            (Census::Rows(buildings), Census::Rows(railways)) => Some((buildings, railways)),
+            (Census::Skipped, Census::Skipped) if self.shared.needs_publication() => None,
             (Census::Skipped, Census::Skipped) => {
                 return unavailable(replay_data::cadence::SKIPPED_REASON);
             }
@@ -212,13 +220,8 @@ impl Totals {
             }
             _ => return unavailable("the construction queues were not read together"),
         };
-        if !self.shared.complete {
-            return unavailable(
-                "construction output before this hour's sample is still in the log",
-            );
-        }
         TableView::Complete(TableRows::ConstructionLineOutput(owned_vec(
-            self.rows(hour, since_hour, buildings, railways),
+            self.rows(hour, since_hour, queues),
         )))
     }
 
@@ -226,9 +229,9 @@ impl Totals {
         &mut self,
         hour: i32,
         since_hour: i32,
-        buildings: &[BuildingConstructionRow],
-        railways: &[RailwayConstructionRow],
+        queues: Option<(&[BuildingConstructionRow], &[RailwayConstructionRow])>,
     ) -> io::Result<Vec<ConstructionLineOutputRow>> {
+        let (buildings, railways) = queues.unwrap_or_default();
         let mut live: OutputMap<bool> = OutputMap::default();
         reserve_map(
             &mut live,
@@ -280,11 +283,9 @@ impl Totals {
                 });
         }
         let mut rows = collect_vec(self.shared.lines.iter_mut().map(|(&handle, line)| {
-            line.ended = if live.contains_key(&handle) {
-                None
-            } else {
-                line.ended.or(Some(publication))
-            };
+            if queues.is_some() {
+                line.ended = if live.contains_key(&handle) { None } else { line.ended.or(Some(publication)) };
+            }
             let observed_since_creation = baseline.observed_since_creation(handle, line.first_hour);
             ConstructionLineOutputRow {
                 line: handle,
@@ -301,7 +302,8 @@ impl Totals {
                 observed_since_creation,
                 linked: line.linked,
                 ended: line.ended.is_some(),
-                completion: Recorded::Value(line.completion),
+                // A completion belongs to the final row, once the queue confirms removal.
+                completion: Recorded::Value(line.completion.filter(|_| line.ended.is_some())),
                 count_reset: Recorded::Value(line.count_reset),
                 country: Recorded::Value(line.identity.map(|identity| identity.country)),
                 building_type: Recorded::Value(
@@ -344,7 +346,7 @@ impl Totals {
             }
         }))?;
         rows.sort_unstable_by_key(|row| row.line);
-        self.shared.published(publication);
+        self.shared.published(publication, hour);
         Ok(rows)
     }
 }
@@ -578,7 +580,7 @@ mod tests {
         entry.identity.as_mut().unwrap().route_first = Some(120001);
         entry.identity.as_mut().unwrap().route_last = Some(120099);
         add(&mut totals.shared.lines, &entry, 100).unwrap();
-        let row = totals.rows(124, 100, &[], &[]).unwrap().remove(0);
+        let row = totals.rows(124, 100, Some((&[], &[]))).unwrap().remove(0);
         assert_eq!(row.route_first, Recorded::Value(Some(120001)));
         assert_eq!(row.route_last, Recorded::Value(Some(120099)));
         assert_eq!(row.building_type, Recorded::Value(None));
@@ -615,7 +617,10 @@ mod tests {
         );
         let mut totals = Totals::default();
         totals.shared.lines = lines;
-        let rows = totals.rows(124, 100, &[], &[]).unwrap();
+        let pending = totals.rows(120, 100, None).unwrap();
+        assert!(!pending[0].ended);
+        assert_eq!(pending[0].completion, Recorded::Value(None));
+        let rows = totals.rows(124, 100, Some((&[], &[]))).unwrap();
         assert_eq!(rows[0].completion, Recorded::Value(Some(outcome)));
         assert!(rows[0].ended);
         assert_eq!(rows[0].construction_raw, 35);
@@ -653,7 +658,7 @@ mod tests {
         }
         let mut totals = Totals::default();
         totals.shared.lines = lines;
-        let rows = totals.rows(124, 100, &[], &[]).unwrap();
+        let rows = totals.rows(124, 100, Some((&[], &[]))).unwrap();
         assert!(rows.iter().all(|row| row.linked
             && row.ended
             && row.completion == Recorded::Value(Some(outcome))));
@@ -671,7 +676,7 @@ mod tests {
         assert!(add(&mut unknown, &Entry { railway: true, ..counted(RAIL, 1) }, 124).is_err());
         let mut totals = Totals::default();
         totals.shared.lines = unknown;
-        let rows = totals.rows(124, 100, &[], &[]).unwrap();
+        let rows = totals.rows(124, 100, Some((&[], &[]))).unwrap();
         assert_eq!(built(&rows[0]), (Recorded::Value(None), Recorded::Value(None)));
         assert_eq!(built(&rows[1]), (Recorded::Value(None), Recorded::Value(None)));
         let mut after_spend = Totals::default();
@@ -686,7 +691,7 @@ mod tests {
             124,
         )
         .unwrap();
-        let row = after_spend.rows(124, 120, &[], &[]).unwrap().remove(0);
+        let row = after_spend.rows(124, 120, Some((&[], &[]))).unwrap().remove(0);
         assert!(row.linked && !row.exact && row.completion == Recorded::Value(Some(outcome)));
     }
 
@@ -938,9 +943,10 @@ mod tests {
             &[entry(LINE_A, 5)],
         );
         assert!(matches!(
-            published(&mut totals, 24, &waiting, census_of(&[LINE_A], &[])),
+            published(&mut totals, 2, &waiting, skipped()),
             TableView::Unavailable { reason } if reason.contains("still in the log")
         ));
+        assert_eq!(totals.current_sample(), None);
         let view = published(
             &mut totals,
             48,

@@ -246,15 +246,25 @@ fn campaign_clock_and_changes_follow_the_selected_history_across_a_reload() {
 #[test]
 fn reloaded_totals_need_evidence_for_each_measurement() {
     use replay_data::rows::{
-        AirLossEventRow, AirNavalPatrolHistoryRow, ClockRow, CountryLinkRow, NavalCombatDetailsRow, NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow,
-        ProductionLineOutputRow, Recorded, ResourceExchangeRow, RocketProductionOutputRow, ShipRow, TableId, TableRows, VariantDefinitionRow,
+        AirLossEventRow, AirNavalPatrolHistoryRow, CampaignRow, ClockRow, ConstructionLineOutputRow, CountryLinkRow,
+        EQUIPMENT_DESTRUCTION_PARTIAL_REASON, EquipmentDestructionCause, EquipmentDestructionCoverage, EquipmentDestructionRow,
+        NavalCombatDetailsRow, NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, ProductionLineOutputRow, Recorded,
+        ResourceExchangeRow, RocketProductionOutputRow, ShipRow, SunkConvoyRow, TableId, TableRows, VariantDefinitionRow,
     };
     use replay_frame::frame::TableView;
 
     let _guard = common::recording_readers();
     let root = state_only("reload-totals");
-    for (matched, carried, extra_ic) in [(true, false, 0), (false, false, 0), (true, true, 0), (true, false, 1)] {
-        let path = root.path.join(format!("rewind-{matched}-{carried}-{extra_ic}.battleplan"));
+    for (matched, carried, extra_ic, sample) in [
+        (true, false, 0, None),
+        (false, false, 0, None),
+        (true, true, 0, None),
+        (true, false, 1, None),
+        (true, true, 0, Some(8)),
+        (true, true, 0, Some(9)),
+        (true, true, 1, Some(8)),
+    ] {
+        let path = root.path.join(format!("rewind-{matched}-{carried}-{extra_ic}-{sample:?}.battleplan"));
         dashboard_base::test_fixtures::fixture_loads_with(&path, b"rewind-totals", &[(0..13, 0), (10..15, 1)], &|hour, frame| {
             let child = frame.complete::<replay_data::rows::tables::CountryFactories>().unwrap()[0].military_total_raw == 600_000;
             let mut countries = frame.complete::<replay_data::rows::tables::Countries>().unwrap().to_vec();
@@ -263,7 +273,11 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             }
             let mut put = |id: TableId, rows| frame.tables[id.index()] = TableView::Complete(rows).into();
             put(TableId::Countries, TableRows::Countries(countries));
-            put(TableId::Clock, TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]));
+            let production_sample = sample.map(|read| if child { hour } else { hour.min(read) });
+            let construction_sample = if child || hour <= 8 { Some(hour) } else { sample.map(|_| 8) };
+            put(TableId::Clock, TableRows::Clock(vec![ClockRow {
+                hour, unit: Some(hour), production_sample: production_sample.into(), construction_sample: construction_sample.into(), ..Default::default()
+            }]));
             let mut history = AirNavalPatrolHistoryRow { country: 701, region: 3, index: 2, ..Default::default() };
             let losses = if hour >= 10 && (!child || matched) { 200_000 } else { 0 };
             history.set_channels(&std::array::from_fn(|channel| if matches!(channel, 3 | 6) { losses } else { 0 }));
@@ -273,6 +287,35 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
                 amount_raw: 200_000, opponent: Some(801), ..Default::default()
             };
             put(TableId::AirLossEvents, TableRows::AirLossEvents((hour == 10 && !child).then_some(loss).into_iter().collect()));
+            put(TableId::BuildingBombingDamage, TableRows::BuildingBombingDamage(vec![]));
+            put(TableId::SunkShips, TableRows::SunkShips(vec![Default::default()]));
+            // A retained count is the baseline on load, not a second sinking.
+            let retained = if child && !matched { 1 } else { 2 };
+            let convoys = SunkConvoyRow {
+                owner_country: 801, killer_country: 701,
+                convoys: retained + if child && hour >= 11 { 3 } else { 0 },
+                ..Default::default()
+            };
+            put(TableId::SunkConvoys, TableRows::SunkConvoys((hour >= 7).then_some(convoys).into_iter().collect()));
+            put(TableId::Provinces, TableRows::Provinces(vec![]));
+            put(TableId::LendLeaseEquipment, TableRows::LendLeaseEquipment(vec![]));
+            put(TableId::CombatLogEquipment, TableRows::CombatLogEquipment(vec![]));
+            put(TableId::Campaign, TableRows::Campaign(vec![CampaignRow { id: b"rewind-totals".to_vec(), start: Some(0).into() }]));
+            let destruction = if hour == 0 || child && hour == 10 {
+                vec![EquipmentDestructionRow {
+                    coverage: EquipmentDestructionCoverage::PartialInterval.into(),
+                    unavailable_reason: EQUIPMENT_DESTRUCTION_PARTIAL_REASON.to_owned().into(),
+                    ..Default::default()
+                }]
+            } else if hour == 7 || child && hour == 11 {
+                vec![EquipmentDestructionRow {
+                    country: if child { 701 } else { 700 }, cause: EquipmentDestructionCause::Attrition,
+                    variant: (4 << 32) | 0x46, amount_raw: 100_000, ..Default::default()
+                }]
+            } else {
+                Vec::new()
+            };
+            put(TableId::EquipmentDestruction, TableRows::EquipmentDestruction(destruction));
 
             let links = [(700, 7), (701, 7), (801, 8)].map(|(id, canonical_slot)| CountryLinkRow { id, canonical_slot });
             put(TableId::CountryLinks, TableRows::CountryLinks(links.to_vec()));
@@ -293,6 +336,12 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             put(TableId::ProductionLineOutput, TableRows::ProductionLineOutput(vec![line]));
             let rockets = RocketProductionOutputRow { since_hour, exact: true, units_exact: true, ..Default::default() };
             put(TableId::RocketProductionOutput, TableRows::RocketProductionOutput(vec![rockets]));
+            let construction = ConstructionLineOutputRow {
+                line: 2, country: Some(if child { 701 } else { 700 }).into(), building_type: Some(10).into(), target_state: Some(1).into(),
+                since_hour, exact: true, construction_raw: if child { i64::from(hour >= 11) * 100_000 } else { i64::from(hour >= 8) * 500_000 },
+                ..Default::default()
+            };
+            put(TableId::ConstructionLineOutput, TableRows::ConstructionLineOutput(vec![construction]));
 
             let live = (9..=10).contains(&hour);
             let combat = NavalCombatRow { id: 77, province: 42, ..Default::default() };
@@ -324,8 +373,16 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
                 frame.metrics.table_ns[TableId::ProductionLineOutput.index()] = 1;
                 frame.metrics.table_ns[TableId::RocketProductionOutput.index()] = 1;
             }
+            if child || hour <= 8 {
+                frame.metrics.table_ns[TableId::ConstructionLineOutput.index()] = 1;
+            }
+            for table in [TableId::SunkShips, TableId::SunkConvoys, TableId::LendLeaseEquipment, TableId::EquipmentDestruction] {
+                frame.metrics.table_ns[table.index()] = 1;
+            }
             if child && hour == 10 {
                 frame.tables[TableId::AirLossEvents.index()] = TableView::Unavailable { reason: "event ledger first/branch/recovery interval is partial".into() }.into();
+                let reason = if matched { "event ledger first/branch/recovery interval is partial" } else { "event ledger lost interval" };
+                frame.tables[TableId::BuildingBombingDamage.index()] = TableView::Unavailable { reason: reason.into() }.into();
             }
         });
         let read = |dataset: &str, extra: &[&str]| {
@@ -339,6 +396,20 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
             assert_eq!(row[5], 2, "{air}");
         } else {
             assert_eq!(row[5]["atLeast"], 0, "{air}");
+        }
+        let bombing = read("air.bombing-totals", &["--hour", "14"]);
+        let country = bombing["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "ZZA#7").unwrap();
+        if matched {
+            assert_eq!(country[5], 0, "{bombing}");
+        } else {
+            assert_eq!(country[5]["atLeast"], 0, "{bombing}");
+        }
+        let sunk = read("naval.losses", &["--hour", "14"]);
+        let victim = sunk["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "ZZB#8").unwrap();
+        if matched {
+            assert_eq!(victim[5], 5, "{sunk}");
+        } else {
+            assert_eq!(victim[5]["atLeast"], 5, "{sunk}");
         }
         let naval = read("naval.battles-log", &["--from", "0", "--to", "14"]);
         assert_eq!(naval["count"], 1, "{naval}");
@@ -357,7 +428,18 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
         let produced = read("production.produced", &["--hour", "14", "--param", "count=units", "--param", "measure=total"]);
         let rows = produced["readings"][0]["rows"].as_array().unwrap();
         let total = rows.iter().find(|r| r[5] == 7 && r[6] == u32::MAX).unwrap();
-        let verified_production = matched && !carried && extra_ic == 0;
+        let verified_production = matched && (!carried || sample == Some(8)) && extra_ic == 0;
+        let losses = read("production.losses", &["--from", "10", "--to", "14"]);
+        for (hour, expected) in [(10, 1), (11, 2), (14, 2)] {
+            let reading = losses["readings"].as_array().unwrap().iter().find(|r| r["hour"] == hour).unwrap();
+            let rows = reading["rows"].as_array().unwrap();
+            let country = rows.iter().find(|r| r[0] == "ZZA#7").unwrap();
+            if verified_production {
+                assert_eq!(country[7], expected, "{reading}");
+            } else {
+                assert_eq!(country[7]["atLeast"], expected, "{reading}");
+            }
+        }
         if verified_production {
             assert_eq!(total[4], 10, "{produced}");
         } else {
@@ -373,6 +455,13 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
                 assert_eq!(row[7]["atLeast"], 10, "{spending}");
             }
         }
+        let construction = read("production.construction", &["--hour", "14"]);
+        let owner = construction["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "ZZA#7").unwrap_or_else(|| panic!("{construction}"));
+        if sample.is_some() {
+            assert_eq!(owner[7], 6, "{construction}");
+        } else {
+            assert_eq!(owner[7]["atLeast"], 6, "{construction}");
+        }
         let score = read("wars.scoreboard", &["--hour", "14"]);
         let country = score["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "ZZA#7").unwrap();
         if verified_production {
@@ -384,6 +473,66 @@ fn reloaded_totals_need_evidence_for_each_measurement() {
         let model = models["readings"][0]["rows"].as_array().unwrap().iter().find(|r| r[0] == "M/ZZA#7/d:4").unwrap();
         let entries = game_model::production_detail::decode_design_rows(model[11].as_str().unwrap()).unwrap();
         assert_eq!(entries.iter().map(|entry| entry.units).sum::<i64>(), 10);
+    }
+}
+
+#[test]
+fn power_spending_checks_the_saved_hour_and_the_pause_independently() {
+    use replay_data::rows::{
+        ClockRow, CountryPowerChangeRow, PoliticsCaptureCoverageRow as Coverage, PowerCause, PowerCurrency, PowerOperation,
+        PowerSite, TableId, TableRows, tables,
+    };
+    use replay_frame::frame::TableView;
+
+    let _guard = common::recording_readers();
+    let root = state_only("reload-power");
+    for (end, balance, epoch, log_complete, exact) in [
+        (11, 100, 2, true, true),  // Rehost at the last hour.
+        (13, 100, 2, true, true),  // Rewind to an earlier save.
+        (13, 80, 2, true, false),  // The saved balance disagrees.
+        (13, 100, 3, true, false), // An extra reset broke continuity.
+        (13, 100, 2, false, false),
+    ] {
+        let path = root.path.join(format!("power-{end}-{balance}-{epoch}-{log_complete}.battleplan"));
+        dashboard_base::test_fixtures::fixture_loads_with(&path, b"rewind-power", &[(0..end, 0), (10..15, 1)], &|hour, frame| {
+            let child = frame.complete::<tables::CountryFactories>().unwrap()[0].military_total_raw == 600_000;
+            let first = hour == if child { 10 } else { 0 };
+            let mut countries = frame.complete::<tables::Countries>().unwrap().to_vec();
+            // Spend 5 before the save and 3 after reloading.
+            let (start, payment, cost) = if child { (balance, 11, 3) } else { (105, 7, 5) };
+            let paid = if hour >= payment { cost } else { 0 };
+            countries[0].political_power_raw = Some((start - paid) * 100_000);
+            countries[1].political_power_raw = Some(0);
+            let change = CountryPowerChangeRow {
+                country: 701, instance: 1, sequence: 1, epoch: if child { epoch } else { 1 }, hour,
+                currency: PowerCurrency::Political, operation: PowerOperation::Add, cause: PowerCause::Decision,
+                site: PowerSite::AddPoliticalPower, balance_before_raw: start * 100_000,
+                requested_delta_raw: Some(-cost * 100_000), realized_delta_raw: (-cost * 100_000).into(),
+                ..Default::default()
+            };
+            let coverage = countries.iter().map(|row| Coverage {
+                country: row.id, instance: 1, epoch: if child { epoch } else { 1 },
+                since_hour: if first { hour } else { hour - 1 }, through_hour: hour,
+                streams: if first { 0 } else { Coverage::ALL_STREAMS },
+            }).collect();
+            let mut put = |id: TableId, rows| frame.tables[id.index()] = TableView::Complete(rows).into();
+            put(TableId::Countries, TableRows::Countries(countries));
+            put(TableId::Clock, TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]));
+            put(TableId::PoliticsCaptureCoverage, TableRows::PoliticsCaptureCoverage(coverage));
+            put(TableId::CountryPowerChanges, TableRows::CountryPowerChanges((hour == payment).then_some(change).into_iter().collect()));
+            put(TableId::CountryPowerDaily, TableRows::CountryPowerDaily(vec![]));
+            put(TableId::CountryPowerDailyCosts, TableRows::CountryPowerDailyCosts(vec![]));
+            if child && first && !log_complete {
+                frame.tables[TableId::CountryPowerChanges.index()] = TableView::Unavailable { reason: "politics observation restarted".into() }.into();
+            }
+        });
+        let power = ok(&root, &["data", "read", path.to_str().unwrap(), "politics.power-spending", "--branch", "1", "--hour", "14"]);
+        let spent = &power["readings"][0]["rows"][0][7];
+        if exact {
+            assert_eq!(spent, 8, "{power}");
+        } else {
+            assert_eq!(spent["atLeast"], 8, "{power}");
+        }
     }
 }
 
@@ -805,7 +954,7 @@ fn scaled_dashboard_targets_and_crops_match_the_visible_widget() {
     let cell = app_state::layout::Cell { x: app_state::layout::Share::ZERO, y: 0, w: app_state::layout::Share::new(1, 2), h: 10 };
     pages.pages[0].layouts[0].placements = vec![catalogue.placement(&factions, app_state::layout::PlacementId(1), Some(cell)).unwrap()];
     std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(pages)).unwrap()).unwrap();
-    for (scale, zoom, size, pixels_per_point) in [("1.5", 100, "1920x1080", 1.5), ("2", 125, "3200x1800", 2.5)] {
+    for (scale, zoom, size, pixels_per_point) in [("1.25", 100, "1440x810", 1.125), ("2", 125, "2880x1620", 2.25)] {
         let mut settings = app_state::settings::Settings::default();
         settings.map.interface_scale = zoom;
         std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();

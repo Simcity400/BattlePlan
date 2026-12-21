@@ -12,7 +12,7 @@ use widget_models::breakdown::{BreakdownModel, Form, Who, child_key};
 use widget_data::model::{Cell, RowKey, Table, Valid};
 use widget_data::{Bound, Fixed, Format, NumberFormat, TextValue, Value};
 
-use crate::losses::{IC, LOSSES, SOURCE};
+use crate::losses::{IC, LOSSES, SOURCE, UNREAD_COMBAT_LOG, UNREAD_DESTRUCTION};
 use crate::produced_view::{self, COUNT};
 use crate::spending_views::{CATEGORY_NOT_RECORDED, Cat, categories_of, category_of};
 
@@ -113,7 +113,14 @@ fn project(look: Look, scope: Option<EquipmentDomain>, form: Form, options: &Opt
         let Some(rest) = r.key.as_str().strip_prefix(&prefix) else { continue };
         let Some(value) = value_col.and_then(|c| t.cell(i, c).value()) else { continue };
         let Some(units) = value.measured() else {
-            if scope == Some(EquipmentDomain::Naval) && matches!(rest, "sunk-ships" | "sunk-convoys") {
+            let relevant = match rest {
+                "sunk-ships" | "sunk-convoys" => scope == Some(EquipmentDomain::Naval),
+                UNREAD_DESTRUCTION => scope != Some(EquipmentDomain::Naval)
+                    && !(scope == Some(EquipmentDomain::Land) && options.choice(LAND_SOURCE.name) == "combat-log"),
+                UNREAD_COMBAT_LOG => matches!(scope, None | Some(EquipmentDomain::Land)),
+                _ => false,
+            };
+            if relevant {
                 missing = value.reason().cloned();
             }
             continue;

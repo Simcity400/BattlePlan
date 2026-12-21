@@ -166,6 +166,7 @@ pub struct Ledger {
     epoch: u64,
     cursor: u64,
     next: u64,
+    caught_up: bool,
     hour: Option<i32>,
     balances: HashMap<u32, BalanceSnapshot>,
     next_balances: HashMap<u32, BalanceSnapshot>,
@@ -262,6 +263,7 @@ impl Ledger {
                 reason: "politics country census incomplete",
             },
         };
+        scratch.handoff = captured.handoff;
         self.assemble_checked(branch, hour, &scratch, tables)?;
         if scratch.events.capacity() > 16 * 1024 {
             scratch.events = Vec::new();
@@ -290,6 +292,25 @@ impl Ledger {
             }
         }
     }
+    fn quiet_load(&self, hour: i32, captured: &Captured) -> Option<hooks::Drained> {
+        let last = self.hour?;
+        let Outcome::Rows { len } = captured.census else { return None };
+        if !self.caught_up || len == 0 || last < hour {
+            return None;
+        }
+        // On a rewind the last census belongs to the abandoned future.
+        // The reader compares the saved hour's balances with the loaded ones.
+        if last == hour {
+            let balances = &captured.balances[..len];
+            if len != self.balances.len() || balances.iter().any(|now| {
+                now.pp.is_none() || self.balances.get(&now.country) != Some(now)
+            }) {
+                return None;
+            }
+        }
+        captured.handoff?.ok()?.quiet_restart(self.epoch, self.cursor)
+    }
+
     fn assemble_checked(
         &mut self,
         branch: BranchId,
@@ -300,7 +321,13 @@ impl Ledger {
         if allocation::capture_stopped() {
             return Err(io::ErrorKind::OutOfMemory.into());
         }
+        let mut drained = captured.drained;
         if self.branch != Some(branch) {
+            if drained == Some(Err(hooks::RESTARTED))
+                && let Some(empty) = self.quiet_load(hour, captured)
+            {
+                drained = Some(Ok(empty));
+            }
             *self = Self {
                 branch: Some(branch),
                 ..Default::default()
@@ -331,7 +358,7 @@ impl Ledger {
             }
             _ => {}
         }
-        let drain = captured.drained.and_then(Result::ok);
+        let drain = drained.and_then(Result::ok);
         let epoch = drain.map_or(self.epoch, |d| d.epoch);
         let continuous = drain.is_some_and(|d| {
             d.epoch == self.epoch && d.first <= self.cursor && d.first + d.copied as u64 >= d.cursor
@@ -626,6 +653,7 @@ impl Ledger {
         }
         self.hour = Some(hour);
         self.epoch = epoch;
+        self.caught_up = drain.is_some_and(|d| d.first.checked_add(d.copied as u64) == Some(d.cursor));
         if let Some(drain) = drain {
             self.cursor = drain.cursor;
             self.next = drain.first + drain.copied as u64;
@@ -633,7 +661,7 @@ impl Ledger {
         changes.sort_unstable_by_key(|row| (row.country, row.sequence));
         governments.sort_unstable_by_key(|row| (row.country, row.sequence));
         coverage.sort_unstable_by_key(RowCodec::key);
-        let failed = captured.drained.and_then(Result::err);
+        let failed = drained.and_then(Result::err);
         let publish = |rows: TableRows| {
             failed.map_or_else(
                 || input(rows),
@@ -929,6 +957,59 @@ mod tests {
             pp: Some(100),
             cp: 200,
             party: None,
+        }
+    }
+
+    #[test]
+    fn a_quiet_reload_certifies_only_the_pause_and_checks_same_hour_balances() {
+        let _guard = hooks::staging_test();
+        let memory = engine_native_memory::memory::SliceMemory { base: 0, bytes: &[] };
+        for (hour, paid, balance_changed, lost, quiet) in [
+            (10, false, false, false, true),
+            (10, true, false, false, false),
+            (10, false, true, false, false),
+            (10, false, false, true, false),
+            (9, false, true, false, true),
+            (9, true, false, false, false),
+            (11, false, false, false, false),
+        ] {
+            let fixture = hooks::StagingFixture::new(2, 1);
+            let mut ledger = Ledger::default();
+            let mut tables = tables();
+            let read = |now| {
+                let mut capture = captured(0, 0, &[], &[now]);
+                // SAFETY: The fixture owns this log throughout both handoffs and drains.
+                let handoff = unsafe { fixture.handoff(&mut capture.cursors) }.unwrap();
+                capture.handoff = Some(Ok(handoff));
+                // SAFETY: The same fixture is live and these are the sealed cursors.
+                capture.drained = Some(unsafe { handoff.drain(&capture.cursors, &mut [], &mut []) });
+                capture
+            };
+            let before = balance(5001);
+            ledger.assemble(1, 10, &read(before), &mut tables);
+            if paid {
+                // A payment and refund leave the balance unchanged.
+                for (from, to) in [(100, 75), (75, 100)] {
+                    fixture.observe(Event { country: 5001, before: from, after: to, ..Default::default() }, &memory);
+                }
+            }
+            // SAFETY: The isolated staging fixture owns the observation epoch.
+            unsafe {
+                hooks::invalidate();
+                if lost {
+                    hooks::invalidate();
+                }
+            }
+            let now = BalanceSnapshot { pp: Some(if balance_changed { 75 } else { 100 }), ..before };
+            ledger.assemble(2, hour, &read(now), &mut tables);
+            for id in [TableId::CountryPowerChanges, TableId::CountryPowerDailyCosts, TableId::GovernmentChanges] {
+                assert_eq!(rows(&tables[id.index()]).is_some_and(|r| r.is_empty()), quiet, "{id:?} {hour} {paid} {balance_changed} {lost}");
+            }
+            if quiet {
+                ledger.assemble(2, hour + 1, &read(now), &mut tables);
+                let Some(TableRows::PoliticsCaptureCoverage(coverage)) = rows(&tables[TableId::PoliticsCaptureCoverage.index()]) else { panic!() };
+                assert_ne!(coverage[0].streams & PoliticsCaptureCoverageRow::PP, 0);
+            }
         }
     }
 

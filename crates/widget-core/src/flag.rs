@@ -53,7 +53,8 @@ pub fn art_in(b: &mut SceneBuilder, look: &Look<'_>, key: Key, rect: Rect, art: 
     match sprite.filter(|&sprite| !atlas.placeholder(sprite)) {
         Some(sprite) => match atlas.look(sprite) {
             Some(seen) => {
-                let fitted = contained(rect, seen.size);
+                // A cached flag may have been resampled for a different widget's slot.
+                let fitted = if art.is_flag() { rect } else { contained(rect, seen.size) };
                 let panel = panel_luminance(tokens);
                 let plate = (!seen.opaque && !scene_style::art_reaches(seen.luminance, panel, scene_style::mark_floor())).then(|| if seen.luminance < panel { ColourRole::FillInkLight } else { styles.frame.art_plate });
                 let lifted = if plate.is_some() { 0.0 } else { lift(seen.luminance, panel, scene_style::mark_floor()).unwrap_or(0.0) };

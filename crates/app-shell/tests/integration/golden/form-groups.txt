@@ -1,13 +1,13 @@
 air.aces version 65541, carried across a branch
   air.aces
   air.aces#table
-air.bombing-totals version 65544, carried across a branch
+air.bombing-totals version 65545, carried across a branch
   air.bombing-totals
   air.bombing-totals#table
-air.bombing?direction=dealt version 65543, carried across a branch
+air.bombing?direction=dealt version 65544, carried across a branch
   air.bombing?direction=dealt
   air.bombing?direction=dealt#table
-air.bombing?direction=taken version 65543, carried across a branch
+air.bombing?direction=taken version 65544, carried across a branch
   air.bombing?direction=taken
   air.bombing?direction=taken#table
 air.force-parts?measure=equipment&ownership=effective version 65538
@@ -34,7 +34,7 @@ air.force-parts?measure=wings&ownership=effective version 65538
 air.force-parts?measure=wings&ownership=roster version 65538
   air.force-parts?measure=wings&ownership=roster#series
   air.force-parts?measure=wings&ownership=roster#series#gone (optional)
-air.losses?causes=&regions= version 65545, carried across a branch
+air.losses?causes=&regions= version 65546, carried across a branch
   air.losses?causes=&regions=
   air.losses?causes=&regions=#table
   air.losses?causes=&regions=#series
@@ -181,10 +181,10 @@ land.equipment-losses-months?ledger=recovered&stack=army-group version 65546, ca
 land.equipment-losses-months?ledger=recovered&stack=type version 65546, carried across a branch
   land.equipment-losses-months?ledger=recovered&stack=type
   land.equipment-losses-months?ledger=recovered&stack=type#table
-land.leader-career version 65542, carried across a branch
+land.leader-career version 65543, carried across a branch
   land.leader-career
   land.leader-career#table
-land.leader-choices version 65542, carried across a branch
+land.leader-choices version 65543, carried across a branch
   land.leader-choices
   land.leader-choices#table
 land.leader-command-names version 65538
@@ -226,17 +226,17 @@ naval.battles-log version 5, carried across a branch
 naval.convoys version 65538
   naval.convoys#series
   naval.convoys#series#gone (optional)
-naval.losses?period=month version 65544, carried across a branch
+naval.losses?period=month version 65545, carried across a branch
   naval.losses?period=month
   naval.losses?period=month#table
   naval.losses?period=month#series
   naval.losses?period=month#series#gone (optional)
-naval.losses?period=running version 65544, carried across a branch
+naval.losses?period=running version 65545, carried across a branch
   naval.losses?period=running
   naval.losses?period=running#table
   naval.losses?period=running#series
   naval.losses?period=running#series#gone (optional)
-naval.refit-history version 65544, carried across a branch
+naval.refit-history version 65545, carried across a branch
   naval.refit-history
   naval.refit-history#table
 naval.sinkings-log version 4, carried across a branch
@@ -244,16 +244,16 @@ naval.sinkings-log version 4, carried across a branch
   naval.sinkings-log#children
   naval.sinkings-log#counts
   naval.sinkings-log#amended (optional)
-naval.sunk-classes?attribution=lost&period=month version 65543, carried across a branch
+naval.sunk-classes?attribution=lost&period=month version 65544, carried across a branch
   naval.sunk-classes?attribution=lost&period=month
   naval.sunk-classes?attribution=lost&period=month#table
-naval.sunk-classes?attribution=lost&period=running version 65543, carried across a branch
+naval.sunk-classes?attribution=lost&period=running version 65544, carried across a branch
   naval.sunk-classes?attribution=lost&period=running
   naval.sunk-classes?attribution=lost&period=running#table
-naval.sunk-classes?attribution=sunkBy&period=month version 65543, carried across a branch
+naval.sunk-classes?attribution=sunkBy&period=month version 65544, carried across a branch
   naval.sunk-classes?attribution=sunkBy&period=month
   naval.sunk-classes?attribution=sunkBy&period=month#table
-naval.sunk-classes?attribution=sunkBy&period=running version 65543, carried across a branch
+naval.sunk-classes?attribution=sunkBy&period=running version 65544, carried across a branch
   naval.sunk-classes?attribution=sunkBy&period=running
   naval.sunk-classes?attribution=sunkBy&period=running#table
 naval.supremacy version 65539
@@ -315,10 +315,10 @@ politics.parties version 65538
 politics.power-balance version 65539
   politics.power-balance#series
   politics.power-balance#series#gone (optional)
-politics.power-spending?currency=command version 65546, carried across a branch
+politics.power-spending?currency=command version 65547, carried across a branch
   politics.power-spending?currency=command
   politics.power-spending?currency=command#table
-politics.power-spending?currency=political version 65546, carried across a branch
+politics.power-spending?currency=political version 65547, carried across a branch
   politics.power-spending?currency=political
   politics.power-spending?currency=political#table
 politics.ruling-party version 2
@@ -326,7 +326,7 @@ politics.ruling-party version 2
 production.civilian-use version 65540, carried across a branch
   production.civilian-use
   production.civilian-use#table
-production.construction version 65544, carried across a branch
+production.construction version 65545, carried across a branch
   production.construction
   production.construction#table
 production.construction-log version 7, carried across a branch
@@ -334,124 +334,124 @@ production.construction-log version 7, carried across a branch
   production.construction-log#children
   production.construction-log#counts
   production.construction-log#amended (optional)
-production.conversions version 65544, carried across a branch
+production.conversions version 65545, carried across a branch
   production.conversions
   production.conversions#table
-production.lines version 65548, carried across a branch
+production.lines version 65549, carried across a branch
   production.lines
   production.lines#table
-production.losses?source=combat-log version 65546, carried across a branch
+production.losses?source=combat-log version 65548, carried across a branch
   production.losses?source=combat-log
   production.losses?source=combat-log#table
-production.losses?source=destruction version 65546, carried across a branch
+production.losses?source=destruction version 65548, carried across a branch
   production.losses?source=destruction
   production.losses?source=destruction#table
-production.produced-models version 65543, carried across a branch
+production.produced-models version 65544, carried across a branch
   production.produced-models
   production.produced-models#table
-production.produced-types?refits=with version 65543, carried across a branch
+production.produced-types?refits=with version 65544, carried across a branch
   production.produced-types?refits=with
   production.produced-types?refits=with#table
-production.produced-types?refits=without version 65543, carried across a branch
+production.produced-types?refits=without version 65544, carried across a branch
   production.produced-types?refits=without
   production.produced-types?refits=without#table
-production.produced?count=ic&measure=day&refits=with version 9, carried across a branch
+production.produced?count=ic&measure=day&refits=with version 10, carried across a branch
   production.produced?count=ic&measure=day&refits=with
   production.produced?count=ic&measure=day&refits=with#gone (optional)
-production.produced?count=ic&measure=day&refits=without version 9, carried across a branch
+production.produced?count=ic&measure=day&refits=without version 10, carried across a branch
   production.produced?count=ic&measure=day&refits=without
   production.produced?count=ic&measure=day&refits=without#gone (optional)
-production.produced?count=ic&measure=month&refits=with version 9, carried across a branch
+production.produced?count=ic&measure=month&refits=with version 10, carried across a branch
   production.produced?count=ic&measure=month&refits=with
   production.produced?count=ic&measure=month&refits=with#gone (optional)
-production.produced?count=ic&measure=month&refits=without version 9, carried across a branch
+production.produced?count=ic&measure=month&refits=without version 10, carried across a branch
   production.produced?count=ic&measure=month&refits=without
   production.produced?count=ic&measure=month&refits=without#gone (optional)
-production.produced?count=ic&measure=total&refits=with version 9, carried across a branch
+production.produced?count=ic&measure=total&refits=with version 10, carried across a branch
   production.produced?count=ic&measure=total&refits=with
   production.produced?count=ic&measure=total&refits=with#gone (optional)
-production.produced?count=ic&measure=total&refits=without version 9, carried across a branch
+production.produced?count=ic&measure=total&refits=without version 10, carried across a branch
   production.produced?count=ic&measure=total&refits=without
   production.produced?count=ic&measure=total&refits=without#gone (optional)
-production.produced?count=ic&measure=week&refits=with version 9, carried across a branch
+production.produced?count=ic&measure=week&refits=with version 10, carried across a branch
   production.produced?count=ic&measure=week&refits=with
   production.produced?count=ic&measure=week&refits=with#gone (optional)
-production.produced?count=ic&measure=week&refits=without version 9, carried across a branch
+production.produced?count=ic&measure=week&refits=without version 10, carried across a branch
   production.produced?count=ic&measure=week&refits=without
   production.produced?count=ic&measure=week&refits=without#gone (optional)
-production.produced?count=units&measure=day&refits=with version 9, carried across a branch
+production.produced?count=units&measure=day&refits=with version 10, carried across a branch
   production.produced?count=units&measure=day&refits=with
   production.produced?count=units&measure=day&refits=with#gone (optional)
-production.produced?count=units&measure=day&refits=without version 9, carried across a branch
+production.produced?count=units&measure=day&refits=without version 10, carried across a branch
   production.produced?count=units&measure=day&refits=without
   production.produced?count=units&measure=day&refits=without#gone (optional)
-production.produced?count=units&measure=month&refits=with version 9, carried across a branch
+production.produced?count=units&measure=month&refits=with version 10, carried across a branch
   production.produced?count=units&measure=month&refits=with
   production.produced?count=units&measure=month&refits=with#gone (optional)
-production.produced?count=units&measure=month&refits=without version 9, carried across a branch
+production.produced?count=units&measure=month&refits=without version 10, carried across a branch
   production.produced?count=units&measure=month&refits=without
   production.produced?count=units&measure=month&refits=without#gone (optional)
-production.produced?count=units&measure=total&refits=with version 9, carried across a branch
+production.produced?count=units&measure=total&refits=with version 10, carried across a branch
   production.produced?count=units&measure=total&refits=with
   production.produced?count=units&measure=total&refits=with#gone (optional)
-production.produced?count=units&measure=total&refits=without version 9, carried across a branch
+production.produced?count=units&measure=total&refits=without version 10, carried across a branch
   production.produced?count=units&measure=total&refits=without
   production.produced?count=units&measure=total&refits=without#gone (optional)
-production.produced?count=units&measure=week&refits=with version 9, carried across a branch
+production.produced?count=units&measure=week&refits=with version 10, carried across a branch
   production.produced?count=units&measure=week&refits=with
   production.produced?count=units&measure=week&refits=with#gone (optional)
-production.produced?count=units&measure=week&refits=without version 9, carried across a branch
+production.produced?count=units&measure=week&refits=without version 10, carried across a branch
   production.produced?count=units&measure=week&refits=without
   production.produced?count=units&measure=week&refits=without#gone (optional)
 production.repairs version 65539, carried across a branch
   production.repairs
   production.repairs#table
-production.spending-month-totals?scope=air version 65543, carried across a branch
+production.spending-month-totals?scope=air version 65544, carried across a branch
   production.spending-month-totals?scope=air
   production.spending-month-totals?scope=air#table
-production.spending-month-totals?scope=dockyards version 65543, carried across a branch
+production.spending-month-totals?scope=dockyards version 65544, carried across a branch
   production.spending-month-totals?scope=dockyards
   production.spending-month-totals?scope=dockyards#table
-production.spending-month-totals?scope=land version 65543, carried across a branch
+production.spending-month-totals?scope=land version 65544, carried across a branch
   production.spending-month-totals?scope=land
   production.spending-month-totals?scope=land#table
-production.spending-months?scope=air version 5, carried across a branch
+production.spending-months?scope=air version 6, carried across a branch
   production.spending-months?scope=air
   production.spending-months?scope=air#gone (optional)
-production.spending-months?scope=dockyards version 5, carried across a branch
+production.spending-months?scope=dockyards version 6, carried across a branch
   production.spending-months?scope=dockyards
   production.spending-months?scope=dockyards#gone (optional)
-production.spending-months?scope=land version 5, carried across a branch
+production.spending-months?scope=land version 6, carried across a branch
   production.spending-months?scope=land
   production.spending-months?scope=land#gone (optional)
-production.spending?refits=with&scope=air version 65545, carried across a branch
+production.spending?refits=with&scope=air version 65546, carried across a branch
   production.spending?refits=with&scope=air
   production.spending?refits=with&scope=air#table
-production.spending?refits=with&scope=dockyard-purposes version 65545, carried across a branch
+production.spending?refits=with&scope=dockyard-purposes version 65546, carried across a branch
   production.spending?refits=with&scope=dockyard-purposes
   production.spending?refits=with&scope=dockyard-purposes#table
-production.spending?refits=with&scope=dockyards version 65545, carried across a branch
+production.spending?refits=with&scope=dockyards version 65546, carried across a branch
   production.spending?refits=with&scope=dockyards
   production.spending?refits=with&scope=dockyards#table
-production.spending?refits=with&scope=land version 65545, carried across a branch
+production.spending?refits=with&scope=land version 65546, carried across a branch
   production.spending?refits=with&scope=land
   production.spending?refits=with&scope=land#table
-production.spending?refits=with&scope=military version 65545, carried across a branch
+production.spending?refits=with&scope=military version 65546, carried across a branch
   production.spending?refits=with&scope=military
   production.spending?refits=with&scope=military#table
-production.spending?refits=without&scope=air version 65545, carried across a branch
+production.spending?refits=without&scope=air version 65546, carried across a branch
   production.spending?refits=without&scope=air
   production.spending?refits=without&scope=air#table
-production.spending?refits=without&scope=dockyard-purposes version 65545, carried across a branch
+production.spending?refits=without&scope=dockyard-purposes version 65546, carried across a branch
   production.spending?refits=without&scope=dockyard-purposes
   production.spending?refits=without&scope=dockyard-purposes#table
-production.spending?refits=without&scope=dockyards version 65545, carried across a branch
+production.spending?refits=without&scope=dockyards version 65546, carried across a branch
   production.spending?refits=without&scope=dockyards
   production.spending?refits=without&scope=dockyards#table
-production.spending?refits=without&scope=land version 65545, carried across a branch
+production.spending?refits=without&scope=land version 65546, carried across a branch
   production.spending?refits=without&scope=land
   production.spending?refits=without&scope=land#table
-production.spending?refits=without&scope=military version 65545, carried across a branch
+production.spending?refits=without&scope=military version 65546, carried across a branch
   production.spending?refits=without&scope=military
   production.spending?refits=without&scope=military#table
 production.stockpile version 65548
@@ -645,7 +645,7 @@ wars.occupiers version 2
   wars.occupiers#gone (optional)
 wars.participants version 2, carried across a branch
   wars.participants
-wars.scoreboard version 65543, carried across a branch
+wars.scoreboard version 65544, carried across a branch
   wars.scoreboard
   wars.scoreboard#table
 wars.territory-transfers version 65538, carried across a branch

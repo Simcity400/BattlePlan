@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 struct Run {
     dir: PathBuf,
+    unscaled: bool,
 }
 
 impl Run {
@@ -14,20 +15,16 @@ impl Run {
         let dir = std::env::temp_dir().join(format!("battleplan-shell-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("elsewhere")).unwrap();
-        Self { dir }
+        Self { dir, unscaled: false }
     }
 
     fn data(&self) -> PathBuf {
         self.dir.join("data")
     }
 
-    // Dashboard snapshots give physical pixels. Scripts that feed those rectangles
-    // directly back as pointer positions need one pixel per logical point.
     fn unscaled(name: &str) -> Self {
-        let run = Self::new(name);
-        let mut settings = app_state::settings::Settings::default();
-        settings.map.interface_scale = app_state::settings::UNSCALED;
-        std::fs::write(config(&run).join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
+        let mut run = Self::new(name);
+        run.unscaled = true;
         run
     }
 
@@ -60,6 +57,9 @@ impl Run {
         let elsewhere = self.dir.join("elsewhere");
         let mut command = Command::new(battleplan());
         command.arg("--headless").arg("--data").arg(data).arg("--script").arg(&script).arg("--snapshot").arg(end).arg("--size").arg("1280x800");
+        if self.unscaled {
+            command.arg("--scale").arg(common::one_pixel_per_point());
+        }
         command.args(extra);
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
@@ -2853,7 +2853,8 @@ fn rect(node: &Value) -> Option<[f64; 4]> {
 }
 
 fn pixel_bounds(snapshot: &Value, node: &Value) -> [f64; 4] {
-    let scale = snapshot["app"]["settings"]["map"]["interface_scale"].as_f64().unwrap() / f64::from(app_state::settings::UNSCALED);
+    let percent = snapshot["app"]["settings"]["map"]["interface_scale"].as_u64().unwrap();
+    let scale = f64::from(app_state::settings::interface_zoom(u16::try_from(percent).unwrap()));
     rect(node).unwrap().map(|point| point * scale)
 }
 
@@ -3436,15 +3437,22 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
         ("army-losses-by-month", "equipment"), ("equipment-losses", "ring"), ("casualties-between", "opponents"),
         ("ships-produced", "country"), ("dockyard-spending", "ring"), ("fuel-branches", "time"),
         ("idea-timeline", "default"), ("political-power-spending-breakdown", "ring"), ("ruling-party", "default"),
-        ("event-choices", "default"), ("resource-balance", "time"), ("bombing-damage-breakdown", "ring"),
+        ("event-feed", "cards"), ("resource-balance", "time"), ("bombing-damage-breakdown", "ring"),
     ]);
-    for ring in country.placements.iter().filter(|p| p.view.view == "ring") {
-        let direct = matches!(ring.view.kind.as_str(), "military-factory-spending" | "dockyard-spending");
-        assert_eq!(ring.options["showLegend"], OptionValue::Toggle(!direct), "{}", ring.view.kind);
-    }
     let by_kind = |kind: &str| country.placements.iter().find(|p| p.view.kind == kind).unwrap();
     assert_eq!(by_kind("research").options["byCategory"], OptionValue::Toggle(true));
     assert_eq!(by_kind("army-losses-by-month").options["columns"], OptionValue::Choice("month".into()));
+    let feed = by_kind("event-feed");
+    let view = app_shell::catalogue::find(&feed.view).unwrap();
+    let filter = |placement| {
+        let header = app_state::country::Followed::Country { tag: "ZZA#7", slot: 7 };
+        let options = catalogue.effective_options(placement, header, None);
+        let options = app_shell::catalogue::options(view, &options).unwrap();
+        (view.program.log().unwrap().filter)(&options)
+    };
+    assert_eq!(filter(feed).unwrap().values(), &[7]);
+    let diplomacy = catalogue.pages.iter().find(|page| page.id.0 == "diplomacy").unwrap();
+    assert_eq!(filter(diplomacy.placements.iter().find(|tile| tile.view == feed.view).unwrap()), None);
     let losses = by_kind("equipment-losses");
     assert_eq!(losses.options["count"], OptionValue::Choice("units".into()));
     let standalone = catalogue.placement(&losses.view, losses.id, None).unwrap();
@@ -3473,14 +3481,80 @@ fn country_overview_follows_the_header_and_counts_equipment_losses_in_units() {
     }
 }
 
+fn before_country_event_cards(defaults: &app_state::layout::PagesDocument, version: u32) -> app_state::layout::PagesDocument {
+    let mut saved = serde_json::to_value(defaults).unwrap();
+    saved["defaults_version"] = json!(version);
+    let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
+    let feed = previous.pages[1].layout_mut().placements.iter_mut().find(|p| p.view.kind == "event-feed").unwrap();
+    *feed = place_view("event-choices", "default", feed.id.0, feed.cell);
+    previous
+}
+
+#[test]
+fn country_event_cards_upgrade_only_an_untouched_overview() {
+    app_shell::install();
+    let defaults = app_shell::catalogue::build().document();
+    let mut previous = before_country_event_cards(&defaults, 6);
+    let run = Run::new("country-event-cards");
+    let recording = run.recording("campaign");
+    for edited in [false, true] {
+        if edited {
+            let choices = previous.pages[1].layout_mut().placements.iter_mut().find(|p| p.view.kind == "event-choices").unwrap();
+            choices.options.insert("worldNews".into(), app_state::layout::OptionValue::Toggle(false));
+        }
+        pages_file(&run, &previous);
+        run.play(script([opened(&recording), vec![json!({ "press": "Country Overview" }), frames(2), json!("settle")]]), &[]);
+        let expected = if edited { &previous } else { &defaults };
+        assert_eq!(written_pages(&run)["pages"][1], serde_json::to_value(&expected.pages[1]).unwrap());
+    }
+}
+
+#[test]
+fn rings_default_to_direct_labels_and_keep_custom_legends() {
+    use app_state::layout::{OptionValue, PlacementId};
+    app_shell::install();
+    let catalogue = app_shell::catalogue::build();
+    for entry in catalogue.views.iter().filter(|entry| entry.view.view == "ring") {
+        let ring = catalogue.placement(&entry.view, PlacementId(1), None).unwrap();
+        let options = catalogue.resolved(&ring);
+        assert_eq!(options["showLegend"], OptionValue::Toggle(false), "{}", entry.view.kind);
+        assert_eq!(options["labels"], OptionValue::Toggle(true), "{}", entry.view.kind);
+    }
+
+    let defaults = catalogue.document();
+    let mut previous = before_country_event_cards(&defaults, 5);
+    for page in &mut previous.pages {
+        let country = page.id.0 == "country-overview";
+        for ring in page.layout_mut().placements.iter_mut().filter(|p| p.view.view == "ring") {
+            assert_eq!(ring.options["showLegend"], OptionValue::Toggle(false), "{}", ring.view.kind);
+            let direct = country && matches!(ring.view.kind.as_str(), "military-factory-spending" | "dockyard-spending");
+            ring.options.insert("showLegend".into(), OptionValue::Toggle(!direct));
+        }
+    }
+    let run = Run::new("ring-legends");
+    let recording = run.recording("campaign");
+    for edited in [false, true] {
+        if edited {
+            let rings = &mut previous.pages[1].layout_mut().placements;
+            let military = rings.iter_mut().find(|p| p.view.kind == "military-factory-spending").unwrap();
+            military.options.insert("showLegend".into(), OptionValue::Toggle(true));
+        }
+        pages_file(&run, &previous);
+        run.play(script([opened(&recording), vec![json!({ "press": "Country Overview" }), frames(2), json!("settle")]]), &[]);
+        let written = written_pages(&run);
+        for (i, page) in defaults.pages.iter().enumerate() {
+            let expected = if edited && page.id.0 == "country-overview" { &previous.pages[i] } else { page };
+            assert_eq!(written["pages"][i], serde_json::to_value(expected).unwrap(), "{}", page.id.0);
+        }
+    }
+}
+
 #[test]
 fn only_an_untouched_country_overview_adopts_the_new_production_rows() {
     use app_state::layout::OptionValue;
     app_shell::install();
     let defaults = app_shell::catalogue::build().document();
-    let mut saved = serde_json::to_value(&defaults).unwrap();
-    saved["defaults_version"] = json!(4);
-    let mut previous: app_state::layout::PagesDocument = serde_json::from_value(saved).unwrap();
+    let mut previous = before_country_event_cards(&defaults, 4);
     previous.pages[0].layout_mut().placements.clear();
     let old_order = [
         "equipment-produced", "military-factory-spending", "equipment-stockpile",
@@ -3491,7 +3565,7 @@ fn only_an_untouched_country_overview_adopts_the_new_production_rows() {
         "research", "doctrine-mastery", "idea-timeline",
         "event-choices", "spirit-history", "bombing-damage-breakdown",
     ];
-    let current = &defaults.pages[1].layout().placements;
+    let current = previous.pages[1].layout().placements.clone();
     for (slot, kind) in previous.pages[1].layout_mut().placements.iter_mut().zip(old_order) {
         let tile = current.iter().find(|p| p.view.kind == kind).unwrap();
         *slot = app_state::layout::Placement { id: slot.id, cell: slot.cell, ..tile.clone() };
@@ -5267,6 +5341,28 @@ fn a_tiles_custom_title_and_zoom_change_the_drawn_frame_and_body_scale() {
 }
 
 #[test]
+fn a_saved_90_percent_interface_opens_at_the_same_size_as_the_new_100_percent() {
+    app_shell::install();
+    let run = Run::new("interface-baseline");
+    let recording = run.recording("campaign");
+    fixture::install(&run);
+    let fresh = opened_dashboard(&run, &recording);
+    let mut old = app_state::settings::Settings::default();
+    old.map.interface_scale = 90;
+    old.map.map_scale = Some(125);
+    let document = serde_json::to_string(&old).unwrap();
+    std::fs::write(config(&run).join("settings.json"), format!(r#"{{"version":1,"document":{document}}}"#)).unwrap();
+    let restored = opened_dashboard(&run, &recording);
+    assert_eq!(restored["app"]["settings"]["map"]["map_scale"], 125);
+    for snapshot in [&fresh, &restored] {
+        assert_eq!(snapshot["app"]["settings"]["map"]["interface_scale"], 100);
+        let close = find(snapshot, app_shell::frame::input::CLOSE_WINDOW).unwrap();
+        assert!((rect(close).unwrap()[2] * 0.9 - 1280.0).abs() <= 1.0);
+    }
+    assert_eq!(fresh["dashboard"]["area"], restored["dashboard"]["area"]);
+}
+
+#[test]
 fn ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both() {
     app_shell::install();
     let run = Run::new("ctrl-wheel-zoom");
@@ -5278,7 +5374,7 @@ fn ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both() {
     let x = left.midpoint(right);
     let body = top.midpoint(bottom);
     let wheel = |x: f64, y: f64, dy: f64| json!({ "wheel": { "x": x, "y": y, "dy": dy, "unit": "line", "ctrl": true } });
-    let scale = f32::from(app_state::settings::DEFAULT_INTERFACE_SCALE) / f32::from(app_state::settings::UNSCALED);
+    let scale = app_state::settings::interface_zoom(app_state::settings::DEFAULT_INTERFACE_SCALE);
     let half = json!({ "wheel": { "x": x, "y": body, "dy": app_state::export::WHEEL_PIXELS_PER_LINE / scale / 2.0, "ctrl": true } });
     let end = run.play(script([
         opened(&recording),
@@ -5292,15 +5388,15 @@ fn ctrl_wheel_zooms_the_hovered_widget_or_the_interface_and_keeps_both() {
         let placements = &state["documents"]["layouts"]["pages"][0]["layouts"][0]["placements"];
         json!([placements[0]["zoom"], placements[1]["zoom"], state["app"]["settings"]["map"]["interface_scale"]])
     };
-    assert_eq!(zooms(&before), json!([100, 100, 90]));
-    assert_eq!(zooms(&run.snapshot("body.json")), json!([110, 100, 90]));
-    assert_eq!(zooms(&run.snapshot("header.json")), json!([105, 100, 90]));
-    assert_eq!(zooms(&run.snapshot("saved.json")), json!([110, 100, 90]), "two half steps zoom the draft under the edit controls");
-    assert_eq!(zooms(&run.snapshot("sidebar.json")), json!([110, 100, 100]));
-    assert_eq!(zooms(&end), json!([110, 100, 80]));
+    assert_eq!(zooms(&before), json!([100, 100, 100]));
+    assert_eq!(zooms(&run.snapshot("body.json")), json!([110, 100, 100]));
+    assert_eq!(zooms(&run.snapshot("header.json")), json!([105, 100, 100]));
+    assert_eq!(zooms(&run.snapshot("saved.json")), json!([110, 100, 100]), "two half steps zoom the draft under the edit controls");
+    assert_eq!(zooms(&run.snapshot("sidebar.json")), json!([110, 100, 110]));
+    assert_eq!(zooms(&end), json!([110, 100, 90]));
     assert_eq!(zooms(&opened_dashboard(&run, &recording)), zooms(&end), "both zoom levels survive reopening the app");
     let reset = run.play(script([opened(&recording), vec![json!({ "key": { "name": "0", "ctrl": true } }), frames(3), json!("settle")]]), &[]);
-    assert_eq!(zooms(&reset), json!([110, 100, 90]), "Ctrl+0 restores the default interface scale and preserves widget zoom");
+    assert_eq!(zooms(&reset), json!([110, 100, 100]), "Ctrl+0 restores the default interface scale and preserves widget zoom");
 }
 
 #[test]

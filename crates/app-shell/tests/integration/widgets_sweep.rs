@@ -700,6 +700,68 @@ fn civilian_ic_keeps_project_diagnostics_and_rows_across_background_reads() {
 }
 
 #[test]
+fn military_factory_ring_uses_recorded_ic_when_one_domain_is_missing() {
+    use dataset::categories::{CATEGORY, CATEGORY_KEY, Category};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::{Bound, Ctx, Family, Fixed, Text, TextValue, Value};
+    use widget_heat::breakdown::{Breakdown, BreakdownState};
+
+    app_shell::install();
+    let view = catalogue::view("military-factory-spending", "ring").unwrap();
+    let views::Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected a spending ring") };
+    let options = view.options([("country".into(), views::OptionValue::Country(Some("ZZA".into())))]).unwrap();
+    let why = dataset::rows::reason("Missed hour at a load");
+    let missing = Value::NotRecorded(why.clone());
+    let partial = |n| Value::partial(Fixed::from(n), why.clone(), Bound::AtLeast);
+    let spending = |whole: Value| {
+        let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let text = |s: &str| Cell::Text(TextValue::Known(Text::new(s).unwrap()));
+        let mut add = |part: &str, parent: &str, amount: Value, category: Option<Category>| {
+            let mut row = vec![Cell::Empty; table.columns().len()];
+            for (column, value) in [("owner", "ZZA#7"), ("part", part), ("parent", parent), ("name", part)] {
+                if !value.is_empty() {
+                    row[table.column(column).unwrap()] = text(value);
+                }
+            }
+            row[table.column("value").unwrap()] = Cell::Value(amount);
+            if let Some(cat) = category {
+                row[table.column(CATEGORY_KEY.key).unwrap()] = text(cat.token());
+                row[table.column(CATEGORY.key).unwrap()] = text(cat.token());
+            }
+            let key = ["ZZA#7", parent, part].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
+            table.push(RowKey::new(key), row).unwrap();
+        };
+        add("", "", whole.clone(), None);
+        if !whole.is_absent() && !whole.is_zero() {
+            add("new", "", whole.clone(), None);
+            let amount = |n| if whole.exact().is_some() { Value::known(Fixed::from(n)) } else { partial(n) };
+            add("tank", "new", amount(80), Some(Category::Armor));
+            add("rifle", "new", amount(20), Some(Category::Land));
+        }
+        dataset::State::new(table)
+    };
+    let build = |land, air| {
+        let state = spending(land);
+        let sides = [views::Side::Read(spending(air).into())];
+        project(&options, &state, &state.population, &views::Beside::new(view.beside(), &sides), 0).unwrap()
+    };
+    let exact = Value::known(Fixed::from(100));
+    assert_eq!(build(exact.clone(), Value::Zero).spec.0.whole, exact);
+    assert_eq!(build(missing.clone(), missing.clone()).spec.0.whole, missing);
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for model in [build(partial(100), missing.clone()), build(missing, exact)] {
+        assert_eq!(model.spec.0.whole, partial(100));
+        let body = scene_marks::Rect::from_size(0.0, 0.0, 440.0, 250.0);
+        let layout = Breakdown::layout(&model, None, &BreakdownState::default(), body, &cx, None);
+        assert_eq!(layout.level.parts.iter().map(|p| p.share).collect::<Vec<_>>(), [Some(0.8), Some(0.2)]);
+    }
+}
+
+#[test]
 fn a_country_ring_keeps_its_labels_beside_mixed_precision_ic_totals() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Bound, Ctx, Family, Fixed, Format, NumberFormat, Value};
@@ -726,6 +788,15 @@ fn a_country_ring_keeps_its_labels_beside_mixed_precision_ic_totals() {
     assert_eq!(list.rows.len(), 4);
     for row in &list.rows {
         assert!(row.marks.iter().all(|m| !matches!(m, Mark::Text { text, .. } if text.glyphs.is_empty() || text.truncated)), "{:?}", row.piece);
+    }
+    let mut direct = model.into_model();
+    direct.spec.0.legend = false;
+    for rect in [body, scene_marks::Rect::from_size(0.0, 0.0, 900.0, 480.0)] {
+        let layout = Breakdown::layout(&direct, None, &BreakdownState::default(), rect, &cx, None);
+        for part in ["construction", "trade", "consumer", "licence"] {
+            let drawn = |kind: &'static str| layout.picture.iter().any(|m| matches!(m, Mark::Text { key, .. } if *key == scene_marks::Key::of(("breakdown", kind, part))));
+            assert!(drawn("share") && !drawn("arc label"), "{part} should show its percentage once beside the amount");
+        }
     }
 }
 
@@ -1251,6 +1322,33 @@ fn equipment_losses_keep_factory_and_dockyard_costs_separate() {
     let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
     assert_eq!(model.spec.0.whole.exact(), Some(Fixed::from(10)), "counts include unpriced equipment and combine repeated designs across causes");
     assert_eq!(model.spec.0.unit.as_deref(), Some("Units"));
+}
+
+#[test]
+fn equipment_losses_distinguish_an_unread_interval_from_zero() {
+    use app_shell::catalogue;
+    use app_state::layout::OptionValue;
+    use widget_core::model::{Cell, Column, RowKey, Table};
+    use widget_core::Value;
+
+    let why = dataset::rows::reason("The first hour was only partly recorded");
+    for (kind, expected) in [
+        ("equipment-losses", Value::NotRecorded(why.clone())),
+        ("air-equipment-losses", Value::NotRecorded(why.clone())),
+        ("naval-equipment-losses", Value::Zero),
+    ] {
+        let view = catalogue::find(&ViewRef { kind: kind.into(), view: "ring".into() }).unwrap();
+        let views::Program::Stamped(views::Stamped::Breakdown(project)) = view.program else { panic!("expected a loss breakdown") };
+        let options = catalogue::options(view, &BTreeMap::from([("country".into(), OptionValue::Country(Some("AAA".into())))])).unwrap();
+        let mut table = Table::new(view.reads[0].dataset.columns.iter().map(|c| Column::new(c.key, c.label)).collect());
+        let mut row = vec![Cell::Empty; table.columns().len()];
+        row[table.column(dataset::parts::VALUE).unwrap()] = Cell::Value(Value::NotRecorded(why.clone()));
+        table.push(RowKey::from("AAA#1"), row.clone()).unwrap();
+        table.push(RowKey::from("AAA#1/~destruction-unread"), row).unwrap();
+        let state = dataset::State::new(table);
+        let model = project(&options, &state, &state.population, &views::Beside::NONE, 0).unwrap();
+        assert_eq!(model.spec.0.whole, expected, "{kind}");
+    }
 }
 
 #[test]
@@ -2635,6 +2733,185 @@ fn commander_skill_icons_stay_next_to_their_own_values() {
 }
 
 #[test]
+fn flags_fill_their_slots_when_a_square_sprite_is_cached() {
+    use scene_marks::{ArtId, ArtSize, Fades, Key, Rect, Scene};
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::art::{ArtAtlas, ArtLook};
+    use widget_core::{Art, Ctx, Out};
+
+    struct Square;
+    impl ArtAtlas for Square {
+        fn sprite(&self, _: &str, _: ArtSize) -> Option<ArtId> {
+            Some(ArtId(1))
+        }
+
+        fn look(&self, _: ArtId) -> Option<ArtLook> {
+            ArtLook::of([13, 13], &[255; 13 * 13 * 4])
+        }
+    }
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1).with_art(&Square);
+    let mut out = Out::<()>::new();
+    let slot = Rect::from_size(10.0, 10.0, 20.0, 13.0);
+    let flag = Art::new("flag-chain/1/AAA", "AAA");
+    widget_core::art::art_alone(&mut out, Key::of("flag"), slot, &flag, 0.0, &cx);
+    widget_core::art::art(&mut out, Key::of("picture"), slot, &Art::new("picture", "Event"), 0.0, &cx);
+    let (build, picture) = out.finish();
+    let mut scene = Scene::new();
+    scene.reconcile(build, Fades::NONE);
+    assert_eq!(scene.painted_bounds(Key::of("flag")).unwrap().0, slot);
+    assert_eq!(scene.painted_bounds(Key::of("picture")).unwrap().0.width(), 13.0);
+    assert_eq!(picture.wants.art, [(flag.handle, [20, 13])]);
+}
+
+#[test]
+fn event_feed_centres_the_event_and_date_independently() {
+    use scene_style::{Density, FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Value, date::HOUR_EPOCH};
+    use widget_models::table::{Feed, feed as key};
+    use widget_table::{Mark, TableBuilder, TableFamily, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::light(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for (width, density) in [(260.0, Density::Compact), (440.0, Density::Normal), (520.0, Density::Comfortable)] {
+        let mut log = TableBuilder::log(HOUR_EPOCH, None);
+        log.feed(Feed::Cards).density(density).no_header();
+        let date = log.date("date", "Date").hidden().id();
+        let title = log.who(key::TITLE, "Event").id();
+        let actor = log.who(key::ACTOR, "Country").id();
+        let chosen = log.text(key::CHOSEN, "Chosen").absent_as(Value::NotApplicable(dataset::rows::reason("No choice"))).id();
+        for (key, name) in [("short", "News"), ("wrapped", "A new proposal\nfor the cabinet"), ("choice", "Proposal")] {
+            let row = log.row(key).hour(HOUR_EPOCH).at(date, HOUR_EPOCH).who(title, Who::named(name)).who(actor, Who::named("Zedland"));
+            if key == "choice" {
+                row.label(chosen, "Accept");
+            }
+        }
+        let model = log.build().unwrap();
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, 300.0);
+        let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+        for key in ["short", "wrapped", "choice"] {
+            let row = layout.placed(&key.into()).unwrap();
+            let labels = row.marks.iter().filter_map(|(_, mark)| match mark {
+                Mark::Text { origin, text, .. } if !text.glyphs.is_empty() => Some((origin, text)),
+                _ => None,
+            });
+            let date_x = labels.clone().map(|(origin, _)| origin.x).reduce(f32::max).unwrap();
+            for date in [true, false] {
+                let mut top = row.height;
+                let mut bottom = 0.0_f32;
+                for (origin, text) in labels.clone().filter(|(origin, _)| (origin.x == date_x) == date) {
+                    top = top.min(origin.y - text.ascent);
+                    bottom = bottom.max(origin.y + text.descent);
+                    if !date {
+                        assert!(origin.x + text.width <= date_x, "{key} overlaps its date at {width}");
+                    }
+                }
+                assert!(bottom > top);
+                assert!((f32::midpoint(top, bottom) - row.height * 0.5).abs() <= 1.5, "{key} at {width}, date={date}, {top}..{bottom} in {}", row.height);
+            }
+        }
+    }
+}
+
+#[test]
+fn event_feed_shows_a_single_news_recipient_by_flag_and_name() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, icons::Icon, tooltip::Of};
+    use widget_models::table::{Feed, feed as key};
+    use widget_table::{Mark, TableBuilder, TableFamily, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::light(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let body = scene_marks::Rect::from_size(0.0, 0.0, 440.0, 300.0);
+    for feed in [Feed::Cards, Feed::Day] {
+        let mut log = TableBuilder::log(100, None);
+        log.feed(feed).no_header();
+        let date = log.date("date", "Date").hidden().id();
+        let title = log.who(key::TITLE, "Event").id();
+        let seen = log.flags(key::SEEN, "Seen By").id();
+        let recipient = Who::named("Zedland").art(Art::new("flag-chain/1/ZZA", "ZZA"));
+        let news = Who::named("News").art(dataset::art::sprite("GFX_news", "News"));
+        log.row("one").at(date, 100).who(title, news.clone()).flags(seen, vec![recipient.clone()]);
+        log.row("many").at(date, 99).who(title, news).flags(seen, vec![recipient, Who::named("Bexmark")]);
+        let model = log.build().unwrap();
+        let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+        let one = layout.placed(&"one".into()).unwrap();
+        let many = layout.placed(&"many".into()).unwrap();
+        assert!(one.marks.iter().any(|(_, mark)| matches!(mark, Mark::Art { art, .. } if &*art.short == "ZZA")));
+        assert!(!one.marks.iter().any(|(_, mark)| matches!(mark, Mark::Icon { icon: Icon::Globe, .. })));
+        assert!(many.marks.iter().any(|(_, mark)| matches!(mark, Mark::Icon { icon: Icon::Globe, .. })));
+        if feed == Feed::Cards {
+            assert!(one.said.has(&Of::sub(), "Zedland"));
+            assert!(many.said.has(&Of::sub(), "2 Countries"));
+        }
+    }
+}
+
+#[test]
+fn event_feed_groups_both_flags_ahead_of_the_event() {
+    use scene_style::{Density, FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Art, Ctx, Family, icons::Icon};
+    use widget_models::table::{Feed, feed as key};
+    use widget_table::{Mark, TableBuilder, TableFamily, Who};
+
+    let text = scene_text::TextSystem::bundled_only();
+    let primary = Who::named("First").art(Art::new("flag-chain/1/AAA", "AAA"));
+    let other = Art::new("flag-chain/1/BBB", "BBB");
+    for feed in [Feed::Day, Feed::Cards] {
+        for (width, density, scale) in [(240.0, Density::Compact, 0.9), (380.0, Density::Normal, 1.035), (900.0, Density::Normal, 1.0)] {
+            let scale = Scale::new(scale).unwrap();
+            let tokens = Tokens::resolve(Theme::dark(), scale);
+            let styles = FamilyStyles::at(scale);
+            let cx = Ctx::new(&tokens, &styles, &text, 1);
+            let mut log = TableBuilder::log(100, None);
+            log.feed(feed).density(density).no_header();
+            let date = log.date("date", "Date").hidden().id();
+            let title = log.who(key::TITLE, "Event").id();
+            let actor = log.who(key::ACTOR, "Country").id();
+            let targets = log.flags(key::TARGETS, "Countries").id();
+            let kind = log.text(key::KIND, "Kind").id();
+            log.row("release").at(date, 100).who(actor, primary.clone()).label(kind, "Released")
+                .who(title, Who::named("Released: Second")).flags(targets, vec![Who::named("Second").art(other.clone())]);
+            log.row("join").at(date, 99).who(actor, primary.clone()).label(kind, "Joined Faction")
+                .who(title, Who::named("Joined Faction: Axis").art(other.clone())).flags(targets, vec![]);
+            let model = log.build().unwrap();
+            let body = scene_marks::Rect::from_size(0.0, 0.0, width, 300.0);
+            let layout = TableFamily::layout(&model, None, &Default::default(), body, &cx, None);
+            for row in ["release", "join"] {
+                let marks = &layout.placed(&row.into()).unwrap().marks;
+                let flag = |tag: &str| marks.iter().find_map(|(_, mark)| match mark {
+                    Mark::Art { rect, art, .. } if &*art.short == tag => Some(*rect),
+                    _ => None,
+                }).unwrap();
+                let arrow = marks.iter().find_map(|(_, mark)| match mark {
+                    Mark::Icon { rect, icon: Icon::Arrow, .. } => Some(rect),
+                    _ => None,
+                }).unwrap();
+                let title_x = marks.iter().find_map(|(_, mark)| match mark {
+                    Mark::Text { origin, ink, .. } if *ink == cx.ink(styles.table.primary_ink) => Some(origin.x),
+                    _ => None,
+                }).unwrap();
+                let (first, second) = (flag("AAA"), flag("BBB"));
+                assert_eq!((first.y0, first.y1, first.width()), (second.y0, second.y1, second.width()));
+                assert!(first.x1 <= arrow.x0 && arrow.x1 <= second.x0 && second.x1 < title_x, "{row} in {feed:?} at {width}");
+                if feed == Feed::Cards {
+                    let caption = marks.iter().any(|(_, mark)| matches!(mark, Mark::Text { origin, ink, .. }
+                        if origin.x == title_x && *ink == cx.ink(styles.table.tertiary_ink)));
+                    assert!(!caption, "{row} repeats its event kind under the title at {width}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn table_icons_use_more_of_the_row_without_moving_the_label() {
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};
     use widget_core::{Art, Ctx, Family};
@@ -3340,12 +3617,8 @@ fn every_widget_view_draws_something_real_in_every_size_and_says_the_same_as_las
     let profile = root.0.join("profile");
     let config = platform::Folders::under(&profile, &profile).config().expect("a profile config folder");
     std::fs::create_dir_all(&config).unwrap();
-    // Compare the same widget sizes against the golden file across changes to the default zoom.
-    let mut settings = app_state::settings::Settings::default();
-    settings.map.interface_scale = app_state::settings::UNSCALED;
-    std::fs::write(config.join("settings.json"), serde_json::to_vec(&app_state::document::Stored(settings)).unwrap()).unwrap();
     std::fs::write(config.join("pages.json"), serde_json::to_vec(&app_state::document::Stored(document)).unwrap()).unwrap();
-    ok(&root, &["session", "start", SESSION, "--size", FRAME, "--scale", "1", "--idle", "60", "--from-profile", "--data", profile.to_str().unwrap()]);
+    ok(&root, &["session", "start", SESSION, "--size", FRAME, "--scale", &common::one_pixel_per_point(), "--idle", "60", "--from-profile", "--data", profile.to_str().unwrap()]);
     ok(&root, &["app", "open", recording.to_str().unwrap(), "--hour", &at[0].to_string(), "--timeout", "180"]);
 
     let none = Value::Null;

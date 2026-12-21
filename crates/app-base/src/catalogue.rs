@@ -217,8 +217,6 @@ enum TileOption {
 
 use TileOption::Choice;
 
-const LEGEND: TileOption = TileOption::Toggle("showLegend", true);
-
 struct Tile {
     kind: &'static str,
     view: &'static str,
@@ -311,7 +309,7 @@ const COUNTRY_OVERVIEW: &[Tile] = &[
     tile("military-factory-spending", "ring"),
     tile("equipment-produced", "country"),
 
-    tile("construction-spending", "ring").options(&[LEGEND]),
+    tile("construction-spending", "ring"),
     tile("national-focus", "default"),
     tile("equipment-stockpile", "bars"),
 
@@ -320,7 +318,7 @@ const COUNTRY_OVERVIEW: &[Tile] = &[
     tile("doctrine-mastery", "default"),
 
     tile("army-losses-by-month", "equipment").options(&[Choice("columns", "month")]),
-    tile("equipment-losses", "ring").options(&[Choice("count", "units"), Choice("splitBy", "branch"), LEGEND]),
+    tile("equipment-losses", "ring").options(&[Choice("count", "units"), Choice("splitBy", "branch")]),
     tile("casualties-between", "opponents"),
 
     tile("ships-produced", "country"),
@@ -328,12 +326,12 @@ const COUNTRY_OVERVIEW: &[Tile] = &[
     tile("fuel-branches", "time"),
 
     tile("idea-timeline", "default"),
-    tile("political-power-spending-breakdown", "ring").options(&[LEGEND]),
+    tile("political-power-spending-breakdown", "ring"),
     tile("ruling-party", "default"),
 
-    tile("event-choices", "default"),
+    tile("event-feed", "cards").options(&[TileOption::Toggle("oneCountry", true)]),
     tile("resource-balance", "time"),
-    tile("bombing-damage-breakdown", "ring").options(&[LEGEND]),
+    tile("bombing-damage-breakdown", "ring"),
 ];
 
 const POLITICS: &[Tile] = &[
@@ -398,7 +396,7 @@ const ECONOMY: &[Tile] = &[
     tile("equipment-stockpile", "time"),
 
     tile("military-factory-spending", "months"),
-    tile("construction-spending", "ring").options(&[LEGEND]),
+    tile("construction-spending", "ring"),
     tile("dockyard-spending", "months"),
 
     tile("equipment-produced", "country"),
@@ -450,7 +448,7 @@ const ARMY: &[Tile] = &[
     tile("casualties-breakdown", "mosaic").options(&[Choice("splitBy", "enemy")]),
 
     tile("equipment-produced", "country").options(&[Choice("scope", "land")]),
-    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("count", "units"), Choice("splitBy", "cause"), LEGEND]),
+    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("count", "units"), Choice("splitBy", "cause")]),
     tile("division-equipment", "equipment"),
 
     tile("generals", "default"),
@@ -477,7 +475,7 @@ const AIR: &[Tile] = &[
 
     tile("equipment-produced", "country").options(&[Choice("scope", "air")]),
     tile("military-factory-spending", "months").options(&[Choice("scope", "air")]),
-    tile("air-equipment-losses", "ring").options(&[LEGEND]),
+    tile("air-equipment-losses", "ring"),
 
     tile("aces", "default"),
     tile("experience", "default"),
@@ -494,7 +492,7 @@ const NAVY: &[Tile] = &[
     tile("naval-supremacy", "timeline"),
 
     tile("ships-produced", "country"),
-    tile("dockyard-spending", "ring").options(&[LEGEND]),
+    tile("dockyard-spending", "ring"),
     tile("ship-designs", "default"),
 
     tile("naval-battles", "default"),
@@ -502,7 +500,7 @@ const NAVY: &[Tile] = &[
     tile("ships-sunk", "default"),
 
     tile("dockyards-and-repairs", "default"),
-    tile("naval-equipment-losses", "ring").options(&[LEGEND]),
+    tile("naval-equipment-losses", "ring"),
     tile("refits", "default"),
 
     tile("minefields", "default"),
@@ -520,7 +518,7 @@ const OCCUPATION: &[Tile] = &[
     tile("territory-transfers", "default"),
 
     tile("occupation-reserve-manpower", "main"),
-    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("count", "units"), Choice("splitBy", "cause"), LEGEND]),
+    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("count", "units"), Choice("splitBy", "cause")]),
     tile("espionage-log", "default").options(&[Choice("role", "target")]),
 
     tile("subjects", "default"),

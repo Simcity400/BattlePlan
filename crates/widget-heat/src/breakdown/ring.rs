@@ -100,7 +100,7 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
     };
     layout.centre_back = hub.drilled.then(|| rect.centred(r0 + r0, r0 + r0));
     let inner = spans(&parts, c.level.base, START, START + TAU);
-    let mut labels = Vec::new();
+    let mut arc_labels = Vec::new();
     let mut slices = Vec::new();
     for (s, a0, a1) in &inner {
         let p = &s.piece;
@@ -117,7 +117,6 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
         marks.push(Mark::Own(None));
         layout.anchors.insert(p.clone(), arc_anchor(centre, r0, edge, *a0, *a1));
         let mid = f32::midpoint(*a0, *a1);
-        let mut has_share = false;
         if c.model.spec.0.labels && c.size >= Size::Medium
             && let Some(text) = layout::share_drawn(s)
         {
@@ -134,13 +133,12 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
             let room = (r1 - r0).max(0.0) as u32;
             let placed = (0..=room).flat_map(|k| [rr - k as f32, rr + k as f32]).find(|&rho| in_band(rho));
             if let Some(rho) = placed.filter(|_| arc_len >= t.width + st.segment_label_pad + st.segment_label_pad) {
-                has_share = true;
                 let at = Point::new(centre.x + rho * mid.cos(), centre.y + rho * mid.sin());
-                labels.push(Mark::Text { key: key("arc label", p), origin: Point::new((at.x - half_w).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: layout::ink_on(fill, dim, cx), text: t });
+                arc_labels.push((p, Mark::Text { key: key("arc label", p), origin: Point::new((at.x - half_w).round(), (at.y + f32::midpoint(t.ascent - t.descent, 0.0)).round()), ink: layout::ink_on(fill, dim, cx), text: t }));
             }
         }
         if room.is_some() {
-            slices.push(ring_labels::Slice { shown: s, angle: mid, parent: true, edge, has_share, length: (a1 - a0) * edge });
+            slices.push(ring_labels::Slice { shown: s, angle: mid, parent: true, edge, length: (a1 - a0) * edge });
         }
         if s.own.is_empty() {
             continue;
@@ -162,14 +160,15 @@ fn dial(c: &Cx<'_, '_>, rect: Rect, room: Option<Rect>, marks: &mut Vec<Mark>, l
                 if (angle - mid).abs() * radius < st.row_height {
                     angle = f32::midpoint(angle, if angle < mid { b0 } else { b1 });
                 }
-                slices.push(ring_labels::Slice { shown: o, angle, parent: false, edge: radius, has_share: false, length: (b1 - b0) * radius });
+                slices.push(ring_labels::Slice { shown: o, angle, parent: false, edge: radius, length: (b1 - b0) * radius });
             }
         }
     }
-    marks.extend(labels);
     if let Some(room) = room {
-        ring_labels::draw(c, room, rect, slices, layout, marks);
+        let beside_amount = ring_labels::draw(c, room, rect, slices, layout, marks);
+        arc_labels.retain(|(piece, _)| !beside_amount.contains(piece));
     }
+    marks.extend(arc_labels.into_iter().map(|(_, label)| label));
     if let Some(h) = hover.and_then(|h| layout.shown(h)) {
         if (c.state.every || room.is_some()) && let Some(seen) = focus_text(c, layout, h, &hub, marks) {
             layout.centre_seen = Some((h.piece.clone(), seen));

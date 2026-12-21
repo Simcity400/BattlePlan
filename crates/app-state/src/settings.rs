@@ -715,25 +715,35 @@ pub type Range = std::ops::RangeInclusive<f32>;
 pub const TEXT_SIZE: Range = 12.0..=20.0;
 pub const INTERFACE_SCALE: Range = 50.0..=300.0;
 pub const UNSCALED: u16 = 100;
-pub const DEFAULT_INTERFACE_SCALE: u16 = 90;
+pub const DEFAULT_INTERFACE_SCALE: u16 = UNSCALED;
+// At 100% the desktop uses the density previously selected with 90%.
+const INTERFACE_BASE_PERCENT: u16 = 90;
 pub const INTERFACE_SCALES: [u16; 13] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 pub type Room = [u32; 2];
 
 pub const SMALLEST_LAYOUT: Room = [800, 600];
 
-pub fn interface_fits(scale: u16, room: [u32; 2]) -> bool {
-    scale <= 100 || room.iter().zip(SMALLEST_LAYOUT).all(|(have, least)| u64::from(*have) * 100 >= u64::from(least) * u64::from(scale))
+fn interface_basis_points(scale: u16) -> u32 {
+    u32::from(scale) * u32::from(INTERFACE_BASE_PERCENT)
+}
+
+pub fn interface_zoom(scale: u16) -> f32 {
+    interface_basis_points(scale) as f32 / 10_000.0
+}
+
+pub fn interface_fits(scale: u16, room: Room) -> bool {
+    scale <= UNSCALED || room.into_iter().zip(interface_needs(scale)).all(|(have, need)| have >= need)
 }
 
 pub fn interface_needs(scale: u16) -> Room {
-    SMALLEST_LAYOUT.map(|least| u32::try_from((u64::from(least) * u64::from(scale)).div_ceil(100)).unwrap_or(u32::MAX))
+    SMALLEST_LAYOUT.map(|least| (least * interface_basis_points(scale)).div_ceil(10_000))
 }
 
 pub fn fitted_scale(chosen: u16, room: [u32; 2]) -> u16 {
     if interface_fits(chosen, room) {
         return chosen;
     }
-    INTERFACE_SCALES.into_iter().filter(|step| *step < chosen && interface_fits(*step, room)).max().unwrap_or(100)
+    INTERFACE_SCALES.into_iter().filter(|step| *step < chosen && interface_fits(*step, room)).max().unwrap_or(DEFAULT_INTERFACE_SCALE)
 }
 pub const MAP_SCALE: Range = 50.0..=300.0;
 pub const COLOUR_SATURATION: Range = 50.0..=200.0;
@@ -749,7 +759,15 @@ pub(crate) fn within(value: f32, range: Range, what: &str) -> Result<(), Refusal
 
 impl Document for Settings {
     const NAME: &'static str = "settings";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
+    const CONVERTS: &'static [u32] = &[1];
+
+    fn converted(mut document: serde_json::Value, _from: u32) -> serde_json::Value {
+        if document["map"]["interface_scale"] == 90 {
+            document["map"]["interface_scale"] = UNSCALED.into();
+        }
+        document
+    }
 
     fn read(bytes: &[u8]) -> serde_json::Result<Stored<Self>> {
         serde_json::from_slice(bytes)
