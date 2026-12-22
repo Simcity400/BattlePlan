@@ -354,6 +354,7 @@ pub struct Scene {
     air_transfers_refusal: Option<String>,
     pub movement_arrows: crate::movement_arrows::Player,
     animated_text: Option<viewer_map_text::animated_map_text::Player>,
+    prewarmed: Prewarmed,
     map_text_events: viewer_map_text::animated_map_text::events::Presenter,
     map_text_refusals: dashboard_text::table_access::Refusals,
     weather_effects: Option<viewer_weather_effects::weather_effects::Pass>,
@@ -733,9 +734,35 @@ struct PrebuiltOrders {
     air_transfers_refusal: Option<String>,
 }
 
+type TextPasses = (NamePass, NamePass, [NamePass; 3]);
+
+fn text_passes(device: &wgpu::Device, samples: u32, icons: &IconTextures, assets: &MapAssets) -> io::Result<TextPasses> {
+    let names = || NamePass::new(device, samples, icons, SCENE_FORMAT, &assets.name_shader, None);
+    let mut near = names()?;
+    near.record_as("names near");
+    let (effect, technique) = &assets.order_label_shader;
+    let labels = || NamePass::new(device, samples, icons, SCENE_FORMAT, effect, Some(technique));
+    Ok((names()?, near, [labels()?, labels()?, labels()?]))
+}
+
+#[derive(Default)]
+struct Prewarmed {
+    graphics: Option<dashboard_core::protocol::MapGraphics>,
+    effects: Vec<Arc<shader_pipeline::library::Effect>>,
+    rivers: bool,
+    railways: bool,
+    weather: bool,
+    trains: bool,
+    frame: bool,
+}
+
 pub struct PrebuiltScene {
     pub device: wgpu::Device,
     pub samples: u32,
+    graphics: dashboard_core::protocol::MapGraphics,
+    effects: Vec<Arc<shader_pipeline::library::Effect>>,
+    icons: Arc<IconTextures>,
+    names: Option<TextPasses>,
     pub textures: Arc<SceneTextures>,
     pub terrain: Option<viewer_terrain::terrain_shader::Terrain>,
     pub post: Option<PostPass>,
@@ -809,8 +836,16 @@ impl PrebuiltScene {
             trains,
         } = channels;
         let icons = scene_textures.icons(&device, queue)?;
-        let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, pre_trains) =
+        let icons_for_names = &icons;
+        let assets_for_names = Arc::clone(&assets);
+        let effects_to_warm = effects.clone();
+        let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, pre_trains, names) =
             std::thread::scope(|scope| -> io::Result<_> {
+                let dev_n = &device;
+                let h_names = content_reader_layers::parallel::spawn(scope, move || {
+                    let _s = viewer_runtime::load_record::stage("prebuild.names");
+                    text_passes(dev_n, samples, icons_for_names, &assets_for_names)
+                });
                 let dev_a = &device;
                 let assets_for_tex = Arc::clone(&assets);
                 let h_from_assets = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
@@ -979,9 +1014,9 @@ impl PrebuiltScene {
                 let dev_s = &device;
                 let h_sprite = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
                     let _s = viewer_runtime::load_record::stage("prebuild.sprite");
-                    icons.warm_pages(&warm_pages);
-                    let mut pass = SpritePass::new(dev_s, queue, &icons, &lazy, OUTPUT_FORMAT)?;
-                    pass.warm(dev_s, effects);
+                    icons_for_names.warm_pages(&warm_pages);
+                    let mut pass = SpritePass::new(dev_s, queue, icons_for_names, &lazy, OUTPUT_FORMAT)?;
+                    pass.warm(dev_s, effects_to_warm);
                     Ok(pass)
                 });
                 let dev_rl = &device;
@@ -1011,6 +1046,7 @@ impl PrebuiltScene {
                         let assets = Arc::clone(deferred.try_load().ok()?);
                         let mut pass = ModelPass::new(&assets.library, "supply trains");
                         pass.make_all_resident(dev_tr, queue).ok()?;
+                        pass.warm_pipelines(dev_tr, [map.width, map.height], samples);
                         Some((pass, assets))
                     })
                 });
@@ -1044,12 +1080,17 @@ impl PrebuiltScene {
                     h_railways.and_then(content_reader_layers::parallel::join),
                     h_weather.and_then(content_reader_layers::parallel::join),
                     h_trains.and_then(content_reader_layers::parallel::join),
+                    content_reader_layers::parallel::join(h_names)?,
                 ))
             })?;
         let (terrain, post, orders, water, sky, shadow) = from_assets;
         Ok(Self {
             device,
             samples,
+            graphics,
+            effects,
+            icons,
+            names: Some(names),
             textures,
             terrain: Some(terrain),
             post: Some(post),
@@ -1142,6 +1183,19 @@ impl Scene {
         let pre_railways = prebuilt.as_mut().and_then(|p| p.railways.take());
         let pre_weather = prebuilt.as_mut().and_then(|p| p.weather_effects.take());
         let pre_trains = prebuilt.as_mut().and_then(|p| p.trains.take());
+        let pre_names = prebuilt
+            .as_mut()
+            .filter(|p| Arc::ptr_eq(&p.icons, &textures.icon_textures))
+            .and_then(|p| p.names.take());
+        let prewarmed = prebuilt.map_or_else(Prewarmed::default, |p| Prewarmed {
+            graphics: Some(p.graphics),
+            effects: p.effects,
+            rivers: pre_rivers.is_some(),
+            railways: pre_railways.is_some(),
+            weather: pre_weather.is_some(),
+            trains: pre_trains.is_some(),
+            frame: pre_frame.is_some(),
+        });
         let zeroed = |label: &str, size: [u32; 2], format, texel: u32| {
             data_texture(device, queue, label, size, format, &vec![0u8; (size[0] * size[1] * texel) as usize])
         };
@@ -1230,23 +1284,9 @@ impl Scene {
                     None => PostPass::new(device, queue, &assets.post, OUTPUT_FORMAT),
                 });
                 let icon_ref = &icon_textures;
-                let h_names = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                    let names = || NamePass::new(device, samples, icon_ref, SCENE_FORMAT, &assets.name_shader, None);
-                    let name_pass = names()?;
-                    let mut near_name_pass = names()?;
-                    near_name_pass.record_as("names near");
-                    let label_pass = || {
-                        NamePass::new(
-                            device,
-                            samples,
-                            icon_ref,
-                            SCENE_FORMAT,
-                            &assets.order_label_shader.0,
-                            Some(&assets.order_label_shader.1),
-                        )
-                    };
-                    let order_label_pass = [label_pass()?, label_pass()?, label_pass()?];
-                    Ok((name_pass, near_name_pass, order_label_pass))
+                let h_names = content_reader_layers::parallel::spawn(scope, move || match pre_names {
+                    Some(names) => Ok(names),
+                    None => text_passes(device, samples, icon_ref, assets),
                 });
                 let sprite_pass = match pre_sprite_pass {
                     Some(mut pass) => {
@@ -1414,6 +1454,7 @@ impl Scene {
             air_transfers,
             air_transfers_refusal,
             animated_text: None,
+            prewarmed,
             map_text_events: Default::default(),
             map_text_refusals: Default::default(),
             movement_arrows: crate::movement_arrows::Player::new(
@@ -3143,42 +3184,51 @@ impl Scene {
             aircraft,
             trains,
             sprite_pass,
+            prewarmed,
             ..
         } = self;
+        let Prewarmed { graphics: before, effects: warmed, rivers: rivers_warm, railways: railways_warm, weather: weather_warm, trains: trains_warm, frame: frame_warm } =
+            std::mem::take(prewarmed);
+        let same = before.as_ref() == Some(graphics);
+        let effects: Vec<_> = effects.into_iter().filter(|effect| !warmed.iter().any(|held| Arc::ptr_eq(held, effect))).collect();
         let models = [
-            native_map_frame.as_mut(),
+            native_map_frame.as_mut().filter(|_| !frame_warm),
             sprawl.as_mut(),
             map_buildings.as_mut(),
             bridges.as_mut(),
             unit_models.as_mut(),
             aircraft.as_mut().map(|(pass, ..)| pass),
-            trains.as_mut().map(|(pass, ..)| pass),
+            trains.as_mut().filter(|_| !trains_warm).map(|(pass, ..)| pass),
         ];
         let built_sky = std::thread::scope(|scope| {
-            spawn(scope, move || sprite_pass.warm(device, effects));
-            spawn(scope, move || {
-                compiled_terrain.warm(device, &[Mode::Underwater, Mode::Receiver, Mode::Lit(high)])
-            });
-            if graphics.water {
+            if !effects.is_empty() {
+                spawn(scope, move || sprite_pass.warm(device, effects));
+            }
+            if !same {
+                spawn(scope, move || {
+                    compiled_terrain.warm(device, &[Mode::Underwater, Mode::Receiver, Mode::Lit(high)])
+                });
+            }
+            if graphics.water && !same {
                 spawn(scope, move || water.warm(device, high, graphics.water_reflections));
             }
-            if let Some(rivers) = rivers.as_mut().filter(|_| graphics.rivers) {
+            if let Some(rivers) = rivers.as_mut().filter(|_| graphics.rivers && !(same && rivers_warm)) {
                 spawn(scope, move || rivers.warm(device, high));
             }
-            if let Some(railways) = railways.as_mut().filter(|_| graphics.rails()) {
+            if let Some(railways) = railways.as_mut().filter(|_| graphics.rails() && !railways_warm) {
                 spawn(scope, move || railways.warm(device));
             }
             if let Some(trees) = trees.as_mut() {
                 spawn(scope, move || trees.warm(device, high));
             }
-            if let Some(text) = animated_text.as_mut() {
-                spawn(scope, move || text.warm());
-            }
-            if let Some(weather) = weather_effects.as_mut() {
+            if let Some(weather) = weather_effects.as_mut().filter(|_| !weather_warm) {
                 spawn(scope, move || weather.warm(device));
             }
             for pass in models.into_iter().flatten() {
                 spawn(scope, move || pass.warm_pipelines(device, map, samples));
+            }
+            if let Some(text) = animated_text.as_mut() {
+                text.warm();
             }
             (graphics.sky && sky.is_none()).then(|| sky_pipeline(device, sky_effect, samples))
         });
