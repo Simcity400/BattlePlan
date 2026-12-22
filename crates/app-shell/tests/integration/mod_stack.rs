@@ -335,11 +335,16 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
             let mut outdated = 0;
             let content = loop {
                 let content = installed.mount();
-                assert_eq!(&content.layers.read(asked).unwrap()[..], text.as_bytes(), "{recording}, {write}: only what the file holds now is read");
+                let held = content.layers.read(asked).unwrap();
+                assert_eq!(&held[..], text.as_bytes(), "{recording}, {write}: only what the file holds now is read");
                 assert_eq!(saved(&content, write).unwrap(), text, "{recording}, {write}: also after the mount has met the change");
                 let Err(error) = content.layers.admit_generation() else {
                     break content;
                 };
+                content_reader_layers::disk_cache::flush_async();
+                let kept = std::fs::read_dir(installed.options.cache_dir.join("map-cache/zz")).unwrap();
+                assert!(!kept.into_iter().any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(write)), "{recording}, {write}: a mount that met a change saves nothing after it");
+                drop(held);
                 assert!(error.to_string().contains("changed"), "{recording}, {write}: {error}");
                 outdated += 1;
                 assert!(outdated < 2, "{recording}, {write}: the next mount asks the file itself");
@@ -444,24 +449,28 @@ fn a_load_saves_nothing_until_its_end_has_stood() {
         let folder = std::fs::read_dir(installed.options.cache_dir.join("map-cache/zz"));
         folder.into_iter().flatten().filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().ends_with(wanted)).count()
     };
-    let build = |layers: &content_reader_layers::ResolvedLayers| {
-        layers.cached_content("zz", "staged", 1, |layers| Ok(String::from_utf8(layers.read_uncovered(&in_game)?.to_vec()).unwrap())).unwrap()
+    let build = |layers: &content_reader_layers::ResolvedLayers, name: &str| {
+        layers.cached_content("zz", name, 1, |layers| Ok(String::from_utf8(layers.read_uncovered(&in_game)?.to_vec()).unwrap())).unwrap()
     };
+    let beside = |layers: &content_reader_layers::ResolvedLayers, name: &str| std::thread::scope(|scope| scope.spawn(|| build(layers, name)).join().unwrap());
 
     let content = installed.mount();
     let load = content.layers.enter_load();
-    assert_eq!(build(&content.layers), "the game's");
-    assert_eq!(kept(".bin"), 0, "the load has not ended yet");
+    assert_eq!((build(&content.layers, "staged"), beside(&content.layers, "beside")), ("the game's".to_owned(), "the game's".to_owned()));
+    assert_eq!(kept(".bin"), 0, "the load has not ended yet, on whatever thread it was built");
+    content.layers.validate_generation().expect("a question about the files");
+    assert_eq!(kept(".bin"), 0, "ends nothing");
     let_the_file_clock_move_on(&root.0);
     std::fs::write(root.0.join("game/mods/zz").join(FOLDER).join("asked.dds"), "the mod's").unwrap();
-    assert!(content.layers.admit_generation().is_err(), "a file the load had called absent is there");
+    assert!(content.layers.end_load().is_err(), "a file the load had called absent is there");
     drop(load);
-    assert_eq!(kept(""), 0, "a refused load leaves nothing behind");
+    assert_eq!(beside(&content.layers, "late"), "the mod's");
+    assert_eq!(kept(""), 0, "a refused load leaves nothing behind, and its mount saves nothing more");
 
     let content = installed.mount();
     let load = content.layers.enter_load();
-    assert_eq!(build(&content.layers), "the mod's", "and the next one does not find it");
-    content.layers.admit_generation().unwrap();
+    assert_eq!(build(&content.layers, "staged"), "the mod's", "and the next one does not find it");
+    content.layers.end_load().unwrap();
     assert_eq!((kept(".bin"), kept("")), (1, 1), "a load that stood is saved");
     drop(load);
 }

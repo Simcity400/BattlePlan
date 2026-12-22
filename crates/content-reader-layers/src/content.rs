@@ -3542,7 +3542,11 @@ impl ResolvedLayers {
     }
 
     pub fn standing(&self) -> crate::disk_cache::Standing {
-        crate::disk_cache::Standing { changes: self.changes(), load: self.generation.current_load().map(|load| Arc::clone(&load.staged)) }
+        crate::disk_cache::Standing {
+            changes: self.changes(),
+            stale: Arc::clone(&self.generation.stale),
+            load: self.generation.open_load().map(|load| Arc::clone(&load.staged)),
+        }
     }
 
     pub fn validate_generation(&self) -> io::Result<()> {
@@ -3563,14 +3567,6 @@ impl ResolvedLayers {
         if load.as_ref().is_some_and(|load| load.as_it_stands) {
             return Ok(());
         }
-        let stands = self.stands(force, load.as_deref());
-        if let Some(load) = load {
-            crate::disk_cache::end_load(&load.staged, stands.is_ok());
-        }
-        stands
-    }
-
-    fn stands(&self, force: bool, load: Option<&listed::Load>) -> io::Result<()> {
         if let Some(change) = self.changes().iter().find_map(|change| change.get()) {
             return Err(invalid(change.as_str()));
         }
@@ -3585,13 +3581,21 @@ impl ResolvedLayers {
         Generation::attach(Arc::clone(&self.generation))
     }
 
+    pub fn end_load(&self) -> io::Result<()> {
+        let stands = self.admit_generation();
+        if let Some(load) = self.generation.current_load().filter(|load| !load.as_it_stands) {
+            crate::disk_cache::end_load(&load.staged, stands.is_ok());
+        }
+        stands
+    }
+
     pub fn enter_load(&self) -> Generation {
-        Generation::attach(Arc::new(self.generation.shared(Some(Arc::new(listed::Load::settled())))))
+        Generation::attach(Arc::new(self.generation.begin(listed::Load::settled())))
     }
 
     pub fn enter_load_as_it_stands(&self) -> Generation {
         self.save_nowhere();
-        Generation::attach(Arc::new(self.generation.shared(Some(Arc::new(listed::Load::as_it_stands())))))
+        Generation::attach(Arc::new(self.generation.begin(listed::Load::as_it_stands())))
     }
 
     fn save_nowhere(&self) {

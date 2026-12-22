@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -275,30 +275,21 @@ fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut 
 }
 
 fn publish(tmp: &Path, path: &Path) -> io::Result<()> {
-    match fs::rename(tmp, path) {
-        Ok(()) => Ok(()),
-        Err(first_err) => {
-            let _ = fs::remove_file(path);
-            match fs::rename(tmp, path) {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    let _ = fs::remove_file(tmp);
-                    Err(first_err)
-                }
-            }
-        }
-    }
+    fs::rename(tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    })
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Standing {
     pub(crate) changes: Vec<Arc<OnceLock<String>>>,
+    pub(crate) stale: Arc<AtomicBool>,
     pub(crate) load: Option<Arc<Staged>>,
 }
 
 impl Standing {
     fn is_over(&self) -> bool {
-        self.changes.iter().any(|change| change.get().is_some())
+        self.stale.load(Ordering::Acquire) || self.changes.iter().any(|change| change.get().is_some())
     }
 }
 
