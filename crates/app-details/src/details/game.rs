@@ -256,6 +256,7 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
     pub frames: Option<Arc<Frames>>,
     pub refused: Option<String>,
+    pub started_over: u8,
 }
 
 pub struct Reply {
@@ -306,6 +307,7 @@ pub struct Held {
     view: View,
     epoch: u64,
     asked: Option<Asking>,
+    started_over: u8,
     answered: Option<(u64, i32)>,
     pub shown: Option<Shown>,
     note: Option<String>,
@@ -393,6 +395,7 @@ impl Held {
             view: View { unlocked_only, ..View::default() },
             epoch: 0,
             asked: None,
+            started_over: 0,
             answered: None,
             shown: None,
             note: Some(READING.to_owned()),
@@ -580,6 +583,7 @@ impl Held {
     fn restart(&mut self) {
         if let Some(asking) = self.asked.take() {
             asking.cancel.store(true, Ordering::SeqCst);
+            self.started_over = self.started_over.saturating_add(1);
         }
         self.answered = None;
         self.refused = None;
@@ -994,6 +998,7 @@ pub struct Games {
     service: Option<Arc<Service>>,
     scopes: Vec<Arc<Scope>>,
     scopes_made: u64,
+    let_go: bool,
     shown: Option<Arc<Scope>>,
     unlocked_only: bool,
 }
@@ -1015,7 +1020,7 @@ pub struct Pane<'a> {
 
 impl Games {
     pub fn with_kinds(kinds: &'static [Kind]) -> Self {
-        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, scopes: Vec::new(), scopes_made: 0, shown: None, unlocked_only: true }
+        Self { pressed: None, kinds, held: BTreeMap::new(), viewport: None, service: None, scopes: Vec::new(), scopes_made: 0, let_go: false, shown: None, unlocked_only: true }
     }
 
     pub fn kind(&self, endpoint: &str) -> Option<&'static Kind> {
@@ -1107,6 +1112,10 @@ impl Games {
         self.held.get_mut(&id)
     }
 
+    pub fn take_let_go(&mut self) -> Option<Arc<Service>> {
+        std::mem::take(&mut self.let_go).then(|| self.service.clone()).flatten()
+    }
+
     pub fn close_gone(&mut self, details: &Details, renderer: &mut Renderer) {
         let gone: Vec<DetailId> = self.held.keys().filter(|id| !details.windows().iter().any(|window| window.id == **id)).copied().collect();
         for id in &gone {
@@ -1119,6 +1128,7 @@ impl Games {
                 }
             }
         }
+        self.let_go |= !gone.is_empty();
         if !gone.is_empty()
             && self.held.is_empty()
             && let Some(scope) = self.shown.as_ref().filter(|scope| !scope.is_whole())
@@ -1182,6 +1192,7 @@ impl Games {
                 cancel,
                 frames: held.frames.clone(),
                 refused,
+                started_over: held.started_over,
             })));
         }
         steps
@@ -1203,6 +1214,7 @@ impl Games {
     }
 
     pub fn composed(&mut self, reply: Reply) -> bool {
+        self.let_go = true;
         let Some(held) = self.held.get_mut(&reply.id) else { return false };
         let Some(asking) = &held.asked else { return false };
         if (asking.epoch, asking.hour) != (reply.epoch, reply.hour) || (asking.scale - reply.scale).abs() >= f32::EPSILON {
@@ -1211,8 +1223,10 @@ impl Games {
         let (cancelled, naming) = (asking.cancel.load(Ordering::SeqCst), asking.naming);
         held.asked = None;
         if cancelled || reply.epoch != held.epoch || matches!(reply.result, Err(GameWindowError::Cancelled)) {
+            held.started_over = held.started_over.saturating_add(u8::from(!cancelled));
             return true;
         }
+        held.started_over = 0;
         held.committing = false;
         held.drawn = None;
         held.failed = None;
@@ -1630,6 +1644,7 @@ fn lay(look: &Look<'_>, size: (f32, f32)) -> (scene_marks::Build, scene_marks::B
     (hooks().lay)(look, size)
 }
 
+pub const START_OVER: u8 = 2;
 pub const CONTENT_CHANGING: &str = "The game’s files changed while the window was reading them. Open it again.";
 
 pub struct Campaign {
@@ -1710,5 +1725,10 @@ pub fn run(job: &Job, service: &Service, scope: &Scope, reader: &Reader, definit
     if job.cancel.load(Ordering::SeqCst) {
         return Err(GameWindowError::Cancelled);
     }
-    window.compose(service, &art, &facts, &job.view, &job.cancel).map(Arc::new)
+    let composition = window.compose(service, &art, &facts, &job.view, &job.cancel)?;
+    if job.started_over < START_OVER && !art.is_current() {
+        scope.retired.store(true, Ordering::SeqCst);
+        return Err(GameWindowError::Cancelled);
+    }
+    Ok(Arc::new(composition))
 }
