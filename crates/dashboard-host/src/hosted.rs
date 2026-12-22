@@ -739,6 +739,7 @@ where
                     (Body::Waiting, TimeChip::Reading { hour: decision.at, spinner: true }, None)
                 }
             },
+            None if self.pictured.is_some() && self.panel.model().is_some() && matches!(decision.body, Body::Loading { .. } | Body::Waiting | Body::Held { .. }) => self.hold(decision),
             None => {
                 self.clear();
                 match decision.body {
@@ -1019,6 +1020,10 @@ where
         self.retiring = None;
         self.presented = None;
         self.offered = true;
+        self.beside_at.fill(None);
+        self.beside_next.fill(None);
+        self.window_at.fill(None);
+        self.refused.fill(None);
     }
 
     fn sides(&self) -> &[SourceId] {
