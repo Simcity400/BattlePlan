@@ -1,6 +1,7 @@
 use crate::concealment::Search;
 use crate::damage::Hull;
 use crate::dice::Dice;
+use crate::experience::{self, Crews};
 use crate::factors::{Factor, Factors};
 use crate::gunnery::{self, Defence, Shooter};
 use crate::retreat::{self, Risk, Withdrawal};
@@ -29,6 +30,7 @@ pub struct Plan {
     pub night: Factors,
     pub screening_bonus: Factors,
     pub rear_screening_bonus: Factors,
+    pub crews: Crews,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,6 +109,8 @@ pub struct Member {
     pub sunk_by: Option<(Cause, Option<usize>)>,
     pub sunk_hour: Option<i32>,
     charge: [i64; 3],
+    fired_at_convoy: Option<bool>,
+    level: i64,
     base: Factors,
     pub now: Factors,
     pub stats: Stats,
@@ -178,7 +182,7 @@ fn hull(ship: &Ship) -> Hull {
     }
 }
 
-fn member(ship: &Ship) -> Member {
+fn member(rules: &Rules, ship: &Ship) -> Member {
     let mut base = ship.factors;
     let hull = hull(ship);
     for (part, effect) in hull.parts.iter().zip(&ship.part_factors) {
@@ -197,6 +201,8 @@ fn member(ship: &Ship) -> Member {
         sunk_by: None,
         sunk_hour: None,
         charge: [0; 3],
+        fired_at_convoy: None,
+        level: experience::level(rules, ship.experience),
         base,
         now: base,
         stats: ship.condition(&ship.parts),
@@ -212,7 +218,7 @@ impl<'a> Battle<'a> {
         dice: Dice,
         start: i32,
     ) -> Self {
-        let members = [0, 1].map(|side: usize| plan.sides[side].ships.iter().map(member).collect::<Vec<_>>());
+        let members = [0, 1].map(|side: usize| plan.sides[side].ships.iter().map(|ship| member(rules, ship)).collect::<Vec<_>>());
         let candidates = [0, 1].map(|side: usize| vec![None; plan.sides[side].ships.len()]);
         let mut battle = Self {
             rules,
@@ -633,6 +639,7 @@ impl<'a> Battle<'a> {
             let target = targeting::choose(&aim, &enemy.present, screening, &self.candidates[foe], &mut options, &mut self.dice);
             self.options = options;
             let Some(target) = target else { continue };
+            self.members[side][at].fired_at_convoy = Some(self.ship(foe, target).role == Role::Convoy);
             self.volley(side, at, target, weapon, (attack, depth, cooldown));
             self.gives_itself_away(side, at);
         }
@@ -718,6 +725,32 @@ impl<'a> Battle<'a> {
         }
         self.members[side][at].revealed = Some(hours);
         self.refresh(side, at);
+    }
+
+    fn learns(&mut self) {
+        let crowd = [0, 1].map(|side: usize| self.members[side].iter().filter(|member| member.phase != Phase::Away).count());
+        for side in 0..2 {
+            for at in 0..self.members[side].len() {
+                let role = self.ship(side, at).role;
+                if role == Role::Convoy || !self.members[side][at].phase.fighting() {
+                    continue;
+                }
+                let sorties = self.air.sorties(side, at);
+                let member = &mut self.members[side][at];
+                let gained = match member.fired_at_convoy.take() {
+                    Some(convoy) => experience::fired(self.rules, (crowd[side], crowd[1 - side]), convoy, &member.base),
+                    None => experience::flown(self.rules, sorties, &member.base),
+                };
+                member.hull.experience = (member.hull.experience + gained).min(SCALE);
+                let level = experience::level(self.rules, member.hull.experience);
+                if level != member.level {
+                    let bonus = |level| experience::bonus(self.rules, &self.plan.crews, level, role);
+                    member.base.add_scaled(&bonus(member.level), -SCALE);
+                    member.base.add(&bonus(level));
+                    member.level = level;
+                }
+            }
+        }
     }
 
     fn acts(&mut self, side: usize, at: usize, enemy: &Sighting, scene: &Scene) {
@@ -846,6 +879,7 @@ impl<'a> Battle<'a> {
         self.survey();
         self.round(self.attacker);
         self.round(1 - self.attacker);
+        self.learns();
         self.hours += 1;
         let over = self.hours >= LONGEST_BATTLE || !(self.stands(0) && self.stands(1));
         if over {

@@ -12,6 +12,7 @@ use game_naval::air::{Wing, Wings};
 use game_naval::battle::{Force, Plan};
 use game_naval::damage::Part;
 use game_naval::encounter::{self, AirMission, Convoys, Hangar, Posture, Region, SpottingPlanes};
+use game_naval::experience::{self, Crews};
 use game_naval::factors::{Factor, Factors};
 use game_naval::operation::{self, Operation, Station, Waters};
 use game_naval::retreat::Risk;
@@ -227,28 +228,12 @@ fn terrain<'a>(content: &'a Content, name: &str) -> Option<&'a TerrainCategory> 
     content.terrain.categories.iter().find(|held| held.name.eq_ignore_ascii_case(name.as_bytes()))
 }
 
-fn experience_level(content: &Content, experience: i64) -> io::Result<(i64, i64, i64)> {
-    let levels = content.defines.fixed5_array("NMilitary", "UNIT_EXP_LEVELS")?;
-    let base = i64::from(content.defines.int32("NMilitary", "ARMY_EXP_BASE_LEVEL")?);
-    let level = levels.iter().filter(|&&needed| needed <= experience).count();
-    Ok((i64::try_from(level).unwrap_or(0), base, i64::try_from(levels.len()).unwrap_or(0)))
-}
-
-fn veterancy(content: &Content, experience: i64, role: Role) -> io::Result<Factors> {
-    let (level, base, most) = experience_level(content, experience)?;
-    let (share, names) = if level < base {
-        ((base - level) * SCALE / base.max(1), ["ship_experience_malus_min", "carrier_experience_malus_min"])
-    } else if level > base {
-        ((level - base) * SCALE / (most - base).max(1), ["ship_experience_bonus_max", "carrier_experience_bonus_max"])
-    } else {
-        return Ok(Factors::default());
-    };
-    let mut sum = Factors::default();
-    sum.add_scaled(&content.fixed(names[0]), share);
-    if role == Role::Carrier {
-        sum.add_scaled(&content.fixed(names[1]), share);
+fn crews(content: &Content) -> Crews {
+    let of = |ships, carriers| [content.fixed(ships), content.fixed(carriers)];
+    Crews {
+        raw: of("ship_experience_malus_min", "carrier_experience_malus_min"),
+        veteran: of("ship_experience_bonus_max", "carrier_experience_bonus_max"),
     }
-    Ok(sum)
 }
 
 fn parts(content: &Content, unit: &UnitType, modules: &BTreeMap<String, String>) -> Vec<(Part, Factors, Vec<(Stat, i64)>)> {
@@ -426,6 +411,7 @@ struct Scenery<'a> {
     rules: &'a Rules,
     terrain: Option<&'a TerrainCategory>,
     weather: Factors,
+    crews: Crews,
     crowding: i64,
     deck: i64,
 }
@@ -600,7 +586,7 @@ impl Command<'_> {
         }
         let setup = scenery.setup;
         for (origin, key, block) in [
-            (Origin::Experience, "experience", veterancy(content, group.experience, kind.role)?),
+            (Origin::Experience, "experience", experience::bonus(scenery.rules, &scenery.crews, experience::level(scenery.rules, group.experience), kind.role)),
             (Origin::Weather, setup.conditions.weather.modifier().unwrap_or("weather"), weather),
             (Origin::Terrain, setup.conditions.terrain.as_str(), sea.factors),
             (Origin::Mines, "naval_mines_effect", mines),
@@ -869,6 +855,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
         rules: &rules,
         terrain: terrain(content, &conditions.terrain),
         weather,
+        crews: crews(content),
         crowding: content.defines.fixed5("NAir", "CAPACITY_PENALTY")?,
         deck: rules.deck_planes,
     };
@@ -895,6 +882,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
         night: content.fixed("night"),
         screening_bonus: content.fixed("screening_bonus"),
         rear_screening_bonus: content.fixed("capital_screening_bonus"),
+        crews: scenery.crews,
     };
     Ok(Assembled {
         operation: Operation {
