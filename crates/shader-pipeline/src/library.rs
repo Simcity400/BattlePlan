@@ -83,7 +83,11 @@ fn refusal(shown: &Effect, base: &Effect) -> Option<String> {
         else {
             return Some(format!("its technique {} is missing", technique.name));
         };
-        if let Err(why) = shown.compiled(own) {
+        let compiled = shown.compiled(own).or_else(|why| match shown.as_written(&why) {
+            Some(written) => written.compiled(own),
+            None => Err(why),
+        });
+        if let Err(why) = compiled {
             return Some(format!(
                 "its technique {} does not compile: {why}",
                 technique.name
@@ -148,7 +152,7 @@ impl Effect {
         })
     }
 
-    pub fn as_written(&self, why: &str) -> Option<Arc<Effect>> {
+    fn as_written(&self, why: &str) -> Option<Arc<Effect>> {
         (!self.edits.is_empty()).then(|| {
             Arc::clone(self.written.get_or_init(|| {
                 eprintln!("shader {}: its edited form does not run, so it runs as written: {why}", self.source.effect);

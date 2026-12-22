@@ -921,6 +921,7 @@ impl Terrain {
         self.texel_reads.clear();
         self.clocks.clear();
         self.kept.clear();
+        self.retained.clear();
     }
     fn build_pipeline(
         &mut self,
@@ -1444,25 +1445,15 @@ impl Terrain {
         mode: Mode,
         inputs: Inputs<'_>,
     ) -> io::Result<Prepared> {
-        match self.prepare_once(arena, mode, inputs) {
-            Err(error) if let Some(written) = self.effect.as_written(&error.to_string()) => {
-                self.draw_with(written);
-                self.prepare_once(arena, mode, inputs)
+        loop {
+            let pipeline = self.pipeline(arena.device(), mode)?;
+            self.retained.retain(|kept| kept.used + 2 > arena.frame());
+            let views = self.views(arena, mode, &inputs)?;
+            match self.prepare_views(arena, mode, inputs, &pipeline, views) {
+                Err(error) if let Some(next) = self.effect.fall_back(&error.to_string()) => self.draw_with(next),
+                prepared => return prepared,
             }
-            prepared => prepared,
         }
-    }
-
-    fn prepare_once(
-        &mut self,
-        arena: &gpu::Arena,
-        mode: Mode,
-        inputs: Inputs<'_>,
-    ) -> io::Result<Prepared> {
-        let pipeline = self.pipeline(arena.device(), mode)?;
-        self.retained.retain(|kept| kept.used + 2 > arena.frame());
-        let views = self.views(arena, mode, &inputs)?;
-        self.prepare_views(arena, mode, inputs, &pipeline, views)
     }
 
     pub fn prepare_kept(
@@ -1516,8 +1507,13 @@ impl Terrain {
         if !draws {
             return Ok(None);
         }
-        self.prepare_views(arena, mode, inputs, &pipeline, views)
-            .map(Some)
+        match self.prepare_views(arena, mode, inputs, &pipeline, views) {
+            Err(error) if let Some(next) = self.effect.fall_back(&error.to_string()) => {
+                self.draw_with(next);
+                self.prepare_kept(arena, mode, inputs, contents, into)
+            }
+            prepared => prepared.map(Some),
+        }
     }
 
     pub fn submitted(&mut self) {
@@ -2013,12 +2009,14 @@ fn bind_retained(
     let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
     let mut top = 0usize;
     let mut frames = Vec::with_capacity(views.len());
-    for _ in views {
-        let at = align(top, alignment);
-        top = at + reserved[Place::Frame as usize];
-        frames.push(at);
+    if reserved[Place::Frame as usize] != 0 {
+        for _ in views {
+            let at = align(top, alignment);
+            top = at + reserved[Place::Frame as usize];
+            frames.push(at);
+        }
     }
-    let grid = (mode != Mode::Receiver).then(|| {
+    let grid = (reserved[Place::Grid as usize] != 0).then(|| {
         let at = align(top, alignment);
         top = at + reserved[Place::Grid as usize];
         at

@@ -91,23 +91,23 @@ impl WaterPass {
         refractions: bool,
     ) -> io::Result<()> {
         let technique = super::water_shader::technique(high, refractions);
-        self.compile(arena.device(), technique);
-        let drawn = self.draw_compiled(arena, encoder, targets, inputs);
-        let Err(error) = &drawn else {
-            return drawn;
-        };
-        let written = self
-            .compiled
-            .borrow()
-            .as_ref()
-            .and_then(|(_, water)| water.as_ref().ok()?.effect.as_written(&error.to_string()));
-        let Some(written) = written else {
-            return drawn;
-        };
-        self.effect.replace(written);
-        self.compiled.replace(None);
-        self.compile(arena.device(), technique);
-        self.draw_compiled(arena, encoder, targets, inputs)
+        loop {
+            self.compile(arena.device(), technique);
+            let drawn = self.draw_compiled(arena, encoder, targets, inputs);
+            let Err(error) = &drawn else {
+                return drawn;
+            };
+            let next = self
+                .compiled
+                .borrow()
+                .as_ref()
+                .and_then(|(_, water)| water.as_ref().ok()?.effect.fall_back(&error.to_string()));
+            let Some(next) = next else {
+                return drawn;
+            };
+            self.effect.replace(next);
+            self.compiled.replace(None);
+        }
     }
 
     fn draw_compiled(
