@@ -6793,6 +6793,7 @@ impl Shell {
 
     fn priority_groups_for(&self, role: Role) -> std::collections::BTreeSet<String> {
         let mut groups = std::collections::BTreeSet::new();
+        let known = recorder_forms::cache::all_group_names();
         if self.app.campaigns().shown_role() == Some(role)
             && (self.app.page() == Location::Map || self.app.map_place().is_some())
         {
@@ -6806,10 +6807,22 @@ impl Shell {
                 groups.extend(recorder_forms::cache::groups_for_dataset("map.engaged"));
                 continue;
             }
-            if let Some(view) = crate::catalogue::find(&placement.view) {
-                for read in view.reads {
-                    groups.extend(recorder_forms::cache::groups_for_dataset(read.dataset.name));
+            let Some(view) = crate::catalogue::find(&placement.view) else { continue };
+            let shown = crate::catalogue::options(view, &placement.options).ok().and_then(|options| view.sources(&options).ok());
+            match shown {
+                Some(instances) => {
+                    if instances.iter().any(|instance| instance.name() == dataset::factions::STRENGTH) {
+                        groups.extend(recorder_forms::cache::groups_for_dataset(dataset::factions::FACTION_NAMES.name));
+                    }
+                    for instance in &instances {
+                        match recorder_forms::cache::group_for_instance(instance) {
+                            Some(group) if known.contains(&group) => _ = groups.insert(group),
+                            Some(_) => groups.extend(recorder_forms::cache::groups_for_dataset(instance.name())),
+                            None => {}
+                        }
+                    }
                 }
+                None => groups.extend(view.reads.iter().flat_map(|read| recorder_forms::cache::groups_for_dataset(read.dataset.name))),
             }
         }
         groups
@@ -6973,7 +6986,6 @@ impl Shell {
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
             job_priority::background_thread();
-            job_priority::lowest_thread();
             let result = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
             if content_changed && let Ok(Ok((_, reader))) = &result {
                 let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();

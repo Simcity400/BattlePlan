@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -161,7 +161,7 @@ struct WorkProgress {
 struct ProgressTracker {
     forms_total: usize,
     hours_total: usize,
-    work_total: usize,
+    work_total: AtomicUsize,
     work: Mutex<WorkProgress>,
     started: Instant,
     stale_names: Vec<String>,
@@ -174,7 +174,7 @@ impl ProgressTracker {
         Self {
             forms_total: stale_names.len(),
             hours_total,
-            work_total: hours_total.saturating_mul(buckets.max(1)),
+            work_total: AtomicUsize::new(hours_total.saturating_mul(buckets.max(1))),
             work: Mutex::default(),
             started: Instant::now(),
             stale_names,
@@ -209,10 +209,11 @@ impl ProgressTracker {
         loop {
             let done = work.done;
             drop(work);
-            let scaled = if self.work_total == 0 {
+            let total = self.work_total.load(Ordering::Relaxed);
+            let scaled = if total == 0 {
                 self.hours_total
             } else {
-                ((done as u128).saturating_mul(self.hours_total as u128) / (self.work_total as u128)) as usize
+                ((done as u128).saturating_mul(self.hours_total as u128) / (total as u128)) as usize
             };
             self.emit(0, scaled);
             work = self.work.lock().unwrap_or_else(PoisonError::into_inner);
@@ -841,7 +842,7 @@ pub fn build_groups_to_cache(
         Ok(())
     };
 
-    queue.drain_on_every_core("bp-cache", cancel, run_one);
+    queue.drain_on_every_core("bp-cache", &tracker, run_one);
     recording_format::codec::release_thread_scratch();
     queue.take_error()?;
     check_cancelled(cancel)?;
@@ -952,7 +953,7 @@ fn rebuild_into_writer<S: Sink + Send>(
 
     writer.with_shared_sink(|shared_sink| -> io::Result<()> {
         let run = |task: &BucketTask| run_bucket_all_runs(src, &ordered_runs, &run_lexicons, task, task.id, &handoff_template, &cfg, shared_sink, &run_shards);
-        queue.drain_on_every_core("bp-rebuild", cancel, run);
+        queue.drain_on_every_core("bp-rebuild", &tracker, run);
         queue.take_error()?;
         check_cancelled(cancel)?;
         Ok(())
@@ -2159,7 +2160,8 @@ impl TaskQueue {
         platform::meter::available_physical_memory().is_none_or(|free| free > state.largest_share.saturating_mul(state.active as u64 + 1))
     }
 
-    fn take_next(&self, cancel: Option<&AtomicBool>) -> Option<BucketTask> {
+    fn take_next(&self, tracker: &ProgressTracker) -> Option<BucketTask> {
+        let cancel = tracker.cancel_flag();
         let wanted = self.wanted.as_ref().map(|wanted| wanted()).unwrap_or_default();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
@@ -2167,8 +2169,16 @@ impl TaskQueue {
                 return None;
             }
             if self.has_room(&mut state) {
-                let next = state.pending.iter().position(|task| task.makes_any(&wanted)).unwrap_or(0);
+                let first = state.pending.iter().position(|task| task.makes_any(&wanted));
                 state.active += 1;
+                if self.wanted.is_some() {
+                    if first.is_some() { job_priority::background_thread() } else { job_priority::lowest_thread() }
+                }
+                let next = first.unwrap_or(0);
+                if first.is_some() && state.pending[next].forms.len() > 1 {
+                    tracker.work_total.fetch_add(tracker.hours_total, Ordering::Relaxed);
+                    return Some(state.pending[next].split_off(&wanted));
+                }
                 return Some(state.pending.remove(next));
             }
             state = self.cv.wait_timeout(state, Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
@@ -2196,15 +2206,15 @@ impl TaskQueue {
         self.state.lock().unwrap_or_else(PoisonError::into_inner).error.take().map_or(Ok(()), Err)
     }
 
-    fn drain(&self, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()>) {
-        while let Some(task) = self.take_next(cancel) {
+    fn drain(&self, tracker: &ProgressTracker, run: impl Fn(&BucketTask) -> io::Result<()>) {
+        while let Some(task) = self.take_next(tracker) {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&task))).unwrap_or_else(|payload| Err(stopped(&task, payload.as_ref())));
             self.release(result.err());
         }
         recording_format::codec::release_thread_scratch();
     }
 
-    fn drain_on_every_core(&self, name: &str, cancel: Option<&AtomicBool>, run: impl Fn(&BucketTask) -> io::Result<()> + Sync) {
+    fn drain_on_every_core(&self, name: &str, tracker: &ProgressTracker, run: impl Fn(&BucketTask) -> io::Result<()> + Sync) {
         let pending = self.state.lock().unwrap_or_else(PoisonError::into_inner).pending.len();
         let caller = job_priority::Caller::current();
         std::thread::scope(|scope| {
@@ -2212,13 +2222,13 @@ impl TaskQueue {
                 let (run, caller) = (&run, caller.clone());
                 let spawned = std::thread::Builder::new().name(format!("{name}-{idx}")).spawn_scoped(scope, move || {
                     caller.enter();
-                    self.drain(cancel, run);
+                    self.drain(tracker, run);
                 });
                 if spawned.is_err() {
                     break;
                 }
             }
-            self.drain(cancel, &run);
+            self.drain(tracker, &run);
         });
     }
 }
@@ -2226,6 +2236,11 @@ impl TaskQueue {
 impl BucketTask {
     fn names(&self) -> Vec<String> {
         self.engaged.then(|| engagement_fold::form::NAME.to_owned()).into_iter().chain(self.forms.iter().map(|spec| spec.name.clone())).collect()
+    }
+
+    fn split_off(&mut self, wanted: &BTreeSet<String>) -> BucketTask {
+        let at = self.forms.iter().position(|spec| wanted.contains(&spec.name)).unwrap_or(0);
+        BucketTask { id: self.id, cost: self.cost / self.forms.len() as u64, engaged: false, forms: vec![self.forms.remove(at)] }
     }
 
     fn makes_any(&self, wanted: &BTreeSet<String>) -> bool {
