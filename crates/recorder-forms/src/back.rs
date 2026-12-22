@@ -101,14 +101,17 @@ pub(crate) enum TableAsk<'r> {
 pub(crate) struct Rowed<'r> {
     alive: AliveAt<'r>,
     slots: Option<ColumnAt<'r>>,
+    slots_are_ordinals: bool,
     columns: Vec<ColumnAt<'r>>,
     sampled: Option<i32>,
 }
 
 impl Rowed<'_> {
     fn slot(&self, ordinal: u32) -> Option<u32> {
-        let Some(slots) = &self.slots else { return Some(ordinal) };
-        number_of(&slots.values.at(ordinal)).and_then(|slot| u32::try_from(slot).ok())
+        if self.slots_are_ordinals {
+            return Some(ordinal);
+        }
+        number_of(&self.slots.as_ref()?.values.at(ordinal)).and_then(|slot| u32::try_from(slot).ok())
     }
 }
 
@@ -154,12 +157,15 @@ pub(crate) fn took<'r>(answers: &mut Answers<'r>, asks: Vec<TableAsk<'r>>) -> Re
                     let sampled = answers.take(sampled).ok().and_then(|sampled| sampled.last);
                     let alive = answers.take(alive);
                     let slots = match answers.take(slots) {
-                        Ok(slots) => Ok(Some(slots)),
-                        Err(Refusal::Refused { .. }) => Ok(None),
+                        Ok(slots) => Ok((Some(slots), false)),
+                        Err(Refusal::Refused { name, .. }) => Ok((None, name == "no such column")),
                         Err(refusal) => Err(refusal),
                     };
                     let columns: Vec<Result<ColumnAt<'r>, Refusal>> = columns.into_iter().map(|slot| answers.take(slot)).collect();
-                    alive.and_then(|alive| Ok(Read::Table(Box::new(Rowed { alive, slots: slots?, columns: columns.into_iter().collect::<Result<Vec<_>, _>>()?, sampled }))))
+                    alive.and_then(|alive| {
+                        let (slots, slots_are_ordinals) = slots?;
+                        Ok(Read::Table(Box::new(Rowed { alive, slots, slots_are_ordinals, columns: columns.into_iter().collect::<Result<Vec<_>, _>>()?, sampled })))
+                    })
                 }
                 TableAsk::Log(slot) => answers.take(slot).map(Read::Log),
             };
@@ -1331,15 +1337,16 @@ struct Settled {
 impl Settled {
     fn hour(&mut self, fold: &mut Folding, hour: i32, first: bool) -> io::Result<()> {
         match fold {
-            Folding::Chain(fold) => {
-                fold.settle();
-            }
+            Folding::Chain(_) => settle_replayed(fold, &mut self.bytes),
             Folding::Stream(stream) => {
                 self.bytes.clear();
                 if first {
                     stream.seed(&mut self.bytes);
                 } else {
                     stream.take(&mut self.bytes);
+                }
+                if let Some(keys) = stream.keys_mut() {
+                    let _ = keys.take_changed();
                 }
                 if self.log {
                     match dataset::log::decode(hour, &self.bytes) {
