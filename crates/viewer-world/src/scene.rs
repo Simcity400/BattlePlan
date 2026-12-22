@@ -1,6 +1,6 @@
 
 use shader_pipeline::gpu::stats::CountedPasses as _;
-use crate::scene_content::{MapAssets, SceneSources, TerrainSources};
+use crate::scene_content::{MapAssets, TerrainReader};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -62,7 +62,7 @@ use viewer_terrain::water::WaterPass;
 use viewer_gpu::{
     camera::Camera,
     frame::{DayNight, FrameConstants},
-    textures::{Bound, ColorSpace, data_texture, upload},
+    textures::{Bound, data_texture, upload},
 };
 use viewer_map_text::name_pass::NamePass;
 use viewer_scene_base::post::PostPass;
@@ -296,6 +296,7 @@ pub struct Scene {
     pub sound_refusals: BTreeMap<String, usize>,
     sound_names: viewer_models::sound_events::Names,
     rail_fade: RailFade,
+    train_fade: RailFade,
     render_laps: [f64; 4],
     pass_timer: Option<PassTimer>,
     frame_timer: Option<viewer_gpu::gpu_frame_time::FrameTimer>,
@@ -345,6 +346,7 @@ pub struct Scene {
         Arc<viewer_rail::trains::TrainAssets>,
         viewer_rail::trains::TrainPlan,
     )>,
+    coming_trains: Option<ComingTrains>,
     orders: Option<OrderPass>,
     radar: Option<viewer_aircraft::radar_symbols::Pass>,
     radar_refusal: Option<String>,
@@ -354,6 +356,7 @@ pub struct Scene {
     air_transfers_refusal: Option<String>,
     pub movement_arrows: crate::movement_arrows::Player,
     animated_text: Option<viewer_map_text::animated_map_text::Player>,
+    prewarmed: Prewarmed,
     map_text_events: viewer_map_text::animated_map_text::events::Presenter,
     map_text_refusals: dashboard_text::table_access::Refusals,
     weather_effects: Option<viewer_weather_effects::weather_effects::Pass>,
@@ -446,40 +449,39 @@ impl SceneTextures {
         &self.warnings
     }
 
-    pub fn new(
+    fn read(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        assets: &MapAssets,
-        sources: &TerrainSources,
+        heights: &content_reader_image::IndexedImage,
+        reader: &TerrainReader,
         icon_textures: impl FnOnce() -> io::Result<Arc<IconTextures>>,
     ) -> io::Result<Arc<Self>> {
-        Self::new_with_warnings(device, queue, assets, sources, Vec::new(), icon_textures)
-    }
-
-    pub(crate) fn new_with_warnings(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        assets: &MapAssets,
-        sources: &TerrainSources,
-        warnings: Vec<String>,
-        icon_textures: impl FnOnce() -> io::Result<Arc<IconTextures>>,
-    ) -> io::Result<Arc<Self>> {
+        const HANDED_OVER_AT_ONCE: u32 = 1 << 21;
         check_textures(device)?;
-        let uploaded = |label: &str, texture: &content_reader_image::dds::Texture, space: ColorSpace| {
-            upload(device, queue, label, texture, space).map(Arc::new)
-        };
-        let fow_noise = uploaded("FOWNoise", &sources.fow_noise, ColorSpace::Linear)?;
-        let water_specular = uploaded("SpecularMap", &sources.water_specular, ColorSpace::Linear)?;
-        let height_normal = Arc::new(viewer_gpu::textures::normal_map_texture(
-            device,
-            queue,
-            "HeightNormal (world_normal.bmp)",
-            [sources.world_normal.width, sources.world_normal.height],
-            &sources.world_normal.pixels,
-        )?);
+        let (sources, warnings) = reader.read_into(
+            heights,
+            |label, texture, space| {
+                let bound = upload(device, queue, label, texture, space).map(Arc::new)?;
+                if texture.width * texture.height >= HANDED_OVER_AT_ONCE {
+                    queue.submit([]);
+                }
+                Ok(bound)
+            },
+            |normals| {
+                let bound = viewer_gpu::textures::normal_map_texture(
+                    device,
+                    queue,
+                    "HeightNormal (world_normal.bmp)",
+                    [normals.width, normals.height],
+                    &normals.pixels,
+                )?;
+                queue.submit([]);
+                Ok(Arc::new(bound))
+            },
+        )?;
         let (height_size, height_texels) = match &sources.padded_heights {
             Some((size, texels)) => (*size, texels.as_slice()),
-            None => ([assets.heightmap.width, assets.heightmap.height], assets.heightmap_texels()),
+            None => ([heights.width, heights.height], &heights.indices[..]),
         };
         let heightmap = Arc::new(data_texture(
             device,
@@ -492,10 +494,11 @@ impl SceneTextures {
         let terrain_ids = Arc::new(viewer_gpu::textures::terrain_id_texture(
             device,
             queue,
-            [assets.heightmap.width, assets.heightmap.height],
+            [heights.width, heights.height],
             &sources.terrain_indices,
             &sources.atlas_of_palette,
         )?);
+        queue.submit([]);
         let hatch_heights = sources
             .padded_heights
             .is_some()
@@ -504,31 +507,30 @@ impl SceneTextures {
                     device,
                     queue,
                     "unknown snow/mud hatch heights",
-                    [assets.heightmap.width, assets.heightmap.height],
+                    [heights.width, heights.height],
                     wgpu::TextureFormat::R8Unorm,
-                    assets.heightmap_texels(),
+                    &heights.indices,
                 )
             })
             .transpose()?
             .map(Arc::new);
-        let icon_textures = icon_textures()?;
         Ok(Arc::new(Self {
-            atlas: uploaded("atlas0", &sources.atlas, ColorSpace::Srgb)?,
-            atlas_normal: uploaded("atlas_normal0", &sources.atlas_normal, ColorSpace::Linear)?,
-            colormap: uploaded("TerrainColorTint", &sources.colormap, ColorSpace::Srgb)?,
-            city_lights: uploaded("CityLightsAndSnowNoise", &sources.city_lights, ColorSpace::Srgb)?,
-            snow: uploaded("SnowTexture", &sources.snow, ColorSpace::Linear)?,
-            mud_diffuse: uploaded("MudDiffuseGloss", &sources.mud_diffuse, ColorSpace::Srgb)?,
-            mud_normal: uploaded("MudNormalSpec", &sources.mud_normal, ColorSpace::Linear)?,
-            colormap_water: uploaded("colormap_water", &sources.colormap_water, ColorSpace::Srgb)?,
-            underwater: uploaded("underwater_terrain", &sources.underwater, ColorSpace::Srgb)?,
-            lean1: uploaded("LeanTexture1", &sources.lean1, ColorSpace::Linear)?,
-            lean2: uploaded("LeanTexture2", &sources.lean2, ColorSpace::Linear)?,
-            water_specular,
-            naval_dominance: uploaded("naval dominance colors", &sources.naval_dominance, ColorSpace::Srgb)?,
-            reflection: uploaded("ReflectionCubeMap", &sources.reflection, ColorSpace::Srgb)?,
-            ice_diffuse: uploaded("IceDiffuse", &sources.ice_diffuse, ColorSpace::Linear)?,
-            ice_noise: uploaded("IceNoise", &sources.ice_noise, ColorSpace::Linear)?,
+            atlas: sources.atlas,
+            atlas_normal: sources.atlas_normal,
+            colormap: sources.colormap,
+            city_lights: sources.city_lights,
+            snow: sources.snow,
+            mud_diffuse: sources.mud_diffuse,
+            mud_normal: sources.mud_normal,
+            colormap_water: sources.colormap_water,
+            underwater: sources.underwater,
+            lean1: sources.lean1,
+            lean2: sources.lean2,
+            water_specular: sources.water_specular,
+            naval_dominance: sources.naval_dominance,
+            reflection: sources.reflection,
+            ice_diffuse: sources.ice_diffuse,
+            ice_noise: sources.ice_noise,
             terrain_null: Arc::new(data_texture(
                 device,
                 queue,
@@ -537,19 +539,30 @@ impl SceneTextures {
                 wgpu::TextureFormat::Rgba8Unorm,
                 &[0; 4],
             )?),
-            fow_noise,
-            height_normal,
+            fow_noise: sources.fow_noise,
+            height_normal: sources.height_normal,
             heightmap,
             terrain_ids,
             hatch_heights,
-            icon_textures,
+            icon_textures: icon_textures()?,
             warnings,
         }))
     }
 }
 
 #[derive(Clone)]
-pub struct TextureCache(Arc<std::sync::Mutex<Uploads>>);
+pub struct TextureCache(Arc<Cached>);
+
+struct Cached {
+    uploads: std::sync::Mutex<Uploads>,
+    terrain: std::sync::Mutex<()>,
+}
+
+impl Cached {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Uploads> {
+        self.uploads.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 struct DeviceUpload {
     device: wgpu::Device,
@@ -559,7 +572,7 @@ struct DeviceUpload {
 
 struct Uploads {
     reader: crate::scene_content::TerrainReader,
-    icon_sources: Arc<[viewer_gpu::textures::GuiSource]>,
+    icon_sources: Option<Arc<[viewer_gpu::textures::GuiSource]>>,
     entries: Vec<DeviceUpload>,
 }
 
@@ -595,7 +608,7 @@ impl Uploads {
         let made = Arc::new(IconTextures::deferred(
             device,
             queue,
-            Arc::clone(&self.icon_sources),
+            self.icon_sources.clone().ok_or_else(|| invalid("the map's icons are asked for before they are loaded"))?,
         )?);
         let entry = self.entry_mut(device);
         entry.icons = Arc::downgrade(&made);
@@ -604,18 +617,23 @@ impl Uploads {
 }
 
 impl TextureCache {
-    pub fn new(sources: SceneSources) -> Self {
-        let SceneSources { reader, icon_images } = sources;
-        Self(Arc::new(std::sync::Mutex::new(Uploads {
-            reader,
-            icon_sources: icon_images.into(),
-            entries: Vec::new(),
-        })))
+    pub fn new(reader: crate::scene_content::TerrainReader) -> Self {
+        Self(Arc::new(Cached {
+            uploads: std::sync::Mutex::new(Uploads {
+                reader,
+                icon_sources: None,
+                entries: Vec::new(),
+            }),
+            terrain: std::sync::Mutex::new(()),
+        }))
+    }
+
+    pub fn give_icons(&self, images: Vec<viewer_gpu::textures::GuiSource>) {
+        self.0.lock().icon_sources = Some(images.into());
     }
 
     pub fn layers(&self) -> Arc<content_reader_layers::ResolvedLayers> {
-        let uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        Arc::clone(&uploads.reader.layers)
+        Arc::clone(&self.0.lock().reader.layers)
     }
 
     pub fn release_loading_caches(&self) {
@@ -623,7 +641,7 @@ impl TextureCache {
     }
 
     pub fn uploaded_icons(&self, device: &wgpu::Device) -> Option<Arc<IconTextures>> {
-        let uploads = match self.0.try_lock() {
+        let uploads = match self.0.uploads.try_lock() {
             Ok(uploads) => uploads,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return None,
@@ -636,8 +654,7 @@ impl TextureCache {
     }
 
     pub fn icons(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<Arc<IconTextures>> {
-        let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        uploads.icons_for(device, queue)
+        self.0.lock().icons_for(device, queue)
     }
 
     pub fn warm(
@@ -646,36 +663,40 @@ impl TextureCache {
         queue: &wgpu::Queue,
         assets: &MapAssets,
     ) -> io::Result<Arc<SceneTextures>> {
-        let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        uploads.prune();
-        if let Some(shared) = uploads
-            .entries
-            .iter()
-            .find(|entry| &entry.device == device)
-            .and_then(|entry| entry.terrain.upgrade())
-        {
-            let icons = uploads.icons_for(device, queue)?;
+        self.warm_with(device, queue, &assets.heightmap, || self.icons(device, queue))
+    }
+
+    fn warm_with(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        heightmap: &content_reader_image::IndexedImage,
+        icons: impl FnOnce() -> io::Result<Arc<IconTextures>>,
+    ) -> io::Result<Arc<SceneTextures>> {
+        let _turn = self.0.terrain.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (shared, reader) = {
+            let mut uploads = self.0.lock();
+            uploads.prune();
+            let shared = uploads.entries.iter().find(|entry| &entry.device == device).and_then(|entry| entry.terrain.upgrade());
+            (shared, uploads.reader.clone())
+        };
+        let made = if let Some(shared) = shared {
+            viewer_runtime::load_record::count("scene textures reused", 1, 0);
+            let icons = icons()?;
             if Arc::ptr_eq(&shared.icon_textures, &icons) {
-                viewer_runtime::load_record::count("scene textures reused", 1, 0);
                 return Ok(shared);
             }
             let mut rebound = (*shared).clone();
             rebound.icon_textures = icons;
-            let rebound = Arc::new(rebound);
-            let entry = uploads.entry_mut(device);
-            entry.icons = Arc::downgrade(&rebound.icon_textures);
-            entry.terrain = Arc::downgrade(&rebound);
-            viewer_runtime::load_record::count("scene textures reused", 1, 0);
-            return Ok(rebound);
-        }
-        viewer_runtime::load_record::count("scene textures read", 1, 0);
-        let (sources, warnings) = uploads.reader.read(&assets.heightmap)?;
-        let made = SceneTextures::new_with_warnings(device, queue, assets, &sources, warnings, || {
-            uploads.icons_for(device, queue)
-        })?;
-        drop(sources);
+            Arc::new(rebound)
+        } else {
+            viewer_runtime::load_record::count("scene textures read", 1, 0);
+            let made = SceneTextures::read(device, queue, heightmap, &reader, icons)?;
+            viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
+            made
+        };
+        let mut uploads = self.0.lock();
         uploads.reader.terrain_indices = None;
-        viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&made.icon_textures);
         entry.terrain = Arc::downgrade(&made);
@@ -733,9 +754,35 @@ struct PrebuiltOrders {
     air_transfers_refusal: Option<String>,
 }
 
+type TextPasses = (NamePass, NamePass, [NamePass; 3]);
+
+fn text_passes(device: &wgpu::Device, samples: u32, icons: &IconTextures, assets: &MapAssets) -> io::Result<TextPasses> {
+    let names = || NamePass::new(device, samples, icons, SCENE_FORMAT, &assets.name_shader, None);
+    let mut near = names()?;
+    near.record_as("names near");
+    let (effect, technique) = &assets.order_label_shader;
+    let labels = || NamePass::new(device, samples, icons, SCENE_FORMAT, effect, Some(technique));
+    Ok((names()?, near, [labels()?, labels()?, labels()?]))
+}
+
+#[derive(Default)]
+struct Prewarmed {
+    graphics: Option<dashboard_core::protocol::MapGraphics>,
+    effects: Vec<Arc<shader_pipeline::library::Effect>>,
+    rivers: bool,
+    railways: bool,
+    weather: bool,
+    trains: bool,
+    frame: bool,
+}
+
 pub struct PrebuiltScene {
     pub device: wgpu::Device,
     pub samples: u32,
+    graphics: dashboard_core::protocol::MapGraphics,
+    effects: Vec<Arc<shader_pipeline::library::Effect>>,
+    icons: Arc<IconTextures>,
+    names: Option<TextPasses>,
     pub textures: Arc<SceneTextures>,
     pub terrain: Option<viewer_terrain::terrain_shader::Terrain>,
     pub post: Option<PostPass>,
@@ -755,15 +802,32 @@ pub struct PrebuiltScene {
     sprite_pass: Option<SpritePass>,
     railways: Option<RailPass>,
     weather_effects: Option<viewer_weather_effects::weather_effects::Pass>,
-    trains: Option<(ModelPass, Arc<viewer_rail::trains::TrainAssets>)>,
+    trains: Option<ComingTrains>,
 }
 
-pub struct PrebuildChannels {
-    pub assets: Arc<MapAssets>,
-    pub scene_textures: TextureCache,
+pub type MadeTrains = (ModelPass, Arc<viewer_rail::trains::TrainAssets>);
+
+pub struct ComingTrains {
+    pub made: std::sync::mpsc::Receiver<MadeTrains>,
+    work: crate::late_work::LateWork,
+}
+
+impl Drop for ComingTrains {
+    fn drop(&mut self) {
+        self.work.unwanted();
+    }
+}
+
+pub struct IconParts {
     pub effects: Vec<Arc<shader_pipeline::library::Effect>>,
     pub lazy: Arc<viewer_native_gui::lazy_icons::LazyTextures>,
     pub warm_pages: Vec<usize>,
+}
+
+pub struct PrebuildChannels {
+    pub textures: std::sync::mpsc::Receiver<(Arc<content_reader_image::IndexedImage>, TextureCache)>,
+    pub assets: std::sync::mpsc::Receiver<Arc<MapAssets>>,
+    pub icons: std::sync::mpsc::Receiver<IconParts>,
     pub borders: std::sync::mpsc::Receiver<(Arc<BorderAssets>, Arc<BorderMeshes>, Arc<Vec<StraitVertex>>)>,
     pub river_assets: std::sync::mpsc::Receiver<Arc<RiverAssets>>,
     pub river_mesh: std::sync::mpsc::Receiver<Arc<RiverBuffers>>,
@@ -772,6 +836,7 @@ pub struct PrebuildChannels {
     pub rail_assets: Option<viewer_runtime::deferred::Deferred<io::Result<RailAssets>>>,
     pub weather_effects: Option<viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_weather_effects::weather_effects::Assets>>>>,
     pub trains: Option<viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_rail::trains::TrainAssets>>>>,
+    pub trains_first: bool,
 }
 
 impl PrebuiltScene {
@@ -790,15 +855,63 @@ impl PrebuiltScene {
         strategic_regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
         field: &viewer_gpu::gradient_math::FieldDefines,
         political_cache: &viewer_map_modes::political_gpu::Cache,
+        work: &crate::late_work::LateWork,
+        hand_over: impl FnOnce(io::Result<Self>),
+    ) {
+        let mut channels = channels;
+        let samples = graphics.samples;
+        let (made, coming) = std::sync::mpsc::sync_channel(1);
+        let mut make_trains = channels.trains.take().map(|deferred| {
+            let device = device.clone();
+            move || {
+                if work.stopped() {
+                    return;
+                }
+                let _s = viewer_runtime::load_record::stage("prebuild.trains");
+                let Ok(assets) = deferred.try_load().map(Arc::clone) else { return };
+                if work.stopped() {
+                    return;
+                }
+                let mut pass = ModelPass::new(&assets.library, "supply trains");
+                if pass.make_all_resident(&device, queue).is_ok() && !work.stopped() {
+                    pass.warm_pipelines(&device, [map.width, map.height], samples);
+                    let _ = made.send((pass, assets));
+                }
+            }
+        });
+        let trains = make_trains.is_some().then(|| ComingTrains { made: coming, work: work.clone() });
+        std::thread::scope(|scope| {
+            if channels.trains_first && let Some(make) = make_trains.take() {
+                content_reader_layers::parallel::spawn(scope, make);
+            }
+            let scene = Self::without_trains(device, queue, graphics, workers, channels, map, strategic_regions, field, political_cache);
+            make_trains = make_trains.take().filter(|_| scene.is_ok());
+            hand_over(scene.map(|scene| Self { trains, ..scene }));
+        });
+        if let Some(make) = make_trains {
+            crate::late_work::wait_while_held();
+            make();
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "Overlapped GPU prebuild of textures, terrain, post, borders, rivers, orders, water, sky, frame, and political base.")]
+    fn without_trains(
+        device: wgpu::Device,
+        queue: &wgpu::Queue,
+        graphics: dashboard_core::protocol::MapGraphics,
+        workers: &viewer_runtime::parallel::Workers,
+        channels: PrebuildChannels,
+        map: &content_reader_map::map::MapData,
+        strategic_regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
+        field: &viewer_gpu::gradient_math::FieldDefines,
+        political_cache: &viewer_map_modes::political_gpu::Cache,
     ) -> io::Result<Self> {
         let samples = graphics.samples;
         let high = graphics.high_gfx_shaders;
         let PrebuildChannels {
-            assets,
-            scene_textures,
-            effects,
-            lazy,
-            warm_pages,
+            textures: textures_rx,
+            assets: assets_rx,
+            icons: icons_rx,
             borders: borders_rx,
             river_assets: river_assets_rx,
             river_mesh: river_mesh_rx,
@@ -806,15 +919,38 @@ impl PrebuiltScene {
             frame: frame_assets_rx,
             rail_assets,
             weather_effects,
-            trains,
+            trains: _,
+            trains_first: _,
         } = channels;
-        let icons = scene_textures.icons(&device, queue)?;
-        let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, pre_trains) =
+        let assets_ready = viewer_runtime::deferred::Deferred::lazy(move || assets_rx.recv().ok());
+        let textures_ready = viewer_runtime::deferred::Deferred::lazy(move || textures_rx.recv().ok());
+        let icons_ready = {
+            let (textures, device, queue) = (textures_ready.clone(), device.clone(), queue.clone());
+            viewer_runtime::deferred::Deferred::lazy(move || {
+                let parts = icons_rx.recv().ok()?;
+                let (_, cache) = textures.get().as_ref()?;
+                Some(cache.icons(&device, &queue).map(|icons| (icons, parts)))
+            })
+        };
+        let need_assets = || assets_ready.get().as_ref().ok_or_else(content_reader_layers::stop::stopped);
+        let need_textures = || textures_ready.get().as_ref().ok_or_else(content_reader_layers::stop::stopped);
+        let need_icons = || match icons_ready.get() {
+            Some(Ok(ready)) => Ok(ready),
+            Some(Err(error)) => Err(io::Error::new(error.kind(), error.to_string())),
+            None => Err(content_reader_layers::stop::stopped()),
+        };
+        let (need_assets, need_textures, need_icons) = (&need_assets, &need_textures, &need_icons);
+        let (from_assets, borders, political, built_rivers, frame, textures, sprite_pass, pre_railways, pre_weather, names) =
             std::thread::scope(|scope| -> io::Result<_> {
+                let dev_n = &device;
+                let h_names = content_reader_layers::parallel::spawn(scope, move || {
+                    let (assets, (icons, _)) = (need_assets()?, need_icons()?);
+                    let _s = viewer_runtime::load_record::stage("prebuild.names");
+                    text_passes(dev_n, samples, icons, assets)
+                });
                 let dev_a = &device;
-                let assets_for_tex = Arc::clone(&assets);
                 let h_from_assets = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                    let assets = assets.as_ref();
+                    let assets = need_assets()?.as_ref();
                     std::thread::scope(|inner| -> io::Result<_> {
                         let h_terrain = content_reader_layers::parallel::spawn(inner, || -> io::Result<_> {
                             let _s = viewer_runtime::load_record::stage("prebuild.terrain");
@@ -973,15 +1109,17 @@ impl PrebuiltScene {
                 });
                 let dev_t = &device;
                 let h_textures = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                    let (heightmap, cache) = need_textures()?;
                     let _s = viewer_runtime::load_record::stage("prebuild.textures");
-                    scene_textures.warm(dev_t, queue, &assets_for_tex)
+                    cache.warm_with(dev_t, queue, heightmap, || need_icons().map(|(icons, _)| Arc::clone(icons)))
                 });
                 let dev_s = &device;
                 let h_sprite = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
+                    let (icons, parts) = need_icons()?;
                     let _s = viewer_runtime::load_record::stage("prebuild.sprite");
-                    icons.warm_pages(&warm_pages);
-                    let mut pass = SpritePass::new(dev_s, queue, &icons, &lazy, OUTPUT_FORMAT)?;
-                    pass.warm(dev_s, effects);
+                    icons.warm_pages(&parts.warm_pages);
+                    let mut pass = SpritePass::new(dev_s, queue, icons, &parts.lazy, OUTPUT_FORMAT)?;
+                    pass.warm(dev_s, parts.effects.iter().cloned());
                     Ok(pass)
                 });
                 let dev_rl = &device;
@@ -1002,16 +1140,6 @@ impl PrebuiltScene {
                         let mut pass = viewer_weather_effects::weather_effects::Pass::new(dev_wx, samples, queue, assets).ok()?;
                         pass.warm(dev_wx);
                         Some(pass)
-                    })
-                });
-                let dev_tr = &device;
-                let h_trains = trains.map(|deferred| {
-                    content_reader_layers::parallel::spawn(scope, move || {
-                        let _s = viewer_runtime::load_record::stage("prebuild.trains");
-                        let assets = Arc::clone(deferred.try_load().ok()?);
-                        let mut pass = ModelPass::new(&assets.library, "supply trains");
-                        pass.make_all_resident(dev_tr, queue).ok()?;
-                        Some((pass, assets))
                     })
                 });
                 let political = {
@@ -1043,13 +1171,19 @@ impl PrebuiltScene {
                     content_reader_layers::parallel::join(h_sprite)?,
                     h_railways.and_then(content_reader_layers::parallel::join),
                     h_weather.and_then(content_reader_layers::parallel::join),
-                    h_trains.and_then(content_reader_layers::parallel::join),
+                    content_reader_layers::parallel::join(h_names)?,
                 ))
             })?;
         let (terrain, post, orders, water, sky, shadow) = from_assets;
+        let (icons, parts) = need_icons()?;
+        let (icons, effects) = (Arc::clone(icons), parts.effects.clone());
         Ok(Self {
             device,
             samples,
+            graphics,
+            effects,
+            icons,
+            names: Some(names),
             textures,
             terrain: Some(terrain),
             post: Some(post),
@@ -1064,7 +1198,7 @@ impl PrebuiltScene {
             sprite_pass: Some(sprite_pass),
             railways: pre_railways,
             weather_effects: pre_weather,
-            trains: pre_trains,
+            trains: None,
         })
     }
 
@@ -1141,7 +1275,22 @@ impl Scene {
         let pre_sprite_pass = prebuilt.as_mut().and_then(|p| p.sprite_pass.take());
         let pre_railways = prebuilt.as_mut().and_then(|p| p.railways.take());
         let pre_weather = prebuilt.as_mut().and_then(|p| p.weather_effects.take());
-        let pre_trains = prebuilt.as_mut().and_then(|p| p.trains.take());
+        let coming_trains = prebuilt.as_mut().and_then(|p| p.trains.take());
+        let pre_trains = coming_trains.as_ref().and_then(|trains| trains.made.try_recv().ok());
+        let coming_trains = coming_trains.filter(|_| pre_trains.is_none());
+        let pre_names = prebuilt
+            .as_mut()
+            .filter(|p| Arc::ptr_eq(&p.icons, &textures.icon_textures))
+            .and_then(|p| p.names.take());
+        let prewarmed = prebuilt.map_or_else(Prewarmed::default, |p| Prewarmed {
+            graphics: Some(p.graphics),
+            effects: p.effects,
+            rivers: pre_rivers.is_some(),
+            railways: pre_railways.is_some(),
+            weather: pre_weather.is_some(),
+            trains: pre_trains.is_some(),
+            frame: pre_frame.is_some(),
+        });
         let zeroed = |label: &str, size: [u32; 2], format, texel: u32| {
             data_texture(device, queue, label, size, format, &vec![0u8; (size[0] * size[1] * texel) as usize])
         };
@@ -1230,23 +1379,9 @@ impl Scene {
                     None => PostPass::new(device, queue, &assets.post, OUTPUT_FORMAT),
                 });
                 let icon_ref = &icon_textures;
-                let h_names = content_reader_layers::parallel::spawn(scope, move || -> io::Result<_> {
-                    let names = || NamePass::new(device, samples, icon_ref, SCENE_FORMAT, &assets.name_shader, None);
-                    let name_pass = names()?;
-                    let mut near_name_pass = names()?;
-                    near_name_pass.record_as("names near");
-                    let label_pass = || {
-                        NamePass::new(
-                            device,
-                            samples,
-                            icon_ref,
-                            SCENE_FORMAT,
-                            &assets.order_label_shader.0,
-                            Some(&assets.order_label_shader.1),
-                        )
-                    };
-                    let order_label_pass = [label_pass()?, label_pass()?, label_pass()?];
-                    Ok((name_pass, near_name_pass, order_label_pass))
+                let h_names = content_reader_layers::parallel::spawn(scope, move || match pre_names {
+                    Some(names) => Ok(names),
+                    None => text_passes(device, samples, icon_ref, assets),
                 });
                 let sprite_pass = match pre_sprite_pass {
                     Some(mut pass) => {
@@ -1365,6 +1500,7 @@ impl Scene {
             sound_refusals: BTreeMap::new(),
             sound_names: Default::default(),
             rail_fade: RailFade::default(),
+            train_fade: RailFade::default(),
             render_laps: [0.0; 4],
             pass_timer: PassTimer::new(device, queue),
             frame_timer: viewer_gpu::gpu_frame_time::FrameTimer::new(device, queue),
@@ -1405,6 +1541,7 @@ impl Scene {
             mesh_limit: assets.mesh_limit,
             railways: pre_railways,
             trains: pre_trains.map(|(pass, assets)| (pass, assets, Default::default())),
+            coming_trains,
             aircraft: None,
             orders,
             radar,
@@ -1414,6 +1551,7 @@ impl Scene {
             air_transfers,
             air_transfers_refusal,
             animated_text: None,
+            prewarmed,
             map_text_events: Default::default(),
             map_text_refusals: Default::default(),
             movement_arrows: crate::movement_arrows::Player::new(
@@ -3139,42 +3277,51 @@ impl Scene {
             aircraft,
             trains,
             sprite_pass,
+            prewarmed,
             ..
         } = self;
+        let Prewarmed { graphics: before, effects: warmed, rivers: rivers_warm, railways: railways_warm, weather: weather_warm, trains: trains_warm, frame: frame_warm } =
+            std::mem::take(prewarmed);
+        let same = before.as_ref() == Some(graphics);
+        let effects: Vec<_> = effects.into_iter().filter(|effect| !warmed.iter().any(|held| Arc::ptr_eq(held, effect))).collect();
         let models = [
-            native_map_frame.as_mut(),
+            native_map_frame.as_mut().filter(|_| !frame_warm),
             sprawl.as_mut(),
             map_buildings.as_mut(),
             bridges.as_mut(),
             unit_models.as_mut(),
             aircraft.as_mut().map(|(pass, ..)| pass),
-            trains.as_mut().map(|(pass, ..)| pass),
+            trains.as_mut().filter(|_| !trains_warm).map(|(pass, ..)| pass),
         ];
         let built_sky = std::thread::scope(|scope| {
-            spawn(scope, move || sprite_pass.warm(device, effects));
-            spawn(scope, move || {
-                compiled_terrain.warm(device, &[Mode::Underwater, Mode::Receiver, Mode::Lit(high)])
-            });
-            if graphics.water {
+            if !effects.is_empty() {
+                spawn(scope, move || sprite_pass.warm(device, effects));
+            }
+            if !same {
+                spawn(scope, move || {
+                    compiled_terrain.warm(device, &[Mode::Underwater, Mode::Receiver, Mode::Lit(high)])
+                });
+            }
+            if graphics.water && !same {
                 spawn(scope, move || water.warm(device, high, graphics.water_reflections));
             }
-            if let Some(rivers) = rivers.as_mut().filter(|_| graphics.rivers) {
+            if let Some(rivers) = rivers.as_mut().filter(|_| graphics.rivers && !(same && rivers_warm)) {
                 spawn(scope, move || rivers.warm(device, high));
             }
-            if let Some(railways) = railways.as_mut().filter(|_| graphics.rails()) {
+            if let Some(railways) = railways.as_mut().filter(|_| graphics.rails() && !railways_warm) {
                 spawn(scope, move || railways.warm(device));
             }
             if let Some(trees) = trees.as_mut() {
                 spawn(scope, move || trees.warm(device, high));
             }
-            if let Some(text) = animated_text.as_mut() {
-                spawn(scope, move || text.warm());
-            }
-            if let Some(weather) = weather_effects.as_mut() {
+            if let Some(weather) = weather_effects.as_mut().filter(|_| !weather_warm) {
                 spawn(scope, move || weather.warm(device));
             }
             for pass in models.into_iter().flatten() {
                 spawn(scope, move || pass.warm_pipelines(device, map, samples));
+            }
+            if let Some(text) = animated_text.as_mut() {
+                text.warm();
             }
             (graphics.sky && sky.is_none()).then(|| sky_pipeline(device, sky_effect, samples))
         });
@@ -3410,7 +3557,15 @@ impl Scene {
             arena.request_frame();
         }
         let rails_shown = self.rail_fade.trains_visible();
-        let trains_visible = rails_shown && self.graphics.supply_trains();
+        let train_alpha = step_train_fade(
+            &mut self.train_fade,
+            self.pending.contains(&parts::Part::Trains),
+            self.trains.is_some(),
+            &camera,
+            transition_time.unwrap_or(animation_time),
+            arena,
+        );
+        let trains_visible = self.train_fade.trains_visible() && self.graphics.supply_trains();
         let bridges_visible = rails_shown && self.graphics.railway_bridges();
         validate_size(size, device.limits().max_texture_dimension_2d)?;
         let world_size = world_size(size, self.graphics.full_resolution);
@@ -4920,7 +5075,7 @@ impl Scene {
                 1.,
                 "aircraft",
             ),
-            (trains, trains_visible, rail_alpha, "trains"),
+            (trains, trains_visible, train_alpha, "trains"),
         ];
         let player = self.player.as_ref();
         let split_encoders = player.is_some()
@@ -5538,7 +5693,7 @@ impl Scene {
     ) -> f32 {
         let mut next = f32::INFINITY;
         if self.graphics.supply_trains()
-            && self.rail_fade.trains_visible()
+            && self.train_fade.trains_visible()
             && let Some((_, assets, plan)) = &self.trains
         {
             next = plan.next_arrival(assets, view, seconds);
@@ -5704,6 +5859,25 @@ pub(crate) fn step_rail_fade(
         arena.request_frame();
     }
     rail_alpha
+}
+
+fn step_train_fade(
+    train_fade: &mut RailFade,
+    coming: bool,
+    has_trains: bool,
+    camera: &Camera,
+    time: f32,
+    arena: &shader_pipeline::gpu::Arena,
+) -> f32 {
+    if coming {
+        train_fade.hold(time);
+        return 0.0;
+    }
+    let alpha = train_fade.update(camera, time);
+    if has_trains && alpha != f32::from(u8::from(camera.height < camera.defines.railway_cutoff)) && camera.defines.railway_cutoff_speed > 0.0 {
+        arena.request_frame();
+    }
+    alpha
 }
 
 pub fn world_size(size: [u32; 2], full_resolution: bool) -> [u32; 2] {

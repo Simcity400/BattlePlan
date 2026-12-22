@@ -68,6 +68,10 @@ enum Made {
 }
 
 impl Prepared {
+    pub fn trains((pass, assets): MadeTrains) -> Self {
+        Self(Made::Trains(Box::new(pass), assets))
+    }
+
     pub fn part(&self) -> Part {
         match &self.0 {
             Made::Rivers(_) => Part::Rivers,
@@ -146,6 +150,14 @@ impl Scene {
 
     pub fn expect_parts(&mut self, parts: &[Part]) {
         self.pending.extend(parts);
+    }
+
+    pub fn take_coming_trains(&mut self) -> Option<ComingTrains> {
+        self.coming_trains.take()
+    }
+
+    pub fn show_trains_with_the_rails(&mut self) {
+        self.train_fade = self.rail_fade;
     }
 
     pub fn has_part(&self, part: Part) -> bool {

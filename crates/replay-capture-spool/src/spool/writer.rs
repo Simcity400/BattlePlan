@@ -1,5 +1,4 @@
 use super::*;
-#[cfg(feature = "test-support")]
 use replay_frame::frame::EncodedFrame;
 
 #[cfg(feature = "test-support")]

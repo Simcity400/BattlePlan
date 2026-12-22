@@ -68,6 +68,7 @@ pub struct Native {
     commands: OnceLock<Arc<recording_facts::commands::Records>>,
     forms: Option<PathBuf>,
     header_cache: Mutex<HashMap<u64, Option<Arc<crate::header_cache::CachedBranchHeader>>>>,
+    held_dirs: Mutex<Option<(PathBuf, PathBuf)>>,
 }
 
 pub struct Opened {
@@ -215,6 +216,8 @@ pub fn show_hidden(shown: bool) {
     SHOW_HIDDEN.store(shown, Ordering::Relaxed);
 }
 
+pub(crate) type HeaderKey = ([u8; 32], PathBuf);
+
 impl Native {
     pub(crate) fn shows_other_hidden_content(&self) -> bool {
         self.show_hidden != SHOW_HIDDEN.load(Ordering::Relaxed)
@@ -257,13 +260,18 @@ impl Native {
         shard_path: &Path,
         groups: &[String],
     ) -> Option<Self> {
-        let Viewed { recorded: updated, views } = recorder_forms::recorded::attach_overlay_path_for_groups(self.recorded(), shard_path, groups)?;
+        let Viewed { recorded: updated, views, .. } = recorder_forms::recorded::attach_overlay_path_for_groups(self.recorded(), shard_path, groups)?;
+        let shard_in = shard_path.parent()?.to_owned();
+        let forms = Some(match self.forms.clone() {
+            Some(held) => recorder_forms::local_cache::shorter_lived(updated.reader().file()?, held, shard_in),
+            None => shard_in,
+        });
         let tables = recording_facts::Scope::of(updated.reader());
         let mut next_lives = HashMap::new();
         for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             if let Ok((old_live, facts)) = held {
                 let line = old_live.reader().line().clone();
-                let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()).keeping_rows_of(old_live.reader()));
+                let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()).keeping_rows_of(old_live.reader()).keeping_rows_in(forms.clone()));
                 next_lives.insert(
                     branch,
                     Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts.clone())),
@@ -295,16 +303,17 @@ impl Native {
             memberships: Mutex::new(memberships),
             map: Mutex::new(map),
             commands,
-            forms: self.forms.clone(),
+            forms,
             header_cache: Mutex::new(self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+            held_dirs: Mutex::new(self.held_dirs.lock().unwrap_or_else(PoisonError::into_inner).clone()),
         })
     }
 
     fn from_viewed(path: &Path, campaign: RecordingId, joins: &Joins, viewed: Viewed, cache_root: Option<&Path>) -> Result<Opened, String> {
-        let Viewed { recorded, views } = viewed;
+        let Viewed { recorded, views, lacking } = viewed;
         let forms = recorded.reader().file().map(|file| match cache_root {
-            Some(root) => recorder_forms::local_cache::recording_dir_in(root, file),
-            None => recorder_forms::local_cache::recording_dir(file),
+            Some(root) => recorder_forms::local_cache::recording_dir_in(root, file, lacking.as_ref()),
+            None => recorder_forms::local_cache::recording_dir(file, lacking.as_ref()),
         });
         if campaign_of(&recorded) != campaign {
             return Err(crate::io::CHANGED_WHILE_OPENING.to_owned());
@@ -323,7 +332,7 @@ impl Native {
         let tables = recording_facts::Scope::of(recorded.reader());
         let recorded = Arc::new(recorded);
         OPEN.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::downgrade(&recorded));
-        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new(), forms, header_cache: Mutex::default() }, recording, identity, choices: chosen_runs })
+        Ok(Opened { native: Native { recorded, views, choices, main, withheld, tables, lives: Mutex::default(), show_hidden: SHOW_HIDDEN.load(Ordering::Relaxed), memberships: Mutex::default(), map: Mutex::new(None), commands: OnceLock::new(), forms, header_cache: Mutex::default(), held_dirs: Mutex::default() }, recording, identity, choices: chosen_runs })
     }
 
     pub fn reader(&self) -> &Reader {
@@ -399,6 +408,16 @@ impl Native {
         self.reader().release_inactive_caches();
     }
 
+    pub fn hold_content(&self, dirs: &(PathBuf, PathBuf)) {
+        let lives = self.lives.lock().unwrap_or_else(PoisonError::into_inner);
+        self.held_dirs.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(|| dirs.clone());
+        lives.values().flatten().for_each(|(_, facts)| facts.definitions.hold());
+    }
+
+    pub fn open_branches(&self) -> Vec<u64> {
+        self.lives.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect()
+    }
+
     pub fn reload_content(&self) {
         self.release_caches(true);
         self.lives.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -448,9 +467,13 @@ impl Native {
         self.held(branch).map(|(_, facts)| facts)
     }
 
+    pub fn cached_memberships(&self, branch: u64) -> Option<crate::groups::Held> {
+        self.memberships.lock().unwrap_or_else(PoisonError::into_inner).get(&branch).cloned()
+    }
+
     pub fn memberships(&self, branch: u64) -> crate::groups::Held {
-        if let Some(held) = self.memberships.lock().unwrap_or_else(PoisonError::into_inner).get(&branch) {
-            return held.clone();
+        if let Some(held) = self.cached_memberships(branch) {
+            return held;
         }
         use crate::details::reader::Source;
 
@@ -474,7 +497,11 @@ impl Native {
         if let Some(held) = lives.get(&branch) {
             return held.clone();
         }
-        let made = self.make_live(branch);
+        let dirs = self.held_dirs.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let made = match dirs {
+            Some((game, user)) => content_reader_layers::with_install_dirs(game, user, || self.make_live(branch)),
+            None => self.make_live(branch),
+        };
         lives.insert(branch, made.clone());
         made
     }
@@ -506,8 +533,16 @@ impl Native {
         }
     }
 
-    pub(crate) fn header_cache_key(&self, branch: u64) -> Option<([u8; 32], &Path)> {
-        let dir = self.forms.as_deref()?;
+    fn complete_dir(&self) -> Option<PathBuf> {
+        Some(self.forms.as_deref()?.with_file_name(recorder_forms::local_cache::recording_fingerprint(self.reader().file()?, None)))
+    }
+
+    pub fn holds_complete_analytics(&self) -> bool {
+        matches!(self.views, Views::Current) && self.forms == self.complete_dir()
+    }
+
+    pub(crate) fn header_cache_key(&self, branch: u64) -> Option<HeaderKey> {
+        let dir = self.complete_dir()?;
         let file = self.reader().file()?;
         if !file.root().open.is_empty() {
             return None;
@@ -535,21 +570,21 @@ impl Native {
         }
         drop(map);
         let key = self.header_cache_key(branch);
-        let loaded = key.and_then(|(key, dir)| crate::header_cache::load(dir, branch, &key)).map(Arc::new);
-        self.keep_branch_header(branch, key, loaded.clone());
+        let loaded = key.as_ref().and_then(|(digest, dir)| crate::header_cache::load(dir, branch, digest)).map(Arc::new);
+        self.keep_branch_header(branch, key.as_ref(), loaded.clone());
         loaded
     }
 
-    fn keep_branch_header(&self, branch: u64, key: Option<([u8; 32], &Path)>, header: Option<Arc<crate::header_cache::CachedBranchHeader>>) {
+    fn keep_branch_header(&self, branch: u64, key: Option<&HeaderKey>, header: Option<Arc<crate::header_cache::CachedBranchHeader>>) {
         let mut map = self.header_cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.header_cache_key(branch) == key {
+        if self.header_cache_key(branch).as_ref() == key {
             map.insert(branch, header);
         }
     }
 
-    pub(crate) fn save_branch_header(&self, branch: u64, key: Option<([u8; 32], &Path)>, header: crate::header_cache::CachedBranchHeader) {
-        let Some((digest, dir)) = key.filter(|_| self.header_cache_key(branch) == key) else { return };
-        crate::header_cache::save(dir, branch, &digest, &header);
+    pub(crate) fn save_branch_header(&self, branch: u64, key: Option<&HeaderKey>, header: crate::header_cache::CachedBranchHeader) {
+        let Some((digest, dir)) = key.filter(|_| self.header_cache_key(branch).as_ref() == key) else { return };
+        crate::header_cache::save(dir, branch, digest, &header);
         self.keep_branch_header(branch, key, Some(Arc::new(header)));
     }
 

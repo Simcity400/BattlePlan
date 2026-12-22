@@ -33,36 +33,13 @@ pub fn scan_province_bounds(map: &ProvinceMap<'_>) -> HashMap<u32, ProvinceBound
     }
     let max_id = map.ids.iter().copied().max().unwrap_or(0) as usize;
     let mut flat: Vec<Option<ProvinceBounds>> = vec![None; max_id + 1];
-    let width = map.width as usize;
     for y in 0..map.height {
-        let row = &map.ids[y as usize * width..(y as usize + 1) * width];
-        for (x_idx, &id) in row.iter().enumerate() {
-            let x = x_idx as u32;
-            let slot = &mut flat[id as usize];
-            match slot {
-                Some(b) => {
-                    if x < b.min_x {
-                        b.min_x = x;
-                    }
-                    if x > b.max_x {
-                        b.max_x = x;
-                    }
-                    if y < b.min_y {
-                        b.min_y = y;
-                    }
-                    if y > b.max_y {
-                        b.max_y = y;
-                    }
-                }
-                None => {
-                    *slot = Some(ProvinceBounds {
-                        min_x: x,
-                        min_y: y,
-                        max_x: x,
-                        max_y: y,
-                    });
-                }
-            }
+        for (span, id) in map.row_runs(y as usize) {
+            let (first, last) = (span.start as u32, span.end as u32 - 1);
+            let b = flat[id as usize].get_or_insert(ProvinceBounds { min_x: first, min_y: y, max_x: last, max_y: y });
+            b.min_x = b.min_x.min(first);
+            b.max_x = b.max_x.max(last);
+            b.max_y = y;
         }
     }
     let mut bounds = HashMap::with_capacity(flat.iter().filter(|entry| entry.is_some()).count());
@@ -126,21 +103,20 @@ pub(crate) fn scan_province_moments(map: &ProvinceMap<'_>) -> Vec<ProvinceMoment
         return Vec::new();
     }
     let mut moments = vec![ProvinceMoments::default(); max_id + 1];
-    let width = map.width as usize;
-    let height = map.height;
-    for y in 0..height {
-        let y_coord = u64::from(height - 1 - y);
-        let yy = y_coord * y_coord;
-        let row = &map.ids[y as usize * width..(y as usize + 1) * width];
-        for (x_idx, &id) in row.iter().enumerate() {
+    let sum_below = |x: u64| x * x.saturating_sub(1) / 2;
+    let squares_below = |x: u64| x * x.saturating_sub(1) * (2 * x).saturating_sub(1) / 6;
+    for y in 0..map.height {
+        let y_coord = u64::from(map.height - 1 - y);
+        for (span, id) in map.row_runs(y as usize) {
+            let (start, end) = (span.start as u64, span.end as u64);
+            let (n, sx) = (end - start, sum_below(end) - sum_below(start));
             let m = &mut moments[id as usize];
-            let x = x_idx as u64;
-            m.n += 1;
-            m.sx += x;
-            m.sy += y_coord;
-            m.sxy += x * y_coord;
-            m.sxx += x * x;
-            m.syy += yy;
+            m.n += n as u32;
+            m.sx += sx;
+            m.sy += n * y_coord;
+            m.sxy += sx * y_coord;
+            m.sxx += squares_below(end) - squares_below(start);
+            m.syy += n * y_coord * y_coord;
         }
     }
     moments

@@ -1,6 +1,7 @@
 use content_reader_image::IndexedImage;
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub struct AssetBitmaps {
     pub heightmap: Arc<IndexedImage>,
     pub rivers: Arc<IndexedImage>,

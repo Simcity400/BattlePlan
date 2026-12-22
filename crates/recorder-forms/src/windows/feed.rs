@@ -562,7 +562,7 @@ pub fn feed_page_cached(
     hour: i32,
     request: (&Ask, &[&str]),
     prev: Option<&LogCursor>,
-    cache_dir: Option<&std::path::Path>,
+    cache_dir: Option<&dyn Fn() -> Option<std::path::PathBuf>>,
 ) -> Result<LogCursor, Refusal> {
     let gen_start = generation.load();
     let (ask, enabled) = request;
@@ -674,18 +674,20 @@ pub fn feed_page_cached(
         }
     } else {
         let all = pieces(&births, 0, u64::MAX);
-        let entries = match cache_dir.filter(|_| ask.sift.is_plain()) {
+        let kept = ask.sift.is_plain() && births.iter().any(|(_, range)| !range.is_empty());
+        let entries = match cache_dir.filter(|_| kept).and_then(|dir| dir()) {
             None => read.scan_entries_for_ask(all, ask)?,
             Some(dir) => {
                 let key = feed_cache_key(reader, line, form, hour, &births, ask.filter.as_ref());
-                let seen = match crate::local_cache::read_verified_blob(dir, "feed", &key).and_then(|raw| decode_seen(&raw)) {
+                let seen = match crate::local_cache::read_verified_blob(&dir, "feed", &key).and_then(|raw| decode_seen(&raw)) {
                     Some(seen) => seen,
                     None => {
                         let seen = read.seen(all, ask.filter.as_ref())?;
                         if seen.iter().all(|seen| seen.certain)
+                            && cache_dir.and_then(|now| now()).is_some_and(|now| now == dir)
                             && let Some(encoded) = encode_seen(&seen)
                         {
-                            crate::local_cache::write_verified_blob(dir, "feed", &key, &encoded);
+                            crate::local_cache::write_verified_blob(&dir, "feed", &key, &encoded);
                         }
                         seen
                     }
