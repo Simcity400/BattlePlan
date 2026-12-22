@@ -364,6 +364,23 @@ fn toolbar_and_f12_order_and_viewer_escape_stay_synchronised_with_generation_gua
     assert!(button_id(&chrome, OVERLAYS).is_none(), "returning to Map hides Overlays");
 }
 
+#[test]
+fn occupation_starts_in_resistance_mode_and_keeps_the_campaign_map_choice_separate() {
+    app_shell::install();
+    let (mut app, _, _) = ready_map_app();
+    app.step(AppEvent::Map(MapSurface::Page, MapEvent::Mode("terrain".into())));
+    app.step(AppEvent::Pages(PagesEvent::Show(app_state::layout::PageId("occupation".into()))));
+    app.step(AppEvent::Go(Location::Analytics));
+    let tile = app.map_place().unwrap();
+    assert!(matches!(tile, MapSurface::Widget(_)));
+    assert_eq!(app.map_options().map_mode.as_deref(), Some("resistance"));
+    app.step(AppEvent::Map(tile, MapEvent::Mode("compliance".into())));
+    app.step(AppEvent::Go(Location::Map));
+    assert_eq!(app.map_options().map_mode.as_deref(), Some("terrain"));
+    app.step(AppEvent::Go(Location::Analytics));
+    assert_eq!(app.map_options().map_mode.as_deref(), Some("compliance"));
+}
+
 fn camera_mode_and_overlays_work_while_paused_and_while_playing_without_disrupting_the_clock() {
     app_shell::install();
     let (mut app, token, _) = ready_map_app();

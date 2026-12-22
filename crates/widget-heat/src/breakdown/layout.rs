@@ -125,8 +125,6 @@ pub struct BreakdownLayout {
     pub cut: Vec<Piece>,
 }
 
-pub const NOT_IN_RECORDING: &str = "Is Not In This Recording";
-
 impl BreakdownLayout {
     pub fn shows_whole(&self, piece: &Piece) -> bool {
         !self.cut.iter().chain(self.list.iter().flat_map(|l| &l.cut)).any(|p| p == piece)
@@ -430,7 +428,8 @@ fn layout_from(model: &BreakdownModel, state: &BreakdownState, body: Rect, cx: &
         let level = level::level(model, &tree, &[], &Memory { colours: &[], opened: &[] }, &Room { sub_rows: 0, small: false, rules: Rules::of(&cx.styles.breakdown, cx.tokens), tokens: cx.tokens });
         let c = Cx { model, state, cx, size: Size::breakdown(body, cx), level, form: model.spec.0.form };
         let mut l = empty_layout(&c, body);
-        l.missing_root = Some(format!("{} {NOT_IN_RECORDING}", state.root_label.as_deref().unwrap_or("This Part")));
+        // A pinned part can be absent for just the selected country or hour.
+        l.missing_root = Some(format!("No Data for {}", state.root_label.as_deref().unwrap_or("This Part")));
         return l;
     }
     let chosen = model.spec.0.form;

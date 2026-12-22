@@ -301,7 +301,7 @@ fn project_race(options: &Options, state: &State, population: &Population, besid
 pub static BUTTERFLY: View = View {
     kind: "casualties",
     view: "butterfly",
-    title: "Casualties",
+    title: "War Casualties",
     label: "Butterfly",
     family: Family::Bars,
     reads: READS,
@@ -313,7 +313,7 @@ pub static BUTTERFLY: View = View {
 pub static RACE: View = View {
     kind: "casualties",
     view: "race",
-    title: "Casualties",
+    title: "War Casualties",
     label: "Race",
     family: Family::Bars,
     reads: READS,

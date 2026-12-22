@@ -1330,8 +1330,12 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             spare -= give;
         }
     }
-    let fills = |c: usize| (model.look(c).subject.is_some() || draws_bar(model, choices, c, sorted) || progress(model, c)) && model.look(c).kind == Kind::Figure && set(c).is_none();
-    if spare > 0.0 && choices.opened && sized.iter().any(|&(c, _)| fills(c)) {
+    let fills = |c: usize| {
+        let split = model.spec().summary.is_some() && grows(c);
+        let expanded = choices.opened && (model.look(c).subject.is_some() || draws_bar(model, choices, c, sorted) || progress(model, c));
+        (split || expanded) && model.look(c).kind == Kind::Figure && set(c).is_none()
+    };
+    if spare > 0.0 && sized.iter().any(|&(c, _)| fills(c)) {
         let flexible: Vec<usize> = (0..sized.len()).filter(|&i| fills(sized[i].0)).collect();
         let even = ((flexible.iter().map(|&i| sized[i].1).sum::<f32>() + spare) / flexible.len() as f32).floor();
         for &i in &flexible {
@@ -1402,6 +1406,8 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
         let bars = draws_bar(model, choices, c, sorted) && look.kind == Kind::Figure;
         let slot = if look.kind == Kind::Share {
             st.share_figure_slot
+        } else if model.spec().summary.is_some() && look.kind == Kind::Figure {
+            figure_slot(model, c, placed, &form, true, cx)
         } else if bars || look.subject.is_some() || matches!(look.kind, Kind::TwoWay | Kind::Track | Kind::Skill) || progress(model, c) {
             figure_slot(model, c, placed, &form, sorted == Some(c), cx)
         } else {

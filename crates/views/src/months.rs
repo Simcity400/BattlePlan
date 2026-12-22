@@ -27,7 +27,7 @@ pub struct MonthTable<'a> {
     pub measure: &'a str,
     pub unit: &'a str,
     pub nothing: &'a str,
-    pub none: &'a str,
+    pub unread: &'a str,
     pub absent: &'a str,
     pub fixed: Option<&'a [&'a str]>,
     pub names: Option<&'a Descriptor>,
@@ -43,7 +43,7 @@ fn read_of(slice: &Slice) -> Result<&ChartRead, String> {
     }
 }
 
-fn slot_at(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Option<u64>, crate::Blocked> {
+pub fn slot_at(options: &Options, beside: &Beside<'_>, hour: i32) -> Result<Option<u64>, crate::Blocked> {
     let Some(tag) = options.country(COUNTRY.name) else { return Err(crate::common::choose_country()) };
     match beside.of(&dataset::holders::HOLDERS) {
         None => return Err(crate::not_recorded(NO_HOLDERS)),
@@ -65,10 +65,10 @@ fn whole(cell: &Cell) -> Option<i64> {
     cell.value().and_then(Value::exact).and_then(|f| i64::try_from(f.trunc()).ok())
 }
 
-struct Part {
-    key: String,
+pub struct Part {
+    pub key: String,
     name: TextValue,
-    months: BTreeMap<i32, Value>,
+    pub months: BTreeMap<i32, Value>,
 }
 
 fn scaled(f: Fixed, decimals: u8) -> i128 {
@@ -85,10 +85,11 @@ fn added(a: &Value, b: &Value) -> Value {
     Value::sum([a, b]).unwrap_or_else(|_| Value::NotRecorded(dataset::rows::reason("The month's spending is too large to hold")))
 }
 
-fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32, last: i32) -> (Vec<Part>, Vec<i32>, Option<String>) {
+pub fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32, last: i32) -> (Vec<Part>, Vec<i32>, Option<String>) {
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
     let mut months: Vec<i32> = Vec::new();
     let mut unread: BTreeMap<i32, Value> = BTreeMap::new();
+    let mut partial_month = None;
     for state in states {
         let t = &state.table;
         let col = |key: &str| t.column(key);
@@ -102,8 +103,10 @@ fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32, las
             let amount = t.cell(row, amount_col).value().cloned().unwrap_or_else(|| Value::NotRecorded(dataset::rows::reason(spec.absent)));
             months.push(month);
             let Some(key) = t.cell(row, part_col).text().and_then(TextValue::text).map(|k| k.as_str().to_owned()) else {
-                if amount.measured().is_none() {
+                if amount.is_absent() {
                     unread.entry(month).or_insert(amount);
+                } else if matches!(amount, Value::Partial { .. }) {
+                    partial_month = Some(amount);
                 }
                 continue;
             };
@@ -137,7 +140,7 @@ fn parts_of(spec: &MonthTable<'_>, states: &[&State], slot: u64, first: i32, las
             part.months.insert(month, why.clone());
         }
     }
-    let why = unread.values().next_back().map(|why| why.reason().map_or_else(|| spec.absent.to_owned(), |reason| reason.as_str().to_owned()));
+    let why = unread.values().next_back().or(partial_month.as_ref()).and_then(Value::reason).map(|reason| reason.as_str().to_owned());
     (ordered, months, why)
 }
 
@@ -197,7 +200,7 @@ pub fn month_bars_of(spec: &MonthTable<'_>, options: &Options, slice: &Slice, be
         b.quiet_months(a, z);
     }
     match unread.filter(|_| parts.is_empty()) {
-        Some(_) => b.empty(widget_data::missing::BLANK_VALUE),
+        Some(_) => b.empty(spec.unread),
         None => b.empty(spec.nothing),
     };
     if months.is_empty() {

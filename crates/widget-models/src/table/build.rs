@@ -368,6 +368,10 @@ impl RowMut<'_> {
         self.put(col.index(), TableCell::Flags(FlagList::Listed(flags.into(), None)))
     }
 
+    pub fn flags_missing(self, col: Col<kind::Flags>, reason: Reason) -> Self {
+        self.put(col.index(), TableCell::Flags(FlagList::Absent(Value::NotRecorded(reason))))
+    }
+
     pub fn icons(self, col: Col<kind::Icons>, icons: Vec<Icon>) -> Self {
         self.put(col.index(), TableCell::Icons(Icons::Listed(icons.into(), None)))
     }
@@ -813,6 +817,16 @@ impl TableBuilder {
 
     pub fn title(&mut self, title: &str) -> &mut Self {
         self.spec.title = Some(title.into());
+        self
+    }
+
+    pub fn summary(&mut self, summary: super::model::Summary) -> &mut Self {
+        self.spec.summary = Some(Arc::new(summary));
+        self
+    }
+
+    pub fn drill(&mut self, drill: widget_data::Drillable) -> &mut Self {
+        self.spec.drill = Some(drill);
         self
     }
 

@@ -64,7 +64,16 @@ const STATIC_PRESETS: &[StaticPreset] = &[
     },
     StaticPreset { id: "generals:leaders=navy", kind: "generals", view: "default", title: "Admirals", category: "Navy", choices: &[("leaders", "navy")] },
     StaticPreset { id: "territory:rule=occupied", kind: "territory", view: "race", title: "Occupied Territory", category: "Occupation", choices: &[("rule", "occupied")] },
-    StaticPreset { id: "territory:rule=occupied,view=lines", kind: "territory", view: "lines", title: "Occupied Territory Over Time", category: "Occupation", choices: &[("rule", "occupied")] },
+    StaticPreset { id: "territory:rule=occupied,view=lines", kind: "territory", view: "lines", title: "Foreign States Controlled", category: "Occupation", choices: &[("rule", "occupied"), ("measure", "states")] },
+    StaticPreset { id: "occupation-trend:measure=both,view=mix", kind: "occupation-trend", view: "mix", title: "Resistance & Compliance", category: "Occupation", choices: &[("measure", "both")] },
+    StaticPreset {
+        id: "faction-strength:measure=territory,territoryMeasure=victoryPoints,rule=controlled,view=lines",
+        kind: "faction-strength",
+        view: "lines",
+        title: "Victory Points by Faction",
+        category: "Occupation",
+        choices: &[("measure", "territory"), ("territoryMeasure", "victoryPoints"), ("rule", "controlled")],
+    },
     StaticPreset {
         id: "intel-network-coverage:measure=strength",
         kind: "intel-network-coverage",
