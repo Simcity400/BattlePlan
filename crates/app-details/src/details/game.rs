@@ -369,7 +369,8 @@ impl DesignVersions {
         let shown = self.selected().cloned();
         let copies: Vec<CustomDesign> = ours().cloned().collect();
         let same = |held: &CustomDesign, copy: &CustomDesign| (held.hour, &held.edit) == (copy.hour, &copy.edit);
-        self.selected = shown.as_ref().and_then(|held| copies.iter().position(|copy| same(held, copy))).map_or(0, |at| at + 1);
+        let find = |held: &CustomDesign| copies.iter().position(|copy| copy == held).or_else(|| copies.iter().position(|copy| same(held, copy)));
+        self.selected = shown.as_ref().and_then(find).map_or(0, |at| at + 1);
         self.copies = copies;
         Some(self.selected() != shown.as_ref())
     }

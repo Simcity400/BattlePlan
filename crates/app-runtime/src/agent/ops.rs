@@ -1505,7 +1505,8 @@ impl Operator<'_> {
             }
             "app type" => {
                 self.hands_off()?;
-                if !self.frames.view().app.input().typing() {
+                let shell = self.frames.view();
+                if !shell.app.input().typing() && !shell.map.typing() {
                     return Err(Failure::usage("ui.notFocused", "No text field has the focus, so nothing was typed.").hint("`app click` a field first."));
                 }
                 self.turn(0.0, Vec::new(), vec![egui::Event::Text(request.str("text").unwrap_or_default().to_owned())])?;

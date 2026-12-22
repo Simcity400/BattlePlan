@@ -3050,6 +3050,10 @@ fn division_template_and_equipment_copies_require_a_draft_and_reopen_at_their_ow
         assert_eq!(copies.selected(), Some(&first));
         copies.step(true);
         assert_eq!(copies.selected().unwrap().name.as_deref(), Some("Second"));
+        let mut renamed = settings.designs.clone();
+        renamed.iter_mut().find(|design| **design == first).unwrap().name = Some("Other".to_owned());
+        assert_eq!(copies.follow(&renamed), Some(false), "renaming another design leaves the one shown, even when they hold the same edit");
+        copies.follow(&settings.designs);
         let mut fewer = settings.designs.clone();
         fewer.retain(|design| *design != first);
         let last = fewer.last_mut().unwrap();

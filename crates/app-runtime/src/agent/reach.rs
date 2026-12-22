@@ -11,7 +11,7 @@ const UNUSED: &str = "nothing in the app offers it";
 const WINDOW_BODY: &str = "the empty part of a window, which only brings it to the front";
 
 pub const TABLES: &[&Table] = &[
-    &APP, &CAMPAIGN, &HEADER, &MAP, &MAP_CAMERA, &POPOUT, &NOTICE, &FILES, &FILE_JOB, &LIBRARY, &EDITS, &EDIT_JOB, &NOTES, &PLAYBACK, &SPEEDS, &PAGES, &FRAMES, &WIDGET, &EXPAND, &EXPORT_DIALOG, &EXPORT_CONFIG, &EXPORT_HEADER, &EXPORT_CAMERA, &EXPORT_BOARD, &EXPORT_PRESET,
+    &APP, &CAMPAIGN, &HEADER, &MAP, &MAP_CAMERA, &POPOUT, &NOTICE, &FILES, &FILE_JOB, &LIBRARY, &EDITS, &EDIT_JOB, &NOTES, &PLAYBACK, &SPEEDS, &PAGES, &FRAMES, &WIDGET, &EXPAND, &EXPORT_DIALOG, &EXPORT_CONFIG, &EXPORT_HEADER, &EXPORT_CAMERA, &EXPORT_BOARD, &EXPORT_ARRANGE, &EXPORT_PRESET,
     &MAP_BUTTON, &MINIMAP, &MAP_FIND, &MAP_ORDER, &UPDATE, &LEAVE, &LEAVING, &MAP_CHOICE, &THEME, &INPUT, &DETAILS, &INTERFACE, &WINDOW, &AIRCRAFT, &WIDGET_INTENT, &WIDGET_STATE, &WIDGET_CONTROL, &DETAIL_PART, &BATTLE_HIT, &LEADER_HIT, &GAME_HIT,
     &SETTINGS, &APPEARANCE, &TYPOGRAPHY, &SIDEBAR, &FOLDERS, &MAP_SETTINGS, &MAP_CHOICES, &CATALOGUE, &WINDOWS, &BATTLES, &WIDGET_DEFAULTS,
 ];
@@ -134,9 +134,9 @@ reach!(MINIMAP: enum viewer_combat::minimap::Control {
 });
 
 reach!(MAP_FIND: enum viewer_combat::find_view::Control {
-    Field => Command("app map", "frame"),
-    Result => Command("app map", "frame"),
-    Find => Command("app map", "frame"),
+    Field => Command("app type", "text"),
+    Result => Click("the find window's own results; `app map --frame` goes to a province by number"),
+    Find => Click("the find window's own buttons"),
     Home => Click("the find window's own buttons"),
     Back => Click("the find window's own buttons"),
     Window => Inside(WINDOW_BODY),
@@ -399,8 +399,16 @@ reach!(EXPORT_BOARD: struct app_state::export::Board {
     map => Command("export", "target"),
     tiles => Command("export", "slot"),
     shown => Command("export", "slot"),
-    arrange => Command("export", "layout"),
+    arrange => In("app_state::export::Arrange"),
     hand => Command("export", "slot"),
+});
+
+reach!(EXPORT_ARRANGE: enum app_state::export::Arrange {
+    Grid => Command("export", "framing"),
+    Page => Command("export", "framing"),
+    Viewport => Command("export", "framing"),
+    Beside => Command("export", "layout"),
+    Corners => Command("export", "layout"),
 });
 
 reach!(EXPORT_PRESET: enum app_state::app::PresetEvent {

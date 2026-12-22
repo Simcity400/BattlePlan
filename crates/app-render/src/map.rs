@@ -402,6 +402,10 @@ impl MapView {
         self.held.as_ref().is_some_and(|held| held.map.holds_focus())
     }
 
+    pub fn typing(&self) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.typing())
+    }
+
     pub fn holds_playback_keys(&self) -> bool {
         self.held.as_ref().is_some_and(|held| held.map.holds_playback_keys())
     }
