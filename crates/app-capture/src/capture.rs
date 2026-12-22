@@ -8,7 +8,7 @@ use crate::Shot;
 pub const EXPORT_MEMORY_BUDGET_BYTES: u64 = 1_000_000_000;
 pub const EXPORT_HEADROOM_BYTES: u64 = 64_000_000;
 pub const UHD_4K_SIZE: [u32; 2] = [3840, 2160];
-pub const MEDIA_FOUNDATION_4K_BYTES: u64 = 509_000_000;
+pub const MEDIA_FOUNDATION_4K_BYTES: u64 = 510_000_000;
 pub(crate) const FFMPEG_4K_BYTES: u64 = 881_500_000;
 pub(crate) const SCENE_RENDERER_4K_BYTES: u64 = 34_825_248;
 pub const RGBA8_4K_TIGHT_BYTES: u64 = 33_177_600;
@@ -1273,7 +1273,11 @@ pub(crate) fn at_size(bytes_4k: u64, size: [u32; 2]) -> u64 {
 }
 
 pub fn estimate_export(size: [u32; 2], media: ExportMedia, scene_renderers: u64, map_bytes: u64) -> AdmissionEstimate {
-    let more = if media == ExportMedia::Picture { 0 } else { FRAMES_IN_FLIGHT - 1 };
+    estimate_holding(size, media, (scene_renderers, map_bytes), FRAMES_IN_FLIGHT)
+}
+
+pub fn estimate_holding(size: [u32; 2], media: ExportMedia, (scene_renderers, map_bytes): (u64, u64), frames_in_flight: u64) -> AdmissionEstimate {
+    let more = if media == ExportMedia::Picture { 0 } else { frames_in_flight.saturating_sub(1) };
     let (base_gpu, frames) = estimate_export_base_bytes(size, media.output())
         .map_or((u64::MAX, 0), |base| (base.total_gpu_bytes.saturating_add(base.readback_gpu_bytes.saturating_mul(more)), base.host_shot_bytes.saturating_mul(2)));
     let renderers = scene_renderers.saturating_mul(at_size(SCENE_RENDERER_4K_BYTES, size));

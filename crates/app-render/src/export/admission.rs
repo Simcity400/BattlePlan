@@ -1,4 +1,4 @@
-use app_capture::capture::{check_admission_with_fallback, estimate_export, AdmissionDecision, ExportMedia, EXPORT_HEADROOM_BYTES, EXPORT_MEMORY_BUDGET_BYTES};
+use app_capture::capture::{check_admission_with_fallback, estimate_export, estimate_holding, AdmissionDecision, ExportMedia, EXPORT_HEADROOM_BYTES, EXPORT_MEMORY_BUDGET_BYTES, FRAMES_IN_FLIGHT};
 use dashboard_core::protocol::MapGraphics;
 use video_export::{Backend, BackendChoice};
 
@@ -21,8 +21,9 @@ pub struct Ask {
     pub sizes: Vec<[u32; 2]>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Admitted {
+    pub frames_in_flight: u64,
     pub backend: Option<BackendChoice>,
     pub withheld: Vec<(Backend, String)>,
 }
@@ -45,8 +46,8 @@ impl Ask {
         self.maps.iter().map(|map| viewer::embed::map_target_bytes(scaled(*map, self.size, size), graphics.full_resolution, graphics.samples)).sum()
     }
 
-    fn decide(&self, media: ExportMedia) -> AdmissionDecision {
-        let estimate = |size| estimate_export(size, media, self.renderers, self.map_bytes(size));
+    fn decide(&self, media: ExportMedia, frames_in_flight: u64) -> AdmissionDecision {
+        let estimate = |size| estimate_holding(size, media, (self.renderers, self.map_bytes(size)), frames_in_flight);
         check_admission_with_fallback(self.size, &self.sizes, EXPORT_MEMORY_BUDGET_BYTES, EXPORT_HEADROOM_BYTES, estimate)
     }
 }
@@ -101,12 +102,13 @@ pub fn admit(ask: &Ask) -> Result<Admitted, String> {
     let mut fitting = Vec::new();
     let mut refused = Vec::new();
     for media in ask.media() {
-        match over(ask.size, media, &ask.decide(media)) {
-            None => fitting.push(media),
+        let frames = [FRAMES_IN_FLIGHT, 1].into_iter().find(|&frames| matches!(ask.decide(media, frames), AdmissionDecision::Admitted { .. })).unwrap_or(1);
+        match over(ask.size, media, &ask.decide(media, frames)) {
+            None => fitting.push((media, frames)),
             Some(why) => refused.push((media, why)),
         }
     }
-    let Some(first) = fitting.first() else {
+    let Some(&(first, frames_in_flight)) = fitting.first() else {
         return Err(refused.into_iter().next().map(|(_, why)| why).unwrap_or_default());
     };
     let withheld: Vec<(Backend, String)> = refused
@@ -123,11 +125,11 @@ pub fn admit(ask: &Ask) -> Result<Admitted, String> {
         }),
         _ => None,
     };
-    Ok(Admitted { backend, withheld })
+    Ok(Admitted { frames_in_flight, backend, withheld })
 }
 
 pub fn fitting(ask: &Ask) -> [u32; 2] {
-    let suggested = ask.media().into_iter().find_map(|media| match ask.decide(media) {
+    let suggested = ask.media().into_iter().find_map(|media| match ask.decide(media, 1) {
         AdmissionDecision::Admitted { .. } => Some(ask.size),
         AdmissionDecision::Refused { suggested_size, .. } => suggested_size,
     });
