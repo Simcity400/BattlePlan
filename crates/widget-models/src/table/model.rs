@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use scene_style::Density;
 use widget_data::model::{Column, DeltaError, Log, LogDelta, Model, Paint, RowKey, Spec, Table, TableDelta};
@@ -585,6 +585,61 @@ pub struct Figure {
     pub format: Option<Format>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Extras {
+    pub of: Option<Value>,
+    pub bar: Option<Value>,
+    pub sort: Option<Value>,
+    pub paint: Option<Paint>,
+    pub note: Option<Text>,
+    pub prefix: Option<Text>,
+    pub art: Option<Art>,
+    pub split: Arc<[Segment]>,
+    pub tips: Arc<[TipLine]>,
+    pub tip_label: Option<Arc<str>>,
+    pub alert: bool,
+    pub strong: bool,
+    pub note_tone: Tone,
+    pub mark: Option<Tone>,
+    pub band: Option<Band>,
+    pub format: Option<Format>,
+}
+
+static NO_EXTRAS: LazyLock<Extras> = LazyLock::new(Extras::default);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FigureCell {
+    pub value: Value,
+    extras: Option<Box<Extras>>,
+}
+
+impl FigureCell {
+    pub fn of(value: Value) -> Self {
+        Self { value, extras: None }
+    }
+
+    pub(super) fn qualified(self, by: impl Fn(Value) -> Value) -> Self {
+        let extras = self.extras.map(|extras| Box::new(Extras { of: extras.of.map(&by), ..*extras }));
+        Self { value: by(self.value), extras }
+    }
+}
+
+impl std::ops::Deref for FigureCell {
+    type Target = Extras;
+
+    fn deref(&self) -> &Extras {
+        self.extras.as_deref().unwrap_or(&NO_EXTRAS)
+    }
+}
+
+impl From<Figure> for FigureCell {
+    fn from(figure: Figure) -> Self {
+        let Figure { value, of, bar, sort, paint, note, prefix, art, split, tips, tip_label, alert, strong, note_tone, mark, band, format } = figure;
+        let extras = Extras { of, bar, sort, paint, note, prefix, art, split, tips, tip_label, alert, strong, note_tone, mark, band, format };
+        Self { value, extras: (extras != *NO_EXTRAS).then(|| Box::new(extras)) }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BandPart {
     Single,
@@ -812,7 +867,7 @@ pub enum TableCell {
     Info(Box<RowInfo>),
     #[default]
     Blank,
-    Figure(Box<Figure>),
+    Figure(FigureCell),
     Text(TextValue, Option<Text>),
     Who(Box<Who>),
     Flags(FlagList),
@@ -834,7 +889,7 @@ pub enum SortKey<'a> {
 }
 
 impl TableCell {
-    pub fn figure(&self) -> Option<&Figure> {
+    pub fn figure(&self) -> Option<&FigureCell> {
         match self {
             TableCell::Figure(f) => Some(f),
             _ => None,

@@ -99,7 +99,7 @@ impl std::error::Error for BuildError {}
 
 struct Pending {
     key: RowKey,
-    info: RowInfo,
+    info: Box<RowInfo>,
     cells: Vec<Option<TableCell>>,
     name_set: bool,
 }
@@ -325,11 +325,11 @@ impl RowMut<'_> {
     }
 
     pub fn value(self, col: Col<kind::Figure>, value: Value) -> Self {
-        self.put(col.index(), TableCell::Figure(Box::new(Figure::of(value))))
+        self.put(col.index(), TableCell::Figure(FigureCell::of(value)))
     }
 
     pub fn figure(self, col: Col<kind::Figure>, figure: Figure) -> Self {
-        self.put(col.index(), TableCell::Figure(Box::new(figure)))
+        self.put(col.index(), TableCell::Figure(figure.into()))
     }
 
     pub fn subject_text(self, col: Col<kind::Figure>, text: TextValue) -> Self {
@@ -647,7 +647,7 @@ impl TableBuilder {
         }
         let name = TextValue::NotApplicable(Reason::new(NO_NAME).expect("fixed reason"));
         let width = self.columns.len();
-        self.rows.push(Pending { key, info: RowInfo::named(name), cells: vec![None; width], name_set: false });
+        self.rows.push(Pending { key, info: Box::new(RowInfo::named(name)), cells: vec![None; width], name_set: false });
         let row = Some(self.rows.len() - 1);
         RowMut { b: self, row }
     }
@@ -845,25 +845,23 @@ impl TableBuilder {
             if branches.contains(&p.key) {
                 info.branch = true;
             }
-            let mut cells = Vec::with_capacity(columns.len());
-            cells.push(TableCell::Blank);
-            for (c, cell) in p.cells.into_iter().enumerate().skip(1) {
-                let cell = match cell {
-                    Some(cell) => cell,
-                    None => match &absent[c] {
-                        Some(_) if looks[c].kind.decorative() => TableCell::Blank,
-                        Some(v) => absent_cell(looks[c].kind, v.clone()),
-                        None => return Err(BuildError::MissingCell { row: p.key, column: columns[c].key.clone() }),
-                    },
+            let filled = |(c, cell): (usize, Option<TableCell>)| {
+                let cell = match (cell, &absent[c]) {
+                    _ if c == super::model::INFO => return Ok(TableCell::Blank),
+                    (Some(cell), _) => cell,
+                    (None, Some(_)) if looks[c].kind.decorative() => TableCell::Blank,
+                    (None, Some(v)) => absent_cell(looks[c].kind, v.clone()),
+                    (None, None) => return Err(BuildError::MissingCell { row: p.key.clone(), column: columns[c].key.clone() }),
                 };
-                cells.push(declared(&looks[c], cell));
-            }
+                Ok(declared(&looks[c], cell))
+            };
+            let mut cells = p.cells.into_iter().enumerate().map(filled).collect::<Result<Vec<_>, _>>()?;
             if !p.name_set
                 && let Some(name) = cells.iter().find_map(name_from)
             {
                 info.name = name;
             }
-            cells[super::model::INFO] = TableCell::Info(Box::new(info));
+            cells[super::model::INFO] = TableCell::Info(info);
             built.push((p.key, cells));
         }
         spec.looks = looks.into();
@@ -908,10 +906,7 @@ pub fn declared(look: &Look, cell: TableCell) -> TableCell {
         other => other,
     };
     match cell {
-        TableCell::Figure(f) => {
-            let f = *f;
-            TableCell::Figure(Box::new(Figure { value: value(f.value), of: f.of.map(value), ..f }))
-        }
+        TableCell::Figure(f) => TableCell::Figure(f.qualified(value)),
         TableCell::WinRate(w) => TableCell::WinRate(Box::new(WinRate::new(value(w.won), value(w.lost)))),
         TableCell::Pair(p) => TableCell::Pair(Box::new(PairCell { a: value(p.a), b: value(p.b), split: p.split })),
         TableCell::Hour(v) => TableCell::Hour(value(v)),
@@ -941,6 +936,6 @@ fn absent_cell(kind: Kind, v: Value) -> TableCell {
         Kind::Status => TableCell::Status(Box::new(Status { word: text(), mark: StatusMark::Dot, tone: Tone::Muted })),
         Kind::Pair => TableCell::Pair(Box::new(PairCell { a: v.clone(), b: v, split: Arc::default() })),
         Kind::Action | Kind::Mark => TableCell::Blank,
-        _ => TableCell::Figure(Box::new(Figure::of(v))),
+        _ => TableCell::Figure(FigureCell::of(v)),
     }
 }

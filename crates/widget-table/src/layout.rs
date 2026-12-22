@@ -528,17 +528,18 @@ fn with_descendants(model: &TableModel, rows: &[usize]) -> Vec<usize> {
         return out;
     }
     let shown = order::shown_rows(store, model.hour);
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::default();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); store.len()];
     for row in (0..store.len()).filter(|&row| shown.as_ref().is_none_or(|s| s[row])) {
         if let Some(parent) = store.info(row).parent.as_ref().and_then(|key| store.position(key)) {
-            children.entry(parent).or_default().push(row);
+            children[parent].push(row);
         }
     }
-    let mut seen: widget_core::hash::HashSet<usize> = rows.iter().copied().collect();
+    let mut seen = vec![false; store.len()];
+    rows.iter().for_each(|&row| seen[row] = true);
     let mut stack = rows.to_vec();
     while let Some(row) = stack.pop() {
-        for &child in children.get(&row).into_iter().flatten() {
-            if seen.insert(child) {
+        for &child in &children[row] {
+            if !std::mem::replace(&mut seen[child], true) {
                 out.push(child);
                 stack.push(child);
             }

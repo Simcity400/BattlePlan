@@ -328,7 +328,7 @@ fn icon_head(model: &TableModel, column: usize, cx: &Ctx<'_>) -> f32 {
 fn whole_names_width(m: &Measures<'_, '_>, column: usize, named: bool, lanes: f32) -> f32 {
     let (model, cx) = (m.model, m.cx);
     let st = &cx.styles.table;
-    let names = widest_text_width(model, column, m.placed.iter().copied(), cx);
+    let names = if m.placed.len() == model.rows.len() { m.widest_text(column) } else { widest_text_width(model, column, m.placed.iter().copied(), cx) };
     let content = match model.look(column).kind {
         Kind::Who if !named => who_art(model, st),
         Kind::Who if names > 0.0 => who_lead(model, column, st) + names,
@@ -394,7 +394,7 @@ fn column_values(model: &TableModel, column: usize) -> impl Iterator<Item = Fixe
 }
 
 fn own_form(model: &TableModel, (row, column): (usize, usize), format: &Format) -> Shared {
-    let same = |f: &&crate::model::Figure| f.format.as_ref() == Some(format);
+    let same = |f: &&crate::model::FigureCell| f.format.as_ref() == Some(format);
     let across = (0..model.columns().len()).filter_map(|c| model.rows.cell(row, c).figure()).filter(same);
     let lone = across.clone().nth(1).is_none();
     let decimals = !matches!(format, Format::Date | Format::ClockSeconds | Format::Integer);

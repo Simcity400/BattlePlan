@@ -1,8 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use widget_data::hash::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use widget_data::model::RowKey;
 use widget_data::value::{Direction, compare_tie, natural_cmp, ranks_zero};
@@ -45,6 +44,8 @@ impl Line {
     }
 }
 
+pub type Ties = Arc<OnceLock<Box<[u32]>>>;
+
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Ordered {
     pub sort: Option<(u16, Direction)>,
@@ -54,7 +55,7 @@ pub struct Ordered {
     pub specials: Vec<u32>,
     pub flat: bool,
     pub keys: Vec<Compact>,
-    pub ties: Arc<[u32]>,
+    pub ties: Ties,
     pub revealing: bool,
     pub unplaced: Vec<u16>,
     pub unranked: Option<Arc<str>>,
@@ -241,11 +242,11 @@ pub struct Sorter<'a> {
     pub order: Order,
     pub tail: bool,
     pub keys: Vec<Compact>,
-    pub ties: Arc<[u32]>,
+    pub ties: Ties,
 }
 
 impl<'a> Sorter<'a> {
-    pub fn new(store: &'a Store, sort: Option<(usize, Direction)>, order: Order, ties: Arc<[u32]>) -> Self {
+    pub fn new(store: &'a Store, sort: Option<(usize, Direction)>, order: Order, ties: Ties) -> Self {
         let keys = match sort.filter(|_| order.local()) {
             Some((c, _)) => (0..store.len()).map(|i| Compact::of(key_at(store, i, c))).collect(),
             None => Vec::new(),
@@ -286,10 +287,10 @@ impl<'a> Sorter<'a> {
         }
         match self.order {
             Order::ProductTies => self.product(a, b),
-            _ => match (self.ties.get(a), self.ties.get(b)) {
-                (Some(x), Some(y)) => x.cmp(y),
-                _ => compare_tie(name_of(self.store, a), self.store.key(a), name_of(self.store, b), self.store.key(b)),
-            },
+            _ => {
+                let ties = self.ties.get_or_init(|| tie_order(self.store));
+                ties[a].cmp(&ties[b])
+            }
         }
     }
 
@@ -302,10 +303,7 @@ impl<'a> Sorter<'a> {
     }
 }
 
-fn tie_order(store: &Store, order: Order) -> Arc<[u32]> {
-    if !matches!(order, Order::Sorted) {
-        return Arc::default();
-    }
+fn tie_order(store: &Store) -> Box<[u32]> {
     let mut rows: Vec<usize> = (0..store.len()).collect();
     rows.sort_by(|&a, &b| compare_tie(name_of(store, a), store.key(a), name_of(store, b), store.key(b)));
     let mut at = vec![0u32; rows.len()];
@@ -334,15 +332,15 @@ pub fn is_open(store: &Store, row: usize, choices: &BTreeMap<RowKey, bool>) -> b
 }
 
 pub fn fresh(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<RowKey, bool>) -> Ordered {
-    build(model, effective_sort(model.spec(), sort), open, tie_order(&model.rows, model.spec().order))
+    build(model, effective_sort(model.spec(), sort), open, Ties::default())
 }
 
 pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<RowKey, bool>, before: &TableModel, before_open: &BTreeMap<RowKey, bool>, mut o: Ordered) -> Ordered {
     let sort = effective_sort(model.spec(), sort);
     let (now, was) = (&model.rows, &before.rows);
     if o.sort != sort || open != before_open || model.spec != before.spec || !same_store(now, was) || now.columns() != was.columns() || now.len() != was.len() {
-        let named_alike = model.spec().order == before.spec().order && now.len() == was.len() && (0..now.len()).all(|i| now.key(i) == was.key(i) && name_of(now, i) == name_of(was, i));
-        return build(model, sort, open, if named_alike { std::mem::take(&mut o.ties) } else { tie_order(now, model.spec().order) });
+        let named_alike = now.len() == was.len() && (0..now.len()).all(|i| now.key(i) == was.key(i) && name_of(now, i) == name_of(was, i));
+        return build(model, sort, open, if named_alike { o.ties } else { Ties::default() });
     }
     if std::ptr::eq(model, before) {
         return o;
@@ -353,7 +351,7 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
         let (a, b) = (now.cells(i), was.cells(i));
         let named_alike = now.key(i) == was.key(i) && name_of(now, i) == name_of(was, i);
         if !named_alike || !now.info(i).sits_like(was.info(i)) {
-            return build(model, sort, open, tie_order(now, model.spec().order));
+            return build(model, sort, open, Ties::default());
         }
         if let Some(c) = column {
             let cell = a.get(c).unwrap_or(&TableCell::Blank);
@@ -479,7 +477,7 @@ fn line_for(store: &Store, row: usize, level: u32, pane: u16) -> Line {
     Line { kind: LineKind::Row, id: LineId::Row(store.key(row).clone()), row: row as u32, level, rank: 0, pane, members: 0, key: store.key(row).clone(), name: info.name.text().cloned() }
 }
 
-fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<RowKey, bool>, ties: Arc<[u32]>) -> Ordered {
+fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<RowKey, bool>, ties: Ties) -> Ordered {
     let spec = model.spec();
     let store = &model.rows;
     let n = store.len();
@@ -490,7 +488,7 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
 
     let mut roots: Vec<usize> = Vec::with_capacity(n);
     let mut totals: Vec<usize> = Vec::new();
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::default();
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); n];
     for i in 0..n {
         if !shown(i) {
             continue;
@@ -501,12 +499,12 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
             continue;
         }
         match info.parent.as_ref().and_then(|p| store.position(p)).filter(|&p| p != i) {
-            Some(p) => children.entry(p).or_default().push(i),
+            Some(p) => children[p].push(i),
             None => roots.push(i),
         }
     }
     if sorter.tail {
-        for kids in children.values_mut() {
+        for kids in &mut children {
             kids.reverse();
         }
     }
@@ -515,8 +513,8 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
     let pane_of = |i: usize| store.info(i).pane.map_or(0, usize::from).min(pane_count - 1);
     let mut lines: Vec<Line> = Vec::with_capacity(n + spec.groups.len() + spec.gaps.len());
     let mut panes = Vec::with_capacity(pane_count);
-    let mut seen: HashSet<usize> = HashSet::default();
-    let mut flat = spec.groups.is_empty() && spec.panes.is_empty() && totals.is_empty() && children.is_empty() && spec.gaps.is_empty() && sort.is_some();
+    let mut seen = vec![false; n];
+    let mut flat = spec.groups.is_empty() && spec.panes.is_empty() && totals.is_empty() && children.iter().all(Vec::is_empty) && spec.gaps.is_empty() && sort.is_some();
 
     for pane in 0..pane_count {
         let start = lines.len() as u32;
@@ -575,15 +573,13 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
 }
 
 #[expect(clippy::too_many_arguments, reason = "a recursive emit carries the shared accumulators")]
-fn emit(store: &Store, row: usize, level: u32, pane: u16, children: &HashMap<usize, Vec<usize>>, toggled: &BTreeMap<RowKey, bool>, lines: &mut Vec<Line>, seen: &mut HashSet<usize>) {
-    if !seen.insert(row) {
+fn emit(store: &Store, row: usize, level: u32, pane: u16, children: &[Vec<usize>], toggled: &BTreeMap<RowKey, bool>, lines: &mut Vec<Line>, seen: &mut [bool]) {
+    if std::mem::replace(&mut seen[row], true) {
         return;
     }
     lines.push(line_for(store, row, level, pane));
-    if is_open(store, row, toggled)
-        && let Some(kids) = children.get(&row)
-    {
-        for k in folded(store, kids, toggled) {
+    if !children[row].is_empty() && is_open(store, row, toggled) {
+        for k in folded(store, &children[row], toggled) {
             emit(store, k, level.saturating_add(1), pane, children, toggled, lines, seen);
         }
     }
