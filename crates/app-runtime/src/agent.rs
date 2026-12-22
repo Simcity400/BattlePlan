@@ -1,5 +1,6 @@
 pub mod host;
 pub mod ops;
+pub mod reach;
 pub mod widgets;
 pub mod window;
 
@@ -1462,8 +1463,7 @@ fn stop_one(agent: &Path, id: &str, record: &sessions::Record, keep: bool) -> Re
             return Err(timed_out());
         }
         end(record.pid);
-        std::thread::sleep(Duration::from_millis(300));
-        if !matches!(sessions::standing(&folder), Standing::Gone(_)) {
+        if !wait_for_stop(&folder) {
             return Err(timed_out());
         }
     }

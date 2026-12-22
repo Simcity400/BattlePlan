@@ -13,6 +13,7 @@ pub(super) struct Entry {
     pub size: u64,
     pub modified: u64,
     pub own: Option<[u64; 4]>,
+    pub short: Option<[u16; 12]>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -239,6 +240,7 @@ pub(super) fn read(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
                     own: volume
                         .filter(|_| kind == Kind::File && ![0, -1].contains(&info.FileId) && info.LastWriteTime > 0 && info.ChangeTime > 0)
                         .map(|volume| [volume, info.FileId as u64, info.LastWriteTime as u64, info.ChangeTime as u64]),
+                    short: Some(std::array::from_fn(|at| if at * 2 < info.ShortNameLength.max(0) as usize { info.ShortName[at] } else { 0 })),
                 });
             }
             if info.NextEntryOffset == 0 {
@@ -279,6 +281,7 @@ fn read_plainly(path: &Path) -> io::Result<(generation::Stamp, Vec<Entry>)> {
                 size: metadata.len(),
                 modified: since.map_or(0, |since| since.as_nanos() as u64),
                 own,
+                short: None,
             })
         })
         .collect::<io::Result<Vec<_>>>()?;

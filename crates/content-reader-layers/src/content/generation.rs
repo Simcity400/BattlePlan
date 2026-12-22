@@ -4,10 +4,7 @@ use std::{
     fs::{File, OpenOptions},
     io,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 thread_local! { static COLLECT: RefCell<Option<Arc<Witnesses>>> = const { RefCell::new(None) }; }
@@ -18,19 +15,13 @@ pub(super) fn current() -> Option<Arc<super::graph::Graph>> {
 }
 
 static DOUBTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
-static CHANGES_MET: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn doubt(path: PathBuf) {
     DOUBTED.lock().unwrap_or_else(|error| error.into_inner()).insert(path);
-    CHANGES_MET.fetch_add(1, Ordering::AcqRel);
 }
 
 pub(super) fn doubted() -> BTreeSet<PathBuf> {
     DOUBTED.lock().unwrap_or_else(|error| error.into_inner()).clone()
-}
-
-pub(crate) fn changes_met() -> u64 {
-    CHANGES_MET.load(Ordering::Acquire)
 }
 
 pub(super) type Snapshot = Arc<SettingsSnapshot>;

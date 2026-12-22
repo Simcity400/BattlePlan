@@ -199,6 +199,7 @@ pub(super) struct Graph {
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
     pub(super) listings: Arc<super::folder::Shared>,
     pub(super) load: Option<Arc<super::listed::Load>>,
+    loads: Arc<Mutex<Vec<std::sync::Weak<super::listed::Load>>>>,
     users: Arc<Mutex<usize>>,
 }
 
@@ -261,8 +262,22 @@ impl Graph {
             snapshots: Arc::clone(&self.snapshots),
             listings: Arc::clone(&self.listings),
             load,
+            loads: Arc::clone(&self.loads),
             users: Arc::clone(&self.users),
         }
+    }
+
+    pub(super) fn begin(&self, load: super::listed::Load) -> Self {
+        let load = Arc::new(load);
+        let mut loads = self.loads.lock().unwrap_or_else(|error| error.into_inner());
+        loads.retain(|load| load.strong_count() > 0);
+        loads.push(Arc::downgrade(&load));
+        drop(loads);
+        self.shared(Some(load))
+    }
+
+    pub(super) fn open_load(&self) -> Option<Arc<super::listed::Load>> {
+        self.current_load().or_else(|| self.loads.lock().unwrap_or_else(|error| error.into_inner()).iter().rev().find_map(std::sync::Weak::upgrade))
     }
 
     pub(super) fn current_load(&self) -> Option<Arc<super::listed::Load>> {
@@ -286,6 +301,7 @@ impl Graph {
             snapshots: Arc::default(),
             listings: Arc::default(),
             load: None,
+            loads: Arc::default(),
             users: Arc::default(),
         }
     }

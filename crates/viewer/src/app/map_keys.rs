@@ -160,7 +160,7 @@ impl Viewer {
             self.map_keys.names = Some((content, size, names));
         }
         let authored = self.map_keys.names.as_ref().map(|(_, _, names)| names.as_slice()).unwrap_or_default();
-        let results = self.picker.find.results();
+        let results = self.picker.find.names();
         let (slots, modes) = self.picker.mode_names();
         let name = |control: &Control| -> String {
             match control {
@@ -203,6 +203,10 @@ impl Viewer {
 
     pub(super) fn map_access(&mut self, ctx: &egui::Context, canvas: egui::Id, mut child: impl FnMut(egui::Id, egui::Rect)) {
         use egui::accesskit::{Action, Role};
+        ctx.accesskit_node_builder(canvas, |node| {
+            node.set_role(Role::Canvas);
+            node.set_label("Map Surface");
+        });
         let focused = self.map_keys.focus.focused().cloned();
         let mut active = None;
         let mut focus = None;
