@@ -16,7 +16,7 @@ const SUNK: u32 = 32;
 
 const COURSE: [Table; 5] =
     [Table::CountryLinks, Table::Countries, Table::NavalBattles, Table::NavalCombats, Table::NavalCombatParticipants];
-const RESULT: [Table; 1] = [Table::NavalResultObservations];
+const RESULT: [Table; 3] = [Table::NavalResultObservations, Table::NavalResultSources, Table::NavalCombatResultDetails];
 const JOINING: [Table; 2] = [Table::NavalCombatParticipants, Table::NavalCombatShips];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,12 +131,21 @@ pub fn battles(source: &Source<'_>) -> Read<Vec<BattleChoice>> {
         let course = answers.take(course)?;
         let after = answers.take(after).ok();
         let results = after.as_ref().map(rows::<tables::NavalResultObservations>).unwrap_or_default();
+        let sources = after.as_ref().map(rows::<tables::NavalResultSources>).unwrap_or_default();
+        let details = after.as_ref().map(rows::<tables::NavalCombatResultDetails>).unwrap_or_default();
         let ended = rows::<tables::NavalBattles>(&course).iter().filter(|row| combats.contains(&row.combat));
         let choices = ended.map(|row| {
             let result = results.iter().find(|held| {
                 held.refusal == NavalResultObservationRow::OBSERVED && held.combat == row.combat && held.first_hour == Recorded::Value(row.first_hour)
             });
-            choice(source, &course, row, end, result)
+            let told = sources.iter().filter(|told| told.combat == row.combat && told.game_hour >= end.saturating_sub(1)).max_by_key(|told| told.game_hour);
+            let told = told.and_then(|told| details.iter().find(|details| details.result == told.result));
+            let (mut choice, whole) = choice(source, &course, row, end, result);
+            for (sunk, side) in choice.sunk.iter_mut().zip(told.iter().flat_map(|told| &told.sides)) {
+                let lost = side.ships.iter().filter(|ship| ship.is_convoy == 0 && !ship.sunk_by.is_empty()).count();
+                *sunk = (*sunk).max(u32::try_from(lost).unwrap_or(u32::MAX));
+            }
+            (choice, whole)
         });
         Ok::<_, recording::Refusal>(choices.collect::<Vec<_>>())
     });

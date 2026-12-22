@@ -770,6 +770,7 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!(battles.len(), 2, "{listed:#}");
     assert_eq!((&battles[0]["sides"], &battles[0]["ships"]), (&json!([[OWN], [RIVAL]]), &json!(navy::BATTLE_SHIPS)));
     assert_eq!((battles[0]["startHour"].as_i64(), battles[0]["endHour"].as_i64()), (Some(navy::BATTLE_FROM.into()), Some(navy::BATTLE_TO.into())));
+    assert_eq!(battles[0]["sunk"], json!(navy::SUNK_AT_THE_END), "a ship that sank in the last hour is counted");
     let setup = bench.sim("setup", &["battle 0"])["held"]["Battle"].clone();
     assert_eq!(setup["conditions"]["attacker"], "Own", "the recorded attacker attacks");
     let admiral = &setup["sides"][0]["commander"];
