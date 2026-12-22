@@ -96,7 +96,7 @@ const INPUTS: [Input; 19] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &STOCKPILE,
     inputs: &INPUTS,
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Series, dataset::form::Carry::Local, dataset::form::Served::Windows)),
+    stored: Stored::Nothing,
     seed: Seed::Hour,
     series: true,
     open: |_, facts| fold::lent(Stockpile::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs),

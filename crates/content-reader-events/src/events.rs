@@ -510,15 +510,169 @@ struct EventRef {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct IndexedEvent {
     reference: EventRef,
-    hidden: bool,
+    hidden: Option<bool>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Index {
     events: BTreeMap<Vec<u8>, Vec<IndexedEvent>>,
     options: BTreeMap<Vec<u8>, Vec<(EventRef, usize)>>,
     namespaces: BTreeSet<Vec<u8>>,
     refused: Vec<String>,
+}
+
+fn put_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn put_slice(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
+    put_u32(out, u32::try_from(bytes.len()).ok()?);
+    out.extend_from_slice(bytes);
+    Some(())
+}
+
+fn take_slice<'a>(bytes: &'a [u8], at: &mut usize, len: usize) -> Option<&'a [u8]> {
+    let end = at.checked_add(len)?;
+    let slice = bytes.get(*at..end)?;
+    *at = end;
+    Some(slice)
+}
+
+fn take_u32(bytes: &[u8], at: &mut usize) -> Option<u32> {
+    let raw = take_slice(bytes, at, 4)?;
+    Some(u32::from_le_bytes(raw.try_into().ok()?))
+}
+
+fn take_bytes<'a>(bytes: &'a [u8], at: &mut usize) -> Option<&'a [u8]> {
+    let len = usize::try_from(take_u32(bytes, at)?).ok()?;
+    take_slice(bytes, at, len)
+}
+
+fn intern_path<'a>(
+    path: &'a ScriptPath,
+    paths: &mut Vec<&'a ScriptPath>,
+    path_ids: &mut HashMap<&'a ScriptPath, u32>,
+) -> Option<u32> {
+    if let Some(&id) = path_ids.get(path) {
+        return Some(id);
+    }
+    let id = u32::try_from(paths.len()).ok()?;
+    paths.push(path);
+    path_ids.insert(path, id);
+    Some(id)
+}
+
+fn encode_index(index: &Index) -> Option<Vec<u8>> {
+    if !index.refused.is_empty() {
+        return None;
+    }
+    let mut paths: Vec<&ScriptPath> = Vec::new();
+    let mut path_ids: HashMap<&ScriptPath, u32> = HashMap::new();
+    for entries in index.events.values() {
+        for entry in entries {
+            intern_path(&entry.reference.path, &mut paths, &mut path_ids)?;
+        }
+    }
+    for entries in index.options.values() {
+        for (reference, _) in entries {
+            intern_path(&reference.path, &mut paths, &mut path_ids)?;
+        }
+    }
+    let mut out = Vec::with_capacity(index.events.len() * 48 + index.options.len() * 32);
+    put_u32(&mut out, u32::try_from(paths.len()).ok()?);
+    for path in &paths {
+        put_slice(&mut out, path.as_bytes())?;
+    }
+    put_u32(&mut out, u32::try_from(index.namespaces.len()).ok()?);
+    for ns in &index.namespaces {
+        put_slice(&mut out, ns)?;
+    }
+    put_u32(&mut out, u32::try_from(index.events.len()).ok()?);
+    for (key, entries) in &index.events {
+        put_slice(&mut out, key)?;
+        put_u32(&mut out, u32::try_from(entries.len()).ok()?);
+        for entry in entries {
+            put_u32(&mut out, *path_ids.get(&entry.reference.path)?);
+            put_u32(&mut out, u32::try_from(entry.reference.ordinal).ok()?);
+            out.push(match entry.hidden {
+                Some(false) => 0,
+                Some(true) => 1,
+                None => 2,
+            });
+        }
+    }
+    put_u32(&mut out, u32::try_from(index.options.len()).ok()?);
+    for (key, entries) in &index.options {
+        put_slice(&mut out, key)?;
+        put_u32(&mut out, u32::try_from(entries.len()).ok()?);
+        for (reference, option) in entries {
+            put_u32(&mut out, *path_ids.get(&reference.path)?);
+            put_u32(&mut out, u32::try_from(reference.ordinal).ok()?);
+            put_u32(&mut out, u32::try_from(*option).ok()?);
+        }
+    }
+    Some(out)
+}
+
+fn decode_index(bytes: &[u8]) -> Option<Index> {
+    let mut at = 0usize;
+    let path_count = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+    let mut paths = Vec::with_capacity(path_count.min(bytes.len() / 4));
+    for _ in 0..path_count {
+        paths.push(ScriptPath::new(take_bytes(bytes, &mut at)?.to_vec()));
+    }
+    let ns_count = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+    let mut namespaces = BTreeSet::new();
+    for _ in 0..ns_count {
+        namespaces.insert(take_bytes(bytes, &mut at)?.to_vec());
+    }
+    let event_count = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+    let mut events = BTreeMap::new();
+    for _ in 0..event_count {
+        let key = take_bytes(bytes, &mut at)?.to_vec();
+        let entry_count = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+        let mut list = Vec::with_capacity(entry_count.min((bytes.len().saturating_sub(at)) / 9));
+        for _ in 0..entry_count {
+            let path_idx = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+            let ordinal = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+            let hidden = match take_slice(bytes, &mut at, 1)?[0] {
+                0 => Some(false),
+                1 => Some(true),
+                2 => None,
+                _ => return None,
+            };
+            let path = paths.get(path_idx)?.clone();
+            list.push(IndexedEvent {
+                reference: EventRef { path, ordinal },
+                hidden,
+            });
+        }
+        events.insert(key, list);
+    }
+    let option_count = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+    let mut options = BTreeMap::new();
+    for _ in 0..option_count {
+        let key = take_bytes(bytes, &mut at)?.to_vec();
+        let entry_count = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+        let mut list = Vec::with_capacity(entry_count.min((bytes.len().saturating_sub(at)) / 12));
+        for _ in 0..entry_count {
+            let path_idx = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+            let ordinal = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+            let option = usize::try_from(take_u32(bytes, &mut at)?).ok()?;
+            let path = paths.get(path_idx)?.clone();
+            list.push((EventRef { path, ordinal }, option));
+        }
+        options.insert(key, list);
+    }
+    if at != bytes.len() {
+        return None;
+    }
+    Some(Index {
+        events,
+        options,
+        namespaces,
+        refused: Vec::new(),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -529,6 +683,9 @@ enum Header {
 }
 
 fn dynamic_headers(bytes: &[u8]) -> bool {
+    if !bytes.contains(&b'@') {
+        return false;
+    }
     let tokens = native::lex(bytes, native::Mode::SkipMark).tokens;
     let mut depth = 0_usize;
     for pair in tokens.windows(2) {
@@ -590,7 +747,13 @@ fn read_headers(bytes: &[u8]) -> native::Read {
 }
 
 impl Index {
-    fn add(&mut self, read: &native::Read, path: &ScriptPath, full: bool) {
+    fn add(
+        &mut self,
+        read: &native::Read,
+        path: &ScriptPath,
+        full: bool,
+        verified_hidden: &BTreeMap<usize, Option<bool>>,
+    ) {
         self.namespaces.extend(namespaces(read));
         if !full {
             self.refused.extend(
@@ -614,7 +777,12 @@ impl Index {
                 ordinal,
             };
             if let Ok(key) = identifier_key(string_field(fields, "id")) {
-                let hidden = crate::parser::read_bool_field(fields, "hidden", false);
+                let raw_hidden = crate::parser::read_bool_field(fields, "hidden", false);
+                let hidden = if !raw_hidden {
+                    Some(false)
+                } else {
+                    verified_hidden.get(&ordinal).copied().flatten()
+                };
                 self.events.entry(key).or_default().push(IndexedEvent {
                     reference: reference.clone(),
                     hidden,
@@ -636,6 +804,83 @@ impl Index {
             }
         }
     }
+}
+
+fn verify_hidden_ordinals(
+    read: &native::Read,
+    bytes: &[u8],
+    path: &ScriptPath,
+    names: &KeyNames,
+) -> BTreeMap<usize, Option<bool>> {
+    let mut wanted: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
+    for (ordinal, item) in read
+        .items
+        .iter()
+        .filter(|item| event_kind(item))
+        .enumerate()
+    {
+        let fields = item.value.items().unwrap_or_default();
+        if crate::parser::read_bool_field(fields, "hidden", false)
+            && let Ok(key) = identifier_key(string_field(fields, "id"))
+        {
+            wanted.insert(ordinal, key);
+        }
+    }
+    if wanted.is_empty() {
+        return BTreeMap::new();
+    }
+    let ordinals: BTreeSet<usize> = wanted.keys().copied().collect();
+    let mut full = read_events(bytes, names, Some(&ordinals));
+    let source = path.text();
+    let mut out = BTreeMap::new();
+    for (ordinal, key) in wanted {
+        let verified = match full.event(&source, ordinal) {
+            Ok(event) if identifier_key(&event.id).ok().as_deref() == Some(key.as_slice()) => {
+                Some(event.refused.is_none() && event.hidden)
+            }
+            _ => None,
+        };
+        out.insert(ordinal, verified);
+    }
+    out
+}
+
+fn verify_hidden_from_full(file: &EventRead, path: &ScriptPath) -> BTreeMap<usize, Option<bool>> {
+    let mut out = BTreeMap::new();
+    let source = path.text();
+    for (ordinal, &item_index) in file.event_items.iter().enumerate() {
+        let Some(item) = file.read.items.get(item_index) else {
+            continue;
+        };
+        let fields = item.value.items().unwrap_or_default();
+        if !crate::parser::read_bool_field(fields, "hidden", false) {
+            continue;
+        }
+        let Ok(key) = identifier_key(string_field(fields, "id")) else {
+            continue;
+        };
+        let has_blocker = file
+            .read
+            .item_misreads
+            .get(item_index)
+            .into_iter()
+            .flatten()
+            .chain(&file.read.unattributed_misreads)
+            .any(|note| {
+                matches!(
+                    note.kind,
+                    crate::DiagnosticKind::ParseFailure
+                        | crate::DiagnosticKind::Unsettled
+                        | crate::DiagnosticKind::Unsupported
+                        | crate::DiagnosticKind::Refused
+                )
+            });
+        let partial_tail = ordinal + 1 == file.lines.len() && file.read.unsettled.is_some();
+        let id_ok = identifier_key(string_field(fields, "id")).ok().as_deref() == Some(key.as_slice());
+        let _ = &source;
+        out.insert(ordinal, id_ok.then_some(!(has_blocker || partial_tail)));
+    }
+    out
 }
 
 impl LazyEvents {
@@ -663,87 +908,143 @@ impl LazyEvents {
 
     fn index_unless(&self, cache: &mut Cache, cancelled: &AtomicBool) -> Result<(), String> {
         if cache.index.is_none() {
+            let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
+            hasher.update_str("events/index/v2");
+            hasher.update_fixed(&self.layers.context_digest());
+            hasher.update_u8(u8::from(content_reader_layers::content::is_strict()));
+            let key = hasher.finish();
+            let key_names = self.key_names;
             let mut files = BTreeMap::new();
             let built = Observed::new(|| {
-                let paths: Vec<ScriptPath> = self
-                    .layers
-                    .directory_files("events", ".txt")
-                    .map_err(|error| error.to_string())?;
-                enum HeaderRead {
-                    Headers(Observed<Result<EventRead, String>>),
-                    Dynamic(Observed<Result<content_reader_layers::content::Bytes, String>>),
-                }
-                let read_one = |path: &ScriptPath| -> HeaderRead {
-                    if cancelled.load(Ordering::Acquire) {
-                        return HeaderRead::Headers(Observed::new(|| Err("event index read cancelled".into())));
-                    }
-                    let raw = Observed::new(|| {
-                        path.read(&self.layers)
-                            .map_err(|error| format!("{path}: {error}"))
-                    });
-                    let is_dynamic = raw.peek().as_ref().is_ok_and(|bytes| dynamic_headers(bytes));
-                    if is_dynamic {
-                        HeaderRead::Dynamic(raw)
-                    } else {
-                        let parsed = raw.map(|res| {
-                            res.map(|bytes| EventRead {
-                                read: read_headers(&bytes),
-                                lines: Vec::new(),
-                                event_items: Vec::new(),
-                            })
-                        });
-                        HeaderRead::Headers(parsed)
-                    }
-                };
-                let workers = std::thread::available_parallelism()
-                    .map(std::num::NonZeroUsize::get)
-                    .unwrap_or(1)
-                    .min(paths.len());
-                let pre_reads: Vec<HeaderRead> = if workers > 1 && paths.len() >= 4 {
-                    let chunk_size = paths.len().div_ceil(workers);
-                    std::thread::scope(|scope| {
-                        let handles: Vec<_> = paths
-                            .chunks(chunk_size)
-                            .map(|chunk| {
-                                scope.spawn(move || {
-                                    chunk.iter().map(read_one).collect::<Vec<_>>()
-                                })
-                            })
-                            .collect();
-                        let mut all = Vec::with_capacity(paths.len());
-                        for handle in handles {
-                            all.extend(handle.join().expect("event header worker panicked"));
+                let res = self.layers.cached_bytes(
+                    "events",
+                    "index",
+                    2,
+                    key,
+                    |reader| {
+                        let paths: Vec<ScriptPath> = reader.directory_files("events", ".txt")?;
+                        enum HeaderRead {
+                            Headers(Observed<Result<(EventRead, BTreeMap<usize, Option<bool>>), String>>),
+                            Dynamic(Observed<Result<EventRead, String>>),
                         }
-                        all
-                    })
-                } else {
-                    paths.iter().map(read_one).collect()
-                };
-                let mut index = Index::default();
-                for (path, pre) in paths.into_iter().zip(pre_reads) {
-                    if cancelled.load(Ordering::Acquire) {
-                        return Ok(None);
-                    }
-                    match pre {
-                        HeaderRead::Headers(observed) => {
-                            let read = observed.get().as_ref().map_err(Clone::clone)?;
-                            index.add(&read.read, &path, false);
-                        }
-                        HeaderRead::Dynamic(raw) => {
-                            let file = Observed::new(|| {
-                                let bytes = raw.get().as_ref().map_err(Clone::clone)?;
-                                let names =
-                                    (self.key_names)(&self.layers).map_err(|error| error.to_string())?;
-                                Ok::<_, String>(read_events(bytes, &names, None))
+                        let read_one = |path: &ScriptPath| -> HeaderRead {
+                            if cancelled.load(Ordering::Acquire) {
+                                return HeaderRead::Headers(Observed::new(|| {
+                                    Err("event index read cancelled".into())
+                                }));
+                            }
+                            let raw = Observed::new(|| {
+                                path.read(reader)
+                                    .map_err(|error| format!("{path}: {error}"))
                             });
-                            file.get().as_ref().map_err(Clone::clone)?;
-                            let file = file.map(Result::unwrap);
-                            index.add(&file.get().read, &path, true);
-                            files.insert(path, file);
+                            let is_dynamic =
+                                raw.peek().as_ref().is_ok_and(|bytes| dynamic_headers(bytes));
+                            if is_dynamic {
+                                let parsed = Observed::new(|| {
+                                    let bytes = raw.get().as_ref().map_err(Clone::clone)?;
+                                    let names =
+                                        (key_names)(reader).map_err(|error| error.to_string())?;
+                                    Ok::<_, String>(read_events(bytes, &names, None))
+                                });
+                                HeaderRead::Dynamic(parsed)
+                            } else {
+                                let parsed = Observed::new(|| {
+                                    let bytes = raw.get().as_ref().map_err(Clone::clone)?;
+                                    let read = read_headers(bytes);
+                                    let has_hidden = read
+                                        .items
+                                        .iter()
+                                        .filter(|item| event_kind(item))
+                                        .any(|item| {
+                                            let fields = item.value.items().unwrap_or_default();
+                                            crate::parser::read_bool_field(fields, "hidden", false)
+                                        });
+                                    let verified = if has_hidden {
+                                        match (key_names)(reader) {
+                                            Ok(names) => {
+                                                verify_hidden_ordinals(&read, bytes, path, &names)
+                                            }
+                                            Err(_) => BTreeMap::new(),
+                                        }
+                                    } else {
+                                        BTreeMap::new()
+                                    };
+                                    Ok::<_, String>((
+                                        EventRead {
+                                            read,
+                                            lines: Vec::new(),
+                                            event_items: Vec::new(),
+                                        },
+                                        verified,
+                                    ))
+                                });
+                                HeaderRead::Headers(parsed)
+                            }
+                        };
+                        let workers = std::thread::available_parallelism()
+                            .map(std::num::NonZeroUsize::get)
+                            .unwrap_or(1)
+                            .min(paths.len());
+                        let pre_reads: Vec<HeaderRead> = if workers > 1 && paths.len() >= 4 {
+                            let chunk_size = paths.len().div_ceil(workers);
+                            std::thread::scope(|scope| {
+                                let handles: Vec<_> = paths
+                                    .chunks(chunk_size)
+                                    .map(|chunk| {
+                                        scope.spawn(move || {
+                                            chunk.iter().map(read_one).collect::<Vec<_>>()
+                                        })
+                                    })
+                                    .collect();
+                                let mut all = Vec::with_capacity(paths.len());
+                                for handle in handles {
+                                    all.extend(
+                                        handle.join().expect("event header worker panicked"),
+                                    );
+                                }
+                                all
+                            })
+                        } else {
+                            paths.iter().map(read_one).collect()
+                        };
+                        let mut index = Index::default();
+                        for (path, pre) in paths.into_iter().zip(pre_reads) {
+                            if cancelled.load(Ordering::Acquire) {
+                                return Err(std::io::Error::new(
+                                    std::io::ErrorKind::Interrupted,
+                                    "event index read cancelled",
+                                ));
+                            }
+                            match pre {
+                                HeaderRead::Headers(observed) => {
+                                    let (read, verified) = observed
+                                        .get()
+                                        .as_ref()
+                                        .map_err(|error| std::io::Error::other(error.clone()))?;
+                                    index.add(&read.read, &path, false, verified);
+                                }
+                                HeaderRead::Dynamic(observed) => {
+                                    observed
+                                        .get()
+                                        .as_ref()
+                                        .map_err(|error| std::io::Error::other(error.clone()))?;
+                                    let file = observed.map(Result::unwrap);
+                                    let verified = verify_hidden_from_full(file.get(), &path);
+                                    index.add(&file.get().read, &path, true, &verified);
+                                    files.insert(path, file);
+                                }
+                            }
                         }
-                    }
+                        Ok(index)
+                    },
+                    encode_index,
+                    decode_index,
+                );
+                match res {
+                    Ok(index) => Ok(Some(index)),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => Ok(None),
+                    Err(error) => Err(error.to_string()),
                 }
-                Ok(Some(index))
             });
             if matches!(built.get(), Ok(None)) {
                 return Err("event index read cancelled".into());
@@ -946,7 +1247,7 @@ impl LazyEvents {
                             "event {} indexed but not resolved by its native reader",
                             String::from_utf8_lossy(id)
                         )),
-                        [only] if !only.hidden => Ok(false),
+                        [only] if let Some(hidden) = only.hidden => Ok(hidden),
                         [_] => {
                             let event = self.event(&mut cache, &references[0].reference)?;
                             if identifier_key(&event.id)? != key {

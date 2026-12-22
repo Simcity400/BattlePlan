@@ -180,6 +180,10 @@ impl FeedEntry {
         self.source
     }
 
+    pub fn parts(&self) -> (usize, &'static str, i32, Option<u64>, Option<u64>, Option<&str>) {
+        (self.source, self.kind, self.hour, self.actor, self.target, self.dispatch.as_deref())
+    }
+
     pub fn from_parts(source: usize, kind: &'static str, hour: i32, actor: Option<u64>, target: Option<u64>, dispatch: Option<Arc<str>>) -> Self {
         Self { source, kind, hour, actor, target, dispatch }
     }

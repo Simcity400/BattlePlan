@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use scene_style::ColourRole;
-use widget_data::model::{Cell, Paint};
+use widget_data::Codec as _;
+use widget_data::model::{Cell, CodecError, Paint, Reader, Writer};
 use widget_data::{Art, Bound, Reason, Text, TextValue};
 
 use crate::later::Later;
@@ -288,5 +289,79 @@ impl Identities {
 
     pub fn made(&self) -> bool {
         self.later.as_ref().is_none_or(|later| later.made())
+    }
+
+    pub fn encode(&self, w: &mut Writer) {
+        let this = self.held();
+        w.opt(&this.unknown, |w, why| w.str(why));
+        w.usize(this.known.len());
+        for &(first, last) in &this.known {
+            w.i64(i64::from(first));
+            w.i64(i64::from(last));
+        }
+        w.usize(this.runs.len());
+        for (tag, histories) in &this.runs {
+            w.str(tag);
+            w.usize(histories.len());
+            for (slot, runs) in histories {
+                w.opt(slot, |w, &slot| w.u64(u64::from(slot)));
+                w.usize(runs.len());
+                for run in runs {
+                    w.i64(i64::from(run.from));
+                    match &run.look {
+                        Look::Country(identity) => {
+                            w.u8(0);
+                            identity.name.encode(w);
+                            identity.paint.encode(w);
+                            w.opt(&identity.art, |w, art| art.encode(w));
+                        }
+                        Look::Vacant => w.u8(1),
+                        Look::Ended => w.u8(2),
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn decode(r: &mut Reader<'_>) -> Result<Self, CodecError> {
+        let unknown = r.opt(|r| Ok(Arc::<str>::from(r.str()?)))?;
+        let mut out = Self { unknown, ..Self::default() };
+        let known_len = r.usize()?;
+        for _ in 0..known_len {
+            let first = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+            let last = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+            out.known(first, last);
+        }
+        let tags_len = r.usize()?;
+        out.runs.reserve(tags_len);
+        for _ in 0..tags_len {
+            let tag = Arc::<str>::from(r.str()?);
+            let hist_len = r.usize()?;
+            let mut histories = BTreeMap::new();
+            for _ in 0..hist_len {
+                let slot = r.opt(|r| u32::try_from(r.u64()?).map_err(|_| CodecError::BadNumber))?;
+                let runs_len = r.usize()?;
+                let mut runs = Vec::with_capacity(runs_len);
+                for _ in 0..runs_len {
+                    let from = i32::try_from(r.i64()?).map_err(|_| CodecError::BadNumber)?;
+                    out.edges.insert(from);
+                    let look = match r.u8()? {
+                        0 => {
+                            let name = TextValue::decode(r)?;
+                            let paint = Paint::decode(r)?;
+                            let art = r.opt(|r| Art::decode(r))?;
+                            Look::Country(Identity { name, paint, art })
+                        }
+                        1 => Look::Vacant,
+                        2 => Look::Ended,
+                        tag => return Err(CodecError::BadTag(tag)),
+                    };
+                    runs.push(Run { from, look });
+                }
+                histories.insert(slot, runs);
+            }
+            out.runs.insert(tag, histories);
+        }
+        Ok(out)
     }
 }

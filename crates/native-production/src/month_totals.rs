@@ -47,7 +47,7 @@ pub static MONTH_TOTALS: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &MONTH_TOTALS,
     inputs: INPUTS,
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
+    stored: Stored::Nothing,
     seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| Box::new(MonthTotals::new(Scope::of(instance), Start::new(&facts.definitions))),

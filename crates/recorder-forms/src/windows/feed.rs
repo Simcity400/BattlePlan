@@ -361,6 +361,168 @@ fn coalesced_pieces(births: &[(Stretch, Range<u64>)], wanted: &BTreeMap<usize, u
     out
 }
 
+fn feed_cache_key(
+    reader: &Reader,
+    line: &Line,
+    form: &LogForm,
+    hour: i32,
+    births: &[(Stretch, Range<u64>)],
+    filter: Option<&dataset::log::Filter>,
+) -> Vec<u8> {
+    let rev = crate::local_cache::reader_identity(reader);
+    let mut key = Vec::with_capacity(96 + line.stretches.len() * 12 + births.len() * 28 + form.name.len());
+    key.extend_from_slice(&rev.number.to_le_bytes());
+    key.extend_from_slice(&rev.length.to_le_bytes());
+    key.extend_from_slice(&rev.root);
+    key.extend_from_slice(&line.id.0.to_le_bytes());
+    key.extend_from_slice(&(line.stretches.len() as u32).to_le_bytes());
+    for stretch in line.stretches.iter() {
+        key.extend_from_slice(&stretch.run.0.to_le_bytes());
+        key.extend_from_slice(&stretch.first.to_le_bytes());
+        key.extend_from_slice(&stretch.last.to_le_bytes());
+    }
+    key.extend_from_slice(&(form.name.len() as u32).to_le_bytes());
+    key.extend_from_slice(form.name.as_bytes());
+    key.extend_from_slice(&form.index.0.to_le_bytes());
+    key.extend_from_slice(&hour.to_le_bytes());
+    key.push(u8::from(form.facts.definitions.has_source()));
+    key.push(u8::from(form.facts.show_hidden));
+    key.extend_from_slice(&(births.len() as u32).to_le_bytes());
+    for (stretch, range) in births {
+        key.extend_from_slice(&stretch.run.0.to_le_bytes());
+        key.extend_from_slice(&stretch.first.to_le_bytes());
+        key.extend_from_slice(&stretch.last.to_le_bytes());
+        key.extend_from_slice(&range.start.to_le_bytes());
+        key.extend_from_slice(&range.end.to_le_bytes());
+    }
+    match filter {
+        None => key.push(0),
+        Some(filter) => {
+            key.push(1);
+            key.push(filter.column);
+            key.extend_from_slice(&(filter.values().len() as u32).to_le_bytes());
+            for &value in filter.values() {
+                key.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    key
+}
+
+fn encode_feed_entries(entries: &[FeedEntry]) -> Option<Vec<u8>> {
+    let mut kinds: Vec<&str> = Vec::new();
+    let mut kind_ids: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
+    let mut dispatches: Vec<&str> = Vec::new();
+    let mut dispatch_ids: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
+    for entry in entries {
+        let (_, kind, _, _, _, dispatch) = entry.parts();
+        if !kind_ids.contains_key(kind) {
+            let id = u8::try_from(kinds.len()).ok()?;
+            kinds.push(kind);
+            kind_ids.insert(kind, id);
+        }
+        if let Some(d) = dispatch
+            && !dispatch_ids.contains_key(d)
+        {
+            let id = u32::try_from(dispatches.len()).ok()?;
+            dispatches.push(d);
+            dispatch_ids.insert(d, id);
+        }
+    }
+    let mut out = Vec::with_capacity(64 + entries.len() * 24);
+    out.push(u8::try_from(kinds.len()).ok()?);
+    for kind in &kinds {
+        out.extend_from_slice(&u32::try_from(kind.len()).ok()?.to_le_bytes());
+        out.extend_from_slice(kind.as_bytes());
+    }
+    out.extend_from_slice(&u32::try_from(dispatches.len()).ok()?.to_le_bytes());
+    for d in &dispatches {
+        out.extend_from_slice(&u32::try_from(d.len()).ok()?.to_le_bytes());
+        out.extend_from_slice(d.as_bytes());
+    }
+    out.extend_from_slice(&u32::try_from(entries.len()).ok()?.to_le_bytes());
+    for entry in entries {
+        let (source, kind, hour, actor, target, dispatch) = entry.parts();
+        out.extend_from_slice(&u32::try_from(source).ok()?.to_le_bytes());
+        out.push(kind_ids[kind]);
+        out.extend_from_slice(&hour.to_le_bytes());
+        let mut flags = 0u8;
+        if actor.is_some() {
+            flags |= 1;
+        }
+        if target.is_some() {
+            flags |= 2;
+        }
+        if dispatch.is_some() {
+            flags |= 4;
+        }
+        out.push(flags);
+        if let Some(actor) = actor {
+            out.extend_from_slice(&actor.to_le_bytes());
+        }
+        if let Some(target) = target {
+            out.extend_from_slice(&target.to_le_bytes());
+        }
+        if let Some(dispatch) = dispatch {
+            out.extend_from_slice(&dispatch_ids[dispatch].to_le_bytes());
+        }
+    }
+    Some(out)
+}
+
+fn decode_feed_entries(bytes: &[u8]) -> Option<Vec<FeedEntry>> {
+    let mut pos = 0usize;
+    let take = |pos: &mut usize, len: usize| -> Option<&[u8]> {
+        let end = pos.checked_add(len)?;
+        let slice = bytes.get(*pos..end)?;
+        *pos = end;
+        Some(slice)
+    };
+    let take_u32 = |pos: &mut usize| -> Option<u32> {
+        Some(u32::from_le_bytes(take(pos, 4)?.try_into().ok()?))
+    };
+    let kind_count = usize::from(take(&mut pos, 1)?[0]);
+    let mut kinds: Vec<&'static str> = Vec::with_capacity(kind_count);
+    for _ in 0..kind_count {
+        let len = usize::try_from(take_u32(&mut pos)?).ok()?;
+        let text = std::str::from_utf8(take(&mut pos, len)?).ok()?;
+        kinds.push(kind_of(text)?);
+    }
+    let dispatch_count = usize::try_from(take_u32(&mut pos)?).ok()?;
+    let mut dispatches: Vec<Arc<str>> = Vec::with_capacity(dispatch_count.min(bytes.len() / 4));
+    for _ in 0..dispatch_count {
+        let len = usize::try_from(take_u32(&mut pos)?).ok()?;
+        let text = std::str::from_utf8(take(&mut pos, len)?).ok()?;
+        dispatches.push(Arc::from(text));
+    }
+    let count = usize::try_from(take_u32(&mut pos)?).ok()?;
+    let mut entries = Vec::with_capacity(count.min((bytes.len().saturating_sub(pos)) / 10));
+    for _ in 0..count {
+        let source = usize::try_from(take_u32(&mut pos)?).ok()?;
+        let kind = *kinds.get(usize::from(take(&mut pos, 1)?[0]))?;
+        let hour = i32::from_le_bytes(take(&mut pos, 4)?.try_into().ok()?);
+        let flags = take(&mut pos, 1)?[0];
+        let actor = if flags & 1 != 0 {
+            Some(u64::from_le_bytes(take(&mut pos, 8)?.try_into().ok()?))
+        } else {
+            None
+        };
+        let target = if flags & 2 != 0 {
+            Some(u64::from_le_bytes(take(&mut pos, 8)?.try_into().ok()?))
+        } else {
+            None
+        };
+        let dispatch = if flags & 4 != 0 {
+            let id = usize::try_from(take_u32(&mut pos)?).ok()?;
+            Some(Arc::clone(dispatches.get(id)?))
+        } else {
+            None
+        };
+        entries.push(FeedEntry::from_parts(source, kind, hour, actor, target, dispatch));
+    }
+    (pos == bytes.len()).then_some(entries)
+}
+
 pub fn feed_page(
     reader: &Reader,
     line: &Line,
@@ -369,6 +531,20 @@ pub fn feed_page(
     hour: i32,
     request: (&Ask, &[&str]),
     prev: Option<&LogCursor>,
+) -> Result<LogCursor, Refusal> {
+    feed_page_cached(reader, line, generation, form, hour, request, prev, None)
+}
+
+#[expect(clippy::too_many_arguments, reason = "cached feed paging adds optional disk cache directory to feed_page")]
+pub fn feed_page_cached(
+    reader: &Reader,
+    line: &Line,
+    generation: &Generation,
+    form: &LogForm,
+    hour: i32,
+    request: (&Ask, &[&str]),
+    prev: Option<&LogCursor>,
+    cache_dir: Option<&std::path::Path>,
 ) -> Result<LogCursor, Refusal> {
     let gen_start = generation.load();
     let (ask, enabled) = request;
@@ -479,8 +655,25 @@ pub fn feed_page(
             }
         }
     } else {
-        let fresh = read.scan_entries_for_ask(pieces(&births, 0, u64::MAX), ask)?;
-        Arc::new(FeedIndex::new(fresh, enabled))
+        let cache_key = ask
+            .sift
+            .is_plain()
+            .then(|| cache_dir.map(|dir| (dir, feed_cache_key(reader, line, form, hour, &births, ask.filter.as_ref()))))
+            .flatten();
+        if let Some((dir, ref key)) = cache_key
+            && let Some(raw) = crate::local_cache::read_verified_blob(dir, "feed", key)
+            && let Some(entries) = decode_feed_entries(&raw)
+        {
+            Arc::new(FeedIndex::new(entries, enabled))
+        } else {
+            let fresh = read.scan_entries_for_ask(pieces(&births, 0, u64::MAX), ask)?;
+            if let Some((dir, key)) = cache_key
+                && let Some(encoded) = encode_feed_entries(&fresh)
+            {
+                crate::local_cache::write_verified_blob(dir, "feed", &key, &encoded);
+            }
+            Arc::new(FeedIndex::new(fresh, enabled))
+        }
     };
     if next_high.as_ref().is_none_or(|(hi_hour, ..)| hour >= *hi_hour) {
         let entries_arc = index.entries_arc().unwrap_or_else(|| Arc::new(index.entries_slice().to_vec()));

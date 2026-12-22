@@ -169,6 +169,8 @@ pub struct OnReader {
     kept: Mutex<Kept>,
     rows: Arc<RowsFiles>,
     rows_in: Option<std::path::PathBuf>,
+    run_carries: Arc<recorder_forms::run_carry::RunCarryCache>,
+    monthly: Arc<recorder_forms::monthly::MonthlyCache>,
     release_gen: AtomicU64,
 }
 
@@ -193,9 +195,13 @@ pub enum Way {
     Form(&'static recorder_forms::decl::Decl),
     Series,
     Walked(&'static dataset::Dataset),
+    Monthly,
 }
 
 pub fn way(registration: Registration) -> Result<Way, Refusal> {
+    if recorder_forms::monthly::is_monthly(registration.name()) {
+        return Ok(Way::Monthly);
+    }
     match back::route(registration) {
         Route::Unwritten(why) => Err(refusal(back::unwritten(registration, why))),
         Route::Form(_) if matches!(registration, Registration::Stream(stream) if stream.kind == Kind::Series) => Ok(Way::Series),
@@ -206,7 +212,7 @@ pub fn way(registration: Registration) -> Result<Way, Refusal> {
         },
         Route::Rows => {
             let served = match registration {
-                Registration::Chain(dataset) => matches!(dataset.seed, Seed::Hour | Seed::HourBefore),
+                Registration::Chain(dataset) => matches!(dataset.seed, Seed::Hour | Seed::HourBefore | Seed::RunCarried),
                 Registration::Stream(dataset) => dataset.seed == Seed::HourBefore && dataset.kind == Kind::Series,
             };
             if !served {
@@ -237,6 +243,8 @@ impl OnReader {
             kept: Mutex::new(Kept::default()),
             rows: Arc::new(RowsFiles::default()),
             rows_in: None,
+            run_carries: Arc::new(recorder_forms::run_carry::RunCarryCache::default()),
+            monthly: Arc::new(recorder_forms::monthly::MonthlyCache::default()),
             release_gen: AtomicU64::new(0),
         }
     }
@@ -245,8 +253,18 @@ impl OnReader {
         Self { rows_in: folder, ..self }
     }
 
+    pub fn rows_in(&self) -> Option<&std::path::Path> {
+        self.rows_in.as_deref()
+    }
+
     pub fn keeping_rows_of(self, other: &OnReader) -> Self {
-        Self { rows: Arc::clone(&other.rows), rows_in: other.rows_in.clone(), ..self }
+        Self {
+            rows: Arc::clone(&other.rows),
+            rows_in: other.rows_in.clone(),
+            run_carries: Arc::clone(&other.run_carries),
+            monthly: Arc::clone(&other.monthly),
+            ..self
+        }
     }
 
     pub fn standings(&self, table: recording::TableId, from: i32, through: i32, generation: &Generation) -> Result<recording::Standings, recording::Refusal> {
@@ -306,6 +324,8 @@ impl OnReader {
         kept.weak_followed.shrink_to_fit();
         drop(kept);
         self.walks.clear_walks();
+        self.run_carries.clear();
+        self.monthly.clear();
         self.facts.scripted.release_caches();
     }
 
@@ -606,6 +626,7 @@ impl OnReader {
         let mut forms: Vec<(usize, &'static recorder_forms::decl::Decl, Registration)> = Vec::new();
         let mut walked: Vec<(usize, &'static dataset::Dataset)> = Vec::new();
         let mut series: Vec<(usize, Registration)> = Vec::new();
+        let mut monthly: Vec<(usize, Registration)> = Vec::new();
         for (position, &index) in at.iter().enumerate() {
             match &ways[index] {
                 Some((registration, Way::Rows)) => {
@@ -615,6 +636,7 @@ impl OnReader {
                 Some((registration, Way::Form(decl))) => forms.push((position, *decl, *registration)),
                 Some((registration, Way::Series)) => series.push((position, *registration)),
                 Some((_, Way::Walked(dataset))) => walked.push((position, *dataset)),
+                Some((registration, Way::Monthly)) => monthly.push((position, *registration)),
                 None => {}
             }
         }
@@ -1163,9 +1185,14 @@ impl OnReader {
             .iter()
             .map(|&i| active_other.iter().position(|&d| d == asked_at[i]).expect("active other distinct"))
             .collect();
+        let carry_ctx = recorder_forms::run_carry::RunCarryContext {
+            line: &self.line,
+            cache: &self.run_carries,
+            cache_dir: self.rows_in.as_deref(),
+        };
         let run_other = |ready: Result<recorder_forms::back::ReadyRows<'_>, Refusal>, local_work: &mut Work| {
             guarded(|| {
-                let followed = match ready?.run(&self.reader, asked, deadline, &self.facts, local_work) {
+                let followed = match ready?.run_with(&self.reader, asked, deadline, &self.facts, Some(&carry_ctx), local_work) {
                     Ok(followed) => followed,
                     Err((refused_here, kept)) => {
                         self.put_kept(kept, gen_before);
@@ -1230,13 +1257,43 @@ impl OnReader {
                     .collect()
             }
         };
+        let run_monthly = |items: Vec<(usize, Registration)>| -> Vec<(usize, Result<(Arc<State>, crate::live::Standing), Refusal>)> {
+            let eval = |(position, registration): (usize, Registration)| {
+                let instance = &asks[at[position]].instance;
+                let res = guarded(|| {
+                    recorder_forms::monthly::answer(
+                        &self.reader,
+                        &self.line,
+                        &self.monthly,
+                        self.rows_in.as_deref(),
+                        &self.facts,
+                        registration,
+                        instance,
+                        hour,
+                        asked,
+                    )
+                    .map_err(refusal)
+                })
+                .unwrap_or_else(|said| Err(stopped(instance, hour, &said)));
+                (position, res)
+            };
+            if items.len() > 1 {
+                self.reader.spread(items, eval)
+            } else {
+                items.into_iter().map(eval).collect()
+            }
+        };
 
         let overlap_forms = formed_reads.as_ref().is_some_and(|r| !r.is_empty()) && (other_ready.is_some() || countries_ready.is_some()) && (!need_countries || split_countries.is_some() || countries_state.is_some());
         let has_rows_or_forms = other_ready.is_some() || countries_ready.is_some() || formed_reads.as_ref().is_some_and(|r| !r.is_empty());
-        let use_scope = overlap_forms || (!walked.is_empty() && (has_rows_or_forms || !series.is_empty())) || (!series.is_empty() && has_rows_or_forms);
-        let (countries_assembled, other_assembled, other_work, form_results, walked_results, series_results) = if use_scope {
+        let use_scope = overlap_forms
+            || (!walked.is_empty() && (has_rows_or_forms || !series.is_empty() || !monthly.is_empty()))
+            || (!series.is_empty() && (has_rows_or_forms || !monthly.is_empty()))
+            || (!monthly.is_empty() && has_rows_or_forms);
+        let (countries_assembled, other_assembled, other_work, form_results, walked_results, series_results, monthly_results) = if use_scope {
             let walked_items = std::mem::take(&mut walked);
             let series_items = std::mem::take(&mut series);
+            let monthly_items = std::mem::take(&mut monthly);
             let (indep_forms, dep_forms): (Vec<_>, Vec<_>) = if overlap_forms {
                 formed_reads
                     .take()
@@ -1268,6 +1325,9 @@ impl OnReader {
                 });
                 let t_series = (!series_items.is_empty()).then(|| {
                     scope.spawn(|| tables.run(|| run_series(series_items)))
+                });
+                let t_monthly = (!monthly_items.is_empty()).then(|| {
+                    scope.spawn(|| tables.run(|| run_monthly(monthly_items)))
                 });
                 let t_other = other_ready.map(|ready| {
                     scope.spawn(|| {
@@ -1348,11 +1408,12 @@ impl OnReader {
                 };
                 let w_out = t_walked.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
                 let s_out = t_series.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
-                (c_answer, o_res, o_work, form_out, w_out, s_out)
+                let m_out = t_monthly.map(|h| h.join().unwrap_or_default()).unwrap_or_default();
+                (c_answer, o_res, o_work, form_out, w_out, s_out, m_out)
             })
         } else {
             let o_res = other_ready.map(|ready| run_other(ready, &mut work));
-            (None, o_res, Work::default(), None, Vec::new(), Vec::new())
+            (None, o_res, Work::default(), None, Vec::new(), Vec::new(), Vec::new())
         };
         work += other_work;
         self.counting.batches.fetch_add(work.batches, Ordering::Relaxed);
@@ -1419,10 +1480,50 @@ impl OnReader {
                 out[position] = res;
             }
         }
+        for (position, res) in monthly_results {
+            out[position] = res;
+        }
+        if !monthly.is_empty() {
+            for (position, res) in run_monthly(monthly) {
+                out[position] = res;
+            }
+        }
         out
     }
 
     fn series(&self, registration: Registration, instance: &Instance, hour: i32, asked: &Generation) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+        if !recorder_forms::is_stored_instance(instance) {
+            let warmup = if instance.name() == "production.produced" {
+                match instance.params.get("measure").unwrap_or("day") {
+                    "week" => 7 * 24 + 7 * 24 + 1,
+                    "month" => 31 * 24 + 7 * 24 + 1,
+                    "total" => 0,
+                    _ => 24 + 7 * 24 + 1,
+                }
+            } else {
+                0
+            };
+            let expected = asked.load();
+            let Some(timeline) = recorder_forms::series_rows::timeline_with_warmup(
+                &self.reader,
+                &self.line,
+                asked,
+                registration,
+                instance,
+                &self.facts,
+                hour,
+                hour,
+                warmup,
+                expected,
+            )
+            .map_err(refusal)?
+            else {
+                return Err(Refusal::Cancelled);
+            };
+            self.counted(2, 1, 0);
+            let (_, _, state) = dataset::chart_read::walked_of(&timeline, hour, hour);
+            return Ok((views::series::state(instance.descriptor, &state), crate::live::Standing::Complete));
+        }
         let (form, name) = recorder_forms::windows::series_form(&self.reader, registration, instance).map_err(refusal)?;
         let timeline = recorder_forms::windows::series_timeline(&self.reader, &self.line, asked, &name, form, hour, hour).map_err(refusal)?;
         self.counted(2, 1, 0);

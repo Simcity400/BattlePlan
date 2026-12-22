@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use recording_format::{RecordingFile, Revision};
+use recording_format::{Codec, RecordingFile, Revision};
 use replay::campaign::file;
 use replay::campaign::refresh_lock::{self, check_cancelled};
 use replay::campaign::tighten::Original;
@@ -189,15 +189,16 @@ enum RefreshOutcome {
     Kept(Views),
 }
 
-fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>) -> CacheBuildOptions {
+fn cache_options_from(control: &OpenControl, wanted_groups: BTreeSet<String>, already_cached: Option<BTreeSet<String>>) -> CacheBuildOptions {
     CacheBuildOptions {
         wanted_groups,
         priority_groups: control.priority_groups.clone(),
-        codec: None,
+        codec: Some(Codec::Lz4),
         cancel: control.cancel.clone(),
         progress: control.progress.clone(),
         on_shard_ready: control.on_shard_ready.clone(),
         cache_root: control.cache_root.clone(),
+        already_cached,
     }
 }
 
@@ -242,8 +243,9 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
         Ok(facts) => facts,
         Err(error) => return Ok(RefreshOutcome::Kept(Views::NotUpdated(error.to_string()))),
     };
-    let options = cache_options_from(control, wanted);
+    let options = cache_options_from(control, wanted, Some(already));
     let result = rebuild::build_groups_to_cache(src, &facts, &options);
+    src.clear_bundle_cache();
     recording_format::codec::release_encoder();
     engine_allocation::collect();
     match result {

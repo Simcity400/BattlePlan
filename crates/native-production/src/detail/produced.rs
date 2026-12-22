@@ -92,10 +92,10 @@ const INPUTS: [Input; 19] = [
 pub static QUERY: Dataset = Dataset {
     descriptor: &PRODUCED_MODELS,
     inputs: &INPUTS,
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["type-name", "factory", "category", "category-key", "type-key", "reworks"])),
-    seed: Seed::BranchStart,
+    stored: Stored::Nothing,
+    seed: Seed::RunCarried,
     series: false,
-    open: |_, facts| fold::lent(ProducedModels::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, QUERY.inputs),
+    open: |instance, facts| fold::lent(ProducedModels::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), instance.rows().map(str::to_owned)), facts, QUERY.inputs),
 };
 
 const UNPLACED: &str = "Some produced models could not be placed on a country because no tag holds their country at this hour";
@@ -301,6 +301,7 @@ pub struct ProducedModels {
     last_hour: Option<i32>,
     arch_tokens: HashSet<u32>,
     aux_complete: [bool; 3],
+    only_prefix: Option<String>,
 }
 
 fn merged(banked: Option<&[i64; 4]>, reason: u8, now: Option<DesignRow>, purpose: u8) -> DesignRow {
@@ -319,7 +320,7 @@ fn merged(banked: Option<&[i64; 4]>, reason: u8, now: Option<DesignRow>, purpose
 }
 
 impl ProducedModels {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>, only_prefix: Option<String>) -> Self {
         Self {
             designs: Designs::new(Arc::clone(&names), Arc::clone(&definitions), FIRST),
             targets: crate::rework::Targets::default(),
@@ -351,6 +352,7 @@ impl ProducedModels {
             last_hour: None,
             arch_tokens: HashSet::new(),
             aux_complete: [false; 3],
+            only_prefix,
         }
     }
 
@@ -735,6 +737,17 @@ impl ProducedModels {
             }
         }
         for slot in slots {
+            if let Some(ref prefix) = self.only_prefix {
+                let matched = holders.country(slot).is_some_and(|c| {
+                    let k = c.key.as_str();
+                    k.starts_with(prefix.as_str())
+                        || prefix.strip_prefix("C/").is_some_and(|p| k.starts_with(p))
+                        || prefix.strip_prefix("M/").is_some_and(|p| k.starts_with(p))
+                });
+                if !matched {
+                    continue;
+                }
+            }
             self.emit_slot(at, slot, lines_cov, rocket_run_cov, world_rockets);
         }
         let shown_ids: HashSet<(u8, u32, u8, u64)> = self.emitted.values().flat_map(|m| m.keys().copied()).collect();
@@ -1192,6 +1205,14 @@ impl Fold for ProducedModels {
             }
         }
         wake
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        self.next_wake().is_none()
     }
 }
 

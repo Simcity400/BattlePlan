@@ -1124,6 +1124,107 @@ struct ParsedFile {
     overlay_fallback_names: Option<BTreeSet<String>>,
 }
 
+enum FileOutcome {
+    Skip,
+    Parsed {
+        parsed: ParsedFile,
+        logged: Vec<String>,
+    },
+    Unreadable {
+        unreadable: String,
+        names: BTreeSet<String>,
+        path: String,
+    },
+}
+
+fn parse_descriptor_file(
+    layers: &ResolvedLayers,
+    file: &ScriptPath,
+    words: &[&str],
+    native: fn(&[u8], &str) -> io::Result<(Vec<parser::Item>, Vec<String>)>,
+    recover: fn(&[u8]) -> BTreeSet<String>,
+) -> FileOutcome {
+    let text = file.text();
+    let path: &str = &text;
+    let bytes = match file.read_uncovered(layers) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return FileOutcome::Unreadable {
+                unreadable: format!("{path} ({error})"),
+                names: BTreeSet::new(),
+                path: path.to_owned(),
+            };
+        }
+    };
+    if !words.iter().any(|word| {
+        bytes
+            .windows(word.len())
+            .any(|window| window.eq_ignore_ascii_case(word.as_bytes()))
+    }) {
+        return FileOutcome::Skip;
+    }
+    let parse_tree = |bytes: &[u8]| {
+        parser::parse(bytes).or_else(|_| parser::parse(&balanced_blocks(bytes)))
+    };
+    let validate = |bytes: &[u8], document: &parser::Document| -> io::Result<_> {
+        settled_state_carriers(document, path)?;
+        native(bytes, path)
+    };
+    let (error, parsed) = match parse_tree(&bytes) {
+        Ok(document) => match validate(&bytes, &document) {
+            Ok((items, misreads)) => {
+                return FileOutcome::Parsed {
+                    parsed: ParsedFile {
+                        document,
+                        items,
+                        overlay_fallback_names: None,
+                    },
+                    logged: misreads,
+                };
+            }
+            Err(error) => (error, Some(document)),
+        },
+        Err(error) => (error, None),
+    };
+    if layers.supplied_by_visual_mod(file)
+        && let Some(recorded) = layers.without_overlays()
+        && let Ok(recorded_bytes) = file.read_uncovered(&recorded)
+        && let Ok(document) = parse_tree(&recorded_bytes)
+        && let Ok((items, misreads)) = validate(&recorded_bytes, &document)
+    {
+        layers.note_overlay_refusal(format!("descriptor {path} ({error})"));
+        let overlay_names = match &parsed {
+            Some(_) => recover(&bytes),
+            None => {
+                let mut overlay_names = lexical_names(&bytes);
+                overlay_names.extend(recover(&bytes));
+                overlay_names
+            }
+        };
+        return FileOutcome::Parsed {
+            parsed: ParsedFile {
+                document,
+                items,
+                overlay_fallback_names: Some(overlay_names),
+            },
+            logged: misreads,
+        };
+    }
+    let names = match &parsed {
+        Some(_) => recover(&bytes),
+        None => {
+            let mut names = lexical_names(&bytes);
+            names.extend(recover(&bytes));
+            names
+        }
+    };
+    FileOutcome::Unreadable {
+        unreadable: format!("{path} ({error})"),
+        names,
+        path: path.to_owned(),
+    }
+}
+
 impl Roster {
     pub fn descriptor_job(&self) -> DescriptorJob<'_> {
         DescriptorJob { roster: self, entities: self.descriptors.entities.job() }
@@ -1200,15 +1301,57 @@ impl Roster {
         let mut roster = Self::default();
         let interface = layers.descriptor_paths("interface", &[".gfx"])?;
         let gfx = layers.descriptor_paths("gfx", &[".gfx", ".asset"])?;
+        let object_paths = crate::particles::object_file_order(&interface, &gfx);
+        let asset_paths = content_reader_layers::script_files::load_order("gfx/", ".asset", &gfx);
+        let parse_batch = |paths: &[ScriptPath],
+                           words: &'static [&'static str],
+                           native: fn(&[u8], &str) -> io::Result<(Vec<parser::Item>, Vec<String>)>,
+                           recover: fn(&[u8]) -> BTreeSet<String>|
+         -> Vec<FileOutcome> {
+            if paths.len() < 8 {
+                return paths
+                    .iter()
+                    .map(|path| parse_descriptor_file(layers, path, words, native, recover))
+                    .collect();
+            }
+            let n = std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .min(8)
+                .min(paths.len());
+            let chunk_size = paths.len().div_ceil(n);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::new();
+                for chunk in paths.chunks(chunk_size) {
+                    handles.push(content_reader_layers::parallel::spawn(scope, move || {
+                        chunk
+                            .iter()
+                            .map(|path| parse_descriptor_file(layers, path, words, native, recover))
+                            .collect::<Vec<_>>()
+                    }));
+                }
+                handles
+                    .into_iter()
+                    .flat_map(content_reader_layers::parallel::join)
+                    .collect()
+            })
+        };
+        let (object_results, asset_results) = std::thread::scope(|scope| {
+            let h_assets = content_reader_layers::parallel::spawn(scope, || {
+                parse_batch(
+                    &asset_paths,
+                    &["entity", "animation", "light"],
+                    read_entity_items,
+                    recover_asset_names,
+                )
+            });
+            let object_results =
+                parse_batch(&object_paths, &OBJECTS, read_object_items, recover_object_names);
+            let asset_results = content_reader_layers::parallel::join(h_assets);
+            (object_results, asset_results)
+        });
         let mut objects = BTreeMap::new();
-        for path in crate::particles::object_file_order(&interface, &gfx) {
-            if let Some(parsed) = roster.parse(
-                layers,
-                &path,
-                &OBJECTS,
-                read_object_items,
-                recover_object_names,
-            )? {
+        for (path, outcome) in object_paths.iter().zip(object_results) {
+            if let Some(parsed) = roster.apply_outcome(outcome) {
                 let registered = add_objects(&parsed.items, &mut objects);
                 if let Some(overlay_names) = parsed.overlay_fallback_names {
                     roster.record_overlay_refusals(overlay_names, &registered, &[], &path.text());
@@ -1221,15 +1364,8 @@ impl Roster {
             .collect();
         let mut animations = BTreeMap::<String, Vec<AnimationDefinition>>::new();
         let mut entities = Entities::default();
-        for file in content_reader_layers::script_files::load_order("gfx/", ".asset", &gfx) {
-            let Some(parsed) = roster.parse(
-                layers,
-                &file,
-                &["entity", "animation", "light"],
-                read_entity_items,
-                recover_asset_names,
-            )?
-            else {
+        for (file, outcome) in asset_paths.into_iter().zip(asset_results) {
+            let Some(parsed) = roster.apply_outcome(outcome) else {
                 continue;
             };
             let path = file.text();
@@ -1303,6 +1439,25 @@ impl Roster {
         Ok(roster)
     }
 
+    fn apply_outcome(&mut self, outcome: FileOutcome) -> Option<ParsedFile> {
+        match outcome {
+            FileOutcome::Skip => None,
+            FileOutcome::Parsed { parsed, logged } => {
+                self.logged.extend(logged);
+                Some(parsed)
+            }
+            FileOutcome::Unreadable { unreadable, names, path } => {
+                for name in names {
+                    self.unreadable_names
+                        .entry(name)
+                        .or_insert_with(|| path.clone());
+                }
+                self.unreadable.push(unreadable);
+                None
+            }
+        }
+    }
+
     fn record_overlay_refusals(
         &mut self,
         overlay_names: BTreeSet<String>,
@@ -1324,90 +1479,6 @@ impl Roster {
                 .entry(name)
                 .or_insert_with(|| path.to_owned());
         }
-    }
-
-    fn parse(
-        &mut self,
-        layers: &ResolvedLayers,
-        file: &ScriptPath,
-        words: &[&str],
-        native: fn(&[u8], &str) -> io::Result<(Vec<parser::Item>, Vec<String>)>,
-        recover: fn(&[u8]) -> BTreeSet<String>,
-    ) -> io::Result<Option<ParsedFile>> {
-        let text = file.text();
-        let path: &str = &text;
-        let bytes = match file.read_uncovered(layers) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                self.unreadable.push(format!("{path} ({error})"));
-                return Ok(None);
-            }
-        };
-        if !words.iter().any(|word| {
-            bytes
-                .windows(word.len())
-                .any(|window| window.eq_ignore_ascii_case(word.as_bytes()))
-        }) {
-            return Ok(None);
-        }
-        let parse_tree = |bytes: &[u8]| {
-            parser::parse(bytes).or_else(|_| parser::parse(&balanced_blocks(bytes)))
-        };
-        let validate = |bytes: &[u8], document: &parser::Document| -> io::Result<_> {
-            settled_state_carriers(document, path)?;
-            native(bytes, path)
-        };
-        let (error, parsed) = match parse_tree(&bytes) {
-            Ok(document) => match validate(&bytes, &document) {
-                Ok((items, misreads)) => {
-                    self.logged.extend(misreads);
-                    return Ok(Some(ParsedFile {
-                        document,
-                        items,
-                        overlay_fallback_names: None,
-                    }));
-                }
-                Err(error) => (error, Some(document)),
-            },
-            Err(error) => (error, None),
-        };
-        if layers.supplied_by_visual_mod(file)
-            && let Some(recorded) = layers.without_overlays()
-            && let Ok(recorded_bytes) = file.read_uncovered(&recorded)
-            && let Ok(document) = parse_tree(&recorded_bytes)
-            && let Ok((items, misreads)) = validate(&recorded_bytes, &document)
-        {
-            layers.note_overlay_refusal(format!("descriptor {path} ({error})"));
-            let overlay_names = match &parsed {
-                Some(_) => recover(&bytes),
-                None => {
-                    let mut overlay_names = lexical_names(&bytes);
-                    overlay_names.extend(recover(&bytes));
-                    overlay_names
-                }
-            };
-            self.logged.extend(misreads);
-            return Ok(Some(ParsedFile {
-                document,
-                items,
-                overlay_fallback_names: Some(overlay_names),
-            }));
-        }
-        let names = match &parsed {
-            Some(_) => recover(&bytes),
-            None => {
-                let mut names = lexical_names(&bytes);
-                names.extend(recover(&bytes));
-                names
-            }
-        };
-        for name in names {
-            self.unreadable_names
-                .entry(name)
-                .or_insert_with(|| path.to_owned());
-        }
-        self.unreadable.push(format!("{path} ({error})"));
-        Ok(None)
     }
 
     pub fn unreadable(&self, name: &str) -> Option<String> {

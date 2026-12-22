@@ -164,7 +164,7 @@ pub static DATASET: StreamDataset = StreamDataset {
     kind: Kind::Log,
     seed: Seed::RunStart,
     open,
-    stored: dataset::Stored::Form(dataset::form::Form::new(dataset::form::Shape::Log, dataset::form::Carry::Concatenate, dataset::form::Served::Hours).display(&["place", "terrain"])),
+    stored: dataset::Stored::Nothing,
 };
 
 fn open(_: &Instance, facts: &Facts) -> Box<dyn Stream> {

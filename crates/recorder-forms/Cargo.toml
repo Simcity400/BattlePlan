@@ -18,6 +18,7 @@ dataset.workspace = true
 recording-line.workspace = true
 engine-allocation.workspace = true
 engagement-fold.workspace = true
+game-model.workspace = true
 job-priority.workspace = true
 rayon.workspace = true
 native-land.workspace = true
