@@ -3,9 +3,13 @@ use std::process::ExitCode;
 
 use crate::args::{self, Args, Asked};
 use crate::console::{self, Stream};
+use crate::instance::Handed;
 use crate::shell::{Folders, Gpu, Overrides, Shell};
 
 const DEFAULT_SIZE: [u32; 2] = [1500, 950];
+pub const WAITING: &str = "waiting for the BattlePlan already running on this data folder";
+const CLOSING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+static DRIVER_VARIABLES: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
 
 fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
     use app_state::settings::Folders;
@@ -31,6 +35,39 @@ fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::s
     Ok((roots, set_aside))
 }
 
+fn test_shader_cache() -> Option<std::path::PathBuf> {
+    std::env::var_os("BATTLEPLAN_TEST_SHADER_CACHE").filter(|value| !value.is_empty()).map(std::path::PathBuf::from).filter(|path| path.is_absolute())
+}
+
+fn takes_new_files(folder: &std::path::Path) -> bool {
+    use std::io::Write;
+    let probe = folder.join(format!("probe-{}", std::process::id()));
+    let Ok(mut file) = std::fs::create_dir_all(folder).and_then(|()| std::fs::File::create_new(&probe)) else { return false };
+    let written = file.write_all(b"1").is_ok();
+    drop(file);
+    std::fs::remove_file(&probe).is_ok() && written
+}
+
+pub(crate) fn keep_driver_shaders_in(cache: &std::path::Path) {
+    let driver_shaders = test_shader_cache().as_deref().unwrap_or(cache).join("driver-shaders");
+    if !takes_new_files(&driver_shaders) {
+        return;
+    }
+    for variable in ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"] {
+        if std::env::var_os(variable).is_none() {
+            // SAFETY: every caller runs once, on the main thread of its process, before that process starts another thread or a graphics driver, so no other thread reads the environment while it is written.
+            unsafe { std::env::set_var(variable, &driver_shaders) };
+            DRIVER_VARIABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(variable);
+        }
+    }
+}
+
+pub(crate) fn leave_driver_shaders_to(child: &mut std::process::Command) {
+    for variable in DRIVER_VARIABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
+        child.env_remove(variable);
+    }
+}
+
 pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
     let shared = replay_settings::shared_folders::Store::in_folders(&chosen).map_err(|error| error.to_string())?;
     let (roots, set_aside) = disjoint(args, &chosen, &shared)?;
@@ -38,11 +75,7 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
         crate::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
     }
     let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
-    let shader_cache = std::env::var_os("BATTLEPLAN_TEST_SHADER_CACHE")
-        .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.is_absolute());
-    if let Some(ref dir) = shader_cache {
+    if let Some(dir) = &test_shader_cache() {
         let shared = entered.clone().with_cache(dir);
         shader_pipeline::cache::persist_in(&shared);
     } else {
@@ -52,16 +85,6 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
     let config = entered.config().map_err(|error| error.to_string())?;
     let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
-    #[cfg(target_os = "linux")]
-    if explicit_data {
-        let driver_shaders = shader_cache.as_deref().unwrap_or(&data).join("driver-shaders");
-        for variable in ["MESA_SHADER_CACHE_DIR", "__GL_SHADER_DISK_CACHE_PATH"] {
-            if std::env::var_os(variable).is_none() {
-                // SAFETY: folders() runs on the main thread before the frame thread, the shared pool or the graphics driver exist, so no other thread reads the environment while it is written.
-                unsafe { std::env::set_var(variable, &driver_shaders) };
-            }
-        }
-    }
     let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(entered).map_err(|error| error.to_string())?;
     Ok((Folders { data, content_cache, documents: crate::io::Documents::under(&config), roots, explicit_data, recorder_settings, shared }, set_aside))
 }
@@ -97,21 +120,51 @@ pub fn launch_request(args: &Args) -> Result<Option<serde_json::Value>, String> 
     Ok(Some(serde_json::json!({ "schemaVersion": app_agent::SCHEMA_VERSION, "command": "app open", "args": launch, "handoff": true })))
 }
 
-fn hand_off(running: crate::instance::Running, args: &Args, config: &std::path::Path) -> Result<(), String> {
+fn hand_off(running: crate::instance::Running, args: &Args, config: &std::path::Path, deadline: std::time::Instant) -> Result<Handed, String> {
     if let Some(asked) = launch_request(args)? {
-        let name = crate::instance::control_name(config)?;
-        let reply = app_agent::channel::ask(&name, &asked, crate::instance::ACKNOWLEDGE_WITHIN).map_err(|error| format!("{}: {error}", crate::instance::NOT_ACKNOWLEDGED))?;
-        return match app_agent::Reply::from_envelope(&reply).map(|reply| reply.result) {
-            Some(Ok(_)) => Ok(()),
-            Some(Err(failure)) => Err(failure.message),
-            None => Err(crate::instance::NOT_ACKNOWLEDGED.to_owned()),
-        };
+        return Ok(crate::instance::ask_window(crate::instance::control_name(config)?, asked, deadline));
     }
     let arrival = match &args.recording {
         Some(path) => crate::instance::Arrival::Open(args::resolved(path)?),
         None => crate::instance::Arrival::Activate,
     };
-    running.hand_off(&arrival, crate::instance::ACKNOWLEDGE_WITHIN)
+    Ok(running.hand_off(&arrival, deadline))
+}
+
+fn own_or_hand_off(args: &Args, config: &std::path::Path) -> Result<Option<crate::instance::Owner>, String> {
+    use crate::instance::Claimed;
+    let deadline = std::time::Instant::now() + crate::instance::ACKNOWLEDGE_WITHIN;
+    let mut waiting = false;
+    let mut unclear: Option<(u32, String)> = None;
+    loop {
+        let why = match crate::instance::claim(config) {
+            Ok(Claimed::Owner(owner)) => return Ok(Some(owner)),
+            Ok(Claimed::Running(running)) => {
+                let owner = running.owner(deadline);
+                match unclear.as_ref().filter(|(asked, _)| owner == Some(*asked)) {
+                    Some((_, why)) => why.clone(),
+                    None => match hand_off(running, args, config, deadline)? {
+                        Handed::Took => return Ok(None),
+                        Handed::Refused(why) => return Err(why),
+                        Handed::Ending(why) => why,
+                        Handed::Unclear(why) => {
+                            unclear = owner.map(|owner| (owner, why.clone()));
+                            why
+                        }
+                    },
+                }
+            }
+            Err(why) if !waiting => return Err(why),
+            Err(why) => why,
+        };
+        if !std::mem::replace(&mut waiting, true) {
+            reached(WAITING);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(why);
+        }
+        std::thread::sleep(CLOSING_POLL);
+    }
 }
 
 #[cfg(windows)]
@@ -136,14 +189,17 @@ fn run(args: Args) -> Result<(), String> {
     let owner = if args.headless {
         None
     } else {
-        match crate::instance::claim(&chosen.config().map_err(|error| error.to_string())?)? {
-            crate::instance::Claimed::Running(running) => return hand_off(running, &args, &chosen.config().map_err(|error| error.to_string())?),
-            crate::instance::Claimed::Owner(owner) => Some(owner),
+        match own_or_hand_off(&args, &chosen.config().map_err(|error| error.to_string())?)? {
+            Some(owner) => Some(owner),
+            None => return Ok(()),
         }
     };
     #[cfg(windows)]
     let recorder_folders = chosen.clone();
     let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, chosen))?;
+    if cfg!(windows) || folders.explicit_data {
+        keep_driver_shaders_in(&folders.data);
+    }
     let prepared_gpu = dashboard_base::stamps::span("gpu: startup prep", || crate::gpu_startup::prepare_single_threaded(&folders.data));
     let mut overrides = overrides(&args, set_aside);
     if !args.headless && let Ok(data) = platform::data_dir() {

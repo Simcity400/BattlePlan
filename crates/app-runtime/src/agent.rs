@@ -957,6 +957,15 @@ fn from_wire(reply: &Value, session: &str) -> Reply {
 }
 
 pub const REPLY_GRACE: Duration = Duration::from_secs(120);
+const OPEN_SECONDS: f64 = 60.0;
+
+fn app_reply_within(own: f64) -> Duration {
+    Duration::from_secs_f64(own) + WAIT + REPLY_GRACE
+}
+
+pub(crate) fn open_reply_within() -> Duration {
+    app_reply_within(OPEN_SECONDS)
+}
 
 fn reply_within(request: &Request) -> Option<Duration> {
     let seconds = |default: f64| request.number("timeout").unwrap_or(default);
@@ -965,11 +974,11 @@ fn reply_within(request: &Request) -> Option<Duration> {
         "record start" => return Some(Duration::from_secs_f64(seconds(120.0)) + WAIT),
         "record stop" => return Some(Duration::from_secs_f64(seconds(60.0)) + WAIT),
         _ if request.command.runs != Runs::App => return None,
-        "app open" => seconds(60.0),
+        "app open" => seconds(OPEN_SECONDS),
         "app wait" => seconds(30.0).max(request.number("seconds").unwrap_or(0.0)),
         _ => seconds(10.0) * 2.0,
     };
-    Some(Duration::from_secs_f64(own) + WAIT + REPLY_GRACE)
+    Some(app_reply_within(own))
 }
 
 fn bounded(endpoint: &str, wire: Value, within: Duration, cancel: &Arc<AtomicBool>) -> Result<Value, std::io::Error> {
@@ -1056,6 +1065,7 @@ fn launch_window(data: Option<&Path>, endpoint: &str, cancel: &AtomicBool) -> Re
         command.arg("--data").arg(data);
     }
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    crate::entry::leave_driver_shaders_to(&mut command);
     detach(&mut command);
     private_std_handles();
     command.spawn().map_err(|error| Failure::failed("window.launch", format!("{} couldn't be started: {error}", app.display())))?;
@@ -1661,6 +1671,9 @@ pub fn cli(argv: Vec<OsString>) -> u8 {
             return reply.exit();
         }
     };
+    if matches!(request.command.name, "mcp" | "render" | "export" | "dev widgets") && let Ok(agent) = sessions::agent_dir() {
+        crate::entry::keep_driver_shaders_in(&sessions::shared_cache(&agent));
+    }
     if request.command.name == "mcp" {
         let executor = Arc::new(Executor { started: StartedSessions::default() });
         return match app_agent::mcp::serve(request.list("groups"), executor, &build_id(), &cwd, request.data) {
