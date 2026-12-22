@@ -611,7 +611,7 @@ fn readings(model: &TableModel, column: usize, placed: &[usize]) -> Readings {
                 _ => {}
             }
         }
-        let facts = crate::facts::compose(model, row, column, None);
+        let facts = crate::facts::compose(model, row, column);
         let Some(item) = facts.item(crate::facts::Field::Value) else { continue };
         if let Some(own) = own {
             out.drawn.push(&[&printed(item.text(), item.value(), own, &own_form(model, (row, column), own))]);
@@ -633,7 +633,7 @@ fn fraction_slot(m: &Measures<'_, '_>, column: usize) -> f32 {
     let width = |text: &str| cx.text.width(text, &font);
     let form = whole_form(m, column);
     m.placed.iter().filter_map(|&row| {
-        let facts = crate::facts::compose(model, row, column, None);
+        let facts = crate::facts::compose(model, row, column);
         let item = facts.item(Field::Value)?;
         let value = width(&drawn(model, (row, column), item.text(), item.value(), &form));
         let tail = facts.item(Field::Of).map_or(0.0, |of| width("/") + width(&of.text().drawn));

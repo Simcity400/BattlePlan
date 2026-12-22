@@ -775,25 +775,28 @@ impl<F: Family> Panel<F> {
         Env { revision: cx.revision, art_reset: cx.art.invalidation_revision(), art_load: cx.art.revision() }
     }
 
-    fn env_stale(&self, env: Env) -> bool {
-        match self.env {
-            None => true,
-            Some(held) => held.revision != env.revision || held.art_reset != env.art_reset || (held.art_load != env.art_load && !self.out.picture().wants.art.is_empty()),
-        }
+    fn env_reset(&self, env: Env) -> bool {
+        self.env.is_none_or(|held| held.revision != env.revision || held.art_reset != env.art_reset)
+    }
+
+    fn art_moved(&self, cx: &Ctx<'_>) -> bool {
+        self.env.is_some_and(|held| held.art_load != cx.art.revision()) && self.out.art_moved(cx.art)
     }
 
     pub fn needs_rebuild(&self, cx: &Ctx<'_>) -> bool {
-        self.dirty || self.env_stale(Self::env_of(cx))
+        self.dirty || self.env_reset(Self::env_of(cx)) || self.art_moved(cx)
     }
 
     pub fn rebuild(&mut self, cx: &Ctx<'_>, fades: Fades) -> bool {
         let env = Self::env_of(cx);
         let art_invalidated = self.env.is_none_or(|held| held.art_reset != env.art_reset);
-        let stale = self.env_stale(env);
-        if !self.dirty && !stale {
+        let reset = self.env_reset(env);
+        let moved = !reset && self.art_moved(cx);
+        if let Some(held) = self.env.as_mut().filter(|_| !self.dirty && !reset && !moved) {
+            held.art_load = env.art_load;
             return false;
         }
-        self.dirty = false;
+        let only_art = !std::mem::take(&mut self.dirty) && moved;
         self.rested = None;
         if self.pointer.is_some() && self.laid.as_ref().is_none_or(|laid| laid.inputs.is_some()) {
             self.picked = None;
@@ -803,15 +806,16 @@ impl<F: Family> Panel<F> {
         self.resized |= self.built_size.is_some_and(|built| built != self.size);
         self.built_size = Some(self.size);
         let _within = crate::missing::within(if self.frame.title.is_empty() { &self.subject.subject } else { &self.frame.title });
-        if stale {
-            self.env = Some(env);
-            self.out.forget();
-            if let Some(laid) = self.laid.take() {
-                self.retire(laid.inputs);
+        self.env = Some(env);
+        let outlives = moved && self.shown().is_some_and(|(model, layout)| F::outlives_art(model, layout, cx));
+        if outlives {
+            if self.out.redraw_art(cx.art).contains(&Key::of("frame")) {
+                self.frame_inputs = None;
             }
+        } else if reset || moved {
+            self.out.forget();
+            self.relaid();
             self.frame_inputs = None;
-        } else {
-            self.env = Some(env);
         }
         if self.expanded() && self.laid.as_ref().is_some_and(|l| F::changed_level(&l.state, &self.state)) {
             self.grow_held = None;
@@ -861,7 +865,10 @@ impl<F: Family> Panel<F> {
         }
         let body = self.held_body(whole);
         self.whole = Some(whole);
-        let laid = self.fitted(shows, body, cx);
+        let laid = match self.laid.take_if(|laid| only_art && outlives && laid.body == body) {
+            Some(laid) => Some(laid.layout),
+            None => self.fitted(shows, body, cx),
+        };
         let drawn_view = match (&laid, self.model.as_deref()) {
             (Some(layout), Some(model)) => F::drawn_view(model, layout).map(|mut drawn| {
                 if self.offering {
@@ -1803,7 +1810,8 @@ impl<F: Family> PanelView for Panel<F> {
     }
 
     fn drawn(&self) -> Vec<crate::fact::Drawn> {
-        let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| F::drawn(model, layout));
+        let shown = |art: &crate::Art| self.out.shows_art(&art.handle);
+        let mut d = self.shown().map_or_else(Vec::new, |(model, layout)| [F::drawn(model, layout), F::unshown(model, layout, &shown)].concat());
         d.sort();
         d
     }

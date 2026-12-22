@@ -2,8 +2,9 @@ use widget_data::hash::{HashMap, HashSet};
 use std::hash::Hash;
 use std::sync::Arc;
 
-use scene_marks::{ArtSize, BandEdges, Build, ClipId, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
+use scene_marks::{ArtId, ArtSize, BandEdges, Build, ClipId, GroupEnd, Key, KeyMap, Node, NodeId, Point, Reach, Rect, SceneBuilder, SlotId, Stamp, Transform, Tween};
 
+use crate::art::ArtAtlas;
 use crate::body::Action;
 use crate::frame::FrameControl;
 use crate::project::{Domain, Projection, Stack};
@@ -279,6 +280,21 @@ pub struct Wants {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct DrawnArt {
+    handle: Arc<str>,
+    size: ArtSize,
+    sprite: Option<ArtId>,
+    shown: bool,
+    wanted: bool,
+}
+
+impl DrawnArt {
+    fn moved(&self, atlas: &dyn ArtAtlas) -> bool {
+        atlas.sprite(&self.handle, self.size) != self.sprite
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Picture<T> {
     pub targets: HashMap<Key, Target<T>>,
     pub moving: Vec<Moving>,
@@ -298,6 +314,8 @@ pub struct Picture<T> {
     pub glide: Option<f32>,
     pub(crate) level: Option<RingLevel>,
     pub(crate) partition: Option<Key>,
+    art: Vec<DrawnArt>,
+    wished: HashSet<(Arc<str>, ArtSize)>,
     pub wants: Wants,
     pub hour: Option<i32>,
     pub members: HashSet<Key>,
@@ -344,6 +362,8 @@ impl<T> Default for Picture<T> {
             glide: None,
             level: None,
             partition: None,
+            art: Vec::new(),
+            wished: HashSet::default(),
             wants: Wants::default(),
             members: HashSet::default(),
             hour: None,
@@ -372,7 +392,7 @@ enum Declaration {
     Stack(Stack),
     Layered(Vec<(Key, f32)>),
     Glide(f32),
-    Art(Arc<str>, ArtSize),
+    Art(DrawnArt),
     Wake(u32),
     Clock(i32),
 }
@@ -399,10 +419,12 @@ impl<T> Picture<T> {
             Declaration::Stack(s) => self.stacks.push(Stack { opacity: s.opacity * dim, ..s }),
             Declaration::Layered(rows) => self.painted.push(rows),
             Declaration::Glide(seconds) => self.glide = Some(self.glide.map_or(seconds, |s| s.max(seconds))),
-            Declaration::Art(handle, size) => {
-                if !self.wants.art.iter().any(|(held, at)| *held == handle && *at == size) {
-                    self.wants.art.push((handle, size));
+            Declaration::Art(art) => {
+                let wish = (Arc::clone(&art.handle), art.size);
+                if art.wanted && self.wished.insert(wish.clone()) {
+                    self.wants.art.push(wish);
                 }
+                self.art.push(art);
             }
             Declaration::Wake(ms) => self.wants.wake_ms = Some(self.wants.wake_ms.map_or(ms, |m| m.min(ms))),
             Declaration::Clock(hour) => self.hour = Some(hour),
@@ -421,7 +443,8 @@ impl<T> Picture<T> {
             projections: self.projections.len(),
             stacks: self.stacks.len(),
             painted: self.painted.len(),
-            art: self.wants.art.len(),
+            art: self.art.len(),
+            wanted: self.wants.art.len(),
             wake_ms: self.wants.wake_ms,
             hour: self.hour,
         }
@@ -439,7 +462,10 @@ impl<T> Picture<T> {
         self.projections.truncate(mark.projections);
         self.stacks.truncate(mark.stacks);
         self.painted.truncate(mark.painted);
-        self.wants.art.truncate(mark.art);
+        self.art.truncate(mark.art);
+        for wish in self.wants.art.drain(mark.wanted..) {
+            self.wished.remove(&wish);
+        }
         self.wants.wake_ms = mark.wake_ms;
         for r in replaced {
             match r {
@@ -481,6 +507,7 @@ struct Mark {
     stacks: usize,
     painted: usize,
     art: usize,
+    wanted: usize,
     wake_ms: Option<u32>,
     hour: Option<i32>,
 }
@@ -577,6 +604,8 @@ impl<T: Hash + Clone> Out<T> {
         p.glide = None;
         p.level = None;
         p.partition = None;
+        p.art.clear();
+        p.wished.clear();
         p.wants.art.clear();
         p.members.clear();
         p.wants.wake_ms = None;
@@ -875,7 +904,28 @@ impl<T: Hash + Clone> Out<T> {
     }
 
     pub fn want_art(&mut self, handle: &Arc<str>, size: ArtSize) {
-        self.record(Declaration::Art(handle.clone(), size));
+        self.record(Declaration::Art(DrawnArt { handle: Arc::clone(handle), size, sprite: None, shown: false, wanted: true }));
+    }
+
+    pub(crate) fn drew_art(&mut self, handle: &Arc<str>, size: ArtSize, atlas: &dyn ArtAtlas) {
+        self.record(Declaration::Art(DrawnArt { handle: Arc::clone(handle), size, sprite: atlas.sprite(handle, size), shown: atlas.shown(handle), wanted: !atlas.settled(handle, size) }));
+    }
+
+    pub(crate) fn art_moved(&self, atlas: &dyn ArtAtlas) -> bool {
+        !self.picture.wants.art.is_empty() && self.picture.art.iter().any(|art| art.moved(atlas))
+    }
+
+    pub(crate) fn shows_art(&self, handle: &str) -> bool {
+        self.picture.art.iter().any(|art| art.shown && *art.handle == *handle)
+    }
+
+    pub(crate) fn redraw_art(&mut self, atlas: &dyn ArtAtlas) -> Vec<Key> {
+        let moved = |replay: &Replay| replay.declared.iter().any(|d| matches!(d, Declaration::Art(art) if art.moved(atlas)));
+        let keys: Vec<Key> = self.groups.iter().filter(|(_, replay)| moved(replay)).map(|(&key, _)| key).collect();
+        for &key in &keys {
+            self.b.redraw(key);
+        }
+        keys
     }
 
     pub(crate) fn wake_after(&mut self, ms: u32) {
@@ -906,8 +956,8 @@ impl<T: Hash + Clone> Out<T> {
         for p in frame.picture.pulses {
             self.pulse(p);
         }
-        for (handle, size) in frame.picture.wants.art {
-            self.want_art(&handle, size);
+        for art in frame.picture.art {
+            self.record(Declaration::Art(art));
         }
         if let Some(ms) = frame.picture.wants.wake_ms {
             self.wake_after(ms);
