@@ -1972,12 +1972,17 @@ impl Shell {
         self.gpu.mark_lost(why);
     }
 
-    pub(crate) fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
-        let (gpu, cache) = self.gpu_recycle.poll()?;
-        if self.map.holds_scene() {
+    fn still_wanted(&mut self, (gpu, cache): RecycledGpu) -> Option<RecycledGpu> {
+        if self.map.holds_scene() || gpu.instance() != self.gpu.instance() {
             self.gpu_recycle.retire(gpu, None, None);
             return None;
         }
+        Some((gpu, cache))
+    }
+
+    pub fn take_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
+        let recycled = self.gpu_recycle.poll()?;
+        let (gpu, cache) = self.still_wanted(recycled)?;
         if self.dashboard.patched || self.dashboard.turning() || self.chrome.moving() {
             self.gpu_recycle.park_ready((gpu, cache));
             self.redraw = true;
@@ -1986,13 +1991,9 @@ impl Shell {
         Some((gpu, cache))
     }
 
-    pub(crate) fn wait_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
-        let (gpu, cache) = self.gpu_recycle.wait_open()?;
-        if self.map.holds_scene() {
-            self.gpu_recycle.retire(gpu, None, None);
-            return None;
-        }
-        Some((gpu, cache))
+    pub fn wait_recycled_gpu(&mut self) -> Option<(Gpu, Option<Vec<u8>>)> {
+        let recycled = self.gpu_recycle.wait_open()?;
+        self.still_wanted(recycled)
     }
 
     pub(crate) fn retire_gpu_async(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
