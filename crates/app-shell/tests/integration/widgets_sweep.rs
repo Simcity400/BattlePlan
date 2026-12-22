@@ -1117,22 +1117,29 @@ fn army_casualties_keep_the_combat_log_total_and_drill_only_into_the_selected_ye
     add_loss(&mut losses, december - 2, None, Value::NotRecorded(dataset::rows::reason("No combat log")));
     let partial = read(&dataset::State::new(losses), &drilled);
     assert!(partial.rows().cell(0, partial.column("lost").unwrap()).value().unwrap().measured().is_none());
-    assert!(partial.spec().summary.as_ref().unwrap().total.exact().is_none());
+    assert_eq!(partial.spec().summary.as_ref().unwrap().total, Value::partial(Fixed::from(100), dataset::rows::reason("No combat log"), Bound::AtLeast));
 
     let why = dataset::rows::reason("Only battles involving players were recorded");
     let lower_bound = |n| Value::partial(Fixed::from(n), why.clone(), Bound::AtLeast);
     let mut incomplete = table(0);
+    add_loss(&mut incomplete, december - 1, None, Value::NotRecorded(why.clone()));
     for (cause, count) in [("ground", 100), ("air", 0), ("navy", 0)] {
         add_loss(&mut incomplete, december, Some(cause), lower_bound(count));
     }
-    let model = read(&dataset::State::new(incomplete), &drilled);
+    let state = dataset::State::new(incomplete);
+    let campaign = read(&state, &options);
+    assert_eq!(campaign.spec().summary.as_ref().unwrap().total, lower_bound(100));
+    assert_eq!(campaign.rows().cell(0, campaign.column("lost").unwrap()).value(), Some(&lower_bound(100)));
+    let model = read(&state, &drilled);
     let summary = model.spec().summary.as_ref().unwrap();
     assert_eq!(summary.total, lower_bound(100));
     assert_eq!(summary.parts[1].value, Value::NotRecorded(why.clone()));
-    let TableCell::Figure(lost) = model.rows().cell(0, model.column("lost").unwrap()) else { panic!("expected casualties") };
+    let column = model.column("lost").unwrap();
+    assert_eq!(model.rows().cell(0, column).value(), Some(&Value::NotRecorded(why.clone())));
+    let TableCell::Figure(lost) = model.rows().cell(1, column) else { panic!("expected casualties") };
     assert_eq!(lost.value, lower_bound(100));
     assert_eq!(lost.split[0].share, Fixed::from(1));
-    assert_eq!(model.rows().cell(0, model.column("share").unwrap()).value(), Some(&Value::partial(Fixed::from(1), why, Bound::Partial)));
+    assert_eq!(model.rows().cell(1, model.column("share").unwrap()).value(), Some(&Value::partial(Fixed::from(1), why, Bound::Partial)));
 
     let mut quiet = table(0);
     add_loss(&mut quiet, december - 1, None, Value::Zero);

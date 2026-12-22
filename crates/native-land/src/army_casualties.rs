@@ -8,7 +8,7 @@ use views::series::{HISTORICAL_HOLDERS, Labels};
 use views::{Base, Beside, Blocked, Choose, Family, Options, Population, Program, Read, View, WindowSide};
 use widget_data::drill::Into as DrillInto;
 use widget_data::model::{Cell, Paint, Valid};
-use widget_data::{Drillable, Fixed, Format, NumberFormat, Percent, TextValue, Value};
+use widget_data::{Bound, Drillable, Fixed, Format, NumberFormat, Percent, TextValue, Value};
 use widget_models::table::model::{Summary, SummaryPart};
 use widget_models::table::{BarsMode, Density, Figure, Segment, TableBuilder, TableModel, TipLine, Who};
 
@@ -35,7 +35,12 @@ pub static DEFAULT: View = View {
 };
 
 fn sum<'a>(values: impl IntoIterator<Item = &'a Value>) -> Value {
-    Value::sum(values).unwrap_or_else(|_| Value::NotRecorded(reason("The total is too large to display.")))
+    match Value::sum(values) {
+        // Missing combat log entries can only add casualties to the recorded count.
+        Ok(Value::Partial { value, reason, .. }) => Value::partial(value, reason, Bound::AtLeast),
+        Ok(count) => count,
+        Err(_) => Value::NotRecorded(reason("The total is too large to display.")),
+    }
 }
 
 // Keep a lower bound of zero through addition. It conveys no count on its own.
