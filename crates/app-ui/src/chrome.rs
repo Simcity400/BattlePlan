@@ -650,7 +650,8 @@ impl Chrome {
                                 page_moving = false;
                                 None
                             };
-                            let (rect, offset) = grid(ui, app.pages().shown(), (shown.grid_height, shown.grid_inset, kit.c.caption_resize_edge), 0.0, desired, expanded);
+                            let over_window = ui.ctx().pointer_hover_pos().is_some_and(|at| shown.details.iter().any(|window| window.rect.contains(at)));
+                            let (rect, offset) = grid(ui, app.pages().shown(), (shown.grid_height, shown.grid_inset, kit.c.caption_resize_edge), 0.0, desired, expanded, !over_window);
                             if !expanded {
                                 sync_page_scroll(entry, offset, max_scroll, desired, &mut page_moving);
                             } else {
@@ -742,7 +743,7 @@ impl Chrome {
             }
             self.menus = crate::menu::host::finish(&ctx, &kit);
             self.previews = crate::add_widgets::previews(&ctx, &kit, &self.menus, shown.map_still);
-            crate::menu::host::cover(&ctx, &kit, &self.menus);
+            crate::menu::host::cover(&ctx, &kit, &self.menus, !shown.details.is_empty() && !model.full_screen);
             crate::menu::modal::after_frame(&ctx);
             base_shapes = crate::kept::base_shapes(&ctx);
         });
@@ -928,7 +929,7 @@ impl Chrome {
                 overlay.show(&ctx, &kit, &overlay_shown, &mut acts);
             }
             self.menus = crate::menu::host::finish(&ctx, &kit);
-            crate::menu::host::cover(&ctx, &kit, &self.menus);
+            crate::menu::host::cover(&ctx, &kit, &self.menus, false);
         });
         self.kept = None;
         self.primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
@@ -2595,14 +2596,14 @@ pub(crate) fn failed_saves_over(ctx: &egui::Context, kit: &Kit, app: &App, acts:
     crate::menu::toast::hold_lane(ctx, card.rect.height() + c.notice_gap);
 }
 
-fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, window_edge): (f32, f32, f32), scroll_by: f32, scroll_to: Option<f32>, expanded: bool) -> (egui::Rect, f32) {
+fn grid(ui: &mut egui::Ui, page: &app_state::layout::PageId, (height, inset, window_edge): (f32, f32, f32), scroll_by: f32, scroll_to: Option<f32>, expanded: bool, mouse_wheel: bool) -> (egui::Rect, f32) {
     let reveal = ui.data_mut(|data| {
         let id = egui::Id::new(crate::arrange::GRID_REVEAL);
         let held = data.get_temp::<egui::Rect>(id);
         data.remove::<egui::Rect>(id);
         held
     });
-    let area = egui::ScrollArea::vertical().id_salt(("grid", page)).auto_shrink([false, false]).animated(false);
+    let area = egui::ScrollArea::vertical().id_salt(("grid", page)).auto_shrink([false, false]).animated(false).scroll_source(egui::scroll_area::ScrollSource { mouse_wheel, ..Default::default() });
     let area = if expanded { area.scroll_source(egui::scroll_area::ScrollSource::NONE).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden) } else { area };
     let (scroll_by, reveal) = if expanded { (0.0, None) } else { (scroll_by, reveal) };
     let area = match scroll_to {

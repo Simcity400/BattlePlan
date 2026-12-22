@@ -379,6 +379,15 @@ struct Band {
     seen: Vec<Option<(u64, bool, [u32; 4], BlurShape)>>,
 }
 
+impl Band {
+    fn clear(&mut self) {
+        if self.live.clear() {
+            self.bind = None;
+        }
+        self.seen.clear();
+    }
+}
+
 #[derive(Default)]
 struct Shadow {
     records: Vec<Record>,
@@ -1506,16 +1515,17 @@ impl Renderer {
     }
 
     pub fn render_overlay(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
-        let shown = self.live_widgets().any(|w| w.placement.layer == Layer::Overlay && !w.mirror.order.is_empty());
-        if shown || !self.bands[Layer::OVERLAY_AT].seen.is_empty() {
+        if self.live_widgets().any(|w| w.placement.layer == Layer::Overlay && !w.mirror.order.is_empty()) {
             self.render_layers(device, queue, encoder, target, false, Layer::OVERLAY_AT..Layer::ABOVE_PAGE.len());
         } else {
-            self.take_beneath();
+            self.bands[Layer::OVERLAY_AT].clear();
+            self.forget_beneath();
         }
     }
 
-    fn take_beneath(&mut self) -> (bool, Vec<[u32; 4]>) {
-        (std::mem::take(&mut self.backdrop_drawn), std::mem::take(&mut self.external_dirty))
+    fn forget_beneath(&mut self) {
+        self.backdrop_drawn = false;
+        self.external_dirty.clear();
     }
 
     pub fn render_backdrop(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &Target<'_>) {
@@ -1714,7 +1724,8 @@ impl Renderer {
         let can_copy = target.texture.is_some_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC));
         let format = target.texture.map(wgpu::Texture::format).unwrap_or(self.format);
         let still = target.backdrop || std::mem::take(&mut self.external_still);
-        let (backdrop_drawn, external_dirty) = if above.end == Layer::ABOVE_PAGE.len() { self.take_beneath() } else { (self.backdrop_drawn, self.external_dirty.clone()) };
+        let backdrop_drawn = self.backdrop_drawn;
+        let external_dirty = std::mem::take(&mut self.external_dirty);
         let mut fresh = [0u32; 3];
         let mut source = [0, 1, 2];
         let mut shared: Option<usize> = None;
@@ -1763,10 +1774,7 @@ impl Renderer {
                     g
                 }
                 None => {
-                    if band.live.clear() {
-                        band.bind = None;
-                    }
-                    band.seen.clear();
+                    band.clear();
                     BandGpu::default()
                 }
             };
@@ -1775,6 +1783,10 @@ impl Renderer {
                 self.writes.count(size_of::<BandGpu>() as u64);
                 band.sent = Some(gpu);
             }
+        }
+        self.external_dirty = external_dirty;
+        if above.end == Layer::ABOVE_PAGE.len() {
+            self.forget_beneath();
         }
         self.send_uniforms(queue, target.size);
         let bind = self.bind_group(device);
@@ -1789,6 +1801,12 @@ impl Renderer {
         }
         let page_band = self.page_band.clone().expect("the page band is bound");
         let band_binds: Vec<wgpu::BindGroup> = self.bands.iter().map(|b| b.bind.clone().expect("every band is bound")).collect();
+        if !pages
+            && !target.backdrop
+            && let Some(texture) = target.texture
+        {
+            self.bands[above.start].live.capture(encoder, texture, std::mem::take(&mut fresh[above.start]));
+        }
         let mut pass = begin(encoder, target.view, if target.backdrop { None } else { Some(()) });
         if target.backdrop {
             self.backdrop.draw_sharp(&mut pass);
