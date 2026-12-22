@@ -130,6 +130,7 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
     });
     let tooltips = shell.tooltips();
     let row_choices = shell.row_choices();
+    let export_choices = shell.export_choices();
     let aircraft_flags = shell.aircraft_pass(header.as_ref());
     let windows = if shell.details_shown() {
         let mut windows = shell.details.access(shell.app.details(), shell.pixels_per_point, &shell.reader_windows);
@@ -140,7 +141,7 @@ pub(super) fn draw(shell: &mut Shell, dt: f64, focused: bool) -> egui::PlatformO
     } else {
         Vec::new()
     };
-    let inputs = ChromeInputs { export_preview, export_counts, export_encoder, export_summary, encoders, map, header, grid_height, inset, tooltips, row_choices, diagnostics, windows, aircraft_flags };
+    let inputs = ChromeInputs { export_preview, export_counts, export_encoder, export_summary, encoders, map, header, grid_height, inset, tooltips, row_choices, export_choices, diagnostics, windows, aircraft_flags };
     let zoom = zoom(&shell.app);
     shell.drawn_zoom = zoom;
     let (size, window_ppp) = (shell.size, shell.window_ppp);

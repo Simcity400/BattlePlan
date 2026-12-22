@@ -55,6 +55,7 @@ pub struct Fit {
     pub idle: Vec<usize>,
     pub folded: Vec<usize>,
     pub squeezed: bool,
+    pub name_cut: f32,
     pub terse: bool,
     pub more_folded: bool,
     pub buttons_over: bool,
@@ -767,6 +768,7 @@ struct FitCache {
     desired: std::collections::HashMap<usize, f32>,
     flag_names: std::collections::HashMap<(usize, bool), f32>,
     whole_names: std::collections::HashMap<(usize, bool, u32), f32>,
+    names: std::collections::HashMap<usize, f32>,
     least_names: std::collections::HashMap<usize, f32>,
     compact: std::collections::HashMap<(usize, Measure), f32>,
 }
@@ -779,6 +781,7 @@ impl FitCache {
             desired: std::collections::HashMap::new(),
             flag_names: std::collections::HashMap::new(),
             whole_names: std::collections::HashMap::new(),
+            names: std::collections::HashMap::new(),
             least_names: std::collections::HashMap::new(),
             compact: std::collections::HashMap::new(),
         }
@@ -806,6 +809,10 @@ impl FitCache {
         *self.least_names.entry(c).or_insert_with(|| least_name_width(model, c, placed, cx))
     }
 
+    fn name_width(&mut self, model: &TableModel, c: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+        *self.names.entry(c).or_insert_with(|| least_name(model, c, placed, |_, name| (name, false), cx))
+    }
+
     fn compact_width(&mut self, model: &TableModel, c: usize, sorted: Option<usize>, placed: &[usize], measure: Measure, cx: &Ctx<'_>) -> f32 {
         let key = (c, measure);
         *self.compact.entry(key).or_insert_with(|| compact_width(model, c, sorted, placed, measure, cx))
@@ -815,11 +822,22 @@ impl FitCache {
 pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, (placed, shown): (&[usize], &[usize]), (choices, held): (&Choices, &Held), cx: &Ctx<'_>) -> Fit {
     let mut cache = FitCache::new(model, choices);
     let mut hide = Vec::new();
+    let st = &cx.styles.table;
+    let mut best: Option<Fit> = None;
     loop {
         let fit = fit_with(model, room, sorted, (placed, shown), (choices, held), &hide, &mut cache, cx);
-        if fit.stacked_log || fit.content <= fit.room + cx.styles.frame.fit_slack || model.spec().narrow != NarrowMode::Hide {
+        let over = fit.content > fit.room + cx.styles.frame.fit_slack;
+        let readable = !over && fit.name_cut < st.column_min_width;
+        if fit.stacked_log || model.spec().narrow != NarrowMode::Hide || (readable && best.is_none()) {
             return fit;
         }
+        if !over && best.as_ref().is_none_or(|held| fit.name_cut + fit.name_cut <= held.name_cut) {
+            if readable {
+                return fit;
+            }
+            best = Some(fit.clone());
+        }
+        let least = !over && fit.cols.len() <= st.compact_min_columns_count as usize;
         let candidates = &cache.kept.0;
         let identity = candidates.first().copied();
         let logged = logged_name(model, candidates);
@@ -827,15 +845,15 @@ pub fn fit(model: &TableModel, room: (f32, (f32, f32)), sorted: Option<usize>, (
             .cols
             .iter()
             .enumerate()
-            .filter(|(_, c)| Some(c.column) != identity && Some(c.column) != logged && Some(c.column) != sorted && !choices.kept(model, c.column) && choices.width(&model.columns()[c.column].key).is_none())
+            .filter(|(_, c)| !least && Some(c.column) != identity && Some(c.column) != logged && Some(c.column) != sorted && !choices.kept(model, c.column) && choices.width(&model.columns()[c.column].key).is_none())
+            .filter(|(_, c)| over || (model.look(c.column).hideable && !model.look(c.column).pinned))
             .max_by(|(ia, a), (ib, b)| hides_before(model, (a.column, *ia), (b.column, *ib)))
             .map(|(_, c)| c.column);
-        let Some(victim) = victim else { return fit };
-        for c in fit.hidden.iter().copied().chain(std::iter::once(victim)) {
-            if !hide.contains(&c) {
-                hide.push(c);
-            }
+        let next: Vec<usize> = fit.hidden.iter().copied().chain(victim).filter(|c| !hide.contains(c)).collect();
+        if victim.is_none() {
+            return best.unwrap_or(fit);
         }
+        hide.extend(next);
     }
 }
 
@@ -1371,6 +1389,12 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
             }
         }
     }
+    let name_cut = match sized.first() {
+        Some(&(c, w)) if Some(c) == identity && model.spec().log.is_none() && !choices.opened && shrinks(c) && !flags_only.contains(&c) && (names(c) || model.look(c).kind != Kind::Who) => {
+            ((cache.name_width(model, c, placed, cx) + lane(c)).min(st.wide_width) - w).max(0.0)
+        }
+        _ => 0.0,
+    };
     let n = sized.len();
     let scrolls = total(&sized) > width;
     let rank_w = rank.get();
@@ -1432,5 +1456,5 @@ fn fit_in(model: &TableModel, width: f32, sorted: Option<usize>, (placed, shown)
     for col in cols.iter_mut().filter(|c| resting.iter().any(|&(at, _)| at == c.column)) {
         col.span = common;
     }
-    Fit { cols, stacked_log: summary.is_some(), rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, terse: false, more_folded: false, buttons_over, natural: wish, room }
+    Fit { cols, stacked_log: summary.is_some(), rank_w, rank_folded: ranked > 0.0 && rank_w == 0.0, markers, content: x, pinned_w, hidden, idle, folded, squeezed, name_cut, terse: false, more_folded: false, buttons_over, natural: wish, room }
 }

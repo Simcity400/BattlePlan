@@ -615,6 +615,10 @@ impl Map {
         held.ctx.request_repaint();
     }
 
+    pub fn drawn_from(&self) -> Option<Place> {
+        self.0.as_ref()?.viewer.drawn_from().map(|drawn| Place { x: drawn.center[0], z: drawn.center[1], height: drawn.height })
+    }
+
     pub fn report(&self) -> Option<Report> {
         self.0.as_ref()?.viewer.map_report()
     }

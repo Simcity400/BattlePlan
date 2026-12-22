@@ -6,8 +6,8 @@ use egui::accesskit::{Action, Role};
 use scene_marks::Rect;
 
 use super::layout::{Kind, Laid, Slot, rail};
-use super::line::{self, View};
-use super::paint::Geometry;
+use super::line;
+use super::track::{self, Geometry};
 use super::{Ctl, Enter, Frame, LibLine, Look, Model, Tool};
 use crate::chrome::{Act, Shown, WindowAsk};
 use crate::components::{self as kit_ui, AnchorRect, Kit};
@@ -33,7 +33,6 @@ pub const SAVE_OPTIONS: &str = "Save Options";
 pub const MORE_TOOLS: &str = "More Map Tools";
 pub const SHOW_EXPORT: &str = "Show The Export";
 pub const FULL_SCREEN: &str = "Full Screen";
-pub const EXPORT_MAP_DIALOG: &str = "Export Map…";
 pub const EXIT_FULL_SCREEN: &str = "Exit Full Screen";
 
 pub fn egui_rect(r: Rect) -> egui::Rect {
@@ -265,8 +264,8 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             Some(chip) => Named::button(chip.spoken.clone()).with(|n| n.selected = Some(chip.open)),
             None => Named::button(String::new()),
         },
-        Ctl::ZoomOut => Named::button(ZOOM_OUT).with(|n| n.value = model.timeline.as_ref().map(|t| line::span_label(frame.view(t).span()))),
-        Ctl::ZoomIn => Named::button(ZOOM_IN).with(|n| n.value = model.timeline.as_ref().map(|t| line::span_label(frame.view(t).span()))),
+        Ctl::ZoomOut => Named::button(ZOOM_OUT).with(|n| n.value = model.timeline.as_ref().map(|t| line::span_label(frame.zoom.view(t).span()))),
+        Ctl::ZoomIn => Named::button(ZOOM_IN).with(|n| n.value = model.timeline.as_ref().map(|t| line::span_label(frame.zoom.view(t).span()))),
         Ctl::Timeline => Named::button(crate::chrome::TIMELINE).with(|n| {
             n.role = Role::Slider;
             if let Some(t) = &model.timeline {
@@ -478,7 +477,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
     if model.bar.notices.is_none() && kit_ui::popover_is_open(ui.ctx(), notices_id()) {
         kit_ui::popover_close(ui.ctx(), notices_id(), false);
     }
-    frame.least = f64::from(c.line_zoom_min_hours_count);
+    frame.zoom.least = f64::from(c.line_zoom_min_hours_count);
     let ctx = ui.ctx().clone();
     let mut look = Look { glow: std::mem::take(&mut frame.look.glow), ..Look::default() };
     if model.side.as_ref().is_some_and(|side| side.archive)
@@ -555,7 +554,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
             }
         }
     }
-    let geometry = model.timeline.as_ref().zip(laid.line).map(|(timeline, tl)| (Geometry::of(c, tl, frame.view(timeline), timeline.drawn), timeline, tl));
+    let geometry = model.timeline.as_ref().zip(laid.line).map(|(timeline, tl)| (Geometry::of(c, tl, frame.zoom.view(timeline), timeline.drawn, timeline.knob_width(c)), timeline, tl));
     if let Some((geometry, _, tl)) = &geometry {
         stops.push(Stop { ctl: Ctl::Date, rect: geometry.knob_rect(c, *tl), side: false, owner: Owner::Frame, sense: sense(model, Ctl::Date, page_stop) });
     }
@@ -583,7 +582,7 @@ pub fn interact(ui: &mut egui::Ui, frame: &mut Frame, w: Wiring<'_, '_>) {
         }
     }
     if let Some((geometry, timeline, tl)) = &geometry {
-        timeline_loads(ui, kit, timeline, *tl, geometry);
+        track::loads(ui, egui::Id::new("frame timeline load"), kit, timeline, *tl, geometry);
     }
     page_note(ui, kit, model, &laid);
     let play_shortcut = shown.app.keymap().first(app_state::keys::Action::Play);
@@ -1041,26 +1040,6 @@ fn page_note(ui: &egui::Ui, kit: &Kit, model: &Model, laid: &Laid) {
     }
 }
 
-fn timeline_loads(ui: &egui::Ui, kit: &Kit, timeline: &super::Timeline, tl: Rect, geometry: &Geometry) {
-    let c = &kit.c;
-    let (left, right) = (geometry.left, geometry.right);
-    let reach = c.line_load_dot_size;
-    for (k, (hour, text)) in timeline.loads.iter().enumerate() {
-        let x = geometry.scale.x(*hour);
-        if x < left || x > right {
-            continue;
-        }
-        let y = tl.y0 + c.line_base_y - c.line_load_dot_rise;
-        let at = Rect::new(tl.x0 + x - reach, y - reach, tl.x0 + x + reach, y + reach);
-        let response = ui.interact(egui_rect(at), egui::Id::new(("frame timeline load", k)), egui::Sense::hover());
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_role(Role::Label);
-            node.set_label(text.as_str());
-        });
-        let _ = kit_ui::on_hover_tooltip(response, kit, text, true);
-    }
-}
-
 pub(crate) fn window_edges(ui: &mut egui::Ui, maximised: bool, (w, h): (f32, f32), e: f32, acts: &mut Vec<Act>) {
     if maximised {
         return;
@@ -1101,17 +1080,6 @@ pub(crate) fn caption_action(response: &egui::Response, maximised: bool, acts: &
     if response.double_clicked() {
         acts.push(Act::Window(if maximised { WindowAsk::Restore } else { WindowAsk::Maximise }));
     }
-}
-
-fn view_step(frame: &mut Frame, model: &Model, factor: f64, around: Option<(f64, f64)>) {
-    let Some(timeline) = &model.timeline else { return };
-    let goal = frame.goal(timeline);
-    let (hour, fraction) = around.unwrap_or_else(|| {
-        let centre = f64::midpoint(goal.from, goal.to);
-        if goal.shown(timeline.position) { (timeline.position, (timeline.position - goal.from) / goal.span()) } else { (centre, (centre - goal.from) / goal.span()) }
-    });
-    let next = goal.zoomed_at(hour, fraction, factor, timeline.extent, frame.least);
-    frame.set_goal(timeline, next);
 }
 
 #[expect(clippy::too_many_arguments, reason = "one control's reaction reads the frame, layout, model and shell state and writes acts and look")]
@@ -1267,8 +1235,8 @@ fn act(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, shown: 
                 acts.push(Act::Aircraft(crate::details::aircraft::Action::Toggle));
             }
         }
-        Ctl::ZoomOut if clicked => view_step(frame, model, f64::from(c.line_zoom_out_ratio), None),
-        Ctl::ZoomIn if clicked => view_step(frame, model, f64::from(c.line_zoom_in_ratio), None),
+        Ctl::ZoomOut if clicked => model.timeline.iter().for_each(|timeline| frame.zoom.step(timeline, f64::from(c.line_zoom_out_ratio), None)),
+        Ctl::ZoomIn if clicked => model.timeline.iter().for_each(|timeline| frame.zoom.step(timeline, f64::from(c.line_zoom_in_ratio), None)),
         Ctl::Timeline => timeline(ui, frame, laid, model, kit, response, acts, look, false),
         Ctl::Date => date_chip(ui, frame, laid, model, kit, response, acts, look),
         Ctl::Tool(tool) => map_tool(ui, shown, tool, response, clicked, acts),
@@ -1370,7 +1338,7 @@ fn more_menu(ctx: &egui::Context, kit: &Kit, model: &Model, shown: &Shown<'_>, (
                 }
                 continue;
             }
-            let label = if tool == Tool::PopOut && selected { crate::map::BRING_BACK } else if tool == Tool::Export { EXPORT_MAP_DIALOG } else { tool_name(tool) };
+            let label = if tool == Tool::PopOut && selected { crate::map::BRING_BACK } else { tool_name(tool) };
             let response = m.item_as(ids[at], &MenuItem::new(label).icon(super::tool_icon(tool)).checked(selected && matches!(tool, Tool::Camera(_) | Tool::Overlays)));
             if at == 0 {
                 m.scope.autofocus(&response);
@@ -1589,13 +1557,6 @@ fn pressed_keys(ui: &egui::Ui) -> Vec<(egui::Key, bool)> {
     })
 }
 
-#[derive(Clone, Copy, Default)]
-enum TimelineGrab {
-    Playhead { offset: f64 },
-    #[default]
-    Overview,
-}
-
 pub(crate) fn scrub(response: &egui::Response, position: f64, target: Option<f64>, acts: &mut Vec<Act>) {
     if let Some(target) = target {
         if response.drag_started() {
@@ -1612,91 +1573,16 @@ pub(crate) fn scrub(response: &egui::Response, position: f64, target: Option<f64
 #[expect(clippy::too_many_arguments, reason = "the timeline reads the frame, layout and model, and writes acts and look")]
 fn timeline(ui: &mut egui::Ui, frame: &mut Frame, laid: &Laid, model: &Model, kit: &Kit, response: &egui::Response, acts: &mut Vec<Act>, look: &mut Look, chip: bool) {
     let (Some(timeline), Some(tl)) = (&model.timeline, laid.line) else { return };
-    let c = &kit.c;
     if !timeline.enabled {
         return;
     }
-    let view = frame.view(timeline);
-    let geometry = Geometry::of(c, tl, view, timeline.position);
-    let local = |x: f32| x - tl.x0;
-    let hour_at = |x: f32| geometry.scale.hour(local(x));
-    let pointer = ui.input(|input| input.pointer.interact_pos());
-    let strip_y = tl.y0 + c.line_height - c.line_strip_inset - c.line_strip_height - c.line_strip_inset;
-    let zoomed = view.span() < timeline.extent.span() * (1.0 - f64::from(c.line_edge_ratio));
-    let overview_at = |at: egui::Pos2| !chip && zoomed && c.show_timeline_strip && at.y >= strip_y;
-    let hover = ui.input(|input| input.pointer.hover_pos()).filter(|_| !chip && response.hovered());
-    if response.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    } else if hover.is_some_and(overview_at) {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-    } else {
-        look.line_hover = hover.map(|at| local(at.x));
+    let pull = track::pull(ui, kit, &mut frame.zoom, timeline, tl, response, chip);
+    look.line_hover = pull.hover.or(look.line_hover);
+    if pull.scrubbing {
+        look.scrubbing = true;
+        scrub(response, timeline.position, pull.target, acts);
     }
-    let id = response.id.with(timeline.key);
-    if response.drag_started_by(egui::PointerButton::Primary)
-        && let Some(at) = ui.input(|input| input.pointer.press_origin()).or(pointer)
-    {
-        response.request_focus();
-        let grab = if overview_at(at) {
-            TimelineGrab::Overview
-        } else {
-            let offset = if chip { hour_at(at.x) - timeline.drawn } else { 0.0 };
-            TimelineGrab::Playhead { offset }
-        };
-        ui.data_mut(|data| data.insert_temp(id, grab));
-    }
-    let grab = if response.drag_stopped() {
-        ui.data_mut(|data| data.remove_temp::<TimelineGrab>(id))
-    } else if response.dragged() {
-        ui.data(|data| data.get_temp::<TimelineGrab>(id))
-    } else {
-        None
-    };
-    match (grab, pointer) {
-        (Some(TimelineGrab::Overview), Some(at)) => {
-            let whole = line::Scale { left: geometry.left, width: geometry.right - geometry.left, view: View::whole(timeline.extent) };
-            let centre = whole.hour(local(at.x));
-            let span = frame.goal(timeline).span();
-            let reach = f64::midpoint(span, 0.0);
-            frame.set_goal(timeline, View { from: centre - reach, to: centre + reach }.within(timeline.extent, frame.least));
-            frame.view = frame.view.map(|(key, goal, _)| (key, goal, goal));
-        }
-        (Some(TimelineGrab::Playhead { offset }), pointer) => {
-            look.scrubbing = true;
-            let target = pointer.map(|at| (hour_at(at.x) - offset).clamp(timeline.extent.first, timeline.extent.last));
-            scrub(response, timeline.position, target, acts);
-        }
-        _ => {}
-    }
-    if let Some(at) = hover {
-        let (scroll, zoom) = ui.input(|input| (input.smooth_scroll_delta, input.zoom_delta()));
-        let fraction = f64::from((local(at.x) - geometry.left) / (geometry.right - geometry.left).max(1.0));
-        let hour = hour_at(at.x);
-        let factor = if (zoom - 1.0).abs() > f32::EPSILON { f64::from(1.0 / zoom) } else { (-f64::from(scroll.y) / f64::from(c.line_wheel_span)).exp() };
-        if (factor - 1.0).abs() > f64::from(f32::EPSILON) {
-            view_step(frame, model, factor, Some((hour, fraction)));
-        }
-        if scroll.x.abs() > f32::EPSILON {
-            let goal = frame.goal(timeline);
-            let shift = -f64::from(scroll.x) / f64::from(geometry.right - geometry.left) * goal.span();
-            frame.set_goal(timeline, View { from: goal.from + shift, to: goal.to + shift }.within(timeline.extent, frame.least));
-        }
-    }
-    if !timeline.gaps.is_empty() {
-        let list = ui.new_child(egui::UiBuilder::new().id_salt("recording gaps").max_rect(egui_rect(tl)));
-        ui.ctx().accesskit_node_builder(list.unique_id(), |node| {
-            node.set_role(Role::List);
-            node.set_label(crate::chrome::RECORDING_GAPS);
-        });
-        for (at, &(first, last)) in timeline.gaps.iter().enumerate() {
-            let (x0, x1) = (tl.x0 + geometry.scale.x(first), tl.x0 + geometry.scale.x(last));
-            let rect = Rect::new(x0.min(x1 - c.line_mark_width), tl.y0, x1.max(x0 + c.line_mark_width), tl.y0 + c.line_base_y + c.line_base_y);
-            let gap = list.interact(egui_rect(rect), egui::Id::new(("recording gap", at)), egui::Sense::hover());
-            let text = format!("{} · {}–{}", crate::missing::RECORDING_GAP, widget_core::date::format_date_time(first.ceil() as i32), widget_core::date::format_date_time(last.floor() as i32));
-            gap.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text.as_str()));
-            ui.ctx().accesskit_node_builder(gap.id, |node| node.set_role(Role::ListItem));
-        }
-    }
+    track::gaps(ui, egui::Id::new("recording gap"), kit, timeline, tl, &frame.zoom);
     if let Some(by) = crate::access::stepped(ui, response.id) {
         app(acts, AppEvent::Playback(PlaybackEvent::Step(if by > 0 { Step::HourOn } else { Step::HourBack })));
     }
@@ -1819,7 +1705,7 @@ fn page_name_field(ui: &mut egui::Ui, kit: &Kit, app_ref: &app_state::app::App, 
         rect,
         egui::TextEdit::singleline(&mut text).id(id).frame(egui::Frame::NONE).font(kit.font(c.nav_child_current_font)).text_color(kit.ink(c.row_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width()),
     );
-    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, crate::popovers::RENAME_PAGE));
+    field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, crate::arrange::RENAME));
     if !field.has_focus() && !field.lost_focus() {
         field.request_focus();
     }

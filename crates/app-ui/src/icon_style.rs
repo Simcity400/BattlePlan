@@ -11,9 +11,9 @@ use crate::components::{self as kit_ui, AnchorRect, Kit, MenuItem, PopoverAlign,
 use crate::icons::Icon;
 use crate::menu::{Look, Menu, build};
 
-pub const CHANGE_ICON: &str = "Change Icon…";
-pub const CHANGE_COLOUR: &str = "Change Icon Colour…";
-pub const UPLOAD_IMAGE: &str = "Use An Image…";
+pub const CHANGE_ICON: &str = "Change Icon";
+pub const CHANGE_COLOUR: &str = "Change Icon Colour";
+pub const UPLOAD_IMAGE: &str = "Use An Image";
 pub const RESET_ICON: &str = "Reset Icon";
 pub const RESET_COLOUR: &str = "Reset Icon Colour";
 pub const SEARCH_ICONS: &str = "Search Icons";

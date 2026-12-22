@@ -3532,8 +3532,9 @@
             "type": "boolean"
           },
           "framing": {
-            "description": "for a page: the whole page or the viewport",
+            "description": "for a page: the widgets that fit and read well (default), the whole page or the viewport",
             "enum": [
+              "fit",
               "full",
               "viewport"
             ],
@@ -3600,7 +3601,7 @@
             "type": "string"
           },
           "slot": {
-            "description": "PAGE/N: a widget for --layout, with :X,Y,W,H to place it as fractions of the frame; for a page at 9:16 or 1:1, a widget to draw",
+            "description": "PAGE/N: a widget for --layout, or for a page one of its widgets to draw instead of those that fit; add :X,Y,W,H to place it as fractions of the frame",
             "items": {
               "type": "string"
             },
@@ -3828,7 +3829,7 @@
         "map.png"
       ],
       "name": "render",
-      "notes": "Pages come from --data's saved pages, or from the session's pages with --session.",
+      "notes": "Pages come from --data's saved pages, or from the session's pages with --session. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all.",
       "positional": [
         "recording"
       ],
@@ -3842,6 +3843,12 @@
           },
           "bytes": {
             "type": "integer"
+          },
+          "leftOut": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "type": "string"
@@ -3931,7 +3938,7 @@
             "type": "integer"
           },
           "framing": {
-            "description": "full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move",
+            "description": "fit (default), full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move",
             "items": {
               "type": "string"
             },
@@ -4023,7 +4030,7 @@
             "type": "number"
           },
           "slot": {
-            "description": "PAGE/N: a widget for --layout, with :X,Y,W,H to place it as fractions of the frame; for a page at 9:16 or 1:1, a widget to draw",
+            "description": "PAGE/N: a widget for --layout, or for a page one of its widgets to draw instead of those that fit; add :X,Y,W,H to place it as fractions of the frame",
             "items": {
               "type": "string"
             },
@@ -4265,7 +4272,7 @@
         "campaign.mp4"
       ],
       "name": "export",
-      "notes": "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
+      "notes": "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all.",
       "positional": [
         "recording"
       ],
@@ -4288,6 +4295,12 @@
           },
           "from": {
             "$ref": "#/$defs/Time"
+          },
+          "leftOut": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "path": {
             "type": "string"

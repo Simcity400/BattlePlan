@@ -374,7 +374,7 @@ fn picture_args() -> Vec<Arg> {
         Arg::flag("viewport", Kind::Size(ANY_SIZE), "map only: WxH view the crop is drawn on"),
         Arg::flag("crop", Kind::Text, "map only: X,Y,W,H as fractions of that view"),
         Arg::flag("layout", Kind::Choice(&["map-only", "beside", "two-beside", "corner", "two-corners"]), "map only: draw widgets with it, one --slot each (beside means below at 9:16)"),
-        Arg::flag("slot", Kind::Text, "PAGE/N: a widget for --layout, with :X,Y,W,H to place it as fractions of the frame; for a page at 9:16 or 1:1, a widget to draw").repeated(),
+        Arg::flag("slot", Kind::Text, "PAGE/N: a widget for --layout, or for a page one of its widgets to draw instead of those that fit; add :X,Y,W,H to place it as fractions of the frame").repeated(),
         Arg::flag("corner", Kind::Choice(&["top-left", "top-right", "bottom-left", "bottom-right"]), "map only: where --layout corner puts its widget (default top-right)"),
         BRANCH,
         JOIN,
@@ -933,15 +933,15 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                     Arg::flag("hour", Kind::When, "the game hour or date drawn; a fractional hour draws in-between map motion").required(),
                     Arg::flag("out", Kind::Path, "the .png file to write").required(),
                     OVERWRITE,
-                    Arg::flag("framing", Kind::Choice(&["full", "viewport"]), "for a page: the whole page or the viewport"),
+                    Arg::flag("framing", Kind::Choice(&["fit", "full", "viewport"]), "for a page: the widgets that fit and read well (default), the whole page or the viewport"),
                 ];
                 args.extend(picture_args());
                 args
             },
             actions: &[],
-            result: || obj(&[("path", s()), ("bytes", int()), ("size", arr(int())), ("at", time()), ("target", s()), ("backend?", s())]),
+            result: || obj(&[("path", s()), ("bytes", int()), ("size", arr(int())), ("at", time()), ("target", s()), ("backend?", s()), ("leftOut?", strings())]),
             errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS),
-            notes: "Pages come from --data's saved pages, or from the session's pages with --session.",
+            notes: "Pages come from --data's saved pages, or from the session's pages with --session. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all.",
             example: "render spain.battleplan --target map --hour 1939.9.1 --out map.png",
         },
         Command {
@@ -958,7 +958,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                     Arg::flag("to", Kind::When, "the last game hour or date").required(),
                     Arg::flag("out", Kind::Path, "the .mp4, .gif or .webp file to write; the extension picks the format").required(),
                     OVERWRITE,
-                    Arg::flag("framing", Kind::Text, "full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move").repeated(),
+                    Arg::flag("framing", Kind::Text, "fit (default), full or viewport for a page; HOUR:X,Z,HEIGHT for the map, repeated for a Scripted Move").repeated(),
                     Arg::flag("fps", Kind::Int, "frames a second: 24, 30, 60 or 120 for video; 10, 15, 20 or 25 for a loop"),
                     Arg::flag("speed", Kind::Number, "game hours a second"),
                     Arg::switch("linear", "play at a constant speed"),
@@ -975,9 +975,9 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 args
             },
             actions: &[],
-            result: || obj(&[("path", s()), ("bytes", int()), ("format", s()), ("frames", int()), ("fps", int()), ("size", arr(int())), ("from", time()), ("to", time()), ("backend?", s())]),
+            result: || obj(&[("path", s()), ("bytes", int()), ("format", s()), ("frames", int()), ("fps", int()), ("size", arr(int())), ("from", time()), ("to", time()), ("backend?", s()), ("leftOut?", strings())]),
             errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS),
-            notes: "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
+            notes: "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`. `leftOut` names a page's widgets that had no room, as PAGE/N; --framing full draws them all.",
             example: "export spain.battleplan --target map --from 1936.1.1.12 --to 1939.9.1 --out campaign.mp4",
         },
         Command {

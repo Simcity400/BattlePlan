@@ -312,6 +312,85 @@ fn chart_icons_stay_with_their_legend_labels_readings_and_hover_values() {
 }
 
 #[test]
+fn a_split_chart_draws_only_the_countries_that_fit_keeps_the_followed_one_and_counts_the_rest() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::model::Paint;
+    use widget_core::{Ctx, Family, Fixed, Format, Value};
+    use widget_time_chart::{ChartState, ChartTarget, Role, TimeChart, TimeChartBuilder, Who};
+
+    let countries: Vec<String> = (1..=12).map(|at| format!("Country {at}")).collect();
+    let mut chart = TimeChartBuilder::lines(0, 48, "Factories", Format::Integer);
+    chart.split(true).follow(&countries[11]);
+    for (at, country) in countries.iter().enumerate() {
+        let count = 120 - 10 * at as i32;
+        chart.line(country, Who::named(country, Paint::Series(0))).reading(0, Value::known(Fixed::from(count)));
+        for part in ["Military", "Civilian"] {
+            chart.line(&format!("{country}/{part}"), Who::named(part, Paint::Series(1)).role(Role::Part)).reading(0, Value::known(Fixed::from(count / 2)));
+        }
+    }
+    let model = chart.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    for (width, height, whole) in [(260.0, 110.0, false), (300.0, 180.0, false), (420.0, 240.0, false), (640.0, 130.0, false), (900.0, 420.0, true)] {
+        let body = scene_marks::Rect::from_size(0.0, 0.0, width, height);
+        let layout = TimeChart::layout(&model, None, &ChartState::default(), body, &cx, None);
+        let panels = &layout.panels.as_ref().unwrap().panels;
+        for (at, panel) in panels.iter().enumerate() {
+            assert!(panel.plot.height() >= styles.time_chart.panel_plot_min_height && panel.plot.y1 <= body.y1, "{width}x{height}: {:?}", panel.plot);
+            for other in &panels[at + 1..] {
+                assert!(panel.plot.x1 <= other.plot.x0 || panel.plot.y1 <= other.head.y0, "{width}x{height}: {:?} meets {:?}", panel.key, other.key);
+            }
+        }
+        assert!(panels.iter().any(|panel| panel.key.as_str() == countries[11]), "{width}x{height}: the followed country is always drawn");
+        assert!(panels.len() == 1 || panels[0].key.as_str() == countries[0], "{width}x{height}: the largest country leads");
+        let folded = layout.label_more.as_ref().map_or(0, |more| more.keys.len());
+        assert_eq!((panels.len() + folded, folded == 0), (countries.len(), whole), "{width}x{height}: every country is drawn or counted");
+        if let Some(more) = &layout.label_more {
+            assert!(panels.iter().all(|panel| more.rect.x0 >= panel.plot.x1 || more.rect.y0 >= panel.plot.y1), "{width}x{height}: the count has its own place");
+            assert_eq!(widget_time_chart::tooltip(&model, &layout, &ChartTarget::LabelMore).unwrap().title, widget_core::paint::more_label(folded), "{width}x{height}: hovering the count names the rest");
+        }
+    }
+}
+
+#[test]
+fn a_narrow_table_gives_up_its_least_important_columns_before_it_cuts_a_name_short() {
+    use scene_style::{FamilyStyles, Scale, Theme, Tokens};
+    use widget_core::{Ctx, Family, Fixed, Format, Text, TextValue, Value};
+    use widget_table::{TableBuilder, TableFamily};
+
+    let mut table = TableBuilder::new(0);
+    let name = table.text("name", "Equipment").pinned().id();
+    let figures: Vec<_> = ["Factories", "Efficiency", "Output", "Produced", "Lost"].iter().enumerate().map(|(at, label)| table.figure(label, label, Format::Integer).priority(at as u16).id()).collect();
+    for (key, count) in [("Infantry Equipment", 120_000), ("Infantry Fighting Vehicle", 4_500)] {
+        let row = table.row(key).text(name, TextValue::Known(Text::new(key).unwrap()));
+        figures.iter().fold(row, |row, &figure| row.value(figure, Value::known(Fixed::from(count))));
+    }
+    let model = table.build().unwrap();
+    let text = scene_text::TextSystem::bundled_only();
+    let tokens = Tokens::resolve(Theme::dark(), Scale::ONE);
+    let styles = FamilyStyles::at(Scale::ONE);
+    let cx = Ctx::new(&tokens, &styles, &text, 1);
+    let whole = cx.text.width("Infantry Fighting Vehicle", &cx.ty(styles.table.name_font));
+    let fit = |width: f32| TableFamily::layout(&model, None, &Default::default(), scene_marks::Rect::from_size(0.0, 0.0, width, 200.0), &cx, None).fit;
+    assert!(fit(900.0).hidden.is_empty(), "a wide table shows every column");
+    for width in 340..900 {
+        let fit = fit(width as f32);
+        let (x0, x1) = fit.cols[0].inner();
+        assert!(fit.hidden.is_empty() || fit.content <= fit.room + styles.frame.fit_slack, "at {width} hiding a column leaves the table inside its room");
+        assert!(fit.cols.len() <= 3 || whole - (x1 - x0) < styles.table.column_min_width, "at {width} a table with columns to spare never cuts a name short: {} of {whole}", x1 - x0);
+    }
+    for width in [360.0, 400.0, 440.0] {
+        let fit = fit(width);
+        let (x0, x1) = fit.cols[0].inner();
+        assert!(whole - (x1 - x0) < styles.table.column_min_width, "at {width} the longest name keeps its room: {} of {whole}", x1 - x0);
+        let shown: Vec<usize> = fit.cols.iter().map(|col| col.column).collect();
+        assert!(shown.len() >= 3 && shown.is_sorted() && fit.hidden.iter().all(|hidden| shown.iter().all(|shown| shown < hidden)), "at {width} the least important columns go first: {shown:?}");
+    }
+}
+
+#[test]
 fn chart_end_labels_draw_the_name_and_number_on_one_baseline() {
     use scene_marks::{Fades, Key};
     use scene_style::{FamilyStyles, Scale, Theme, Tokens};

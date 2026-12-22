@@ -236,16 +236,32 @@ impl Surface {
         let kept = Kept { place: job.framed.place, projection_scale: job.framed.projection_scale, options: None };
         let settings = dashboard_core::protocol::ResolvedMapSettings { graphics: graphics(run.recipe.size, inputs.map.graphics), ..inputs.map.clone() };
         map.create((token, 1), (Camera::default(), &kept), &showing, Some(source), &run.device.map, run.device.format, (&Folders { game: inputs.game.clone(), user: inputs.user.clone() }, &settings, Host { muted: true, diagnostics: false }))?;
+        let area = embed::Area { x: 0, y: 0, width: 1, height: 1 };
+        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, corner: 0.0, text: 1.0 };
+        let mut surface = Self { placement, map, woken, view };
+        surface.aim(run, rect);
+        Ok(surface)
+    }
+
+    fn aim(&mut self, run: &Run<'_>, rect: Rect) {
+        let job = &run.recipe.inputs.job;
         let projection = match job.framed.camera.mode {
             app_state::export::CameraMode::Follow => None,
             app_state::export::CameraMode::Fixed | app_state::export::CameraMode::Scripted => job.framed.projection_scale,
         };
-        map.set_export(projection);
-        map.options(&ViewerOptions { picker_hidden: true, ..(*job.framed.map).clone() });
-        map.interface_scale(Some(app_state::export::map_interface_scale(run.recipe.size, job.config.interface)));
-        let area = embed::Area { x: rect.x0 as u32, y: rect.y0 as u32, width: rect.width() as u32, height: rect.height() as u32 };
-        let view = embed::View { area, pixels_per_point: 1.0, focused: false, sample: None, scrubbing: false, apart: true, reveal: 0.0, corner: 0.0, text: 1.0 };
-        Ok(Self { placement, map, woken, view })
+        self.map.set_export(projection);
+        self.map.options(&ViewerOptions { picker_hidden: true, ..(*job.framed.map).clone() });
+        self.map.interface_scale(Some(app_state::export::map_interface_scale(run.recipe.size, job.config.interface)));
+        self.view.area = embed::Area { x: rect.x0 as u32, y: rect.y0 as u32, width: rect.width() as u32, height: rect.height() as u32 };
+    }
+
+    fn again(mut self, run: &Run<'_>, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Self {
+        self.map.restyle(tokens, styles, true);
+        self.aim(run, rect);
+        if let Some(place) = run.recipe.inputs.job.framed.place {
+            self.map.place(place);
+        }
+        self
     }
 
     pub(super) fn tile(run: &Run<'_>, placement: PlacementKey, rect: Rect, tokens: &Tokens, styles: &FamilyStyles) -> Result<Self, String> {
@@ -301,18 +317,23 @@ impl Map {
         self.surface.visual_mod_notes()
     }
 
-    pub(super) fn new(run: &Run<'_>, region: Option<Rect>) -> Result<Self, String> {
+    pub(super) fn into_surface(self) -> Surface {
+        self.surface
+    }
+
+    pub(super) fn new(run: &Run<'_>, region: Option<Rect>, loaded: Option<Surface>) -> Result<Self, String> {
         let inputs = &run.recipe.inputs;
         let job = &inputs.job;
         let tokens = Tokens::resolve(&inputs.theme, Scale::ONE);
         let styles = tokens.styles();
         let [width, height] = run.recipe.size;
         let rect = region.unwrap_or(Rect::new(0.0, 0.0, width as f32, height as f32));
-        let mut surface = Surface::new(run, MAP, rect, &tokens, &styles)?;
+        let mut surface = match loaded {
+            Some(loaded) => loaded.again(run, rect, &tokens, &styles),
+            None => Surface::new(run, MAP, rect, &tokens, &styles)?,
+        };
         let crop = job.config.crop;
-        if !crop.is_full() {
-            surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
-        }
+        surface.map.crop(job.source(), viewer::video_export::CropRect { x: crop.x, y: crop.y, width: crop.width, height: crop.height });
         let device = run.device;
         let mut card = Renderer::new(&device.device, device.format, RendererOptions::default(), Arc::clone(&run.text)).map_err(|error| crate::gpu::unstarted(&error))?;
         card.set_backdrop(inputs.backdrop.spec(&tokens, 1.0));
@@ -326,6 +347,10 @@ impl Map {
         let follow = FollowCamera::of(run)?;
         let pending = job.framed.pending.filter(|_| job.framed.camera.mode == app_state::export::CameraMode::Scripted).map(|place| video_export::camera::View { x: place.x, z: place.z, height: place.height });
         Ok(Map { surface, card, widget, scene: Scene::new(), tokens, styles, shown: None, path, follow, region, pending })
+    }
+
+    pub(super) fn place(&self) -> Option<app_state::map::Place> {
+        self.surface.map.drawn_from()
     }
 
     pub(super) fn sync_camera(&mut self, job: &app_state::export::Job, output_seconds: f64) {

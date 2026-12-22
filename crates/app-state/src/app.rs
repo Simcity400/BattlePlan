@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::country::{Followed, Header, HeaderEffect, HeaderEvent};
 use crate::details::{Details, DetailsEffect, DetailsEvent, Origin};
 use crate::document::{Document, Persisted, SaveEffect, SaveEvent, WriteStatus};
-use crate::export::{Export, ExportEffect, ExportEvent, Exporting, Target};
+use crate::export::{Board, CameraSpec, Export, ExportEffect, ExportEvent, Exporting, Target};
 use crate::files::{FileJobs, FilesEffect, FilesEvent, Job};
 use crate::frame::{Frames, FramesEffect, FramesEvent};
 use crate::input::{Input, InputEffect, InputEvent, Shortcut, Surface};
@@ -119,6 +119,10 @@ pub enum AppEvent {
     ResetWidget(PlacementId),
     ExportOf(Target),
     Export(ExportEvent),
+    #[serde(skip)]
+    ExportWidget(PlacementId, crate::layout::Change),
+    ExportToPage(PlacementId),
+    ExportPreset(PresetEvent),
     Update(UpdateEvent),
     Leave(Leave),
     Leaving(LeavingEvent),
@@ -148,6 +152,13 @@ impl AppEvent {
     pub fn from_json(value: serde_json::Value) -> serde_json::Result<Self> {
         serde_json::from_value(value)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PresetEvent {
+    Use(String),
+    Save(String),
+    Delete(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -205,7 +216,7 @@ impl AppEvent {
             AppEvent::Playback(_) | AppEvent::Speeds(_) => "playback",
             AppEvent::Pages(_) | AppEvent::LayoutsWrite(_) => "pages",
             AppEvent::Frames(_) | AppEvent::Expand(_) | AppEvent::Assign(..) | AppEvent::ResetWidget(_) => "widget",
-            AppEvent::ExportOf(_) | AppEvent::Export(_) => "export",
+            AppEvent::ExportOf(_) | AppEvent::Export(_) | AppEvent::ExportWidget(..) | AppEvent::ExportToPage(_) | AppEvent::ExportPreset(_) => "export",
             AppEvent::Update(_) => "update",
             AppEvent::Leave(_) | AppEvent::Leaving(_) => "leaving",
             AppEvent::Settings(_) | AppEvent::MapChoice(..) | AppEvent::FoldersChecked { .. } | AppEvent::FoldersShared(_) | AppEvent::SettingsWrite(_) | AppEvent::Theme(_) => "settings",
@@ -1304,12 +1315,63 @@ impl App {
             AppEvent::ExportOf(target) => {
                 let Some((recording, branch)) = self.campaigns.shown() else { return Outcome::refuse(NOTHING_TO_EXPORT) };
                 let hour = self.playhead(branch.extent);
-                let framed = crate::export::Framed { reader: crate::export::ReaderBinding::shown(&self.campaigns), hour, place: self.map.kept().place, projection_scale: self.map.kept().projection_scale, map: Box::new(self.map_options()), span: self.timeline_span, ..crate::export::Framed::default() };
+                let board = match Board::opening(&target, &self.pages) {
+                    Ok(board) => Box::new(board),
+                    Err(why) => return Outcome::refuse(why),
+                };
+                let map = self.map_options();
+                let camera = Box::new(CameraSpec { country: map.country.clone(), country_slot: map.country_slot, ..CameraSpec::default() });
+                let framed = crate::export::Framed { reader: crate::export::ReaderBinding::shown(&self.campaigns), hour, place: self.map.kept().place, projection_scale: self.map.kept().projection_scale, map: Box::new(map), span: self.timeline_span, camera, board, ..crate::export::Framed::default() };
                 let event = ExportEvent::Configure { recording: recording.id.clone(), branch: branch.id, extent: branch.extent, target, framed };
-                self.export.step(event).map(AppEffect::Export)
+                let outcome = self.export.step(event).map(AppEffect::Export);
+                if outcome.applied() {
+                    let exports = &self.settings.value().exports;
+                    self.export.wear(|job| exports.reopened(job), false);
+                }
+                outcome
+            }
+            AppEvent::ExportWidget(id, change) => self.export.change(self.pages.catalogue(), id, change).map(AppEffect::Export),
+            AppEvent::ExportToPage(id) => {
+                let Exporting::Configuring { job, .. } = self.export.state() else { return Outcome::Ignored(Ignored::NotNow) };
+                let Some(tile) = job.framed.board.tile(id) else { return Outcome::refuse(crate::pages::NO_WIDGET) };
+                let Some((page, from)) = tile.from.clone().filter(|(page, _)| page == self.pages.shown()) else { return Outcome::refuse(crate::pages::NO_PAGE) };
+                let outcome = self.paged(PagesEvent::Change(from, crate::layout::Change::Settings(Box::new(tile.placement.clone()))));
+                if outcome.applied() {
+                    let saved = self.pages.placements_of(&page).and_then(|held| held.iter().find(|held| held.id == from)).cloned();
+                    self.export.saved(id, saved);
+                }
+                outcome
+            }
+            AppEvent::ExportPreset(event) => {
+                let exports = &self.settings.value().exports;
+                let next = match (event, self.export.state()) {
+                    (PresetEvent::Use(name), _) => return self.export.wear(|job| exports.wearing(job, &name), true).map(AppEffect::Export),
+                    (PresetEvent::Delete(name), _) => exports.forgetting(&name),
+                    (PresetEvent::Save(name), Exporting::Configuring { job, .. }) => match exports.named(job, &name) {
+                        Ok(next) => next,
+                        Err(refusal) => return Outcome::Refused(refusal),
+                    },
+                    _ => return Outcome::Ignored(Ignored::NotNow),
+                };
+                self.keep_exports(next)
             }
             AppEvent::Export(ExportEvent::Configure { .. } | ExportEvent::Moved { .. } | ExportEvent::Closed(_)) => Outcome::Ignored(Ignored::NotNow),
-            AppEvent::Export(event) => self.export.step(event).map(AppEffect::Export),
+            AppEvent::Export(event) => {
+                let leaving = matches!(event, ExportEvent::Dismiss | ExportEvent::Start);
+                let kept = match self.export.state() {
+                    Exporting::Configuring { job, .. } if leaving => Some(self.settings.value().exports.remembering(job)),
+                    _ => None,
+                };
+                let outcome = self.export.step(event).map(AppEffect::Export);
+                match kept.filter(|_| outcome.applied()) {
+                    Some(kept) => {
+                        let mut effects = outcome.effects();
+                        effects.extend(self.keep_exports(kept).effects());
+                        Outcome::Applied(effects)
+                    }
+                    None => outcome,
+                }
+            }
             AppEvent::Update(UpdateEvent::Install | UpdateEvent::ChannelChanged) => Outcome::Ignored(Ignored::NotNow),
             AppEvent::Update(event) => {
                 let failed = matches!(event, UpdateEvent::NotInstalled { .. });
@@ -1731,6 +1793,11 @@ impl App {
         Vec::new()
     }
 
+    fn keep_exports(&mut self, exports: crate::export::Exports) -> Outcome<AppEffect> {
+        let next = Settings { exports, ..self.settings.value().clone() };
+        self.settings.step(SaveEvent::Change(next)).map(AppEffect::Settings)
+    }
+
     fn change_notes(&mut self, next: CampaignNotes) -> Outcome<AppEffect> {
         let outcome = self.notes.step(SaveEvent::Change(next)).map(AppEffect::Notes);
         if outcome.applied() {
@@ -1880,7 +1947,7 @@ impl App {
             (Exporting::Configuring { job, .. }, _) if !open(&job.recording) => ExportEvent::Closed(job.recording.clone()),
             (Exporting::Configuring { job, .. }, Some(_)) => {
                 let Some(shown) = self.campaigns.shown_role() else { return };
-                let role = job.source_role(&self.pages, shown).unwrap_or(shown);
+                let role = job.source_role(shown).unwrap_or(shown);
                 let Some((recording, branch)) = self.campaigns.slot(role).and_then(Slot::shown) else { return };
                 if job.branch == branch.id && job.extent == branch.extent
                     && job.bound_recording(&self.campaigns).is_some_and(|(bound, _)| bound == role)

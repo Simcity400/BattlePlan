@@ -926,6 +926,7 @@ fn first_scene(
     let has_political = scene.has_political();
     let has_rivers = scene.has_rivers();
     let has_orders = scene.has_orders();
+    let maker = scene.maker();
     let mut apply = |name: &'static str, input: SceneInput<'_>| {
         content_reader_layers::stop::check()?;
         let _stage = stage(name);
@@ -941,27 +942,40 @@ fn first_scene(
     if !has_map_frame {
         apply("scene.map_frame", SceneInput::SetMapFrame(&document.frame_assets))?;
     }
-    if !has_borders {
-        apply(
-            "scene.borders",
-            SceneInput::SetBorders {
-                assets: &document.border_assets,
-                meshes: &document.border_meshes,
-                straits: &document.straits,
-            },
-        )?;
-    }
-    if !has_political {
-        apply(
-            "scene.political",
-            SceneInput::WarmPolitical {
-                map: &document.map,
-                strategic_regions: &document.strategic_regions,
-                field: &document.map_defines.gradient_field,
-                cache: &document.political_gpu,
-            },
-        )?;
-    }
+    let late = |name: &'static str, part: Part| {
+        content_reader_layers::stop::check()?;
+        let _stage = stage(name);
+        maker.prepare(device, queue, late_input(document, part)?)
+    };
+    let beside = std::thread::scope(|scope| -> std::io::Result<_> {
+        let beside = [
+            (!warm_zoom_gated && !has_rivers).then_some(("scene.rivers", Part::Rivers)),
+            (!warm_zoom_gated && !has_orders).then_some(("scene.orders", Part::Orders)),
+        ]
+        .map(|wanted| wanted.map(|(name, part)| content_reader_layers::parallel::spawn(scope, move || late(name, part))));
+        if !has_borders {
+            apply(
+                "scene.borders",
+                SceneInput::SetBorders {
+                    assets: &document.border_assets,
+                    meshes: &document.border_meshes,
+                    straits: &document.straits,
+                },
+            )?;
+        }
+        if !has_political {
+            apply(
+                "scene.political",
+                SceneInput::WarmPolitical {
+                    map: &document.map,
+                    strategic_regions: &document.strategic_regions,
+                    field: &document.map_defines.gradient_field,
+                    cache: &document.political_gpu,
+                },
+            )?;
+        }
+        beside.into_iter().flatten().map(content_reader_layers::parallel::join).collect::<std::io::Result<Vec<_>>>()
+    })?;
     if warm_zoom_gated {
         apply("scene.sprawl", SceneInput::SetSprawl(document.sprawl.try_load()?))?;
         apply("scene.trains", SceneInput::WarmTrains(document.trains.try_load()?))?;
@@ -977,20 +991,9 @@ fn first_scene(
             "scene.weather",
             SceneInput::WarmWeather(Arc::clone(document.weather_effects.try_load()?)),
         )?;
-    } else {
-        let maker = (!has_rivers || !has_orders).then(|| scene.maker());
-        if let Some(maker) = &maker {
-            if !has_rivers {
-                content_reader_layers::stop::check()?;
-                let _stage = stage("scene.rivers");
-                scene.install(maker.prepare(device, queue, late_input(document, Part::Rivers)?)?);
-            }
-            if !has_orders {
-                content_reader_layers::stop::check()?;
-                let _stage = stage("scene.orders");
-                scene.install(maker.prepare(device, queue, late_input(document, Part::Orders)?)?);
-            }
-        }
+    }
+    for prepared in beside {
+        scene.install(prepared);
     }
     content_reader_layers::stop::check()?;
     {
@@ -8012,6 +8015,10 @@ impl Viewer {
 
     pub(crate) fn camera_mode(&self) -> (CameraMode, bool) {
         (self.camera_mode, self.free_overlays)
+    }
+
+    pub(crate) fn drawn_from(&self) -> Option<Placement> {
+        self.camera
     }
 
     pub(crate) fn placed(&self) -> Option<Placement> {

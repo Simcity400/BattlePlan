@@ -423,8 +423,26 @@ pub struct Inputs {
     pointer: Option<Pos2>,
     announcement: Option<String>,
     recording: Option<usize>,
-    export: (Option<app_base::ui_types::ExportPreview>, Option<(u64, f64)>, Option<String>),
+    export: ExportSeen,
     map_access: Option<(Vec<(NodeId, Node)>, Option<egui::accesskit::Tree>, u32)>,
+}
+
+struct ExportSeen {
+    preview: Option<app_base::ui_types::ExportPreview>,
+    counts: Option<(u64, f64)>,
+    encoder: Option<String>,
+    facts: Vec<app_base::ui_types::TileFacts>,
+    choices: Option<crate::arrange::RowChoices>,
+}
+
+impl ExportSeen {
+    fn of(shown: &app_base::ui_types::ExportShown<'_>) -> Self {
+        Self { preview: shown.preview, counts: shown.counts, encoder: shown.encoder.map(str::to_owned), facts: shown.facts.iter().map(|facts| (*facts).clone()).collect(), choices: shown.choices.cloned() }
+    }
+
+    fn same(&self, shown: &app_base::ui_types::ExportShown<'_>) -> bool {
+        self.preview == shown.preview && self.counts == shown.counts && self.encoder.as_deref() == shown.encoder && self.facts.iter().eq(shown.facts.iter().copied()) && self.choices.as_ref() == shown.choices
+    }
 }
 
 impl Inputs {
@@ -517,7 +535,7 @@ impl Inputs {
             pointer: shown.pointer,
             announcement: shown.announcement.map(str::to_owned),
             recording: shown.recording.as_ref().map(|reader| reader.reader_id),
-            export: (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned)),
+            export: ExportSeen::of(&shown.export),
             map_access: map_tree(shown.map_access.as_ref()),
         }
     }
@@ -545,7 +563,7 @@ impl Inputs {
             && self.pointer == shown.pointer
             && self.announcement.as_deref() == shown.announcement
             && self.recording == shown.recording.as_ref().map(|reader| reader.reader_id)
-            && self.export == (shown.export.preview, shown.export.counts, shown.export.encoder.map(str::to_owned))
+            && self.export.same(&shown.export)
             && map_tree_same(self.map_access.as_ref(), shown.map_access.as_ref())
     }
 }

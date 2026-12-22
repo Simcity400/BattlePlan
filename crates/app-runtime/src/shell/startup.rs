@@ -487,6 +487,8 @@ pub(super) fn assemble(
         groups: BTreeMap::new(),
         groups_asked: std::collections::BTreeSet::new(),
         choice_rows: BTreeMap::new(),
+        export_rows: BTreeMap::new(),
+        export_facts: Vec::new(),
         replace_on_open: None,
         scratch: None,
         watch_failed: None,

@@ -194,6 +194,20 @@ pub(crate) fn uncovered(clip: egui::Rect, bounds: egui::Rect, cover: egui::Rect)
     sides.into_iter().filter(|side| side.is_positive()).max_by(|a, b| a.intersect(shown).area().total_cmp(&b.intersect(shown).area())).filter(|side| side.intersect(shown).is_positive()).unwrap_or(egui::Rect::NOTHING)
 }
 
+fn beside_corner(clip: egui::Rect, cover: egui::Rect, radius: f32) -> bool {
+    if !clip.is_positive() {
+        return false;
+    }
+    let inner = cover.shrink(radius);
+    let aside = |low: f32, high: f32, from: f32, to: f32| if high <= from { Some(from) } else if low >= to { Some(to) } else { None };
+    let across = aside(clip.left(), clip.right(), inner.left(), inner.right());
+    let down = aside(clip.top(), clip.bottom(), inner.top(), inner.bottom());
+    across.zip(down).is_some_and(|(x, y)| {
+        let centre = egui::pos2(x, y);
+        clip.clamp(centre).distance(centre) + 1.0 >= radius
+    })
+}
+
 pub fn cover(ctx: &egui::Context, kit: &Kit, shown: &[Sheet]) {
     if shown.is_empty() {
         return;
@@ -209,10 +223,11 @@ pub fn cover(ctx: &egui::Context, kit: &Kit, shown: &[Sheet]) {
             let keep = 1.0 - scrim * sheet.opacity;
             let over = super::egui_rect(sheet.rect());
             let dim = sheet.scrim.is_some();
+            let radius = sheet.radius.map_or(0.0, |role| kit.tokens.radius.get(role));
             let above: Vec<egui::LayerId> = shown[at..].iter().map(|later| later.layer).collect();
             for layer in layers.iter().filter(|layer| layer.order <= sheet.layer.order && !above.contains(layer)) {
                 let Some(list) = graphics.get_mut(*layer) else { continue };
-                let clips: Vec<egui::Rect> = list.all_entries().map(|clipped| uncovered(clipped.clip_rect, clipped.shape.visual_bounding_rect(), over)).collect();
+                let clips: Vec<egui::Rect> = list.all_entries().map(|clipped| if beside_corner(clipped.clip_rect, over, radius) { clipped.clip_rect } else { uncovered(clipped.clip_rect, clipped.shape.visual_bounding_rect(), over) }).collect();
                 for (index, clip) in clips.into_iter().enumerate() {
                     list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
                         clipped.clip_rect = clip;
