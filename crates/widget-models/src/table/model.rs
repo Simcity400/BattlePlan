@@ -1269,7 +1269,7 @@ impl TableModel {
     }
 
     fn check_rows(&self, r: &StoreDelta) -> Result<(), super::valid::Invalid> {
-        use std::collections::HashMap;
+        use widget_data::hash::HashMap;
         let (spec, columns) = (&self.spec.0, self.rows.columns());
         let none: &[widget_data::model::Row<TableCell>] = &[];
         let (cells, appended, dropped) = match r {

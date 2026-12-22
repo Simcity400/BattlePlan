@@ -1,5 +1,5 @@
 use widget_core::Resolve;
-use std::collections::{HashMap, HashSet};
+use widget_core::hash::{HashMap, HashSet};
 use std::sync::Arc;
 
 use scene_marks::{BandEdges, Color, Key, Point, Rect, ShapedText, Stamp, Tween};
@@ -1052,7 +1052,7 @@ fn entering(previous: &Previous<'_, Flow>, model: &FlowModel, cols: &Cols, prese
     let before: HashSet<Key> = pl.present.iter().copied().collect();
     let now: HashSet<Key> = present.iter().copied().collect();
     let clicked = clicked(was, model);
-    let mut gone: HashMap<Same, &Placed> = HashMap::new();
+    let mut gone: HashMap<Same, &Placed> = HashMap::default();
     for p in pl.links.iter().chain(&pl.nodes).filter(|p| !now.contains(&p.group)) {
         let Some(s) = same(was, &pl.cols, &p.target) else { continue };
         if clicked.as_deref().is_some_and(|c| p.row.as_ref().is_some_and(|r| r.as_str() == c)) {

@@ -1,5 +1,5 @@
 use widget_core::Resolve;
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use scene_marks::motion::{Decimal, nice_ceiling, ticks};
@@ -959,7 +959,7 @@ fn names(part: &str, drill_key: Option<&Arc<str>>) -> bool {
 type Drawn = (Arc<str>, Rect, Color);
 
 fn spans_of(l: &BarsLayout, same_model: bool) -> Spans {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let (origin, per_unit) = l.axes.first().map_or((0.0, 1.0), |a| (a.origin, a.sign * a.scale()));
     for p in &l.visible {
         let mut owner: Option<(&Arc<str>, bool, Option<Drill>)> = None;
@@ -1004,7 +1004,7 @@ fn union(rects: impl Iterator<Item = Rect>) -> Option<Rect> {
 type Gone = (Arc<str>, Rect, Option<Drill>, Color);
 
 fn drills(before: &Before, row: &RowKey, now: &[Drawn], origin: f32) -> (HashMap<Arc<str>, Drill>, Vec<Gone>) {
-    let mut drills = HashMap::new();
+    let mut drills = HashMap::default();
     let Some(whole) = union(now.iter().map(|d| d.1)) else { return (drills, Vec::new()) };
     let here = |r: Rect, s: &Span0| {
         let (a, b) = match s.per_unit {

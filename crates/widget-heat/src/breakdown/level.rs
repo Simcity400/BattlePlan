@@ -1,5 +1,5 @@
 use widget_core::Resolve;
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 
 use scene_style::BreakdownStyle;
 use widget_core::model::{Cell, Paint, RowKey, Table};
@@ -736,7 +736,7 @@ pub fn distinguish(t: &Table, parts: &mut [Shown]) {
     }
     let most = quals.iter().map(Vec::len).max().unwrap_or(0);
     for depth in 0..most {
-        let mut by: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by: HashMap<String, Vec<usize>> = HashMap::default();
         for (at, p) in parts.iter().enumerate() {
             by.entry(p.name.clone()).or_default().push(at);
         }

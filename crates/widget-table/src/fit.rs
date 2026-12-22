@@ -27,7 +27,7 @@ pub struct Col {
     pub reach: f32,
     pub notes: f32,
     pub span: f32,
-    pub least: std::sync::Arc<std::collections::HashMap<usize, usize>>,
+    pub least: std::sync::Arc<widget_core::hash::HashMap<usize, usize>>,
 }
 
 impl Col {
@@ -114,7 +114,7 @@ pub fn rank_width(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, 
 fn widest_text_width(model: &TableModel, column: usize, rows: impl Iterator<Item = usize>, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
     let name = cx.ty(st.name_font);
-    let mut seen: std::collections::HashSet<(std::mem::Discriminant<TableCell>, &str, &str, &str)> = std::collections::HashSet::new();
+    let mut seen: widget_core::hash::HashSet<(std::mem::Discriminant<TableCell>, &str, &str, &str)> = widget_core::hash::HashSet::default();
     let mut widest = 0.0f32;
     for i in rows {
         let cell = model.rows.cell(i, column);
@@ -201,7 +201,7 @@ fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ct
         return least_name(model, column, placed, |_, name| first_word(name), cx);
     }
     let named: Vec<(usize, &str)> = placed.iter().filter_map(|&row| cell_name(model, row, column).map(|name| (row, name))).collect();
-    let ends: std::collections::HashMap<usize, usize> = named.iter().map(|&(row, _)| row).zip(widget_core::ctx::unique_ends(named.iter().map(|&(_, name)| name))).collect();
+    let ends: widget_core::hash::HashMap<usize, usize> = named.iter().map(|&(row, _)| row).zip(widget_core::ctx::unique_ends(named.iter().map(|&(_, name)| name))).collect();
     least_name(model, column, placed, |row, name| {
         let (first, cut) = first_word(name);
         match ends.get(&row) {
@@ -767,7 +767,7 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
 
 pub type Held = std::collections::BTreeMap<std::sync::Arc<str>, Shared>;
 
-type Memo<K, V> = std::cell::RefCell<std::collections::HashMap<K, V>>;
+type Memo<K, V> = std::cell::RefCell<widget_core::hash::HashMap<K, V>>;
 
 fn memo<K: Eq + std::hash::Hash, V: Clone>(held: &Memo<K, V>, key: K, measure: impl FnOnce() -> V) -> V {
     if let Some(found) = held.borrow().get(&key) {

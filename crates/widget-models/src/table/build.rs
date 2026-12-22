@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use widget_data::hash::HashSet;
 use std::fmt;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
@@ -528,7 +528,7 @@ impl TableBuilder {
             looks: vec![info],
             absent: vec![None],
             rows: Vec::new(),
-            keys: HashSet::new(),
+            keys: HashSet::default(),
             log: None,
             dropped: 0,
             error: None,

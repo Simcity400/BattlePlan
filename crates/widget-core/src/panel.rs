@@ -999,7 +999,7 @@ impl<F: Family> Panel<F> {
         }
         let (targets, live) = (self.out.target_count(), self.scene.hit_key_count());
         if targets > live + live {
-            let live: std::collections::HashSet<Key> = self.scene.hit_keys().collect();
+            let live: widget_data::hash::HashSet<Key> = self.scene.hit_keys().collect();
             self.out.retain_targets(|k| live.contains(k));
         }
         let column = self.column(cx);

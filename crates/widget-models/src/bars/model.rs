@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use std::fmt;
 use std::sync::Arc;
 
@@ -477,7 +477,7 @@ fn admits(form: Form, t: &Table, was: Form, d: &TableDelta) -> Result<(), BuildE
         Some(reset) => check(form, reset)?,
         None => check_columns(form, base.columns())?,
     }
-    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::new();
+    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::default();
     for (k, c, cell) in &d.cells {
         if let Ok(c) = usize::try_from(*c) {
             changed.entry(k).or_default().push((c, cell));
@@ -559,7 +559,7 @@ impl BarsBuilder {
             sort: None,
             split: false,
             facts: Vec::new(),
-            part_index: HashMap::new(),
+            part_index: HashMap::default(),
             base_cols: std::array::from_fn(|i| i),
         }
     }

@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use widget_data::hash::HashMap;
 use widget_data::missing::Missing;
 use std::sync::Arc;
 
@@ -283,7 +284,7 @@ impl Labels {
     pub fn factions(members: &Arc<State>) -> Labels {
         let table = &members.table;
         let Some(faction) = table.column(dataset::factions::FACTION.key) else { return Labels::default() };
-        let mut slots = HashMap::new();
+        let mut slots = HashMap::default();
         if members.missing.is_none() {
             for row in 0..table.len() {
                 if let Cell::Text(TextValue::Known(key)) = table.cell(row, faction)
@@ -305,8 +306,8 @@ impl Labels {
             return Labels { why: Some(why.clone()), ..Labels::default() };
         }
         if let Some(tenancy) = Tenancy::read(&state.table) {
-            let mut slots: HashMap<u64, usize> = HashMap::new();
-            let mut many: HashMap<u64, Vec<usize>> = HashMap::new();
+            let mut slots: HashMap<u64, usize> = HashMap::default();
+            let mut many: HashMap<u64, Vec<usize>> = HashMap::default();
             for stint in tenancy.stints.iter().filter(|s| s.last.is_none()) {
                 if let Some(held) = many.get_mut(&stint.slot) {
                     held.push(stint.row);

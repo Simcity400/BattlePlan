@@ -1,6 +1,8 @@
 use foldhash::fast::FixedState;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+
+use crate::hash::{HashSet, HashSetExt};
 
 type KeyIndex = HashMap<RowKey, usize, FixedState>;
 

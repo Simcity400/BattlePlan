@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use widget_data::hash::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -484,7 +485,7 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
 
     let mut roots: Vec<usize> = Vec::with_capacity(n);
     let mut totals: Vec<usize> = Vec::new();
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::default();
     for i in 0..n {
         if !shown(i) {
             continue;
@@ -509,7 +510,7 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
     let pane_of = |i: usize| store.info(i).pane.map_or(0, usize::from).min(pane_count - 1);
     let mut lines: Vec<Line> = Vec::with_capacity(n + spec.groups.len() + spec.gaps.len());
     let mut panes = Vec::with_capacity(pane_count);
-    let mut seen: HashSet<usize> = HashSet::new();
+    let mut seen: HashSet<usize> = HashSet::default();
     let mut flat = spec.groups.is_empty() && spec.panes.is_empty() && totals.is_empty() && children.is_empty() && spec.gaps.is_empty() && sort.is_some();
 
     for pane in 0..pane_count {

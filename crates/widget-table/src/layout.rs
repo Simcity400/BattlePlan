@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use widget_core::hash::HashMap;
 use std::sync::Arc;
 
 use scene_marks::{Color, Point, Rect, ShapedText, Stamp, Tween};
@@ -527,13 +528,13 @@ fn with_descendants(model: &TableModel, rows: &[usize]) -> Vec<usize> {
         return out;
     }
     let shown = order::shown_rows(store, model.hour);
-    let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut children: HashMap<usize, Vec<usize>> = HashMap::default();
     for row in (0..store.len()).filter(|&row| shown.as_ref().is_none_or(|s| s[row])) {
         if let Some(parent) = store.info(row).parent.as_ref().and_then(|key| store.position(key)) {
             children.entry(parent).or_default().push(row);
         }
     }
-    let mut seen: std::collections::HashSet<usize> = rows.iter().copied().collect();
+    let mut seen: widget_core::hash::HashSet<usize> = rows.iter().copied().collect();
     let mut stack = rows.to_vec();
     while let Some(row) = stack.pop() {
         for &child in children.get(&row).into_iter().flatten() {

@@ -19,7 +19,7 @@ use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{MetadataProvider, Tag};
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::{Arc, RwLock};
 
 thread_local! {
@@ -223,13 +223,13 @@ impl TextSystem {
         TextSystem {
             inner: RwLock::new(Inner {
                 fonts,
-                plans: RwLock::new(HashMap::new()),
-                numerals: HashMap::new(),
-                glyphs: HashMap::new(),
-                keys: HashMap::new(),
-                instances: HashMap::new(),
-                cache: HashMap::new(),
-                tabular: HashMap::new(),
+                plans: RwLock::new(HashMap::default()),
+                numerals: HashMap::default(),
+                glyphs: HashMap::default(),
+                keys: HashMap::default(),
+                instances: HashMap::default(),
+                cache: HashMap::default(),
+                tabular: HashMap::default(),
                 tick: AtomicU64::new(0),
                 buffer: Some(UnicodeBuffer::new()),
             }),

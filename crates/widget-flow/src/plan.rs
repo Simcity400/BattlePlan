@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 
 use widget_core::model::RowKey;
 use widget_core::value::Reason;
@@ -162,13 +162,13 @@ pub fn fold(m: &FlowModel, cols: &Cols, ix: &Index, reads: &[EntryRead], limit: 
 }
 
 fn linked(m: &FlowModel, cols: &Cols, entries: &[Entry]) -> Vec<Link> {
-    let mut of: HashMap<&RowKey, usize> = HashMap::new();
+    let mut of: HashMap<&RowKey, usize> = HashMap::default();
     for (p, e) in entries.iter().enumerate() {
         for k in &e.members {
             of.insert(k, p);
         }
     }
-    let mut grouped: HashMap<(usize, usize), Vec<RowKey>> = HashMap::new();
+    let mut grouped: HashMap<(usize, usize), Vec<RowKey>> = HashMap::default();
     for r in m.edges.rows() {
         let (Some(a), Some(b)) = (r.cells[cols.from].key(), r.cells[cols.to].key()) else { continue };
         if let (Some(&pa), Some(&pb)) = (of.get(a), of.get(b)) {
