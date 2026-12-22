@@ -313,7 +313,7 @@ pub const GLOBAL: [Arg; 6] = [
     Arg::switch("help", "help for the command; with --json, its schema entry"),
     Arg::switch("json", "with --help, print the command's schema entry"),
     Arg::switch("pretty", "indent the JSON reply"),
-    Arg::flag("data", Kind::Path, "the BattlePlan data folder treated as the user's (default the user's own); read, never written"),
+    Arg::flag("data", Kind::Path, "the BattlePlan data folder treated as the user's (default the user's own); read, and never written but for its caches"),
     Arg::switch("progress", "write JSON progress lines to stderr for long commands"),
     Arg::flag("schema-version", Kind::Int, "the schema version the caller expects; another is refused by name"),
 ];

@@ -1,9 +1,12 @@
-use crate::common::recorder;
+use crate::common::{self, recorder};
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+use dashboard_base::test_fixtures::{NamedCountry, named_frame};
+use replay_data::rows::{CountryAppearanceRow, LexicalTokenRow, TableId, TableRows, VariantDefinitionRow};
+use replay_frame::frame::TableView;
 use serde_json::Value;
 
 struct Folder(PathBuf);
@@ -76,6 +79,86 @@ fn the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached(
     let mut kinds: Vec<&Value> = result["occurrences"].as_array().unwrap().iter().map(|occurrence| &occurrence["cells"][kind]).filter(|kind| kind.to_string().contains("event")).collect();
     kinds.sort_by_key(|kind| kind.to_string());
     assert_eq!(kinds, ["Air ace event", "Country event"], "both events say what they are: {result}");
+}
+
+#[test]
+fn a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-months-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game) = (root.0.join("months.battleplan"), root.0.join("game"));
+    let first = dataset::definitions::game_start_hour("1936.1.31").unwrap();
+    recorder::Campaign::relying_on_the_installation(&root.0).without_a_fight(&recording, first..first + 48);
+    let months = |data: &str| {
+        common::save_folders(&root.0.join(data), &game, &game.join("user"));
+        let mut read = recorder::command(&root.0);
+        read.args(["data", "read"]).arg(&recording).args(["land.losses-month-totals", "--hour", &(first + 47).to_string(), "--data"]).arg(root.0.join(data));
+        let reply = recorder::envelope(&read.output().expect("the program starts"));
+        assert_eq!(reply["ok"], true, "the months are read: {reply}");
+        reply["result"]["readings"][0]["rows"].clone()
+    };
+
+    let with_the_mod = months("used");
+    let (installed, removed) = (game.join("mods").join(recorder::MOD), root.0.join("removed"));
+    std::fs::rename(&installed, &removed).unwrap();
+    let without_it = months("new");
+    assert_ne!(with_the_mod, without_it, "how long the game keeps a month is the mod's to say");
+    assert_eq!(months("used"), without_it, "what was saved while the mod was there is not taken without it");
+    std::fs::rename(&removed, &installed).unwrap();
+    assert_eq!(months("used"), with_the_mod, "nor is what was saved without it, once it is back");
+}
+
+#[test]
+fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
+    const PICTURE: &str = "gfx/interface/zz_kestrel.dds";
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-pictures-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game) = (root.0.join("pictures.battleplan"), root.0.join("game"));
+    let pools = format!("default = {{ zz_scout_frame = {{ pool = {{ icons = {{ \"{PICTURE}\" }} }} }} }}");
+    let files = [
+        ("map/default.map", "definitions=definition.csv provinces=provinces.bmp terrain=terrain.bmp rivers=rivers.bmp heightmap=heightmap.bmp tree_definition=trees.bmp continent=continent.txt"),
+        ("map/continent.txt", "continents={zz_continent}"),
+        ("common/units/equipment/zz_planes.txt", "equipments = { zz_scout_frame = { is_archetype = yes } zz_scout_frame_1 = { archetype = zz_scout_frame } }"),
+        ("gfx/interface/equipmentdesigner/graphic_db/00_zz_planes.txt", pools.as_str()),
+        (PICTURE, "a picture"),
+        ("localisation/english/zz_planes_l_english.yml", "\u{feff}l_english:\n zz_scout_frame_1:0 \"Sky Kestrel Mk I\"\n"),
+    ];
+    let frames = (0..2).map(|hour| {
+        let maker = NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
+        let mut frame = named_frame(hour, &[maker]);
+        let tokens = vec![LexicalTokenRow { token: 7, literal: b"zz_scout_frame_1".to_vec() }];
+        let from_a_pool = VariantDefinitionRow { id: 1, equipment_token: 7, creator_link: 701, display_name: b"Kestrel".to_vec(), icon_kind: 1, icon: b".".to_vec(), ..Default::default() };
+        let TableView::Complete(TableRows::CountryAppearance(looks)) = &*frame.tables[TableId::CountryAppearance.index()] else { unreachable!() };
+        let looks = looks.iter().cloned().map(|look| CountryAppearanceRow { graphical_culture: b"zz_gfx".to_vec(), ..look }).collect();
+        for rows in [
+            TableRows::LexicalTokens(tokens),
+            TableRows::VariantDefinitions(vec![from_a_pool]),
+            TableRows::CountryAppearance(looks),
+            TableRows::Factions(Vec::new()),
+            TableRows::FactionMembers(Vec::new()),
+            TableRows::States(Vec::new()),
+        ] {
+            let table = rows.table().index();
+            frame.tables[table] = TableView::Complete(rows).into();
+        }
+        frame
+    }).collect();
+    recorder::Campaign::holding(&root.0, &files).showing(&recording, frames);
+    let design = |game: &Path, data: &str| {
+        common::save_folders(&root.0.join(data), game, &game.join("user"));
+        let mut read = recorder::command(&root.0);
+        read.args(["data", "read"]).arg(&recording).args(["production.designs", "--hour", "1", "--data"]).arg(root.0.join(data));
+        let reply = recorder::envelope(&read.output().expect("the program starts"));
+        assert_eq!(reply["ok"], true, "the designs are read: {reply}");
+        reply["result"]["readings"][0]["rows"].to_string()
+    };
+    let (installed, removed) = (design(&game, "with"), design(&root.0.join("removed"), "without"));
+    let found = format!("/path/{PICTURE}");
+    assert!(installed.contains(&found), "the game's file is found: {installed}");
+    assert!(removed.contains("Kestrel") && !removed.contains(&found), "without the game the design is still read, and its picture is not guessed: {removed}");
 }
 
 #[test]

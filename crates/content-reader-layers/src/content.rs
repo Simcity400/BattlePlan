@@ -149,7 +149,7 @@ pub fn scoped_install_dirs() -> Option<(PathBuf, PathBuf)> {
     SCOPED_INSTALL_DIRS.with(|slot| slot.borrow().clone())
 }
 
-pub fn with_install_dirs<T>(game_dir: PathBuf, user_dir: PathBuf, body: impl FnOnce() -> T) -> T {
+fn scoped_to<T>(dirs: (PathBuf, PathBuf), body: impl FnOnce() -> T) -> T {
     struct Reset(Option<(PathBuf, PathBuf)>);
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -157,31 +157,29 @@ pub fn with_install_dirs<T>(game_dir: PathBuf, user_dir: PathBuf, body: impl FnO
             SCOPED_INSTALL_DIRS.with(|slot| *slot.borrow_mut() = previous);
         }
     }
-    let previous = SCOPED_INSTALL_DIRS.with(|slot| slot.borrow_mut().replace((game_dir, user_dir)));
+    let previous = SCOPED_INSTALL_DIRS.with(|slot| slot.borrow_mut().replace(dirs));
     let _reset = Reset(previous);
     body()
 }
 
+pub fn with_install_dirs<T>(game_dir: PathBuf, user_dir: PathBuf, body: impl FnOnce() -> T) -> T {
+    scoped_to(or_from_environment(game_dir, user_dir), body)
+}
+
+pub fn without_install_dirs<T>(body: impl FnOnce() -> T) -> T {
+    scoped_to(Default::default(), body)
+}
+
 pub fn install_dirs() -> (PathBuf, PathBuf) {
-    let (mut game, mut user) = SCOPED_INSTALL_DIRS.with(|slot| {
-        slot.borrow().clone().unwrap_or_else(|| {
-            INSTALL_DIRS
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone()
-        })
-    });
-    if game.as_os_str().is_empty()
-        && let Some(env_game) = std::env::var_os("BATTLEPLAN_GAME_DIR").filter(|v| !v.is_empty())
-    {
-        game = PathBuf::from(env_game);
-    }
-    if user.as_os_str().is_empty()
-        && let Some(env_user) = std::env::var_os("BATTLEPLAN_USER_DIR").filter(|v| !v.is_empty())
-    {
-        user = PathBuf::from(env_user);
-    }
-    (game, user)
+    scoped_install_dirs().unwrap_or_else(|| {
+        let (game, user) = INSTALL_DIRS.read().unwrap_or_else(|error| error.into_inner()).clone();
+        or_from_environment(game, user)
+    })
+}
+
+fn or_from_environment(game: PathBuf, user: PathBuf) -> (PathBuf, PathBuf) {
+    let or = |folder: PathBuf, variable: &str| if folder.as_os_str().is_empty() { std::env::var_os(variable).map(PathBuf::from).unwrap_or_default() } else { folder };
+    (or(game, "BATTLEPLAN_GAME_DIR"), or(user, "BATTLEPLAN_USER_DIR"))
 }
 
 fn effective_playback_options(

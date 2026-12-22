@@ -228,7 +228,8 @@ fn named_by_holders(descriptor: &Descriptor, state: &State) -> bool {
     let table = &state.table;
     let slotted = descriptor.columns.iter().any(|column| column.key == views::series::SLOT && column.kind == CellKind::Value);
     let unnamed = table.column(dataset::NAME.key).is_some_and(|name| table.rows().iter().all(|row| matches!(row.cells[name], Cell::Empty)));
-    slotted && unnamed && !table.rows().is_empty()
+    let by_slot = table.rows().iter().all(|row| row.key.as_str().starts_with('#'));
+    slotted && unnamed && by_slot && !table.rows().is_empty()
 }
 
 pub fn log_page(store: &mut dyn Reads, instance: &Instance, hour: i32, offset: u64, limit: u32, generation: u64) -> Result<Page, Failure> {
