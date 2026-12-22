@@ -150,6 +150,12 @@ impl<'a> Air<'a> {
         (planes, if wings > 0 { ratio(fill, wings * SCALE) } else { 0 })
     }
 
+    pub(crate) fn sorties(&self, side: usize, ship: usize) -> i64 {
+        let wings = self.wings.sides[side].iter().zip(&self.readiness[side]).filter(|(wing, _)| wing.carrier == Some(ship));
+        let (sum, count) = wings.fold((0, 0), |(sum, count), (_, readiness)| (sum + readiness, count + 1));
+        if count > 0 { sum / count } else { 0 }
+    }
+
     pub(crate) fn tick(&mut self, hours: i32, darkness: i64) {
         self.hours = hours;
         self.darkness = darkness;

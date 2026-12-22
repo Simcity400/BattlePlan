@@ -83,6 +83,18 @@ pub struct AirSearch {
     pub factor: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Learning {
+    pub hourly: i64,
+    pub scale: i64,
+    pub guns: i64,
+    pub carriers: i64,
+    pub convoys: i64,
+    pub most: i64,
+    pub levels: Vec<i64>,
+    pub base_level: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mines {
     pub balance: i64,
@@ -222,6 +234,7 @@ pub struct Rules {
     pub hunting: Hunting,
     pub mines: Mines,
     pub air_search: AirSearch,
+    pub learning: Learning,
 }
 
 impl Rules {
@@ -442,6 +455,16 @@ impl Rules {
                 decay: fixed("NAVAL_COMBAT_AIR_SUB_DETECTION_DECAY_RATE")?,
                 factor: fixed("NAVAL_COMBAT_AIR_SUB_DETECTION_FACTOR")?,
             },
+            learning: Learning {
+                hourly: fixed("UNIT_EXPERIENCE_PER_COMBAT_HOUR")?,
+                scale: fixed("UNIT_EXPERIENCE_SCALE")?,
+                guns: fixed("EXPERIENCE_FACTOR_NON_CARRIER_GAIN")?,
+                carriers: fixed("EXPERIENCE_FACTOR_CARRIER_GAIN")?,
+                convoys: fixed("EXPERIENCE_FACTOR_CONVOY_ATTACK")?,
+                most: fixed("NAVY_MAX_XP")?,
+                levels: ask("NMilitary", "UNIT_EXP_LEVELS", Kind::List)?,
+                base_level: small("NMilitary", "ARMY_EXP_BASE_LEVEL").map(i64::from)?,
+            },
             mines: Mines {
                 balance: fixed("ACCIDENTS_CHANCE_BALANCE_FACTOR")?,
                 critical_chance: fixed("NAVAL_MINES_ACCIDENT_CRITICAL_HIT_CHANCES")?,
@@ -477,6 +500,9 @@ impl Rules {
         }
         if rules.minimum_cooldown <= 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "NNavy.MIN_GUN_COOLDOWN must be above 0, or guns would never stop firing"));
+        }
+        if rules.learning.most <= 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "NNavy.NAVY_MAX_XP must be above 0"));
         }
         Ok(rules)
     }
