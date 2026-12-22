@@ -26,7 +26,7 @@ use viewer_map_text::{name_pass::ProvinceGraph, names::ProvinceBounds};
 const NAMESPACE: &str = "derived";
 const VERSION_MAP_REGIONS: u32 = 3;
 const VERSION_BORDERS: u32 = 2;
-const VERSION_GEOMETRY: u32 = 3;
+const VERSION_GEOMETRY: u32 = 4;
 const VERSION_MOVEMENT: u32 = 2;
 const VERSION_NAMES: u32 = 2;
 const VERSION_ASSET_BITMAPS: u32 = 8;

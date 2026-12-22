@@ -7,7 +7,26 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub struct BorderPixels {
     keys: Vec<(u32, u32)>,
     ends: Vec<u32>,
+    #[serde(with = "raw")]
     points: Vec<[u16; 2]>,
+}
+
+mod raw {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(points: &[[u16; 2]], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_bytes(bytemuck::cast_slice(points))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<[u16; 2]>, D::Error> {
+        let bytes = <&[u8]>::deserialize(from)?;
+        if !bytes.len().is_multiple_of(size_of::<[u16; 2]>()) {
+            return Err(D::Error::custom("border pixels end in the middle of a pixel"));
+        }
+        let mut points = vec![[0; 2]; bytes.len() / size_of::<[u16; 2]>()];
+        bytemuck::cast_slice_mut(&mut points).copy_from_slice(bytes);
+        Ok(points)
+    }
 }
 
 impl BorderPixels {
