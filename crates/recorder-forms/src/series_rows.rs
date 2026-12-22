@@ -360,11 +360,74 @@ fn run_chunk(
     move_events.sort_unstable_by_key(|&(hour, t_idx, col, key, _)| (hour, t_idx, col.is_some(), key));
 
     let mut idx = 0;
+    let mut last_hour = first;
+    let step_wakes = |limit: i32,
+                      last_hour: &mut i32,
+                      local_store: &mut replay_columnar::store::Store,
+                      driver: &mut Driver,
+                      fold: &mut Folding,
+                      decoder: &mut Decoder,
+                      population: &mut Population,
+                      bytes: &mut Vec<u8>,
+                      initial: &mut Option<BTreeMap<u64, Held>>,
+                      deltas: &mut Vec<(i32, Vec<(u64, Held)>)>|
+     -> Result<bool, Refusal> {
+        loop {
+            if generation.load() != expected {
+                return Ok(false);
+            }
+            let Some(wake) = fold.next_wake() else { break };
+            if wake == i32::MIN || wake <= *last_hour || wake > limit || wake > last {
+                break;
+            }
+            local_store.begin_hour(wake, &[]).map_err(assembled)?;
+            for (table, ..) in &tables {
+                if let Some(st) = local_store.table_state(table.index()) {
+                    let status = st.status();
+                    if matches!(status, Status::Complete | Status::Truncated { .. }) {
+                        local_store.status(table.index(), status, false, None, false).map_err(assembled)?;
+                    }
+                }
+            }
+            if initial.is_none() && wake > emit_first {
+                *initial = Some(population.state.clone());
+            }
+            local_store.settle();
+            driver.hour(wake, false, local_store, &mut [fold]).map_err(assembled)?;
+            let changes = drain_series(fold, decoder, population, bytes, wake, false)
+                .map_err(|why| refused(NOT_ASSEMBLED, why))?;
+            if wake >= emit_first {
+                if initial.is_none() {
+                    *initial = Some(population.state.clone());
+                } else if !changes.is_empty() {
+                    deltas.push((wake, changes));
+                }
+            }
+            *last_hour = wake;
+        }
+        Ok(true)
+    };
     while idx < move_events.len() {
         if generation.load() != expected {
             return Ok(None);
         }
         let hour = move_events[idx].0;
+        if hour > i32::MIN
+            && !step_wakes(
+                hour - 1,
+                &mut last_hour,
+                &mut local_store,
+                &mut driver,
+                &mut fold,
+                &mut decoder,
+                &mut population,
+                &mut bytes,
+                &mut initial,
+                &mut deltas,
+            )?
+        {
+            return Ok(None);
+        }
         local_store.begin_hour(hour, &[]).map_err(assembled)?;
         for (table, ..) in &tables {
             if let Some(st) = local_store.table_state(table.index()) {
@@ -411,6 +474,21 @@ fn run_chunk(
                 deltas.push((hour, changes));
             }
         }
+        last_hour = hour;
+    }
+    if !step_wakes(
+        last,
+        &mut last_hour,
+        &mut local_store,
+        &mut driver,
+        &mut fold,
+        &mut decoder,
+        &mut population,
+        &mut bytes,
+        &mut initial,
+        &mut deltas,
+    )? {
+        return Ok(None);
     }
 
     Ok(Some(ChunkOut::Data {

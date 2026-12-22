@@ -93,7 +93,7 @@ fn engaged_tables() -> &'static [replay_data::rows::TableId] {
     TABLES.get_or_init(|| {
         fold::tables()
             .into_iter()
-            .filter(|t| !matches!(t, replay_data::rows::TableId::Countries | replay_data::rows::TableId::Campaign | replay_data::rows::TableId::NavalCombatShips))
+            .filter(|t| !matches!(t, replay_data::rows::TableId::Countries | replay_data::rows::TableId::Campaign))
             .collect()
     })
 }

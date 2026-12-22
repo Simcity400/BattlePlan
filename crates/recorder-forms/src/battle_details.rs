@@ -45,7 +45,8 @@ fn dark_of(stood: &Stood) -> Option<Dark> {
             Standing::Complete => None,
             Standing::Truncated { missing } => Some(Dark::Blind(Arc::from(dataset::fold::refusal_of(Status::Truncated { missing: *missing }).as_str()))),
             Standing::NotRecorded(_) => Some(Dark::Blind(Arc::from(dataset::fold::refusal_of(Status::NotRecorded).as_str()))),
-            Standing::Unavailable(why) | Standing::Withheld(why) => Some(Dark::Blind(Arc::clone(why))),
+            Standing::Unavailable(_) => Some(Dark::Blind(Arc::from(dataset::fold::refusal_of(Status::Unavailable { reason: 0 }).as_str()))),
+            Standing::Withheld(why) => Some(Dark::Blind(Arc::clone(why))),
         },
     }
 }

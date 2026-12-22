@@ -204,34 +204,38 @@ impl Catalog {
             .collect();
         let gfx = object_file_order(&interface, &gfx);
         let read_gfx: Vec<(ScriptPath, io::Result<Option<content_reader_layers::content::Bytes>>)> =
-            std::thread::scope(|scope| {
-                let n = std::thread::available_parallelism()
-                    .map_or(1, usize::from)
-                    .min(8)
-                    .min(gfx.len().max(1));
-                let chunk_size = gfx.len().div_ceil(n);
-                let mut handles = Vec::new();
-                for chunk in gfx.chunks(chunk_size) {
-                    handles.push(content_reader_layers::parallel::spawn(scope, move || {
-                        chunk
-                            .iter()
-                            .map(|path| {
-                                let res = path.read_uncovered(layers).map(|bytes| {
-                                    bytes
-                                        .windows(11)
-                                        .any(|word| word.eq_ignore_ascii_case(b"pdxparticle"))
-                                        .then_some(bytes)
-                                });
-                                (path.clone(), res)
-                            })
-                            .collect::<Vec<_>>()
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .flat_map(content_reader_layers::parallel::join)
-                    .collect()
-            });
+            if gfx.is_empty() {
+                Vec::new()
+            } else {
+                std::thread::scope(|scope| {
+                    let n = std::thread::available_parallelism()
+                        .map_or(1, usize::from)
+                        .min(8)
+                        .min(gfx.len());
+                    let chunk_size = gfx.len().div_ceil(n).max(1);
+                    let mut handles = Vec::new();
+                    for chunk in gfx.chunks(chunk_size) {
+                        handles.push(content_reader_layers::parallel::spawn(scope, move || {
+                            chunk
+                                .iter()
+                                .map(|path| {
+                                    let res = path.read_uncovered(layers).map(|bytes| {
+                                        bytes
+                                            .windows(11)
+                                            .any(|word| word.eq_ignore_ascii_case(b"pdxparticle"))
+                                            .then_some(bytes)
+                                    });
+                                    (path.clone(), res)
+                                })
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(content_reader_layers::parallel::join)
+                        .collect()
+                })
+            };
         for (path, read) in read_gfx {
             match read {
                 Ok(Some(bytes)) => out.add_objects(&bytes, &path),
@@ -248,32 +252,36 @@ impl Catalog {
             })
             .collect();
         let read_particles: Vec<(ScriptPath, Vec<u8>, io::Result<(content_reader_layers::content::Bytes, [u8; 32])>)> =
-            std::thread::scope(|scope| {
-                let n = std::thread::available_parallelism()
-                    .map_or(1, usize::from)
-                    .min(8)
-                    .min(particle_assets.len().max(1));
-                let chunk_size = particle_assets.len().div_ceil(n);
-                let mut handles = Vec::new();
-                for chunk in particle_assets.chunks(chunk_size) {
-                    handles.push(content_reader_layers::parallel::spawn(scope, move || {
-                        chunk
-                            .iter()
-                            .map(|(path, lower)| {
-                                let res = path.read_uncovered(layers).map(|bytes| {
-                                    let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();
-                                    (bytes, digest)
-                                });
-                                (path.clone(), lower.clone(), res)
-                            })
-                            .collect::<Vec<_>>()
-                    }));
-                }
-                handles
-                    .into_iter()
-                    .flat_map(content_reader_layers::parallel::join)
-                    .collect()
-            });
+            if particle_assets.is_empty() {
+                Vec::new()
+            } else {
+                std::thread::scope(|scope| {
+                    let n = std::thread::available_parallelism()
+                        .map_or(1, usize::from)
+                        .min(8)
+                        .min(particle_assets.len());
+                    let chunk_size = particle_assets.len().div_ceil(n).max(1);
+                    let mut handles = Vec::new();
+                    for chunk in particle_assets.chunks(chunk_size) {
+                        handles.push(content_reader_layers::parallel::spawn(scope, move || {
+                            chunk
+                                .iter()
+                                .map(|(path, lower)| {
+                                    let res = path.read_uncovered(layers).map(|bytes| {
+                                        let digest: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+                                        (bytes, digest)
+                                    });
+                                    (path.clone(), lower.clone(), res)
+                                })
+                                .collect::<Vec<_>>()
+                        }));
+                    }
+                    handles
+                        .into_iter()
+                        .flat_map(content_reader_layers::parallel::join)
+                        .collect()
+                })
+            };
         let mut opened = std::collections::BTreeSet::new();
         for (path, lower, read) in read_particles {
             match read {

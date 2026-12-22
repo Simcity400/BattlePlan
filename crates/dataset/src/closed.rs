@@ -669,6 +669,20 @@ impl ClosedChunk {
                 let full_count = take_u32(bytes, pos)?;
                 let keys_raw_len = take_u32(bytes, pos)?;
                 let body_raw_len = take_u32(bytes, pos)?;
+                let kc = usize::try_from(key_count).ok()?;
+                let rc = usize::try_from(run_count).ok()?;
+                let fc = usize::try_from(full_count).ok()?;
+                let expected_keys = kc.checked_mul(8)?;
+                let expected_body = kc
+                    .checked_add(1)?
+                    .checked_mul(4)?
+                    .checked_add(rc.checked_mul(11)?)?
+                    .checked_add(fc.checked_mul(49)?)?;
+                if usize::try_from(keys_raw_len).ok()? != expected_keys
+                    || usize::try_from(body_raw_len).ok()? != expected_body
+                {
+                    return None;
+                }
                 let kz_len = usize::try_from(take_u32(bytes, pos)?).ok()?;
                 let keys_zstd = take(bytes, pos, kz_len)?.to_vec().into_boxed_slice();
                 let bz_len = usize::try_from(take_u32(bytes, pos)?).ok()?;
@@ -722,12 +736,40 @@ impl ClosedChunk {
                         return Arc::clone(&cache.entries[pos].3);
                     }
                 }
-                let keys_raw = decompress_bytes(keys_zstd, *keys_raw_len as usize).unwrap_or_default();
-                let keys = ChunkData::decode_keys(&keys_raw, *key_count as usize);
-                drop(keys_raw);
-                let body_raw = decompress_bytes(body_zstd, *body_raw_len as usize).unwrap_or_default();
-                let decoded = Arc::new(ChunkData::decode_body(keys, &body_raw, *key_count as usize, *run_count as usize, *full_count as usize));
-                drop(body_raw);
+                let kc = *key_count as usize;
+                let rc = *run_count as usize;
+                let fc = *full_count as usize;
+                let expected_keys = kc.checked_mul(8);
+                let expected_body = kc
+                    .checked_add(1)
+                    .and_then(|n| n.checked_mul(4))
+                    .and_then(|a| rc.checked_mul(11).and_then(|b| a.checked_add(b)))
+                    .and_then(|a| fc.checked_mul(49).and_then(|b| a.checked_add(b)));
+                let decoded = match (expected_keys, expected_body) {
+                    (Some(ek), Some(eb)) if ek == *keys_raw_len as usize && eb == *body_raw_len as usize => {
+                        match (decompress_bytes(keys_zstd, ek), decompress_bytes(body_zstd, eb)) {
+                            (Some(keys_raw), Some(body_raw)) if keys_raw.len() == ek && body_raw.len() == eb => {
+                                let keys = ChunkData::decode_keys(&keys_raw, kc);
+                                drop(keys_raw);
+                                let data = ChunkData::decode_body(keys, &body_raw, kc, rc, fc);
+                                drop(body_raw);
+                                Arc::new(data)
+                            }
+                            _ => Arc::new(ChunkData {
+                                keys: Box::new([]),
+                                offsets: Box::new([0]),
+                                runs: Box::new([]),
+                                full_sums: Box::new([]),
+                            }),
+                        }
+                    }
+                    _ => Arc::new(ChunkData {
+                        keys: Box::new([]),
+                        offsets: Box::new([0]),
+                        runs: Box::new([]),
+                        full_sums: Box::new([]),
+                    }),
+                };
                 let bytes = decoded.bytes();
                 let mut cache = DECOMPRESSED_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(pos) = cache.entries.iter().position(|(cid, ..)| *cid == *id) {

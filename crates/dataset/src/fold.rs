@@ -260,6 +260,8 @@ pub trait Fold: Send {
         false
     }
 
+    fn advance_constant_hours(&mut self, _hours: u32) {}
+
     fn sparse_run_tables(&self) -> &'static [TableId] {
         &[]
     }

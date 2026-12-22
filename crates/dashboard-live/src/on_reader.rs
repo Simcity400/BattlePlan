@@ -1455,7 +1455,7 @@ impl OnReader {
             }
             Some(_) => {
                 for &i in &other_indices {
-                    place(positions[i], self.alone(rows[i], hour, run, before.as_ref(), &reading, asked, deadline, gen_before));
+                    place(positions[i], self.alone(rows[i], hour, run, before.as_ref(), &reading, asked, deadline, gen_before, Some(&carry_ctx)));
                 }
             }
             None => {}
@@ -1531,8 +1531,19 @@ impl OnReader {
         Ok((views::series::state(instance.descriptor, &state), crate::live::Standing::Complete))
     }
 
-    #[expect(clippy::too_many_arguments, reason = "single-row fallback carries its planning context and cache release generation")]
-    fn alone(&self, row: (Registration, &Instance), hour: i32, run: RunId, before: Option<&At>, reading: &At, asked: &Generation, deadline: Option<Instant>, gen_before: u64) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
+    #[expect(clippy::too_many_arguments, reason = "single-row fallback carries its planning context, carry context and cache release generation")]
+    fn alone(
+        &self,
+        row: (Registration, &Instance),
+        hour: i32,
+        run: RunId,
+        before: Option<&At>,
+        reading: &At,
+        asked: &Generation,
+        deadline: Option<Instant>,
+        gen_before: u64,
+        carries: Option<&recorder_forms::run_carry::RunCarryContext<'_>>,
+    ) -> Result<(Arc<State>, crate::live::Standing), Refusal> {
         let mut pre = self.reader.batch(asked);
         let mut batch = self.reader.batch(asked);
         let asked_row = vec![Asked { registration: row.0, instance: row.1.clone(), kept: None }];
@@ -1547,7 +1558,9 @@ impl OnReader {
         let made = match seeded {
             Ok(()) => guarded(|| {
                 let mut answers = batch.run(deadline);
-                plan.assemble(&mut answers, &self.reader, asked, deadline, &self.facts, &mut work).map_err(|(refused_here, _)| refusal(refused_here))
+                plan.take(&mut answers)
+                    .and_then(|ready| ready.run_with(&self.reader, asked, deadline, &self.facts, carries, &mut work))
+                    .map_err(|(refused_here, _)| refusal(refused_here))
             }),
             Err(refused_here) => Ok(Err(refused_here)),
         };

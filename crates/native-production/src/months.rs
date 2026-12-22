@@ -768,6 +768,31 @@ impl Counting {
         changed
     }
 
+    pub fn repeat_repairs(&mut self, hours: u32) {
+        if hours == 0 || self.scope != Scope::Dockyards || self.repairs_all.is_some() || !self.repair_rates_ready {
+            return;
+        }
+        let mult = i128::from(hours);
+        let mut changed = false;
+        for &(id, rate) in &self.repair_totals {
+            if matches!((self.repairs.get(&id), rate), (Some(Err(_)), _) | (Some(Ok(_)), Some(0))) {
+                continue;
+            }
+            let prev = self.repairs.get(&id).cloned();
+            let sum = self.repairs.get_or_insert_with(id, || Ok(0));
+            if let (Ok(total), Some(rate)) = (sum.as_mut(), rate) {
+                let before = rounded(*total);
+                *total += i128::from(rate) * mult;
+                if prev.is_none() || rounded(*total) != before {
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.tally_dirty = true;
+        }
+    }
+
     pub fn hour(&mut self, at: &Hour<'_>) -> Result<(&Tally, bool), widget_data::missing::Missing> {
         self.last_hour = Some(at.hour);
         let rebuilding = std::mem::take(&mut self.rebuilding);

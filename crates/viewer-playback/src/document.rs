@@ -209,7 +209,9 @@ fn eager_deferred_load<T: Send + Sync + 'static>(
     load: impl FnOnce() -> T + Send + 'static,
 ) -> viewer_runtime::deferred::Deferred<T> {
     if eager {
+        let stop = content_reader_layers::stop::current();
         viewer_runtime::deferred::Deferred::spawn(stage, move || {
+            let _entered = stop.as_ref().map(content_reader_layers::stop::Stop::enter);
             engine_executable::executable_tables::scope(tables, || {
                 let _stage = viewer_runtime::load_record::stage(stage);
                 load()

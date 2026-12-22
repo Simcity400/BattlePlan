@@ -473,6 +473,7 @@ impl ProducedModels {
         let c_key = RowKey::new(format!("C/{}", country.key.as_str()));
         let mut c_cells = vec![country.cells[0].clone()];
         c_cells.extend(UNNAMED.into_iter().skip(1));
+        c_cells[8] = country.cells[2].clone();
         let flags = match missed {
             true => Value::partial(Fixed::from(c_flags), reason(&self.uncounted.reason().unwrap_or_else(|| crate::produced::MISSED_AT_LOAD.to_owned())), widget_data::Bound::AtLeast),
             false => Value::known(Fixed::from(c_flags)),

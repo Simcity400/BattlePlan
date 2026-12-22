@@ -27,7 +27,7 @@ pub fn set_cache_root(dir: PathBuf) {
 }
 
 const BLOB_MAGIC: &[u8; 4] = b"BPBL";
-const BLOB_VERSION: u32 = 1;
+const BLOB_VERSION: u32 = 2;
 
 fn blob_key_digest(prefix: &str, key_bytes: &[u8]) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
@@ -58,16 +58,22 @@ pub fn read_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8]) -> Option<
     }
     let raw_len = usize::try_from(u32::from_le_bytes(bytes[8..12].try_into().ok()?)).ok()?;
     let raw = recording_format::codec::zstd_decompress_exact(&bytes[12..], raw_len).ok()?;
-    if raw.len() < 32 || &raw[..32] != digest.as_slice() {
+    if raw.len() < 64 || &raw[..32] != digest.as_slice() {
         return None;
     }
-    Some(raw[32..].to_vec())
+    let payload = &raw[64..];
+    if blake3::hash(payload).as_bytes() != &raw[32..64] {
+        return None;
+    }
+    Some(payload.to_vec())
 }
 
 pub fn write_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8], payload: &[u8]) {
     let digest = blob_key_digest(prefix, key_bytes);
-    let mut raw = Vec::with_capacity(32 + payload.len());
+    let payload_hash = blake3::hash(payload);
+    let mut raw = Vec::with_capacity(64 + payload.len());
     raw.extend_from_slice(&digest);
+    raw.extend_from_slice(payload_hash.as_bytes());
     raw.extend_from_slice(payload);
     let Some(compressed) = recording_format::codec::zstd_compress_fast(&raw) else {
         return;
@@ -83,6 +89,11 @@ pub fn write_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8], payload: 
     let path = blob_path(dir, prefix, &digest);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
+        let marker = parent.join(CACHE_MARKER);
+        if !marker.exists() {
+            let _ = fs::write(&marker, b"bp-form-cache-v2");
+        }
+        touch_used(parent);
     }
     let tmp = temp_path_for(&path);
     if fs::write(&tmp, &out).is_ok() {
@@ -560,6 +571,8 @@ fn is_known_cache_file(path: &Path) -> bool {
         || (name.starts_with("header-") && name.ends_with(".bin"))
         || (name.starts_with("carry-") && name.ends_with(".bin"))
         || (name.starts_with("monthly-") && name.ends_with(".bin"))
+        || (name.starts_with("shut-") && name.ends_with(".bin"))
+        || (name.starts_with("feed-") && name.ends_with(".bin"))
         || matches!(path.extension().and_then(|e| e.to_str()), Some("form" | "rows"))
 }
 

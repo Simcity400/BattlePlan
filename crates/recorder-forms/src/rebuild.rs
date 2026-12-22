@@ -1487,7 +1487,9 @@ fn fcell_to_store<'a>(store: &mut Store, kind: Stored, cell: FCell<'a>) -> io::R
         FCell::Value(FValue::Number(num)) => {
             if matches!(kind, Stored::OptionalI32 | Stored::OptionalU32) && num == OPTIONAL_NONE {
                 Some(SValue::Missing)
-            } else if matches!(kind, Stored::OptionalI32 | Stored::OptionalU32) {
+            } else if kind == Stored::OptionalI32 {
+                Some(SValue::Number(num as i32 as i64 as u64))
+            } else if kind == Stored::OptionalU32 {
                 Some(SValue::Number(u64::from(num as u32)))
             } else if matches!(kind, Stored::Bytes | Stored::U32List | Stored::U64List | Stored::Opaque) {
                 Some(SValue::Unrecorded)
@@ -2268,7 +2270,7 @@ fn engaged_raw_tables() -> Vec<(RecordedTable, Vec<usize>, bool)> {
     let all_kinds = recording_writer::spec::store_kinds();
     engagement_fold::fold::tables()
         .into_iter()
-        .filter(|table| !matches!(table, RecordedTable::Countries | RecordedTable::Campaign | RecordedTable::NavalCombatShips))
+        .filter(|table| !matches!(table, RecordedTable::Countries | RecordedTable::Campaign))
         .map(|table| (table, (0..all_kinds[table.index()].len()).collect(), false))
         .collect()
 }

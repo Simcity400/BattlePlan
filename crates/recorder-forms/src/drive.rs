@@ -293,6 +293,12 @@ impl Folding {
         }
     }
 
+    pub(crate) fn advance_constant_hours(&mut self, hours: u32) {
+        if let Folding::Chain(fold) = self {
+            fold.advance_constant_hours(hours);
+        }
+    }
+
     pub(crate) fn export_records(&self, put: &mut dyn FnMut(u128, &[u8])) -> bool {
         match self {
             Folding::Chain(fold) => fold.export(put),

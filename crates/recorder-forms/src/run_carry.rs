@@ -585,7 +585,7 @@ pub fn carry_for(
             feed_run_sparse(reader, &parent_line, &mut driver, &mut fold, sparse_tables, parent_dir.start.first, handed, true, generation)?;
         }
         feed_hour(reader, &parent_line, &mut driver, &mut fold, handed, generation)?;
-        if matches!(&fold, Folding::Chain(f) if f.fault().is_some())
+        if matches!(&fold, Folding::Chain(f) if f.fault().is_some() || f.shown().missing.is_some())
             && let Some(last_ok) = last_complete_hour(reader, &parent_line, registration, parent_dir.start.first, handed - 1, generation)
         {
             fold = Folding::open(registration, &base_instance, facts);

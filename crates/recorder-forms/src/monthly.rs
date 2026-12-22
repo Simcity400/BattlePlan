@@ -12,7 +12,7 @@ use widget_data::model::{Reader as WireReader, Writer as WireWriter};
 use crate::back::{DirectRead, NOT_ASSEMBLED, ask_tables, refused, standing_of, took};
 use crate::drive::{Driver, Folding};
 
-const CACHE_MAGIC: &[u8; 8] = b"BPMON003";
+const CACHE_MAGIC: &[u8; 8] = b"BPMON004";
 const CHUNK_HOURS: usize = 64;
 const CHECKPOINT_STRIDE_MONTHS: i32 = 6;
 const MONTHLY_DATASETS: &[&str] = &[
@@ -298,6 +298,9 @@ fn collect_stretch_hours(
     let at_h = |h: i32| At { revision: rev, line: line.id, hour: h };
     let mut hours: Vec<i32> = Vec::new();
     hours.push(first);
+    if first < last {
+        hours.push(first + 1);
+    }
     hours.push(last);
 
     let m_first = month_index(first);
@@ -537,6 +540,7 @@ fn build_timeline(
         }
 
         let mut pos = 0usize;
+        let mut prev_h: Option<i32> = None;
         while pos < sparse_hours.len() {
             let end = (pos + CHUNK_HOURS).min(sparse_hours.len());
             let chunk = &sparse_hours[pos..end];
@@ -552,9 +556,16 @@ fn build_timeline(
                     .map(|((table, declared, _), took)| DirectRead::new(*table, declared, took))
                     .collect();
                 let direct_refs: Vec<&dyn dataset::source::DirectTable> = direct_owned.iter().map(|d| d as &dyn dataset::source::DirectTable).collect();
+                if let Some(prev) = prev_h
+                    && h > prev + 1
+                    && month_index(prev) == month_index(h)
+                {
+                    fold.advance_constant_hours((h - prev - 1) as u32);
+                }
                 let fresh = h == stretch.first;
                 let mut folds = [&mut fold];
                 driver.hour_direct_fresh(h, fresh, &direct_refs, &mut folds);
+                prev_h = Some(h);
 
                 let m = month_index(h);
                 if h == month_last_hour(m)
@@ -703,6 +714,7 @@ pub fn answer(
         if s.first <= hour && hour <= s.last && to_feed.last().copied() != Some(hour) {
             to_feed.push(hour);
         }
+        let mut prev_h: Option<i32> = None;
         for chunk in to_feed.chunks(CHUNK_HOURS) {
             let mut batch = reader.batch(generation);
             batch.follow(recording::Follow::Own);
@@ -719,9 +731,16 @@ pub fn answer(
                     .map(|((table, declared, _), took)| DirectRead::new(*table, declared, took))
                     .collect();
                 let direct_refs: Vec<&dyn dataset::source::DirectTable> = direct_owned.iter().map(|d| d as &dyn dataset::source::DirectTable).collect();
+                if let Some(prev) = prev_h
+                    && h > prev + 1
+                    && month_index(prev) == month_index(h)
+                {
+                    fold.advance_constant_hours((h - prev - 1) as u32);
+                }
                 let fresh = h == s.first;
                 let mut folds = [&mut fold];
                 driver.hour_direct_fresh(h, fresh, &direct_refs, &mut folds);
+                prev_h = Some(h);
             }
         }
     }

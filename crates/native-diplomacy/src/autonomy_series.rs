@@ -225,4 +225,8 @@ impl Stream for AutonomySeries {
     fn changed(&mut self, out: &mut dyn FnMut(u128, Option<&[u8]>)) -> bool {
         self.out.changed(handover::SERIES, out)
     }
+
+    fn next_wake(&self) -> Option<i32> {
+        self.next_end
+    }
 }

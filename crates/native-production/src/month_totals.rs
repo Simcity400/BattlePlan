@@ -389,6 +389,10 @@ impl Fold for MonthTotals {
         std::sync::Arc::new(Fold::shown(self).clone())
     }
 
+    fn advance_constant_hours(&mut self, hours: u32) {
+        self.counting.repeat_repairs(hours);
+    }
+
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {
         out(handover::key(OWN, 0), self.scalars().as_slice());
         self.start.export(START, out);
