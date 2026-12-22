@@ -68,12 +68,7 @@ pub(crate) fn leave_driver_shaders_to(child: &mut std::process::Command) {
     }
 }
 
-pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
-    let shared = replay_settings::shared_folders::Store::in_folders(&chosen).map_err(|error| error.to_string())?;
-    let (roots, set_aside) = disjoint(args, &chosen, &shared)?;
-    if args.headless {
-        crate::io::hold_instance(&chosen.config().map_err(|error| error.to_string())?)?;
-    }
+pub(crate) fn enter(chosen: platform::Folders) -> Result<&'static platform::Folders, String> {
     let entered = platform::enter(chosen).map_err(|error| error.to_string())?;
     if let Some(dir) = &test_shader_cache() {
         let shared = entered.clone().with_cache(dir);
@@ -81,11 +76,20 @@ pub(crate) fn folders(args: &Args, chosen: platform::Folders) -> Result<(Folders
     } else {
         shader_pipeline::cache::persist_in(entered);
     }
-    let data = entered.cache().map_err(|error| error.to_string())?;
-    let config = entered.config().map_err(|error| error.to_string())?;
-    let content_cache = dashboard_core::config::Config::content_cache_dir_in(entered).map_err(|error| error.to_string())?;
+    Ok(entered)
+}
+
+pub(crate) fn folders(args: &Args, chosen: &platform::Folders) -> Result<(Folders, app_state::settings::Folders), String> {
+    let shared = replay_settings::shared_folders::Store::in_folders(chosen).map_err(|error| error.to_string())?;
+    let (roots, set_aside) = disjoint(args, chosen, &shared)?;
+    let config = chosen.config().map_err(|error| error.to_string())?;
+    if args.headless {
+        crate::io::hold_instance(&config)?;
+    }
+    let data = chosen.cache().map_err(|error| error.to_string())?;
+    let content_cache = dashboard_core::config::Config::content_cache_dir_in(chosen).map_err(|error| error.to_string())?;
     let explicit_data = args::isolated_data(args.data.as_deref(), &platform::Folders::from_env());
-    let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(entered).map_err(|error| error.to_string())?;
+    let recorder_settings = replay_settings::recorder_settings::RecorderSettings::path_in(chosen).map_err(|error| error.to_string())?;
     Ok((Folders { data, content_cache, documents: crate::io::Documents::under(&config), roots, explicit_data, recorder_settings, shared }, set_aside))
 }
 
@@ -196,7 +200,7 @@ fn run(args: Args) -> Result<(), String> {
     };
     #[cfg(windows)]
     let recorder_folders = chosen.clone();
-    let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, chosen))?;
+    let (folders, set_aside) = dashboard_base::stamps::span("startup: folders", || folders(&args, enter(chosen)?))?;
     if cfg!(windows) || folders.explicit_data {
         keep_driver_shaders_in(&folders.data);
     }

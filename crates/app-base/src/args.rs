@@ -125,7 +125,7 @@ pub const EXPORT_VIDEO: &str = "export-video";
 pub const EXPORT_USAGE: &str = "battleplan render --recording FILE --target page:PAGE|widget:PAGE/N|map --hour H[.F] --out FILE.png [OPTIONS]
 battleplan export-video --recording FILE --target page:PAGE|widget:PAGE/N|map --from-hour A --to-hour B --out FILE.mp4 [OPTIONS]
 
-OPTIONS: --data DIR (the profile whose saved pages and settings are used), --size WxH (up to 3840x2160), --branch N, --join CHILD=PARENT,
+OPTIONS: --data DIR (the profile whose saved pages, settings and caches are used), --size WxH (up to 3840x2160), --branch N, --join CHILD=PARENT,
          --overwrite, --framing fit|full|viewport (for a page: the widgets that fit and read well, the default; the whole page; or the page at screen size), --date-stamp on|off, --follow-pinned, --audio,
          for the map --camera X,Z,HEIGHT, --viewport WxH (the view the crop is drawn on), --crop X,Y,W,H (fractions of that view),
          and for video --fps 24|30|60|120, --speed HOURS_PER_SECOND, --linear, --cut-seconds S, --quality standard|high|max,

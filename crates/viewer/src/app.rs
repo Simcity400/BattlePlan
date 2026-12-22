@@ -560,6 +560,7 @@ pub struct Viewer {
     scene_build: Option<residency::SceneBuild>,
     trees_work: residency::TreesWork,
     scene_parts: Option<residency::LateParts>,
+    late_works: viewer_world::late_work::LateWorks,
     scene_part_refusals: Vec<String>,
     scene_error: Option<String>,
     scene_target: Presented,
@@ -1377,6 +1378,7 @@ impl Viewer {
             scene_build: None,
             trees_work: Default::default(),
             scene_parts: None,
+            late_works: Default::default(),
             scene_part_refusals: Vec::new(),
             scene_error: None,
             scene_target: Presented::default(),
@@ -3355,6 +3357,7 @@ impl Viewer {
                     .as_ref()
                     .map_or_else(Default::default, |pool| pool.workers()),
                 camera: self.camera.or(self.options.camera),
+                late_works: self.late_works.clone(),
             }
         });
         let spawned = content_load::start(
@@ -3714,6 +3717,7 @@ impl Viewer {
                 }
                 self.close_playhead();
                 self.scene_error = None;
+                self.late_works.add(document.content.late_work());
                 drop(self.replace_document(Some(document)));
                 self.installed();
                 self.uploaded = Uploaded::default();
@@ -8572,7 +8576,7 @@ impl Viewer {
         let dropper = self.dropper.take();
         let worker_pool = self.worker_pool.take();
         let shared_pool = self.shared_pool.take();
-        let late_work = document.as_ref().map(|document| document.content.late_work());
+        let late_works = std::mem::take(&mut self.late_works);
         Box::new(move || {
             drop(scene_build);
             trees_work.shutdown();
@@ -8595,12 +8599,10 @@ impl Viewer {
             if let Some(parts) = scene_parts {
                 parts.shutdown();
             }
-            if let Some(late_work) = late_work {
-                late_work.finish_if_stopped();
-            }
             if let Some(loading) = loading {
                 loading.shutdown();
             }
+            late_works.finish();
             if let Some(dropper) = dropper {
                 dropper.flush();
             }

@@ -158,7 +158,7 @@ impl Shaders {
                 h.update_bool(decode.force_pow2_textures);
                 let key = h.finish();
                 stack
-                    .retained_product("map-shader-v1", 1, &key.0, |s| load(s, size, decode))
+                    .retained_product("map-shader-v1", 1, key.bytes(), |s| load(s, size, decode))
                     .map(|arc| Arc::clone(&*arc))
             })
         };
@@ -204,12 +204,12 @@ impl Shaders {
                     h.update_bool(decode.force_pow2_textures);
                     let key = h.finish();
                     let arrow = stack
-                        .retained_product("map-shader-v1", 1, &key.0, |s| {
+                        .retained_product("map-shader-v1", 1, key.bytes(), |s| {
                             viewer_aircraft::arrow_shader::load(s, size, decode, "map arrows")
                         })
                         .map(|arc| Arc::clone(&*arc))?;
                     let label = stack
-                        .retained_product("map-shader-label-v1", 1, &key.0, |s| {
+                        .retained_product("map-shader-label-v1", 1, key.bytes(), |s| {
                             Ok((
                                 viewer_aircraft::arrow_shader::load(s, size, decode, "order labels")?,
                                 viewer_gpu::ribbon_content::ArrowTypes::parse(
@@ -255,7 +255,7 @@ impl Shaders {
                     h.update_u32(map.height);
                     h.update_bool(decode.force_pow2_textures);
                     let key = h.finish();
-                    stack.retained_product("map-post-assets-v1", 1, &key.0, |s| {
+                    stack.retained_product("map-post-assets-v1", 1, key.bytes(), |s| {
                         PostAssets::load(s, defines_for(s), map, decode)
                     })
                 })
