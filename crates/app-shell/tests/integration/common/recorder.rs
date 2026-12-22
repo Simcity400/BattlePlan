@@ -7,7 +7,7 @@ use dashboard_base::test_fixtures::{NamedCountry, game_folder, named_frame};
 use replay_capture_spool::spool::Record;
 use replay_recording::identity::{Identity, Verification};
 use replay_data::event_feed_rows::{EventFeedCounts, EventFeedCountry, EventFeedCoverage, EventFeedEvent, EventFeedHistoryRow, EventFeedScript, EventFeedSource, EventWindows};
-use replay_data::rows::{CampaignRow, Recorded, TableId, TableRows};
+use replay_data::rows::{CampaignRow, LocalPlayerRow, Recorded, TableId, TableRows};
 use replay_frame::frame::{DecodedFrame, TableView};
 use serde_json::Value;
 
@@ -49,6 +49,7 @@ const EVENTS: &str = r#"add_namespace = zz_aces
 country_event = { id = zz_aces.1 title = zz_aces.1.t is_triggered_only = yes option = { name = zz_aces.1.a } }
 country_event = { id = zz_aces.2 title = zz_aces.2.t is_triggered_only = yes option = { name = zz_aces.2.a } }"#;
 const ACE_HOOKS: &str = "on_actions = { on_ace_promoted = { random_events = { 100 = zz_aces.1 } } }";
+const DEFINES: (&str, &str) = ("mods/zz/common/defines/00_defines.lua", r#"NDefines = { NGame = { START_DATE = "1936.1.31.1", COMBAT_LOG_MAX_MONTHS = 7 } }"#);
 const ENABLED: &str = r#"{"enabled_mods":["mod/zz.mod"],"disabled_dlcs":[]}"#;
 
 pub struct Campaign {
@@ -59,14 +60,18 @@ pub struct Campaign {
 impl Campaign {
     #[cfg(windows)]
     pub fn new(root: &Path) -> Self {
-        Self::built(root, false)
+        Self::built(root, false, true)
     }
 
     pub fn modded(root: &Path) -> Self {
-        Self::built(root, true)
+        Self::built(root, true, true)
     }
 
-    fn built(root: &Path, modded: bool) -> Self {
+    pub fn relying_on_the_installation(root: &Path) -> Self {
+        Self::built(root, true, false)
+    }
+
+    fn built(root: &Path, modded: bool, carried: bool) -> Self {
         dashboard_base::test_fixtures::game::enter();
         let game = root.join("game");
         let descriptor = format!("name=\"{MOD}\"\npath=\"{}\"\n", game.join("mods").join(MOD).display().to_string().replace('\\', "/"));
@@ -85,6 +90,9 @@ impl Campaign {
         } else {
             files.push(("localisation/english/zz_more_l_english.yml", MORE_NAMES));
         }
+        if !carried {
+            files.push(DEFINES);
+        }
         let (options, mut identity) = game_folder(&game, &files);
         identity.verification = Verification::Verified { launcher: identity.roster(), memory: identity.roster() };
         let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
@@ -96,15 +104,15 @@ impl Campaign {
         .expect("the synthetic installation's content is gathered");
         let tables = dashboard_base::test_fixtures::game::executable().executable(b"test").build();
         let source = content_reader_layers::content::facts::Source { layers: &gathered.layers, withheld: Default::default(), loaded: Default::default() };
-        let (pack, _) = content_reader_layers::content::facts::write(
-            &source,
-            &identity,
-            Ok(engine_executable::executable_tables::recorded::encode(tables)),
-            &options.options.cache_dir,
-            &|| false,
-            |layers| content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read),
-        )
-        .expect("the game facts of the synthetic installation are packed");
+        let tables = Ok(engine_executable::executable_tables::recorded::encode(tables));
+        let packed = if carried {
+            content_reader_layers::content::facts::write(&source, &identity, tables, &options.options.cache_dir, &|| false, |layers| {
+                content_reader_key_names::equipment_facts::gather(layers, content_reader_defines::defines::read)
+            })
+        } else {
+            content_reader_layers::content::facts::write_manifest_only(&source, &identity, tables, "no equipment")
+        };
+        let (pack, _) = packed.expect("the game facts of the synthetic installation are packed");
         Self { identity, pack }
     }
 
@@ -127,6 +135,30 @@ impl Campaign {
         };
         session.identity = self.identity.clone();
         replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], self.pack.clone()).expect("the recording with events is written with its game facts");
+    }
+
+    pub fn without_a_fight(&self, path: &Path, hours: Range<i32>) {
+        let quiet = |hour| {
+            let mut frame = named_frame(hour, &COUNTRIES);
+            for rows in [
+                TableRows::Campaign(vec![CampaignRow { id: CAMPAIGN.as_bytes().to_vec(), start: Default::default() }]),
+                TableRows::LocalPlayer(vec![LocalPlayerRow { country: COUNTRIES[0].id, observer_country: 0 }]),
+                TableRows::Players(Vec::new()),
+                TableRows::OrdersGroups(Vec::new()),
+                TableRows::CombatLogGroups(Vec::new()),
+                TableRows::CombatLogManpower(Vec::new()),
+            ] {
+                let table = rows.table().index();
+                frame.tables[table] = TableView::Complete(rows).into();
+            }
+            frame
+        };
+        let mut records = dashboard_base::test_fixtures::records(1, hours.map(quiet).collect());
+        let Record::SessionStart(session) = &mut records[0] else {
+            unreachable!("a capture's records start with its session")
+        };
+        session.identity = self.identity.clone();
+        replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], self.pack.clone()).expect("the recording without a fight is written with its game facts");
     }
 
     pub fn uninterrupted(&self, path: &Path, hours: Range<i32>) {

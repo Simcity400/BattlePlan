@@ -79,6 +79,34 @@ fn the_command_line_tells_an_air_ace_event_from_a_plain_one_with_nothing_cached(
 }
 
 #[test]
+fn a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-months-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game) = (root.0.join("months.battleplan"), root.0.join("game"));
+    let first = dataset::definitions::game_start_hour("1936.1.31").unwrap();
+    recorder::Campaign::relying_on_the_installation(&root.0).without_a_fight(&recording, first..first + 48);
+    let months = |data: &str| {
+        let mut read = recorder::command(&root.0);
+        read.env("BATTLEPLAN_GAME_DIR", &game).env("BATTLEPLAN_USER_DIR", game.join("user"));
+        read.args(["data", "read"]).arg(&recording).args(["land.losses-month-totals", "--hour", &(first + 47).to_string(), "--data"]).arg(root.0.join(data));
+        let reply = recorder::envelope(&read.output().expect("the program starts"));
+        assert_eq!(reply["ok"], true, "the months are read: {reply}");
+        reply["result"]["readings"][0]["rows"].clone()
+    };
+
+    let with_the_mod = months("used");
+    let (installed, removed) = (game.join("mods").join(recorder::MOD), root.0.join("removed"));
+    std::fs::rename(&installed, &removed).unwrap();
+    let without_it = months("new");
+    assert_ne!(with_the_mod, without_it, "how long the game keeps a month is the mod's to say");
+    assert_eq!(months("used"), without_it, "what was saved while the mod was there is not taken without it");
+    std::fs::rename(&removed, &installed).unwrap();
+    assert_eq!(months("used"), with_the_mod, "nor is what was saved without it, once it is back");
+}
+
+#[test]
 fn content_read_again_is_refused_only_when_its_files_changed() {
     use content_reader_layers::content::facts::{Pack, Source, write_manifest_only};
     use std::sync::Arc;
