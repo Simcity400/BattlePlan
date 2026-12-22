@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use egui::accesskit::{Node, NodeId, TreeUpdate};
+use egui::accesskit::{Node, NodeId, Tree, TreeId, TreeUpdate};
 use egui::epaint::ClippedShape;
 use egui::{ClippedPrimitive, Color32, CornerRadius, FontId, Pos2, Rect, Shape, TextFormat};
 use playback_clock::{Extent, Sample};
@@ -681,7 +681,7 @@ impl Seen {
 #[derive(Default)]
 pub struct Mirror {
     nodes: HashMap<NodeId, Node>,
-    root: Option<NodeId>,
+    top: Option<Tree>,
     focus: Option<NodeId>,
 }
 
@@ -689,8 +689,8 @@ impl Mirror {
     pub fn apply(&mut self, update: &mut TreeUpdate) {
         let mut moved = false;
         if let Some(tree) = &update.tree {
-            moved |= self.root != Some(tree.root);
-            self.root = Some(tree.root);
+            moved |= self.root() != Some(tree.root);
+            self.top = Some(tree.clone());
         }
         for (id, node) in &update.nodes {
             match self.nodes.get_mut(id) {
@@ -709,16 +709,38 @@ impl Mirror {
             self.sweep();
         }
         if !self.nodes.contains_key(&update.focus)
-            && let Some(root) = self.root
+            && let Some(root) = self.root()
         {
             update.focus = root;
         }
         self.focus = Some(update.focus);
     }
 
+    fn root(&self) -> Option<NodeId> {
+        self.top.as_ref().map(|tree| tree.root)
+    }
+
+    pub fn whole(&self) -> Option<TreeUpdate> {
+        let tree = self.top.clone()?;
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        let mut seen = HashSet::from([tree.root]);
+        let mut stack = vec![tree.root];
+        while let Some(id) = stack.pop() {
+            let mut node = self.nodes.get(&id)?.clone();
+            let children: Vec<NodeId> = node.children().iter().copied().filter(|child| self.nodes.contains_key(child) && seen.insert(*child)).collect();
+            stack.extend(&children);
+            if children != node.children() {
+                node.set_children(children);
+            }
+            nodes.push((id, node));
+        }
+        let focus = self.focus.filter(|focus| seen.contains(focus)).unwrap_or(tree.root);
+        Some(TreeUpdate { nodes, tree: Some(tree), tree_id: TreeId::ROOT, focus })
+    }
+
     fn sweep(&mut self) {
         let mut live = HashSet::with_capacity(self.nodes.len());
-        let mut stack: Vec<NodeId> = self.root.into_iter().collect();
+        let mut stack: Vec<NodeId> = self.root().into_iter().collect();
         while let Some(id) = stack.pop() {
             if live.insert(id)
                 && let Some(node) = self.nodes.get(&id)
@@ -731,7 +753,7 @@ impl Mirror {
 
     pub fn tree(&self) -> Vec<crate::chrome::A11y> {
         let mut out = Vec::new();
-        let mut stack: Vec<(NodeId, usize)> = self.root.into_iter().map(|root| (root, 0)).collect();
+        let mut stack: Vec<(NodeId, usize)> = self.root().into_iter().map(|root| (root, 0)).collect();
         while let Some((id, depth)) = stack.pop() {
             let Some(node) = self.nodes.get(&id) else { continue };
             let bounds = node.bounds().map(|b| Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32)));

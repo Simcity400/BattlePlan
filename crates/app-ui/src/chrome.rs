@@ -1178,6 +1178,10 @@ impl app_base::chrome_host::ChromeHost for Chrome {
         Chrome::tree(self)
     }
 
+    fn whole_tree(&self) -> Option<egui::accesskit::TreeUpdate> {
+        self.mirror.whole()
+    }
+
     fn causes(&self) -> &[String] {
         &self.causes
     }
