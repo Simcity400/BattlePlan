@@ -551,9 +551,9 @@ impl MatrixBuilder {
         let mut cells: Vec<MCell> = head_cells(&head).into_iter().map(MCell::Base).collect();
         cells.extend([MCell::Base(Cell::Empty), MCell::Base(Cell::Empty), MCell::Base(Cell::Empty)]);
         cells.push(MCell::Entry(Entry::Value(Value::Zero)));
-        cells.push(MCell::Entries(Arc::from([])));
-        cells.push(MCell::Facts(Arc::from([])));
-        cells.push(MCell::Parts(Arc::from([])));
+        cells.push(MCell::Entries(Arc::default()));
+        cells.push(MCell::Facts(Arc::default()));
+        cells.push(MCell::Parts(Arc::default()));
         cells.push(MCell::Base(Cell::Empty));
         let k = RowKey::from(key);
         match self.rows.push(k.clone(), cells) {

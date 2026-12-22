@@ -74,7 +74,6 @@ pub enum BuildError {
     NotAFigure { column: Arc<str>, kind: Kind },
     ZeroTail,
     TooManyColumns,
-    Refused(widget_data::model::Refusal),
 }
 
 impl fmt::Display for BuildError {
@@ -92,7 +91,6 @@ impl fmt::Display for BuildError {
             BuildError::NotAFigure { column, kind } => write!(f, "column {column:?} is declared as a figure of kind {kind:?}, which holds no figure"),
             BuildError::ZeroTail => f.write_str("a log tail must hold at least one row"),
             BuildError::TooManyColumns => f.write_str("a table holds at most 65,535 columns"),
-            BuildError::Refused(r) => write!(f, "{r}"),
         }
     }
 }
@@ -889,8 +887,7 @@ impl TableBuilder {
                 Store::Tail(l)
             }
         };
-        super::valid::validate(&spec, &store).map_err(BuildError::Invalid)?;
-        widget_data::model::Valid::new(TableModel::new(hour, spec, store)).map_err(BuildError::Refused)
+        widget_data::model::Valid::checked(TableModel::new(hour, spec, store), |model| super::valid::validate(model.spec(), model.rows()).map_err(BuildError::Invalid))
     }
 }
 
@@ -942,7 +939,7 @@ fn absent_cell(kind: Kind, v: Value) -> TableCell {
         Kind::Date => TableCell::Hour(v),
         Kind::WinRate => TableCell::WinRate(Box::new(WinRate::new(v.clone(), v))),
         Kind::Status => TableCell::Status(Box::new(Status { word: text(), mark: StatusMark::Dot, tone: Tone::Muted })),
-        Kind::Pair => TableCell::Pair(Box::new(PairCell { a: v.clone(), b: v, split: Arc::from([]) })),
+        Kind::Pair => TableCell::Pair(Box::new(PairCell { a: v.clone(), b: v, split: Arc::default() })),
         Kind::Action | Kind::Mark => TableCell::Blank,
         _ => TableCell::Figure(Box::new(Figure::of(v))),
     }

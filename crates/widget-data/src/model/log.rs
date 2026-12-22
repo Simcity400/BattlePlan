@@ -24,7 +24,7 @@ pub struct Log<C = Cell> {
 
 impl<C> Default for Log<C> {
     fn default() -> Self {
-        Self { columns: Arc::from([]), rows: VecDeque::new(), index: HashMap::new(), dropped: 0, limit: None }
+        Self { columns: Arc::default(), rows: VecDeque::new(), index: HashMap::new(), dropped: 0, limit: None }
     }
 }
 
