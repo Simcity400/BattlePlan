@@ -24,8 +24,13 @@ pub fn technologies(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeSet<S
 pub fn ideas(held: &Held<'_>, slot: u32, notes: &mut Notes) -> BTreeSet<String> {
     let active = held.noted::<tables::ActiveIdeas>("national spirits and laws", notes).iter().map(|row| (row.country, &row.token));
     let timed = held.rows::<tables::TimedIdeas>().iter().map(|row| (row.country, &row.token));
-    let hired = held.rows::<tables::HiredAdvisors>().iter().filter(|row| trained(held, row).is_none_or(|values| values.is_empty())).map(|row| (row.country, &row.idea));
+    let hired = held.rows::<tables::HiredAdvisors>().iter();
+    let hired = hired.filter(|row| trained(held, row).is_none_or(|values| values.is_empty() && !generated(&row.idea))).map(|row| (row.country, &row.idea));
     active.chain(timed).chain(hired).filter(|(country, _)| held.slot(*country) == Some(slot)).filter_map(|(_, token)| text(token)).collect()
+}
+
+fn generated(advisor: &[u8]) -> bool {
+    advisor.starts_with(b"type: ")
 }
 
 fn trained(held: &Held<'_>, hired: &HiredAdvisorRow) -> Option<BTreeMap<String, i64>> {
