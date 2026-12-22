@@ -7268,6 +7268,7 @@ name = "naval-record"
 version = "0.1.0"
 dependencies = [
  "content-reader-defines",
+ "content-reader-key-names",
  "content-reader-map",
  "content-reader-military",
  "content-reader-parser",

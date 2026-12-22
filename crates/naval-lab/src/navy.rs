@@ -1,6 +1,6 @@
 use crate::Lab;
 use crate::conditions::{Conditions, block, definitions, field, word};
-use crate::planes::{self, Ready, Task};
+use crate::planes::{self, Ready};
 use crate::wings;
 use crate::wording::{Wording, lower};
 use content_reader_layers::ResolvedLayers;
@@ -10,6 +10,7 @@ use naval_loadout::admirals::{self, Admiral};
 use naval_loadout::content::Content;
 use naval_loadout::design::{self, compose};
 use naval_loadout::history::{self, Date, Start, StartDesign, StartShip};
+use naval_loadout::planes::Task;
 use naval_setup::SCALE;
 use naval_setup::catalogue::{Navy, Role};
 use naval_setup::setup::{AirGroup, Boldness, Commander, Design, Doctrine, Group, Maker, Mission, Nation, RepairPriority, Side, TaskForce, Track};

@@ -12,6 +12,7 @@ use game_naval::air::{Wing, Wings};
 use game_naval::battle::{Force, Plan};
 use game_naval::damage::Part;
 use game_naval::encounter::{self, AirMission, Convoys, Hangar, Posture, Region, SpottingPlanes};
+use game_naval::experience::{self, Crews};
 use game_naval::factors::{Factor, Factors};
 use game_naval::operation::{self, Operation, Station, Waters};
 use game_naval::retreat::Risk;
@@ -178,10 +179,9 @@ struct Adjusted {
     attack: i64,
     defence: i64,
     night_attack: i64,
-    night_defence: i64,
 }
 
-fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) -> (Bonuses, Adjusted, Vec<(String, Factors, Adjusted)>) {
+fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) -> (Bonuses, Adjusted, Vec<(String, Factors, i64)>) {
     let mut bonuses = Bonuses::default();
     let mut adjusted = Adjusted::default();
     let mut per_unit = Vec::new();
@@ -206,18 +206,12 @@ fn commander_bonuses(content: &Content, commander: &Commander, terrain: &str) ->
         for adjuster in &held.adjusters {
             if adjuster.key.eq_ignore_ascii_case("night") {
                 adjusted.night_attack += adjuster.attack;
-                adjusted.night_defence += adjuster.defence;
             } else if adjuster.key.eq_ignore_ascii_case(terrain) {
                 adjusted.attack += adjuster.attack;
-                adjusted.defence += adjuster.defence;
             }
         }
         for unit in &held.sub_units {
-            per_unit.push((
-                unit.adjuster.key.to_ascii_lowercase(),
-                gathered(&unit.block),
-                Adjusted { attack: unit.adjuster.attack, defence: unit.adjuster.defence, ..Adjusted::default() },
-            ));
+            per_unit.push((unit.adjuster.key.to_ascii_lowercase(), gathered(&unit.block), unit.adjuster.attack));
         }
     }
     (bonuses, adjusted, per_unit)
@@ -227,28 +221,12 @@ fn terrain<'a>(content: &'a Content, name: &str) -> Option<&'a TerrainCategory> 
     content.terrain.categories.iter().find(|held| held.name.eq_ignore_ascii_case(name.as_bytes()))
 }
 
-fn experience_level(content: &Content, experience: i64) -> io::Result<(i64, i64, i64)> {
-    let levels = content.defines.fixed5_array("NMilitary", "UNIT_EXP_LEVELS")?;
-    let base = i64::from(content.defines.int32("NMilitary", "ARMY_EXP_BASE_LEVEL")?);
-    let level = levels.iter().filter(|&&needed| needed <= experience).count();
-    Ok((i64::try_from(level).unwrap_or(0), base, i64::try_from(levels.len()).unwrap_or(0)))
-}
-
-fn veterancy(content: &Content, experience: i64, role: Role) -> io::Result<Factors> {
-    let (level, base, most) = experience_level(content, experience)?;
-    let (share, names) = if level < base {
-        ((base - level) * SCALE / base.max(1), ["ship_experience_malus_min", "carrier_experience_malus_min"])
-    } else if level > base {
-        ((level - base) * SCALE / (most - base).max(1), ["ship_experience_bonus_max", "carrier_experience_bonus_max"])
-    } else {
-        return Ok(Factors::default());
-    };
-    let mut sum = Factors::default();
-    sum.add_scaled(&content.fixed(names[0]), share);
-    if role == Role::Carrier {
-        sum.add_scaled(&content.fixed(names[1]), share);
+fn crews(content: &Content) -> Crews {
+    let of = |ships, carriers| [content.fixed(ships), content.fixed(carriers)];
+    Crews {
+        raw: of("ship_experience_malus_min", "carrier_experience_malus_min"),
+        veteran: of("ship_experience_bonus_max", "carrier_experience_bonus_max"),
     }
-    Ok(sum)
 }
 
 fn parts(content: &Content, unit: &UnitType, modules: &BTreeMap<String, String>) -> Vec<(Part, Factors, Vec<(Stat, i64)>)> {
@@ -426,6 +404,7 @@ struct Scenery<'a> {
     rules: &'a Rules,
     terrain: Option<&'a TerrainCategory>,
     weather: Factors,
+    crews: Crews,
     crowding: i64,
     deck: i64,
 }
@@ -439,8 +418,13 @@ struct Sea {
 
 impl Scenery<'_> {
     fn sea(&self, kind: &UnitType) -> Sea {
-        let mut sea = Sea::default();
-        let Some(category) = self.terrain else { return sea };
+        let Some(category) = self.terrain else { return Sea::default() };
+        let all = category.common_adjuster;
+        let mut sea = Sea {
+            factors: gathered(&category.modifiers),
+            adjusted: Adjusted { attack: all.attack, defence: all.defence, ..Adjusted::default() },
+            movement: all.movement,
+        };
         for ((name, block), adjuster) in category.classes.iter().zip(&category.class_adjusters) {
             let name = String::from_utf8_lossy(name).to_ascii_lowercase();
             if name == kind.key || kind.categories.contains(&name) {
@@ -454,25 +438,35 @@ impl Scenery<'_> {
     }
 }
 
+fn kind(group: &AirGroup, at: u32, content: &Content) -> u32 {
+    let database = &content.equipment;
+    let plane = group.equipment.as_deref().and_then(|name| database.named(name));
+    let family = plane.and_then(|plane| plane.archetype.or_else(|| database.equipment.iter().position(|held| held.name == plane.name)));
+    family.and_then(|family| u32::try_from(family).ok()).unwrap_or(u32::MAX - at)
+}
+
 fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option<usize>, stance: usize, scenery: &Scenery<'_>, country: &Factors) -> Wing {
     let percent = |value: i64, factor: Factor| (country[factor] + SCALE).wrapping_mul(value) / SCALE;
     let strike = |value: i64, factor: Factor, aboard: Factor| {
-        let flown = percent(value, factor) / 10;
+        let flown = percent(value, factor);
         if carrier.is_some() { percent(flown, aboard) } else { flown }
     };
     Wing {
         name: group.name.clone(),
         design: at,
         country: nation,
+        kind: kind(group, at, scenery.content),
         planes,
         carrier,
         fighter: group.fighter,
         crowding: SCALE,
         weather: scenery.weather[Factor::CarrierTraffic],
         night: scenery.content.fixed("night")[Factor::CarrierTraffic] + country[Factor::CarrierNightTraffic],
-        strike_attack: strike(group.strike_attack, Factor::NavalStrikeAttack, Factor::CarrierAirAttack),
-        strike_targeting: strike(group.strike_targeting, Factor::NavalStrikeTargeting, Factor::CarrierAirTargeting),
-        strike_agility: strike(group.agility, Factor::NavalStrikeAgility, Factor::CarrierAirAgility),
+        strike_weather: scenery.weather[Factor::NavalStrike],
+        strike_night: scenery.content.fixed("night")[Factor::NavalStrike],
+        strike_attack: strike(group.strike_attack / 10, Factor::NavalStrikeAttack, Factor::CarrierAirAttack),
+        strike_targeting: strike(group.strike_targeting / 10, Factor::NavalStrikeTargeting, Factor::CarrierAirTargeting),
+        strike_agility: strike(group.agility.wrapping_mul(scenery.rules.strike_agility) / SCALE, Factor::NavalStrikeAgility, Factor::CarrierAirAgility),
         air_attack: group.air_attack,
         air_defence: group.air_defence,
         agility: group.agility,
@@ -557,7 +551,7 @@ struct Command<'a> {
     leader: &'a Bonuses,
     leading: Factors,
     adjusted: Adjusted,
-    units: &'a [(String, Factors, Adjusted)],
+    units: &'a [(String, Factors, i64)],
     mines: i64,
 }
 
@@ -591,16 +585,15 @@ impl Command<'_> {
         let mut adjusted = self.adjusted;
         adjusted.attack += sea.adjusted.attack;
         adjusted.defence += sea.adjusted.defence;
-        for (name, block, extra) in self.units {
+        for (name, block, attack) in self.units {
             if *name == kind.key || kind.categories.contains(name) {
                 factors.add(block);
-                adjusted.attack += extra.attack;
-                adjusted.defence += extra.defence;
+                adjusted.attack += attack;
             }
         }
         let setup = scenery.setup;
         for (origin, key, block) in [
-            (Origin::Experience, "experience", veterancy(content, group.experience, kind.role)?),
+            (Origin::Experience, "experience", experience::bonus(scenery.rules, &scenery.crews, experience::level(scenery.rules, group.experience), kind.role)),
             (Origin::Weather, setup.conditions.weather.modifier().unwrap_or("weather"), weather),
             (Origin::Terrain, setup.conditions.terrain.as_str(), sea.factors),
             (Origin::Mines, "naval_mines_effect", mines),
@@ -645,7 +638,6 @@ impl Command<'_> {
                     attack_bonus: crewed.adjusted.attack,
                     defence_bonus: crewed.adjusted.defence,
                     night_attack_bonus: crewed.adjusted.night_attack,
-                    night_defence_bonus: crewed.adjusted.night_defence,
                     speed_bonus: crewed.speed_bonus,
                     fuel: task_force.fuel,
                     strength_ratio: group.strength,
@@ -659,6 +651,7 @@ impl Command<'_> {
                     offensive: offensive(content, design),
                     risk: risk(task_force.risk),
                     convoy_raider: task_force.mission == Mission::ConvoyRaiding,
+                    stance: usize::from(task_force.stance),
                 }
             })
             .collect()
@@ -815,6 +808,9 @@ fn convoys(
     let composed = bonuses.of_design(content, &design).and_then(|bonuses| compose(content, &design, &bonuses)).map_err(io::Error::other)?;
     let stats = variant_stats(&composed.stats, scenery.rules.minimum_speed).map_err(io::Error::other)?;
     let first = force.ships.len();
+    let mut factors = force.country;
+    factors.add(&force.setting);
+    factors.add(&force.leader);
     for number in 0..held.convoys {
         force.ships.push(Ship {
             name: format!("Convoy {}", number + 1),
@@ -823,11 +819,10 @@ fn convoys(
             role: Role::Convoy,
             pride: false,
             stats,
-            factors: force.country,
+            factors,
             attack_bonus: 0,
             defence_bonus: 0,
             night_attack_bonus: 0,
-            night_defence_bonus: 0,
             speed_bonus: 0,
             fuel: SCALE,
             strength_ratio: SCALE,
@@ -841,6 +836,7 @@ fn convoys(
             offensive: offensive(content, &design),
             risk: Risk::Low,
             convoy_raider: false,
+            stance: 0,
         });
         berths.push(None);
     }
@@ -869,6 +865,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
         rules: &rules,
         terrain: terrain(content, &conditions.terrain),
         weather,
+        crews: crews(content),
         crowding: content.defines.fixed5("NAir", "CAPACITY_PENALTY")?,
         deck: rules.deck_planes,
     };
@@ -895,6 +892,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
         night: content.fixed("night"),
         screening_bonus: content.fixed("screening_bonus"),
         rear_screening_bonus: content.fixed("capital_screening_bonus"),
+        crews: scenery.crews,
     };
     Ok(Assembled {
         operation: Operation {

@@ -1,12 +1,14 @@
 use crate::fleets::{force_name, mission};
 use crate::hour::{Held, recorded, text};
-use crate::{Notes, country, wings};
+use crate::{Notes, Source, country, wings};
+use content_reader_defines::defines;
 use naval_setup::SCALE;
-use naval_setup::setup::{Boldness, Design, Group, Nation, RepairPriority, TaskForce};
+use naval_setup::setup::{Boldness, Design, Group, Nation, RepairPriority, TRAINED, TaskForce};
+use recorded_content::RecordedStack;
 use replay_data::rows::{ShipRow, tables};
 use replay_derive::naval_mission_derive::fuel_fraction;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const BALANCED: u8 = 2;
 
@@ -87,14 +89,21 @@ fn stance(held: &Held<'_>, ships: &[&Afloat], notes: &mut Notes) -> u8 {
     })
 }
 
-fn groups(ships: &[&Afloat], designs: &BTreeMap<u64, usize>, notes: &mut Notes) -> Vec<Group> {
+fn most_experience(source: &Source<'_>) -> Option<i64> {
+    let stack = RecordedStack::of(&source.facts.definitions)?;
+    let read = || defines::read(&stack.content.layers)?.fixed5("NNavy", "NAVY_MAX_XP");
+    engine_executable::executable_tables::scope(stack.tables, read).ok().filter(|&most| most > 0)
+}
+
+fn groups(ships: &[&Afloat], designs: &BTreeMap<u64, usize>, most: Option<i64>, notes: &mut Notes) -> Vec<Group> {
     let mut groups: BTreeMap<_, Vec<Option<String>>> = BTreeMap::new();
     for ship in ships {
         let Some(&design) = designs.get(&ship.variant) else { continue };
         if ship.name.is_none() {
             notes.add("The recording does not hold some ships' own names, so they are numbered by design.");
         }
-        let key = (design, Reverse((ship.pride, ship.strength, ship.organisation, ship.experience)));
+        let experience = most.map_or(TRAINED, |most| share(ship.experience, most));
+        let key = (design, Reverse((ship.pride, ship.strength, ship.organisation, experience)));
         groups.entry(key).or_default().push(ship.name.clone());
     }
     let made = groups.into_iter().map(|((design, Reverse((pride, strength, organisation, experience))), names)| {
@@ -106,7 +115,7 @@ fn groups(ships: &[&Afloat], designs: &BTreeMap<u64, usize>, notes: &mut Notes) 
     made.collect()
 }
 
-fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], designs: &BTreeMap<u64, usize>, notes: &mut Notes) -> TaskForce {
+fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], designs: &BTreeMap<u64, usize>, most: Option<i64>, notes: &mut Notes) -> TaskForce {
     let row = held.row::<tables::TaskForces>(u128::from(id));
     let orders = held.row::<tables::TaskForceCounterInputs>(u128::from(id));
     let sailing = held.row::<tables::NavalMissionTaskForces>(u128::from(id));
@@ -138,18 +147,22 @@ fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], designs: &BTreeMap<u64, us
         arrives: ships.first().map_or(0, |ship| ship.arrives),
         repair: repairs.unwrap_or_default(),
         efficiency: SCALE,
-        ships: groups(ships, designs, notes),
+        ships: groups(ships, designs, most, notes),
         name,
     }
 }
 
-pub fn nations(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Notes) -> Vec<Nation> {
+pub fn nations(held: &Held<'_>, ships: &[Afloat], convoys: &BTreeSet<u32>, landed: &[u64], notes: &mut Notes) -> Vec<Nation> {
     let flown = wings::flown(held, ships, landed, notes);
     let mut slots: Vec<u32> = Vec::new();
-    for slot in ships.iter().map(|ship| ship.slot).chain(flown.keys().copied()) {
+    for slot in ships.iter().map(|ship| ship.slot).chain(convoys.iter().copied()).chain(flown.keys().copied()) {
         if !slots.contains(&slot) {
             slots.push(slot);
         }
+    }
+    let most = most_experience(&held.source);
+    if most.is_none() && !ships.is_empty() {
+        notes.add("The recording does not hold how experienced a crew can become, so its ships are set to trained.");
     }
     let mut nations = Vec::with_capacity(slots.len());
     for slot in slots {
@@ -182,7 +195,7 @@ pub fn nations(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut No
                 None => forces.push((key, vec![ship])),
             }
         }
-        made.forces = forces.iter().map(|((id, _), ships)| force(held, *id, ships, &known, notes)).collect();
+        made.forces = forces.iter().map(|((id, _), ships)| force(held, *id, ships, &known, most, notes)).collect();
         nations.push(made);
     }
     nations
