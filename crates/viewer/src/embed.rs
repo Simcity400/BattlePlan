@@ -10,6 +10,7 @@ use std::{
 };
 
 pub use viewer_playback::{on_reader, reader_frames};
+pub use viewer_world::late_work::{hold as hold_late_parts, seen as late_parts_seen};
 
 pub const BATTLE_WAITS: &str = "The battle window waits for the campaign’s map to finish loading.";
 
@@ -518,6 +519,10 @@ impl Map {
         self.0.as_ref().is_some_and(|held| held.viewer.map_keys.holds())
     }
 
+    pub fn typing(&self) -> bool {
+        self.0.as_ref().is_some_and(|held| held.viewer.typing())
+    }
+
     pub fn holds_playback_keys(&self) -> bool {
         self.0.as_ref().is_some_and(|held| held.viewer.holds_playback_keys())
     }
@@ -534,6 +539,10 @@ impl Map {
         held.viewer.set_embedded_graphics(settings);
         held.ctx.request_repaint();
         held.loaded != Loaded::of(Some(settings))
+    }
+
+    pub fn take_engaged(&mut self, on: Arc<on_reader::OnReader>) {
+        self.held().viewer.take_engaged(on);
     }
 
     pub fn muted(&mut self, muted: bool) {
@@ -625,6 +634,10 @@ impl Map {
 
     pub fn mode_shown(&self) -> Option<String> {
         self.0.as_ref()?.viewer.mode_shown()
+    }
+
+    pub fn land_battles(&self) -> Option<viewer_playback::side::LandBattles> {
+        self.0.as_ref()?.viewer.land_battles()
     }
 
     pub fn has_province(&self, id: u32) -> bool {

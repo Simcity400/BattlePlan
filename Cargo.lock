@@ -535,6 +535,7 @@ dependencies = [
  "video-export",
  "video-plan",
  "viewer",
+ "viewer-combat",
  "viewer-runtime",
  "viewer-window-host",
  "views",
@@ -567,6 +568,7 @@ dependencies = [
  "content-reader-defines",
  "content-reader-key-names",
  "content-reader-layers",
+ "content-reader-localisation",
  "dashboard-base",
  "dashboard-core",
  "dashboard-engine",
@@ -642,6 +644,7 @@ name = "app-ui"
 version = "0.1.0"
 dependencies = [
  "aircraft-catalogue",
+ "app-agent",
  "app-base",
  "app-state",
  "catalogue",

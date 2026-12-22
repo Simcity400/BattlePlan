@@ -67,6 +67,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 entry.cancel.store(true, std::sync::atomic::Ordering::Release);
             }
             shell.cancel_analytics_refresh(role);
+            shell.content_changed.remove(&role);
             shell.prewarmed.remove(&role);
             shell.dashboard.diagnostics.remove(&role);
             if let Some(reader) = shell.readers.remove(&role) {
@@ -80,11 +81,22 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             if shell.dashboard.shown().is_some_and(|key| key.role == Some(role) && key.recording == recording) {
                 shell.dashboard.clear(&mut shell.renderer);
             }
-            content_reader_layers::release_playback_caches();
-            shader_pipeline::artwork::release_caches();
-            recording::broadcast_workers(engine_heap::return_freed);
-            dashboard_engine::broadcast_workers(engine_heap::return_freed);
-            engine_heap::purge_all();
+            let releases = Arc::clone(&shell.campaign_releases);
+            if releases.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
+                shell.pool.run_apart("campaign released", move || {
+                    loop {
+                        let asked = releases.load(std::sync::atomic::Ordering::Acquire);
+                        content_reader_layers::release_playback_caches();
+                        shader_pipeline::artwork::release_caches();
+                        recording::broadcast_workers(engine_heap::return_freed);
+                        dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                        engine_heap::purge_all();
+                        if releases.compare_exchange(asked, 0, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Relaxed).is_ok() {
+                            return None;
+                        }
+                    }
+                });
+            }
         }
         AppEffect::Campaign(role, CampaignEffect::Check { token, revision, paths }) => {
             shell.pool.run(move || {
@@ -176,21 +188,21 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::Files(FilesEffect::Import { token, from }) => {
             let source = from.clone();
-            shell.file_job(token, from, "import", Box::new(move |_, _| match crate::theme_file::read(&source) {
+            shell.file_job(token, from, ("import", false), Box::new(move |_, _| match crate::theme_file::read(&source) {
                 Ok(theme) => (FilesEvent::Imported { token, theme }, None),
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
         }
         AppEffect::Files(FilesEffect::Export { token, theme, to }) => {
             let destination = to.clone();
-            shell.file_job(token, to, "export", Box::new(move |published, stopped| match crate::theme_file::write(published, &destination, &theme, stopped) {
+            shell.file_job(token, to, ("export", true), Box::new(move |published, stopped| match crate::theme_file::write(published, &destination, &theme, stopped) {
                 Ok(warning) => (FilesEvent::Exported { token }, warning),
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
         }
         AppEffect::Files(FilesEffect::Store { token, from }) => {
             let (data, source, largest) = (shell.folders.data.clone(), from.clone(), shell.largest_image());
-            shell.file_job(token, from, "store", Box::new(move |published, stopped| match crate::theme_file::store_image(published, &data, &source, stopped, largest) {
+            shell.file_job(token, from, ("store", true), Box::new(move |published, stopped| match crate::theme_file::store_image(published, &data, &source, stopped, largest) {
                 Ok((image, warning)) => (FilesEvent::Stored { token, image }, warning),
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
@@ -198,38 +210,20 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         AppEffect::Library(LibraryEffect::List { token, folder }) => shell.lists_run(token, folder),
         AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
             let settings = shell.folders.recorder_settings.clone();
-            shell.pool.run(move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
+            shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
         }
-        AppEffect::Layouts(SaveEffect::Write { token, document }) => shell.write(Doc::Layouts, token, *document),
+        AppEffect::Layouts(SaveEffect::Write { token, document }) => shell.write(Doc::Layouts, token, *document, None),
         AppEffect::Settings(SaveEffect::Write { token, document }) => {
-            shell.share_folders(&document.0.folders);
+            let share = shell.folders_to_share(&document.0.folders);
             let effective = shell.app.folders();
             let next_dirs = (
                 effective.game.unwrap_or_default(),
                 effective.user.unwrap_or_default(),
             );
             if content_reader_layers::install_dirs() != next_dirs {
-                content_reader_layers::set_install_dirs(next_dirs.0, next_dirs.1);
-                content_reader_layers::release_playback_caches();
-                for reader in shell.readers.values() {
-                    reader.reload_content();
-                }
-                shell.readers_rev = shell.readers_rev.wrapping_add(1);
-                shell.countries.clear();
-                shell.countries_failed.clear();
-                shell.countries_asked.clear();
-                shell.picker_countries = None;
-                shell.groups.clear();
-                shell.groups_asked.clear();
-                shell.presets_loaded = None;
-                shell.presets_asked = None;
-                shell.dashboard.forget();
-                shell.details.forget();
-                shell.battles.forget();
-                shell.art.retry();
-                shell.redraw = true;
+                shell.change_content(next_dirs);
             }
-            shell.write(Doc::Settings, token, *document);
+            shell.write(Doc::Settings, token, *document, share);
         }
         AppEffect::RetryArt => {
             shell.art.retry();
@@ -238,9 +232,9 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::CheckFolders { token, folders } => {
             let (roots, protection) = (shell.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, shell.app.session()));
-            shell.pool.run(move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
+            shell.saves.run_named("chosen folder".to_owned(), move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
         }
-        AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document),
+        AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document, None),
         AppEffect::Export(effect) => shell.export_effect(effect, queue),
         AppEffect::Update(effect) => shell.updates.handle(effect, shell.app.settings()),
         AppEffect::Input(InputEffect::Deliver { to, .. }) => {

@@ -1619,12 +1619,11 @@ impl Decoded {
         if let Ok(layers) = from.layers() {
             let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
             hasher.update_str("gui_icon_sprite/v1");
-            hasher.update_fixed(&layers.recorded_cache_digest());
+            hasher.update_recorded(&layers);
             hasher.update_str(window);
             hasher.update_str(icon);
             let key = hasher.finish();
-            let entry_name = format!("icon_{:016x}", u64::from_le_bytes(key.0[..8].try_into().unwrap_or([0; 8])));
-            let loaded_res: std::io::Result<Result<Option<String>, String>> = layers.cached_serde_lazy("gui", &entry_name, 1, key, |_| {
+            let loaded_res: std::io::Result<Result<Option<String>, String>> = layers.cached_serde_lazy("gui", "window_icon", 1, key, |_| {
                 let mut warnings = Vec::new();
                 let res = self
                     .gui_window(from, window)
@@ -2523,15 +2522,32 @@ mod source {
             self.content.release_caches();
         }
 
+        fn lacking(&self) -> Option<[u8; 32]> {
+            self.content.lacking()
+        }
+
+        fn is_unsound(&self) -> bool {
+            self.content.is_unsound()
+        }
+
+        fn hold(&self) {
+            self.content.hold();
+        }
+
+        fn watch(&self) {
+            self.content.watch();
+        }
+
+        fn is_as_read(&self) -> bool {
+            self.content.is_as_read()
+        }
+
         fn digest(&self, hash: &mut Hasher) {
             let language = self.content.language();
-            hash.update(b"recording-facts/definitions/v2");
+            hash.update(b"recording-facts/definitions/v3");
             hash.update(&(language.len() as u64).to_le_bytes());
             hash.update(language.as_bytes());
-            self.content.each_unread(|why| {
-                hash.update(&(why.len() as u64).to_le_bytes());
-                hash.update(why.as_bytes());
-            });
+            self.content.digest(hash);
         }
     }
 }

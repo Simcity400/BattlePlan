@@ -1,10 +1,11 @@
 use std::{
+    collections::HashSet,
     fs, io,
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     time::Duration,
@@ -14,14 +15,32 @@ use serde::{Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"BPCACHE\x01";
 const HEADER_LEN: usize = 8 + 4 + 32 + 32;
-const CACHE_ROOT: &str = "map-cache";
+pub(crate) const CACHE_ROOT: &str = "map-cache";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static CLEARED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+static ENDED: OnceLock<fn(u32) -> bool> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Digest(pub [u8; 32]);
+pub struct Digest {
+    pub(crate) bytes: [u8; 32],
+    pub(crate) of_recording: bool,
+}
 
-pub struct KeyHasher(blake3::Hasher);
+impl Digest {
+    pub fn of(bytes: [u8; 32]) -> Self {
+        Self { bytes, of_recording: false }
+    }
+
+    pub fn bytes(&self) -> &[u8; 32] {
+        &self.bytes
+    }
+}
+
+pub struct KeyHasher {
+    hash: blake3::Hasher,
+    of_recording: bool,
+}
 
 impl Default for KeyHasher {
     fn default() -> Self {
@@ -31,11 +50,11 @@ impl Default for KeyHasher {
 
 impl KeyHasher {
     pub fn new() -> Self {
-        Self(blake3::Hasher::new())
+        Self { hash: blake3::Hasher::new(), of_recording: false }
     }
 
     pub fn update_u8(&mut self, value: u8) {
-        self.0.update(&[value]);
+        self.hash.update(&[value]);
     }
 
     pub fn update_bool(&mut self, value: bool) {
@@ -43,29 +62,35 @@ impl KeyHasher {
     }
 
     pub fn update_u32(&mut self, value: u32) {
-        self.0.update(&value.to_le_bytes());
+        self.hash.update(&value.to_le_bytes());
     }
 
 
     pub fn update_u64(&mut self, value: u64) {
-        self.0.update(&value.to_le_bytes());
+        self.hash.update(&value.to_le_bytes());
     }
 
     pub fn update_fixed(&mut self, bytes: &[u8]) {
-        self.0.update(bytes);
+        self.hash.update(bytes);
     }
 
     pub fn update_bytes(&mut self, bytes: &[u8]) {
         self.update_u64(bytes.len() as u64);
-        self.0.update(bytes);
+        self.hash.update(bytes);
     }
 
     pub fn update_str(&mut self, value: &str) {
         self.update_bytes(value.as_bytes());
     }
 
+    pub fn update_recorded(&mut self, layers: &crate::content::ResolvedLayers) {
+        let recorded = layers.recorded_cache_digest();
+        self.of_recording = recorded != layers.context_digest();
+        self.update_fixed(&recorded);
+    }
+
     pub fn finish(self) -> Digest {
-        Digest(*self.0.finalize().as_bytes())
+        Digest { bytes: *self.hash.finalize().as_bytes(), of_recording: self.of_recording }
     }
 }
 
@@ -80,7 +105,7 @@ fn frame_header(version: u32, key: Digest, payload: &[u8]) -> [u8; HEADER_LEN] {
     let mut header = [0; HEADER_LEN];
     header[..8].copy_from_slice(&MAGIC);
     header[8..12].copy_from_slice(&version.to_le_bytes());
-    header[12..44].copy_from_slice(&key.0);
+    header[12..44].copy_from_slice(&key.bytes);
     header[44..].copy_from_slice(blake3::hash(payload).as_bytes());
     header
 }
@@ -94,7 +119,7 @@ pub fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
         return None;
     }
     let stored_version = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
-    if stored_version != version || bytes[12..44] != key.0 {
+    if stored_version != version || bytes[12..44] != key.bytes {
         return None;
     }
     let payload = &bytes[HEADER_LEN..];
@@ -106,20 +131,25 @@ pub fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[u8]> {
 
 const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct Witnesses(pub(crate) Vec<Witness>);
+#[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct Witnesses {
+    pub(crate) reads: Vec<Witness>,
+    #[serde(skip)]
+    pub(crate) standing: Standing,
+}
 
 impl Witnesses {
     pub fn split_by_lower_path(self) -> std::collections::HashMap<Vec<u8>, Self> {
         let mut by_path: std::collections::HashMap<Vec<u8>, Vec<Witness>> =
-            std::collections::HashMap::with_capacity(self.0.len());
-        for w in self.0 {
+            std::collections::HashMap::with_capacity(self.reads.len());
+        for w in self.reads {
             let key = w.path.to_ascii_lowercase();
             by_path.entry(key).or_default().push(w);
         }
         by_path
             .into_iter()
-            .map(|(k, v)| (k, Self(v)))
+            .map(|(path, reads)| (path, Self { reads, standing: self.standing.clone() }))
             .collect()
     }
 }
@@ -150,16 +180,8 @@ fn encode_witnessed_frame(version: u32, key: Digest, witnesses: &Witnesses, payl
 }
 
 pub fn write_witnessed(path: PathBuf, version: u32, key: Digest, witnesses: &Witnesses, payload: &[u8]) {
-    if crate::stop::requested() {
-        return;
-    }
-    send_write_job(WriteJob::Witnessed {
-        path,
-        version,
-        key,
-        witnesses: witnesses.clone(),
-        payload: payload.to_vec(),
-    });
+    let payload = payload.to_vec();
+    write_witnessed_lazy(path, version, key, witnesses.clone(), move || Some(payload));
 }
 
 pub fn write_witnessed_lazy(
@@ -169,16 +191,7 @@ pub fn write_witnessed_lazy(
     witnesses: Witnesses,
     encode: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
 ) {
-    if crate::stop::requested() {
-        return;
-    }
-    send_write_job(WriteJob::WitnessedLazy {
-        path,
-        version,
-        key,
-        witnesses,
-        encode: Box::new(encode),
-    });
+    save(path, witnesses.standing.clone(), move || Some((Vec::new(), encode_witnessed_frame(version, key, &witnesses, &encode()?)?)));
 }
 
 pub(crate) fn read_witnessed(
@@ -211,7 +224,7 @@ pub fn read_verified(path: &Path, version: u32, key: Digest) -> Option<Vec<u8>> 
 }
 
 pub fn write_verified(path: &Path, version: u32, key: Digest, payload: &[u8]) -> io::Result<()> {
-    write_atomic(path, &frame_header(version, key, payload), payload)
+    write_atomic_with(path, None, |file| file.write_all(&frame_header(version, key, payload)).and_then(|()| file.write_all(payload)))
 }
 
 pub fn read_verified_with<T>(
@@ -232,10 +245,10 @@ pub fn write_verified_file(path: &Path, version: u32, key: Digest, payload: &Pat
     let mut header = [0; HEADER_LEN];
     header[..8].copy_from_slice(&MAGIC);
     header[8..12].copy_from_slice(&version.to_le_bytes());
-    header[12..44].copy_from_slice(&key.0);
+    header[12..44].copy_from_slice(&key.bytes);
     header[44..].copy_from_slice(hasher.finalize().as_bytes());
     source.seek(io::SeekFrom::Start(0))?;
-    write_atomic_with(path, |file| {
+    write_atomic_with(path, None, |file| {
         file.write_all(&header)?;
         io::copy(&mut source, file).map(drop)
     })
@@ -247,7 +260,7 @@ pub fn copy_verified(path: &Path, version: u32, key: Digest, out: &mut dyn Write
     if file.read_exact(&mut header).is_err()
         || header[0..8] != MAGIC
         || header[8..12] != version.to_le_bytes()
-        || header[12..44] != key.0
+        || header[12..44] != key.bytes
     {
         return Ok(None);
     }
@@ -266,15 +279,29 @@ pub fn copy_verified(path: &Path, version: u32, key: Digest, out: &mut dyn Write
     Ok((hasher.finalize().as_bytes() == &header[44..]).then_some(copied))
 }
 
-fn write_atomic(path: &Path, header: &[u8], bytes: &[u8]) -> io::Result<()> {
-    write_atomic_with(path, |file| file.write_all(header).and_then(|()| file.write_all(bytes)))
+pub fn clear_after_ended_programs(ended: fn(u32) -> bool) {
+    let _ = ENDED.set(ended);
 }
 
-fn write_atomic_with(path: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
+fn clear_left_behind(folder: &Path) {
+    let Some(ended) = ENDED.get() else { return };
+    if !CLEARED.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_owned()) {
+        return;
+    }
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let program = entry.file_name().to_str().and_then(|name| name.strip_prefix(".tmp.")?.split('.').next()?.parse().ok());
+        if program.is_some_and(ended) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
     fs::create_dir_all(parent)?;
+    clear_left_behind(parent);
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".tmp.{}.{seq}", std::process::id()));
     let mut file = fs::File::create(&tmp)?;
@@ -284,26 +311,112 @@ fn write_atomic_with(path: &Path, fill: impl FnOnce(&mut fs::File) -> io::Result
         let _ = fs::remove_file(&tmp);
         return Err(error);
     }
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(first_err) => {
-            let _ = fs::remove_file(path);
-            match fs::rename(&tmp, path) {
-                Ok(()) => Ok(()),
-                Err(_) => {
-                    let _ = fs::remove_file(&tmp);
-                    Err(first_err)
-                }
+    match load {
+        Some(load) => load.place(tmp, path),
+        None => publish(&tmp, path),
+    }
+}
+
+fn publish(tmp: &Path, path: &Path) -> io::Result<()> {
+    fs::rename(tmp, path).inspect_err(|_| {
+        let _ = fs::remove_file(tmp);
+    })
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Standing {
+    pub(crate) changes: Vec<Arc<OnceLock<String>>>,
+    pub(crate) stale: Arc<AtomicBool>,
+    pub(crate) load: Option<Arc<Staged>>,
+}
+
+impl Standing {
+    fn is_over(&self) -> bool {
+        self.stale.load(Ordering::Acquire) || self.changes.iter().any(|change| change.get().is_some())
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Staged {
+    kept: AtomicBool,
+    stage: Mutex<Stage>,
+}
+
+#[derive(Debug)]
+enum Stage {
+    Loading(Vec<(PathBuf, PathBuf)>),
+    Stood,
+    Refused,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self::Loading(Vec::new())
+    }
+}
+
+impl Staged {
+    fn stage(&self) -> std::sync::MutexGuard<'_, Stage> {
+        self.stage.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn is_refused(&self) -> bool {
+        matches!(*self.stage(), Stage::Refused)
+    }
+
+    fn place(&self, tmp: PathBuf, path: &Path) -> io::Result<()> {
+        match &mut *self.stage() {
+            Stage::Loading(held) => {
+                held.push((tmp, path.to_owned()));
+                Ok(())
             }
+            Stage::Stood => publish(&tmp, path),
+            Stage::Refused => fs::remove_file(&tmp),
+        }
+    }
+
+    fn end(&self, stage: Stage) -> Vec<(PathBuf, PathBuf)> {
+        match std::mem::replace(&mut *self.stage(), stage) {
+            Stage::Loading(held) => held,
+            Stage::Stood | Stage::Refused => Vec::new(),
+        }
+    }
+
+    pub(crate) fn keep(self: &Arc<Self>) {
+        self.kept.store(true, Ordering::Release);
+        let staged = Arc::clone(self);
+        run_on_writer(move || {
+            for (tmp, path) in staged.end(Stage::Stood) {
+                let _ = publish(&tmp, &path);
+            }
+        });
+    }
+
+    pub(crate) fn close(&self) {
+        if self.kept.load(Ordering::Acquire) {
+            return;
+        }
+        let refused = self.end(Stage::Refused);
+        if !refused.is_empty() {
+            run_on_writer(move || {
+                for (tmp, _) in refused {
+                    let _ = fs::remove_file(tmp);
+                }
+            });
         }
     }
 }
 
 enum WriteJob {
-    Write { path: PathBuf, header: Option<[u8; HEADER_LEN]>, payload: Vec<u8> },
-    Witnessed { path: PathBuf, version: u32, key: Digest, witnesses: Witnesses, payload: Vec<u8> },
-    WitnessedLazy { path: PathBuf, version: u32, key: Digest, witnesses: Witnesses, encode: Box<dyn FnOnce() -> Option<Vec<u8>> + Send> },
+    Save { path: PathBuf, load: Option<Arc<Staged>>, framed: Box<dyn FnOnce() -> Option<Framed> + Send> },
+    Run(Box<dyn FnOnce() + Send>),
     Flush(mpsc::SyncSender<()>),
+}
+
+type Framed = (Vec<u8>, Vec<u8>);
+
+fn run_on_writer(work: impl FnOnce() + Send + 'static) {
+    send_write_job(WriteJob::Run(Box::new(work)));
 }
 
 fn writer_slot() -> &'static Mutex<Option<mpsc::Sender<WriteJob>>> {
@@ -313,21 +426,14 @@ fn writer_slot() -> &'static Mutex<Option<mpsc::Sender<WriteJob>>> {
 
 fn handle_write_job(job: WriteJob) {
     match job {
-        WriteJob::Write { path, header, payload } => {
-            let _ = write_atomic(&path, header.as_ref().map_or(&[], |bytes| bytes.as_slice()), &payload);
-        }
-        WriteJob::Witnessed { path, version, key, witnesses, payload } => {
-            if let Some(frame) = encode_witnessed_frame(version, key, &witnesses, &payload) {
-                let _ = write_atomic(&path, &[], &frame);
-            }
-        }
-        WriteJob::WitnessedLazy { path, version, key, witnesses, encode } => {
-            if let Some(payload) = encode()
-                && let Some(frame) = encode_witnessed_frame(version, key, &witnesses, &payload)
+        WriteJob::Save { path, load, framed } => {
+            if !load.as_ref().is_some_and(|load| load.is_refused())
+                && let Some((header, payload)) = framed()
             {
-                let _ = write_atomic(&path, &[], &frame);
+                let _ = write_atomic_with(&path, load.as_deref(), |file| file.write_all(&header).and_then(|()| file.write_all(&payload)));
             }
         }
+        WriteJob::Run(work) => work(),
         WriteJob::Flush(done) => {
             engine_allocation::collect();
             let _ = done.send(());
@@ -376,48 +482,47 @@ fn send_write_job(mut job: WriteJob) {
 }
 
 pub fn write_async(path: PathBuf, bytes: Vec<u8>) {
-    if crate::stop::requested() {
-        return;
-    }
-    send_write_job(WriteJob::Write { path, header: None, payload: bytes });
+    save(path, Standing::default(), move || Some((Vec::new(), bytes)));
 }
 
-fn write_payload(path: PathBuf, version: u32, key: Digest, payload: Vec<u8>) {
-    if crate::stop::requested() {
-        return;
+pub fn save_lazy(path: PathBuf, version: u32, key: Digest, standing: Standing, encode: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) {
+    save(path, standing, move || encode().map(|payload| (frame_header(version, key, &payload).to_vec(), payload)));
+}
+
+fn save(path: PathBuf, standing: Standing, framed: impl FnOnce() -> Option<Framed> + Send + 'static) {
+    if !standing.is_over() && !standing.load.as_ref().is_some_and(|load| load.is_refused()) && !crate::stop::requested() {
+        send_write_job(WriteJob::Save { path, load: standing.load, framed: Box::new(framed) });
     }
-    let header = frame_header(version, key, &payload);
-    send_write_job(WriteJob::Write { path, header: Some(header), payload });
+}
+
+fn all_written() -> Option<mpsc::Receiver<()>> {
+    let slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
+    let (done_tx, done_rx) = mpsc::sync_channel(1);
+    slot.as_ref()?.send(WriteJob::Flush(done_tx)).ok()?;
+    Some(done_rx)
 }
 
 pub fn flush_async() {
-    let done_rx = {
-        let slot = writer_slot().lock().unwrap_or_else(|e| e.into_inner());
-        let Some(tx) = slot.as_ref() else {
-            return;
-        };
-        let (done_tx, done_rx) = mpsc::sync_channel(1);
-        if tx.send(WriteJob::Flush(done_tx)).is_err() {
-            return;
-        }
-        done_rx
-    };
-    let _ = done_rx.recv();
+    if let Some(written) = all_written() {
+        let _ = written.recv();
+    }
+}
+
+pub fn flush_async_within(limit: std::time::Duration) {
+    if let Some(written) = all_written() {
+        let _ = written.recv_timeout(limit);
+    }
 }
 
 pub fn load_or_build_bytes<T>(
-    cache_dir: Option<&Path>,
-    namespace: &str,
-    name: &str,
+    path: Option<PathBuf>,
+    standing: &Standing,
     version: u32,
     key: Digest,
     build: impl FnOnce() -> io::Result<T>,
     encode: impl FnOnce(&T) -> Vec<u8>,
     decode: impl FnOnce(&[u8]) -> Option<T>,
 ) -> io::Result<T> {
-    let path = cache_dir
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| entry_path(dir, namespace, name));
     if let Some(path) = &path
         && let Some(value) = read_verified_with(path, version, key, decode)
     {
@@ -426,7 +531,7 @@ pub fn load_or_build_bytes<T>(
     let value = build()?;
     if let Some(path) = path {
         let payload = encode(&value);
-        write_payload(path, version, key, payload);
+        save_lazy(path, version, key, standing.clone(), move || Some(payload));
     }
     Ok(value)
 }
@@ -458,9 +563,8 @@ pub fn write_verified_serde<T: Serialize>(
 }
 
 pub fn load_or_build_serde<T>(
-    cache_dir: Option<&Path>,
-    namespace: &str,
-    name: &str,
+    path: Option<PathBuf>,
+    standing: &Standing,
     version: u32,
     key: Digest,
     build: impl FnOnce() -> io::Result<T>,
@@ -468,9 +572,6 @@ pub fn load_or_build_serde<T>(
 where
     T: Serialize + DeserializeOwned,
 {
-    let path = cache_dir
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .map(|dir| entry_path(dir, namespace, name));
     if let Some(path) = &path
         && let Some(value) = read_verified_with(path, version, key, decode_serde)
     {
@@ -480,7 +581,7 @@ where
     if let Some(path) = path
         && let Ok(payload) = encode_serde(&value)
     {
-        write_payload(path, version, key, payload);
+        save_lazy(path, version, key, standing.clone(), move || Some(payload));
     }
     Ok(value)
 }

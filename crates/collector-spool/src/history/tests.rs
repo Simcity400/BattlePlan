@@ -3,6 +3,113 @@ use replay_capture_spool::spool::Record;
 use replay_recording::identity::{CaptureMode, SampleBoundary, Verification};
 use std::io::Read as _;
 
+fn both_ways(replay: &Recorded) -> Numbers {
+    let (mut changes, mut hours) = (Numbers::default(), Numbers::default());
+    for span in &replay.index {
+        for table in numbered() {
+            changes
+                .see_changes(replay, span, table)
+                .unwrap_or_else(|error| panic!("{table:?} is read hour by hour: {error}"));
+            hours
+                .see_hours(replay, span, table, span.first_hour..=span.last_hour)
+                .unwrap();
+        }
+    }
+    assert_eq!(changes, hours, "the changes and every hour give different numbers");
+    changes
+}
+
+#[test]
+fn numbers_come_from_every_run_of_a_campaign_loaded_back_in_time() {
+    use replay_data::{
+        politics::PoliticsCaptureCoverageRow, rows::CampaignRow, rows::MapEventsRow,
+    };
+    use replay_frame::{frame::DecodedFrame, frame::FrameEncoder, frame::Metrics};
+    use replay_recording::branches::{BranchReason, BranchStart, Parentage};
+    let id = b"01234567-89ab-cdef-0123-456789abcdef";
+    let mut records = vec![Record::SessionStart(session())];
+    for (branch, first, last, epochs) in [
+        (1, 100, 112, [4, 9]),
+        (2, 90, 95, [2, 3]),
+        (3, 101, 130, [5, 6]),
+    ] {
+        records.push(Record::BranchStart(BranchStart {
+            id: branch,
+            session: 1,
+            loaded_hour: None,
+            first_hour: first,
+            parent: Parentage::Unknown,
+            reason: if branch == 1 {
+                BranchReason::SessionStart
+            } else {
+                BranchReason::HourDiscontinuity
+            },
+        }));
+        let mut encoder = FrameEncoder::new();
+        for hour in first..=last {
+            let epoch = epochs[usize::from(hour >= first + 3)];
+            let mut tables = std::array::from_fn(|_| TableView::Unavailable {
+                reason: "fixture".into(),
+            });
+            tables[TableId::Campaign.index()] =
+                TableView::Complete(TableRows::Campaign(vec![CampaignRow {
+                    id: id.to_vec(),
+                    start: Default::default(),
+                }]));
+            if hour < first + 5 {
+                tables[TableId::PoliticsCaptureCoverage.index()] = TableView::Complete(
+                    TableRows::PoliticsCaptureCoverage(vec![PoliticsCaptureCoverageRow {
+                        country: 5000,
+                        instance: 7,
+                        epoch,
+                        since_hour: first,
+                        through_hour: hour,
+                        streams: PoliticsCaptureCoverageRow::ALL_STREAMS,
+                    }]),
+                );
+                tables[TableId::MapEvents.index()] =
+                    TableView::Complete(TableRows::MapEvents(vec![MapEventsRow {
+                        epoch,
+                        from_hour: hour - 1,
+                        to_hour: hour,
+                        first_sequence: epoch * 100,
+                        next_sequence: epoch * 100,
+                        ..Default::default()
+                    }]));
+            }
+            let frame = DecodedFrame {
+                branch,
+                hour,
+                tables: tables.map(Into::into),
+                metrics: Metrics::default(),
+            };
+            records.push(Record::Frame(encoder.encode(frame, hour == first).unwrap()));
+        }
+    }
+    let replay =
+        replay_live::fixtures::written(recorder_derive::writers(), id.to_vec(), &[records])
+            .unwrap();
+    assert_eq!(replay.index.len(), 3);
+    let numbers = both_ways(&replay);
+    assert_eq!(numbers.politics_epoch, 9);
+    assert_eq!(numbers.map_events, (9, 899));
+    assert_eq!(numbers.event_ledger_sequences, [None; 4]);
+}
+
+fn event_feed(
+    numbers: &Numbers,
+) -> (
+    Option<u64>,
+    Option<u64>,
+    replay_data::event_feed_rows::EventFeedCounts,
+) {
+    (
+        numbers.event_feed_sequence,
+        numbers.event_feed_generation,
+        numbers.event_feed_counts,
+    )
+}
+
 #[test]
 fn event_feed_history_seeds_sequence_generation_and_counts_from_retained_rows() {
     use replay_data::{
@@ -115,9 +222,9 @@ fn event_feed_history_seeds_sequence_generation_and_counts_from_retained_rows() 
             ..Default::default()
         },
     );
-    assert_eq!(event_feed_history(&replay).unwrap(), expected);
+    assert_eq!(event_feed(&both_ways(&replay)), expected);
     let reopened = Recorded::from_bytes(replay.bytes().to_vec(), id.to_vec()).unwrap();
-    assert_eq!(event_feed_history(&reopened).unwrap(), expected);
+    assert_eq!(event_feed(&both_ways(&reopened)), expected);
 }
 
 #[test]
@@ -357,9 +464,9 @@ fn completion_sequence_seed_keeps_finalized_keys_across_reattach_and_branches() 
         ],
     )
     .unwrap();
-    assert_eq!(completion_sequence(&replay).unwrap(), 99);
+    assert_eq!(both_ways(&replay).completion_sequence, 99);
     let reopened = Recorded::from_bytes(replay.bytes().to_vec(), id.to_vec()).unwrap();
-    assert_eq!(completion_sequence(&reopened).unwrap(), 99);
+    assert_eq!(both_ways(&reopened).completion_sequence, 99);
 }
 
 #[test]
@@ -424,7 +531,7 @@ fn resumed_politics_epoch_includes_observed_rows_when_coverage_is_unavailable() 
         ]],
     )
     .unwrap();
-    assert_eq!(politics_epoch(&replay).unwrap(), 99);
+    assert_eq!(both_ways(&replay).politics_epoch, 99);
 }
 
 #[test]
@@ -510,7 +617,7 @@ fn naval_sequence_prepares_every_retained_branch_before_resuming_same_process() 
         replay_live::fixtures::written(recorder_derive::writers(), campaign.as_bytes().to_vec(), &[records]).unwrap()
     };
     let retained = replay(id, &[(1, 10, &[3, 80]), (2, 5, &[7])]);
-    assert_eq!(naval_result_sequence(&retained).unwrap(), 80);
+    assert_eq!(both_ways(&retained).naval_result_sequence, 80);
     let older = replay(other_id, &[(1, 10, &[150])]);
     fs::write(root.join(format!("{id}.battleplan")), retained.bytes()).unwrap();
     fs::write(root.join(format!("{other_id}.battleplan")), older.bytes()).unwrap();
@@ -668,7 +775,7 @@ fn market_and_other_event_ledger_sequences_restore_all_retained_prefixes_before_
     let retained = replay(id, &[(1, 10, 0, 5, 3, false), (2, 5, 80, 9, 0, true)]);
     assert!(retained.index.len() >= 2);
     assert_eq!(
-        event_ledger_sequences(&retained).unwrap(),
+        both_ways(&retained).event_ledger_sequences,
         [Some(80), Some(9), Some(3), Some(180)]
     );
     let older = replay(other_id, &[(1, 2, 5, 150, 40, true)]);
@@ -788,6 +895,7 @@ fn resident_history_lease_never_blocks_recorder_append_or_rollback() {
 
 #[test]
 fn the_history_load_leaves_no_thread_it_started_running() {
+    use replay::campaign::recorded::Threads;
     use replay_data::{
         politics::PoliticsCaptureCoverageRow, rows::CampaignRow, rows::TableId,
         rows::TableRows,
@@ -863,7 +971,7 @@ fn the_history_load_leaves_no_thread_it_started_running() {
                     .map(|country| PoliticsCaptureCoverageRow {
                         country,
                         instance: 1,
-                        epoch: 1,
+                        epoch: u64::from(country) + hour as u64,
                         since_hour: 100,
                         through_hour: hour,
                         streams: PoliticsCaptureCoverageRow::ALL_STREAMS,
@@ -890,6 +998,13 @@ fn the_history_load_leaves_no_thread_it_started_running() {
 
     let before = census();
     let mut prepared = PreparedCampaigns::load(&root, &session, |_| Ok(())).unwrap();
+    let refused = Recorded::open_newest_with(&unsaved, Threads::Inline).unwrap();
+    for span in &refused.index {
+        let table = TableId::PoliticsCaptureCoverage;
+        Numbers::default()
+            .see_hours(&refused, span, table, span.first_hour..=span.last_hour)
+            .unwrap();
+    }
     let left: Vec<_> = census()
         .into_iter()
         .filter(|id| !before.contains(id))

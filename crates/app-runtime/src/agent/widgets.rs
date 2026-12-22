@@ -626,7 +626,7 @@ struct History {
 
 fn history(path: &Path, branch: Option<u64>, cache_root: Option<&Path>) -> Result<History, Failure> {
     use recorder_forms::recorded::{Viewed, Views};
-    let Viewed { recorded, views } = recorder_forms::recorded::open_immediate(path, replay::campaign::recorded::Threads::Global, cache_root).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
+    let Viewed { recorded, views, .. } = recorder_forms::recorded::open_immediate(path, replay::campaign::recorded::Threads::Global, cache_root).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
     let reader = recorded.reader();
     let choices = data::reader::chosen(&reader.branches().runs, &BTreeMap::new()).unwrap_or_default();
     let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
@@ -776,7 +776,7 @@ impl Seed {
         let user = asked.user.clone().or(detected.user);
         let chosen = platform::Folders::under(&data_root, &data_root).with_cache(&cache);
         let args = crate::args::Args { data: Some(data_root), headless: true, game: game.clone(), user: user.clone(), ..crate::args::Args::default() };
-        let (folders, set_aside) = crate::entry::folders(&args, chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
+        let (folders, set_aside) = crate::entry::folders(&args, &chosen).map_err(|why| Failure::failed("session.failedToStart", why))?;
         let overrides = crate::entry::overrides(&args, set_aside);
         let (recording, reader) = content_reader_layers::with_install_dirs(
             game.clone().unwrap_or_default(),

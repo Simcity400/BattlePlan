@@ -36,7 +36,9 @@ impl Drop for Dir {
 }
 
 pub(crate) fn dir(name: &str) -> Dir {
-    let root = std::env::temp_dir().join(format!("battleplan-agent-{name}-{}", std::process::id()));
+    static MADE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("battleplan-agent-{name}-{}-{made}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     Dir { path: root, draw: true }
@@ -54,6 +56,29 @@ fn program() -> Command {
     command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
     command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
     command
+}
+
+#[test]
+fn a_build_for_tests_never_takes_the_users_own_folders() {
+    let (tests, temp) = (platform::Folders::from_env(), std::path::absolute(std::env::temp_dir()).unwrap());
+    for folder in [tests.config(), tests.data(), tests.cache(), Ok(recorder_forms::local_cache::cache_root())] {
+        let folder = folder.unwrap();
+        assert!(folder.starts_with(&temp), "{} is not a folder of the tests", folder.display());
+    }
+    if !cfg!(debug_assertions) {
+        return;
+    }
+
+    let root = dir("someones-home");
+    let home = root.path.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let (variable, config, local) = if cfg!(windows) { ("USERPROFILE", "AppData/Roaming", "AppData/Local") } else { ("HOME", ".config", ".cache") };
+    let mut command = Command::new(common::battleplan());
+    command.args(["session", "list"]).env("BATTLEPLAN_CLI_SHIM", "1").env_remove("BATTLEPLAN_AGENT_DIR").env(variable, &home);
+    let output = command.envs(platform::redirect(&home.join(config), &home.join(local))).output().expect("the program starts");
+    let said = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(!output.status.success() && said.contains("is the user's own folder"), "it stops by name: {said}");
+    assert_eq!(common::files_in(&home), Vec::<PathBuf>::new(), "it leaves nothing there");
 }
 
 pub(crate) fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {

@@ -3,12 +3,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use content_reader_layers::content::facts::Pack;
+use content_reader_layers::{install_dirs, with_install_dirs, without_install_dirs};
+use dashboard_base::products::equipment_icon::{NOT_MOUNTED, recorded_pictures};
 use dashboard_engine::given::{self, cell_reason, not_given};
 use dashboard_engine::{Content, Found, Live, OnReader, Request};
 use dataset::chart_read;
 use dataset::level::Held;
 use dataset::stream::Kind;
-use dataset::{CellKind, Descriptor, Identities, Instance, State};
+use dataset::definitions::{Definitions, VariantIconQuery};
+use dataset::{Facts, Instance, State};
 use recorder_forms::back::{self, Route};
 use recording::{Candidate, Choices, Evidence, Line, Run, RunId};
 use recording_facts::session::NO_IDENTITIES;
@@ -16,7 +20,6 @@ use recorder_forms::recorded::{OpenControl, Viewed};
 use replay::campaign::recorded::Recorded;
 use views::{Base, Gain, Scope};
 use widget_core::model::Cell;
-use widget_core::TextValue;
 
 use app_agent::{Failure, Warning};
 
@@ -61,45 +64,54 @@ fn not_read_yet(text: &str) -> Option<&'static str> {
     given::not_read_yet(text).or_else(|| WRITTEN_ONLY.into_iter().find(|why| text.contains(why)))
 }
 
-fn kind_of(descriptor: &Descriptor, key: &str) -> Option<CellKind> {
-    descriptor.columns.iter().find(|column| column.key == key || (column.family && key.starts_with(column.key))).map(|column| column.kind)
-}
-
 pub struct Reading {
     live: Live,
-    identities_asked: Option<Arc<AtomicBool>>,
+    carried: Option<Arc<Pack>>,
+    read_from: Vec<Arc<Definitions>>,
     pub(crate) cancel: Option<Arc<AtomicBool>>,
 }
 
-impl Reading {
-    fn blank(&self, kind: Option<CellKind>, cell: &Cell) -> bool {
-        matches!((kind, cell), (Some(CellKind::Art | CellKind::Paint), Cell::Empty)) && self.identities_asked.as_ref().is_some_and(|asked| asked.load(Ordering::Acquire))
-    }
+fn alone<T>(carried: bool, work: impl FnOnce() -> T) -> T {
+    if carried { without_install_dirs(work) } else { work() }
+}
 
-    fn cells<'c>(&self, cells: impl IntoIterator<Item = (Option<CellKind>, &'c Cell)>) -> Option<&'static str> {
-        cells.into_iter().find_map(|(kind, cell)| if self.blank(kind, cell) { Some(NO_IDENTITIES) } else { cell_reason(cell).and_then(not_read_yet) })
-    }
+fn asking_the_installation(facts: Facts, installed: Facts) -> Facts {
+    let (game, user) = install_dirs();
+    let (own, art) = (Arc::clone(&facts.definitions), installed.definitions);
+    let (chosen, held, warmed, mounted) = (Arc::clone(&own), Arc::clone(&own), Arc::clone(&own), Arc::clone(&art));
+    let choose = move |query: &VariantIconQuery| match chosen.variant_icon(query) {
+        Err(why) if why.contains(NOT_MOUNTED) => with_install_dirs(game.clone(), user.clone(), || mounted.variant_icon(query)),
+        found => found,
+    };
+    let release = move || {
+        own.release_caches();
+        art.release_caches();
+    };
+    let definitions = facts.definitions.choosing_pictures_with_release_and_warm(Arc::new(choose), Arc::new(move || held.has_caches()), Arc::new(release), Arc::new(move || warmed.warm_pictures()));
+    Facts { definitions: Arc::new(definitions), ..facts }
+}
 
-    fn in_state(&self, descriptor: &Descriptor, state: &State) -> Option<&'static str> {
-        let population = &state.population;
-        let mut notes = state.missing.as_deref().into_iter().chain(population.refused.iter().chain(&population.breakdown).map(|reason| reason.as_str()));
-        let kinds: Vec<Option<CellKind>> = state.table.columns().iter().map(|column| kind_of(descriptor, &column.key)).collect();
-        notes.find_map(not_read_yet).or_else(|| state.table.rows().iter().find_map(|row| self.cells(kinds.iter().copied().zip(&row.cells))))
-    }
+fn in_cells<'c>(cells: impl IntoIterator<Item = &'c Cell>) -> Option<&'static str> {
+    cells.into_iter().find_map(|cell| cell_reason(cell).and_then(not_read_yet))
+}
 
-    fn in_found(&self, descriptor: &Descriptor, found: &Found) -> Option<&'static str> {
-        let kinds = || descriptor.columns.iter().map(|column| Some(column.kind));
-        match found {
-            Found::Reading { content: Content::Table(state), .. } => self.in_state(descriptor, state),
-            Found::Reading { content: Content::Window(slice), .. } => match &slice.window.base {
-                Base::Log(page) => page.rows.iter().find_map(|row| {
-                    let occurrence = &row.occurrence;
-                    self.cells(kinds().zip(&occurrence.cells)).or_else(|| occurrence.children.iter().find_map(|child| self.cells(kinds().zip(&child.cells))))
-                }),
-                Base::Series(_) | Base::History { .. } => None,
-            },
-            Found::Nothing | Found::Outside | Found::Gap(_) | Found::Failed(_) | Found::NotOverTime(_) | Found::NotShown(_) | Found::NotUpToDate(_) => None,
-        }
+fn in_state(state: &State) -> Option<&'static str> {
+    let population = &state.population;
+    let mut notes = state.missing.as_deref().into_iter().chain(population.refused.iter().chain(&population.breakdown).map(|reason| reason.as_str()));
+    notes.find_map(not_read_yet).or_else(|| state.table.rows().iter().find_map(|row| in_cells(&row.cells)))
+}
+
+fn in_found(found: &Found) -> Option<&'static str> {
+    match found {
+        Found::Reading { content: Content::Table(state), .. } => in_state(state),
+        Found::Reading { content: Content::Window(slice), .. } => match &slice.window.base {
+            Base::Log(page) => page.rows.iter().find_map(|row| {
+                let occurrence = &row.occurrence;
+                in_cells(&occurrence.cells).or_else(|| occurrence.children.iter().find_map(|child| in_cells(&child.cells)))
+            }),
+            Base::Series(_) | Base::History { .. } => None,
+        },
+        Found::Nothing | Found::Outside | Found::Gap(_) | Found::Failed(_) | Found::NotOverTime(_) | Found::NotShown(_) | Found::NotUpToDate(_) => None,
     }
 }
 
@@ -128,6 +140,14 @@ fn held_at(slice: &views::Slice, hour: i32) -> Result<BTreeMap<u64, Held>, &'sta
 }
 
 impl Reading {
+    pub(crate) fn watch(&self) {
+        self.read_from.iter().for_each(|definitions| definitions.watch());
+    }
+
+    pub(crate) fn is_as_read(&self) -> bool {
+        self.read_from.iter().all(|definitions| definitions.is_as_read())
+    }
+
     fn found(&self, instance: &Instance, request: &Request) -> Option<Found> {
         if request.window.is_some() || !written_as_window(instance) {
             return self.live.found(instance, request);
@@ -148,35 +168,20 @@ impl Reads for Reading {
         if self.cancel.as_ref().is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
             return Found::Failed("The request was cancelled.".to_owned());
         }
-        let found = self.found(instance, request).unwrap_or_else(|| Found::Failed(format!("{instance} was not answered at hour {}", request.hour)));
-        match self.in_found(instance.descriptor, &found) {
+        let found = alone(self.carried.is_some(), || self.found(instance, request)).unwrap_or_else(|| Found::Failed(format!("{instance} was not answered at hour {}", request.hour)));
+        match in_found(&found) {
             Some(why) => Found::Failed(not_given(instance, why)),
             None => found,
         }
     }
 
     fn shown(&self, instance: &Instance, state: &State) -> Result<(), Failure> {
-        self.in_state(instance.descriptor, state).map_or(Ok(()), |why| Err(Failure::failed("facts.notGiven", not_given(instance, why))))
+        in_state(state).map_or(Ok(()), |why| Err(Failure::failed("facts.notGiven", not_given(instance, why))))
     }
-}
-
-fn watched(identities: &Identities) -> Option<(Identities, Arc<AtomicBool>)> {
-    let unread = matches!(identities.at("", 0).name, TextValue::NotRecorded(reason) if reason.as_str() == NO_IDENTITIES);
-    if !unread {
-        return None;
-    }
-    let asked = Arc::new(AtomicBool::new(false));
-    let marked = Arc::clone(&asked);
-    Some((
-        Identities::later(move || {
-            marked.store(true, Ordering::Release);
-            Identities::unavailable(NO_IDENTITIES)
-        }),
-        asked,
-    ))
 }
 
 pub struct Opened {
+    pub(crate) incomplete: bool,
     pub reading: Reading,
     pub revision: recording_format::Revision,
     pub damage: Option<Warning>,
@@ -250,8 +255,10 @@ pub fn lines(reader: &recording::Reader, choices: &Choices) -> Result<Vec<(u64, 
     Ok(out)
 }
 
-pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool) -> Result<Opened, Unread> {
-    open_for(path, branch, joins, show_hidden, None, &OpenControl::default(), &|| {})
+pub struct Asked<'a> {
+    pub instance: &'a Instance,
+    pub hours: [i32; 2],
+    pub show_hidden: bool,
 }
 
 fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64, u64>) -> Result<(u64, Line, timeline::Span), Unread> {
@@ -270,48 +277,53 @@ fn history(reader: &recording::Reader, branch: Option<u64>, joins: &BTreeMap<u64
     Ok((number, line, span.ok_or("the branch holds no recorded hour")?))
 }
 
-pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, show_hidden: bool, request: Option<(&Instance, [i32; 2])>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
+pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked: &Asked<'_>, control: &OpenControl, on_waiting: &dyn Fn()) -> Result<Opened, Unread> {
     use recorder_forms::recorded::{Refreshed, Views, open_immediate};
     use replay::campaign::recorded::Threads;
-    let Viewed { recorded: immediate, views } = open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
+    let Viewed { recorded: immediate, views, .. } = open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?;
     let (mut number, mut line, mut span) = history(immediate.reader(), branch, joins)?;
     let stale_before = recorder_forms::local_cache::missing_groups(immediate.reader());
     let should_refresh = matches!(views, Views::Stale { .. } | Views::Updating)
-        && request.is_none_or(|(inst, [from, to])| from >= span.first() && to <= span.last() && needs_group(&stale_before, inst));
-    let recorded = if should_refresh {
+        && asked.hours[0] >= span.first()
+        && asked.hours[1] <= span.last()
+        && needs_group(&stale_before, asked.instance);
+    let (recorded, lacking, stale_groups) = if should_refresh {
         let mut narrow_control = control.clone();
-        if narrow_control.wanted_groups.is_none()
-            && let Some((inst, _)) = request
-        {
-            let wanted = required_groups(inst);
+        if narrow_control.wanted_groups.is_none() {
+            let wanted = required_groups(asked.instance);
             if !wanted.is_empty() {
                 narrow_control.wanted_groups = Some(wanted);
             }
         }
         drop(immediate);
-        let current = match recorder_forms::recorded::refresh(path, Threads::Global, &narrow_control, on_waiting, None).map_err(Unread::opening)? {
-            Refreshed::Updated { viewed, .. } => viewed.recorded,
-            Refreshed::Kept(_) => open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?.recorded,
+        let Viewed { recorded: current, lacking, .. } = match recorder_forms::recorded::refresh(path, Threads::Global, &narrow_control, on_waiting, None).map_err(Unread::opening)? {
+            Refreshed::Updated { viewed, .. } => *viewed,
+            Refreshed::Kept(_) => open_immediate(path, Threads::Global, control.cache_root.as_deref()).map_err(Unread::opening)?,
         };
         (number, line, span) = history(current.reader(), branch, joins)?;
-        current
+        let stale = recorder_forms::local_cache::missing_groups(current.reader());
+        (current, lacking, stale)
     } else {
-        immediate
+        (immediate, None, stale_before)
     };
-    let stale_groups = recorder_forms::local_cache::missing_groups(recorded.reader());
     let reader = recorded.reader();
     let withheld = recording_facts::unverified(&recorded.identity, recorded.sessions.iter().map(|session| &session.identity));
-    let mut facts = dashboard_base::products::equipment_icon::recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() })));
-    facts.show_hidden = show_hidden;
-    let identities_asked = watched(&facts.identities).map(|(identities, asked)| {
-        facts.identities = Arc::new(identities);
-        asked
-    });
+    let carried = recording_facts::session_pack(reader).ok().filter(|pack| !pack.is_install_backed());
+    let records = Arc::new(recording_facts::commands::Records { sessions: recorded.sessions.clone(), branches: recorded.branches.clone(), controls: recorded.controls.clone() });
+    let read = || recorded_pictures(dashboard_engine::facts::of(reader, &line, Some(&recorded.identity), withheld.as_deref(), Arc::clone(&records)));
+    let mut facts = alone(carried.is_some(), read);
+    let mut read_from = vec![Arc::clone(&facts.definitions)];
+    if carried.is_some() {
+        let installed = read();
+        read_from.push(Arc::clone(&installed.definitions));
+        facts = asking_the_installation(facts, installed);
+    }
+    facts.show_hidden = asked.show_hidden;
     let forms_dir = recorded.reader().primary_file().map(|p| match control.cache_root.as_deref() {
-        Some(root) => recorder_forms::local_cache::recording_dir_in(root, p.recording_file()),
-        None => recorder_forms::local_cache::recording_dir(p.recording_file()),
+        Some(root) => recorder_forms::local_cache::recording_dir_in(root, p.recording_file(), lacking.as_ref()),
+        None => recorder_forms::local_cache::recording_dir(p.recording_file(), lacking.as_ref()),
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts).keeping_rows_in(forms_dir));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
+    Ok(Opened { incomplete: lacking.is_some(), reading: Reading { live, carried, read_from, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
 }

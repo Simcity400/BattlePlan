@@ -78,6 +78,19 @@ impl ProvinceMap<'_> {
         }
         Ok(())
     }
+
+    pub fn row_runs(&self, row: usize) -> impl Iterator<Item = (std::ops::Range<usize>, u32)> + '_ {
+        let width = self.width as usize;
+        let ids = &self.ids[row * width..(row + 1) * width];
+        let mut start = 0;
+        std::iter::from_fn(move || {
+            let &id = ids.get(start)?;
+            let end = start + ids[start..].iter().position(|&other| other != id).unwrap_or(width - start);
+            let run = start..end;
+            start = end;
+            Some((run, id))
+        })
+    }
 }
 
 pub const WATER_HEIGHT: f32 = 9.5;

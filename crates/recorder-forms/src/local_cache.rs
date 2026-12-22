@@ -18,7 +18,7 @@ pub const PRIMARY_SECTION: &str = "bp.primary";
 
 const USED_MARKER: &str = ".used";
 const CACHE_MARKER: &str = ".bp-form-cache";
-const CACHE_VERSION: &[u8] = b"bp-form-cache-v4";
+const CACHE_VERSION: &[u8] = b"bp-form-cache-v5";
 const ACTIVE_LOCK: &str = ".active";
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static CACHE_ROOT: RwLock<Option<PathBuf>> = RwLock::new(None);
@@ -89,11 +89,7 @@ pub fn write_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8], payload: 
     out.extend_from_slice(&compressed);
     let path = blob_path(dir, prefix, &digest);
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-        let marker = parent.join(CACHE_MARKER);
-        if !marker.exists() {
-            let _ = fs::write(&marker, CACHE_VERSION);
-        }
+        let _ = mark(parent);
         touch_used(parent);
     }
     let tmp = temp_path_for(&path);
@@ -125,28 +121,10 @@ pub fn cache_root() -> PathBuf {
     {
         return PathBuf::from(dir).join("viewer").join("form-cache");
     }
-    #[cfg(windows)]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA")
-            && !local.is_empty()
-        {
-            return PathBuf::from(local).join("BattlePlan").join("viewer").join("form-cache");
-        }
+    match platform::Folders::from_env().cache() {
+        Ok(cache) => cache.join("viewer").join("form-cache"),
+        Err(_) => std::env::temp_dir().join("battleplan-form-cache"),
     }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME")
-            && !xdg.is_empty()
-        {
-            return PathBuf::from(xdg).join("battleplan").join("viewer").join("form-cache");
-        }
-        if let Some(home) = std::env::var_os("HOME")
-            && !home.is_empty()
-        {
-            return PathBuf::from(home).join(".cache").join("battleplan").join("viewer").join("form-cache");
-        }
-    }
-    std::env::temp_dir().join("battleplan-form-cache")
 }
 
 pub fn max_cache_bytes() -> u64 {
@@ -170,10 +148,27 @@ fn is_hex_fingerprint(name: &str) -> bool {
     name.len() == 32 && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-pub fn recording_fingerprint(file: &RecordingFile) -> String {
+pub type Lacking = [u8; 32];
+
+static ONCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+pub fn once(file: &RecordingFile) -> Lacking {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&std::process::id().to_le_bytes());
+    hasher.update(&TMP_SEQ.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    hasher.update(&SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+    let once = *hasher.finalize().as_bytes();
+    ONCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(recording_fingerprint(file, Some(&once)));
+    once
+}
+
+pub fn recording_fingerprint(file: &RecordingFile, lacking: Option<&Lacking>) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(CACHE_VERSION);
     hasher.update(&file.identity().root);
+    if let Some(lacking) = lacking {
+        hasher.update(lacking);
+    }
     let mut short = [0u8; 16];
     short.copy_from_slice(&hasher.finalize().as_bytes()[..16]);
     hex_digest(short)
@@ -189,20 +184,38 @@ pub fn reader_identity(reader: &Reader) -> recording::Revision {
     )
 }
 
-pub fn recording_dir_in(root: &Path, file: &RecordingFile) -> PathBuf {
-    root.join(recording_fingerprint(file))
+pub fn recording_dir_in(root: &Path, file: &RecordingFile, lacking: Option<&Lacking>) -> PathBuf {
+    root.join(recording_fingerprint(file, lacking))
 }
 
-pub fn recording_dir(file: &RecordingFile) -> PathBuf {
-    recording_dir_in(&cache_root(), file)
+pub fn recording_dir(file: &RecordingFile, lacking: Option<&Lacking>) -> PathBuf {
+    recording_dir_in(&cache_root(), file, lacking)
 }
 
-pub fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
+pub fn shorter_lived(file: &RecordingFile, one: PathBuf, other: PathBuf) -> PathBuf {
+    let name = |folder: &Path| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let is_once = ONCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&name(&other));
+    if is_once || name(&one) == recording_fingerprint(file, None) { other } else { one }
+}
+
+pub fn dir_told(reader: &Reader, dir: &Path, facts: &dataset::Facts) -> PathBuf {
+    let (Some(lacking), Some(file)) = (facts.definitions.lacking(), reader.file()) else { return dir.to_owned() };
+    let told = shorter_lived(file, dir.to_owned(), dir.with_file_name(recording_fingerprint(file, Some(&lacking))));
+    let _ = mark(&told);
+    told
+}
+
+fn mark(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let marker = dir.join(CACHE_MARKER);
     if !marker.exists() {
         let _ = fs::write(&marker, CACHE_VERSION);
     }
+    Ok(())
+}
+
+pub fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
+    mark(dir)?;
     let lock_path = dir.join(ACTIVE_LOCK);
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
     lock.lock_shared()?;
@@ -247,6 +260,32 @@ pub fn temp_path_for(final_path: &Path) -> PathBuf {
         .and_then(|n| n.to_str())
         .unwrap_or("shard.form");
     final_path.with_file_name(format!("{file_name}.{pid}.{seq}.tmp"))
+}
+
+pub fn create_temp_for(final_path: &Path) -> io::Result<(PathBuf, File)> {
+    loop {
+        let path = temp_path_for(final_path);
+        match File::options().read(true).write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn left_behind(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str()?.strip_suffix(".tmp")?.rsplit('.').nth(1)?.parse().ok())
+        .is_some_and(platform::meter::ended)
+}
+
+pub fn remove_left_behind(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if left_behind(&path) {
+            let _ = fs::remove_file(path);
+        }
+    }
 }
 
 pub fn publish_shard(
@@ -452,17 +491,21 @@ pub fn open_valid_overlay_for_groups(
     }
 }
 
-pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
-    use rayon::prelude::*;
-
+pub fn load_overlays_in(root: &Path, primary: &RecordingFile, lacking: &[Lacking]) -> Vec<Arc<RecordingSource>> {
     if !primary.root().open.is_empty() || primary.runs().is_empty() {
         return Vec::new();
     }
-    let dir = recording_dir_in(root, primary);
+    let complete_first = std::iter::once(None).chain(lacking.iter().map(Some));
+    complete_first.flat_map(|lacking| load_overlays_of(&recording_dir_in(root, primary, lacking), primary)).collect()
+}
+
+fn load_overlays_of(dir: &Path, primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
+    use rayon::prelude::*;
+
     let owned = dir.join(CACHE_MARKER).is_file();
-    let guard = owned.then(|| try_lock_dir_shared(&dir)).flatten();
+    let guard = owned.then(|| try_lock_dir_shared(dir)).flatten();
     let can_clean = owned && guard.is_some();
-    let Ok(entries) = fs::read_dir(&dir) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries
@@ -475,7 +518,7 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
         return Vec::new();
     }
     if can_clean {
-        touch_used(&dir);
+        touch_used(dir);
     }
     let results: Vec<(PathBuf, Option<Arc<RecordingSource>>)> = if paths.len() >= 4 {
         paths
@@ -506,12 +549,8 @@ pub fn load_overlays_in(root: &Path, primary: &RecordingFile) -> Vec<Arc<Recordi
     overlays
 }
 
-pub fn load_overlays(primary: &RecordingFile) -> Vec<Arc<RecordingSource>> {
-    load_overlays_in(&cache_root(), primary)
-}
-
-pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSet<String> {
-    let overlays = load_overlays_in(root, primary);
+pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile, lacking: &[Lacking]) -> BTreeSet<String> {
+    let overlays = load_overlays_in(root, primary, lacking);
     let mut present: BTreeMap<String, (u32, bool)> = file_verified_forms(primary).unwrap_or_default();
     for overlay in &overlays {
         if let Some(forms) = source_verified_forms(overlay) {
@@ -539,10 +578,6 @@ pub fn cached_groups_on_disk_in(root: &Path, primary: &RecordingFile) -> BTreeSe
         }
     }
     ready
-}
-
-pub fn cached_groups_on_disk(primary: &RecordingFile) -> BTreeSet<String> {
-    cached_groups_on_disk_in(&cache_root(), primary)
 }
 
 pub fn present_groups(reader: &Reader) -> BTreeSet<String> {
@@ -604,7 +639,7 @@ fn remove_owned_cache_dir(dir: &Path) -> bool {
         let Ok(meta) = fs::symlink_metadata(&path) else {
             return false;
         };
-        if !meta.is_file() || !is_known_cache_file(&path) {
+        if !meta.is_file() || !is_known_cache_file(&path) && !left_behind(&path) {
             return false;
         }
         if path.file_name().and_then(|n| n.to_str()) != Some(ACTIVE_LOCK) {
@@ -619,7 +654,7 @@ fn remove_owned_cache_dir(dir: &Path) -> bool {
     fs::remove_dir(dir).is_ok()
 }
 
-pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
+pub fn evict_lru(root: &Path, keep: &[String], max_bytes: u64) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -643,7 +678,7 @@ pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
             continue;
         }
         let mut size = 0u64;
-        let mut has_tmp = false;
+        let mut being_written = false;
         let mut touched = fs::metadata(path.join(USED_MARKER))
             .and_then(|m| m.modified())
             .or_else(|_| meta.modified())
@@ -654,8 +689,8 @@ pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
                 if let Ok(fmeta) = fs::symlink_metadata(&fpath)
                     && fmeta.is_file()
                 {
-                    if fpath.extension().and_then(|e| e.to_str()) == Some("tmp") {
-                        has_tmp = true;
+                    if fpath.extension().and_then(|e| e.to_str()) == Some("tmp") && !left_behind(&fpath) {
+                        being_written = true;
                     }
                     size = size.saturating_add(fmeta.len());
                     if let Ok(m) = fmeta.modified()
@@ -667,17 +702,17 @@ pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
             }
         }
         total = total.saturating_add(size);
-        dirs.push((path, name, touched, size, has_tmp));
+        dirs.push((path, name, touched, size, being_written));
     }
     if total <= max_bytes {
         return;
     }
     dirs.sort_by_key(|(_, _, touched, _, _)| *touched);
-    for (path, name, _, size, has_tmp) in dirs {
+    for (path, name, _, size, being_written) in dirs {
         if total <= max_bytes {
             break;
         }
-        if name == keep_fingerprint || has_tmp {
+        if keep.contains(&name) || being_written {
             continue;
         }
         if remove_owned_cache_dir(&path) {

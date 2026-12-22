@@ -494,7 +494,7 @@ fn load_enablers(
     let layers = &content.layers;
     let mut hasher = content_reader_layers::disk_cache::KeyHasher::new();
     hasher.update_str("tech_enablers_bin/v1");
-    hasher.update_fixed(&layers.recorded_cache_digest());
+    hasher.update_recorded(layers);
     hasher.update_str(language);
     let enablers_key = hasher.finish();
     let res = layers
@@ -895,6 +895,8 @@ impl IconContent {
     }
 }
 
+pub const NOT_MOUNTED: &str = "is not mounted";
+
 fn art_file_present(layers: &content_reader_layers::ResolvedLayers, path: &str) -> Result<bool, String> {
     match layers.art_file_source(path.as_bytes()) {
         Ok(content_reader_layers::content::ArtFileSource::Mounted { .. }) => Ok(true),
@@ -902,7 +904,7 @@ fn art_file_present(layers: &content_reader_layers::ResolvedLayers, path: &str) 
             let owner = &layers.layers[layer];
             let name = owner.display_name().unwrap_or(&owner.id);
             Err(format!(
-                "{name} is not mounted ({reason}); {path} cannot be resolved without risking a substitute"
+                "{name} {NOT_MOUNTED} ({reason}); {path} cannot be resolved without risking a substitute"
             ))
         }
         Ok(content_reader_layers::content::ArtFileSource::Missing) => Ok(false),
