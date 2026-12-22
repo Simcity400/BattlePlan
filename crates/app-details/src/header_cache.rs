@@ -26,6 +26,7 @@ pub(crate) fn key_digest(
     language: &str,
     withheld: Option<&str>,
     has_session_facts: bool,
+    (game, user): &(PathBuf, PathBuf),
 ) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
     hasher.update(MAGIC);
@@ -44,6 +45,10 @@ pub(crate) fn key_digest(
                 hasher.update(&[0]);
             }
         }
+    }
+    for folder in [game, user].map(|folder| folder.as_os_str().as_encoded_bytes()) {
+        hasher.update(&(folder.len() as u64).to_le_bytes());
+        hasher.update(folder);
     }
     hasher.update(&(language.len() as u64).to_le_bytes());
     hasher.update(language.as_bytes());
@@ -168,17 +173,6 @@ pub(crate) fn save(dir: &Path, branch: u64, key: &[u8; 32], header: &CachedBranc
         let _ = std::fs::remove_file(&final_path);
         if std::fs::rename(&tmp_path, &final_path).is_err() {
             let _ = std::fs::remove_file(&tmp_path);
-        }
-    }
-}
-
-pub(crate) fn clear_dir(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("header-") && name.ends_with(".bin") {
-            let _ = std::fs::remove_file(entry.path());
         }
     }
 }

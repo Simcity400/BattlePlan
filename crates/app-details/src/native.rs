@@ -404,9 +404,6 @@ impl Native {
         self.lives.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.memberships.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).clear();
-        if let Some(dir) = &self.forms {
-            crate::header_cache::clear_dir(dir);
-        }
         *self.map.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
@@ -526,6 +523,7 @@ impl Native {
             &self.recorded.identity.language,
             self.withheld.as_deref(),
             has_session_facts,
+            &content_reader_layers::install_dirs(),
         );
         Some((key, dir))
     }
