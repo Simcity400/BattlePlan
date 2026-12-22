@@ -2988,6 +2988,15 @@ impl Shell {
         }, move |why| panicked("folder picker", why, Done::Picked { folder, path: None }));
     }
 
+    pub fn takes_recordings(&self) -> bool {
+        *self.app.leaving() == app_state::leaving::Leaving::Staying
+    }
+
+    pub fn take_recording(&mut self, event: AppEvent) {
+        self.act(event);
+        self.redraw = true;
+    }
+
     fn act(&mut self, event: AppEvent) {
         if matches!(event, AppEvent::Leave(_) | AppEvent::Leaving(app_state::leaving::LeavingEvent::Stay)) {
             self.updates.reopen = None;
