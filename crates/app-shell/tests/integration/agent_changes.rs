@@ -199,12 +199,12 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     }
     for (frame, code) in [("province:9999", "map.frameMissing"), ("territory:QQQ", "map.frameMissing"), ("unit:999999", "map.frameMissing"), ("fleet:1", "map.frameUnsupported")] {
         let before = camera();
-        assert_eq!(session.cli(&["app", "map", "--frame", frame]).1["error"]["code"], code, "{frame}");
+        assert_eq!(session.cli(&["app", "map", "--frame", frame])["error"]["code"], code, "{frame}");
         assert_eq!(camera(), before, "{frame} is refused, so the camera stays");
     }
     let mode = || session.ok(&["app", "map", "--report"])["report"]["mode"].clone();
     let before = mode();
-    assert_eq!(session.cli(&["app", "map", "--mode", "terrain", "--frame", "unit:999999"]).1["error"]["code"], "map.frameMissing");
+    assert_eq!(session.cli(&["app", "map", "--mode", "terrain", "--frame", "unit:999999"])["error"]["code"], "map.frameMissing");
     assert_eq!(mode(), before, "a frame that is refused leaves the mode alone too");
     session.ok(&["app", "map", "--move", "16,16,60"]);
     let card = session.ok(&["app", "hover", "map:16,16"]);
@@ -222,14 +222,14 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     let picture = session.folder.join("beside.png");
     let render = |more: &[&str]| {
         let args = [&["render", recording.to_str().unwrap(), "--target", "map", "--hour", "0", "--size", "640x360", "--out", picture.to_str().unwrap(), "--session", "map-changes"], more].concat();
-        session.cli(&args).1
+        session.cli(&args)
     };
     for wrong in [&["--layout", "corner"][..], &["--slot", "overview/1"], &["--layout", "two-beside", "--slot", "overview/1"]] {
         assert_eq!(render(wrong)["error"]["code"], "options.invalid", "{wrong:?}");
     }
     assert_eq!(render(&["--layout", "corner", "--slot", "overview/9999"])["error"]["code"], "target.invalid");
     let page = [&["render", recording.to_str().unwrap(), "--target", "page:overview", "--preset", "1:1", "--slot", "overview/1", "--slot", "overview/9999", "--hour", "0", "--out", picture.to_str().unwrap()][..]].concat();
-    assert_eq!(session.cli(&page).1["error"]["code"], "target.invalid", "a widget asked for is never left out quietly");
+    assert_eq!(session.cli(&page)["error"]["code"], "target.invalid", "a widget asked for is never left out quietly");
     let made = render(&["--layout", "corner", "--corner", "bottom-left", "--slot", "overview/1"]);
     assert_eq!(made["ok"], true, "{made}");
     assert!(picture.is_file());

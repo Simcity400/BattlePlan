@@ -203,8 +203,8 @@ fn the_map_of_a_synthetic_game_shows_the_same_hours_modes_and_provinces_as_last_
 }
 
 fn counts(session: &Session) -> (u64, u64, u64, u64) {
-    let (output, reply) = session.cli(&["app", "state", "--debug"]);
-    assert!(output.status.success() && reply["ok"] == true, "the debug snapshot was not written: {reply:#}");
+    let reply = session.cli(&["app", "state", "--debug"]);
+    assert!(reply["ok"] == true, "the debug snapshot was not written: {reply:#}");
     let path = reply["result"]["path"].as_str().expect("the reply names the snapshot");
     let snapshot: Value = serde_json::from_slice(&std::fs::read(path).unwrap_or_else(|e| panic!("{path} could not be read: {e}"))).expect("the snapshot is JSON");
     let count = |part: &str, name: &str| snapshot[part][name].as_u64().unwrap_or_else(|| panic!("the snapshot has no {part}.{name}: {:#}", snapshot[part]));

@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use serde_json::{Value, json};
 
 use super::recorder::{CAMPAIGN, command, envelope, read};
+use super::served::Served;
 
 const DROPPED_FIELDS: [&str; 3] = ["path", "bytes", "revision"];
 const SHOWN: usize = 6;
@@ -45,6 +46,7 @@ pub fn datasets(root: &Path) -> Vec<(String, String)> {
 pub fn answers(root: &Path, recording: &Path, datasets: &[(String, String)], (first, last): (i32, i32)) -> BTreeMap<String, Value> {
     let hide = hidden(recording);
     let shown = recording.display().to_string();
+    let served = Served::start(command(root));
     let next = AtomicUsize::new(0);
     let found = Mutex::new(BTreeMap::new());
     let workers = std::thread::available_parallelism().map_or(4, |count| count.get().min(8));
@@ -58,23 +60,20 @@ pub fn answers(root: &Path, recording: &Path, datasets: &[(String, String)], (fi
                     } else {
                         args.extend(["--from".to_owned(), first.to_string(), "--to".to_owned(), last.to_string(), "--every".to_owned(), "1".to_owned()]);
                     }
-                    let ran = command(root).args(&args).output().expect("the program starts");
-                    let answer = match serde_json::from_slice::<Value>(&ran.stdout) {
-                        Ok(reply) => clean(json!({ "result": reply["result"], "error": reply["error"] }), &hide),
-                        Err(_) => clean(json!({ "unparsed": { "exit": ran.status.code(), "stderr": String::from_utf8_lossy(&ran.stderr), "stdout": String::from_utf8_lossy(&ran.stdout) } }), &hide),
-                    };
+                    let reply = served.ask(&args);
+                    let answer = clean(json!({ "result": reply["result"], "error": reply["error"] }), &hide);
                     found.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone(), answer);
                 }
             });
         }
     });
     let mut found = found.into_inner().unwrap_or_else(PoisonError::into_inner);
-    let mut described = read(root, [OsStr::new("recording"), OsStr::new("info"), recording.as_os_str()]);
+    let mut described = served.ask(&["recording", "info", &shown]);
     if let Some(fields) = described["result"].as_object_mut() {
         fields.retain(|key, _| !DROPPED_FIELDS.contains(&key.as_str()));
     }
     found.insert("(recording info)".to_owned(), clean(json!({ "result": described["result"], "error": described["error"] }), &hide));
-    let branches = read(root, [OsStr::new("recording"), OsStr::new("branches"), recording.as_os_str()]);
+    let branches = served.ask(&["recording", "branches", &shown]);
     found.insert("(recording branches)".to_owned(), clean(json!({ "result": branches["result"], "error": branches["error"] }), &hide));
     found
 }

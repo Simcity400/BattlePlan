@@ -8,6 +8,7 @@ pub mod recorder;
 #[cfg(windows)]
 pub mod recovery;
 pub mod rich;
+pub mod served;
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
