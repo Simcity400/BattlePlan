@@ -1,7 +1,9 @@
 use crate::spooling::campaign_name;
-use replay::campaign::recorded::Recorded;
+use replay::campaign::recorded::{Cell, Recorded, Scalar, Span};
 use replay_files::recording_files;
-use replay_data::rows::TableId;
+use replay_data::Hour;
+use replay_data::rows::{TableId, TableRows, tables};
+use replay_frame::frame::TableView;
 use replay_data::codec::invalid;
 use replay_recording::identity::{Identity, SessionStart};
 use replay_recording::branches::BranchTracker;
@@ -163,18 +165,13 @@ impl PreparedCampaigns {
     ) -> io::Result<Prepared> {
         let lease = lease(path)?;
         let replay = Recorded::open_newest_with(path, replay::campaign::recorded::Threads::Inline)?;
-        let completion_sequence = completion_sequence(&replay)?;
-        let naval_result_sequence = naval_result_sequence(&replay)?;
-        let event_ledger_sequences = event_ledger_sequences(&replay)?;
-        let (event_feed_sequence, mut event_feed_generation, event_feed_counts) =
-            event_feed_history(&replay)?;
+        let numbers = Numbers::of(&replay)?;
+        let mut event_feed_generation = numbers.event_feed_generation;
         for control in replay.controls.iter() {
             if let replay_recording::control::ControlRecord::PlayerCommands { packet, .. } = control {
                 event_feed_generation = event_feed_generation.max(Some(packet.world));
             }
         }
-        let politics_epoch = politics_epoch(&replay)?;
-        let map_events = map_event_history(&replay)?;
         let history = replay.into_history()?;
         if !history.campaign_id.eq_ignore_ascii_case(name.as_bytes()) {
             return Err(invalid("existing replay changed while it was read"));
@@ -190,14 +187,14 @@ impl PreparedCampaigns {
             identity: history.identity,
             previous_session,
             tracker,
-            politics_epoch,
-            completion_sequence,
-            naval_result_sequence,
-            event_ledger_sequences,
-            event_feed_sequence,
+            politics_epoch: numbers.politics_epoch,
+            completion_sequence: numbers.completion_sequence,
+            naval_result_sequence: numbers.naval_result_sequence,
+            event_ledger_sequences: numbers.event_ledger_sequences,
+            event_feed_sequence: numbers.event_feed_sequence,
             event_feed_generation,
-            event_feed_counts,
-            map_events,
+            event_feed_counts: numbers.event_feed_counts,
+            map_events: numbers.map_events,
             lease: Some(lease),
         })
     }
@@ -350,28 +347,23 @@ fn recordings(folder: &Path) -> io::Result<Vec<(String, PathBuf)>> {
     Ok(paths)
 }
 
-const COMPLETIONS: [TableId; 1] = [TableId::OperationCompletions];
-const MAP_EVENTS: [TableId; 1] = [TableId::MapEvents];
-const NAVAL_RESULTS: [TableId; 1] = [TableId::NavalResultSources];
-const EVENT_LEDGERS: [TableId; 4] = [
+const LOGS: [TableId; 6] = [
+    TableId::OperationCompletions,
+    TableId::NavalResultSources,
     TableId::AirLossEvents,
     TableId::BuildingBombingDamage,
     TableId::NuclearStrikes,
     TableId::MarketEvents,
 ];
-const EVENT_FEED: [TableId; 1] = [TableId::EventFeedHistory];
+
+fn numbered() -> impl Iterator<Item = TableId> {
+    LOGS.into_iter()
+        .chain([TableId::EventFeedHistory, TableId::MapEvents])
+        .chain(collector_politics::politics::TABLES)
+}
 
 pub fn reads(table: TableId) -> bool {
-    [
-        &COMPLETIONS[..],
-        &MAP_EVENTS,
-        &collector_politics::politics::TABLES,
-        &NAVAL_RESULTS,
-        &EVENT_LEDGERS,
-        &EVENT_FEED,
-    ]
-    .iter()
-    .any(|tables| tables.contains(&table))
+    numbered().any(|numbered| numbered == table)
 }
 
 pub fn lease(path: &Path) -> io::Result<File> {
@@ -379,161 +371,6 @@ pub fn lease(path: &Path) -> io::Result<File> {
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .open(path)
-}
-
-fn completion_sequence(replay: &Recorded) -> io::Result<u64> {
-    use replay_data::rows::tables;
-    let selected = COMPLETIONS;
-    let mut maximum = 0;
-    let spans: Vec<_> = replay.index.iter().collect();
-    replay.visit(
-        &spans,
-        &selected,
-        |_, decoded| {
-            if let Ok(rows) = decoded.complete::<tables::OperationCompletions>() {
-                maximum = maximum.max(rows.iter().map(|row| row.sequence).max().unwrap_or(0));
-            }
-            Ok(true)
-        },
-        || Ok(()),
-    )?;
-    Ok(maximum)
-}
-
-fn map_event_history(replay: &Recorded) -> io::Result<(u64, u64)> {
-    use replay_data::rows::tables;
-    let selected = MAP_EVENTS;
-    let mut latest = (0, 0);
-    let spans: Vec<_> = replay.index.iter().collect();
-    replay.visit(
-        &spans,
-        &selected,
-        |_, decoded| {
-            if let Ok([row]) = decoded.complete::<tables::MapEvents>() {
-                latest = (
-                    latest.0.max(row.epoch),
-                    latest.1.max(row.next_sequence.saturating_sub(1)),
-                );
-            }
-            Ok(true)
-        },
-        || Ok(()),
-    )?;
-    Ok(latest)
-}
-
-fn politics_epoch(replay: &Recorded) -> io::Result<u64> {
-    let selected = collector_politics::politics::TABLES;
-    let mut latest = 0;
-    let spans: Vec<_> = replay.index.iter().collect();
-    replay.visit(
-        &spans,
-        &selected,
-        |_, decoded| {
-            for table in selected {
-                let rows = match &*decoded.tables[table.index()] {
-                    replay_frame::frame::TableView::Complete(rows)
-                    | replay_frame::frame::TableView::Truncated { rows, .. } => rows,
-                    replay_frame::frame::TableView::Unavailable { .. }
-                    | replay_frame::frame::TableView::NotRecorded { .. } => continue,
-                };
-                macro_rules! maximum {
-                    ($ty:ident) => {
-                        for row in rows.rows::<replay_data::rows::tables::$ty>().unwrap() {
-                            latest = latest.max(row.epoch);
-                        }
-                    };
-                }
-                match table {
-                    TableId::CountryPowerDaily => maximum!(CountryPowerDaily),
-                    TableId::CountryPowerChanges => maximum!(CountryPowerChanges),
-                    TableId::CountryPowerDailyCosts => maximum!(CountryPowerDailyCosts),
-                    TableId::GovernmentChanges => maximum!(GovernmentChanges),
-                    TableId::PoliticsCaptureCoverage => maximum!(PoliticsCaptureCoverage),
-                    _ => unreachable!("politics selection"),
-                }
-            }
-            Ok(true)
-        },
-        || Ok(()),
-    )?;
-    Ok(latest)
-}
-
-fn naval_result_sequence(replay: &Recorded) -> io::Result<u64> {
-    use replay_data::rows::tables;
-    use replay_frame::frame::TableView;
-    let selected = NAVAL_RESULTS;
-    let mut maximum = 0;
-    let spans: Vec<_> = replay.index.iter().collect();
-    replay.visit(
-        &spans,
-        &selected,
-        |_, decoded| {
-            if let TableView::Complete(rows) | TableView::Truncated { rows, .. } =
-                &*decoded.tables[TableId::NavalResultSources.index()]
-            {
-                let rows = rows
-                    .rows::<tables::NavalResultSources>()
-                    .ok_or_else(|| invalid("naval result source history contains another table"))?;
-                maximum = maximum.max(rows.iter().map(|row| row.id).max().unwrap_or(0));
-            }
-            Ok(true)
-        },
-        || Ok(()),
-    )?;
-    Ok(maximum)
-}
-
-fn event_ledger_sequences(replay: &Recorded) -> io::Result<[Option<u64>; 4]> {
-    use replay_data::rows::tables;
-    use replay_frame::frame::TableView;
-    let selected = EVENT_LEDGERS;
-    let mut maximum = [None; 4];
-    let spans: Vec<_> = replay.index.iter().collect();
-    replay.visit(
-        &spans,
-        &selected,
-        |_, decoded| {
-            for (index, table) in selected.into_iter().enumerate() {
-                let rows = match &*decoded.tables[table.index()] {
-                    TableView::Complete(rows) | TableView::Truncated { rows, .. } => rows,
-                    TableView::Unavailable { .. } | TableView::NotRecorded { .. } => continue,
-                };
-                let last = match table {
-                    TableId::AirLossEvents => rows
-                        .rows::<tables::AirLossEvents>()
-                        .ok_or_else(|| invalid("air loss history contains another table"))?
-                        .iter()
-                        .map(|row| row.id)
-                        .max(),
-                    TableId::BuildingBombingDamage => rows
-                        .rows::<tables::BuildingBombingDamage>()
-                        .ok_or_else(|| invalid("building bombing history contains another table"))?
-                        .iter()
-                        .map(|row| row.id)
-                        .max(),
-                    TableId::NuclearStrikes => rows
-                        .rows::<tables::NuclearStrikes>()
-                        .ok_or_else(|| invalid("nuclear strike history contains another table"))?
-                        .iter()
-                        .map(|row| row.id)
-                        .max(),
-                    TableId::MarketEvents => rows
-                        .rows::<tables::MarketEvents>()
-                        .ok_or_else(|| invalid("market event history contains another table"))?
-                        .iter()
-                        .map(|row| row.id)
-                        .max(),
-                    _ => unreachable!("event ledger history selection"),
-                };
-                maximum[index] = maximum[index].max(last);
-            }
-            Ok(true)
-        },
-        || Ok(()),
-    )?;
-    Ok(maximum)
 }
 
 fn merge_event_counts(
@@ -545,44 +382,157 @@ fn merge_event_counts(
     into.failed = into.failed.max(counts.failed);
     into.rejected = into.rejected.max(counts.rejected);
 }
-fn event_feed_history(
-    replay: &Recorded,
-) -> io::Result<(
-    Option<u64>,
-    Option<u64>,
-    replay_data::event_feed_rows::EventFeedCounts,
-)> {
-    use replay_data::rows::tables;
-    use replay_frame::frame::TableView;
-    let selected = EVENT_FEED;
-    let mut maximum = None;
-    let mut generation = None;
-    let mut counts = replay_data::event_feed_rows::EventFeedCounts::default();
-    let spans: Vec<_> = replay.index.iter().collect();
-    replay.visit(
-        &spans,
-        &selected,
-        |_, decoded| {
+
+#[derive(Debug, Default, PartialEq)]
+struct Numbers {
+    completion_sequence: u64,
+    naval_result_sequence: u64,
+    event_ledger_sequences: [Option<u64>; 4],
+    event_feed_sequence: Option<u64>,
+    event_feed_generation: Option<u64>,
+    event_feed_counts: replay_data::event_feed_rows::EventFeedCounts,
+    politics_epoch: u64,
+    map_events: (u64, u64),
+}
+
+impl Numbers {
+    fn of(replay: &Recorded) -> io::Result<Self> {
+        let mut numbers = Self::default();
+        for table in numbered() {
+            for span in &replay.index {
+                match numbers.see_changes(replay, span, table) {
+                    Err(error) if error.kind() == io::ErrorKind::OutOfMemory => return Err(error),
+                    Err(_) => numbers.see_hours(replay, span, table, span.first_hour..=span.last_hour)?,
+                    Ok(()) => {}
+                }
+            }
+        }
+        Ok(numbers)
+    }
+
+    fn see_changes(&mut self, replay: &Recorded, span: &Span, table: TableId) -> io::Result<()> {
+        if LOGS.contains(&table) {
+            return replay.log_keys(span, table, |key| self.see_event(table, key as u64));
+        }
+        match table {
+            TableId::EventFeedHistory => {
+                self.see_hours(replay, span, table, span.first_hour..=span.last_hour)
+            }
+            TableId::MapEvents => {
+                const EPOCH: u16 = 0;
+                const NEXT_SEQUENCE: u16 = 4;
+                replay.column_cells(span, table, EPOCH, |cell| {
+                    self.map_events.0 = self.map_events.0.max(number(cell));
+                })?;
+                replay.column_cells(span, table, NEXT_SEQUENCE, |cell| {
+                    self.map_events.1 = self.map_events.1.max(number(cell).saturating_sub(1));
+                })
+            }
+            _ => {
+                const EPOCH: u16 = 0;
+                replay.column_cells(span, table, EPOCH, |cell| {
+                    self.politics_epoch = self.politics_epoch.max(number(cell));
+                })
+            }
+        }
+    }
+
+    fn see_hours(
+        &mut self,
+        replay: &Recorded,
+        span: &Span,
+        table: TableId,
+        hours: impl IntoIterator<Item = Hour>,
+    ) -> io::Result<()> {
+        for hour in hours {
+            let frame = replay.frame(span, hour, &[table])?;
             if let TableView::Complete(rows) | TableView::Truncated { rows, .. } =
-                &*decoded.tables[TableId::EventFeedHistory.index()]
+                &*frame.tables[table.index()]
             {
-                for row in rows
-                    .rows::<tables::EventFeedHistory>()
-                    .ok_or_else(|| invalid("Event feed history contains another table"))?
-                {
+                self.see_rows(table, rows)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn see_rows(&mut self, table: TableId, rows: &TableRows) -> io::Result<()> {
+        macro_rules! rows {
+            ($table:ident) => {
+                rows.rows::<tables::$table>()
+                    .ok_or_else(|| invalid("a table's recorded history holds another table"))?
+            };
+        }
+        macro_rules! events {
+            ($table:ident) => {
+                rows!($table).iter().for_each(|row| self.see_event(table, row.key() as u64))
+            };
+        }
+        macro_rules! epochs {
+            ($table:ident) => {
+                for row in rows!($table) {
+                    self.politics_epoch = self.politics_epoch.max(row.epoch);
+                }
+            };
+        }
+        match table {
+            TableId::OperationCompletions => events!(OperationCompletions),
+            TableId::NavalResultSources => events!(NavalResultSources),
+            TableId::AirLossEvents => events!(AirLossEvents),
+            TableId::BuildingBombingDamage => events!(BuildingBombingDamage),
+            TableId::NuclearStrikes => events!(NuclearStrikes),
+            TableId::MarketEvents => events!(MarketEvents),
+            TableId::CountryPowerDaily => epochs!(CountryPowerDaily),
+            TableId::CountryPowerChanges => epochs!(CountryPowerChanges),
+            TableId::CountryPowerDailyCosts => epochs!(CountryPowerDailyCosts),
+            TableId::GovernmentChanges => epochs!(GovernmentChanges),
+            TableId::PoliticsCaptureCoverage => epochs!(PoliticsCaptureCoverage),
+            TableId::MapEvents => {
+                for row in rows!(MapEvents) {
+                    self.map_events = (
+                        self.map_events.0.max(row.epoch),
+                        self.map_events.1.max(row.next_sequence.saturating_sub(1)),
+                    );
+                }
+            }
+            TableId::EventFeedHistory => {
+                for row in rows!(EventFeedHistory) {
                     row.validate()?;
-                    maximum = maximum.max(row.events.iter().map(|event| event.sequence).max());
-                    generation = generation.max(Some(row.generation));
-                    if let Some(previous) = row.counts {
-                        merge_event_counts(&mut counts, previous);
+                    let last = row.events.iter().map(|event| event.sequence).max();
+                    self.event_feed_sequence = self.event_feed_sequence.max(last);
+                    self.event_feed_generation =
+                        self.event_feed_generation.max(Some(row.generation));
+                    if let Some(counts) = row.counts {
+                        merge_event_counts(&mut self.event_feed_counts, counts);
                     }
                 }
             }
-            Ok(true)
-        },
-        || Ok(()),
-    )?;
-    Ok((maximum, generation, counts))
+            _ => unreachable!("only numbered tables are read"),
+        }
+        Ok(())
+    }
+
+    fn see_event(&mut self, log: TableId, sequence: u64) {
+        match log {
+            TableId::OperationCompletions => {
+                self.completion_sequence = self.completion_sequence.max(sequence);
+            }
+            TableId::NavalResultSources => {
+                self.naval_result_sequence = self.naval_result_sequence.max(sequence);
+            }
+            _ => {
+                let ledger = LOGS[2..].iter().position(|&ledger| ledger == log);
+                let highest = &mut self.event_ledger_sequences[ledger.expect("a ledger")];
+                *highest = (*highest).max(Some(sequence));
+            }
+        }
+    }
+}
+
+fn number(cell: &Cell<'_>) -> u64 {
+    match cell {
+        Cell::Value(Scalar::Uint(value)) => *value,
+        _ => 0,
+    }
 }
 
 #[cfg(test)]
