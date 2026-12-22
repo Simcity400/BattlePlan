@@ -942,7 +942,7 @@ fn made(service: &Service, art: &Art, facts: &Facts, view: &View, cancel: &Atomi
     let edit = Edit::of(view.sub_view.as_deref()).map_err(GameWindowError::refused)?;
     let request = request_of(facts, view, serde_json::json!({ "template": read.shown.template }));
     let tables = crate::designer_menu::tables(TABLES, edit.menu == Some(Menu::Names));
-    let frame = service.frame_through(&read.frames.0, &request, service.capture_generation(&asked.recording), asked.branch, &tables)?;
+    let frame = service.frame_through(&read.frames.0, &request, service.capture_generation(&asked.source_id), asked.branch, &tables)?;
     let (mut template, raw) = read_template(&frame, read.shown.template)?;
     if let Some(name) = &view.design_name {
         template.name = Ok(name.clone());

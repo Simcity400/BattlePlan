@@ -525,6 +525,7 @@ pub struct Viewer {
     hover: Option<String>,
     tooltip: Option<String>,
     card: Option<String>,
+    tooltip_waits: Option<&'static str>,
     tooltip_delay_ms: Option<f32>,
     map_warnings: Vec<String>,
     pub(crate) diagnostics: bool,
@@ -1245,6 +1246,7 @@ impl Viewer {
             hover: None,
             tooltip: None,
             card: None,
+            tooltip_waits: None,
             tooltip_delay_ms: None,
             map_warnings: Vec::new(),
             diagnostics: options.diagnostics,
@@ -2794,6 +2796,11 @@ impl Viewer {
     pub(crate) fn card(&self) -> Option<(&str, bool)> {
         let text = self.card.as_deref()?;
         Some((text, self.combat.tooltip_whole() && !text.contains(viewer_counter_products::map::province_tooltips::READING)))
+    }
+
+    pub(crate) fn surface_waits(&self) -> impl Iterator<Item = &'static str> + '_ {
+        let art = self.document.as_ref().is_some_and(|document| document.icons.lazy.busy());
+        self.tooltip_waits.into_iter().chain(art.then_some("the map's flags and pictures are loading"))
     }
 
     pub(crate) fn place_camera(&mut self, placement: Placement) {
@@ -7255,9 +7262,16 @@ impl Viewer {
                 None => Some("its quads were not drawn into this frame".to_owned()),
                 Some(drawn) => drawn.missing(),
             };
-            if tooltip_misses != document.icons.counters.gui.window_art_misses() {
+            self.tooltip_waits = if tooltip_misses != document.icons.counters.gui.window_art_misses() {
                 additions.quads.clear();
-            }
+                Some("the map's tooltip is loading its pictures")
+            } else if interface && self.graphics.tooltips && self.combat.tooltip_waits() {
+                Some("the game's own delay before a tooltip")
+            } else if self.card.is_some() && self.prepared_overlay.is_none() {
+                Some("the map's tooltip has no overlay to be drawn in")
+            } else {
+                self.card().is_some_and(|(_, whole)| !whole).then_some("the map's tooltip is being read")
+            };
             if interface {
                 additions.quads.extend(viewer_combat::picker::stacked_quads(picker_drawn, drawn));
                 if let Some(confirmation) = confirmation_drawn {

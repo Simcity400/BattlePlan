@@ -674,6 +674,9 @@ pub struct Held {
     pub notes: Vec<String>,
     pub pane_pointer: Option<[f32; 2]>,
     pub native: Option<[f32; 2]>,
+    sized_for: Option<[f32; 2]>,
+    pub tooltip_waits: bool,
+    resizing: bool,
     pub reached: bool,
     pub failed: bool,
     pub focus: Option<Hit>,
@@ -683,6 +686,7 @@ pub struct Held {
     pub arranged: Option<Arranged>,
     pub backdrop: Option<Backdrop>,
     backdrop_asked: Option<BackdropKey>,
+    backdrop_failed: Option<BackdropKey>,
     widget: Option<WidgetId>,
     scene: Scene,
     rect: Rect,
@@ -733,6 +737,9 @@ impl Held {
             notes: Vec::new(),
             pane_pointer: None,
             native: None,
+            sized_for: None,
+            tooltip_waits: false,
+            resizing: false,
             reached: false,
             failed: false,
             focus: None,
@@ -742,6 +749,7 @@ impl Held {
             arranged: None,
             backdrop: None,
             backdrop_asked: None,
+            backdrop_failed: None,
             widget: None,
             scene: Scene::new(),
             rect: Rect::new(0.0, 0.0, 0.0, 0.0),
@@ -1335,6 +1343,12 @@ impl Battles {
         }
     }
 
+    pub fn backdrop_failed(&mut self, id: DetailId, key: BackdropKey) {
+        if let Some(held) = self.held.get_mut(&id).filter(|held| held.backdrop_asked == Some(key)) {
+            held.backdrop_failed = Some(key);
+        }
+    }
+
     pub fn backdrop_drawn(&mut self, id: DetailId, backdrop: Backdrop) -> Vec<scene_marks::ArtId> {
         match self.held.get_mut(&id) {
             Some(held) if held.backdrop_asked == Some(backdrop.key) => {
@@ -1393,6 +1407,34 @@ impl Battles {
         self.held.values().any(|held| !held.showing_unlinked_sinking())
     }
 
+    pub fn unfinished(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        if self.animating() {
+            out.push("a battle window is still appearing or closing");
+        }
+        for held in self.held.values() {
+            let mut waits = |on: bool, what: &'static str| out.extend(on.then_some(what));
+            waits(matches!(held.link, Link::Wanted | Link::Asked), "a battle's link is being read");
+            waits(matches!(held.sinking, naval_battle::SinkingState::Loading), "a sinking is being read");
+            if held.selection().is_none() {
+                continue;
+            }
+            match held.kind {
+                BattleKind::Land => waits(matches!(held.land_course, land_battle::CourseState::Wanted | land_battle::CourseState::Loading), "a land battle's course is being read"),
+                BattleKind::Naval => waits(matches!(held.naval_detail, naval_battle::DetailState::Wanted | naval_battle::DetailState::Loading), "a naval battle's details are being read"),
+            }
+            waits(held.wants_rows() || held.rows == RowsState::Loading, "a battle's hours are being read");
+            waits(held.rows.rows().is_some_and(|rows| !rows.done), "a battle's hours are still arriving");
+            waits(held.backdrop_asked.is_some_and(|asked| held.backdrop_failed != Some(asked) && held.backdrop.as_ref().is_none_or(|drawn| drawn.key != asked)), "a naval battle's sea is being drawn");
+            if held.wants_view() && !held.failed {
+                waits(held.presented.map(|(hour, _)| hour) != held.shown_hour(), "a battle's game window has no picture");
+                waits(held.resizing || held.sized_for != held.native, "a battle's game window is still taking its size");
+                waits(held.tooltip_waits, "the game's own delay before a tooltip");
+            }
+        }
+        out
+    }
+
     pub fn waiting(&self, note: &str) -> bool {
         self.held.values().any(|held| held.view.is_none() && held.note.as_deref() == Some(note))
     }
@@ -1436,10 +1478,13 @@ impl Battles {
             let share = held.pane_share(&style.motion, self.reduced, clock);
             held.fold_springs(&style.motion, self.reduced, clock);
             let arranged = battle_layout::arrange(held.kind, game, (viewport.width(), viewport.height()), share, &metrics);
+            held.sized_for = held.native;
+            held.resizing = false;
             if let Some(wanted) = placed(held.arranged.as_ref(), &arranged, rect, viewport) {
                 let area = Area::new(wanted.x0 / ppp, wanted.y0 / ppp, wanted.width() / ppp, wanted.height() / ppp);
                 let off = |a: f32, b: f32| (a - b).abs() > 0.5;
                 if off(area.x, window.rect.x) || off(area.y, window.rect.y) || off(area.w, window.rect.w) || off(area.h, window.rect.h) {
+                    held.resizing = true;
                     self.resizes.push((window.id, area));
                 }
             }
