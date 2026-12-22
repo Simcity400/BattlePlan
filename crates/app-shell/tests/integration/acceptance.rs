@@ -7231,6 +7231,7 @@ fn fed_recording(path: &Path) {
         if hour == FED_HOURS - 1 {
             let fired = common::recorder::fired(hour, &["zz_feed.1", "zz_feed.2", "zz_quiet.1"]);
             frame.tables[TableId::EventFeedHistory.index()] = TableView::Complete(TableRows::EventFeedHistory(vec![fired])).into();
+            frame.metrics.table_ns[TableId::EventFeedHistory.index()] = 1;
         }
     });
 }
