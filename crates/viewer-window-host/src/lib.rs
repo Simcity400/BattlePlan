@@ -467,7 +467,10 @@ impl SharedInterface {
                 GameWindowError::failed(format!("Could not determine game language: {error}"))
             })?,
         };
-        let localisation = localisation::read_shared(layers, &selected, localisation::read)
+        let localisation = localisation::read_shared(layers, &selected, |layers, language| match layers.cache_dir() {
+            Some(cache) => localisation::read_cached(layers, language, &cache),
+            None => localisation::read(layers, language),
+        })
             .map_err(|error| {
                 GameWindowError::failed(format!("Could not load game localisation: {error}"))
             })?;
