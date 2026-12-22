@@ -3413,7 +3413,7 @@ impl Shell {
                 let area = pixels(self.central, self.pixels_per_point);
                 let area = embed::Area { x: area.x0 as u32, y: area.y0 as u32, width: area.width().max(1.0) as u32, height: area.height().max(1.0) as u32 };
                 self.map.options(&self.app.map_options());
-                (area, window_focused && !covered && self.app.input().focus() == Surface::Map(0), sample)
+                (area, window_focused && !covered && self.reached(self.app.input().focus()) == Surface::Map(0), sample)
             }
             MapAt::Tile { area, .. } => {
                 self.map.options(&self.app.map_options());
@@ -3958,11 +3958,14 @@ impl Shell {
 
     pub fn set_full_screen(&mut self, at: Option<FullScreen>) {
         if self.full_screen != at {
+            if at == Some(FullScreen::Main) {
+                self.route(egui::Event::PointerGone);
+                if let Some(left) = self.routing.hovered.take() {
+                    self.give(left, egui::Event::PointerGone);
+                }
+            }
             self.full_screen = at;
             self.routing.escape = None;
-            if at == Some(FullScreen::Main) && matches!(self.app.input().focus(), Surface::Detail(_)) {
-                self.drain([AppEvent::Input(InputEvent::Focus(Surface::Map(0)))].into());
-            }
             if at.is_none() {
                 self.overlaying = None;
                 self.overlay_pixels = None;
@@ -4876,7 +4879,7 @@ impl Shell {
 
     fn battle_key(&mut self, id: app_state::details::DetailId, key: egui::Key, modifiers: egui::Modifiers) {
         use egui::Key;
-        let focus = self.battles.get(id).and_then(|held| held.focus);
+        let focus = self.battles.get(id).and_then(|held| held.focus).and_then(|hit| self.battles.hit_of(id, crate::details::battle::key(hit)));
         if !self.window_key(id, key, modifiers, |shell, back| shell.battles.get_mut(id).is_some_and(|held| held.focus_next(back))) {
             match key {
                 Key::Enter | Key::Space if focus.is_some_and(crate::details::battle::presses) => {
@@ -4959,6 +4962,9 @@ impl Shell {
     }
 
     fn details_pass(&mut self, location: Location, dt: f64) {
+        if self.full_screen == Some(FullScreen::Main) {
+            return;
+        }
         let eps = scene_style::scroll_eps(self.pixels_per_point);
         let detail_reduced = self.look.reduced || !self.details_shown();
         let detail_scrolling = self.details.tick_scroll(dt as f32, detail_reduced, eps)
@@ -5047,10 +5053,13 @@ impl Shell {
     }
 
     pub(crate) fn unfinished_surfaces(&self) -> Vec<String> {
-        let mut out: Vec<String> = self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned).collect();
-        let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
-        if art > 0 {
-            out.push(format!("{art} pictures in a window are loading"));
+        let mut out: Vec<String> = Vec::new();
+        if self.full_screen != Some(FullScreen::Main) {
+            out.extend(self.games.unfinished().chain(self.leaders.unfinished()).chain(self.reader_windows.unfinished()).chain(self.battles.unfinished()).map(str::to_owned));
+            let art = self.leaders.wanted_art().into_iter().chain(self.details.wanted_art()).chain(self.battles.wanted_art()).filter(|(handle, size)| widget_core::ArtAtlas::sprite(&self.art, handle, *size).is_none()).count();
+            if art > 0 {
+                out.push(format!("{art} pictures in a window are loading"));
+            }
         }
         if self.naval_hover_key.as_ref().is_some_and(|(_, key)| matches!(self.naval_hover.get(key), None | Some(app_state::details::Read::Loading))) {
             out.push("a naval battle's tooltip is being read".to_owned());
@@ -5771,7 +5780,15 @@ impl Shell {
         self.give(to, event);
     }
 
+    fn reached(&self, to: Surface) -> Surface {
+        match to {
+            Surface::Detail(_) if self.full_screen == Some(FullScreen::Main) => Surface::Map(0),
+            to => to,
+        }
+    }
+
     fn give(&mut self, to: Surface, event: egui::Event) {
+        let to = self.reached(to);
         if self.trace
             && let egui::Event::Key { key, pressed: true, .. } = &event
         {

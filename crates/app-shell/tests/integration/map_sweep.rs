@@ -458,46 +458,69 @@ fn map_scrub_dwell_then_advance_shows_the_new_hour_without_releasing() {
 }
 
 #[test]
-fn a_battle_gives_the_map_back_where_it_was_and_neither_takes_a_press_in_full_screen_nor_shows_a_map_the_pop_out_has() {
+fn a_battle_gives_the_map_back_where_it_was_waits_untouched_behind_full_screen_and_says_when_the_pop_out_has_the_map() {
+    use app_shell::details::battle::{CLOSE, DETAILS_TAB, MAP_TAB};
     use serde_json::json;
 
     const ARMY: &str = "army";
     const FOUGHT: i32 = 10;
+    const LARGER: [u32; 2] = [1600, 900];
+    const AS_BEFORE: [u32; 2] = [1280, 720];
     let mut run = Scripted::new("battle-map");
     let folder = run.folder.clone();
-    let rest = || vec![json!({ "frames": { "count": 30, "dt": 1.0 / 60.0 } }), json!("settle"), json!({ "frames": { "count": 90, "dt": 1.0 / 60.0 } })];
+    let rest = || vec![json!({ "frames": { "count": 10, "dt": 1.0 / 60.0 } }), json!("settle"), json!({ "frames": { "count": 60, "dt": 1.0 / 60.0 } })];
+    let whole = || vec![json!({ "measure": { "name": "whole" } }), json!({ "surfaced": { "name": "whole", "seconds": 60.0 } })];
     let seen = |name: &str| [rest(), vec![json!({ "snapshot": folder.join(name).to_string_lossy() })]].concat();
     let app = |event: Value| vec![json!({ "app": event })];
-    let map = || vec![json!("settle"), json!({ "app": { "Playback": { "Seek": FOUGHT } } }), json!({ "measure": { "name": "map_load" } }), json!({ "app": { "Go": "Map" } }), json!({ "until-pictured": { "name": "map_load", "seconds": 60.0 } })];
+    let press = |label: &str| [vec![json!({ "press": label })], rest()].concat();
+    let f11 = || [vec![json!({ "key": { "name": "F11" } })], rest()].concat();
+    let map = || [vec![json!("settle"), json!({ "app": { "Playback": { "Seek": FOUGHT } } }), json!({ "app": { "Go": "Map" } }), json!({ "until-snapshot": { "at": "/map/showing/shown/hour", "is": FOUGHT, "seconds": 60.0 } })], whole()].concat();
+    let zoom = || [vec![json!({ "wheel": { "x": 500.0, "y": 300.0, "dy": 1.0, "unit": "line" } })], rest()].concat();
+
     run.play([map(), seen("opened.json")].concat());
     let mut battle = crate::acceptance::a_battle(&run.snapshot("opened.json"));
     battle["app"]["Details"]["Open"]["hour"] = json!(FOUGHT);
-    let battle = || vec![battle.clone()];
-    let zoom = vec![json!({ "wheel": { "x": 500.0, "y": 300.0, "dy": 3.0, "unit": "line" } })];
-    let steps = [
-        [map(), zoom, seen("moved.json"), app(json!({ "Go": "Analytics" })), app(json!({ "Pages": { "Show": ARMY } })), rest(), battle(), rest(), vec![json!({ "press": "Map" })], seen("battle.json")].concat(),
-        [app(json!({ "Details": "Escape" })), rest(), app(json!({ "Go": "Map" })), seen("back.json")].concat(),
-        [battle(), seen("beside.json"), vec![json!({ "full-screen": true }), json!({ "frames": { "count": 2, "dt": 0.0 } }), json!({ "click": { "x": 640.0, "y": 400.0 } })], seen("full.json")].concat(),
-        [vec![json!({ "full-screen": false })], rest(), vec![json!({ "press": "Map" })], rest(), app(json!({ "PopOut": "Open" })), seen("popped.json")].concat(),
-    ];
-    run.play(steps.concat());
-    let camera = |name: &str| -> Vec<f64> { run.snapshot(name)["map"]["camera"].as_array().unwrap_or_else(|| panic!("the map is drawn from somewhere in {name}\n{}", run.told())).iter().map(|side| side.as_f64().unwrap()).collect() };
-    let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
-    let place = |name: &str| run.snapshot(name)["map"]["place"].as_str().map(str::to_owned);
-    let nodes = |name: &str, role: &str| -> Vec<Value> { run.snapshot(name)["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == role).cloned().collect() };
-    let [opened, moved, lent, back] = ["opened.json", "moved.json", "battle.json", "back.json"].map(camera);
-    assert!(!near(&opened, &moved), "the wheel moved the Map page's map: {opened:?} and {moved:?}");
-    assert_eq!(place("battle.json").as_deref(), Some("Battle"), "the battle's Map tab has the map: {:#}\n{}", run.snapshot("battle.json")["accessibility"], run.told());
+    let battle = || [vec![battle.clone()], rest()].concat();
+    run.play([
+        [map(), zoom(), zoom(), seen("moved.json"), app(json!({ "Go": "Analytics" })), app(json!({ "Pages": { "Show": ARMY } })), rest(), battle(), press(MAP_TAB), vec![json!({ "wait": 1000 })], seen("battle.json")].concat(),
+        [app(json!({ "Details": "Escape" })), rest(), app(json!({ "Go": "Map" })), seen("back.json"), battle(), press(DETAILS_TAB), seen("measured.json")].concat(),
+    ].concat());
+
+    let camera = |run: &Scripted, name: &str| -> Vec<f64> { run.snapshot(name)["map"]["camera"].as_array().unwrap_or_else(|| panic!("the map is drawn from somewhere in {name}\n{}", run.told())).iter().map(|side| side.as_f64().unwrap()).collect() };
+    let near = |a: &[f64], b: &[f64]| a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
+    let place = |run: &Scripted, name: &str| run.snapshot(name)["map"]["place"].as_str().map(str::to_owned);
+    let nodes = |run: &Scripted, name: &str, role: &str| -> Vec<Value> { run.snapshot(name)["accessibility"].as_array().unwrap().iter().filter(|node| node["role"] == role).cloned().collect() };
+    let window = |run: &Scripted, name: &str| nodes(run, name, "Dialog").pop().unwrap_or_else(|| panic!("the battle is open in {name}\n{}", run.told()))["bounds"].clone();
+    let tab = |run: &Scripted, name: &str| nodes(run, name, "Tab").into_iter().find(|node| node["label"] == MAP_TAB).unwrap_or_else(|| panic!("the battle has a Map tab in {name}\n{}", run.told()));
+
+    let [opened, moved, lent, back] = ["opened.json", "moved.json", "battle.json", "back.json"].map(|name| camera(&run, name));
+    assert!(!near(&opened, &moved), "the wheel moved the Map page's map: {opened:?} and {moved:?}\n{}", run.told());
+    assert_eq!(place(&run, "battle.json").as_deref(), Some("Battle"), "the battle's Map tab has the map\n{}", run.told());
     assert!(!near(&moved, &lent), "the battle's Map tab shows the battle's own place: {moved:?} and {lent:?}");
-    assert_eq!(place("back.json").as_deref(), Some("Page"));
+    assert_eq!(place(&run, "back.json").as_deref(), Some("Page"));
     assert!(near(&moved, &back), "after a battle opened on another page the Map page is where it was left: {moved:?} and {back:?}");
-    assert_eq!(nodes("beside.json", "Dialog").len(), 1, "the battle lies over the Map page");
+
+    let bounds: [f64; 4] = serde_json::from_value(tab(&run, "measured.json")["bounds"].clone()).unwrap();
+    let on_the_tab = json!({ "click": { "x": (bounds[0] + bounds[2]) / 2.0, "y": (bounds[1] + bounds[3]) / 2.0 } });
+    let held = [vec![json!({ "down-on": CLOSE }), json!({ "key": { "name": "F11" } })], rest(), vec![json!("up-here")], rest(), f11(), seen("held.json")].concat();
+    run.play([
+        [map(), battle(), press(DETAILS_TAB), seen("before.json"), f11(), vec![json!({ "resize": LARGER })], rest(), vec![on_the_tab], seen("full.json")].concat(),
+        [vec![json!({ "resize": AS_BEFORE })], rest(), f11(), seen("after.json"), held].concat(),
+        [press(MAP_TAB), app(json!({ "PopOut": "Open" })), seen("popped.json")].concat(),
+    ].concat());
+
+    assert_eq!(place(&run, "before.json").as_deref(), Some("Page"), "a battle on its Details tab leaves the map on the page");
+    assert_eq!(window(&run, "before.json"), window(&run, "measured.json"), "the tab was measured where it lies now");
     let full = run.snapshot("full.json");
-    assert_eq!(full["map"]["fullScreen"], "Main");
-    assert!(nodes("full.json", "Dialog").is_empty(), "full screen shows only the map, so a screen reader hears of no window");
-    assert_eq!((full["focus"].as_str(), place("full.json").as_deref()), (Some("Map(0)"), Some("Page")), "and a press where the window was is the map's");
-    let tab = nodes("popped.json", "Tab").into_iter().find(|node| node["label"] == app_shell::details::battle::MAP_TAB).unwrap_or_else(|| panic!("the battle is back after full screen"));
-    assert_eq!((place("popped.json").as_deref(), tab["value"].as_str()), (Some("PopOut"), Some(app_shell::map::IN_POPOUT)), "the battle's Map tab says who has the map");
+    assert_eq!(full["map"]["fullScreen"], "Main", "F11 enters full screen\n{}", run.told());
+    assert!(nodes(&run, "full.json", "Dialog").is_empty(), "full screen shows only the map, so a screen reader hears of no window");
+    assert_eq!((full["focus"].as_str(), place(&run, "full.json").as_deref()), (Some("Map(0)"), Some("Page")), "a press where the battle's Map tab was is the map's");
+    let after = run.snapshot("after.json");
+    assert!(after["map"]["fullScreen"].is_null(), "F11 leaves full screen");
+    assert_eq!((window(&run, "after.json"), place(&run, "after.json").as_deref()), (window(&run, "before.json"), Some("Page")), "the battle is where and as large as it was, and still on its Details tab");
+    assert_eq!(window(&run, "held.json"), window(&run, "before.json"), "a press begun on its close button before full screen does not close it");
+    assert!(run.snapshot("held.json")["focus"].as_str().is_some_and(|focus| focus.starts_with("Detail")), "and it has the keyboard again: {}", run.snapshot("held.json")["focus"]);
+    assert_eq!((place(&run, "popped.json").as_deref(), tab(&run, "popped.json")["value"].as_str()), (Some("PopOut"), Some(app_shell::map::IN_POPOUT)), "the battle's Map tab says who has the map");
 }
 
 #[test]
