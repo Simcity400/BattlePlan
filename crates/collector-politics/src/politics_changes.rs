@@ -2481,11 +2481,7 @@ unsafe fn entry_forward(
     ) && DAILY.get().is_none()
         || scope == Some(Scope::AbilityCost) && PENDING.get().is_none();
     if skip_untracked {
-        if !collector_timing::capture_gate::is_running() {
-            return unsafe { original(a, b, c, d, fifth) };
-        }
-        let timing = crate::hook_timing::enter(crate::hook_timing::Family::PoliticsCapture);
-        return timing.original(|| unsafe { original(a, b, c, d, fifth) });
+        return unsafe { original(a, b, c, d, fifth) };
     }
     let timing = crate::hook_timing::enter(crate::hook_timing::Family::PoliticsCapture);
     let _active = Call::enter();
