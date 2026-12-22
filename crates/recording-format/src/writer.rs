@@ -529,84 +529,22 @@ impl HotKeys {
         }
     }
 
-    #[inline]
-    fn remove_if_untouched_u64(&mut self, k: u64) {
-        match self {
-            HotKeys::U64(m) => {
-                if m.get(&k).is_some_and(|&slot| (slot & HOT_TOUCHED) == 0) {
-                    m.remove(&k);
-                }
-            }
-            HotKeys::U128(m) => {
-                let key = u128::from(k);
-                if m.get(&key).is_some_and(|&slot| (slot & HOT_TOUCHED) == 0) {
-                    m.remove(&key);
-                }
+    fn sweep_touched(&mut self, chunks: &[KeyChunk]) {
+        fn sweep<K: Eq + std::hash::Hash>(held: &mut HashMap<K, Ordinal, FastKeyHash>, chunks: &[KeyChunk]) {
+            held.retain(|_, slot| {
+                let touched = *slot & HOT_TOUCHED != 0;
+                *slot &= !HOT_TOUCHED;
+                touched && matches!(chunks.get((*slot as usize) >> KEY_CHUNK_SHIFT), Some(KeyChunk::Cold { .. }))
+            });
+            if held.is_empty() {
+                *held = HashMap::with_hasher(FastKeyHash);
+            } else if held.capacity() > held.len().saturating_mul(2).saturating_add(64) {
+                held.shrink_to_fit();
             }
         }
-    }
-
-    #[inline]
-    fn remove_if_untouched_u128(&mut self, key: Key) {
         match self {
-            HotKeys::U64(m) => {
-                if let Ok(k) = u64::try_from(key)
-                    && m.get(&k).is_some_and(|&slot| (slot & HOT_TOUCHED) == 0)
-                {
-                    m.remove(&k);
-                }
-            }
-            HotKeys::U128(m) => {
-                if m.get(&key).is_some_and(|&slot| (slot & HOT_TOUCHED) == 0) {
-                    m.remove(&key);
-                }
-            }
-        }
-    }
-
-    fn sweep_touched(&mut self, chunks: &[KeyChunk], evict_cold: bool) {
-        let keep = |ord: Ordinal, touched: bool| -> bool {
-            touched || !matches!(chunks.get((ord as usize) >> KEY_CHUNK_SHIFT), Some(KeyChunk::Cold { .. }))
-        };
-        match self {
-            HotKeys::U64(m) => {
-                if evict_cold && !m.is_empty() {
-                    m.retain(|_, slot| {
-                        let ord = *slot & !HOT_TOUCHED;
-                        let touched = (*slot & HOT_TOUCHED) != 0;
-                        *slot = ord;
-                        keep(ord, touched)
-                    });
-                } else {
-                    for slot in m.values_mut() {
-                        *slot &= !HOT_TOUCHED;
-                    }
-                }
-                if m.is_empty() && m.capacity() > 0 {
-                    *m = HashMap::with_hasher(FastKeyHash);
-                } else if m.capacity() > m.len().saturating_mul(2).saturating_add(64) {
-                    m.shrink_to_fit();
-                }
-            }
-            HotKeys::U128(m) => {
-                if evict_cold && !m.is_empty() {
-                    m.retain(|_, slot| {
-                        let ord = *slot & !HOT_TOUCHED;
-                        let touched = (*slot & HOT_TOUCHED) != 0;
-                        *slot = ord;
-                        keep(ord, touched)
-                    });
-                } else {
-                    for slot in m.values_mut() {
-                        *slot &= !HOT_TOUCHED;
-                    }
-                }
-                if m.is_empty() && m.capacity() > 0 {
-                    *m = HashMap::with_hasher(FastKeyHash);
-                } else if m.capacity() > m.len().saturating_mul(2).saturating_add(64) {
-                    m.shrink_to_fit();
-                }
-            }
+            HotKeys::U64(held) => sweep(held, chunks),
+            HotKeys::U128(held) => sweep(held, chunks),
         }
     }
 
@@ -622,6 +560,94 @@ impl HotKeys {
             HotKeys::U64(m) => m.capacity() * (size_of::<(u64, Ordinal)>() + 1),
             HotKeys::U128(m) => m.capacity() * (size_of::<(Key, Ordinal)>() + 1),
         }
+    }
+}
+
+const NEAR_EMPTY: Ordinal = Ordinal::MAX;
+
+fn unpacked_key(chunks: &[KeyChunk], ordinal: Ordinal) -> Option<Key> {
+    let local = ordinal as usize & (KEY_CHUNK_LEN - 1);
+    match chunks.get(ordinal as usize >> KEY_CHUNK_SHIFT)? {
+        KeyChunk::U64(keys) => keys.get(local).map(|&key| u128::from(key)),
+        KeyChunk::U128(keys) => keys.get(local).copied(),
+        KeyChunk::Cold { .. } => None,
+    }
+}
+
+#[derive(Debug, Default)]
+struct NearKeys {
+    slots: Vec<Ordinal>,
+    held: usize,
+}
+
+impl NearKeys {
+    #[inline]
+    fn get_touch(&mut self, key: Key, chunks: &[KeyChunk]) -> Option<Ordinal> {
+        let mask = self.slots.len().checked_sub(1)?;
+        let mut at = hash_key_u64(key) as usize & mask;
+        loop {
+            let slot = self.slots[at];
+            if slot == NEAR_EMPTY {
+                return None;
+            }
+            let ordinal = slot & !HOT_TOUCHED;
+            if unpacked_key(chunks, ordinal) == Some(key) {
+                self.slots[at] = slot | HOT_TOUCHED;
+                return Some(ordinal);
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    fn insert(&mut self, slot: Ordinal, chunks: &[KeyChunk]) {
+        if (self.held + 1) * 4 > self.slots.len() * 3 {
+            let slots = std::mem::take(&mut self.slots);
+            self.fill(slots, chunks);
+        }
+        self.put(slot, chunks);
+    }
+
+    fn fill(&mut self, slots: Vec<Ordinal>, chunks: &[KeyChunk]) {
+        let kept = || slots.iter().copied().filter(|&slot| slot != NEAR_EMPTY && unpacked_key(chunks, slot & !HOT_TOUCHED).is_some());
+        let room = kept().count();
+        self.held = 0;
+        self.slots = vec![NEAR_EMPTY; (room * 2).next_power_of_two().max(16)];
+        for slot in kept() {
+            self.put(slot, chunks);
+        }
+    }
+
+    fn put(&mut self, slot: Ordinal, chunks: &[KeyChunk]) {
+        let key = unpacked_key(chunks, slot & !HOT_TOUCHED).expect("an unpacked key");
+        let mask = self.slots.len() - 1;
+        let mut at = hash_key_u64(key) as usize & mask;
+        while self.slots[at] != NEAR_EMPTY {
+            at = (at + 1) & mask;
+        }
+        self.slots[at] = slot;
+        self.held += 1;
+    }
+
+    fn touched(&self) -> Vec<Ordinal> {
+        let mut touched: Vec<Ordinal> = self.slots.iter().filter(|&&slot| slot != NEAR_EMPTY && slot & HOT_TOUCHED != 0).map(|slot| slot & !HOT_TOUCHED).collect();
+        touched.sort_unstable();
+        touched
+    }
+
+    fn sweep(&mut self, chunks: &[KeyChunk]) {
+        let mut slots = std::mem::take(&mut self.slots);
+        for slot in slots.iter_mut().filter(|slot| **slot != NEAR_EMPTY) {
+            *slot &= !HOT_TOUCHED;
+        }
+        if slots.iter().any(|&slot| slot != NEAR_EMPTY && unpacked_key(chunks, slot).is_none()) {
+            self.fill(slots, chunks);
+        } else {
+            self.slots = slots;
+        }
+    }
+
+    fn memory_bytes(&self) -> usize {
+        self.slots.capacity() * size_of::<Ordinal>()
     }
 }
 
@@ -695,7 +721,7 @@ impl KeyChunk {
         }
     }
 
-    fn thaw_into_hot(&mut self, base: Ordinal, hot: &mut HotKeys, disk: Option<&DiskReader>, blocks: &[KeyBlockEntry]) {
+    fn unpack(&mut self, base: Ordinal, disk: Option<&DiskReader>, blocks: &[KeyBlockEntry]) {
         let KeyChunk::Cold { count, wide, raw_len, compressed, .. } = std::mem::replace(self, KeyChunk::U64(Vec::new())) else {
             return;
         };
@@ -704,24 +730,11 @@ impl KeyChunk {
         } else {
             crate::codec::zstd_decompress_exact(&compressed, raw_len as usize).expect("valid cold key chunk")
         };
-        let len = count as usize;
-        if wide {
-            let mut v = Vec::with_capacity(len);
-            for (i, chunk) in raw.chunks_exact(16).enumerate() {
-                let k = u128::from_le_bytes(chunk.try_into().expect("u128"));
-                v.push(k);
-                hot.insert(k, base + i as Ordinal);
-            }
-            *self = KeyChunk::U128(v);
+        *self = if wide {
+            KeyChunk::U128(raw.chunks_exact(16).map(|key| u128::from_le_bytes(key.try_into().expect("u128"))).collect())
         } else {
-            let mut v = Vec::with_capacity(len);
-            for (i, chunk) in raw.chunks_exact(8).enumerate() {
-                let k = u64::from_le_bytes(chunk.try_into().expect("u64"));
-                v.push(k);
-                hot.insert(u128::from(k), base + i as Ordinal);
-            }
-            *self = KeyChunk::U64(v);
-        }
+            KeyChunk::U64(raw.chunks_exact(8).map(|key| u64::from_le_bytes(key.try_into().expect("u64"))).collect())
+        };
     }
 
     fn compress_slice(keys: &[Key]) -> KeyChunk {
@@ -760,7 +773,7 @@ impl KeyChunk {
         }
     }
 
-    fn try_freeze(&mut self, hot: &mut HotKeys) -> Option<Key> {
+    fn try_freeze(&mut self) -> Option<Key> {
         let (count, wide, min_key, max_key, raw) = match self {
             KeyChunk::Cold { .. } => return None,
             KeyChunk::U64(v) => {
@@ -802,19 +815,6 @@ impl KeyChunk {
         };
         let Some(mut compressed) = crate::codec::zstd_compress_fast(&raw) else { return None };
         compressed.shrink_to_fit();
-        match self {
-            KeyChunk::U64(v) => {
-                for &k in v.iter() {
-                    hot.remove_if_untouched_u64(k);
-                }
-            }
-            KeyChunk::U128(v) => {
-                for &k in v.iter() {
-                    hot.remove_if_untouched_u128(k);
-                }
-            }
-            KeyChunk::Cold { .. } => unreachable!(),
-        }
         *self = KeyChunk::Cold { count, wide, min_key, max_key, raw_len: raw.len() as u32, compressed, filter: None, filter_touched: false, warm: None, hits: 0, warm_touched: false };
         Some(max_key)
     }
@@ -957,6 +957,7 @@ impl KeyChunk {
 struct KeyStore {
     len: usize,
     chunks: Vec<KeyChunk>,
+    near: NearKeys,
     hot: HotKeys,
     hot_sweep_at: usize,
     cold_max_key: Key,
@@ -971,6 +972,7 @@ impl Default for KeyStore {
         Self {
             len: 0,
             chunks: Vec::new(),
+            near: NearKeys::default(),
             hot: HotKeys::default(),
             hot_sweep_at: HOT_KEYS_SWEPT,
             cold_max_key: 0,
@@ -1022,7 +1024,7 @@ impl KeyStore {
     }
 
     fn get(&mut self, key: Key) -> Option<Ordinal> {
-        if let Some(ord) = self.hot.get_touch(key) {
+        if let Some(ord) = self.near.get_touch(key, &self.chunks).or_else(|| self.hot.get_touch(key)) {
             return Some(ord);
         }
         if !self.has_cold || key > self.cold_max_key || !self.cold_bloom.might_contain(key) {
@@ -1035,7 +1037,7 @@ impl KeyStore {
             if let Some(local) = chunk.find_in_cold(key, disk, blocks, base) {
                 let ord = base + local as Ordinal;
                 if self.hot.len() >= self.hot_sweep_at {
-                    self.sweep_hot(true);
+                    self.sweep_hot();
                 }
                 self.hot.insert(key, ord | HOT_TOUCHED);
                 return Some(ord);
@@ -1064,11 +1066,14 @@ impl KeyStore {
             let base = ((self.chunks.len() - 1) << KEY_CHUNK_SHIFT) as Ordinal;
             let last = self.chunks.last_mut().expect("non-empty chunks");
             if matches!(last, KeyChunk::Cold { .. }) {
-                last.thaw_into_hot(base, &mut self.hot, self.disk.as_ref(), &self.disk_blocks);
+                last.unpack(base, self.disk.as_ref(), &self.disk_blocks);
+                for held in base..ordinal {
+                    self.near.insert(held, &self.chunks);
+                }
             }
-            last.push(key);
+            self.chunks.last_mut().expect("non-empty chunks").push(key);
         }
-        self.hot.insert(key, ordinal | HOT_TOUCHED);
+        self.near.insert(ordinal | HOT_TOUCHED, &self.chunks);
         self.len += 1;
         (ordinal, true)
     }
@@ -1179,6 +1184,7 @@ impl KeyStore {
         if to_freeze > 0 && self.cold_bloom.needs_grow(to_freeze) {
             self.rebuild_cold_bloom(to_freeze);
         }
+        let touched = if to_freeze > 0 { self.near.touched() } else { Vec::new() };
         let mut start = 0usize;
         for chunk in &mut self.chunks {
             let clen = chunk.len();
@@ -1220,7 +1226,19 @@ impl KeyStore {
                         }
                         KeyChunk::Cold { .. } => {}
                     }
-                    if let Some(max_k) = chunk.try_freeze(&mut self.hot) {
+                    let within = |bound: usize| touched.partition_point(|&ordinal| (ordinal as usize) < bound);
+                    let used: Vec<(Key, Ordinal)> = touched[within(start)..within(end)]
+                        .iter()
+                        .map(|&ordinal| match &*chunk {
+                            KeyChunk::U64(keys) => (u128::from(keys[ordinal as usize - start]), ordinal),
+                            KeyChunk::U128(keys) => (keys[ordinal as usize - start], ordinal),
+                            KeyChunk::Cold { .. } => unreachable!("packed keys are not near"),
+                        })
+                        .collect();
+                    if let Some(max_k) = chunk.try_freeze() {
+                        for (key, ordinal) in used {
+                            self.hot.insert(key, ordinal | HOT_TOUCHED);
+                        }
                         if !self.has_cold || max_k > self.cold_max_key {
                             self.cold_max_key = max_k;
                         }
@@ -1231,17 +1249,19 @@ impl KeyStore {
             }
             start = end;
         }
-        self.sweep_hot(self.has_cold);
+        self.near.sweep(&self.chunks);
+        self.sweep_hot();
     }
 
-    fn sweep_hot(&mut self, evict_cold: bool) {
-        self.hot.sweep_touched(&self.chunks, evict_cold);
+    fn sweep_hot(&mut self) {
+        self.hot.sweep_touched(&self.chunks);
         self.hot_sweep_at = self.hot.len().saturating_mul(2).max(HOT_KEYS_SWEPT);
     }
 
     fn load_resumed(&mut self, keys: &[Key]) {
         self.len = keys.len();
         self.chunks.clear();
+        self.near = NearKeys::default();
         self.hot = HotKeys::default();
         self.hot_sweep_at = HOT_KEYS_SWEPT;
         self.cold_max_key = 0;
@@ -1260,21 +1280,16 @@ impl KeyStore {
                     for &k in slice {
                         self.cold_bloom.insert(k);
                     }
-                } else {
-                    for (i, &k) in slice.iter().enumerate() {
-                        self.hot.insert(k, (offset + i) as Ordinal);
-                    }
                 }
                 self.chunks.push(chunk);
+            } else if slice.iter().any(|&k| k > u128::from(u64::MAX)) {
+                self.chunks.push(KeyChunk::U128(slice.to_vec()));
             } else {
-                let wide = slice.iter().any(|&k| k > u128::from(u64::MAX));
-                for (i, &k) in slice.iter().enumerate() {
-                    self.hot.insert(k, (offset + i) as Ordinal);
-                }
-                if wide {
-                    self.chunks.push(KeyChunk::U128(slice.to_vec()));
-                } else {
-                    self.chunks.push(KeyChunk::U64(slice.iter().map(|&k| k as u64).collect()));
+                self.chunks.push(KeyChunk::U64(slice.iter().map(|&k| k as u64).collect()));
+            }
+            if !matches!(self.chunks.last(), Some(KeyChunk::Cold { .. })) {
+                for held in offset..offset + slice.len() {
+                    self.near.insert(held as Ordinal, &self.chunks);
                 }
             }
             offset += slice.len();
@@ -1296,7 +1311,7 @@ impl KeyStore {
     fn memory_bytes(&self) -> usize {
         let chunks: usize = self.chunks.iter().map(KeyChunk::memory_bytes).sum();
         let vec_meta = self.chunks.capacity() * size_of::<KeyChunk>();
-        let hot = self.hot.memory_bytes();
+        let hot = self.hot.memory_bytes() + self.near.memory_bytes();
         chunks + vec_meta + hot + self.cold_bloom.memory_bytes()
     }
 }
@@ -1560,6 +1575,10 @@ impl PendingValue {
 }
 
 const ALIVE: usize = 0;
+
+const BUDGET_HOURS: Hour = 16;
+const OPEN_BUDGET: usize = 24 << 20;
+const DENSE_BUDGET: usize = 80 << 20;
 
 const KEPT_PENDING_CELLS: usize = 64;
 const KEPT_PENDING_BYTES: usize = 4096;
@@ -4919,7 +4938,7 @@ impl<S: Sink> FileWriter<S> {
         Ok(())
     }
 
-    fn enforce_memory_budget(&mut self, at: usize, hour: Hour, inline_tables: Option<&[u32]>, open_budget: usize, open_target: usize, dense_budget: usize, dense_target: usize) -> io::Result<()> {
+    fn enforce_memory_budget(&mut self, at: usize, hour: Hour, inline_tables: Option<&[u32]>) -> io::Result<()> {
         const FLUSH_BATCH_RAW: usize = 2 << 20;
         let mut open_total = 0usize;
         let mut dense_total = 0usize;
@@ -4953,12 +4972,12 @@ impl<S: Sink> FileWriter<S> {
                 }
             }
         }
-        if open_total > open_budget && !open_candidates.is_empty() {
+        if open_total > OPEN_BUDGET && !open_candidates.is_empty() {
             open_candidates.sort_unstable_by_key(|&(_, _, bytes)| std::cmp::Reverse(bytes));
             let mut pending = Vec::new();
             let mut pending_raw = 0usize;
             for (tidx, cidx, bytes) in open_candidates {
-                if open_total <= open_target {
+                if open_total <= OPEN_BUDGET / 2 {
                     break;
                 }
                 if let TableWriter::State(st) = &mut self.runs[at].tables[tidx]
@@ -4979,11 +4998,11 @@ impl<S: Sink> FileWriter<S> {
                 self.place(at, pending)?;
             }
         }
-        if dense_total > dense_budget && !dense_candidates.is_empty() {
-            let hard_cap = dense_budget.saturating_mul(2);
+        if dense_total > DENSE_BUDGET && !dense_candidates.is_empty() {
+            let hard_cap = 2 * DENSE_BUDGET;
             dense_candidates.sort_unstable_by_key(|&(_, _, _, hot_now, bytes)| (hot_now, std::cmp::Reverse(bytes)));
             for (tidx, cidx, chidx, hot_now, bytes) in dense_candidates {
-                if dense_total <= dense_target {
+                if dense_total <= DENSE_BUDGET / 5 * 3 {
                     break;
                 }
                 if hot_now && dense_total <= hard_cap {
@@ -5197,9 +5216,9 @@ impl<S: Sink> FileWriter<S> {
             self.place(at, pending)?;
             placed_any = true;
         }
-        if hour > first && (hour == first + 1 || (hour - first) % 64 == 0) {
+        if hour > first && (hour == first + 1 || (hour - first) % BUDGET_HOURS == 0) {
             let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_budget"), engine_allocation::labels::Kind::Seal);
-            self.enforce_memory_budget(at, hour, Some(inline_tables), 48 << 20, 24 << 20, 80 << 20, 48 << 20)?;
+            self.enforce_memory_budget(at, hour, Some(inline_tables))?;
         }
         if placed_any && hour == first {
             self.sink.flush_sink()?;
@@ -5664,8 +5683,8 @@ impl<S: Sink> FileWriter<S> {
             self.place(at, pending)?;
             placed_any = true;
         }
-        if hour > first && (hour == first + 1 || (hour - first) % 64 == 0) {
-            self.enforce_memory_budget(at, hour, None, 48 << 20, 24 << 20, 80 << 20, 48 << 20)?;
+        if hour > first && (hour == first + 1 || (hour - first) % BUDGET_HOURS == 0) {
+            self.enforce_memory_budget(at, hour, None)?;
         }
         if placed_any && hour == first {
             self.sink.flush_sink()?;
