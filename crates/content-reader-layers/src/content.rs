@@ -26,7 +26,7 @@ mod folder;
 pub mod graph;
 pub use content_reader_image::Bytes;
 pub(crate) mod generation;
-pub(crate) use generation::refusals;
+pub(crate) use generation::changes_met;
 #[cfg(feature = "test-support")]
 pub use generation::take_for_an_unknown_drive;
 pub use generation::Generation;
@@ -812,7 +812,7 @@ pub struct ResolvedLayer {
     inventory_witnesses: Arc<generation::Witnesses>,
     inventory_paths: Option<Arc<PathList>>,
     released: Option<Arc<Released>>,
-    refused: Arc<AtomicBool>,
+    change: Arc<std::sync::OnceLock<String>>,
     coverage: CoveragePolicy,
     pub role: LayerRole,
     facts: Option<Facts>,
@@ -2086,7 +2086,7 @@ impl ResolvedLayer {
             inventory_witnesses: Default::default(),
             inventory_paths: Default::default(),
             released: Default::default(),
-            refused: Default::default(),
+            change: Default::default(),
             coverage,
             role,
             facts: None,
@@ -2657,10 +2657,10 @@ impl ResolvedLayer {
         match self.hashes.get(relative) {
             Some(known) if known == digest => Ok(()),
             None if !self.verifies() || !self.coverage.covered_path(relative) => Ok(()),
-            _ => Err(match (&self.source, folder_text(relative)) {
-                (LayerSource::Folder(root), Ok(file)) => self.refuse(relative, root.join(file)),
-                (LayerSource::Folder(path) | LayerSource::Archive(path), _) => self.refuse(relative, path.clone()),
-            }),
+            _ => match (&self.source, folder_text(relative)) {
+                (LayerSource::Folder(root), Ok(file)) => self.met(changed(relative), root.join(file)),
+                (LayerSource::Folder(path) | LayerSource::Archive(path), _) => self.met(changed(relative), path.clone()),
+            },
         }
     }
 
@@ -2674,16 +2674,16 @@ impl ResolvedLayer {
         };
         match listed {
             Some(listed) if listed != mark(generation::Stamp::file(file)?.words()) => {
-                Err(self.refuse(relative, root.to_owned()))
+                self.met(changed(relative), root.to_owned())
             }
             _ => Ok(()),
         }
     }
 
-    fn refuse(&self, relative: &[u8], doubted: PathBuf) -> io::Error {
+    fn met(&self, change: io::Error, doubted: PathBuf) -> io::Result<()> {
+        self.change.get_or_init(|| change.to_string());
         generation::doubt(doubted);
-        self.refused.store(true, Ordering::Release);
-        changed(relative)
+        if self.verifies() { Err(change) } else { Ok(()) }
     }
 
     fn verified_archive(&self) -> io::Result<(physfs_zip::Archive, physfs_zip::Mounted)> {
@@ -2695,10 +2695,7 @@ impl ResolvedLayer {
             Err(_) => !self.verifies(),
         };
         if !unchanged {
-            return Err(invalid(format!(
-                "archive changed since verification: {}",
-                path.display()
-            )));
+            self.met(invalid(format!("archive changed since verification: {}", path.display())), path.clone())?;
         }
         let mut archive = physfs_zip::Archive::open(path)?;
         let mounted = archive.mount()?;
@@ -3133,14 +3130,14 @@ impl ResolvedLayers {
             .get(index)
             .filter(|layer| layer.unproven.is_some())
             .ok_or_else(|| invalid("not a layer the game did not prove"))?;
-        self.read_in(layer, relative)
+        Self::read_in(layer, relative)
     }
 
     pub fn read_copy(&self, index: usize, relative: &[u8]) -> io::Result<Vec<u8>> {
-        self.read_in(self.layers.get(index).ok_or_else(|| invalid("no such layer"))?, relative)
+        Self::read_in(self.layers.get(index).ok_or_else(|| invalid("no such layer"))?, relative)
     }
 
-    fn read_in(&self, layer: &ResolvedLayer, relative: &[u8]) -> io::Result<Vec<u8>> {
+    fn read_in(layer: &ResolvedLayer, relative: &[u8]) -> io::Result<Vec<u8>> {
         match (&layer.facts, &layer.source) {
             (Some(facts), _) if !facts.pack.is_install_backed() => {
                 let (_, file) = facts.layer().find(relative)?.ok_or_else(|| not_found(relative))?;
@@ -3152,8 +3149,7 @@ impl ResolvedLayers {
                 layer
                     .verify_listed(root, relative, &file)
                     .and_then(|()| file.read_to_end(&mut bytes))
-                    .and_then(|_| layer.verify(relative, &Sha256::digest(&bytes).into()))
-                    .inspect_err(|_| self.retire_if_refused())?;
+                    .and_then(|_| layer.verify(relative, &Sha256::digest(&bytes).into()))?;
                 Ok(bytes)
             }
             _ => facts::read_layer_file(layer, relative),
@@ -3529,10 +3525,9 @@ impl ResolvedLayers {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn retire_if_refused(&self) {
-        if self.layers.iter().any(|layer| layer.refused.load(Ordering::Acquire)) {
-            self.generation.stale.store(true, Ordering::Release);
-        }
+    fn change(&self) -> Option<&str> {
+        let own = self.layers.iter().find_map(|layer| layer.change.get());
+        own.map(String::as_str).or_else(|| [&self.presentation, &self.presentation_defines].into_iter().flatten().find_map(|layers| layers.change()))
     }
 
     pub fn validate_generation(&self) -> io::Result<()> {
@@ -3549,14 +3544,38 @@ impl ResolvedLayers {
     }
 
     fn validate_generation_in(&self, force: bool) -> io::Result<()> {
+        let load = self.generation.current_load();
+        if load.as_ref().is_some_and(|load| load.as_it_stands) {
+            return Ok(());
+        }
+        if let Some(change) = self.change() {
+            return Err(invalid(change));
+        }
         if !self.generation_is_current() {
             return Err(invalid("content generation needs to be refreshed"));
         }
-        self.generation.validate(force)
+        self.generation.validate(force)?;
+        load.map_or(Ok(()), |load| load.settle()).inspect_err(|_| self.generation.stale.store(true, Ordering::Release))
     }
 
     pub fn enter_generation(&self) -> Generation {
         Generation::attach(Arc::clone(&self.generation))
+    }
+
+    pub fn enter_load(&self) -> Generation {
+        Generation::attach(Arc::new(self.generation.shared(Some(Arc::new(listed::Load::settled())))))
+    }
+
+    pub fn enter_load_as_it_stands(&self) -> Generation {
+        self.save_nowhere();
+        Generation::attach(Arc::new(self.generation.shared(Some(Arc::new(listed::Load::as_it_stands())))))
+    }
+
+    fn save_nowhere(&self) {
+        *self.cache_dir.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        for layers in [&self.presentation, &self.presentation_defines].into_iter().flatten() {
+            layers.save_nowhere();
+        }
     }
 
     pub fn loading(&self) -> Loading {
@@ -3583,7 +3602,7 @@ impl ResolvedLayers {
         asked: Option<listed::Asked<'_>>,
     ) -> io::Result<Option<(LayerPath, OpenedFile)>> {
         let (graph, inventory) = (&self.generation, &layer.inventory_witnesses);
-        let lacks = asked.map(|asked| graph.folders.lack(graph, root, inventory, asked)).transpose()?.flatten();
+        let lacks = asked.map(|asked| asked.lacking(graph, root, inventory)).transpose()?.flatten();
         if lacks.is_none() && let Ok(relative) = std::str::from_utf8(relative) {
             let parent = root.join(Path::new(relative).parent().unwrap_or_else(|| Path::new("")));
             graph.witnesses.adopt(&parent, inventory, || generation::Stamp::path(&parent))?;
@@ -4955,9 +4974,6 @@ impl ResolvedLayers {
         if explicit_uncovered {
             self.note_uncovered_attempt(&path, observed.layer);
         }
-        if result.is_err() {
-            self.retire_if_refused();
-        }
         self.finish_read(&path, observed, result)
     }
 
@@ -5460,7 +5476,8 @@ impl ResolvedLayers {
     }
 
     fn lookup_path_lower(&self, relative: &[u8], lower: &[u8]) -> io::Result<Option<RecordedHit>> {
-        let asked = listed::Asked::of(lower);
+        let load = self.generation.current_load();
+        let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, lower) {
                 continue;
@@ -5596,7 +5613,8 @@ impl ResolvedLayers {
         observed: &mut ReadObservation,
     ) -> ObservedResult<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
-        let asked = listed::Asked::of(&lower);
+        let load = self.generation.current_load();
+        let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
                 continue;
@@ -5647,7 +5665,8 @@ impl ResolvedLayers {
 
     fn scan_uncovered_probe(&self, relative: &[u8]) -> io::Result<Option<RecordedHit>> {
         let lower = relative.to_ascii_lowercase();
-        let asked = listed::Asked::of(&lower);
+        let load = self.generation.current_load();
+        let asked = load.as_deref().and_then(|load| load.asked(relative));
         for (index, layer) in self.layers.iter().enumerate().rev() {
             if self.hides(layer, &lower) {
                 continue;
@@ -5843,30 +5862,25 @@ fn folded_candidates(root: &Path, relative: &str, folder: bool) -> io::Result<Ve
         let wanted_folder = folder || parts.peek().is_some();
         let mut next = Vec::new();
         for path in &paths {
-            let entries = match folder::entries(path) {
-                Ok(entries) => entries,
+            let names = match folder::names(path) {
+                Ok(names) => names,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
             let (mut found, mut unfolded) = (Vec::new(), None);
-            for entry in entries.iter() {
-                let name = entry.file_name();
+            for name in names {
                 let text = name.to_string_lossy();
+                let candidate = path.join(&name);
                 if !text.eq_ignore_ascii_case(part) {
                     if text.to_lowercase() == part.to_lowercase() {
-                        unfolded.get_or_insert(entry.path().to_owned());
+                        unfolded.get_or_insert(candidate);
                     }
                     continue;
                 }
-                let (is_folder, is_file) = if entry.is_link() {
-                    let kind = fs::metadata(entry.path())
-                        .map_err(|error| io::Error::other(format!("{} cannot be read: {error}", entry.path().display())))?;
-                    (kind.is_dir(), kind.is_file())
-                } else {
-                    (entry.is_directory(), entry.is_file())
-                };
-                if if wanted_folder { is_folder } else { is_file } {
-                    found.push(name.to_owned());
+                let kind = fs::metadata(&candidate)
+                    .map_err(|error| io::Error::other(format!("{} cannot be read: {error}", candidate.display())))?;
+                if if wanted_folder { kind.is_dir() } else { kind.is_file() } {
+                    found.push(name);
                 }
             }
             if let (true, Some(candidate)) = (found.is_empty(), unfolded) {

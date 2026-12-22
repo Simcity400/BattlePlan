@@ -18,19 +18,19 @@ pub(super) fn current() -> Option<Arc<super::graph::Graph>> {
 }
 
 static DOUBTED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
-static REFUSALS: AtomicU64 = AtomicU64::new(0);
+static CHANGES_MET: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn doubt(path: PathBuf) {
     DOUBTED.lock().unwrap_or_else(|error| error.into_inner()).insert(path);
-    REFUSALS.fetch_add(1, Ordering::AcqRel);
+    CHANGES_MET.fetch_add(1, Ordering::AcqRel);
 }
 
 pub(super) fn doubted() -> BTreeSet<PathBuf> {
     DOUBTED.lock().unwrap_or_else(|error| error.into_inner()).clone()
 }
 
-pub(crate) fn refusals() -> u64 {
-    REFUSALS.load(Ordering::Acquire)
+pub(crate) fn changes_met() -> u64 {
+    CHANGES_MET.load(Ordering::Acquire)
 }
 
 pub(super) type Snapshot = Arc<SettingsSnapshot>;
@@ -126,7 +126,11 @@ impl Generation {
     }
 
     pub(super) fn attach(graph: Arc<super::graph::Graph>) -> Self {
-        Self::resume(Some(graph))
+        let load = graph.load.clone().or_else(|| graph.current_load());
+        Self::resume(Some(match load {
+            Some(load) if graph.load.is_none() => Arc::new(graph.shared(Some(load))),
+            _ => graph,
+        }))
     }
 
     pub fn derive<T: Clone + Send + Sync + 'static>(

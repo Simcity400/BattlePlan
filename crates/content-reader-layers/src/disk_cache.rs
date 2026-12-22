@@ -111,7 +111,7 @@ const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
 pub struct Witnesses {
     pub(crate) reads: Vec<Witness>,
     #[serde(skip)]
-    pub(crate) refused: bool,
+    pub(crate) outdated: bool,
 }
 
 impl Witnesses {
@@ -124,7 +124,7 @@ impl Witnesses {
         }
         by_path
             .into_iter()
-            .map(|(path, reads)| (path, Self { reads, refused: self.refused }))
+            .map(|(path, reads)| (path, Self { reads, outdated: self.outdated }))
             .collect()
     }
 }
@@ -155,7 +155,7 @@ fn encode_witnessed_frame(version: u32, key: Digest, witnesses: &Witnesses, payl
 }
 
 pub fn write_witnessed(path: PathBuf, version: u32, key: Digest, witnesses: &Witnesses, payload: &[u8]) {
-    if witnesses.refused || crate::stop::requested() {
+    if witnesses.outdated || crate::stop::requested() {
         return;
     }
     send_write_job(WriteJob::Witnessed {
@@ -174,7 +174,7 @@ pub fn write_witnessed_lazy(
     witnesses: Witnesses,
     encode: impl FnOnce() -> Option<Vec<u8>> + Send + 'static,
 ) {
-    if witnesses.refused || crate::stop::requested() {
+    if witnesses.outdated || crate::stop::requested() {
         return;
     }
     send_write_job(WriteJob::WitnessedLazy {
@@ -432,9 +432,9 @@ pub fn load_or_build_bytes<T>(
     {
         return Ok(value);
     }
-    let refusals = crate::content::refusals();
+    let changes = crate::content::changes_met();
     let value = build()?;
-    if let Some(path) = path.filter(|_| crate::content::refusals() == refusals) {
+    if let Some(path) = path.filter(|_| crate::content::changes_met() == changes) {
         let payload = encode(&value);
         write_payload(path, version, key, payload);
     }
@@ -486,9 +486,9 @@ where
     {
         return Ok(value);
     }
-    let refusals = crate::content::refusals();
+    let changes = crate::content::changes_met();
     let value = build()?;
-    if let Some(path) = path.filter(|_| crate::content::refusals() == refusals)
+    if let Some(path) = path.filter(|_| crate::content::changes_met() == changes)
         && let Ok(payload) = encode_serde(&value)
     {
         write_payload(path, version, key, payload);

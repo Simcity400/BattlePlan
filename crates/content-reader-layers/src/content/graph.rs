@@ -197,29 +197,13 @@ pub(super) struct Graph {
     pub stale: Arc<AtomicBool>,
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
     pub(super) listings: Arc<super::folder::Shared>,
-    pub(super) folders: Arc<super::listed::ListedFolders>,
+    pub(super) load: Option<Arc<super::listed::Load>>,
     users: Arc<Mutex<usize>>,
 }
 
 impl Default for Graph {
     fn default() -> Self {
-        super::generation::current().map_or_else(Self::fresh, |current| Self {
-            state: Arc::clone(&current.state),
-            product_selection: Arc::clone(&current.product_selection),
-            witnesses: Arc::clone(&current.witnesses),
-            changes: Arc::clone(&current.changes),
-            watches: Arc::clone(&current.watches),
-            arming_lock: Arc::clone(&current.arming_lock),
-            watches_ready: Arc::clone(&current.watches_ready),
-            inventories: Arc::clone(&current.inventories),
-            loading: Arc::clone(&current.loading),
-            scoped: Arc::clone(&current.scoped),
-            stale: Arc::clone(&current.stale),
-            snapshots: Arc::clone(&current.snapshots),
-            listings: Arc::clone(&current.listings),
-            folders: Arc::clone(&current.folders),
-            users: Arc::clone(&current.users),
-        })
+        super::generation::current().map_or_else(Self::fresh, |current| current.shared(None))
     }
 }
 
@@ -259,6 +243,30 @@ pub struct Counts {
 }
 
 impl Graph {
+    pub(super) fn shared(&self, load: Option<Arc<super::listed::Load>>) -> Self {
+        Self {
+            state: Arc::clone(&self.state),
+            product_selection: Arc::clone(&self.product_selection),
+            witnesses: Arc::clone(&self.witnesses),
+            changes: Arc::clone(&self.changes),
+            watches: Arc::clone(&self.watches),
+            arming_lock: Arc::clone(&self.arming_lock),
+            watches_ready: Arc::clone(&self.watches_ready),
+            inventories: Arc::clone(&self.inventories),
+            loading: Arc::clone(&self.loading),
+            scoped: Arc::clone(&self.scoped),
+            stale: Arc::clone(&self.stale),
+            snapshots: Arc::clone(&self.snapshots),
+            listings: Arc::clone(&self.listings),
+            load,
+            users: Arc::clone(&self.users),
+        }
+    }
+
+    pub(super) fn current_load(&self) -> Option<Arc<super::listed::Load>> {
+        super::generation::current().filter(|current| Arc::ptr_eq(&current.state, &self.state))?.load.clone()
+    }
+
     pub(super) fn fresh() -> Self {
         Self {
             state: Arc::default(),
@@ -274,7 +282,7 @@ impl Graph {
             stale: Arc::new(AtomicBool::new(false)),
             snapshots: Arc::default(),
             listings: Arc::default(),
-            folders: Arc::default(),
+            load: None,
             users: Arc::default(),
         }
     }
@@ -295,10 +303,6 @@ impl Graph {
             }
         }
         self.changes.watch_root(root, subtree);
-    }
-
-    pub(super) fn reported_changes(&self) -> Option<u64> {
-        self.watches_ready.load(Ordering::Acquire).then(|| self.changes.reported()).flatten()
     }
 
     pub(super) fn has_unwatched_roots(&self) -> bool {

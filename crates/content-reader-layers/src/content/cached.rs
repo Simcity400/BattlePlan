@@ -204,7 +204,7 @@ impl ResolvedLayers {
     }
 
     pub fn witnessed<T>(&self, build: impl FnOnce(&Self) -> T) -> (T, Witnesses) {
-        let refusals = super::generation::refusals();
+        let changes = super::generation::changes_met();
         let reads = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&reads);
         let original = self.read_trace.clone();
@@ -224,7 +224,7 @@ impl ResolvedLayers {
         let value = build(&reader);
         drop(reader);
         let reads = std::mem::take(&mut *reads.lock().unwrap_or_else(|error| error.into_inner()));
-        (value, Witnesses { refused: super::generation::refusals() != refusals, reads })
+        (value, Witnesses { outdated: super::generation::changes_met() != changes, reads })
     }
 }
 

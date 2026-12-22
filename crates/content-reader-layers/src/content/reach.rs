@@ -194,7 +194,7 @@ impl Reach {
                 let keys = if tracked && script(&lower) {
                     let replaced = replaced.into_iter();
                     std::iter::once((index, path)).chain(replaced.cloned()).try_fold(BTreeSet::new(), |mut keys, (at, path)| {
-                        let bytes = layers.read_in(&layers.layers[at], &path).map_err(|error| format!("{} cannot be read: {error}", display(&path)))?;
+                        let bytes = ResolvedLayers::read_in(&layers.layers[at], &path).map_err(|error| format!("{} cannot be read: {error}", display(&path)))?;
                         keys.extend(keys_of(&path, &bytes)?);
                         Ok::<_, String>(keys)
                     })

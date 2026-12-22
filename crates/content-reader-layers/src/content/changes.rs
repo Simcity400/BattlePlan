@@ -14,14 +14,12 @@ const PERMANENT: u64 = 1 << 63;
 
 struct State {
     dirty: AtomicU64,
-    reported: AtomicU64,
     #[cfg(windows)]
     stopping: std::sync::atomic::AtomicBool,
 }
 
 impl State {
     fn changed(&self) {
-        self.reported.fetch_add(1, Ordering::AcqRel);
         let _ = self
             .dirty
             .try_update(Ordering::Release, Ordering::Relaxed, |value| {
@@ -47,7 +45,6 @@ impl Default for Changes {
         Self {
             state: Arc::new(State {
                 dirty: AtomicU64::new(if cfg!(windows) { 1 } else { PERMANENT }),
-                reported: AtomicU64::new(0),
                 #[cfg(windows)]
                 stopping: std::sync::atomic::AtomicBool::new(false),
             }),
@@ -146,10 +143,6 @@ impl Changes {
                     .compare_exchange(ticket, 0, Ordering::AcqRel, Ordering::Acquire);
         }
         Ok(())
-    }
-
-    pub(super) fn reported(&self) -> Option<u64> {
-        (!self.failed()).then(|| self.state.reported.load(Ordering::Acquire))
     }
 
     pub(super) fn failed(&self) -> bool {

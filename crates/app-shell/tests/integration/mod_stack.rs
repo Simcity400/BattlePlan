@@ -332,22 +332,16 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
             let_the_file_clock_move_on(&root.0);
             writer.rewind().unwrap();
             writer.write_all(text.as_bytes()).unwrap();
-            let mut refused = 0;
+            let mut outdated = 0;
             let content = loop {
                 let content = installed.mount();
-                let tried = saved(&content, write).unwrap();
-                match content.layers.read(asked) {
-                    Ok(bytes) => {
-                        assert_eq!((&bytes[..], tried.as_str()), (text.as_bytes(), text.as_str()), "{recording}, {write}: only what the file holds now is read");
-                        break content;
-                    }
-                    Err(error) => {
-                        assert!(error.to_string().contains("changed"), "{recording}, {write}: {error}");
-                        assert!(!content.layers.generation_is_current(), "{recording}, {write}: a mount that met a changed file is over");
-                        refused += 1;
-                        assert!(refused < 2, "{recording}, {write}: the next mount asks the file itself");
-                    }
-                }
+                assert_eq!(saved(&content, write).unwrap(), text, "{recording}, {write}: only what the file holds now is read");
+                let Err(error) = content.layers.admit_generation() else {
+                    break content;
+                };
+                assert!(error.to_string().contains("changed"), "{recording}, {write}: {error}");
+                outdated += 1;
+                assert!(outdated < 2, "{recording}, {write}: the next mount asks the file itself");
             };
             let changed: Vec<String> = content.changed.iter().map(ToString::to_string).collect();
             assert!(
@@ -355,7 +349,6 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
                 "{recording}, {write}: a mod whose scripts are read from the installed game is named as changed: {changed:?}"
             );
             content.layers.validate_generation().expect("and that mount stands");
-            println!("{recording}, {write}: read after {refused} refused mounts");
         }
 
         let_the_file_clock_move_on(&root.0);
@@ -364,7 +357,7 @@ fn a_file_still_being_written_is_never_read_as_the_file_it_was() {
         drop(writer);
         let content = installed.mount();
         assert!(content.changed.is_empty(), "{recording}: the recorded bytes are back");
-        assert_eq!(saved(&content, "zz_b").unwrap(), first, "{recording}: a refused read left nothing saved for the file as it was");
+        assert_eq!(saved(&content, "zz_b").unwrap(), first, "{recording}: nothing was saved under the file as it was");
     }
 }
 
@@ -389,7 +382,7 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
     ];
     for (drive, folder) in [("known", "gfx/models/zz"), ("known", "gfx/interface/zz"), ("unknown", "gfx/models/zz"), ("unknown", "gfx/interface/zz")] {
         for (change, held, apply, wanted) in &changes {
-            for when in ["closed", "listed", "open"] {
+            for when in ["closed", "listed", "open", "loading"] {
                 let case = format!("{drive} drive, {folder}, {change} while {when}");
                 let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-gains-{}-{}", std::process::id(), case.replace(['/', ',', ' '], "-"))));
                 let files = mod_files(&root.0);
@@ -413,26 +406,100 @@ fn a_mod_that_gains_or_loses_a_file_is_read_as_it_is_now() {
                 let before = if *held == Some("") { "the mod's" } else { "the game's" };
                 let apply = || NAMES.map(|name| apply(&root.0.join("game/mods/zz").join(folder), name));
                 let standing = installed.mount();
+                let load = (when == "loading").then(|| standing.layers.enter_load());
                 if when != "listed" {
                     assert_eq!(read(&standing, "asked.dds"), before, "{case}: before");
+                }
+                if when == "open" {
                     standing.layers.admit_generation().unwrap_or_else(|error| panic!("{case}: nothing changed yet: {error}"));
                 }
                 let_the_file_clock_move_on(&root.0);
                 apply();
-                if when == "open" {
-                    while standing.layers.admit_generation().is_ok() {
-                        std::thread::yield_now();
-                    }
-                }
-                if when != "closed" {
+                if load.is_some() {
+                    read(&standing, "later.dds");
+                    assert!(standing.layers.admit_generation().is_err(), "{case}: the end of the load notices at once");
+                } else if when != "closed" {
                     assert_eq!(&read(&standing, "later.dds"), wanted, "{case}: a file this mount had not asked for");
                 }
+                drop(load);
                 drop(standing);
                 let fresh = installed.mount();
                 assert_eq!(NAMES.map(|name| read(&fresh, name)), [*wanted; 2], "{case}: after");
             }
         }
     }
+}
+
+#[test]
+fn a_load_that_takes_the_files_as_they_stand_reads_what_is_there_and_saves_nothing() {
+    const FOLDER: &str = "gfx/models/zz";
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-stands-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let (in_game, in_mod) = (format!("{FOLDER}/asked.dds"), format!("mods/zz/{FOLDER}/other.dds"));
+    let files: Vec<(&str, &str)> = files.iter().map(|(file, text)| (*file, text.as_str())).chain([(in_game.as_str(), "the game's"), (in_mod.as_str(), "the mod's")]).collect();
+    let installed = Installed::new(&root.0, &files, |_| {});
+    let content = installed.mount();
+    let saved = |layers: &content_reader_layers::ResolvedLayers| {
+        layers.cached_content("zz", "stands", 1, |layers| Ok(String::from_utf8(layers.read_uncovered(&in_game)?.to_vec()).unwrap())).unwrap()
+    };
+    let load = content.layers.enter_load_as_it_stands();
+    assert_eq!(&content.layers.read_uncovered(&format!("{FOLDER}/other.dds")).unwrap()[..], b"the mod's");
+    std::fs::write(root.0.join("game/mods/zz").join(FOLDER).join("asked.dds"), "the mod's").unwrap();
+    std::fs::write(root.0.join("game").join(MOD_IDEAS), "ideas = { zz_b = { } }").unwrap();
+    assert_eq!(saved(&content.layers), "the mod's", "a file added during the load is read");
+    assert_eq!(&content.layers.read("common/ideas/zz_ideas.txt").unwrap()[..], b"ideas = { zz_b = { } }", "and so is one that was rewritten");
+    content.layers.admit_generation().expect("its end compares nothing");
+    drop(load);
+    assert!(content.layers.admit_generation().is_err(), "nothing else is opened on that mount");
+    content_reader_layers::disk_cache::flush_async();
+    assert!(!installed.options.cache_dir.join("map-cache/zz").exists(), "nothing of it is saved");
+    assert_eq!(saved(&installed.mount().layers), "the mod's");
+    content_reader_layers::disk_cache::flush_async();
+    assert!(installed.options.cache_dir.join("map-cache/zz").exists(), "as any other mount's is");
+}
+
+#[test]
+fn a_campaign_that_stays_open_reads_the_files_updated_under_it() {
+    use app_shell::native::{Native, campaign};
+
+    let updated = |file: &Path, change: &dyn Fn(Vec<u8>) -> Vec<u8>| {
+        let (before, date) = (std::fs::read(file).unwrap(), std::fs::metadata(file).unwrap().modified().unwrap());
+        let after = change(before.clone());
+        assert_eq!(after.len(), before.len());
+        std::fs::write(file, after).unwrap();
+        dated(file, date);
+    };
+
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-open-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let recording = root.0.join("flags.battleplan");
+    let game = crate::common::map::world(&recording);
+    let open = Native::open(&recording, campaign(&recording).unwrap(), &Default::default()).unwrap();
+    let artwork = app_content::art::read_native(open.native.recorded(), &game.game_dir, &game.user_dir, &root.0.join("art"));
+    let flag = |tag: &str| artwork.flag(&format!("flag-chain/1/{tag}"), [1, 1]).map(|image| image.rgba).map_err(|missing| missing.reason);
+    assert_eq!(flag("ZZA"), Ok(vec![120, 60, 30, 255]), "the page shows one flag");
+    updated(&game.game_dir.join("gfx/flags/ZZB.tga"), &|mut bytes| {
+        let colour = bytes.len() - 4;
+        bytes[colour..].copy_from_slice(&[200, 100, 50, 255]);
+        bytes
+    });
+    assert_eq!(flag("ZZB"), Ok(vec![50, 100, 200, 255]), "another page asks for a flag that was updated since: it is not missing");
+    assert_eq!(flag("ZZA"), Ok(vec![120, 60, 30, 255]), "and the first one still shows");
+
+    let recording = root.0.join("names.battleplan");
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    let game = root.0.join("game");
+    content_reader_layers::with_install_dirs(game.clone(), game.join("user"), || {
+        let open = Native::open(&recording, campaign(&recording).unwrap(), &Default::default()).unwrap();
+        let facts = open.native.facts(open.recording.branches[0].id).unwrap();
+        let _ = facts.definitions.equipment_type_icon("zz_kit", Some("ZZB"));
+        updated(&game.join("mods/zz/localisation/english/zz_mod_l_english.yml"), &|bytes| String::from_utf8(bytes).unwrap().replace("Bexmark", "Newmark").into_bytes());
+        let name = facts.names.get("ZZB").unwrap();
+        assert!(matches!(name.as_deref(), Some("Bexmark" | "Newmark")), "a name whose file was updated is not missing: {name:?}");
+        assert_eq!(facts.names.get("ZZA").unwrap().as_deref(), Some("Zedland"), "nor is any other");
+    });
 }
 
 #[test]

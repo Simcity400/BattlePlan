@@ -102,6 +102,16 @@ pub(super) fn entries(path: &Path) -> io::Result<Arc<Listing>> {
     witnessed(path, false)
 }
 
+#[cfg(windows)]
+pub(super) fn names(path: &Path) -> io::Result<Vec<OsString>> {
+    Ok(entries(path)?.iter().map(|entry| entry.file_name().to_owned()).collect())
+}
+
+#[cfg(not(windows))]
+pub(super) fn names(path: &Path) -> io::Result<Vec<OsString>> {
+    std::fs::read_dir(path)?.map(|entry| entry.map(|entry| entry.file_name())).collect()
+}
+
 pub(super) fn vouching(path: &Path) -> io::Result<Arc<Listing>> {
     witnessed(path, true)
 }
