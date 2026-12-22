@@ -9,7 +9,7 @@ use widget_models::time_chart::TimeChartModel;
 
 use crate::month_totals::MONTH_TOTALS;
 use crate::months::{ABSENT, MONTHS};
-use crate::spending_views::{FACTORY_TITLE, SCOPE};
+use crate::spending_views::{FACTORY_TITLE, NO_DOCKYARD_SPENDING, SCOPE, no_factory_ic};
 
 const DOCKYARD_PROMPT: &str = "Choose a country to see its dockyard spending over time.";
 const FACTORY_SCOPE: Param = Param::Choice { option: "scope", map: &[("air", "air")], otherwise: "land" };
@@ -20,23 +20,14 @@ const DOCKYARD: MonthTable<'static> = MonthTable {
     prompt: DOCKYARD_PROMPT,
     measure: "Dockyard IC Spent",
     unit: "IC",
-    nothing: "No Dockyard Spending",
-    none: "{country} spent no dockyard output in these months",
+    nothing: NO_DOCKYARD_SPENDING,
+    unread: "No Dockyard Spending Recorded",
     absent: ABSENT,
     fixed: Some(&["new", "refit", "repair", "unrecorded", "converted"]),
     names: Some(&MONTHS),
     format: Format::Integer,
     decimals: 5,
     wrap: false,
-};
-
-const FACTORY: MonthTable<'static> = MonthTable {
-    prompt: FACTORY_PROMPT,
-    measure: "Military Factory IC Spent",
-    nothing: "No Military Factory IC",
-    none: "{country} spent no military factory output in these months",
-    fixed: Some(&["new", "refit", "unrecorded", "converted"]),
-    ..DOCKYARD
 };
 
 fn dockyard(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
@@ -49,8 +40,18 @@ fn dockyard_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &
 }
 
 fn factory(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {
-    let which = if options.choice(SCOPE.name) == "all" { Tables::Summed } else { Tables::First };
-    month_bars_of(&FACTORY, options, slice, beside, hour, which)
+    let scope = options.choice(SCOPE.name);
+    let which = if scope == "all" { Tables::Summed } else { Tables::First };
+    let nothing = no_factory_ic(scope);
+    let spec = MonthTable {
+        prompt: FACTORY_PROMPT,
+        measure: "Military Factory IC Spent",
+        nothing,
+        unread: &format!("{nothing} Recorded"),
+        fixed: Some(&["new", "refit", "unrecorded", "converted"]),
+        ..DOCKYARD
+    };
+    month_bars_of(&spec, options, slice, beside, hour, which)
 }
 
 fn factory_step(options: &Options, slice: &Slice, beside: &Beside<'_>, model: &mut Valid<TimeChartModel>, _: &[(i32, Gain)], hour: i32) -> Result<(), views::Blocked> {

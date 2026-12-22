@@ -200,9 +200,12 @@ pub fn has_detail(m: &BreakdownModel, i: usize) -> bool {
     m.spec.0.detail(Some(&m.rows.rows()[i].key)).is_some()
 }
 
+fn has_contents(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
+    !tree.kids[i].is_empty() || has_detail(m, i)
+}
+
 pub fn drills(m: &BreakdownModel, tree: &Tree, i: usize) -> bool {
-    let end = chain_end(m, tree, i);
-    !tree.kids[end].is_empty() || has_detail(m, end)
+    has_contents(m, tree, chain_end(m, tree, i))
 }
 
 pub fn sole(m: &BreakdownModel, tree: &Tree, i: usize) -> Option<usize> {
@@ -226,7 +229,7 @@ pub fn chain_end(m: &BreakdownModel, tree: &Tree, mut i: usize) -> usize {
 
 fn skips_into(m: &BreakdownModel, tree: &Tree, parent: Option<usize>) -> Option<usize> {
     let &[only] = tree.under(parent) else { return None };
-    if tree.kids[only].is_empty() && !has_detail(m, only) {
+    if !has_contents(m, tree, only) {
         return None;
     }
     match parent {
@@ -346,7 +349,7 @@ pub fn resolve(m: &BreakdownModel, tree: &Tree, path: &[Step]) -> Resolved {
                     Some((_, from)) => members(t, tree.under(here), usize::from(*from)),
                     None => tree.under(here).to_vec(),
                 };
-                if !level.contains(&i) || !drills(m, tree, i) {
+                if !level.contains(&i) || !has_contents(m, tree, i) {
                     break;
                 }
                 parent = Some(i);
@@ -379,10 +382,10 @@ fn skip(m: &BreakdownModel, tree: &Tree, mut parent: Option<usize>, next: Option
     (parent, skipped)
 }
 
-fn base_of(whole: &Value, parts: &[Value]) -> Option<f64> {
+fn base_of<'a>(whole: &Value, parts: impl Iterator<Item = &'a Value>) -> Option<f64> {
     let w = whole.measured().filter(|w| *w > Fixed::ZERO)?;
     let mut total = Fixed::ZERO;
-    for a in parts.iter().filter_map(Value::measured) {
+    for a in parts.filter_map(Value::measured) {
         if a < Fixed::ZERO {
             return None;
         }
@@ -563,7 +566,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     };
     let values: Vec<Value> = rows.iter().map(|&i| value_of(t, i)).collect();
     let whole = if resolved.other.is_some() { sum(&values) } else { whole };
-    let base = base_of(&whole, &values);
+    let base = base_of(&whole, values.iter());
     let rules = room.rules;
     let cut = split(t, &rows, rules.top());
     let parent_key = parent.map(|p| t.rows()[p].key.clone());
@@ -641,8 +644,11 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
         }
     }
     let mut level = Level { parent, other: resolved.other, skipped, whole, base, parts, hidden: Vec::new(), depth: resolved.depth, assigned, opened };
-    if m.spec.0.form == Form::Ring && !m.spec.0.hidden.is_empty() {
-        filter_ring(&mut level, m);
+    if m.spec.0.form == Form::Ring {
+        if !m.spec.0.hidden.is_empty() {
+            filter_ring(&mut level, m);
+        }
+        ring_shares(&mut level);
     }
     level
 }
@@ -674,16 +680,45 @@ fn filter_ring(level: &mut Level, model: &BreakdownModel) {
         }
         level.parts.push(part);
     }
-    if level.hidden.is_empty() {
-        return;
+}
+
+fn signed_ring_base(whole: &Value, parts: &[Shown]) -> Option<f64> {
+    if !parts.iter().any(|part| part.value.is_below_zero()) {
+        return None;
     }
-    let values: Vec<_> = level.parts.iter().map(|p| p.value.clone()).collect();
-    level.base = base_of(&level.whole, &values);
+    let net = whole.measured().filter(|w| *w > Fixed::ZERO)?;
+    let mut total = Fixed::ZERO;
+    let mut positive = Fixed::ZERO;
+    for part in parts {
+        let value = part.value.measured()?;
+        total = total.checked_add(value).ok()?;
+        if value > Fixed::ZERO {
+            positive = positive.checked_add(value).ok()?;
+        }
+    }
+    (total == net).then(|| positive.approx_f64())
+}
+
+fn ring_shares(level: &mut Level) {
+    let recalculate = !level.hidden.is_empty() || level.base.is_none();
+    if recalculate {
+        level.base = signed_ring_base(&level.whole, &level.parts)
+            .or_else(|| base_of(&level.whole, level.parts.iter().map(|part| &part.value)));
+    }
     for part in &mut level.parts {
-        part.share = share(part.amount, level.base);
+        let child_base = signed_ring_base(&part.value, &part.own);
+        if !recalculate && child_base.is_none() {
+            continue;
+        }
+        part.share = share(amount(&part.value), level.base);
         for child in &mut part.own {
-            child.within = share(child.amount, part.amount);
-            child.share = share(child.amount, level.base.or(part.amount));
+            let value = amount(&child.value);
+            child.within = share(value, child_base.or(part.amount));
+            child.share = match (child_base, part.share) {
+                (Some(_), Some(parent)) => child.within.map(|within| within * parent),
+                (Some(_), None) => child.within,
+                _ => share(value, level.base.or(part.amount)),
+            };
         }
     }
 }

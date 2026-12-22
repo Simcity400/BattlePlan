@@ -15,14 +15,14 @@ pub const PROMPT: &str = "Choose a country to see its army losses.";
 pub const MANPOWER_STACK: OptionSpec = OptionSpec {
     name: STACK.name,
     label: "Stack",
-    kind: OptionKind::Choice { choices: &[("source", "By Source"), ("army-group", "By Army Group")], default: "source" },
+    kind: OptionKind::Choice { choices: &[("source", "By Cause"), ("army-group", "By Army Group")], default: "source" },
 };
 
 pub const TIME_AXIS: OptionSpec = views::chart::MONTH_AXIS;
 const WINDOW: OptionSpec = views::chart::WINDOW;
 const COLUMNS: OptionSpec = views::chart::COLUMNS;
 
-const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: "Casualties", nothing: "No Manpower Lost", none: "{country} lost no manpower in these months", fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
+pub(crate) const MANPOWER: MonthTable<'static> = MonthTable { table: &LOSSES_MONTH_TOTALS, prompt: PROMPT, absent: ABSENT, names: None, measure: "Manpower Lost", unit: "Casualties", nothing: "No Manpower Lost", unread: widget_data::body::STATE_NOT_RECORDED, fixed: Some(&["ground", "air", "navy"]), format: Format::Integer, decimals: 0, wrap: true };
 
 const BY_GROUP: MonthTable<'static> = MonthTable { fixed: None, ..MANPOWER };
 
@@ -63,15 +63,15 @@ pub const EQUIPMENT_STACK: OptionSpec = OptionSpec {
     kind: OptionKind::Choice { choices: &[("type", "By Equipment Type"), ("army-group", "By Army Group")], default: "type" },
 };
 
-const fn equipment(measure: &'static str, nothing: &'static str, none: &'static str) -> MonthTable<'static> {
-    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, prompt: PROMPT, absent: ABSENT, names: None, measure, unit: crate::equipment_losses_months::ITEMS, nothing, none, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
+const fn equipment(measure: &'static str, nothing: &'static str) -> MonthTable<'static> {
+    MonthTable { table: &EQUIPMENT_LOSSES_MONTHS, prompt: PROMPT, absent: ABSENT, names: None, measure, unit: crate::equipment_losses_months::ITEMS, nothing, unread: widget_data::body::STATE_NOT_RECORDED, fixed: None, format: Format::Decimal1, decimals: 5, wrap: false }
 }
 
 static LEDGERS: [(&str, MonthTable<'static>); 4] = [
-    ("combat", equipment("Lost In Combat", "Nothing Lost In Combat", "{country} lost no equipment in combat in these months")),
-    ("attrition", equipment("Lost To Attrition", "Nothing Lost To Attrition", "{country} lost no equipment to attrition in these months")),
-    ("recovered", equipment("Recovered", "Nothing Recovered", "{country} recovered no equipment in these months")),
-    ("enemy", equipment("Destroyed", "Nothing Destroyed", "{country} destroyed no enemy equipment in these months")),
+    ("combat", equipment("Lost In Combat", "Nothing Lost In Combat")),
+    ("attrition", equipment("Lost To Attrition", "Nothing Lost To Attrition")),
+    ("recovered", equipment("Recovered", "Nothing Recovered")),
+    ("enemy", equipment("Destroyed", "Nothing Destroyed")),
 ];
 
 fn project_equipment(options: &Options, slice: &Slice, beside: &Beside<'_>, hour: i32) -> Result<Valid<TimeChartModel>, views::Blocked> {

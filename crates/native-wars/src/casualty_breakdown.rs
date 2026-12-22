@@ -1220,7 +1220,7 @@ pub const SPLIT_BY: OptionSpec = OptionSpec { name: "splitBy", label: "Split By"
 
 const VIEW_READS: &[Read] = &[Read { dataset: &CASUALTY_BREAKDOWN, params: &[] }, Read { dataset: &crate::casualty_pairs::CASUALTY_PAIRS, params: &[] }, views::series::HOLDERS];
 
-pub const TITLE: &str = "Casualties Breakdown";
+pub const TITLE: &str = "War Casualty Breakdown";
 pub const RECORDED_BY_ENEMY_ONLY: &str = "Recorded By Enemy Only";
 
 pub fn greyed(kind: &str, option: &str, choice: Option<&str>, chosen: &dyn Fn(&str) -> Option<String>) -> Option<&'static str> {

@@ -213,6 +213,8 @@ enum TileOption {
     Toggle(&'static str, bool),
     Top(u32),
     EveryCountry,
+    FlagsOnly(&'static str),
+    Drill(&'static [&'static str]),
 }
 
 use TileOption::Choice;
@@ -220,13 +222,15 @@ use TileOption::Choice;
 struct Tile {
     kind: &'static str,
     view: &'static str,
+    rows: Option<u16>,
+    title: Option<&'static str>,
     options: &'static [TileOption],
     time: TimeMode,
     below: Option<&'static Tile>,
 }
 
 const fn tile(kind: &'static str, view: &'static str) -> Tile {
-    Tile { kind, view, options: &[], time: TimeMode::Follow, below: None }
+    Tile { kind, view, rows: None, title: None, options: &[], time: TimeMode::Follow, below: None }
 }
 
 impl Tile {
@@ -236,6 +240,14 @@ impl Tile {
 
     const fn options(self, options: &'static [TileOption]) -> Self {
         Self { options, ..self }
+    }
+
+    const fn rows(self, rows: u16) -> Self {
+        Self { rows: Some(rows), ..self }
+    }
+
+    const fn titled(self, title: &'static str) -> Self {
+        Self { title: Some(title), ..self }
     }
 
     const fn campaign(self) -> Self {
@@ -258,10 +270,25 @@ impl Tile {
                 TileOption::Toggle(name, on) => (name, OptionValue::Toggle(on)),
                 TileOption::Top(count) => (views::common::TOP.name, OptionValue::Count(Some(count))),
                 TileOption::EveryCountry => (app_state::layout::COUNTRY_OPTION, OptionValue::NoCountry),
+                TileOption::FlagsOnly(column) => {
+                    placement.table.columns.entry(column.to_owned()).or_default().names = Some(false);
+                    continue;
+                }
+                TileOption::Drill(steps) => {
+                    placement.root = steps.iter().map(|step| (*step).to_owned()).collect();
+                    continue;
+                }
             };
             placement = catalogue.changed(&placement, Change::Option(name.to_owned(), value)).expect("built-in widget option");
         }
-        placement.preset = catalogue.presets.iter().find(|preset| preset.category == category && preset.matches(&placement)).map(|preset| preset.id.clone());
+        let preset = catalogue.presets.iter().find(|preset| {
+            self.title.map_or(preset.category == category, |title| preset.title == title) && preset.matches(&placement)
+        });
+        if let Some(preset) = preset {
+            placement.preset = Some(preset.id.clone());
+        } else {
+            placement.title = self.title.map(str::to_owned);
+        }
         catalogue.changed(&placement, Change::Time(self.time)).expect("built-in widget time")
     }
 }
@@ -314,7 +341,7 @@ const COUNTRY_OVERVIEW: &[Tile] = &[
     tile("dockyard-spending", "ring"),
 
     tile("event-feed", "cards").options(&[TileOption::Toggle("oneCountry", true)]),
-    tile("research", "default").options(&[TileOption::Toggle("byCategory", true)]),
+    tile("research", "technologies"),
     tile("doctrine-mastery", "default"),
 
     tile("army-losses-by-month", "default").options(&[Choice("columns", "month")]),
@@ -365,7 +392,7 @@ const DIPLOMACY: &[Tile] = &[
     tile("world-tension", "lines"),
     tile("event-feed", "cards"),
 
-    tile("war-goals", "default"),
+    tile("trade-flows", "flow").options(&[Choice("measure", "ic")]).campaign(),
     tile("war-contribution", "sides").options(&[TileOption::EveryCountry]),
     tile("diplomatic-pacts", "default"),
 
@@ -375,7 +402,7 @@ const DIPLOMACY: &[Tile] = &[
 
     tile("volunteers", "default"),
     tile("lend-lease-balance", "default").options(&[Choice("measure", "industry")]),
-    tile("trade-flows", "flow").options(&[Choice("measure", "ic")]).campaign(),
+    tile("war-goals", "default"),
 
     tile("faction-goals", "default"),
     tile("faction-pooled-strength", "resources"),
@@ -388,14 +415,14 @@ const DIPLOMACY: &[Tile] = &[
 
 const ECONOMY: &[Tile] = &[
     tile("factories", "lines"),
-    tile("production-lines", "default"),
-    tile("equipment-stockpile", "time"),
+    tile("equipment-produced", "country"),
+    tile("construction-spending", "ring"),
 
     tile("military-factory-spending", "months"),
-    tile("construction-spending", "ring"),
+    tile("equipment-stockpile", "time"),
     tile("dockyard-spending", "months"),
 
-    tile("equipment-produced", "country"),
+    tile("production-lines", "default"),
     tile("construction-log", "default"),
     tile("ships-produced", "country"),
 
@@ -414,7 +441,7 @@ const ECONOMY: &[Tile] = &[
 
 const RESEARCH: &[Tile] = &[
     tile("active-research", "default"),
-    tile("research", "default").options(&[TileOption::Toggle("byCategory", true)]),
+    tile("research", "technologies"),
     tile("doctrine-mastery", "default"),
 
     tile("experience", "default"),
@@ -425,31 +452,27 @@ const RESEARCH: &[Tile] = &[
     tile("design-comparison", "default"),
     tile("ship-designs", "default"),
 
-    tile("faction-pooled-strength", "research"),
+    tile("special-projects", "history"),
     tile("faction-goals", "default"),
     tile("production-licences", "default"),
-
-    tile("special-projects", "history"),
-    tile("decryption", "ciphers"),
-    tile("nuclear-arsenal", "lines"),
 ];
 
 const ARMY: &[Tile] = &[
     tile("army-size", "lines").options(&[Choice("measure", "manpower")]),
     tile("land-battles", "default"),
-    tile("supply-health", "default"),
+    tile("generals", "default"),
 
     tile("army-losses-by-month", "default"),
-    tile("casualties-between", "opponents"),
-    tile("casualties-breakdown", "mosaic").options(&[Choice("splitBy", "enemy")]),
-
+    tile("army-casualties", "default"),
     tile("equipment-produced", "country").options(&[Choice("scope", "land")]),
-    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("splitBy", "cause")]),
-    tile("division-equipment", "equipment"),
 
-    tile("generals", "default"),
+    tile("supply-health", "default"),
     tile("general-career", "dossier"),
     tile("command-power-spending", "default"),
+
+    tile("division-equipment", "equipment"),
+    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("splitBy", "cause")]),
+    tile("casualties-breakdown", "mosaic").options(&[Choice("splitBy", "enemy")]),
 
     tile("division-template", "default"),
     tile("template-comparison", "default"),
@@ -458,22 +481,26 @@ const ARMY: &[Tile] = &[
     tile("division-log", "default"),
     tile("division-service-record", "default"),
     tile("most-decorated-divisions", "default"),
+
+    tile("nuclear-arsenal", "lines"),
+    tile("experience", "default"),
+    tile("raid-log", "default"),
 ];
 
 const AIR: &[Tile] = &[
     tile("air-force-size", "mix").options(&[Choice("measure", "planes"), Choice("ownership", "effective")]),
     tile("air-kills-losses", "lines"),
-    tile("bombing-damage", "default"),
-
-    tile("air-superiority", "timeline"),
     tile("air-statistics", "default"),
-    tile("air-missions", "default"),
 
-    tile("equipment-produced", "country").options(&[Choice("scope", "air")]),
     tile("military-factory-spending", "months").options(&[Choice("scope", "air")]),
+    tile("equipment-produced", "ring").options(&[Choice("scope", "air")]),
     tile("air-equipment-losses", "ring"),
 
+    tile("bombing-damage", "default"),
+    tile("air-superiority", "timeline"),
     tile("aces", "default"),
+
+    tile("air-missions", "default"),
     tile("experience", "default"),
     tile("fuel-branches", "bars"),
 
@@ -485,66 +512,72 @@ const AIR: &[Tile] = &[
 const NAVY: &[Tile] = &[
     tile("navy-size", "mix"),
     tile("naval-losses", "lines").options(&[Choice("kind", "ships"), Choice("attribution", "sunkBy")]),
-    tile("naval-supremacy", "timeline"),
+    tile("naval-battles", "default"),
 
     tile("ships-produced", "country"),
     tile("dockyard-spending", "ring"),
     tile("ship-designs", "default"),
 
-    tile("naval-battles", "default"),
-    tile("generals", "default").options(&[Choice("leaders", "navy")]),
-    tile("ships-sunk", "default"),
-
-    tile("dockyards-and-repairs", "default"),
     tile("naval-equipment-losses", "ring"),
-    tile("refits", "default"),
+    tile("ships-sunk", "default"),
+    tile("naval-supremacy", "timeline"),
 
-    tile("minefields", "default"),
+    tile("generals", "default").options(&[Choice("leaders", "navy")]),
     tile("convoy-health", "default"),
     tile("fuel-branches", "bars"),
+
+    tile("dockyards-and-repairs", "default"),
+    tile("refits", "default"),
+    tile("minefields", "default"),
 ];
 
+const RESISTANCE_BY_STATE: Tile = tile("occupied-states", "default").titled("Resistance by State").options(&[TileOption::Toggle("oneCountry", true), TileOption::FlagsOnly("owner")]);
+const RESISTANCE_TREND: Tile = tile("occupation-trend", "mix").titled("Resistance & Compliance").options(&[Choice("measure", "both")]);
+
 const OCCUPATION: &[Tile] = &[
-    tile("occupied-states", "default"),
-    tile("occupation-trend", "mix").options(&[Choice("measure", "both")]),
+    RESISTANCE_BY_STATE,
+    RESISTANCE_TREND,
+    tile("equipment-losses", "ring").titled("Garrison Equipment Losses").options(&[
+        Choice("scope", "land"), Choice("splitBy", "cause"),
+        TileOption::Drill(&["r:destruction-garrison", "n:Resistance Attacks On Garrisons"]),
+    ]),
+
     tile("territory", "lines").options(&[Choice("measure", "states"), Choice("rule", "occupied")]),
-
-    tile("map", "default"),
-    tile("faction-strength", "lines").options(&[Choice("measure", "territory"), Choice("territoryMeasure", "victoryPoints"), Choice("rule", "controlled")]),
+    tile("peace-deals", "default"),
     tile("territory-transfers", "default"),
-
-    tile("occupation-reserve-manpower", "main"),
-    tile("equipment-losses", "ring").options(&[Choice("scope", "land"), Choice("splitBy", "cause")]),
-    tile("espionage-log", "default").options(&[Choice("role", "target")]),
 
     tile("subjects", "default"),
     tile("autonomy", "lines"),
-    tile("governments-in-exile", "default"),
+    tile("espionage-log", "default").titled("Incoming Operations").options(&[Choice("role", "target")]),
+
+    tile("wars", "countries"),
+    tile("faction-strength", "lines").options(&[Choice("measure", "territory"), Choice("territoryMeasure", "victoryPoints"), Choice("rule", "controlled")]),
+    tile("map", "default"),
 
     tile("civil-wars", "default"),
-    tile("wars", "countries"),
-    tile("peace-deals", "default"),
+    tile("governments-in-exile", "default"),
+    tile("occupation-reserve-manpower", "main"),
 ];
 
 const INTELLIGENCE: &[Tile] = &[
-    tile("agency-comparison", "default"),
-    tile("who-spies-on-whom", "matrix"),
-    tile("intel-network-coverage", "default").options(&[Choice("measure", "strength")]),
-
     tile("agency-upgrades", "default"),
-    tile("decryption", "matrix"),
     tile("operatives-roster", "default"),
+    tile("espionage-log", "default").options(&[Choice("role", "either")]),
 
-    tile("espionage-log", "default"),
-    tile("raid-tally", "race"),
-    tile("raid-log", "default"),
+    tile("agency-comparison", "default"),
+    tile("intel-network-coverage", "default").rows(11).options(&[Choice("measure", "strength")]),
+    tile("decryption", "ciphers"),
 
-    tile("diplomatic-relations", "default"),
+    tile("who-spies-on-whom", "pairs"),
+    RESISTANCE_TREND,
+    RESISTANCE_BY_STATE,
+
+    tile("diplomatic-relations", "default").rows(11),
     tile("diplomatic-pacts", "default"),
     tile("war-goals", "default"),
 
-    tile("occupied-states", "default"),
-    tile("occupation-trend", "mix").options(&[Choice("measure", "both")]),
+    tile("raid-tally", "race"),
+    tile("raid-log", "default").options(&[TileOption::EveryCountry]),
     tile("governments-in-exile", "default"),
 ];
 
@@ -627,7 +660,7 @@ const CATEGORIES: &[Category] = &[
             Kind { views: &[shown("race"), shown("lines"), shown("mix"), shown("country"), shown("sources")], ..kind("factories", Icon::Factory, Time::Range) },
             kind("production-lines", Icon::Grid, Time::Hour),
             Kind { views: &[shown("bars"), shown("time")], ..kind("equipment-stockpile", Icon::Grid, Time::Range) },
-            Kind { views: &[shown("mix"), shown("race"), shown("lines"), shown("table"), shown("country").time(Time::Campaign)], ..kind("equipment-produced", Icon::Factory, Time::Range) },
+            Kind { views: &[shown("mix"), shown("race"), shown("lines"), shown("table"), shown("country").time(Time::Campaign), shown("ring").time(Time::Campaign)], ..kind("equipment-produced", Icon::Factory, Time::Range) },
             Kind { views: &[shown("race"), shown("lines"), shown("mix"), shown("table"), shown("country").time(Time::Campaign)], ..kind("ships-produced", Icon::Ship, Time::Range) },
             Kind { views: &[shown("parts"), shown("ring"), shown("mosaic")], ..kind("construction-spending", Icon::Sunburst, Time::Campaign).rows(8) },
             kind("equipment-designs", Icon::Layers, Time::Hour),
@@ -655,10 +688,9 @@ const CATEGORIES: &[Category] = &[
         icon: Icon::Flask,
         kinds: &[
             kind("active-research", Icon::Flask, Time::Campaign),
-            Kind { views: &[shown("default"), shown("technologies"), shown("summary")], ..kind("research", Icon::Flask, Time::Campaign) },
+            Kind { views: &[shown("technologies"), shown("default"), shown("summary")], ..kind("research", Icon::Flask, Time::Campaign) },
             kind("doctrine-mastery", Icon::Flask, Time::Campaign),
             Kind { views: &[shown("live"), shown("history")], ..kind("special-projects", Icon::Flask, Time::Range) },
-            Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("nuclear-arsenal", Icon::Target, Time::Range).rows(7) },
         ],
         page: RESEARCH,
     },
@@ -670,6 +702,7 @@ const CATEGORIES: &[Category] = &[
             Kind { views: &[shown("race"), shown("lines"), shown("mix"), shown("breakdown")], ..kind("army-size", Icon::Shield, Time::Range) },
             Kind { views: &[shown("butterfly"), shown("race")], ..kind("casualties", Icon::Target, Time::Range) },
             kind("land-battles", Icon::Swords, Time::Range),
+            kind("army-casualties", Icon::Target, Time::Campaign),
             Kind { views: &[shown("matrix"), shown("opponents")], ..kind("casualties-between", Icon::Target, Time::Campaign) },
             kind("supply-health", Icon::Shield, Time::Range),
             kind("generals", Icon::Star, Time::Campaign),
@@ -686,6 +719,7 @@ const CATEGORIES: &[Category] = &[
             kind("template-comparison", Icon::Table, Time::Hour),
             kind("most-decorated-divisions", Icon::Star, Time::Campaign),
             kind("division-service-record", Icon::Medal, Time::Campaign).rows(8),
+            Kind { views: &[shown("race"), shown("lines"), shown("mix")], ..kind("nuclear-arsenal", Icon::Target, Time::Range).rows(7) },
         ],
         page: ARMY,
     },
@@ -952,7 +986,7 @@ pub fn build() -> Catalogue {
 }
 
 fn default_page(catalogue: &Catalogue, category: &Category) -> DefaultPage {
-    let height = |tile: &Tile| catalogue.view(&tile.view_ref()).expect("built-in widget view").size.h;
+    let height = |tile: &Tile| tile.rows.unwrap_or_else(|| catalogue.view(&tile.view_ref()).expect("built-in widget view").size.h);
     let mut placements = Vec::with_capacity(category.page.len());
     let mut y = 0;
     for row in category.page.chunks(ACROSS as usize) {
