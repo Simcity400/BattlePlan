@@ -166,7 +166,7 @@ impl Viewer {
             match control {
                 Control::Slot(slot) | Control::SlotEntry(slot) => slots.get(*slot).cloned(),
                 Control::Entry(token) => modes.iter().find(|(held, _)| held == token).map(|(_, name)| name.clone()),
-                Control::Find(FindControl::Result(index)) => results.get(*index).cloned(),
+                Control::Find(FindControl::Result(index)) => results.get(*index).map(|text| content_reader_localisation::localisation::display_text(text.as_bytes()).unwrap_or_else(|_| text.clone())),
                 Control::Find(FindControl::Field) => authored.iter().find(|(held, _)| *held == Control::FindView).map(|(_, name)| name.clone()),
                 _ => authored.iter().find(|(held, _)| held == control).map(|(_, name)| name.clone()),
             }
