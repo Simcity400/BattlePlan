@@ -3857,7 +3857,7 @@ fn intelligence_upgrades_only_untouched_layouts_with_or_without_the_state_filter
         let view = if matches!(at, 1 | 4) { "matrix" } else { "default" };
         *tile = place_view(&tile.view.kind, view, tile.id.0, tile.cell);
     }
-    tiles[6].preset = Some("espionage-log:role=owner".into());
+    tiles[6].preset = Some(app_state::layout::PresetId("espionage-log:role=owner".into()));
     tiles[13].preset = None;
     let run = Run::new("intelligence-layout");
     let recording = run.recording("campaign");
