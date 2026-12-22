@@ -166,6 +166,7 @@ pub fn stacked<'a>(
             }
         }
     }
+    layers.push(Layer::Overlay { renderer: 0 });
     if let Some(chrome) = chrome {
         layers.push(Layer::Chrome(chrome));
     }
