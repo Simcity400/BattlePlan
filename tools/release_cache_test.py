@@ -119,6 +119,17 @@ class ReleaseCacheTests(unittest.TestCase):
             self.assertTrue((out / "xwin" / "sdk" / "lib" / "um" / "x86_64" / "Kernel32.Lib").is_file())
             self.assertEqual((out / "xwin" / "DONE").read_text(encoding="utf-8").strip(), "x86_64")
 
+    def test_a_saved_cache_retires_only_older_generations_of_its_own_name(self):
+        def cache(name, inputs, commit, created):
+            return {"id": len(name) + created, "key": f"{name}-{inputs * 64}-{commit * 40}", "createdAt": f"2026-12-2{created}T00:00:00Z"}
+
+        saved = cache("rust-rust-linux", "a", "3", 3)
+        older = [cache("rust-rust-linux", "a", "1", 1), cache("rust-rust-linux", "b", "2", 2)]
+        others = [cache("rust-rust-linux", "a", "4", 4), cache("rust-rust-linux-clippy", "a", "1", 1),
+                  cache("release-v3-linux-release-lto", "a", "1", 1), {"id": 9, "key": "xwin-sdk", "createdAt": "2026-12-20T00:00:00Z"}]
+        self.assertEqual(rc.superseded(saved["key"], [*others, saved, *older]), older)
+        self.assertEqual(rc.superseded(saved["key"], [*others, *older]), [])
+
 
 if __name__ == "__main__":
     unittest.main()

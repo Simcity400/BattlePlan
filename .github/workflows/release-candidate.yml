@@ -142,6 +142,9 @@ jobs:
     name: Windows x64 ${{ matrix.label }}
     needs: [version, windows-sdk]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -245,6 +248,15 @@ jobs:
             ~/.cargo/git/db
             target
           key: release-v3-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+
+      - name: Retire the caches it replaces
+        continue-on-error: true
+        if: matrix.save_cache && steps.cargo-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEY: release-v3-${{ matrix.cache_slot }}-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+        run: python tools/release_cache.py retire --key "$KEY"
 
       - name: Keep ${{ matrix.label }}
         uses: actions/upload-artifact@v7
@@ -367,6 +379,9 @@ jobs:
     name: Linux packages
     needs: version
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: write
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -455,6 +470,15 @@ jobs:
             ~/.cargo/git/db
             target
           key: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+
+      - name: Retire the caches it replaces
+        continue-on-error: true
+        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEY: release-v3-linux-${{ needs.version.outputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml') }}-${{ needs.version.outputs.commit }}
+        run: python tools/release_cache.py retire --key "$KEY"
 
       - name: Pack the Debian package and the AppImage
         env:

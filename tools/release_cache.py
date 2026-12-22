@@ -7,6 +7,12 @@ Reads Cargo's `--message-format=json-render-diagnostics` output, keeps only the 
 incremental state (which are large and never reused across releases), and
 writes the built commit SHA to `<target>/ci-built-from` so `tools/ci.py times` sets file mtimes
 accurately on the next cached run.
+
+usage: python tools/release_cache.py retire --key KEY
+
+Deletes main's older caches of the same name as KEY, which was just saved. A job restores the newest
+one, and GitHub evicts the least recently used past 10 GB: three generations of CI's caches filled
+that, so the daily release found none of its own and compiled everything.
 """
 import argparse
 import json
@@ -23,6 +29,7 @@ BUILT_FROM = "ci-built-from"
 UNIT = re.compile(r"/build/[^/]+/([0-9a-f]{16})(?=/|$)")
 UNIT_NAME = re.compile(r"[0-9a-f]{16}")
 HASHED = re.compile(r"-[0-9a-f]{16}(?=\.|$)")
+GENERATION = re.compile(r"(.+)-[0-9a-f]{64}-[0-9a-f]{40}")
 DROP_SUFFIXES = (".exe", ".dll", ".pdb", ".dwp", ".dSYM")
 
 
@@ -66,6 +73,30 @@ def uplifted_units(paths: list[Path]) -> set[str]:
                 outputs[profile].setdefault(HASHED.sub("", entry.name), []).append(entry)
         units.update(entry.parent.parent.name for entry in outputs[profile].get(path.name, ()) if os.path.samefile(entry, path))
     return units
+
+
+def superseded(saved: str, caches: list[dict]) -> list[dict]:
+    """The caches `saved` replaces: the same name with another inputs hash or commit. A name can start
+    another (`rust-rust-linux-` and `rust-rust-linux-clippy-`), so the whole key has to match."""
+    parts = GENERATION.fullmatch(saved)
+    if parts is None:
+        sys.exit(f"{saved!r} is not a <name>-<inputs hash>-<commit> cache key")
+    kept = next((cache for cache in caches if cache["key"] == saved), None)
+    if kept is None:
+        return []
+    return [cache for cache in caches
+            if (other := GENERATION.fullmatch(cache["key"])) and other[1] == parts[1]
+            and cache["key"] != saved and cache["createdAt"] <= kept["createdAt"]]
+
+
+def retire(saved: str) -> int:
+    """Delete what `saved` replaces; a cache that will not go is left for GitHub to evict."""
+    listed = subprocess.run(["gh", "cache", "list", "--ref", "refs/heads/main", "--limit", "100", "--json", "id,key,createdAt"],
+                            stdout=subprocess.PIPE, text=True, encoding="utf-8", check=True)
+    gone = 0
+    for cache in superseded(saved, json.loads(listed.stdout)):
+        gone += subprocess.run(["gh", "cache", "delete", str(cache["id"])], check=False).returncode == 0
+    return gone
 
 
 def profile_dirs(target: Path) -> list[Path]:
@@ -317,6 +348,8 @@ def main(argv=None) -> int:
     prune_cmd.add_argument("--target", required=True, type=Path)
     prune_cmd.add_argument("--messages", required=True, type=Path)
     prune_cmd.add_argument("--commit")
+    retire_cmd = commands.add_parser("retire", help="delete main's older caches of the same name as a saved one")
+    retire_cmd.add_argument("--key", required=True)
     timings_cmd = commands.add_parser("timings", help="print slowest units and aws-lc timings from cargo-timings")
     timings_cmd.add_argument("--target", required=True, type=Path)
     stage_cmd = commands.add_parser("stage-xwin", help="stage local Windows MSVC CRT and SDK into cargo-xwin layout")
@@ -327,6 +360,8 @@ def main(argv=None) -> int:
     if args.command == "prune":
         live_count, removed = prune_target(args.target, args.messages, args.commit)
         print(f"release cache: kept {live_count} live units, pruned {removed} entries in {args.target}", flush=True)
+    elif args.command == "retire":
+        print(f"release cache: retired {retire(args.key)} older generations of {args.key}", flush=True)
     elif args.command == "timings":
         for line in summarize_timings(args.target):
             print(line, flush=True)
