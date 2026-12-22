@@ -365,7 +365,12 @@ impl Seen {
             && a.world.owned == b.world.owned
             && a.world.adjacent == b.world.adjacent
             && a.world.factions == b.world.factions
+            && a.world.scores == b.world.scores
     }
+}
+
+fn naming(score: Score) -> Score {
+    Score { major: 0, divisions: 0, factories: 0, ..score }
 }
 
 struct Held {
@@ -392,6 +397,9 @@ fn rescored(reader: &Reader, at: &Hour<'_>, kept: &mut Held) -> bool {
     for (row, key) in scores.touched() {
         let Ok(slot) = resolve(&links, canonical, holders, key as u32) else { return false };
         let (Ok(score), Some(was)) = (reader.score(&scores, row), kept.world.scores.get_mut(&slot)) else { return false };
+        if naming(*was) != naming(score) {
+            return false;
+        }
         if *was != score {
             *was = score;
             moved.insert(slot);
@@ -474,7 +482,9 @@ impl Follow {
         let read = reader.read(at)?;
         let world = read.world.clone();
         let mut seen = self.see(read, at.hour);
-        seen.read.world.scores = HashMap::new();
+        for score in seen.read.world.scores.values_mut() {
+            *score = naming(*score);
+        }
         let repeats = previous.filter(|kept| kept.seen.same(&seen));
         let settled = repeats.is_some();
         let seen = repeats.map_or_else(|| Arc::new(seen), |kept| kept.seen);
