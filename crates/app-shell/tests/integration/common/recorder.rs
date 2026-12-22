@@ -60,18 +60,22 @@ pub struct Campaign {
 impl Campaign {
     #[cfg(windows)]
     pub fn new(root: &Path) -> Self {
-        Self::built(root, false, true)
+        Self::built(root, false, true, &[])
     }
 
     pub fn modded(root: &Path) -> Self {
-        Self::built(root, true, true)
+        Self::built(root, true, true, &[])
     }
 
     pub fn relying_on_the_installation(root: &Path) -> Self {
-        Self::built(root, true, false)
+        Self::built(root, true, false, &[DEFINES])
     }
 
-    fn built(root: &Path, modded: bool, carried: bool) -> Self {
+    pub fn holding(root: &Path, files: &[(&str, &str)]) -> Self {
+        Self::built(root, false, true, files)
+    }
+
+    fn built(root: &Path, modded: bool, carried: bool, more: &[(&str, &str)]) -> Self {
         dashboard_base::test_fixtures::game::enter();
         let game = root.join("game");
         let descriptor = format!("name=\"{MOD}\"\npath=\"{}\"\n", game.join("mods").join(MOD).display().to_string().replace('\\', "/"));
@@ -90,9 +94,7 @@ impl Campaign {
         } else {
             files.push(("localisation/english/zz_more_l_english.yml", MORE_NAMES));
         }
-        if !carried {
-            files.push(DEFINES);
-        }
+        files.extend(more);
         let (options, mut identity) = game_folder(&game, &files);
         identity.verification = Verification::Verified { launcher: identity.roster(), memory: identity.roster() };
         let gathered = content_reader_layers::gather(&content_reader_layers::GatherOptions {
@@ -129,12 +131,7 @@ impl Campaign {
         let mut frames: Vec<DecodedFrame> = hours.map(frame).collect();
         let last = frames.last_mut().expect("the campaign holds an hour");
         last.tables[TableId::EventFeedHistory.index()] = TableView::Complete(TableRows::EventFeedHistory(vec![fired(last.hour, &[ACE_EVENT, PLAIN_EVENT])])).into();
-        let mut records = dashboard_base::test_fixtures::records(1, frames);
-        let Record::SessionStart(session) = &mut records[0] else {
-            unreachable!("a capture's records start with its session")
-        };
-        session.identity = self.identity.clone();
-        replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], self.pack.clone()).expect("the recording with events is written with its game facts");
+        self.showing(path, frames);
     }
 
     pub fn without_a_fight(&self, path: &Path, hours: Range<i32>) {
@@ -153,12 +150,16 @@ impl Campaign {
             }
             frame
         };
-        let mut records = dashboard_base::test_fixtures::records(1, hours.map(quiet).collect());
+        self.showing(path, hours.map(quiet).collect());
+    }
+
+    pub fn showing(&self, path: &Path, frames: Vec<DecodedFrame>) {
+        let mut records = dashboard_base::test_fixtures::records(1, frames);
         let Record::SessionStart(session) = &mut records[0] else {
             unreachable!("a capture's records start with its session")
         };
         session.identity = self.identity.clone();
-        replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], self.pack.clone()).expect("the recording without a fight is written with its game facts");
+        replay_live::fixtures::record_with_facts(path, recorder_derive::writers(), CAMPAIGN.as_bytes(), &[records], self.pack.clone()).expect("the recording of these hours is written with its game facts");
     }
 
     pub fn uninterrupted(&self, path: &Path, hours: Range<i32>) {

@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use dashboard_base::test_fixtures::{NamedCountry, named_frame};
-use replay_data::rows::{LexicalTokenRow, TableRows, VariantDefinitionRow};
+use replay_data::rows::{CountryAppearanceRow, LexicalTokenRow, TableId, TableRows, VariantDefinitionRow};
 use replay_frame::frame::TableView;
 use serde_json::Value;
 
@@ -113,10 +113,10 @@ fn a_month_saved_with_a_mod_is_not_shown_once_the_mod_is_gone() {
 fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     const PICTURE: &str = "gfx/interface/zz_kestrel.dds";
     app_shell::install();
-    dashboard_base::test_fixtures::game::enter();
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-pictures-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&root.0);
-    let game = root.0.join("game");
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game) = (root.0.join("pictures.battleplan"), root.0.join("game"));
     let pools = format!("default = {{ zz_scout_frame = {{ pool = {{ icons = {{ \"{PICTURE}\" }} }} }} }}");
     let files = [
         ("common/units/equipment/zz_planes.txt", "equipments = { zz_scout_frame = { is_archetype = yes } zz_scout_frame_1 = { archetype = zz_scout_frame } }"),
@@ -128,14 +128,23 @@ fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
         let maker = NamedCountry { slot: 7, id: 701, tag: "ZZA", name_tag: "", colour: [0.25, 0.5, 0.75], group: "zeal", military: 5 };
         let mut frame = named_frame(hour, &[maker]);
         let tokens = vec![LexicalTokenRow { token: 7, literal: b"zz_scout_frame_1".to_vec() }];
-        let designs = vec![VariantDefinitionRow { id: 1, equipment_token: 7, creator_link: 701, display_name: b"Kestrel".to_vec(), ..Default::default() }];
-        for rows in [TableRows::LexicalTokens(tokens), TableRows::VariantDefinitions(designs)] {
+        let from_a_pool = VariantDefinitionRow { id: 1, equipment_token: 7, creator_link: 701, display_name: b"Kestrel".to_vec(), icon_kind: 1, icon: b".".to_vec(), ..Default::default() };
+        let TableView::Complete(TableRows::CountryAppearance(looks)) = &*frame.tables[TableId::CountryAppearance.index()] else { unreachable!() };
+        let looks = looks.iter().cloned().map(|look| CountryAppearanceRow { graphical_culture: b"zz_gfx".to_vec(), ..look }).collect();
+        for rows in [
+            TableRows::LexicalTokens(tokens),
+            TableRows::VariantDefinitions(vec![from_a_pool]),
+            TableRows::CountryAppearance(looks),
+            TableRows::Factions(Vec::new()),
+            TableRows::FactionMembers(Vec::new()),
+            TableRows::States(Vec::new()),
+        ] {
             let table = rows.table().index();
             frame.tables[table] = TableView::Complete(rows).into();
         }
         frame
     }).collect();
-    let recording = dashboard_base::test_fixtures::native_recording_with_facts_frames(&game, &files, frames);
+    recorder::Campaign::holding(&root.0, &files).showing(&recording, frames);
     let design = |game: &Path| {
         let mut read = recorder::command(&root.0);
         read.env("BATTLEPLAN_GAME_DIR", game).env("BATTLEPLAN_USER_DIR", game.join("user"));
