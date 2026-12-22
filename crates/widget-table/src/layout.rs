@@ -2247,6 +2247,7 @@ struct Families {
     children: Vec<Vec<usize>>,
     shown: Vec<bool>,
     printed: Vec<std::cell::OnceCell<String>>,
+    alike: Vec<std::cell::OnceCell<bool>>,
     columns: usize,
     name: Option<usize>,
 }
@@ -2287,7 +2288,7 @@ impl Families {
             }
         }
         let name = (crate::model::INFO + 1..columns).find(|&column| matches!(model.look(column).kind, Kind::Who | Kind::Text));
-        let families = Self { parent, children, shown, printed: vec![std::cell::OnceCell::new(); rows * columns], columns, name };
+        let families = Self { parent, children, shown, printed: vec![std::cell::OnceCell::new(); rows * columns], alike: vec![std::cell::OnceCell::new(); rows * columns], columns, name };
         let mut related: Vec<bool> = families.parent.iter().map(Option::is_some).collect();
         families.parent.iter().flatten().for_each(|&p| related[p] = true);
         for row in (0..rows).filter(|&row| related[row]) {
@@ -2317,7 +2318,7 @@ impl Families {
     }
 
     fn shared(&self, model: &TableModel, parent: usize, column: usize) -> bool {
-        self.children[parent].iter().all(|&child| self.said(model, child, column) == self.said(model, parent, column))
+        *self.alike[parent * self.columns + column].get_or_init(|| self.children[parent].iter().all(|&child| self.said(model, child, column) == self.said(model, parent, column)))
     }
 
     fn repeats(&self, model: &TableModel, row: usize, column: usize) -> bool {
@@ -2454,7 +2455,7 @@ fn cell_out(g: &Step<'_, '_>, r: &RowCx, line: usize, ci: usize, c: &Col) -> Cel
     }
     let placed = cells::place(&mut cc, &g.fit.cols);
     let CellCx { mut marks, mut areas, partial, sub_whole, .. } = cc;
-    if (!tree_cell || r.open.is_none()) && g.families.repeats(model, row, c.column) {
+    if (!tree_cell || r.open.is_none()) && r.quiet.get(ci).copied().unwrap_or(false) {
         marks.retain(Mark::is_shown);
     }
     areas.insert(0, (TableTarget::Cell(l.key.clone(), model.columns()[c.column].key.clone()), cell_rect));
