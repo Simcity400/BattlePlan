@@ -56,7 +56,7 @@ pub static LOSSES_MONTHS: Descriptor = Descriptor {
     key: "(slot << 32) | part: the holder's slot (the slot of world.countries' TAG#slot rows) and the loss source (0 ground, 1 air, 2 navy)",
     columns: &[GROUND_COL, AIR_COL, NAVY_COL],
     cadence: Cadence::Hourly,
-    content: false,
+    content: true,
     params: &[],
     missing: "The hour is dark while TagHolders, CountryLinks, OrdersGroups, CombatLogGroups or CombatLogManpower is not complete; a combat log row without a recorded date or loss count makes that country's source not recorded with its reason; armies absent from OrdersGroups, army groups, and countries with no recorded link are left out as the game's combat log leaves them out; the game writes only a combat a player's country fights in into the combat logs, so at an hour a slot is neither the local player's country (or, when there is none, the observed country LocalPlayer names) nor another player's, or Players is not complete or neither CombatLogState nor LocalPlayer names the viewing country, the slot reads at least what the log holds for its month so far, and not recorded where the log holds nothing, with that reason",
 };
