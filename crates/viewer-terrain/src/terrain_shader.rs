@@ -7,14 +7,14 @@ use std::cell::RefCell;
 use std::{
     collections::BTreeMap,
     io,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use viewer_gpu::gpu_contract::DEPTH_FORMAT;
 use viewer_gpu::pass_key::{Keyed, PassKey};
 use viewer_gpu::textures::Content;
 use viewer_gpu::gpu_contract::REFRACTION_FORMAT;
 use viewer_gpu::gpu_contract::SCENE_FORMAT;
-use viewer_runtime::parallel::Workers;
+use viewer_runtime::{deferred::Deferred, parallel::Workers};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cover {
@@ -55,6 +55,7 @@ pub struct Stand {
 }
 
 pub const SIDE: u32 = 64;
+pub(super) const TILES: usize = 8;
 fn refuse(reason: impl Into<String>) -> io::Error {
     io::Error::other(format!(
         "Map shader terrain: 1 refused pass: {}",
@@ -91,9 +92,39 @@ pub(super) fn positions() -> Vec<[i16; 4]> {
         .collect()
 }
 pub(crate) fn indices(cells: [u32; 2]) -> Vec<u16> {
-    (0..cells[1])
-        .flat_map(|z| {
-            (0..cells[0]).flat_map(move |x| {
+    tiled(cells).0
+}
+fn tiled(cells: [u32; 2]) -> (Vec<u16>, TileStarts) {
+    let side = SIDE / TILES as u32;
+    let mut made = Vec::with_capacity((cells[0] * cells[1] * 6) as usize);
+    let mut starts = [0; TILES * TILES + 1];
+    for tile in 0..TILES * TILES {
+        let [column, row] = tile_place(tile).map(|at| at as u32);
+        let within = |at: u32, axis: usize| (at * side).min(cells[axis])..((at + 1) * side).min(cells[axis]);
+        made.extend(quads(within(column, 0), within(row, 1)));
+        starts[tile + 1] = made.len() as u32;
+    }
+    (made, starts)
+}
+type TileStarts = [u32; TILES * TILES + 1];
+pub(super) fn tile_place(tile: usize) -> [usize; 2] {
+    let (along, row) = (tile % TILES, tile / TILES);
+    [if row.is_multiple_of(2) { along } else { TILES - 1 - along }, row]
+}
+fn runs(starts: &TileStarts, tiles: u64) -> Vec<std::ops::Range<u32>> {
+    let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+    for tile in (0..TILES * TILES).filter(|tile| tiles >> tile & 1 == 1) {
+        match runs.last_mut() {
+            Some(last) if last.end == starts[tile] => last.end = starts[tile + 1],
+            _ => runs.push(starts[tile]..starts[tile + 1]),
+        }
+    }
+    runs.retain(|run| !run.is_empty());
+    runs
+}
+fn quads(across: std::ops::Range<u32>, down: std::ops::Range<u32>) -> impl Iterator<Item = u16> {
+    down.flat_map(move |z| {
+            across.clone().flat_map(move |x| {
                 let a = (z * (SIDE + 1) + x) as u16;
                 let b = a + 1;
                 let c = a + (SIDE + 1) as u16;
@@ -105,7 +136,6 @@ pub(crate) fn indices(cells: [u32; 2]) -> Vec<u16> {
                 }
             })
         })
-        .collect()
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Patch {
@@ -249,21 +279,27 @@ pub enum Mode {
     Receiver,
     Underwater,
     Lit(bool),
+    Covered,
 }
 impl Mode {
+    fn lights(self) -> bool {
+        matches!(self, Self::Underwater | Self::Lit(_))
+    }
+
     pub fn technique(self) -> &'static str {
         match self {
             Self::Receiver => "terrainunlit",
             Self::Underwater => "underwater",
-            Self::Lit(true) => "terrain",
+            Self::Lit(true) | Self::Covered => "terrain",
             Self::Lit(false) => "terrain_low_gfx",
         }
     }
 }
 const PATCH_BYTES: usize = ((SIDE + 1) * (SIDE + 1)) as usize * size_of::<[i16; 2]>();
+#[derive(Clone)]
 struct Geometry {
     indices: wgpu::Buffer,
-    count: u32,
+    starts: Arc<TileStarts>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -285,6 +321,7 @@ struct Drawn {
     patch: Patch,
     snap: [bool; 4],
     heights: Heights,
+    covered: u64,
 }
 
 #[derive(Clone)]
@@ -297,6 +334,8 @@ type BlockRim = Option<(Arc<[u8]>, Option<Arc<[u8]>>)>;
 
 struct Cut {
     cover: Cover,
+    sea: bool,
+    covered: Vec<u32>,
     views: Vec<(u32, Arc<[Drawn]>)>,
     underwater_views: Vec<(u32, Arc<[Drawn]>)>,
     patches: BTreeMap<Patch, PatchSlot>,
@@ -346,7 +385,7 @@ fn stream(cut: &Cut, patch_slab: Option<usize>, rim_slab: Option<usize>, drawn: 
     }
 }
 
-fn every_patch(map: [u32; 2]) -> impl Iterator<Item = Patch> {
+pub(super) fn every_patch(map: [u32; 2]) -> impl Iterator<Item = Patch> {
     let widest = widest_step(map);
     std::iter::successors(Some(1u32), move |step| (*step < widest).then_some(step * 2)).flat_map(
         move |step| {
@@ -409,11 +448,31 @@ impl Coasts {
     }
 }
 
+type CoveredBuild = Deferred<Mutex<Option<io::Result<BuiltPipelineParts>>>>;
+
 struct BuiltPipelineParts {
     pipeline: Arc<gpu::Pipeline>,
     texel_reads: Option<String>,
     clock: viewer_gpu::shader_constants::RegionClock,
     program: viewer_gpu::shader_scene::Program,
+}
+
+const UNLIT: &str = "@fragment fn main() -> @location(0) vec4<f32> { return vec4<f32>(); }";
+
+fn unlit(compiled: &shader_pipeline::Compiled) -> shader_pipeline::Compiled {
+    shader_pipeline::Compiled {
+        vertex: compiled.vertex.clone(),
+        pixel: shader_pipeline::Shader {
+            wgsl: UNLIT.into(),
+            independent_draws: true,
+            buffers: Vec::new(),
+            textures: Vec::new(),
+            samplers: Vec::new(),
+            sampling_pairs: Vec::new(),
+            inputs: Vec::new(),
+            clock: Default::default(),
+        },
+    }
 }
 
 fn build_pipeline_parts(
@@ -427,8 +486,16 @@ fn build_pipeline_parts(
         .select(technique)
         .map_err(refuse)?
         .ok_or_else(|| refuse(format!("{technique} absent; retained program unavailable")))?;
-    let compiled = effect.compiled(selection.index).map_err(refuse)?;
-    let texel_reads = (mode != Mode::Receiver)
+    let mut compiled = effect.compiled(selection.index).map_err(refuse)?;
+    let mut selection = selection;
+    if mode == Mode::Covered {
+        compiled = Arc::new(unlit(&compiled));
+        let programs = (0..effect.source.techniques.len())
+            .map(|index| if index == selection.index { Ok(Arc::clone(&compiled)) } else { Err("not the covered land's".into()) })
+            .collect();
+        selection.effect = Effect::from_compiled(Arc::clone(&effect.source), effect.defines.clone(), programs);
+    }
+    let texel_reads = mode.lights()
         .then(|| viewer_gpu::shadow::texel_reads(&compiled, SHADOW_SLOT, technique))
         .flatten();
     let mut state = gpu::State::authored(
@@ -446,7 +513,7 @@ fn build_pipeline_parts(
             1,
         ),
         Mode::Underwater => (REFRACTION_FORMAT, DEPTH_FORMAT, 1),
-        Mode::Lit(_) => (SCENE_FORMAT, DEPTH_FORMAT, samples),
+        Mode::Lit(_) | Mode::Covered => (SCENE_FORMAT, DEPTH_FORMAT, samples),
     };
     let mut pass = gpu::Pass::packed(&compiled, &state, format, pass_samples);
     let mut attributes: [Vec<wgpu::VertexAttribute>; 2] = Default::default();
@@ -514,7 +581,7 @@ fn build_pipeline_parts(
     })
 }
 
-fn water_height(effect: &Effect) -> Result<f32, String> {
+pub(super) fn water_height(effect: &Effect) -> Result<f32, String> {
     effect
         .source
         .static_float("WATER_HEIGHT", &effect.defines)
@@ -622,6 +689,8 @@ pub struct Terrain {
     bytes: content_reader_image::Bytes,
     map: [u32; 2],
     coasts: Coasts,
+    sea: Option<super::sea_cover::SeaCover>,
+    covered: Option<CoveredBuild>,
     geometry: BTreeMap<Patch, Geometry>,
     retained_heights: Vec<(u32, Patch, bool, Arc<[u8]>)>,
     cut: Option<Cut>,
@@ -646,6 +715,7 @@ const STILL: u32 = 8;
 #[derive(PartialEq)]
 struct Built {
     mode: Mode,
+    sea: bool,
     samples: u32,
     scene: usize,
     offsets: Vec<u32>,
@@ -682,7 +752,7 @@ struct Retained {
 
 struct Keep {
     indices: wgpu::Buffer,
-    count: u32,
+    runs: Vec<std::ops::Range<u32>>,
     instances: u32,
     bindings: gpu::Bindings,
 }
@@ -725,7 +795,7 @@ fn attachments(mode: Mode, samples: u32) -> (wgpu::TextureFormat, wgpu::TextureF
             1,
         ),
         Mode::Underwater => (REFRACTION_FORMAT, DEPTH_FORMAT, 1),
-        Mode::Lit(_) => (SCENE_FORMAT, DEPTH_FORMAT, samples),
+        Mode::Lit(_) | Mode::Covered => (SCENE_FORMAT, DEPTH_FORMAT, samples),
     }
 }
 
@@ -739,12 +809,17 @@ pub struct Inputs<'a> {
     pub frames: &'a [&'a [u8]],
     pub offsets: &'a [f32],
     pub cover: &'a Cover,
+    pub sea: bool,
     pub matrix: [[f32; 4]; 4],
     pub light_grid: [f32; 4],
     pub textures: [&'a wgpu::TextureView; 16],
 }
 pub struct Prepared {
     at: usize,
+}
+pub struct Land {
+    lit: Prepared,
+    covered: Option<Prepared>,
 }
 impl Terrain {
     pub fn new(
@@ -814,23 +889,23 @@ impl Terrain {
                 .collect();
             (coasts, warmed)
         });
-        let mut shapes = BTreeMap::<[u32; 2], (wgpu::Buffer, u32)>::new();
+        let mut shapes = BTreeMap::<[u32; 2], Geometry>::new();
         let mut geometry = BTreeMap::new();
         for &patch in &patches {
             let cells = cells(map, patch);
-            let (indices, count) = shapes
+            let shape = shapes
                 .entry(cells)
                 .or_insert_with(|| {
-                    let indices = indices(cells);
-                    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    let (indices, starts) = tiled(cells);
+                    let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("native terrain indices"),
                         contents: bytemuck::cast_slice(&indices),
                         usage: wgpu::BufferUsages::INDEX,
                     });
-                    (buffer, indices.len() as u32)
+                    Geometry { indices, starts: Arc::new(starts) }
                 })
                 .clone();
-            geometry.insert(patch, Geometry { indices, count });
+            geometry.insert(patch, shape);
         }
         let mut pipelines = BTreeMap::new();
         let mut programs = BTreeMap::new();
@@ -864,6 +939,8 @@ impl Terrain {
             bytes: bytes.clone(),
             map,
             coasts,
+            sea: None,
+            covered: None,
             geometry,
             retained_heights: Vec::new(),
             cut: None,
@@ -901,6 +978,7 @@ impl Terrain {
         if !self.pipelines.contains_key(&mode) {
             let mut built = self.build_pipeline(device, mode);
             while let Err(error) = &built
+                && mode != Mode::Covered
                 && let Some(next) = self.effect.fall_back(&error.to_string())
             {
                 self.draw_with(next);
@@ -916,6 +994,7 @@ impl Terrain {
     }
     fn draw_with(&mut self, effect: Arc<Effect>) {
         self.effect = effect;
+        self.covered = None;
         self.pipelines.clear();
         self.programs.clear();
         self.texel_reads.clear();
@@ -929,12 +1008,15 @@ impl Terrain {
         mode: Mode,
     ) -> io::Result<Arc<gpu::Pipeline>> {
         let parts = build_pipeline_parts(device, &self.effect, self.samples, mode)?;
+        Ok(self.keep(mode, parts))
+    }
+    fn keep(&mut self, mode: Mode, parts: BuiltPipelineParts) -> Arc<gpu::Pipeline> {
         if let Some(reads) = parts.texel_reads {
             self.texel_reads.insert(mode, reads);
         }
         self.clocks.insert(mode, parts.clock);
         self.programs.insert(mode, parts.program);
-        Ok(parts.pipeline)
+        parts.pipeline
     }
     pub fn texel_reads(&self, mode: Mode) -> Option<&str> {
         self.pipelines
@@ -961,6 +1043,55 @@ impl Terrain {
         self.map
     }
 
+    pub fn under(&mut self, device: &wgpu::Device, water: &Arc<Effect>, tint: impl FnOnce() -> super::sea_cover::ReadTint) {
+        if self.sea.is_none() {
+            let sea = super::sea_cover::SeaCover::start(super::sea_cover::Sources {
+                heights: self.bytes.clone(),
+                map: self.map,
+                tint: tint(),
+                terrain: Arc::clone(&self.effect),
+                water: Arc::clone(water),
+            });
+            if sea.under_way() {
+                self.covered_is_built(device);
+            }
+            self.sea = Some(sea);
+        }
+    }
+
+    pub fn hidden_by(&self, water: &Arc<Effect>, inverse: &[[f32; 4]; 4], size: [u32; 2]) -> bool {
+        self.sea.as_ref().is_some_and(|sea| sea.hides(&self.effect, water, inverse, size))
+    }
+
+    fn covers(&mut self, arena: &gpu::Arena, inputs: &Inputs<'_>) -> io::Result<bool> {
+        let cut = self.cut(arena.device(), Some(arena), inputs.cover)?;
+        let seen = inputs.offsets.iter().any(|offset| cut.covered.contains(&offset.to_bits()));
+        Ok(seen && self.covered_is_built(arena.device()))
+    }
+
+    fn covered_is_built(&mut self, device: &wgpu::Device) -> bool {
+        if let Some(built) = self.pipelines.get(&Mode::Covered) {
+            return built.is_ok();
+        }
+        let building = self.covered.get_or_insert_with(|| {
+            let (device, effect, samples) = (device.clone(), Arc::clone(&self.effect), self.samples);
+            Deferred::spawn("map covered land", move || {
+                viewer_runtime::worker_priority::enter(viewer_runtime::worker_priority::Class::Refining);
+                Mutex::new(Some(build_pipeline_parts(&device, &effect, samples, Mode::Covered)))
+            })
+        });
+        let Some(made) = building.try_get().and_then(|made| made.lock().ok()?.take()) else {
+            return false;
+        };
+        let made = made.map(|parts| self.keep(Mode::Covered, parts)).map_err(|error| error.to_string());
+        if let Err(why) = &made {
+            eprintln!("map: land under the sea stays lit: {why}");
+        }
+        let built = made.is_ok();
+        self.pipelines.insert(Mode::Covered, made);
+        built
+    }
+
     pub fn coast_refusal(&self) -> Option<&str> {
         self.coasts.coast.as_ref().err().map(String::as_str)
     }
@@ -984,9 +1115,10 @@ impl Terrain {
 
     fn cut(&mut self, device: &wgpu::Device, arena: Option<&gpu::Arena>, cover: &Cover) -> io::Result<&Cut> {
         self.follow_effect();
-        if self.cut.as_ref().is_none_or(|cut| cut.cover != *cover) {
+        let tiles = self.sea.as_ref().and_then(|sea| sea.tiles(&self.effect));
+        if self.cut.as_ref().is_none_or(|cut| cut.cover != *cover || cut.sea != tiles.is_some()) {
             let before = self.cut.take();
-            let made = self.cut_cover(device, arena, cover, before.as_ref())?;
+            let made = self.cut_cover(device, arena, cover, tiles.as_deref(), before.as_ref())?;
             self.cut = Some(made);
         }
         Ok(self.cut.as_ref().expect("the cover was cut above"))
@@ -1105,6 +1237,7 @@ impl Terrain {
         device: &wgpu::Device,
         arena: Option<&gpu::Arena>,
         cover: &Cover,
+        tiles: Option<&super::sea_cover::Tiles>,
         before: Option<&Cut>,
     ) -> io::Result<Cut> {
         let offsets = match cover {
@@ -1235,6 +1368,7 @@ impl Terrain {
                     patch,
                     snap: block.snap,
                     heights,
+                    covered: tiles.and_then(|tiles| tiles.get(&patch).copied()).unwrap_or(0),
                 });
             }
             views.push((offset.to_bits(), drawn));
@@ -1305,6 +1439,8 @@ impl Terrain {
         }
         Ok(Cut {
             cover: cover.clone(),
+            sea: tiles.is_some(),
+            covered: built_views.iter().filter(|(_, blocks)| blocks.iter().any(|block| block.covered != 0)).map(|(view, _)| *view).collect(),
             views: built_views,
             underwater_views,
             patches: cut_patches,
@@ -1446,14 +1582,49 @@ impl Terrain {
         inputs: Inputs<'_>,
     ) -> io::Result<Prepared> {
         loop {
-            let pipeline = self.pipeline(arena.device(), mode)?;
-            self.retained.retain(|kept| kept.used + 2 > arena.frame());
-            let views = self.views(arena, mode, &inputs)?;
-            match self.prepare_views(arena, mode, inputs, &pipeline, views) {
+            match self.prepare_once(arena, mode, inputs) {
                 Err(error) if let Some(next) = self.effect.fall_back(&error.to_string()) => self.draw_with(next),
                 prepared => return prepared,
             }
         }
+    }
+
+    pub fn prepare_land(
+        &mut self,
+        arena: &gpu::Arena,
+        high: bool,
+        hidden: bool,
+        inputs: Inputs<'_>,
+    ) -> io::Result<Land> {
+        loop {
+            let covered = (hidden && self.covers(arena, &inputs)?)
+                .then(|| self.prepare_once(arena, Mode::Covered, Inputs { retained: None, ..inputs }).ok())
+                .flatten();
+            let sea = covered.is_some();
+            match self.prepare_once(arena, Mode::Lit(high), Inputs { sea, ..inputs }) {
+                Err(error) if let Some(next) = self.effect.fall_back(&error.to_string()) => self.draw_with(next),
+                lit => return Ok(Land { lit: lit?, covered }),
+            }
+        }
+    }
+
+    pub fn draw_land(&self, pass: &mut wgpu::RenderPass<'_>, land: &Land) {
+        self.draw(pass, &land.lit);
+        if let Some(covered) = &land.covered {
+            self.draw(pass, covered);
+        }
+    }
+
+    fn prepare_once(
+        &mut self,
+        arena: &gpu::Arena,
+        mode: Mode,
+        inputs: Inputs<'_>,
+    ) -> io::Result<Prepared> {
+        let pipeline = self.pipeline(arena.device(), mode)?;
+        self.retained.retain(|kept| kept.used + 2 > arena.frame());
+        let views = self.views(arena, mode, &inputs)?;
+        self.prepare_views(arena, mode, inputs, &pipeline, views)
     }
 
     pub fn prepare_kept(
@@ -1552,6 +1723,7 @@ impl Terrain {
             .collect();
         let built = Built {
             mode,
+            sea: inputs.sea,
             samples: self.samples,
             scene: inputs.frames.iter().map(|frame| frame.len()).max().unwrap_or(0),
             offsets: inputs.offsets.iter().map(|offset| offset.to_bits()).collect(),
@@ -1588,6 +1760,7 @@ impl Terrain {
                     &textures,
                     &slabs,
                     geometry,
+                    self.map,
                     &|drawn| stream(cut, patch_slab, rim_slab, drawn),
                     replaced.map(|at| &self.retained[at]),
                 )?;
@@ -1605,7 +1778,7 @@ impl Terrain {
         };
         if let Some(retained) = inputs.retained {
             let mut buffers = BTreeMap::new();
-            if mode != Mode::Receiver {
+            if mode.lights() {
                 buffers.insert(
                     binding(2, Stage::Pixel),
                     bytemuck::bytes_of(&inputs.light_grid).to_vec(),
@@ -1618,6 +1791,7 @@ impl Terrain {
                     patch,
                     snap,
                     heights: drawn,
+                    ..
                 }) = blocks.last()
                 else {
                     continue;
@@ -1734,6 +1908,10 @@ impl Terrain {
             },
             1,
         );
+        if kept.built.mode == Mode::Covered {
+            let tiles = kept.built.views.iter().flat_map(|view| view.0.iter()).map(|block| u64::from(block.covered.count_ones())).sum();
+            viewer_runtime::view_record::add("map scene", "terrain_covered", tiles);
+        }
         if let Some((bundle, counts)) = &kept.bundle {
             use shader_pipeline::gpu::stats::{Count, add};
             shader_pipeline::gpu::stats::state();
@@ -1768,8 +1946,10 @@ impl Terrain {
                 pass.set_index_buffer(keep.indices.slice(..), wgpu::IndexFormat::Uint16);
                 indices = Some(&keep.indices);
             }
-            shader_pipeline::gpu::stats::draw();
-            pass.draw_indexed(0..keep.count, 0, 0..keep.instances);
+            for run in &keep.runs {
+                shader_pipeline::gpu::stats::draw();
+                pass.draw_indexed(run.clone(), 0, 0..keep.instances);
+            }
         }
     }
 }
@@ -1834,6 +2014,7 @@ fn read_key(
             patch,
             snap,
             heights,
+            ..
         } in blocks.iter()
         {
             key.number(u64::from(patch.origin[0]))
@@ -1874,6 +2055,7 @@ fn bind_retained(
     textures: &BTreeMap<u32, wgpu::TextureView>,
     slabs: &[wgpu::Buffer],
     geometry: &BTreeMap<Patch, Geometry>,
+    map: [u32; 2],
     stream: &dyn Fn(&Drawn) -> (usize, u64),
     replaced: Option<&Retained>,
 ) -> io::Result<Retained> {
@@ -1912,19 +2094,32 @@ fn bind_retained(
     if views.iter().all(|(blocks, _)| blocks.is_empty()) {
         return Ok(empty(built, spare()));
     }
-    let mut groups: Vec<(usize, usize, wgpu::Buffer, u32, Vec<Drawn>)> = Vec::new();
+    let mut groups: Vec<(usize, usize, wgpu::Buffer, Vec<std::ops::Range<u32>>, Vec<Drawn>)> = Vec::new();
+    let mut grouped = BTreeMap::<_, usize>::new();
     let mut bases: Vec<u32> = Vec::new();
     for (view, (blocks, _)) in views.iter().enumerate() {
         for &drawn in blocks.iter() {
             let made = &geometry[&drawn.patch];
             let (slab, _) = stream(&drawn);
-            match groups.iter_mut().find(|(at, held, indices, ..)| {
-                *at == view && *held == slab && *indices == made.indices
-            }) {
-                Some((.., patches)) => patches.push(drawn),
-                None => groups.push((view, slab, made.indices.clone(), made.count, vec![drawn])),
+            let tiles = match mode {
+                Mode::Covered => drawn.covered,
+                _ if built.sea => !drawn.covered,
+                _ => u64::MAX,
+            };
+            match grouped.entry((view, slab, cells(map, drawn.patch), tiles)) {
+                std::collections::btree_map::Entry::Occupied(at) => groups[*at.get()].4.push(drawn),
+                std::collections::btree_map::Entry::Vacant(at) => {
+                    let runs = runs(&made.starts, tiles);
+                    if !runs.is_empty() {
+                        at.insert(groups.len());
+                        groups.push((view, slab, made.indices.clone(), runs, vec![drawn]));
+                    }
+                }
             }
         }
+    }
+    if groups.is_empty() {
+        return Ok(empty(built, spare()));
     }
     let mut group_bases = Vec::with_capacity(groups.len());
     for (_, _, _, _, patches) in &groups {
@@ -1978,7 +2173,7 @@ fn bind_retained(
                 spec.binding / 2
             ))
         })?;
-        if kind == Place::Grid && mode == Mode::Receiver {
+        if kind == Place::Grid && !mode.lights() {
             return Err(refuse("native constant buffer 2 has not been bound"));
         }
         match program
@@ -2089,7 +2284,7 @@ fn bind_retained(
         }
     }
     let mut draws = Vec::with_capacity(groups.len());
-    for ((view, slab, indices, count, patches), (block, arrays, base)) in
+    for ((view, slab, indices, runs, patches), (block, arrays, base)) in
         groups.iter().zip(&laid)
     {
         let (_, program, bound) = programs
@@ -2130,7 +2325,7 @@ fn bind_retained(
         bound.get_or_insert_with(|| bindings.clone());
         draws.push(Keep {
             indices: indices.clone(),
-            count: *count,
+            runs: runs.clone(),
             instances: patches.len() as u32,
             bindings,
         });
@@ -2190,8 +2385,10 @@ fn record_bundle(
             bundle.set_index_buffer(keep.indices.slice(..), wgpu::IndexFormat::Uint16);
             indices = Some(&keep.indices);
         }
-        counts[0] += 1;
-        bundle.draw_indexed(0..keep.count, 0, 0..keep.instances);
+        for run in &keep.runs {
+            counts[0] += 1;
+            bundle.draw_indexed(run.clone(), 0, 0..keep.instances);
+        }
     }
     let bundle = bundle.finish(&wgpu::RenderBundleDescriptor {
         label: Some("native terrain draws"),

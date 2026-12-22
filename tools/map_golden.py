@@ -33,6 +33,11 @@ SCENES = (
     ("air", 0.60, 240, ["--map-mode", "strategic_air", "--camera", "3100,1450,500"]),
     ("resistance", 0.90, 240, ["--map-mode", "resistance", "--camera", "3200,1500,400"]),
     ("no-fog", 0.60, 240, ["--fog", "off", "--camera", "3200,1500,200"]),
+    ("sea-strait", 0.60, 240, ["--camera", "2740,1250,400"]),
+    ("sea-fjords", 0.60, 240, ["--camera", "2900,1760,400"]),
+    ("sea-lakes", 0.60, 240, ["--camera", "1450,1530,400"]),
+    ("sea-seam", 0.60, 240, ["--camera", "10,1000,400"]),
+    ("sea-shoals", 0.60, 240, ["--camera", "5400,820,1000"]),
 )
 SIZE = ("--width", "1280", "--height", "720")
 

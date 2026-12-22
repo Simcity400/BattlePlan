@@ -7399,6 +7399,7 @@ impl Viewer {
                             transition_time: Some(animation_time),
                             postfx: self.postfx,
                             no_water: false,
+                            lit_sea_floor: self.exported.is_some() || self.options.window_dump,
                             no_shadows: false,
                             overlay: Overlay {
                                 names: self.placements.as_deref(),

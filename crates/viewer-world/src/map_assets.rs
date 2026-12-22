@@ -309,6 +309,10 @@ impl TerrainReader {
         })
     }
 
+    pub fn tint(&self) -> io::Result<content_reader_image::dds::Texture> {
+        map_texture(self, TINT, ColorSpace::Srgb).map(|(loaded, _)| loaded.texture)
+    }
+
     pub fn read(&self, heightmap: &IndexedImage) -> io::Result<(TerrainParts<()>, Vec<String>)> {
         self.read_into(heightmap, |_, _, _| Ok(()), |_| Ok(()))
     }
@@ -325,6 +329,22 @@ impl TerrainReader {
     }
 }
 
+const TINT: &str = "colormap_rgb_cityemissivemask_a.dds";
+
+fn map_texture(reader: &TerrainReader, name: &str, space: ColorSpace) -> io::Result<(MapTexture, Vec<String>)> {
+    let path = format!("map/terrain/{name}");
+    let mut warnings = Vec::new();
+    let loaded = reader.layers.artwork(&path, |stack| {
+        if stack.shows_visual_mods() {
+            load_uploadable_transient(&path, &|request| stack.read_path(request), reader.decode, space)
+                .map(|texture| MapTexture { texture, unbound: false })
+        } else {
+            load_map_texture_transient(&path, &|request| stack.read_path(request), reader.decode, space, &mut warnings)
+        }
+    })?;
+    Ok((loaded, warnings))
+}
+
 fn read_terrain_parts<T: Send>(
     reader: &TerrainReader,
     heightmap: &IndexedImage,
@@ -334,30 +354,11 @@ fn read_terrain_parts<T: Send>(
 ) -> io::Result<TerrainParts<T>> {
     let TerrainReader { layers, quality, decode, .. } = reader;
     let (quality, decode) = (*quality, *decode);
-    let load_tex = |name: &str, space: ColorSpace| -> io::Result<(MapTexture, Vec<String>)> {
-        let path = format!("map/terrain/{name}");
-        let mut local_warnings = Vec::new();
-        let loaded = layers.artwork(&path, |stack| {
-            if stack.shows_visual_mods() {
-                load_uploadable_transient(&path, &|request| stack.read_path(request), decode, space)
-                    .map(|texture| MapTexture { texture, unbound: false })
-            } else {
-                load_map_texture_transient(
-                    &path,
-                    &|request| stack.read_path(request),
-                    decode,
-                    space,
-                    &mut local_warnings,
-                )
-            }
-        })?;
-        Ok((loaded, local_warnings))
-    };
     let specs: [(&str, String, ColorSpace); 17] = [
         ("ReflectionCubeMap", "reflection.dds".into(), ColorSpace::Srgb),
         ("atlas0", format!("atlas{quality}.dds"), ColorSpace::Srgb),
         ("atlas_normal0", format!("atlas_normal{quality}.dds"), ColorSpace::Linear),
-        ("TerrainColorTint", "colormap_rgb_cityemissivemask_a.dds".into(), ColorSpace::Srgb),
+        ("TerrainColorTint", TINT.into(), ColorSpace::Srgb),
         ("CityLightsAndSnowNoise", format!("citylights_rgb_snowmask_a_{quality}.dds"), ColorSpace::Srgb),
         ("SnowTexture", "snow_normal_rgb_diffuse_a.dds".into(), ColorSpace::Linear),
         ("MudDiffuseGloss", format!("mud_diffuse_rgb_gloss_a_{quality}.dds"), ColorSpace::Srgb),
@@ -394,7 +395,7 @@ fn read_terrain_parts<T: Send>(
             Ok(terrain.indices)
         });
         let loaded_tex = content_reader_layers::parallel::map(&specs, |(label, name, space)| -> io::Result<_> {
-            let (loaded, warnings) = load_tex(name, *space)?;
+            let (loaded, warnings) = map_texture(reader, name, *space)?;
             Ok((upload(label, &loaded.texture, *space)?, !loaded.unbound && loaded.texture.faces == 1, warnings))
         });
         Ok((

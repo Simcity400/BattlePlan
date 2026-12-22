@@ -1,6 +1,6 @@
 use viewer_gpu::gpu_contract::{SeaBed, Targets};
 use wgpu;
-use std::{cell::RefCell, io, sync::Arc};
+use std::{cell::{Cell, RefCell}, io, sync::Arc};
 use viewer_gpu::gpu_contract::DEPTH_FORMAT;
 
 pub struct WaterPass {
@@ -9,6 +9,8 @@ pub struct WaterPass {
     map: [u32; 2],
     samples: u32,
     format: wgpu::TextureFormat,
+    drew: Cell<Option<bool>>,
+    drew_before: Cell<bool>,
 }
 
 impl WaterPass {
@@ -24,6 +26,8 @@ impl WaterPass {
             map,
             samples,
             format,
+            drew: Cell::new(None),
+            drew_before: Cell::new(false),
         }
     }
     pub fn shows_snow_mud(&self) -> bool {
@@ -58,6 +62,18 @@ impl WaterPass {
             .and_then(|water| water.sea_bed.1.clone())
     }
 
+    pub fn begin_frame(&self) {
+        self.drew_before.set(self.drew.take() == Some(true));
+    }
+
+    pub fn drawn(&self, high: bool, refractions: bool) -> Option<Arc<shader_pipeline::library::Effect>> {
+        let compiled = self.compiled.borrow();
+        let (technique, water) = compiled.as_ref().filter(|_| self.drew_before.get())?;
+        (technique == super::water_shader::technique(high, refractions))
+            .then(|| water.as_ref().ok().map(|water| Arc::clone(&water.effect)))
+            .flatten()
+    }
+
     pub fn warm(&self, device: &wgpu::Device, high: bool, refractions: bool) {
         self.compile(device, super::water_shader::technique(high, refractions));
     }
@@ -65,6 +81,7 @@ impl WaterPass {
     fn compile(&self, device: &wgpu::Device, technique: &'static str) {
         let mut compiled = self.compiled.borrow_mut();
         if compiled.as_ref().is_none_or(|(name, _)| name != technique) {
+            self.drew_before.set(false);
             *compiled = Some((
                 technique.into(),
                 super::water_shader::Water::new(
@@ -118,9 +135,11 @@ impl WaterPass {
         inputs: super::water_shader::Inputs<'_>,
     ) -> io::Result<()> {
         let compiled = self.compiled.borrow();
-        viewer_gpu::gpu_contract::compiled(
+        let drawn = viewer_gpu::gpu_contract::compiled(
             &compiled.as_ref().expect("compiled above").1,
-        )?
-        .draw(arena, encoder, targets, inputs)
+        )
+        .and_then(|water| water.draw(arena, encoder, targets, inputs));
+        self.drew.set(Some(drawn.is_ok() && self.drew.get() != Some(false)));
+        drawn
     }
 }
