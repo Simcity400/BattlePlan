@@ -14,7 +14,7 @@ If Vulkan yields no hardware adapter (or fails), `open_with` falls back cleanly 
 
 The shared instance `shader_pipeline::gpu::instance()` that offscreen, artwork and test devices use before or without a map makes the same choice through the same `shader_pipeline::gpu::vulkan_then_dx12`, judging by the adapters each backend enumerates. A machine with a hardware Vulkan adapter therefore never creates DX12 there either, and a machine without Vulkan (VMs, CI runners, older GPUs) still gets DX12 or WARP.
 
-OpenGL is linked with `wgpu` but never chosen on Windows unless `WGPU_BACKEND` asks for it, and `opengl32.dll` sleeps for about 60 ms in its own shutdown whenever a process that loaded it ends. `app-shell/build.rs` therefore delay-loads it, so it is loaded only when something calls it. Every run of `battleplan.exe` ends that much sooner, which a command that prints one line notices most.
+OpenGL is linked with `wgpu` but never chosen on Windows unless `WGPU_BACKEND` asks for it, and `opengl32.dll` sleeps for about 60 ms in its own shutdown whenever a process that loaded it ends. `app-shell/build.rs` and `recorder-app/build.rs` therefore delay-load it, so it is loaded only when something calls it. Every run of the desktop app or the recorder that does not ask for OpenGL ends that much sooner, which a command that prints one line notices most.
 
 ### 2. Validated Windows Vulkan ICD startup cache
 
