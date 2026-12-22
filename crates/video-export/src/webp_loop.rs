@@ -201,8 +201,7 @@ impl WebpLoop {
         let lasts = milliseconds(self.index, self.fps);
         self.index += 1;
         let before = self.shown.rgba.clone();
-        let changed = self.shown.show(rgba);
-        let whole = !changed;
+        let whole = !self.shown.show(rgba);
         if whole && let Some(ms) = self.shown_ms.last_mut() {
             let together = ms.saturating_add(lasts);
             if together <= LONGEST_MS {
