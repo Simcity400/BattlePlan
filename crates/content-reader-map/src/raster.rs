@@ -99,6 +99,32 @@ impl ColourRuns {
         Generation::derive(provinces, "province colour runs", 1, &[], || Self::read(bitmap).map(Arc::new))
     }
 
+    fn invented(&self, rows: &[DefinitionRow]) -> (ProvinceRuns, usize, Vec<(u32, [u8; 3])>) {
+        let defined = defined_colours(rows);
+        let mut ids: Vec<u32> = self.colours.iter().map(|colour| defined.get(colour).copied().unwrap_or(0)).collect();
+        let (mut count, mut added) = (rows.len(), Vec::new());
+        let mut runs = ProvinceRuns { width: self.width, height: self.height, rows: vec![0], starts: Vec::new(), ids: Vec::new() };
+        for y in 0..self.height {
+            let span = self.rows[y] as usize..self.rows[y + 1] as usize;
+            for run in span.clone() {
+                let end = if run + 1 < span.end { self.starts[run + 1] } else { self.width as u32 };
+                let (mut at, colour) = (self.starts[run], self.colour[run] as usize);
+                while at < end {
+                    if ids[colour] == 0 {
+                        ids[colour] = u32::from(count as u16);
+                        added.push((ids[colour], rgb(self.colours[colour])));
+                        count += 1;
+                    }
+                    runs.starts.push(at);
+                    runs.ids.push(ids[colour]);
+                    at = if ids[colour] == 0 { at + 1 } else { end };
+                }
+            }
+            runs.rows.push(runs.starts.len() as u32);
+        }
+        (runs, count, added)
+    }
+
     fn numbered(&self, ids: &[u32]) -> ProvinceRuns {
         ProvinceRuns {
             width: self.width,
@@ -129,15 +155,22 @@ impl ProvinceRaster {
         let colours = ColourRuns::shared(provinces, bitmap)?;
         Generation::derive(provinces, "province raster", 1, &definitions.digest(), || {
             let Numbering { ids, count, added } = numbering(&colours.colours, &rows);
-            Ok(Arc::new(Self {
-                runs: colours.numbered(&ids),
-                count,
-                added,
-                neighbours: OnceLock::new(),
-                anchors: OnceLock::new(),
-                crossings: OnceLock::new(),
-            }))
+            Ok(Arc::new(Self::of(colours.numbered(&ids), count, added)))
         })
+    }
+
+    pub fn for_geometry(definitions: &Bytes, provinces: &Bytes, bitmap: &NativeBitmap<'_>) -> io::Result<Arc<Self>> {
+        let rows = shared_rows(definitions)?;
+        let raster = Self::shared(definitions, provinces, bitmap)?;
+        if !rows.is_empty() && raster.count <= 1 << 16 {
+            return Ok(raster);
+        }
+        let (runs, count, added) = ColourRuns::shared(provinces, bitmap)?.invented(&rows);
+        Ok(Arc::new(Self::of(runs, count, added)))
+    }
+
+    fn of(runs: ProvinceRuns, count: usize, added: Vec<(u32, [u8; 3])>) -> Self {
+        Self { runs, count, added, neighbours: OnceLock::new(), anchors: OnceLock::new(), crossings: OnceLock::new() }
     }
 
     pub fn neighbours(&self) -> &[Vec<u32>] {
@@ -169,12 +202,19 @@ struct Numbering {
     added: Vec<(u32, [u8; 3])>,
 }
 
-fn numbering(colours: &[u32], rows: &[DefinitionRow]) -> Numbering {
-    let defined: HashMap<u32, u32> = rows
-        .iter()
+fn defined_colours(rows: &[DefinitionRow]) -> HashMap<u32, u32> {
+    rows.iter()
         .filter(|row| row.id != 0)
         .map(|row| (u32::from(row.rgb[0]) << 16 | u32::from(row.rgb[1]) << 8 | u32::from(row.rgb[2]), u32::from(row.id)))
-        .collect();
+        .collect()
+}
+
+fn rgb(colour: u32) -> [u8; 3] {
+    [(colour >> 16) as u8, (colour >> 8) as u8, colour as u8]
+}
+
+fn numbering(colours: &[u32], rows: &[DefinitionRow]) -> Numbering {
+    let defined = defined_colours(rows);
     let mut count = rows.len();
     let mut added = Vec::new();
     let ids = colours
@@ -183,7 +223,7 @@ fn numbering(colours: &[u32], rows: &[DefinitionRow]) -> Numbering {
             defined.get(colour).copied().unwrap_or_else(|| {
                 let id = count as u32;
                 count += 1;
-                added.push((id, [(colour >> 16) as u8, (colour >> 8) as u8, *colour as u8]));
+                added.push((id, rgb(*colour)));
                 id
             })
         })
@@ -205,6 +245,14 @@ pub struct Run {
     pub id: u32,
     pub start: usize,
     pub end: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NativeRun {
+    pub id: u32,
+    pub start: i32,
+    pub length: i32,
+    pub y: i32,
 }
 
 struct Cursor<'a> {
@@ -275,6 +323,17 @@ impl ProvinceRuns {
         })
     }
 
+    pub(crate) fn native_row(&self, y: usize) -> impl Iterator<Item = NativeRun> + '_ {
+        let mut runs = self.row(y).peekable();
+        std::iter::from_fn(move || {
+            let Run { id, start, mut end } = runs.next()?;
+            while let Some(next) = runs.next_if(|next| next.id == id) {
+                end = next.end;
+            }
+            Some(NativeRun { id, start: i32::from(start as u16), length: i32::from((end - start) as u16), y: i32::from(y as u16) })
+        })
+    }
+
     pub fn largest(&self) -> u32 {
         self.ids.iter().copied().max().unwrap_or(0)
     }
@@ -304,12 +363,12 @@ impl ProvinceRuns {
     pub(crate) fn sums(&self, count: usize) -> Vec<(i32, i32, u32)> {
         let mut sums = vec![(0_i32, 0_i32, 0_u32); count];
         for y in 0..self.height {
-            for run in self.row(y) {
-                let length = (run.end - run.start) as i64;
+            for run in self.native_row(y) {
+                let length = i64::from(run.length);
                 let entry = &mut sums[run.id as usize];
-                entry.0 = entry.0.wrapping_add((length * (2 * run.start as i64 + length - 1) / 2) as i32);
-                entry.1 = entry.1.wrapping_add((y as i64 * length) as i32);
-                entry.2 = entry.2.wrapping_add(length as u32);
+                entry.0 = entry.0.wrapping_add((length * (2 * i64::from(run.start) + length - 1) / 2) as i32);
+                entry.1 = entry.1.wrapping_add(run.y.wrapping_mul(run.length));
+                entry.2 = entry.2.wrapping_add(run.length as u32);
             }
         }
         sums

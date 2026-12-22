@@ -51,8 +51,8 @@ impl ProvinceGeometry {
     pub(crate) fn from_map(map: &EngineMap) -> Self {
         let mut boxes: Vec<Option<Bounds>> = vec![None; map.raster.count];
         for y in 0..map.raster.runs.height {
-            for run in map.raster.runs.row(y) {
-                let (start, end, y) = (run.start as i32, run.end as i32, y as i32);
+            for run in map.raster.runs.native_row(y) {
+                let (start, end, y) = (run.start, run.start + run.length, run.y);
                 let held = boxes[run.id as usize].get_or_insert([start, y, end, y]);
                 *held = [held[0].min(start), held[1].min(y), held[2].max(end), held[3].max(y)];
             }
@@ -220,18 +220,20 @@ fn color_key(red: u8, green: u8, blue: u8) -> u32 {
 
 pub(crate) fn engine_map(definition_csv: &Bytes, provinces_bmp: &Bytes) -> io::Result<EngineMap> {
     let rows = raster::shared_rows(definition_csv)?;
-    let bitmap = NativeBitmap::decode(provinces_bmp).map_err(|error| invalid(format!("provinces.bmp: {error}")))?;
-    raster::require_native_side(bitmap.width, bitmap.height)?;
-    let raster = ProvinceRaster::shared(definition_csv, provinces_bmp, &bitmap)?;
-    let count = raster.count;
-    if count > 1 << 16 {
-        return Err(invalid(format!("{count} province records exceed the native u16 province IDs")));
+    if provinces_bmp.len() < raster_layout(provinces_bmp)?.file_end()? {
+        return Err(invalid("provinces.bmp is short of its native decoded rows"));
     }
+    let bitmap = NativeBitmap::decode(provinces_bmp).map_err(|error| invalid(format!("provinces.bmp: {error}")))?;
+    let raster = ProvinceRaster::for_geometry(definition_csv, provinces_bmp, &bitmap)?;
+    let count = raster.count;
     let highest = raster.runs.largest();
     if highest as usize >= count {
         return Err(invalid(format!(
             "provinces.bmp carries province {highest} outside the {count} native records"
         )));
+    }
+    if bitmap.width > usize::from(u16::MAX) {
+        refuse_zero_length_runs(&raster.runs)?;
     }
     let kind = |ordinal: usize| rows.get(ordinal).map(|row| row.kind());
     let of_kind = |wanted: ProvinceKind| {
@@ -247,6 +249,18 @@ pub(crate) fn engine_map(definition_csv: &Bytes, provinces_bmp: &Bytes) -> io::R
             .collect(),
         raster,
     })
+}
+
+fn refuse_zero_length_runs(runs: &raster::ProvinceRuns) -> io::Result<()> {
+    let mut kept: BTreeMap<u32, (usize, bool)> = BTreeMap::new();
+    for run in (0..runs.height).flat_map(|y| runs.native_row(y)) {
+        let entry = kept.entry(run.id).or_default();
+        *entry = (entry.0 + 1, entry.1 || run.length != 0);
+    }
+    match kept.iter().find(|(_, (_, kept))| !kept) {
+        Some((id, (seen, _))) => Err(invalid(format!("all {seen} raster runs of province {id} narrow to zero length"))),
+        None => Ok(()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

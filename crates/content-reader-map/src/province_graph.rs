@@ -409,6 +409,7 @@ fn authored_crossings(
 fn derive(map: &EngineMap, rows: &[Adjacency], terrain: &TerrainCosts<'_>) -> io::Result<ProvinceGraph> {
     let raster = &map.raster;
     let (width, height) = (raster.runs.width, raster.runs.height);
+    crate::raster::require_native_side(width, height)?;
     let anchors = raster.anchors();
     let mut targets = raster.neighbours().to_vec();
     add_authored_targets(&mut targets, rows)?;

@@ -13,6 +13,9 @@ pub(crate) struct TerrainCosts<'a> {
 impl<'a> TerrainCosts<'a> {
     pub fn read(layers: &ResolvedLayers, path: &str, bytes: &'a [u8]) -> io::Result<Self> {
         let bitmap = NativeBitmap::decode(bytes).map_err(|error| invalid(format!("{path}: {error}")))?;
+        if !bitmap.stores_rows() {
+            return Err(invalid(format!("{path}: a row of the bitmap is narrower than one stored byte")));
+        }
         Ok(Self { bitmap, costs: TerrainDatabase::read(layers)?.costs() })
     }
 

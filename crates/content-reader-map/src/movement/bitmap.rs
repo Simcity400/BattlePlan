@@ -51,13 +51,12 @@ impl<'a> NativeBitmap<'a> {
             (row + 3) & !3
         };
         let advance = if pitch < 1 { padded } else { pitch };
-        let allocation = pitch * i64::from(height) + 7;
-        let written = advance * i64::from(height - 1) + padded;
-        if allocation > i64::from(i32::MAX) || allocation < written {
-            return Err(invalid(format!(
-                "a {width}x{height} {bits}-bit BMP exceeds the native row storage"
-            )));
-        }
+        let stored = || {
+            let allocation = pitch.checked_mul(i64::from(height))?.checked_add(7)?;
+            let written = advance.checked_mul(i64::from(height - 1))?.checked_add(padded)?;
+            (allocation <= i64::from(i32::MAX) && allocation >= written).then_some(written)
+        };
+        let written = stored().ok_or_else(|| invalid(format!("a {width}x{height} {bits}-bit BMP exceeds the native row storage")))?;
         let start = if bits == 24 {
             54
         } else {
@@ -93,6 +92,10 @@ impl<'a> NativeBitmap<'a> {
             pitch: advance,
             bytes: Cow::Owned(bytes),
         })
+    }
+
+    pub(crate) fn stores_rows(&self) -> bool {
+        self.pitch != 0
     }
 
     pub(crate) fn require_rgb(&self) -> io::Result<()> {
