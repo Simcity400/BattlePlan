@@ -450,6 +450,25 @@ fn a_page_that_is_open_without_the_game_and_when_it_returns_saves_nothing_incomp
 }
 
 #[test]
+fn an_open_page_that_is_held_keeps_its_content_when_the_game_folders_change_after_that() {
+    app_shell::install();
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-hold-{}", std::process::id())));
+    let _ = std::fs::remove_dir_all(&root.0);
+    std::fs::create_dir_all(&root.0).unwrap();
+    let (recording, game, away) = (root.0.join("hold.battleplan"), root.0.join("game"), root.0.join("away"));
+    recorder::Campaign::relying_on_the_installation(&root.0).uninterrupted(&recording, 0..2);
+    let before = (away.clone(), away.join("user"));
+    content_reader_layers::set_install_dirs(before.0.clone(), before.1.clone());
+    let open = || app_details::io::open_watched_immediate_in(&recording, &Default::default(), Some(&root.0.join("cache")), || Ok(())).unwrap();
+    let ((opened, held), (_, free)) = (open(), open());
+    let months = |page: &app_details::io::Reader| page.native().facts(opened.branches[0].id).unwrap().definitions.define_i32("NGame", "COMBAT_LOG_MAX_MONTHS").ok();
+    assert_eq!((months(&held), months(&free)), (None, None), "the figure is the mod's to say");
+    held.native().hold_content(&before);
+    content_reader_layers::set_install_dirs(game.clone(), game.join("user"));
+    assert_eq!((months(&held), months(&free)), (None, Some(7)), "only the page that is not held takes the new folders");
+}
+
+#[test]
 fn a_design_shows_a_picture_that_only_the_installed_game_holds() {
     const PICTURE: &str = "gfx/interface/zz_kestrel.dds";
     app_shell::install();
