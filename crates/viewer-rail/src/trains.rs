@@ -421,6 +421,7 @@ pub struct TrainPlan {
     hour: replay_data::Hour,
     country: u32,
     services: Vec<Service>,
+    sent: u32,
     next_departure: f64,
     last_time: Option<f32>,
     random: Random,
@@ -437,6 +438,7 @@ struct FieldScratch {
 #[derive(Clone)]
 struct Service {
     route: usize,
+    number: u32,
     departed: f64,
     cars: Vec<usize>,
 }
@@ -516,6 +518,7 @@ impl TrainPlan {
             return;
         }
         self.next_departure = previous.next_departure;
+        self.sent = previous.sent;
         self.last_time = previous.last_time;
         self.random = previous.random.clone();
         previous
@@ -849,6 +852,7 @@ impl TrainPlan {
         let time = time.max(0.0);
         if self.last_time.is_none_or(|old| time < old) {
             self.services.clear();
+            self.sent = 0;
             self.random = Random::new(self.routes.iter().fold(SEED, |s, r| s ^ r.seed));
             let longest = self
                 .routes
@@ -891,8 +895,10 @@ impl TrainPlan {
                 let mut random = Random::new(self.routes[route].seed ^ self.random.next_word());
                 let cars = consist_cars(consist, defines, &mut random);
                 if !cars.is_empty() {
+                    self.sent = self.sent.wrapping_add(1).max(1);
                     self.services.push(Service {
                         route,
+                        number: self.sent,
                         departed,
                         cars,
                     });
@@ -990,6 +996,7 @@ impl TrainPlan {
                             animation_seed: route.seed
                                 ^ service.departed.to_bits() as u32
                                 ^ car_index as u32,
+                            animation_identity: service.number,
                             animation_phase: -service.departed as f32,
                             ..ModelInstance::default()
                         },
