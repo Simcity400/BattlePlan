@@ -153,8 +153,12 @@ fn main() -> io::Result<()> {
         }));
     }
     let taken = host.taken.clone();
+    let recording_cpu = std::cell::Cell::new(0.0);
     loop {
-        let stop = || memory || stop_after.is_some() || taken.get() >= limit;
+        let stop = || {
+            recording_cpu.set(process_cpu());
+            memory || stop_after.is_some() || taken.get() >= limit
+        };
         let progress = writer.advance(source, &mut host, &stop)?;
         if std::mem::take(&mut host.committed) {
             if memory {
@@ -190,6 +194,7 @@ fn main() -> io::Result<()> {
     }
     eprintln!("{}", encode_report::unwritten_line(&writer));
     let mut line = encode_report::written(&writer, out, host.revisions, host.hours, started, timed)?;
+    line.insert("cpu_before_the_end_s".into(), json!(recording_cpu.get()));
     line.insert("finalize_s".into(), json!(host.last_hour_at.map(|at| at.elapsed().as_secs_f64())));
     line.insert("build".into(), json!({ "memory_labels": engine_allocation::labels::ENABLED, "multiplied": multiplication_enabled }));
     println!("{}", serde_json::Value::Object(line));
@@ -208,4 +213,19 @@ fn journal_facts(directory: &Path, capture: u32, given: Option<PathBuf>) -> io::
     let bytes = std::fs::read(&path)?;
     let pack = encode_report::facts_pack(&path, bytes, &session.identity, session_only)?;
     Ok(Some((path, pack)))
+}
+
+fn process_cpu() -> f64 {
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::Threading::{GetCurrentProcess, GetProcessTimes},
+    };
+    let mut times = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: the four times are writable, and the pseudo handle names this process.
+    if unsafe { GetProcessTimes(GetCurrentProcess(), created, exited, kernel, user) } == 0 {
+        return 0.0;
+    }
+    let ticks = |time: &FILETIME| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
+    (ticks(kernel) + ticks(user)) as f64 / 1e7
 }
