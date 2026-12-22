@@ -24,10 +24,6 @@ impl PackSource for SliceFacts {
     fn release(&self) {
         self.0.release();
     }
-
-    fn recording(&self) -> Option<&std::path::Path> {
-        self.0.recording()
-    }
 }
 
 pub const NO_FACTS: &str = "this recording carries no game facts, so its map cannot be drawn";

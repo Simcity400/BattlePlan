@@ -3807,7 +3807,6 @@ impl Document {
             {
                 let _s = viewer_runtime::load_record::stage("rest.admit");
                 let _validation = crate::perf_log::StartupSpan::new("generation_validation");
-                content_reader_layers::stop::check()?;
                 content.layers.end_load()?;
             }
             if let Some(saved) = content.layers.saved() {

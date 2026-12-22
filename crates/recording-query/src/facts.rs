@@ -38,13 +38,6 @@ impl FactSlice {
         }
     }
 
-    pub fn recording(&self) -> Option<&std::path::Path> {
-        match self {
-            FactSlice::File { read, .. } => read.path(),
-            FactSlice::Bytes(_) | FactSlice::Deferred { .. } => None,
-        }
-    }
-
     pub fn release(&self) {
         if let FactSlice::Deferred { cached, .. } = self {
             *cached.lock().unwrap_or_else(PoisonError::into_inner) = None;

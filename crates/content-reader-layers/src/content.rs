@@ -3640,6 +3640,7 @@ impl ResolvedLayers {
     pub fn end_load(&self) -> io::Result<()> {
         self.admit_generation()?;
         if let Some(load) = self.generation.load.as_ref().filter(|load| !load.takes_files_as_they_stand()) {
+            crate::stop::check()?;
             load.staged.keep();
         }
         Ok(())
@@ -3682,7 +3683,16 @@ impl ResolvedLayers {
 
     pub fn saved_in(&self, cache_dir: &Path) -> crate::saved::SavedIn {
         let own = || self.layers.iter().filter(|layer| layer.overlay.is_none());
-        let recorded = own().find_map(|layer| layer.facts.as_ref()).map_or([0; 32], |facts| facts.pack.fingerprint());
+        let recorded = own().find_map(|layer| layer.facts.as_ref()).map(|facts| {
+            let mut stack = blake3::Hasher::new();
+            stack.update(&facts.pack.fingerprint());
+            for layer in own() {
+                stack.update(&[layer.role.byte()]);
+                stack.update(&(layer.id.len() as u64).to_le_bytes());
+                stack.update(layer.id.as_bytes());
+            }
+            *stack.finalize().as_bytes()
+        });
         let installed = own().any(|layer| layer.art_unmounted.is_none()).then(|| {
             let mut files = blake3::Hasher::new();
             for layer in own() {
@@ -3691,11 +3701,7 @@ impl ResolvedLayers {
             }
             *files.finalize().as_bytes()
         });
-        let saved = crate::saved::SavedIn::of(cache_dir, recorded, installed);
-        if let Some(recording) = own().find_map(|layer| layer.facts.as_ref()?.pack.recording()) {
-            saved.belongs_to(recording);
-        }
-        saved
+        crate::saved::SavedIn::of(cache_dir, recorded, installed)
     }
 
     pub fn loading(&self) -> Loading {

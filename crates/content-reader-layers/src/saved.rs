@@ -1,37 +1,39 @@
 use std::{
-    collections::HashMap,
     fs,
     io::{self, Read as _},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, Weak},
 };
 
-use crate::disk_cache::{CACHE_ROOT, Digest, run_on_writer, write_atomic_with};
+use crate::disk_cache::{CACHE_ROOT, Digest, run_on_writer};
 
 const STACKS: &str = "stacks";
 const RECORDED: &str = "recorded";
-const RECORDINGS: &str = "recordings";
 const INSTALLED: &str = "installed-";
 const NOT_INSTALLED: &str = "installed-none";
-const OF_NO_STACK: [&str; 2] = ["shaders", "executable"];
+const NOT_OLD: [&str; 3] = [STACKS, "shaders", "executable"];
 
 static IN_USE: Mutex<Vec<Weak<PathBuf>>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Debug)]
 pub struct SavedIn {
-    stack: PathBuf,
+    cache: PathBuf,
+    stack: Option<PathBuf>,
     installed: Arc<PathBuf>,
 }
 
 impl SavedIn {
-    pub(crate) fn of(cache_dir: &Path, recorded: [u8; 32], installed: Option<[u8; 32]>) -> Self {
-        let stack = cache_dir.join(CACHE_ROOT).join(STACKS).join(tag(recorded));
-        let installed = stack.join(installed.map_or_else(|| NOT_INSTALLED.to_owned(), |files| format!("{INSTALLED}{}", tag(files))));
-        let installed = Arc::new(installed);
+    pub(crate) fn of(cache_dir: &Path, recorded: Option<[u8; 32]>, installed: Option<[u8; 32]>) -> Self {
+        let root = cache_dir.join(CACHE_ROOT);
+        let stack = recorded.map(|recorded| root.join(STACKS).join(tag(recorded)));
+        let installed = Arc::new(match &stack {
+            Some(stack) => stack.join(installed.map_or_else(|| NOT_INSTALLED.to_owned(), |files| format!("{INSTALLED}{}", tag(files)))),
+            None => root,
+        });
         let mut in_use = IN_USE.lock().unwrap_or_else(|error| error.into_inner());
         in_use.retain(|folder| folder.strong_count() > 0);
         in_use.push(Arc::downgrade(&installed));
-        Self { stack, installed }
+        Self { cache: cache_dir.to_owned(), stack, installed }
     }
 
     pub fn entry(&self, namespace: &str, name: &str) -> PathBuf {
@@ -39,7 +41,10 @@ impl SavedIn {
     }
 
     pub fn recorded_entry(&self, namespace: &str, name: &str) -> PathBuf {
-        file_in(&self.stack.join(RECORDED), namespace, name)
+        match &self.stack {
+            Some(stack) => file_in(&stack.join(RECORDED), namespace, name),
+            None => self.entry(namespace, name),
+        }
     }
 
     pub(crate) fn keyed(&self, namespace: &str, name: &str, key: Digest) -> PathBuf {
@@ -47,57 +52,116 @@ impl SavedIn {
         if key.of_recording { self.recorded_entry(namespace, &name) } else { self.entry(namespace, &name) }
     }
 
-    pub fn belongs_to(&self, recording: &Path) {
-        let (saved, recording) = (self.clone(), recording.to_owned());
-        run_on_writer(move || {
-            let _ = saved.note(&recording);
-        });
-    }
-
     pub fn tidy_after_load(self) {
         run_on_writer(move || {
-            let _ = self.tidy();
+            if let Some(stack) = &self.stack
+                && let Ok(outdated) = self.outdated(stack)
+            {
+                outdated.remove();
+            }
         });
     }
 
-    fn tidy(&self) -> io::Result<()> {
-        let stacks = self.stack.parent().expect("a stack lies in the stacks' folder");
-        let root = stacks.parent().expect("the stacks lie in the saved data's folder");
+    fn outdated(&self, stack: &Path) -> io::Result<Outdated> {
+        let root = self.cache.join(CACHE_ROOT);
+        for level in [&self.cache, &root, &root.join(STACKS)] {
+            refuse_link(level)?;
+        }
+        let mut outdated = Outdated::default();
+        for namespace in Listing::of(&root)?.folders {
+            if !NOT_OLD.contains(&named(&namespace)) {
+                outdated.add_namespace(namespace)?;
+            }
+        }
+        let states = Listing::of(stack)?.folders;
         if !self.installed.ends_with(NOT_INSTALLED) {
-            for folder in folders(&self.stack)? {
-                if named(&folder).starts_with(INSTALLED) && !folder.ends_with(NOT_INSTALLED) && !is_in_use(&folder) {
-                    let _ = fs::remove_dir_all(folder);
+            for state in states.into_iter().filter(|state| is_installed_state(state) && !is_in_use(state)) {
+                for namespace in Listing::of(&state)?.folders {
+                    outdated.add_namespace(namespace)?;
                 }
+                outdated.folders.push(state);
             }
         }
-        for folder in [self.installed.as_path(), &self.stack.join(RECORDED)] {
-            for namespace in folders(folder).unwrap_or_default() {
-                drop_older_versions(&namespace)?;
+        Ok(outdated)
+    }
+}
+
+#[derive(Default)]
+struct Outdated {
+    files: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+}
+
+impl Outdated {
+    fn add_namespace(&mut self, namespace: PathBuf) -> io::Result<()> {
+        for file in Listing::of(&namespace)?.files {
+            if is_ours(&file)? {
+                self.files.push(file);
             }
         }
-        for stack in folders(stacks)? {
-            if stack != self.stack && recordings(&stack).is_some_and(|all| all.iter().all(|recording| is_gone(recording))) {
-                let _ = fs::remove_dir_all(stack);
-            }
-        }
-        for folder in folders(root)? {
-            if folder != stacks && !OF_NO_STACK.contains(&named(&folder)) {
-                let _ = fs::remove_dir_all(folder);
-            }
-        }
+        self.folders.push(namespace);
         Ok(())
     }
 
-    fn note(&self, recording: &Path) -> io::Result<()> {
-        let recording = std::path::absolute(recording)?;
-        let mut all = recordings(&self.stack).unwrap_or_default();
-        if all.contains(&recording) {
-            return Ok(());
+    fn remove(self) {
+        for file in self.files {
+            let _ = fs::remove_file(file);
         }
-        all.push(recording);
-        let listed = serde_json::to_vec(&all)?;
-        write_atomic_with(&self.stack.join(RECORDINGS), None, |file| io::Write::write_all(file, &listed))
+        for folder in self.folders {
+            let _ = fs::remove_dir(folder);
+        }
     }
+}
+
+struct Listing {
+    folders: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+impl Listing {
+    fn of(folder: &Path) -> io::Result<Self> {
+        refuse_link(folder)?;
+        let mut listing = Self { folders: Vec::new(), files: Vec::new() };
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            refuse_link(&path)?;
+            if fs::symlink_metadata(&path)?.is_dir() { &mut listing.folders } else { &mut listing.files }.push(path);
+        }
+        Ok(listing)
+    }
+}
+
+fn refuse_link(path: &Path) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    #[cfg(windows)]
+    let leads_elsewhere = {
+        use std::os::windows::fs::MetadataExt as _;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let leads_elsewhere = metadata.is_symlink();
+    if leads_elsewhere {
+        return Err(io::Error::other(format!("{} leads elsewhere, so nothing is cleaned", path.display())));
+    }
+    Ok(())
+}
+
+fn is_ours(file: &Path) -> io::Result<bool> {
+    let name = named(file);
+    if let Some((process, count)) = name.strip_prefix(".tmp.").and_then(|numbers| numbers.split_once('.')) {
+        return Ok([process, count].iter().all(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())));
+    }
+    if !name.ends_with(".bin") {
+        return Ok(false);
+    }
+    let mut head = Vec::new();
+    fs::File::open(file)?.take(8).read_to_end(&mut head)?;
+    Ok(matches!(&head[..], [b'B', b'P', b'C', b'A', b'C', b'H', b'E', 1 | 2]))
+}
+
+fn is_installed_state(folder: &Path) -> bool {
+    named(folder).strip_prefix(INSTALLED).is_some_and(|tag| tag.len() == 16 && tag.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 fn is_in_use(folder: &Path) -> bool {
@@ -112,54 +176,6 @@ fn file_in(folder: &Path, namespace: &str, name: &str) -> PathBuf {
     folder.join(namespace).join(format!("{name}.bin"))
 }
 
-fn named(folder: &Path) -> &str {
-    folder.file_name().and_then(|name| name.to_str()).unwrap_or_default()
-}
-
-fn folders(folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            found.push(entry.path());
-        }
-    }
-    Ok(found)
-}
-
-fn recordings(stack: &Path) -> Option<Vec<PathBuf>> {
-    serde_json::from_slice(&fs::read(stack.join(RECORDINGS)).ok()?).ok()
-}
-
-fn is_gone(recording: &Path) -> bool {
-    let there = |path: &Path| path.try_exists().ok();
-    recording.ancestors().last().and_then(there) == Some(true) && there(recording) == Some(false)
-}
-
-fn drop_older_versions(namespace: &Path) -> io::Result<()> {
-    let mut found = Vec::new();
-    for entry in fs::read_dir(namespace)? {
-        let path = entry?.path();
-        let Some(stem) = path.extension().is_some_and(|kind| kind == "bin").then(|| path.file_stem()?.to_str().map(str::to_owned)).flatten() else {
-            continue;
-        };
-        let tagged = |tag: &str| tag.len() == 16 && tag.bytes().all(|byte| byte.is_ascii_hexdigit());
-        let name = stem.rsplit_once('-').filter(|(_, tag)| tagged(tag)).map_or(stem.as_str(), |(name, _)| name).to_owned();
-        let mut head = [0; 12];
-        let mut file = fs::File::open(&path)?;
-        if file.read_exact(&mut head).is_ok() {
-            found.push((name, file.metadata()?.modified()?, u32::from_le_bytes(head[8..].try_into().expect("four bytes")), path));
-        }
-    }
-    let mut newest = HashMap::new();
-    for (name, written, version, _) in &found {
-        let held = newest.entry(name.as_str()).or_insert((*written, *version));
-        *held = (*held).max((*written, *version));
-    }
-    for (name, _, version, path) in &found {
-        if newest[name.as_str()].1 != *version {
-            let _ = fs::remove_file(path);
-        }
-    }
-    Ok(())
+fn named(path: &Path) -> &str {
+    path.file_name().and_then(|name| name.to_str()).unwrap_or_default()
 }

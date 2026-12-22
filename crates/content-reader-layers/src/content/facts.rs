@@ -328,9 +328,6 @@ struct Chunk {
 pub trait PackSource: Send + Sync {
     fn read_at(&self, offset: u64, out: &mut [u8]) -> io::Result<()>;
     fn release(&self) {}
-    fn recording(&self) -> Option<&std::path::Path> {
-        None
-    }
 }
 
 impl PackSource for Vec<u8> {
@@ -456,10 +453,6 @@ impl Pack {
         }
         hasher.update((chunks.len() as u64).to_le_bytes());
         hasher.finalize().into()
-    }
-
-    pub fn recording(&self) -> Option<&std::path::Path> {
-        self.source.recording()
     }
 
     pub fn fingerprint(&self) -> [u8; 32] {

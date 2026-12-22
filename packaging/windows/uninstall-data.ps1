@@ -57,7 +57,6 @@ $contentFolders = @{
     } }
     'map-cache' = @{ Children = $savedMapData + @{
         'stacks' = @{ Children = @{ '[a-f0-9]{16}' = @{
-            Files = 'recordings|\.tmp\.\d+\.\d+'
             Children = @{ 'recorded|installed-([a-f0-9]{16}|none)' = @{ Children = $savedMapData } }
         } } }
     } }

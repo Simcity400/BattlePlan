@@ -677,7 +677,7 @@ class ReleasePackWindowsTests(unittest.TestCase):
             local / "artwork" / ("ab" * 16 + ".png"), local / "shader-cache/v2" / ("ab" * 32 + ".bin"),
             local / "recorder/session-facts-0123456789abcdef.bin", local / "recorder/fact-chunks" / ("ab" * 32),
             local / "viewer/content-hashes-v2.bin", local / "viewer/content-hashes-v3.bin", local / "viewer/content-hashes.lock", local / "viewer/map-cache/gui/spriteset.bin",
-            stack / "recordings", stack / "recorded/localisation/spriteset.bin", stack / "installed-0123456789abcdef/gui/spriteset.bin",
+            stack / "recorded/localisation/spriteset.bin", stack / "installed-0123456789abcdef/gui/spriteset.bin",
             stack / "installed-none/gui/spriteset.bin", local / "agent/cache/library-index.json",
             driver / "c448d30a90996f89.bin", driver / "c448d30a90996f89.toc", local / "agent/cache" / driver.relative_to(local) / "c448d30a90996f89.bin",
         ]

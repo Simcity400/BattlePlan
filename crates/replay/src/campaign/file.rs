@@ -73,12 +73,11 @@ pub fn reading(path: &Path) -> io::Result<File> {
 
 pub(super) struct PooledFile {
     handles: Vec<File>,
-    path: Option<std::path::PathBuf>,
 }
 
 impl PooledFile {
     pub(super) fn open(path: &Path) -> io::Result<Self> {
-        Ok(Self { path: Some(path.to_owned()), ..Self::from_file(reading(path)?)? })
+        Self::from_file(reading(path)?)
     }
 
     pub(super) fn from_file(file: File) -> io::Result<Self> {
@@ -111,11 +110,11 @@ impl PooledFile {
                 // SAFETY: `dup` is a freshly opened owned Win32 file handle.
                 handles.push(unsafe { File::from_raw_handle(dup) });
             }
-            Ok(Self { handles, path: None })
+            Ok(Self { handles })
         }
         #[cfg(not(windows))]
         {
-            Ok(Self { handles: vec![file], path: None })
+            Ok(Self { handles: vec![file] })
         }
     }
 
@@ -141,10 +140,6 @@ impl ReadAt for PooledFile {
 
     fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
         <File as ReadAt>::read_at(self.slot(), at, out)
-    }
-
-    fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
     }
 }
 
@@ -315,7 +310,8 @@ pub fn open_pooled(file: File) -> io::Result<Arc<dyn ReadAt + Send + Sync>> {
 }
 
 pub fn open_reading(path: &Path) -> io::Result<RecordingFile> {
-    Ok(RecordingFile::open(Arc::new(PooledFile::open(path)?))?)
+    let read = open_pooled(reading(path)?)?;
+    Ok(RecordingFile::open(read)?)
 }
 
 struct Prefix {
