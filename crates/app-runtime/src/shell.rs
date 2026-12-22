@@ -140,9 +140,14 @@ struct GpuRecycle {
     ready: Option<RecycledGpu>,
     retiring: Vec<std::thread::JoinHandle<()>>,
     windows: Vec<Arc<viewer_window_host::Service>>,
+    ending: Arc<()>,
 }
 
 impl GpuRecycle {
+    fn maps_ending(&self) -> usize {
+        Arc::strong_count(&self.ending) - 1
+    }
+
     fn start(&mut self, teardown: Box<dyn FnOnce() + Send>, gpu: &Gpu, cache_path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) {
         if self.pending.is_some() {
             self.run_teardown(teardown);
@@ -151,11 +156,13 @@ impl GpuRecycle {
         let instance = gpu.instance().clone();
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
+        let ending = Arc::clone(&self.ending);
         if std::thread::Builder::new()
             .name("battleplan gpu recycle".into())
             .spawn(move || {
                 viewer_runtime::worker_priority::background_priority();
                 teardown();
+                drop(ending);
                 content_reader_layers::release_playback_caches();
                 content_reader_layers::disk_cache::flush_async();
                 shader_pipeline::artwork::release_caches();
@@ -175,9 +182,11 @@ impl GpuRecycle {
 
     fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
         self.retiring.retain(|handle| !handle.is_finished());
+        let ending = Arc::clone(&self.ending);
         if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
             teardown();
+            drop(ending);
             content_reader_layers::release_playback_caches();
             content_reader_layers::disk_cache::flush_async();
             shader_pipeline::artwork::release_caches();
@@ -221,8 +230,12 @@ impl GpuRecycle {
     fn retire(&mut self, old: Gpu, old_instance: Option<wgpu::Instance>, prev_shared: Option<wgpu::Instance>) {
         self.retiring.retain(|handle| !handle.is_finished());
         let windows = std::mem::take(&mut self.windows);
+        let earlier = std::mem::take(&mut self.retiring);
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
+            for handle in earlier {
+                let _ = handle.join();
+            }
             windows.iter().for_each(|service| service.close());
             drop(windows);
             viewer::embed::drop_device(old.device());
@@ -1720,6 +1733,7 @@ impl Shell {
     pub fn shutdown(&mut self) {
         self.tab_prewarm.cancel();
         self.previews.close();
+        viewer::embed::hold_late_parts(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
@@ -1982,6 +1996,10 @@ impl Shell {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
     }
 
+    pub fn maps_ending(&self) -> usize {
+        self.gpu_recycle.maps_ending()
+    }
+
     pub fn wait_gpu_retire(&mut self) {
         self.gpu_recycle.wait_retire();
     }
@@ -1998,6 +2016,9 @@ impl Shell {
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
+        for teardown in self.map.take_teardowns() {
+            self.gpu_recycle.run_teardown(teardown);
+        }
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
             let place = self.app.map_place().unwrap_or(MapSurface::Page);
