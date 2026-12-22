@@ -5811,6 +5811,11 @@
         },
         {
           "class": "usage",
+          "code": "join.invalid",
+          "meaning": "the compared recording no longer holds the history chosen for it"
+        },
+        {
+          "class": "usage",
           "code": "widget.unknown",
           "meaning": "no widget matches"
         },
@@ -8921,6 +8926,11 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "usage",
+          "code": "ui.needsFile",
+          "meaning": "it opens a file window, which an agent can't use; give the path with --file"
         },
         {
           "class": "failed",

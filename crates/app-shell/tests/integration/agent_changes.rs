@@ -47,6 +47,7 @@ fn every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed() {
     for (name, value) in changes {
         assert_eq!((setting(&changed, name).as_str(), setting(&after, name).as_str()), (value, value), "{name}");
     }
+    app.run(&["app", "settings", "--set", &format!("folders.recordings={folder}/"), "--set", "typography.size=17"]);
     let back = app.run(&["app", "settings", "--set", "map.shadows=game", "--set", "map.samples=game", "--set", "map.frame_limit=default", "--set", "folders.recordings=none"]);
     assert_eq!((setting(&back, "map.shadows"), setting(&back, "map.samples"), setting(&back, "map.frame_limit")), ("game".into(), "game".into(), "default".into()));
     let themes = app.run(&["app", "settings", "--match", "appearance.theme"]);
@@ -165,6 +166,7 @@ fn a_file_window_never_opens_and_takes_the_file_it_is_given() {
     app.run(&["app", "click", "Import A Theme…"]);
     let needed = app.refuse(&["app", "click", "Choose A File…"], "ui.needsFile");
     assert!(needed["hint"].as_str().unwrap().contains("--file"), "{needed}");
+    app.refuse(&["app", "drag", "Choose A File…", "--by", "1,0"], "ui.needsFile");
     let bad = root.path.join("bad.json");
     std::fs::write(&bad, "{}").unwrap();
     app.refuse(&["app", "click", "Choose A File…", "--file", bad.to_str().unwrap()], "ui.fileRefused");

@@ -284,8 +284,8 @@ impl Operator<'_> {
             let now = listed(self.state_of().settings().value());
             let kept = asked.iter().filter(|(name, _)| !folders || FOLDERS.contains(&name.as_str())).find_map(|(name, text)| {
                 let setting = now.iter().find(|setting| setting.name == *name)?;
-                let wanted = if FOLDERS.contains(&name.as_str()) { text } else { meant.get(name)? };
-                (setting.value != *wanted).then(|| format!("BattlePlan kept {name} at {}.", setting.value))
+                let same = if FOLDERS.contains(&name.as_str()) { std::path::Path::new(&setting.value) == std::path::Path::new(text) } else { setting.value == *meant.get(name)? };
+                (!same).then(|| format!("BattlePlan kept {name} at {}.", setting.value))
             });
             let Some(kept) = kept else { return Ok(()) };
             let refused = self.state_of().notices().about(&app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())).map(|notice| notice.text.clone());
@@ -420,7 +420,7 @@ impl Operator<'_> {
     pub(super) fn edit_recording(&mut self, request: &Request) -> Result<Value, Failure> {
         let path = data::recording_path(request.path("recording").unwrap_or_default())?;
         let recording = app_details::native::campaign(&path).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of_file(&path)))?;
-        let (mut jobs, mut now) = (Vec::new(), path.clone());
+        let (mut jobs, original, mut now) = (Vec::new(), path.clone(), path.clone());
         if let Some(name) = request.str("name") {
             jobs.push(Job::Rename { recording: recording.clone(), path, name: name.to_owned() });
         }
@@ -438,6 +438,7 @@ impl Operator<'_> {
                 self.turn(0.0, Vec::new(), Vec::new())?;
             }
             let ended = match self.state_of().edits().task() {
+                Task::Failed { why, .. } if now != original => Err(Failure::failed("recording.notChanged", format!("{why} The file itself was renamed first and is now {}.", now.display())).details(json!({ "path": now }))),
                 Task::Failed { why, .. } => Err(Failure::failed("recording.notChanged", why.clone())),
                 Task::Warned { why } => Ok(Some(why.clone())),
                 _ => Ok(None),

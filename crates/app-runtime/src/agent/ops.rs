@@ -1481,14 +1481,12 @@ impl Operator<'_> {
                     Some((_, egui::Event::Key { modifiers, .. })) => *modifiers,
                     _ => egui::Modifiers::NONE,
                 };
-                self.by_hand(request, |this| {
-                    this.holding(held, |this| {
-                        let pressed = this.turn(0.0, Vec::new(), events);
-                        let Some((seconds, release)) = release else { return pressed };
-                        let kept = pressed.and_then(|()| this.run_for(seconds));
-                        this.let_go(release)?;
-                        kept
-                    })
+                self.holding(held, |this| {
+                    let pressed = this.by_hand(request, |this| this.turn(0.0, Vec::new(), events));
+                    let Some((seconds, release)) = release else { return pressed };
+                    let kept = pressed.and_then(|()| this.run_for(seconds));
+                    let released = this.by_hand(request, |this| this.let_go(release));
+                    kept.and(released)
                 })?;
             }
             "app type" => {
@@ -1524,13 +1522,15 @@ impl Operator<'_> {
                 };
                 let (button, held) = (button(request), held(request)?);
                 self.reach(&from)?;
-                self.holding(held, |this| {
-                    drag(from.at, to, button, held, |step| match step {
-                        DragStep::Frame(dt, events) => this.turn(dt, Vec::new(), events),
-                        DragStep::Cancel => {
-                            this.frames.shell().cancel_agent_drag();
-                            Ok(())
-                        }
+                self.by_hand(request, |this| {
+                    this.holding(held, |this| {
+                        drag(from.at, to, button, held, |step| match step {
+                            DragStep::Frame(dt, events) => this.turn(dt, Vec::new(), events),
+                            DragStep::Cancel => {
+                                this.frames.shell().cancel_agent_drag();
+                                Ok(())
+                            }
+                        })
                     })
                 })?;
                 out.insert("target".into(), from.said);
