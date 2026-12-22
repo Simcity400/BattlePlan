@@ -2992,6 +2992,17 @@ impl ResolvedLayers {
         }
     }
 
+    pub fn with_own_store(&self) -> Self {
+        let own = |layers: &Arc<Self>| Arc::new(layers.with_own_store());
+        Self {
+            derived: Default::default(),
+            recorded_projection: Default::default(),
+            presentation: self.presentation.as_ref().map(own),
+            presentation_defines: self.presentation_defines.as_ref().map(own),
+            ..self.clone()
+        }
+    }
+
     pub fn with_read_purpose(&self, purpose: impl Into<String>) -> Self {
         let Some(trace) = &self.read_trace else {
             return self.clone();
