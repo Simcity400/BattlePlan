@@ -99,7 +99,7 @@ def check_segment(words, text):
             refusals.append(("git-stash", "The stash is shared with every worktree: commit a WIP instead, or `git stash push -u -m <tag>` and apply by SHA."))
     executable, subcommand, arguments = cargo_subcommand(words)
     if subcommand in {"build", "b", "test", "t", "clippy", "rustc", "run", "r", "nextest"} and executable == "cargo":
-        refusals.append(("cargo-entry", "Use python tools/cargo.py <cargo args> for a shared local slot. Use --local for work needing local data or environment, and --portable for a source-only named test or Windows binary build."))
+        refusals.append(("cargo-entry", "Use python tools/cargo.py <cargo args> for a shared local slot. A command that finds no slot free may compile on Boat; a test compiled there still runs here with your data and environment, so tests need no flag. Use --local only when the compile itself needs this machine, and --portable for a Windows build that names no binary."))
     if subcommand:
         if any(word == "--target-dir" or word.startswith("--target-dir=") for word in arguments):
             refusals.append(("cargo-target-dir", "Every worktree shares one Cargo cache: use python tools/cargo.py."))

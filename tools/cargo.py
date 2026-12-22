@@ -90,11 +90,12 @@ def admission(root, can_spill, heavy=False):
 
 
 def spillable(args, root, portable):
+    """Whether Boat can compile a command. A test's programs come back and run here, with this machine's data and environment."""
     if not args or args[0] not in {"clippy", "test", "build"}:
         return False
     if any(arg.split("=")[0] in {"--out", "--size", "--script", "--help", "-h"} for arg in args):
         return False
-    if args[0] == "test" and (not portable or os.name != "nt"):
+    if args[0] == "test" and os.name != "nt":
         return False
     if args[0] == "build":
         if os.name != "nt":
@@ -104,8 +105,6 @@ def spillable(args, root, portable):
         if any(arg in {"--example", "--examples", "--test", "--tests", "--bench", "--benches", "--all-targets"}
                or arg.startswith(("--example=", "--test=", "--bench=")) for arg in args):
             return False
-    if not portable and "--" in args:
-        return False
     if any(key.startswith(("CARGO_TARGET_", "CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_FEATURE_"))
            or key in {"RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTUP_TOOLCHAIN", "BATTLEPLAN_VERSION",
                       "CC", "CXX", "CFLAGS", "CXXFLAGS", "RUSTC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"}
@@ -153,7 +152,7 @@ def option_values(flags, *names):
 
 
 def release_built(flags, environ):
-    """Use Cargo's completed targets as a hint for cache policy and scheduling."""
+    """Use Cargo's completed targets as a hint for cache policy."""
     import ci
 
     target = ci.cargo_target_dir(ci.ROOT, environ)
@@ -190,9 +189,6 @@ def release_defaults(args, environ, *, windows=os.name == "nt"):
 
     warm = release_built(flags, environ)
     defaults = {}
-    if warm and "MBX_SCHEDULER_PRIORITY" not in environ:
-        defaults["MBX_SCHEDULER_PRIORITY"] = "normal"
-
     policies = {"CARGO_INCREMENTAL", "CARGO_BUILD_INCREMENTAL", "CARGO_PROFILE_RELEASE_INCREMENTAL", "MBX_INCREMENTAL",
                 "MBX_SHARED_INCREMENTAL", "MBX_EAGER_INCREMENTAL", "MBX_LEARNED_INCREMENTAL"}
     if policies.isdisjoint(environ):
@@ -235,14 +231,6 @@ def is_heavy_build(args):
     return profile(args) in HEAVY_PROFILES
 
 
-def local_env(args, environ=None):
-    """Lower mbx scheduler priority on heavy builds so dev checks and tests keep a fast lane."""
-    base = os.environ if environ is None else environ
-    if not is_heavy_build(args) or "MBX_SCHEDULER_PRIORITY" in base:
-        return None
-    return {**base, "MBX_SCHEDULER_PRIORITY": "low"}
-
-
 def shader_compiler(args, environ=None):
     """The folder holding the pinned shader compiler for a local test run, fetched as CI fetches it, so
     a test's app compiles the same shaders here as there. None when the command runs no tests or the
@@ -266,9 +254,8 @@ def shader_compiler(args, environ=None):
 def recorder_build(args, environ=None, windows=os.name == "nt"):
     """The build that puts battleplan-recorder.exe beside the app a Windows test run of app-shell
     (`test`, `t` or `nextest run`) starts, whose `dev` tools start the recorder, as CI builds it, and
-    the folder it lands in. None
-    when the command runs no such tests or the caller already named the recorder's folder. `main`
-    names that folder once built, so an installed scheduler neither builds it again nor misses it."""
+    the folder it lands in. None when the command runs no such tests or the caller already named the
+    recorder's folder. It is built in the tests' own turn; Boat builds its own beside the tests it compiles."""
     import ci
     base = os.environ if environ is None else environ
     flags = args[:args.index("--")] if "--" in args else args
@@ -317,14 +304,19 @@ def linked_test(args, environ=None, windows=os.name == "nt", start=None):
     return [args[0], *TEST_LINK, *args[1:]]
 
 
+def boat_command(args):
+    """The command as Boat compiles it: a test links statically there, since only its programs come back."""
+    linked = args[:1] in (["test"], ["t"]) and tuple(args[1:1 + len(TEST_LINK)]) == TEST_LINK
+    return [args[0], *args[1 + len(TEST_LINK):]] if linked else args
+
+
 def run_local(args, slot):
     """Cargo inherits the slot so it still counts if the scheduling process is terminated."""
     program = shutil.which("cargo")
     if program is None:
         raise FileNotFoundError("cargo is not on PATH")
-    env = local_env(args)
     if slot is None:
-        return subprocess.call([program, *args], env=env)
+        return subprocess.call([program, *args])
     slots = slot if isinstance(slot, tuple) else (slot,)
     if os.name == "nt":
         import msvcrt
@@ -333,11 +325,23 @@ def run_local(args, slot):
             os.set_handle_inheritable(handle, True)
         try:
             startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": handles})
-            return subprocess.call([program, *args], env=env, startupinfo=startup)
+            return subprocess.call([program, *args], startupinfo=startup)
         finally:
             for handle in handles:
                 os.set_handle_inheritable(handle, False)
-    return subprocess.call([program, *args], env=env, pass_fds=tuple(item.fileno() for item in slots))
+    return subprocess.call([program, *args], pass_fds=tuple(item.fileno() for item in slots))
+
+
+def run_turn(args, slot, recorder=None):
+    """One turn in the queue: the recorder an app test starts, built first in the same slot, then the command."""
+    if recorder is not None:
+        import ci
+        build, folder = recorder
+        code = run_local(build, slot)
+        if code != 0:
+            return code
+        os.environ[ci.RECORDER_DIR_ENV] = str(folder)
+    return run_local(args, slot)
 
 
 def changed_crates(checkout, base=None):
@@ -509,14 +513,16 @@ def main(args):
     if staged is not None:
         import ci
         os.environ[ci.SHADER_COMPILER_ENV] = str(staged)
-    built = recorder_build(args[len(mode):])
-    if built is not None:
+    recorder = recorder_build(args[len(mode):])
+    installed = load_installed(root)
+    if recorder is not None and installed is not None and not hasattr(installed, "run_turn"):
         import ci
-        build, folder = built
-        code = main([*mode, *build])
+        build, folder = recorder
+        code = installed.main([*mode, *build])
         if code != 0:
             return code
         os.environ[ci.RECORDER_DIR_ENV] = str(folder)
+        recorder = None
     defaults = release_defaults(args[len(mode):], os.environ)
     if defaults.get("BATTLEPLAN_LOCAL_RELEASE") == "1":
         linked = release_link(args, os.environ)
@@ -525,16 +531,15 @@ def main(args):
         args = linked
     os.environ.update(defaults)
     try:
-        return schedule(root, args)
+        if installed is None:
+            return schedule(root, args, recorder)
+        return installed.main(args) if recorder is None else installed.schedule(root, args, recorder)
     finally:
         for name in defaults:
             os.environ.pop(name, None)
 
 
-def schedule(root, args):
-    installed = load_installed(root)
-    if installed is not None:
-        return installed.main(args)
+def schedule(root, args, recorder=None):
     local_only = args[:1] == ["--local"]
     portable = args[:1] == ["--portable"]
     if local_only or portable:
@@ -556,7 +561,7 @@ def schedule(root, args):
     @cache
     def eligible():
         checkout = git_directory("--show-toplevel")
-        return Path.cwd().resolve() == checkout.resolve() and spillable(args, checkout, portable)
+        return Path.cwd().resolve() == checkout.resolve() and spillable(boat_command(args), checkout, portable)
 
     def can_spill():
         return boat_may_build and time.monotonic() - asked >= patience and eligible()
@@ -564,8 +569,8 @@ def schedule(root, args):
     while True:
         with admission(root, can_spill, heavy=heavy) as slot:
             if slot is not None:
-                return run_local(args, slot)
-        command = [sys.executable, str(boat_script()), *args]
+                return run_turn(args, slot, recorder)
+        command = [sys.executable, str(boat_script()), *boat_command(args)]
         if args[0] == "build":
             command.extend(["--out", str(Path.cwd() / "target" / profile_folder(args))])
         code = subprocess.call(command)
