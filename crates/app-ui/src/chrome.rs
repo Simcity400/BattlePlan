@@ -604,6 +604,7 @@ impl Chrome {
         let mut page_moving = false;
         let mut page_moved = false;
         let eps = scene_style::scroll_eps(pixels_per_point * zoom);
+        crate::menu::begin(&self.ctx);
         let output = self.ctx.run_ui(raw, |ui| {
             let app = shown.app;
             if moving {
@@ -1134,7 +1135,7 @@ impl app_base::chrome_host::ChromeHost for Chrome {
     }
 
     fn moving(&self) -> bool {
-        self.frame.motion.moving()
+        self.frame.motion.moving() || crate::menu::moving(&self.ctx)
     }
 
     fn run_popout(&mut self, shown: &PopOutShown<'_>, events: Vec<egui::Event>, size: crate::shell::Pixels, scale: (f32, f32), focused: bool) -> Out {

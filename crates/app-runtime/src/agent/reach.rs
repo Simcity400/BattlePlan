@@ -6,11 +6,12 @@ const ANSWER: &str = "an answer the app gives itself";
 const CLOCK: &str = "the app's own clock and layout";
 const DIALOG: &str = "a step in the export dialog, which `export` replaces";
 const EDITOR: &str = "a step in the page editor, which `app page` takes for its caller";
+const UNUSED: &str = "nothing in the app offers it";
 const WINDOW_BODY: &str = "the empty part of a window, which only brings it to the front";
 
 pub const TABLES: &[&Table] = &[
     &APP, &CAMPAIGN, &HEADER, &MAP, &MAP_CAMERA, &POPOUT, &NOTICE, &FILES, &FILE_JOB, &LIBRARY, &EDITS, &EDIT_JOB, &NOTES, &PLAYBACK, &SPEEDS, &PAGES, &FRAMES, &WIDGET, &EXPAND, &EXPORT_DIALOG, &EXPORT_CONFIG, &EXPORT_HEADER, &EXPORT_CAMERA, &EXPORT_LAYOUT,
-    &UPDATE, &LEAVE, &LEAVING, &MAP_CHOICE, &THEME, &INPUT, &DETAILS, &INTERFACE, &WINDOW, &AIRCRAFT, &WIDGET_INTENT, &WIDGET_STATE, &WIDGET_CONTROL, &DETAIL_PART, &BATTLE_HIT, &LEADER_HIT, &GAME_HIT,
+    &MAP_BUTTON, &MINIMAP, &MAP_FIND, &MAP_ORDER, &UPDATE, &LEAVE, &LEAVING, &MAP_CHOICE, &THEME, &INPUT, &DETAILS, &INTERFACE, &WINDOW, &AIRCRAFT, &WIDGET_INTENT, &WIDGET_STATE, &WIDGET_CONTROL, &DETAIL_PART, &BATTLE_HIT, &LEADER_HIT, &GAME_HIT,
     &SETTINGS, &APPEARANCE, &TYPOGRAPHY, &SIDEBAR, &FOLDERS, &MAP_SETTINGS, &MAP_CHOICES, &CATALOGUE, &WINDOWS, &BATTLES, &WIDGET_DEFAULTS,
 ];
 
@@ -82,8 +83,8 @@ reach!(CAMPAIGN: enum app_state::session::CampaignEvent {
 
 reach!(HEADER: enum app_state::country::HeaderEvent {
     Pick => Click("the header's country list picks a country"),
-    Choose => Click("the header's country list picks a country"),
-    Follow => Click("the header's country list goes back to the player"),
+    Choose => Inside(ANSWER),
+    Follow => Inside(UNUSED),
     At => Inside(CLOCK),
     Resolved => Inside(ANSWER),
     Reset => Inside(ANSWER),
@@ -106,6 +107,41 @@ reach!(MAP_CAMERA: struct app_state::map::Camera {
     mode => Click("Map, Fly and Walk in the map's top bar; `app map --move` places any of them"),
     overlays => Click("Overlays in the map's top bar"),
     aircraft => Click("the aircraft list in the free camera"),
+});
+
+reach!(MAP_BUTTON: enum viewer_combat::picker::Control {
+    Slot => Command("app map", "mode"),
+    All => Command("app map", "mode"),
+    Toggle => Click("the button itself, beside the map modes"),
+    Entry => Command("app map", "mode"),
+    SlotEntry => Click("the list of map modes puts one on the bar"),
+    Default => Click("the list of map modes puts the bar back"),
+    FindView => Command("app map", "frame"),
+    Minimap => In("viewer_combat::minimap::Control"),
+    Find => In("viewer_combat::find_view::Control"),
+    Window => Inside(WINDOW_BODY),
+});
+
+reach!(MINIMAP: enum viewer_combat::minimap::Control {
+    World => Command("app map", "move"),
+    Handle => Click("the minimap's own tab"),
+    OffensivePing => Click("the minimap's own ping buttons"),
+    DefensivePing => Click("the minimap's own ping buttons"),
+});
+
+reach!(MAP_FIND: enum viewer_combat::find_view::Control {
+    Field => Command("app type", "text"),
+    Result => Command("app map", "frame"),
+    Find => Command("app map", "frame"),
+    Home => Click("the find window's own buttons"),
+    Back => Click("the find window's own buttons"),
+    Window => Inside(WINDOW_BODY),
+});
+
+reach!(MAP_ORDER: enum viewer_combat::confirmation::Control {
+    Accept => Click("the map's own question about an order"),
+    Decline => Click("the map's own question about an order"),
+    Window => Inside(WINDOW_BODY),
 });
 
 reach!(POPOUT: enum app_state::map::PopOutEvent {
@@ -169,19 +205,19 @@ reach!(EDIT_JOB: enum app_state::library::Job {
 });
 
 reach!(NOTES: enum app_state::session::NoteEdit {
-    Rename => Command("recording edit", "name"),
-    Flag => Command("recording edit", "flag"),
+    Rename => Inside(UNUSED),
+    Flag => Inside(UNUSED),
     Pin => Click("a recording's menu in the library pins it"),
-    Faction => Click("a faction's own menu"),
-    CountryColour => Click("a country's own menu"),
+    Faction => Inside(UNUSED),
+    CountryColour => Click("Settings, Widgets gives a country its colour"),
     Join => Command("app open", "join"),
     Aircraft => Click("the aircraft list in the free camera"),
     Branch => Command("app open", "branch"),
     Place => Inside("where the user left off"),
     Last => Inside("where the user left off"),
-    Shared => Click("a country's own menu"),
-    ColourSet => Click("a country's own menu"),
-    DropColourSet => Click("a country's own menu"),
+    Shared => Inside(UNUSED),
+    ColourSet => Inside(UNUSED),
+    DropColourSet => Inside(UNUSED),
 });
 
 reach!(PLAYBACK: enum app_state::playback::PlaybackEvent {
@@ -262,7 +298,7 @@ reach!(WIDGET: enum app_state::layout::Change {
     Reads => Command("app widget", "campaign"),
     Table => Click("a table's column headings and its settings menu"),
     Folded => Click("a table row's own arrow"),
-    Stack => Click("a drilled-into widget's own path"),
+    Stack => Click("the widget's view menu ticks and orders its views, and their handles drag"),
     Settings => Command("app widget", "option"),
     UseDefault => Click("an option's own menu goes back to the default"),
 });
@@ -282,8 +318,8 @@ reach!(EXPORT_DIALOG: enum app_state::export::ExportEvent {
     Widgets => Command("export", "slot"),
     Seek => Inside(DIALOG),
     Frame => Command("export", "framing"),
-    Refix => Command("export", "framing"),
-    ResetFraming => Command("export", "framing"),
+    Refix => Command("export", "camera"),
+    ResetFraming => Inside(DIALOG),
     Reframe => Command("export", "crop"),
     Advanced => Inside(DIALOG),
     Destination => Command("export", "out"),
@@ -319,7 +355,7 @@ reach!(EXPORT_CONFIG: struct app_state::export::ExportConfig {
     quality => Command("export", "quality"),
     framing => Command("export", "framing"),
     date_stamp => Command("export", "date-stamp"),
-    audio => Command("export", "audio"),
+    audio => Inside("the app exports no sound yet, and says so"),
     output => Command("export", "out"),
     at => Command("render", "hour"),
     crop => Command("export", "crop"),
@@ -336,14 +372,14 @@ reach!(EXPORT_CONFIG: struct app_state::export::ExportConfig {
 });
 
 reach!(EXPORT_HEADER: struct app_state::export::Header {
-    title => Click("the export dialog, under Advanced"),
-    country => Click("the export dialog, under Advanced"),
-    path => Click("the export dialog, under Advanced"),
-    total => Click("the export dialog, under Advanced"),
+    title => Click("the export dialog, under Options, for a page or widget"),
+    country => Click("the export dialog, under Options, for a page or widget"),
+    path => Click("the export dialog, under Options, for a page or widget"),
+    total => Click("the export dialog, under Options, for a page or widget"),
 });
 
 reach!(EXPORT_CAMERA: struct app_state::export::CameraSpec {
-    mode => Command("export", "camera"),
+    mode => Command("export", "framing"),
     framings => Command("export", "framing"),
     follow => Command("export", "follow"),
     country => Command("export", "country"),
@@ -436,7 +472,7 @@ reach!(DETAILS: enum app_state::details::DetailsEvent {
     Viewport => Inside(CLOCK),
     Playhead => Inside(CLOCK),
     Shown => Inside(ANSWER),
-    Transport => Click("the window's own time controls"),
+    Transport => Inside(ANSWER),
 });
 
 reach!(INTERFACE: enum app_base::ui_types::Act {
@@ -483,7 +519,7 @@ reach!(WINDOW: enum app_base::ui_types::WindowAsk {
     Maximise => Inside("the user owns the window's size and place"),
     Restore => Inside("the user owns the window's size and place"),
     Drag => Inside("the user owns the window's size and place"),
-    Resize => Command("app resize", "size"),
+    Resize => Inside("the user owns the window's size and place"),
     FullScreen => Command("app key", "combo"),
 });
 
@@ -626,7 +662,6 @@ reach!(TYPOGRAPHY: struct app_state::settings::Typography {
 reach!(SIDEBAR: struct app_state::settings::Sidebar {
     shown => Setting("sidebar.shown"),
     width => Setting("sidebar.width"),
-    library_open => Setting("sidebar.library_open"),
 });
 
 reach!(FOLDERS: struct app_state::settings::Folders {

@@ -2917,8 +2917,8 @@ impl Shell {
         use crate::io::Picker;
         let Some(file) = &mut self.agent_file else { return Picker::Window };
         file.asked = true;
-        if writes && file.path.is_some() && file.unwritable.is_some() {
-            file.refused = file.unwritable.take();
+        if writes && file.path.is_some() && (file.refused.is_some() || file.unwritable.is_some()) {
+            file.refused = file.refused.take().or_else(|| file.unwritable.take());
             return Picker::Given(None);
         }
         Picker::Given(file.path.clone())
@@ -4614,14 +4614,10 @@ impl Shell {
         match hit {
             Hit::Close => self.act(AppEvent::Details(DetailsEvent::Close(id))),
             _ => {
-                let mut saved = None;
                 if let Some(held) = self.battles.get_mut(id)
                     && held.press(hit)
-                    && crate::details::battle::Held::saves(hit)
+                    && let Some(battle) = held.saved(&self.app.settings().value().windows.battle, hit)
                 {
-                    saved = Some(held.saved(&self.app.settings().value().windows.battle));
-                }
-                if let Some(battle) = saved {
                     let mut next = self.app.settings().value().clone();
                     next.windows.battle = battle;
                     self.act(AppEvent::Settings(next));

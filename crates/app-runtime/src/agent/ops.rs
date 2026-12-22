@@ -57,6 +57,10 @@ pub trait App {
     fn run(&mut self, request: &Request, cancel: &Arc<AtomicBool>) -> Reply;
 }
 
+pub fn takes_clicks<'a>(role: &str, mut actions: impl Iterator<Item = &'a str>) -> bool {
+    actions.any(|action| action == "click" || (action == "focus" && role != "group"))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Node {
     role: String,
@@ -71,7 +75,7 @@ struct Node {
 
 impl Node {
     fn takes_clicks(&self) -> bool {
-        self.actions.iter().any(|action| action == "click" || (action == "focus" && self.role != "group"))
+        takes_clicks(&self.role, self.actions.iter().map(String::as_str))
     }
 
     fn inside(&self, outer: &Node) -> bool {
@@ -197,7 +201,7 @@ fn nodes(shell: &Shell, size: [f32; 2]) -> Vec<Node> {
             rect: bounds,
             visible: bounds.intersect(screen).is_positive(),
             depth: node.depth,
-            actions: node.actions.iter().map(|action| lower(action)).collect(),
+            actions: if node.role == "Label" { Vec::new() } else { node.actions.iter().map(|action| lower(action)).collect() },
             state,
         });
     }
@@ -624,7 +628,8 @@ impl Operator<'_> {
                 let expanding = shell.app.page() == Location::Analytics && shell.chrome.expansion().is_some_and(|frame| {
                     shell.app.expanded() != Some(frame.placement) || frame.grow < 1.0 || frame.others > 0.0
                 });
-                let moving = scrolling || expanding;
+                let gliding = shell.chrome.moving();
+                let moving = scrolling || expanding || gliding;
                 if pictured && !moving {
                     return Ok(Settled { settled: true, pictured: true, waiting: Vec::new() });
                 }
@@ -638,6 +643,9 @@ impl Operator<'_> {
                     }
                     if expanding {
                         waiting.push(json!({ "widget": 0, "title": "Analytics", "reason": "The widget is still expanding or restoring." }));
+                    }
+                    if gliding {
+                        waiting.push(json!({ "widget": 0, "title": "BattlePlan", "reason": "A menu or bar is still opening or closing." }));
                     }
                     return Ok(Settled { settled: true, pictured: false, waiting });
                 }

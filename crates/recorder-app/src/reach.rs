@@ -32,3 +32,12 @@ reach!(_: enum crate::model::Act {
     Minimise => Inside("the user owns the panel's window"),
     RowMenu => Inside("which part of the panel is shown"),
 });
+
+reach!(_: enum crate::tray::Item {
+    Show => Inside("the user owns the panel's window"),
+    OpenBattlePlan => Command("app open", "launch"),
+    Start => Command("record start", ""),
+    Save => Command("record stop", ""),
+    Discard => Command("record stop", "discard"),
+    Quit => Inside("only the user ends the recorder"),
+});

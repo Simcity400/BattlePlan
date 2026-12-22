@@ -24,10 +24,9 @@ const DOCUMENTS: [(&str, &str, &str); 4] = [
     ("backdrops", "[]", "the images listed, some left out or with another label"),
     ("windows.designs", "[]", "the designs listed, some left out or with another name"),
 ];
-const PLAIN: [(&str, &[&str]); 30] = [
+const PLAIN: [(&str, &[&str]); 29] = [
     ("sidebar.shown", SWITCH),
     ("sidebar.width", &["200..400"]),
-    ("sidebar.library_open", SWITCH),
     ("catalogue.look", &["List", "Gallery"]),
     ("catalogue.columns", &["Two", "Three"]),
     ("windows.battle.land", &["Details", "Map"]),
@@ -137,7 +136,18 @@ fn some_left_out<T>(asked: &[T], held: &[T], same: impl Fn(&T, &T) -> bool) -> b
     asked.iter().all(|asked| held.any(|held| same(asked, held)))
 }
 
-fn icons_known(name: &str, asked: &BTreeMap<String, IconStyle>, held: &BTreeMap<String, IconStyle>, keys: &[String]) -> Result<(), Failure> {
+fn unread(asked: &Value, held: Option<&Value>) -> Option<String> {
+    match (asked, held) {
+        (Value::Object(asked), held) => asked.iter().filter(|(_, value)| !value.is_null()).find_map(|(key, value)| match held.and_then(|held| held.get(key)) {
+            Some(held) => unread(value, Some(held)),
+            None => Some(key.clone()),
+        }),
+        (Value::Array(asked), Some(Value::Array(held))) => asked.iter().zip(held).find_map(|(asked, held)| unread(asked, Some(held))),
+        _ => None,
+    }
+}
+
+fn icons_known(name: &str, asked: &BTreeMap<String, IconStyle>, held: &BTreeMap<String, IconStyle>, keys: &[String], settings: &Settings) -> Result<(), Failure> {
     let unknown = |what: &str, text: &str, all: &[&str]| {
         let near = app_agent::request::nearest(text, all.iter().copied());
         Failure::usage("setting.value", format!("{name}: {text:?} is not {what}.")).details(json!({ "nearest": near, "choices": all }))
@@ -146,10 +156,14 @@ fn icons_known(name: &str, asked: &BTreeMap<String, IconStyle>, held: &BTreeMap<
         if !keys.contains(key) {
             return Err(unknown("something with an icon", key, &keys.iter().map(String::as_str).collect::<Vec<_>>()));
         }
-        if let Some(Icon::Named(icon)) = &style.icon
-            && widget_core::icons::Icon::from_name(icon).is_none()
-        {
-            return Err(unknown("an icon", icon, &widget_core::icons::Icon::ALL.iter().map(|icon| icon.name()).collect::<Vec<_>>()));
+        match &style.icon {
+            Some(Icon::Named(icon)) if widget_core::icons::Icon::from_name(icon).is_none() => {
+                return Err(unknown("an icon", icon, &widget_core::icons::Icon::ALL.iter().map(|icon| icon.name()).collect::<Vec<_>>()));
+            }
+            Some(Icon::Image(image)) if !settings.uses_image(image) => {
+                return Err(Failure::usage("setting.value", format!("{name}: {image:?} is not an image BattlePlan has stored.")).hint("Use An Image… in the icon's own menu stores one: `app click` it with --file."));
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -212,12 +226,19 @@ fn changed(app: &State, asked: &[(String, String)]) -> Result<(Settings, Vec<Map
         let held = if section.is_empty() { Some(&mut json) } else { json.pointer_mut(&format!("/{}", section.replace('.', "/"))) };
         held.ok_or_else(|| Failure::internal(format!("{name} is not in the settings")))?[field] = value;
     }
-    let mut next: Settings = serde_json::from_value(json).map_err(|error| Failure::usage("setting.value", error.to_string()))?;
+    let mut next: Settings = serde_json::from_value(json.clone()).map_err(|error| Failure::usage("setting.value", error.to_string()))?;
+    let kept = serde_json::to_value(&next).map_err(|error| Failure::internal(error.to_string()))?;
+    for (name, _, shape) in DOCUMENTS {
+        let path = format!("/{}", name.replace('.', "/"));
+        if let Some(stray) = json.pointer(&path).and_then(|asked| unread(asked, kept.pointer(&path))) {
+            return Err(Failure::usage("setting.value", format!("{name} has no {stray:?}: it takes {shape}.")));
+        }
+    }
     let pages = app.pages();
     let places: Vec<String> = [MAP_ICON, ANALYTICS_ICON, LIBRARY_ICON].map(str::to_owned).into_iter().chain(pages.document().pages.iter().map(|page| page_icon(&page.id))).collect();
     let kinds: Vec<String> = pages.catalogue().views.iter().map(|entry| entry.view.kind.clone()).collect::<BTreeSet<_>>().into_iter().collect();
-    icons_known("sidebar_icons", &next.sidebar_icons, &current.sidebar_icons, &places)?;
-    icons_known("widget_icons", &next.widget_icons, &current.widget_icons, &kinds)?;
+    icons_known("sidebar_icons", &next.sidebar_icons, &current.sidebar_icons, &places, current)?;
+    icons_known("widget_icons", &next.widget_icons, &current.widget_icons, &kinds, current)?;
     let designs = some_left_out(&next.windows.designs, &current.windows.designs, |asked, held| CustomDesign { name: held.name.clone(), ..asked.clone() } == *held);
     let images = some_left_out(&next.backdrops, &current.backdrops, |asked, held| asked.name == held.name);
     if let Some((name, _, shape)) = DOCUMENTS.iter().find(|(name, ..)| (*name == "windows.designs" && !designs) || (*name == "backdrops" && !images)) {

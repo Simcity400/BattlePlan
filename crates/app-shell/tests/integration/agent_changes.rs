@@ -68,7 +68,8 @@ fn every_setting_is_listed_with_its_choices_and_each_kind_can_be_changed() {
     assert_eq!(near["details"]["nearest"][0], "appearance.scheme");
     for wrong in ["appearance.scheme=Blue", "typography.size=99", "map.volume.music=101", "map.samples=3", "map.texture=Huge", "folders.game=C:/nowhere", "appearance.theme=nosuch", "export_backend=Gif", "widgets.top=7", "sidebar.width=900", "map.overlay=5", "windows.designs=oops", "widget_icons=[]", "windows.battle.choices.land.Course=5",
         r#"backdrops=[{"name":"never-stored.png","label":"X"}]"#, r#"windows.designs=[{"recording":"R","branch":1,"source":"S","hour":0,"edit":"{}"}]"#,
-        r#"sidebar_icons={"overview":{"colour":null,"icon":null}}"#, r#"widget_icons={"scorebord":{"colour":null,"icon":null}}"#, r#"sidebar_icons={"map":{"colour":null,"icon":{"Named":"anchr"}}}"#] {
+        r#"sidebar_icons={"overview":{"colour":null,"icon":null}}"#, r#"widget_icons={"scorebord":{"colour":null,"icon":null}}"#, r#"sidebar_icons={"map":{"colour":null,"icon":{"Named":"anchr"}}}"#,
+        r##"sidebar_icons={"map":{"color":"#ff0000"}}"##, r#"widget_icons={"scoreboard":{"icon":{"Image":"never-stored.png"}}}"#] {
         app.refuse(&["app", "settings", "--set", "show_hidden=off", "--set", wrong], "setting.value");
     }
     assert_eq!(setting(&app.run(&["app", "settings", "--match", "show_hidden"]), "show_hidden"), "on", "one wrong value changes nothing");
@@ -184,6 +185,17 @@ fn a_file_window_never_opens_and_takes_the_file_it_is_given() {
     let recording = root.recording();
     let (_, unused) = cli(&root, &["app", "click", "Appearance", "--file", recording.to_str().unwrap(), "--session", "default"]);
     assert_eq!(unused["warnings"][0]["code"], "ui.fileUnused", "{unused}");
+    app.run(&["app", "click", "New Theme"]);
+    app.run(&["app", "click", "Create Theme"]);
+    let kept = root.path.join("kept.json");
+    std::fs::write(&kept, "mine").unwrap();
+    for more in [&[][..], &["--double"]] {
+        app.refuse(&[&["app", "click", "Export Theme: New Theme", "--file", kept.to_str().unwrap()], more].concat(), "path.exists");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "mine", "a path that is refused is never written: {more:?}");
+    }
+    let made = root.path.join("made.json");
+    app.run(&["app", "click", "Export Theme: New Theme", "--file", made.to_str().unwrap()]);
+    assert!(std::fs::read_to_string(&made).unwrap().contains("battleplan-theme"));
 }
 
 #[test]
@@ -244,25 +256,25 @@ fn the_map_is_framed_read_and_moved_by_hand() {
 }
 
 fn unnamed(listing: &Value) -> Vec<String> {
-    let takes_clicks = |node: &&Value| node["actions"].as_array().is_some_and(|actions| actions.iter().any(|action| action == "click"));
-    listing["nodes"].as_array().unwrap().iter().filter(takes_clicks).filter(|node| node["name"].as_str().is_none_or(|name| name.trim().is_empty()) && node["value"].as_str().is_none_or(str::is_empty)).map(|node| format!("{} at {}", node["role"], node["box"])).collect()
+    let actions = |node: &Value| node["actions"].as_array().is_some_and(|actions| app_runtime::agent::ops::takes_clicks(node["role"].as_str().unwrap(), actions.iter().filter_map(Value::as_str)));
+    listing["nodes"].as_array().unwrap().iter().filter(|node| actions(node) && node["name"].as_str().unwrap().trim().is_empty()).map(|node| format!("{} {} at {}", node["role"], node["value"], node["box"])).collect()
 }
 
 #[test]
 fn everything_the_app_does_names_the_command_that_does_it() {
     use app_agent::{reach::Reach, registry};
-    use app_runtime::agent::reach::TABLES;
+    let tables = || app_runtime::agent::reach::TABLES.iter().chain(app_ui::reach::TABLES);
     let root = state_only("reach");
     let listed = Session(&root).run(&["app", "settings"]);
     let settings: Vec<&str> = listed["settings"].as_array().unwrap().iter().map(|setting| setting["name"].as_str().unwrap()).collect();
-    let answers = |command: &str, argument: &str| registry::find(command).is_some_and(|command| !command.unstable() && (argument.is_empty() || command.arg(argument).is_some()));
+    let answers = |command: &str, argument: &str| registry::shown().find(|shown| shown.name == command).is_some_and(|command| !command.unstable() && (argument.is_empty() || command.arg(argument).is_some()));
     let mut wrong = Vec::new();
-    for (kind, entries) in TABLES {
+    for (kind, entries) in tables() {
         for (name, reach) in *entries {
             let held = match *reach {
                 Reach::Command(command, argument) => answers(command, argument),
                 Reach::Setting(setting) => settings.contains(&setting),
-                Reach::In(other) => TABLES.iter().any(|(kind, _)| kind.replace(' ', "") == other),
+                Reach::In(other) => tables().any(|(kind, _)| kind.replace(' ', "") == other),
                 Reach::Click(why) | Reach::Inside(why) => why.split(' ').count() > 2,
             };
             if !held {

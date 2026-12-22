@@ -760,20 +760,21 @@ impl Held {
         }
     }
 
-    pub fn saved(&self, base: &BattleView) -> BattleView {
+    pub fn saved(&self, base: &BattleView, hit: Hit) -> Option<BattleView> {
         let mut next = base.clone();
-        match self.kind {
-            BattleKind::Land => next.land = self.side.saved(),
-            BattleKind::Naval => next.naval = self.side.saved(),
+        match hit {
+            Hit::Side(_) if self.kind == BattleKind::Land => next.land = self.side.saved(),
+            Hit::Side(_) => next.naval = self.side.saved(),
+            Hit::Panel => next.collapsed = self.collapsed,
+            Hit::Fold(section) => {
+                next.folds.insert(section.saved_key(self.kind), self.is_open(section));
+            }
+            Hit::Segment(section, _) => {
+                next.choices.insert(section.saved_key(self.kind), self.chosen(section));
+            }
+            _ => return None,
         }
-        next.collapsed = self.collapsed;
-        for (&section, &open) in &self.open {
-            next.folds.insert(section.saved_key(self.kind), open);
-        }
-        for (&section, &at) in &self.choice {
-            next.choices.insert(section.saved_key(self.kind), at);
-        }
-        next
+        Some(next)
     }
 
     pub fn is_open(&self, section: Section) -> bool {
@@ -992,10 +993,6 @@ impl Held {
             }
             _ => menu.is_some(),
         }
-    }
-
-    pub fn saves(hit: Hit) -> bool {
-        matches!(hit, Hit::Side(_) | Hit::Panel | Hit::Fold(_) | Hit::Segment(..))
     }
 
     pub fn key(&mut self, key: egui::Key, shift: bool, play: bool) -> bool {

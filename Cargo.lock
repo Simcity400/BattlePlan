@@ -534,6 +534,7 @@ dependencies = [
  "video-export",
  "video-plan",
  "viewer",
+ "viewer-combat",
  "viewer-runtime",
  "viewer-window-host",
  "views",
@@ -639,6 +640,7 @@ name = "app-ui"
 version = "0.1.0"
 dependencies = [
  "aircraft-catalogue",
+ "app-agent",
  "app-base",
  "app-state",
  "catalogue",
