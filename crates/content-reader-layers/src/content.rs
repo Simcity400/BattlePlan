@@ -22,6 +22,7 @@ pub mod executable;
 pub mod facts;
 mod cached;
 mod changes;
+mod folder;
 pub mod graph;
 pub use content_reader_image::Bytes;
 pub(crate) mod generation;
@@ -781,15 +782,20 @@ impl ListedName {
     }
 
     fn hashed(lower: &[u8]) -> Self {
-        const FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
-        let mut hash = lower.len() as u64;
-        for word in lower.chunks(8) {
-            let mut bytes = [0; 8];
-            bytes[..word.len()].copy_from_slice(word);
-            hash = (hash.rotate_left(5) ^ u64::from_le_bytes(bytes)).wrapping_mul(FACTOR);
-        }
-        Self((hash ^ hash >> 32).wrapping_mul(FACTOR).max(1))
+        Self(path_hash(lower).max(1))
     }
+}
+
+fn path_hash(path: &[u8]) -> u64 {
+    const FACTOR: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut hash = path.len() as u64;
+    for word in path.chunks(8) {
+        let mut bytes = [0; 8];
+        bytes[..word.len()].copy_from_slice(word);
+        hash = (hash.rotate_left(5) ^ u64::from_le_bytes(bytes)).wrapping_mul(FACTOR);
+    }
+    hash = (hash ^ hash >> 32).wrapping_mul(FACTOR);
+    hash ^ hash >> 29
 }
 
 impl ListedNames {
@@ -1819,14 +1825,6 @@ fn update_value(hash: &mut Sha256, value: &parser::Value) -> io::Result<()> {
     Ok(())
 }
 
-fn directory_entries(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
-    crate::stop::check()?;
-    generation::listing(path)?;
-    let mut entries = fs::read_dir(path)?.collect::<io::Result<Vec<_>>>()?;
-    entries.sort_by_key(|entry| entry.file_name());
-    Ok(entries)
-}
-
 fn collect_folder(
     root: &Path,
     path: &Path,
@@ -1841,7 +1839,7 @@ fn collect_folder(
         files,
         coverage,
         overlay,
-        &entry_kind,
+        &folder::Entry::listed,
         inventory_paths,
     )
 }
@@ -1852,7 +1850,7 @@ fn collect_folder_with(
     files: &mut BTreeMap<InventoryPath, Member>,
     coverage: CoveragePolicy,
     overlay: bool,
-    kind: &dyn Fn(&fs::DirEntry) -> io::Result<Listed>,
+    kind: &dyn Fn(&folder::Entry) -> io::Result<Listed>,
     inventory_paths: &mut BTreeSet<InventoryPath>,
 ) -> io::Result<()> {
     let names_folder = |link: &Path| fs::metadata(link).is_ok_and(|metadata| metadata.is_dir());
@@ -1869,10 +1867,10 @@ fn collect_folder_with(
     {
         return Err(refused(path));
     }
-    let checked = |entry: &fs::DirEntry| -> io::Result<Listed> {
+    let checked = |entry: &folder::Entry| -> io::Result<Listed> {
         let listed = kind(entry)?;
-        if overlay && listed == Listed::LinkedFile && names_folder(&entry.path()) {
-            return Err(refused(&entry.path()));
+        if overlay && listed == Listed::LinkedFile && names_folder(entry.path()) {
+            return Err(refused(entry.path()));
         }
         Ok(listed)
     };
@@ -1880,14 +1878,12 @@ fn collect_folder_with(
         let relative: InventoryPath = relative.into();
         inventory_paths.insert(Arc::clone(&relative));
         if coverage.covered_path(&relative) {
-            let metadata = entry.metadata()?;
-            let stamp = (!overlay).then(|| Stamp::of(&metadata).ok()).flatten();
             files.insert(
                 relative,
                 Member {
                     archive_entry: None,
-                    size: metadata.len(),
-                    stamp,
+                    size: entry.size,
+                    stamp: entry.stamp.clone(),
                 },
             );
         }
@@ -1902,19 +1898,6 @@ enum Listed {
     LinkedFile,
     LinkedDirectory,
     Other,
-}
-
-fn entry_kind(entry: &fs::DirEntry) -> io::Result<Listed> {
-    let kind = entry.file_type()?;
-    Ok(if kind.is_symlink() {
-        link_kind(&entry.path())?
-    } else if kind.is_dir() {
-        Listed::Directory
-    } else if kind.is_file() {
-        Listed::File
-    } else {
-        Listed::Other
-    })
 }
 
 #[cfg(windows)]
@@ -2051,8 +2034,8 @@ fn walk_folder(
     root: &Path,
     directory: &Path,
     overlay: bool,
-    kind: &dyn Fn(&fs::DirEntry) -> io::Result<Listed>,
-    visit: &mut dyn FnMut(LayerPath, &fs::DirEntry) -> io::Result<()>,
+    kind: &dyn Fn(&folder::Entry) -> io::Result<Listed>,
+    visit: &mut dyn FnMut(LayerPath, &folder::Entry) -> io::Result<()>,
 ) -> io::Result<()> {
     let start = if !overlay {
         directory.to_path_buf()
@@ -2078,12 +2061,21 @@ fn walk_below(
     directory: &Path,
     held: &mut Vec<PathBuf>,
     overlay: bool,
-    kind: &dyn Fn(&fs::DirEntry) -> io::Result<Listed>,
-    visit: &mut dyn FnMut(LayerPath, &fs::DirEntry) -> io::Result<()>,
+    kind: &dyn Fn(&folder::Entry) -> io::Result<Listed>,
+    visit: &mut dyn FnMut(LayerPath, &folder::Entry) -> io::Result<()>,
 ) -> io::Result<()> {
-    for entry in directory_entries(directory)? {
+    let outside = || invalid("layer path escaped root");
+    let below = match directory.strip_prefix(root).map_err(|_| outside())? {
+        below if below.as_os_str().is_empty() => Vec::new(),
+        below => {
+            let mut below = normalize_path(text_path(below)?.as_bytes())?;
+            below.push(b'/');
+            below
+        }
+    };
+    for entry in folder::entries(directory)?.iter() {
         let full_path = entry.path();
-        let listed = kind(&entry)?;
+        let listed = kind(entry)?;
         if !overlay && matches!(listed, Listed::LinkedFile | Listed::LinkedDirectory) {
             return Err(invalid(format!(
                 "content layer contains a symbolic link: {}",
@@ -2092,15 +2084,8 @@ fn walk_below(
         }
         let real = match listed {
             Listed::File | Listed::LinkedFile => {
-                let relative = normalize_path(
-                    text_path(
-                        full_path
-                            .strip_prefix(root)
-                            .map_err(|_| invalid("layer path escaped root"))?,
-                    )?
-                    .as_bytes(),
-                )?;
-                visit(relative, &entry)?;
+                let relative = [below.as_slice(), text_path(Path::new(entry.file_name()))?.as_bytes()].concat();
+                visit(normalize_path(&relative)?, entry)?;
                 continue;
             }
             Listed::Other => continue,
@@ -2109,7 +2094,7 @@ fn walk_below(
                 .expect("a walk holds its own folder")
                 .join(entry.file_name()),
             Listed::LinkedDirectory => {
-                let target = match fs::canonicalize(&full_path) {
+                let target = match fs::canonicalize(full_path) {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                     target => target?,
                 };
@@ -2127,7 +2112,7 @@ fn walk_below(
             }
         };
         held.push(real);
-        let walked = walk_below(root, &full_path, held, overlay, kind, visit);
+        let walked = walk_below(root, full_path, held, overlay, kind, visit);
         held.pop();
         walked?;
     }
@@ -2346,10 +2331,10 @@ impl ResolvedLayer {
     }
 
     fn inventory(&mut self) -> io::Result<()> {
-        self.inventory_cached(None, false, 0)
+        self.take_inventory(false)
     }
 
-    fn inventory_cached(&mut self, cache_dir: Option<&Path>, art_only: bool, slot: usize) -> io::Result<()> {
+    fn take_inventory(&mut self, art_only: bool) -> io::Result<()> {
         let _collection = generation::Collect::enter(Arc::clone(&self.inventory_witnesses));
         crate::stop::check()?;
         if let LayerSource::Folder(root) = &mut self.source {
@@ -2362,46 +2347,6 @@ impl ResolvedLayer {
         match &self.source {
             LayerSource::Folder(root) => {
                 let listed_as_game = self.listed_as_game();
-                if let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
-                    && let Some(cached) = load_cached_folder_inventory(
-                        cache_dir,
-                        slot,
-                        root,
-                        self.coverage.0,
-                        listed_as_game,
-                        art_only,
-                    )
-                {
-                    self.inventory_witnesses.restore_paths(cached.dirs);
-                    let mut all_paths: Vec<InventoryPath> =
-                        Vec::with_capacity(cached.files.len() + cached.extra_paths.len());
-                    let files: BTreeMap<InventoryPath, Member> = cached
-                        .files
-                        .into_iter()
-                        .map(|(path, size)| {
-                            let shared: InventoryPath = Arc::from(path);
-                            all_paths.push(Arc::clone(&shared));
-                            (
-                                shared,
-                                Member {
-                                    size,
-                                    archive_entry: None,
-                                    stamp: None,
-                                },
-                            )
-                        })
-                        .collect();
-                    if !cached.extra_paths.is_empty() {
-                        for path in cached.extra_paths {
-                            all_paths.push(Arc::from(path));
-                        }
-                        all_paths.sort();
-                        all_paths.dedup();
-                    }
-                    self.files = Arc::new(files);
-                    self.inventory_paths = Some(Arc::new(PathList::from_sorted_paths(all_paths)));
-                    return self.finish_inventory();
-                }
                 self.inventory_witnesses.directory(root)?;
                 let walked = COVERAGE_ROOTS
                     .iter()
@@ -2441,14 +2386,6 @@ impl ResolvedLayer {
                     let pack = &facts.pack;
                     files.retain(|path, _| pack.is_art(path));
                     paths.retain(|path| !(fact_class(path) && !pack.is_art(path)));
-                }
-                if !crate::stop::requested()
-                    && let Some(cache_dir) = cache_dir.filter(|d| !d.as_os_str().is_empty())
-                    && let Some(key) =
-                        folder_inventory_key(root, self.coverage.0, listed_as_game, art_only)
-                {
-                    let dirs = self.inventory_witnesses.snapshot_paths();
-                    save_cached_folder_inventory(cache_dir, slot, key, files, &paths, dirs);
                 }
                 self.inventory_paths = Some(Arc::new(PathList::from_set(paths)));
             }
@@ -2539,16 +2476,40 @@ impl ResolvedLayer {
         let mut hashes = BTreeMap::new();
         match &self.source {
             LayerSource::Folder(root) => {
-                let paths = self
-                    .files
-                    .iter()
-                    .map(|(relative, member)| {
-                        Ok((root.join(folder_text(relative)?), member.stamp.clone()))
-                    })
-                    .collect::<io::Result<Vec<_>>>()?;
-                for (relative, probe) in self.files.keys().zip(cache.probe_all(&paths)) {
-                    hashes.insert(relative.to_vec(), cache.settle(probe?, stats));
+                let mut path = text_path(root)?.to_owned();
+                if !path.ends_with(std::path::MAIN_SEPARATOR) {
+                    path.push(std::path::MAIN_SEPARATOR);
                 }
+                let folder = path.len();
+                let mut settled = Vec::with_capacity(self.files.len());
+                let (mut opened, mut places) = (Vec::new(), Vec::new());
+                for (relative, member) in self.files.iter() {
+                    path.truncate(folder);
+                    for part in folder_text(relative)?.split('/') {
+                        if path.len() > folder {
+                            path.push(std::path::MAIN_SEPARATOR);
+                        }
+                        path.push_str(part);
+                    }
+                    let known = member.stamp.as_ref().and_then(|stamp| Some((stamp, cache.listed(&path, stamp)?)));
+                    match known {
+                        Some((stamp, hash)) => {
+                            stats.files += 1;
+                            stats.bytes += stamp.size;
+                            stats.cache_hits += 1;
+                            settled.push((relative.to_vec(), hash));
+                        }
+                        None => {
+                            places.push(settled.len());
+                            opened.push(PathBuf::from(&path));
+                            settled.push((relative.to_vec(), [0; 32]));
+                        }
+                    }
+                }
+                for (place, probe) in places.into_iter().zip(cache.probe_all(&opened)) {
+                    settled[place].1 = cache.settle(probe?, stats);
+                }
+                hashes = settled.into_iter().collect();
             }
             LayerSource::Archive(path) => {
                 self.inventory_witnesses.file(path, &File::open(path)?)?;
@@ -2575,7 +2536,7 @@ impl ResolvedLayer {
                             .map_err(|error| invalid(format!("{}: {error}", display(relative))))?;
                         stats.files_read += 1;
                         stats.bytes_read += size;
-                        cache.insert(key, stamp.clone(), digest);
+                        cache.insert(key, stamp.clone(), digest, true);
                         digest
                     };
                     hashes.insert(relative.to_vec(), digest);
@@ -3746,7 +3707,7 @@ impl ResolvedLayers {
             for (path, member) in layer.files.iter() {
                 field(&mut hash, path);
                 hash.update(&member.size.to_le_bytes());
-                if let Some(stamp) = &member.stamp {
+                if let Some(stamp) = member.stamp.as_ref().filter(|_| !layer.listed_as_game()) {
                     hash.update(&stamp.size.to_le_bytes());
                     hash.update(&stamp.modified_seconds.to_le_bytes());
                     hash.update(&stamp.modified_nanos.to_le_bytes());
@@ -5885,26 +5846,30 @@ fn folded_candidates(root: &Path, relative: &str, folder: bool) -> io::Result<Ve
         let wanted_folder = folder || parts.peek().is_some();
         let mut next = Vec::new();
         for path in &paths {
-            let entries = match fs::read_dir(path) {
+            let entries = match folder::entries(path) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
             let (mut found, mut unfolded) = (Vec::new(), None);
-            for entry in entries {
-                let name = entry?.file_name();
+            for entry in entries.iter() {
+                let name = entry.file_name();
                 let text = name.to_string_lossy();
-                let candidate = path.join(&name);
                 if !text.eq_ignore_ascii_case(part) {
                     if text.to_lowercase() == part.to_lowercase() {
-                        unfolded.get_or_insert(candidate);
+                        unfolded.get_or_insert(entry.path().to_owned());
                     }
                     continue;
                 }
-                let kind = fs::metadata(&candidate)
-                    .map_err(|error| io::Error::other(format!("{} cannot be read: {error}", candidate.display())))?;
-                if if wanted_folder { kind.is_dir() } else { kind.is_file() } {
-                    found.push(name);
+                let (is_folder, is_file) = if entry.is_link() {
+                    let kind = fs::metadata(entry.path())
+                        .map_err(|error| io::Error::other(format!("{} cannot be read: {error}", entry.path().display())))?;
+                    (kind.is_dir(), kind.is_file())
+                } else {
+                    (entry.is_directory(), entry.is_file())
+                };
+                if if wanted_folder { is_folder } else { is_file } {
+                    found.push(name.to_owned());
                 }
             }
             if let (true, Some(candidate)) = (found.is_empty(), unfolded) {
@@ -5993,7 +5958,7 @@ fn listed_files(
                         root,
                         directory,
                         overlay,
-                        &entry_kind,
+                        &folder::Entry::listed,
                         &mut |relative, _| {
                             if layer.fact_path(&relative) {
                                 return Ok(());
@@ -6075,9 +6040,55 @@ struct Stamp {
     modified_nanos: u32,
 }
 
+#[cfg(windows)]
+const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+
 impl Stamp {
     fn read(path: &Path) -> io::Result<Self> {
         Self::of(&fs::metadata(path)?)
+    }
+
+    #[cfg(windows)]
+    fn read_named(path: &Path) -> io::Result<(Self, bool)> {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
+        };
+        let file = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut information) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let wide = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+        let modified = information.ftLastWriteTime;
+        Ok((
+            Self::at(
+                wide(information.nFileSizeHigh, information.nFileSizeLow),
+                wide(modified.dwHighDateTime, modified.dwLowDateTime) as i64,
+            )?,
+            information.nNumberOfLinks == 1,
+        ))
+    }
+
+    #[cfg(not(windows))]
+    fn read_named(path: &Path) -> io::Result<(Self, bool)> {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::metadata(path)?;
+        Ok((Self::of(&metadata)?, metadata.nlink() == 1))
+    }
+
+    #[cfg(windows)]
+    fn at(size: u64, modified: i64) -> io::Result<Self> {
+        let ticks = u64::try_from(modified - UNIX_EPOCH_TICKS)
+            .map_err(|_| invalid("content timestamp predates Unix epoch"))?;
+        Ok(Self {
+            size,
+            modified_seconds: ticks / 10_000_000,
+            modified_nanos: (ticks % 10_000_000) as u32 * 100,
+        })
     }
 
     fn of(metadata: &fs::Metadata) -> io::Result<Self> {
@@ -6093,86 +6104,161 @@ impl Stamp {
     }
 }
 
+#[derive(Clone)]
 struct CachedHash {
     stamp: Stamp,
     hash: [u8; 32],
+    sole: bool,
 }
 
-const HASH_CACHE: &str = "content-hashes-v2.bin";
-const HASH_CACHE_MAGIC: &[u8; 8] = b"HOI4HC\x00\x02";
+const HASH_CACHE: &str = "content-hashes-v3.bin";
+const HASH_CACHE_MAGIC: &[u8; 8] = b"HOI4HC\x00\x03";
+const UNNAMED_HASH_CACHE: &str = "content-hashes-v2.bin";
+const UNNAMED_HASH_CACHE_MAGIC: &[u8; 8] = b"HOI4HC\x00\x02";
+
+#[derive(Default)]
+struct HeldHashes {
+    bytes: Vec<u8>,
+    slots: Box<[u32]>,
+    count: u64,
+    named: bool,
+}
+
+impl HeldHashes {
+    fn read(path: &Path) -> Option<Self> {
+        let older = || path.with_file_name(UNNAMED_HASH_CACHE);
+        fs::read(path)
+            .ok()
+            .and_then(|bytes| Self::over(bytes, HASH_CACHE_MAGIC, true))
+            .or_else(|| Self::over(fs::read(older()).ok()?, UNNAMED_HASH_CACHE_MAGIC, false))
+    }
+
+    fn over(bytes: Vec<u8>, magic: &[u8; 8], named: bool) -> Option<Self> {
+        let head = bytes.strip_prefix(magic)?;
+        let count = u64::from_le_bytes(head.get(..8)?.try_into().ok()?);
+        let slots = usize::try_from(count).ok()?.checked_mul(2)?.checked_add(1)?.checked_next_power_of_two()?;
+        if slots > bytes.len().checked_next_power_of_two()? {
+            return None;
+        }
+        let mut held = Self { bytes, slots: vec![0; slots].into_boxed_slice(), count, named };
+        let mut at = 16;
+        for _ in 0..count {
+            let (key, _, end) = held.record(at)?;
+            std::str::from_utf8(key).ok()?;
+            let slot = held.slot(key);
+            held.slots[slot] = u32::try_from(at).ok()?;
+            at = end;
+        }
+        (at == held.bytes.len()).then_some(held)
+    }
+
+    fn record(&self, at: usize) -> Option<(&[u8], CachedHash, usize)> {
+        let word = |at: usize| Some(u64::from_le_bytes(self.bytes.get(at..at + 8)?.try_into().ok()?));
+        let half = |at: usize| Some(u32::from_le_bytes(self.bytes.get(at..at + 4)?.try_into().ok()?));
+        let key_end = at.checked_add(4)?.checked_add(half(at)? as usize)?;
+        let key = self.bytes.get(at + 4..key_end)?;
+        let entry = CachedHash {
+            stamp: Stamp {
+                size: word(key_end)?,
+                modified_seconds: word(key_end + 8)?,
+                modified_nanos: half(key_end + 16)?,
+            },
+            hash: self.bytes.get(key_end + 20..key_end + 52)?.try_into().ok()?,
+            sole: self.named && *self.bytes.get(key_end + 52)? == 1,
+        };
+        Some((key, entry, key_end + 52 + usize::from(self.named)))
+    }
+
+    fn slot(&self, key: &[u8]) -> usize {
+        let mask = self.slots.len() - 1;
+        let mut at = path_hash(key) as usize & mask;
+        while self.slots[at] != 0 && self.record(self.slots[at] as usize).is_none_or(|(held, ..)| held != key) {
+            at = (at + 1) & mask;
+        }
+        at
+    }
+
+    fn get(&self, key: &str) -> Option<CachedHash> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        match self.slots[self.slot(key.as_bytes())] {
+            0 => None,
+            at => self.record(at as usize).map(|(_, entry, _)| entry),
+        }
+    }
+
+    fn records(&self) -> impl Iterator<Item = (&str, CachedHash)> {
+        let mut at = 16;
+        (0..self.count).map_while(move |_| {
+            let (key, entry, end) = self.record(at)?;
+            at = end;
+            Some((std::str::from_utf8(key).ok()?, entry))
+        })
+    }
+}
 
 #[derive(Default)]
 struct HashCache<'a> {
+    held: HeldHashes,
     entries: BTreeMap<String, CachedHash>,
     dirty: bool,
     cancelled: &'a [&'a AtomicBool],
 }
 
-fn take<'a>(rest: &mut &'a [u8], count: usize) -> Option<&'a [u8]> {
-    if rest.len() < count {
-        return None;
-    }
-    let (head, tail) = rest.split_at(count);
-    *rest = tail;
-    Some(head)
-}
-
 impl HashCache<'_> {
-    fn encode(&self) -> Vec<u8> {
+    fn load(path: Option<&Path>) -> Self {
+        let held = path.and_then(HeldHashes::read);
+        Self { dirty: held.is_none(), held: held.unwrap_or_default(), ..Self::default() }
+    }
+
+    fn encode(&self, published: &HeldHashes) -> Vec<u8> {
         let mut bytes = HASH_CACHE_MAGIC.to_vec();
-        bytes.extend_from_slice(&(self.entries.len() as u64).to_le_bytes());
-        for (key, entry) in &self.entries {
+        bytes.extend_from_slice(&[0; 8]);
+        let mut count = 0_u64;
+        let mut put = |key: &str, entry: &CachedHash| {
+            count += 1;
             bytes.extend_from_slice(&(key.len() as u32).to_le_bytes());
             bytes.extend_from_slice(key.as_bytes());
             bytes.extend_from_slice(&entry.stamp.size.to_le_bytes());
             bytes.extend_from_slice(&entry.stamp.modified_seconds.to_le_bytes());
             bytes.extend_from_slice(&entry.stamp.modified_nanos.to_le_bytes());
             bytes.extend_from_slice(&entry.hash);
+            bytes.push(u8::from(entry.sole));
+        };
+        for (key, entry) in &self.entries {
+            put(key, entry);
         }
+        for (key, entry) in self.held.records().filter(|(key, _)| !self.entries.contains_key(*key)) {
+            put(key, &entry);
+        }
+        for (key, entry) in published.records().filter(|(key, _)| self.entry(key).is_none()) {
+            put(key, &entry);
+        }
+        bytes[8..16].copy_from_slice(&count.to_le_bytes());
         bytes
     }
 
-    fn decode(bytes: &[u8]) -> Option<Self> {
-        let mut rest = bytes.strip_prefix(HASH_CACHE_MAGIC)?;
-        let count = u64::from_le_bytes(take(&mut rest, 8)?.try_into().ok()?);
-        let mut entries = BTreeMap::new();
-        for _ in 0..count {
-            let length = u32::from_le_bytes(take(&mut rest, 4)?.try_into().ok()?);
-            let key = std::str::from_utf8(take(&mut rest, length as usize)?).ok()?;
-            let size = u64::from_le_bytes(take(&mut rest, 8)?.try_into().ok()?);
-            let modified_seconds = u64::from_le_bytes(take(&mut rest, 8)?.try_into().ok()?);
-            let modified_nanos = u32::from_le_bytes(take(&mut rest, 4)?.try_into().ok()?);
-            let hash = take(&mut rest, 32)?.try_into().ok()?;
-            let stamp = Stamp {
-                size,
-                modified_seconds,
-                modified_nanos,
-            };
-            entries.insert(key.to_owned(), CachedHash { stamp, hash });
-        }
-        rest.is_empty().then_some(Self {
-            entries,
-            dirty: false,
-            cancelled: &[],
-        })
+    fn entry(&self, key: &str) -> Option<CachedHash> {
+        self.entries.get(key).cloned().or_else(|| self.held.get(key))
     }
 
     fn get(&self, key: &str, stamp: &Stamp) -> Option<[u8; 32]> {
-        self.entries
-            .get(key)
-            .filter(|entry| &entry.stamp == stamp)
-            .map(|entry| entry.hash)
+        self.entry(key).filter(|entry| &entry.stamp == stamp).map(|entry| entry.hash)
     }
 
-    fn insert(&mut self, key: String, stamp: Stamp, hash: [u8; 32]) {
+    fn listed(&self, key: &str, stamp: &Stamp) -> Option<[u8; 32]> {
+        self.entry(key).filter(|entry| entry.sole && &entry.stamp == stamp).map(|entry| entry.hash)
+    }
+
+    fn insert(&mut self, key: String, stamp: Stamp, hash: [u8; 32], sole: bool) {
         if self
-            .entries
-            .get(&key)
-            .is_some_and(|entry| entry.stamp == stamp && entry.hash == hash)
+            .entry(&key)
+            .is_some_and(|entry| entry.stamp == stamp && entry.hash == hash && entry.sole == sole)
         {
             return;
         }
-        self.entries.insert(key, CachedHash { stamp, hash });
+        self.entries.insert(key, CachedHash { stamp, hash, sole });
         self.dirty = true;
     }
 
@@ -6182,30 +6268,11 @@ impl HashCache<'_> {
     }
 
     fn probe(&self, path: &Path) -> io::Result<Probe> {
-        self.probe_listed(path, None)
-    }
-
-    fn probe_listed(&self, path: &Path, listed: Option<&Stamp>) -> io::Result<Probe> {
         self.continuing()?;
         let key = text_path(path)?.to_owned();
-        if let Some(stamp) = listed
-            && let Some(hash) = self.get(&key, stamp)
-        {
-            return Ok(Probe {
-                key,
-                stamp: stamp.clone(),
-                hash,
-                read: false,
-            });
-        }
-        let stamp = Stamp::read(path)?;
+        let (stamp, sole) = Stamp::read_named(path)?;
         if let Some(hash) = self.get(&key, &stamp) {
-            return Ok(Probe {
-                key,
-                stamp,
-                hash,
-                read: false,
-            });
+            return Ok(Probe { key, stamp, hash, sole, read: false });
         }
         let (hash, size) = if generation::current().is_some() {
             generation::digest_file(path)?
@@ -6220,20 +6287,15 @@ impl HashCache<'_> {
                 path.display()
             )));
         }
-        Ok(Probe {
-            key,
-            stamp,
-            hash,
-            read: true,
-        })
+        Ok(Probe { key, stamp, hash, sole, read: true })
     }
 
-    fn probe_all(&self, paths: &[(PathBuf, Option<Stamp>)]) -> Vec<io::Result<Probe>> {
+    fn probe_all(&self, paths: &[PathBuf]) -> Vec<io::Result<Probe>> {
         let priority = job_priority::JobPriority::current();
         crate::parallel::map_entering(
             paths,
             || priority.clone().enter(job_priority::Level::Normal),
-            |(path, listed)| self.probe_listed(path, listed.as_ref()),
+            |path| self.probe(path),
         )
     }
 
@@ -6257,10 +6319,10 @@ impl HashCache<'_> {
         if probe.read {
             stats.files_read += 1;
             stats.bytes_read += probe.stamp.size;
-            self.insert(probe.key, probe.stamp, probe.hash);
         } else {
             stats.cache_hits += 1;
         }
+        self.insert(probe.key, probe.stamp, probe.hash, probe.sole);
         probe.hash
     }
 }
@@ -6269,6 +6331,7 @@ struct Probe {
     key: String,
     stamp: Stamp,
     hash: [u8; 32],
+    sole: bool,
     read: bool,
 }
 
@@ -6294,20 +6357,19 @@ struct LauncherState {
 }
 
 fn find_descriptors(path: &Path, out: &mut Vec<PathBuf>) -> io::Result<()> {
-    for entry in directory_entries(path)? {
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
+    for entry in folder::entries(path)?.iter() {
+        if entry.is_link() {
             return Err(invalid("DLC directory contains a symbolic link"));
         }
-        if kind.is_dir() {
-            find_descriptors(&entry.path(), out)?;
-        } else if kind.is_file()
+        if entry.is_directory() {
+            find_descriptors(entry.path(), out)?;
+        } else if entry.is_file()
             && entry
                 .path()
                 .extension()
                 .is_some_and(|extension| extension == "dlc")
         {
-            out.push(entry.path());
+            out.push(entry.path().to_owned());
         }
     }
     Ok(())
@@ -6608,9 +6670,9 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Resul
     let mut candidates: BTreeMap<String, Vec<(PathBuf, bool)>> = BTreeMap::new();
     let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
     if directory.try_exists()? {
-        for entry in directory_entries(&directory)? {
-            let path = entry.path();
-            if !entry.file_type()?.is_file()
+        for entry in folder::entries(&directory)?.iter() {
+            let path = entry.path().to_owned();
+            if !entry.is_file()
                 || !listed_mod_descriptor(&entry.file_name().to_string_lossy())
             {
                 continue;
@@ -6618,7 +6680,7 @@ fn recorded_mod_paths(user_dir: &Path, recorded: &[Mod]) -> io::Result<Vec<Resul
             let document = read_document(&path);
             let id = match document.as_ref().map_err(|_| ()).and_then(|document| mod_id(document, &path).map_err(|_| ())) {
                 Ok(id) => id,
-                Err(()) => text_path(Path::new(entry.file_name().as_os_str()))?.to_owned(),
+                Err(()) => text_path(Path::new(entry.file_name()))?.to_owned(),
             };
             let workshop = document.is_ok_and(|document| names_workshop_item(&document, &id));
             files.insert(entry.file_name().to_string_lossy().into_owned(), path.clone());
@@ -6820,6 +6882,7 @@ pub fn playback(
     if !options.user_dir.as_os_str().is_empty() {
         graph.watch_root(&options.user_dir, false);
     }
+    let _sharing = folder::Sharing::begin(&graph.listings);
     let game_dir = graph.witnesses.root(&options.game_dir);
     let user_dir = graph.witnesses.root(&options.user_dir);
     if let Some(root) = game_dir.as_deref().and_then(visual::workshop_root) {
@@ -6880,7 +6943,7 @@ pub fn playback(
             Ok((source, descriptor)) => {
                 layer.source = source;
                 layer.descriptor = descriptor;
-                if let Err(error) = layer.inventory_cached(Some(&options.cache_dir), art_only, index) {
+                if let Err(error) = layer.take_inventory(art_only) {
                     let why = error.to_string();
                     local_unshown = Some(format!("{} ({why})", layer_name(recorded, identity)));
                     layer.source = LayerSource::Folder(missing.clone());
@@ -6940,14 +7003,7 @@ pub fn playback(
             let _ = fs::create_dir_all(&options.cache_dir);
             options.cache_dir.join(HASH_CACHE)
         });
-        let mut cache: HashCache = cache_path
-            .as_deref()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| HashCache::decode(&bytes))
-            .unwrap_or_else(|| HashCache {
-                dirty: true,
-                ..HashCache::default()
-            });
+        let mut cache = HashCache::load(cache_path.as_deref());
         if let Some(GameExecutable::Windows(executable)) = game_dir.as_deref().and_then(GameExecutable::find)
             && let Ok(actual) = cache.file(&executable, &mut stats)
         {
@@ -7522,13 +7578,7 @@ fn gather_selected(
     };
     let _ = fs::create_dir_all(&options.cache_dir);
     let cache_path = options.cache_dir.join(HASH_CACHE);
-    let mut cache: HashCache = fs::read(&cache_path)
-        .ok()
-        .and_then(|bytes| HashCache::decode(&bytes))
-        .unwrap_or_else(|| HashCache {
-            dirty: true,
-            ..HashCache::default()
-        });
+    let mut cache = HashCache::load(Some(&cache_path));
     cache.cancelled = cancelled;
     let result = (|| {
         let mut stats = HashStats::default();
@@ -8021,11 +8071,7 @@ fn gather_selected(
         })
     })();
     let unsaved = if cache.dirty {
-        let published = publish_hash_cache(&cache_path, cache);
-        if published.is_ok() {
-            let _ = fs::remove_file(options.cache_dir.join("content-hashes-v1.json"));
-        }
-        published
+        publish_hash_cache(&cache_path, cache)
             .err()
             .map(|error| format!("{}: {error}", cache_path.display()))
     } else {
@@ -8038,162 +8084,21 @@ fn gather_selected(
     })
 }
 
-fn publish_hash_cache(path: &Path, mut cache: HashCache) -> io::Result<()> {
+fn publish_hash_cache(path: &Path, cache: HashCache) -> io::Result<()> {
     static PUBLISHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if let Some(published) = fs::read(path)
-        .ok()
-        .and_then(|bytes| HashCache::decode(&bytes))
-    {
-        for (key, entry) in published.entries {
-            cache.entries.entry(key).or_insert(entry);
-        }
-    }
+    let published = HeldHashes::read(path).unwrap_or_default();
     let staged = path.with_file_name(format!(
         "{HASH_CACHE}.{}.{}.tmp",
         std::process::id(),
         PUBLISHED.fetch_add(1, Ordering::Relaxed)
     ));
-    let published = fs::write(&staged, cache.encode()).and_then(|()| fs::rename(&staged, path));
-    if published.is_err() {
+    let written = fs::write(&staged, cache.encode(&published)).and_then(|()| fs::rename(&staged, path));
+    if written.is_err() {
         let _ = fs::remove_file(&staged);
-    }
-    published
-}
-
-const FOLDER_INVENTORY_VERSION: u32 = 2;
-
-struct CachedFolderInventory {
-    files: Vec<(Vec<u8>, u64)>,
-    extra_paths: Vec<Vec<u8>>,
-    dirs: Vec<(PathBuf, Option<generation::Stamp>)>,
-}
-
-impl CachedFolderInventory {
-    fn encode_binary(&self) -> Option<Vec<u8>> {
-        let dirs_bytes = rmp_serde::to_vec(&self.dirs).ok()?;
-        let cap: usize = 12
-            + self.files.iter().map(|(p, _)| 12 + p.len()).sum::<usize>()
-            + self.extra_paths.iter().map(|p| 4 + p.len()).sum::<usize>()
-            + dirs_bytes.len();
-        let mut out = Vec::with_capacity(cap);
-        out.extend_from_slice(&u32::try_from(self.files.len()).ok()?.to_le_bytes());
-        for (path, size) in &self.files {
-            out.extend_from_slice(&u32::try_from(path.len()).ok()?.to_le_bytes());
-            out.extend_from_slice(path);
-            out.extend_from_slice(&size.to_le_bytes());
+    } else {
+        for older in ["content-hashes-v1.json", UNNAMED_HASH_CACHE] {
+            let _ = fs::remove_file(path.with_file_name(older));
         }
-        out.extend_from_slice(&u32::try_from(self.extra_paths.len()).ok()?.to_le_bytes());
-        for path in &self.extra_paths {
-            out.extend_from_slice(&u32::try_from(path.len()).ok()?.to_le_bytes());
-            out.extend_from_slice(path);
-        }
-        out.extend_from_slice(&u32::try_from(dirs_bytes.len()).ok()?.to_le_bytes());
-        out.extend_from_slice(&dirs_bytes);
-        Some(out)
     }
-
-    fn decode_binary(mut bytes: &[u8]) -> Option<Self> {
-        let take_u32 = |buf: &mut &[u8]| -> Option<u32> {
-            let (head, tail) = buf.split_at_checked(4)?;
-            *buf = tail;
-            Some(u32::from_le_bytes(head.try_into().ok()?))
-        };
-        let take_u64 = |buf: &mut &[u8]| -> Option<u64> {
-            let (head, tail) = buf.split_at_checked(8)?;
-            *buf = tail;
-            Some(u64::from_le_bytes(head.try_into().ok()?))
-        };
-        let take_slice = |buf: &mut &[u8], len: usize| -> Option<Vec<u8>> {
-            let (head, tail) = buf.split_at_checked(len)?;
-            *buf = tail;
-            Some(head.to_vec())
-        };
-        let file_count = take_u32(&mut bytes)? as usize;
-        let mut files = Vec::with_capacity(file_count.min(bytes.len() / 12));
-        for _ in 0..file_count {
-            let len = take_u32(&mut bytes)? as usize;
-            let path = take_slice(&mut bytes, len)?;
-            let size = take_u64(&mut bytes)?;
-            files.push((path, size));
-        }
-        let extra_count = take_u32(&mut bytes)? as usize;
-        let mut extra_paths = Vec::with_capacity(extra_count.min(bytes.len() / 4));
-        for _ in 0..extra_count {
-            let len = take_u32(&mut bytes)? as usize;
-            extra_paths.push(take_slice(&mut bytes, len)?);
-        }
-        let dirs_len = take_u32(&mut bytes)? as usize;
-        let (dirs_slice, tail) = bytes.split_at_checked(dirs_len)?;
-        if !tail.is_empty() {
-            return None;
-        }
-        let dirs = rmp_serde::from_slice(dirs_slice).ok()?;
-        Some(Self { files, extra_paths, dirs })
-    }
-}
-
-fn folder_inventory_key(
-    root: &Path,
-    coverage: u32,
-    listed_as_game: bool,
-    art_only: bool,
-) -> Option<crate::disk_cache::Digest> {
-    let root_str = root.to_str()?;
-    let mut hasher = crate::disk_cache::KeyHasher::new();
-    hasher.update_str("folder-inventory/v2");
-    hasher.update_u32(coverage);
-    hasher.update_bool(listed_as_game);
-    hasher.update_bool(art_only);
-    hasher.update_str(root_str);
-    Some(hasher.finish())
-}
-
-fn load_cached_folder_inventory(
-    cache_dir: &Path,
-    slot: usize,
-    root: &Path,
-    coverage: u32,
-    listed_as_game: bool,
-    art_only: bool,
-) -> Option<CachedFolderInventory> {
-    let key = folder_inventory_key(root, coverage, listed_as_game, art_only)?;
-    let path = crate::disk_cache::entry_path(cache_dir, "folder-inventory", &format!("layer-{slot}"));
-    let cached: CachedFolderInventory =
-        crate::disk_cache::read_verified_with(&path, FOLDER_INVENTORY_VERSION, key, |payload| {
-            CachedFolderInventory::decode_binary(payload)
-        })?;
-    if cached.dirs.is_empty() {
-        return None;
-    }
-    let valid = crate::parallel::map(&cached.dirs, |(dir_path, expected)| {
-        generation::Stamp::path(dir_path)
-            .ok()
-            .is_some_and(|actual| actual == *expected)
-    });
-    valid.into_iter().all(|ok| ok).then_some(cached)
-}
-
-fn save_cached_folder_inventory(
-    cache_dir: &Path,
-    slot: usize,
-    key: crate::disk_cache::Digest,
-    files: &BTreeMap<InventoryPath, Member>,
-    paths: &BTreeSet<InventoryPath>,
-    dirs: Vec<(PathBuf, Option<generation::Stamp>)>,
-) {
-    let cached = CachedFolderInventory {
-        files: files.iter().map(|(p, m)| (p.to_vec(), m.size)).collect(),
-        extra_paths: paths
-            .iter()
-            .filter(|p| !files.contains_key(*p))
-            .map(|p| p.to_vec())
-            .collect(),
-        dirs,
-    };
-    if let Some(payload) = cached.encode_binary() {
-        let path =
-            crate::disk_cache::entry_path(cache_dir, "folder-inventory", &format!("layer-{slot}"));
-        let frame = crate::disk_cache::encode_frame(FOLDER_INVENTORY_VERSION, key, &payload);
-        crate::disk_cache::write_async(path, frame);
-    }
+    written
 }

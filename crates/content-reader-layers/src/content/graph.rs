@@ -196,6 +196,7 @@ pub(super) struct Graph {
     scoped: Arc<AtomicBool>,
     pub stale: Arc<AtomicBool>,
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
+    pub(super) listings: Arc<super::folder::Shared>,
     users: Arc<Mutex<usize>>,
 }
 
@@ -214,6 +215,7 @@ impl Default for Graph {
             scoped: Arc::clone(&current.scoped),
             stale: Arc::clone(&current.stale),
             snapshots: Arc::clone(&current.snapshots),
+            listings: Arc::clone(&current.listings),
             users: Arc::clone(&current.users),
         })
     }
@@ -269,6 +271,7 @@ impl Graph {
             scoped: Arc::new(AtomicBool::new(false)),
             stale: Arc::new(AtomicBool::new(false)),
             snapshots: Arc::default(),
+            listings: Arc::default(),
             users: Arc::default(),
         }
     }

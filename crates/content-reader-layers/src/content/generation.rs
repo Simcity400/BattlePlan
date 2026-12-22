@@ -5,7 +5,6 @@ use std::{
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::SystemTime,
 };
 
 thread_local! { static COLLECT: RefCell<Option<Arc<Witnesses>>> = const { RefCell::new(None) }; }
@@ -425,81 +424,112 @@ impl Drop for Collect {
     }
 }
 
-pub(super) fn listing(path: &Path) -> io::Result<()> {
-    COLLECT.with(|current| {
-        if let Some(witnesses) = current.borrow().as_ref() {
-            witnesses.directory(path)
-        } else if let Some(graph) = self::current() {
-            graph.changes.watch_listing(path);
-            graph.witnesses.directory(path)
-        } else {
-            Ok(())
-        }
-    })
+pub(super) fn listing<T>(path: &Path, read: impl FnOnce() -> io::Result<(Stamp, T)>) -> io::Result<T> {
+    let collected = COLLECT.with(|current| current.borrow().clone());
+    let graph = if collected.is_none() { current() } else { None };
+    if let Some(graph) = &graph {
+        graph.changes.watch_listing(path);
+    }
+    let read = read();
+    let stamp = match &read {
+        Ok((stamp, _)) => Some(stamp.clone()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) => return read.map(|(_, names)| names),
+    };
+    if let Some(witnesses) = collected.as_deref().or(graph.as_ref().map(|graph| &*graph.witnesses)) {
+        witnesses.0.lock().unwrap_or_else(|error| error.into_inner()).entry(path.to_owned()).or_insert(stamp);
+    }
+    read.map(|(_, names)| names)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Stamp {
     directory: bool,
     length: u64,
-    modified: SystemTime,
     identity: Vec<u64>,
 }
 
 impl Stamp {
+    #[cfg(windows)]
     fn file(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
-        #[cfg(windows)]
-        let identity = {
-            use std::os::windows::io::AsRawHandle;
-            use windows_sys::Win32::Storage::FileSystem::{
-                BY_HANDLE_FILE_INFORMATION, FILE_BASIC_INFO, FileBasicInfo,
-                GetFileInformationByHandle, GetFileInformationByHandleEx,
-            };
-            let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
-            let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-            let handle = file.as_raw_handle();
-            if unsafe { GetFileInformationByHandle(handle, &raw mut information) } == 0
-                || unsafe {
-                    GetFileInformationByHandleEx(
-                        handle,
-                        FileBasicInfo,
-                        (&raw mut basic).cast(),
-                        size_of::<FILE_BASIC_INFO>() as u32,
-                    )
-                } == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-            vec![
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_BASIC_INFO, FileBasicInfo,
+            GetFileInformationByHandle, GetFileInformationByHandleEx,
+        };
+        let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+        let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        let handle = file.as_raw_handle();
+        if unsafe { GetFileInformationByHandle(handle, &raw mut information) } == 0
+            || unsafe {
+                GetFileInformationByHandleEx(
+                    handle,
+                    FileBasicInfo,
+                    (&raw mut basic).cast(),
+                    size_of::<FILE_BASIC_INFO>() as u32,
+                )
+            } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            directory: information.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0,
+            length: u64::from(information.nFileSizeHigh) << 32 | u64::from(information.nFileSizeLow),
+            identity: vec![
                 u64::from(information.dwVolumeSerialNumber),
                 u64::from(information.nFileIndexHigh) << 32 | u64::from(information.nFileIndexLow),
                 basic.LastWriteTime as u64,
                 basic.ChangeTime as u64,
-            ]
-        };
+            ],
+        })
+    }
+
+    #[cfg(not(windows))]
+    fn file(file: &File) -> io::Result<Self> {
+        let metadata = file.metadata()?;
         #[cfg(unix)]
         let identity = {
             use std::os::unix::fs::MetadataExt;
             vec![
                 metadata.dev(),
                 metadata.ino(),
+                metadata.mtime() as u64,
+                metadata.mtime_nsec() as u64,
                 metadata.ctime() as u64,
                 metadata.ctime_nsec() as u64,
             ]
         };
-        #[cfg(not(any(windows, unix)))]
+        #[cfg(not(unix))]
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "content generation cannot verify file identities on this platform",
         ));
-        #[cfg(any(windows, unix))]
+        #[cfg(unix)]
         Ok(Self {
             directory: metadata.is_dir(),
             length: metadata.len(),
-            modified: metadata.modified()?,
             identity,
         })
+    }
+
+    pub(super) fn is_directory(&self) -> bool {
+        self.directory
+    }
+
+    pub(super) fn folder(folder: &File, path: &Path) -> io::Result<Self> {
+        #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows volumes may lack folder change times"))]
+        let mut stamp = Self::file(folder)?;
+        #[cfg(windows)]
+        if stamp.directory && !directory_change_time(folder, stamp.identity[0]) {
+            stamp.identity.extend(
+                directory_digest(path)?
+                    .chunks_exact(8)
+                    .map(|word| u64::from_le_bytes(word.try_into().expect("digest word"))),
+            );
+        }
+        #[cfg(not(windows))]
+        let _ = path;
+        Ok(stamp)
     }
 
     pub(super) fn path(path: &Path) -> io::Result<Option<Self>> {
@@ -516,18 +546,7 @@ impl Stamp {
                 .access_mode(FILE_READ_ATTRIBUTES);
         }
         match options.open(path) {
-            Ok(file) => {
-                let mut stamp = Self::file(&file)?;
-                #[cfg(windows)]
-                if file.metadata()?.is_dir() && !directory_change_time(&file) {
-                    stamp.identity.extend(
-                        directory_digest(path)?
-                            .chunks_exact(8)
-                            .map(|word| u64::from_le_bytes(word.try_into().expect("digest word"))),
-                    );
-                }
-                Ok(Some(stamp))
-            }
+            Ok(file) => Self::folder(&file, path).map(Some),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
         }
@@ -535,7 +554,17 @@ impl Stamp {
 }
 
 #[cfg(windows)]
-fn directory_change_time(file: &File) -> bool {
+fn directory_change_time(file: &File, volume: u64) -> bool {
+    static VOLUMES: Mutex<BTreeMap<u64, bool>> = Mutex::new(BTreeMap::new());
+    *VOLUMES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(volume)
+        .or_insert_with(|| dates_folder_changes(file))
+}
+
+#[cfg(windows)]
+fn dates_folder_changes(file: &File) -> bool {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
     let mut name = [0_u16; 32];
@@ -620,22 +649,6 @@ impl Witnesses {
         self.1.lock().unwrap_or_else(|error| error.into_inner())
             .entry(path.to_owned()).or_insert(probe);
         canonical
-    }
-
-    pub(super) fn snapshot_paths(&self) -> Vec<(PathBuf, Option<Stamp>)> {
-        self.0
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .iter()
-            .map(|(path, stamp)| (path.clone(), stamp.clone()))
-            .collect()
-    }
-
-    pub(super) fn restore_paths(&self, entries: Vec<(PathBuf, Option<Stamp>)>) {
-        let mut held = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        for (path, stamp) in entries {
-            held.entry(path).or_insert(stamp);
-        }
     }
 
     pub(super) fn inherit_listing(&self, root: &Path, prefix: &[u8], inventory: &Self) {
