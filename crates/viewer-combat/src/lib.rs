@@ -687,6 +687,10 @@ impl Window {
     pub fn scroll(&mut self, target: ScrollTarget, direction: i32, wheel: bool) {
         self.gui.scroll(target, direction, wheel);
     }
+    pub fn tooltip_whole(&self) -> bool {
+        self.hover.whole()
+    }
+
     pub fn tooltip(
         &mut self,
         drawn: Option<&Drawn>,

@@ -210,6 +210,21 @@ fn slot(text: &str) -> Result<(app_state::layout::PageId, app_state::layout::Pla
     Ok((app_state::layout::PageId(page.to_owned()), app_state::layout::PlacementId(placement), placed))
 }
 
+fn slots_fit(target: &app_state::export::Target, layout: app_state::export::Template, shape: Option<app_state::export::Shape>, slots: &[(app_state::layout::PageId, app_state::layout::PlacementId, Option<app_state::export::Placed>)]) -> Result<(), String> {
+    use app_state::export::Target;
+    match target {
+        Target::Map if slots.len() != layout.slots() => Err(format!("--layout {} takes {} --slot PAGE/N, not {}", layout.label(shape.unwrap_or_default()).to_lowercase(), layout.slots(), slots.len())),
+        Target::Page(page) if !slots.is_empty() => {
+            let (most, _) = shape.and_then(app_state::export::Shape::widget_limit).ok_or("--slot picks which of a page's widgets are drawn at --preset 9:16 or 1:1; other shapes draw them all")?;
+            if let Some((other, ..)) = slots.iter().find(|(held, ..)| held != page) {
+                return Err(format!("--slot {} is not on the page exported, {}", other.0, page.0));
+            }
+            if slots.len() > most { Err(format!("--slot is given {} times, and this shape draws at most {most} widgets", slots.len())) } else { Ok(()) }
+        }
+        _ => Ok(()),
+    }
+}
+
 fn preset(text: &str) -> Result<app_state::export::Shape, String> {
     app_state::export::Shape::ALL.into_iter().find(|shape| shape.label().eq_ignore_ascii_case(text)).ok_or_else(|| format!("--preset takes view, 16:9, 9:16 or 1:1, not {text}"))
 }
@@ -233,7 +248,7 @@ fn key_framing(text: &str) -> Result<app_state::export::KeyFraming, String> {
     Ok(app_state::export::KeyFraming { hour, place: app_state::map::Place { x, z, height } })
 }
 
-fn follow(text: &str) -> Result<(app_state::export::FollowTarget, Option<app_state::export::UnitRef>), String> {
+pub fn follow(text: &str) -> Result<(app_state::export::FollowTarget, Option<app_state::export::UnitRef>), String> {
     use app_state::export::{FollowTarget, UnitRef};
     let whole = format!("--follow takes front, territory, unit:ID or unit:army:ID, not {text}");
     match text {
@@ -400,9 +415,11 @@ pub fn parse_export(command: &str, args: impl IntoIterator<Item = OsString>) -> 
         Media::Picture { hour: hour.ok_or_else(|| needs("--hour"))? }
     };
     let data = data.map(|data| resolved(&data)).transpose()?;
+    let target = target(&target_text.ok_or_else(|| needs("--target"))?)?;
+    slots_fit(&target, template, shape, &slots)?;
     Ok(Export {
         recording: resolved(&recording.ok_or_else(|| needs("--recording"))?)?,
-        target: target(&target_text.ok_or_else(|| needs("--target"))?)?,
+        target,
         out: resolved(&out.ok_or_else(|| needs("--out"))?)?,
         data,
         size: chosen_size.unwrap_or_else(|| match (looped, shape) {

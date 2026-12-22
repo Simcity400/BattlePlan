@@ -137,6 +137,20 @@ fn seen(frame: &DecodedFrame, hour: i32, camera: &mut CameraSpec, provinces: &Pr
     })
 }
 
+pub fn at(frames: &Frames, branch: u64, hour: i32, camera: &CameraSpec, provinces: &Provinces) -> Result<(Bounds, bool), String> {
+    let control = Control::default();
+    let sample = control.read(frames.generation(), || frames.at(branch, hour, &TABLES, None)).map_err(|stopped| stopped.why())?;
+    let (seen, front) = match sample {
+        Framed::Frame(frame) => seen(&frame, hour, &mut camera.clone(), provinces, &control).map_err(|stopped| stopped.why())?,
+        Framed::Gap(why) | Framed::Refused(why) => return Err(format!("Not recorded · {} · {why}", date(hour))),
+        Framed::NotReady => return Err(format!("Not recorded · {}", date(hour))),
+    };
+    match seen {
+        Seen::At(bounds) => Ok((bounds, front)),
+        Seen::Missing(why) => Err(why),
+    }
+}
+
 pub fn followed(frames: &Frames, branch: u64, hours: &[i32], camera: &CameraSpec, provinces: &Provinces, control: &Control) -> Result<Followed, Stopped> {
     let mut camera = camera.clone();
     let mut seen_hours = Vec::with_capacity(hours.len());

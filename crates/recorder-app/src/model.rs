@@ -93,7 +93,7 @@ impl Save {
 
     fn again(&self) -> Act {
         match self {
-            Save::Patch(patch) => Act::Settings(*patch),
+            Save::Patch(patch) => Act::Settings(patch.clone()),
             Save::Campaign(campaign, record, next) => Act::Campaign(campaign.clone(), *record, *next),
             Save::SaveFolder => Act::SaveFolder,
             Save::UserFolder => Act::UserFolder,
@@ -183,7 +183,7 @@ pub fn run(work: Work, host: &Host, pick: Option<Pick<'_>>) -> Reply {
         Work::ReadSettings { asked } => Reply::Settings { asked, result: commands::recorder_settings() },
         Work::Save(save) => {
             let result = match &save {
-                Save::Patch(patch) => commands::update_recorder_settings(host, *patch).map(Some),
+                Save::Patch(patch) => commands::update_recorder_settings(host, patch.clone()).map(Some),
                 Save::Campaign(campaign, record, next) => commands::set_campaign_choice(host, campaign, *record, *next).map(Some),
                 Save::SaveFolder => match pick {
                     Some(pick) => commands::choose_recordings_folder(host, pick),

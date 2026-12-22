@@ -503,6 +503,31 @@ fn prewarm_analytics(
     Some(Prewarmed { branch: branch.id, hour, countries: countries_res, groups: groups_res, deliveries, art_loader })
 }
 
+#[derive(Default)]
+pub(crate) struct AgentFile {
+    pub path: Option<PathBuf>,
+    pub unwritable: Option<app_agent::Failure>,
+    pub asked: bool,
+    pub refused: Option<app_agent::Failure>,
+    pub taken: bool,
+    pub job: bool,
+    pub folder: Option<crate::settings_page::Folder>,
+}
+
+enum Picker {
+    Window,
+    Given(Option<PathBuf>),
+}
+
+impl Picker {
+    fn or(self, window: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
+        match self {
+            Picker::Window => window(),
+            Picker::Given(path) => path,
+        }
+    }
+}
+
 pub enum Done {
     Opened { role: Role, token: Token, result: Result<Box<(Recording, Arc<Reader>, Option<Prewarmed>, Option<PrewarmedArt>)>, Unopened> },
     IdeaPresets { key: (Role, usize, u64), presets: Vec<app_state::layout::PresetEntry> },
@@ -1069,7 +1094,7 @@ pub struct Shell {
     pub(crate) meter: BTreeMap<String, (u64, u64, u64)>,
     time: f64,
     deadline: f64,
-    redraw: bool,
+    pub(crate) redraw: bool,
     resting: f64,
     window: Option<Window>,
     pub(crate) because: Vec<&'static str>,
@@ -1218,6 +1243,7 @@ pub struct Shell {
     pub(crate) full_screen: Option<FullScreen>,
     pub agent: Option<String>,
     pub agent_stop: bool,
+    pub(crate) agent_file: Option<AgentFile>,
     agent_refresh: BTreeMap<PathBuf, recorder_forms::recorded::CanWriteIn>,
     overlaying: Option<Overlaying>,
     popout_central: egui::Rect,
@@ -2901,12 +2927,27 @@ impl Shell {
         Some(crate::arrange::RowChoices { placement, options, groups, countries, hour, within })
     }
 
+    fn picker(&mut self, writes: bool) -> Picker {
+        let Some(file) = &mut self.agent_file else { return Picker::Window };
+        file.asked = true;
+        if writes && file.path.is_some() && file.unwritable.is_some() {
+            file.refused = file.unwritable.take();
+            return Picker::Given(None);
+        }
+        Picker::Given(file.path.clone())
+    }
+
     fn pick_folder(&mut self, folder: crate::settings_page::Folder) {
         let start = folder.get(self.app.settings().value()).cloned();
+        let picker = self.picker(false);
+        if let Some(file) = &mut self.agent_file {
+            file.folder = Some(folder);
+            self.act(AppEvent::Notice(NoticeEvent::Dismiss(About::Fact(app_state::app::FOLDER_REFUSED.into()))));
+        }
         self.pool.run(move || {
             let game = folder == crate::settings_page::Folder::Game;
             let title = if game { dashboard_core::config::MISSING_GAME } else { folder.label() };
-            let path = crate::io::pick_folder(title, start.as_deref());
+            let path = picker.or(|| crate::io::pick_folder(title, start.as_deref()));
             if game && path.as_deref().is_some_and(|path| !crate::detect::game_installed(path)) {
                 return Done::InvalidGame;
             }
@@ -6355,7 +6396,8 @@ impl Shell {
                     app_state::export::Output::Picture => crate::export::dialog::TITLE_PICTURE,
                 };
                 let name = crate::export::dialog::job_of(&self.app).map_or(name, |job| crate::export::dialog::file_name(self.app.pages(), job));
-                self.pool.run(move || Done::ExportPicked { token, path: crate::io::pick_media(title, &name, output.extension()) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
+                let picker = self.picker(true);
+                self.pool.run(move || Done::ExportPicked { token, path: picker.or(|| crate::io::pick_media(title, &name, output.extension())) }, move |why| panicked("file picker", why, Done::ExportPicked { token, path: None }));
             }
             ExportEffect::RenderPreview { token, job } => {
                 let job = *job;
