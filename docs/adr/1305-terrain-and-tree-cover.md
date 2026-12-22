@@ -30,6 +30,23 @@ For recurring draws, retain bindings against persistent buffers and update the c
 
 The retained sea-bed target can be reused only when the compiled program's read constant bytes, sampled texture contents, block cover and destination match the last submitted pass. A texture with no described writer leaves the key unformed and causes a draw on every frame with a named reason. Commit the key after submission so a lost frame cannot certify the target. A skipped draw still counts as using its bindings, preventing an idle period from evicting the resources needed by the first changed frame.
 
+### Skip colour and mud work where its amount is zero
+
+The game's shaders work out both country-colour layers (nine texture reads each) and the mud for every land pixel, then multiply them by an amount that is zero over much of the map. When a shader is loaded, the viewer edits these functions to test the amount first. Four neighbouring pixels decide together, so the game's own texture reads keep their derivatives. The water shares the country-colour functions and gains too.
+
+The edit must leave every pixel identical. Each function is recognised by a hash of its text, and the repository holds only the edit, never the game's text. A function that a mod or a later game version changed runs as written, and so does a shader whose edited form does not compile. The log names the function once, because a game update that turns the gain off is otherwise invisible.
+
+On an integrated AMD GPU with two RDNA2 compute units, at 1920x1080 over the front of December 1941, the frame's GPU time fell from 32.6 to 29.1 ms.
+
+These were measured on the same GPU and rejected, so they need no second try without a new idea:
+
+- **The same test for snow.** It saves another 1.4 ms, but the driver then rounds the untouched snow code differently, and one or two pixels in 921,600 move by one step of 255. Testing around the texture reads alone is exact and saves nothing.
+- **Leaving the sea-bed shader early under land or in deep water.** No gain. The game's clip keeps ground up to 3 units above the water, and the shallow sea bed is lit everywhere.
+- **Skipping the day and night geometry while the night is off.** 1.2 to 1.5 ms slower.
+- **A depth sheet over covered sea bed.** From far out the sea bed lies only about seven depth steps under the water, less than the sheet's safety margin, so it hid nothing there.
+
+[Zero-amount edits](../../crates/viewer-gpu/src/zero_work.rs) · [Edited effects and their fallback](../../crates/shader-pipeline/src/library.rs)
+
 [Terrain cover](../../crates/viewer-terrain/src/terrain.rs) · [Coastal caps](../../crates/viewer-terrain/src/terrain_coast.rs) · [Terrain pipeline](../../crates/viewer-terrain/src/terrain_shader.rs)
 
 ## Share authored tree geometry across the lit and shadow passes

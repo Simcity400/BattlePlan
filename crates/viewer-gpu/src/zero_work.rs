@@ -51,35 +51,6 @@ const COLOUR_LAYERS: &[Function] = &[
     },
 ];
 
-const SNOW: &[Function] = &[
-    Function {
-        name: "GetSnow",
-        text: "fa269c439d2bcd8db831e4bddf63ebdff1d036ef1d5b10563e2cd99b2fa5af7e",
-        top_level: false,
-        pieces: &[Theirs(0..4)],
-    },
-    Function {
-        name: "ApplySnow",
-        text: "849bdd4d95a5f000df6bf3f8e7d0ab0c8aa1a55287c912fa8afe57b8c54e71ca",
-        top_level: false,
-        pieces: &[
-            Theirs(0..3),
-            Ours(
-                "float vAnySnow = max( vMudSnowColor.g, vMudSnowColor.b );
-                vAnySnow = vAnySnow + abs( ddx_fine( vAnySnow ) ) + abs( ddy_fine( vAnySnow ) );
-                vAnySnow = vAnySnow + abs( ddx_fine( vAnySnow ) ) + abs( ddy_fine( vAnySnow ) );
-                if ( vAnySnow <= 0.0f )
-                {
-                    vNormal = normalize( vNormal );
-                    vSnowAlphaOut = 0.0f;
-                    return vColor;
-                }",
-            ),
-            Theirs(3..38),
-        ],
-    },
-];
-
 const MUD: &[Function] = &[Function {
     name: "GetMudColor",
     text: "0ce1c9f500f6ec736470489beb6e9585d7445c8a9c47a7d10d2796c640a23874",
@@ -102,7 +73,7 @@ const MUD: &[Function] = &[Function {
 
 pub fn rewrite(program: &Program) -> Option<Program> {
     let mut made = None;
-    for functions in [COLOUR_LAYERS, SNOW, MUD] {
+    for functions in [COLOUR_LAYERS, MUD] {
         let mut next = made.as_ref().unwrap_or(program).clone();
         match functions.iter().try_for_each(|function| function.apply(&mut next)) {
             Ok(()) => made = Some(next),
