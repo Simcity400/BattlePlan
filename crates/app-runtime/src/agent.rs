@@ -21,6 +21,7 @@ use crate::data;
 
 pub const STARTUP: Duration = Duration::from_secs(120);
 pub const WAIT: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(5);
 pub const CLI_NAME: &str = "battleplan-cli";
 
 type StartedSessions = Mutex<BTreeMap<String, sessions::Record>>;
@@ -1235,7 +1236,7 @@ fn wait_ready(folder: &Path, within: Duration, mut child: Option<(&mut std::proc
         if Instant::now() > deadline {
             return Err(Failure::timeout("The session didn't become ready in time."));
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(POLL);
     }
 }
 
@@ -1432,7 +1433,7 @@ fn wait_for_stop(folder: &Path) -> bool {
         if matches!(sessions::standing(folder), Standing::Gone(_)) {
             return true;
         }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(POLL);
     }
     matches!(sessions::standing(folder), Standing::Gone(_))
 }
