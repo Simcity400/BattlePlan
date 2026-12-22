@@ -687,13 +687,12 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    pub fn apply(&mut self, update: &TreeUpdate) {
+    pub fn apply(&mut self, update: &mut TreeUpdate) {
         let mut moved = false;
         if let Some(tree) = &update.tree {
             moved |= self.root != Some(tree.root);
             self.root = Some(tree.root);
         }
-        self.focus = Some(update.focus);
         for (id, node) in &update.nodes {
             match self.nodes.get_mut(id) {
                 Some(held) if held == node => {}
@@ -710,6 +709,12 @@ impl Mirror {
         if moved {
             self.sweep();
         }
+        if !self.nodes.contains_key(&update.focus)
+            && let Some(root) = self.root
+        {
+            update.focus = root;
+        }
+        self.focus = Some(update.focus);
     }
 
     fn sweep(&mut self) {

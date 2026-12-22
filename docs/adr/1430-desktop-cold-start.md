@@ -24,6 +24,8 @@ On Windows, `app_runtime::gpu_startup::prepare_single_threaded` runs on the main
 - It computes a `display_fingerprint` from the Windows Display Adapter class registry (`DriverDesc`, `MatchingDeviceId`, `VulkanDriverName`) and `HKLM\SOFTWARE\Khronos\Vulkan\Drivers`.
 - It validates `<cache>/gpu-startup.json` against `(CACHE_VERSION, WGPU_POWER_PREFERENCE, display_fingerprint)` plus exact `(len, mtime_ns)` stamps on both the ICD JSON manifest and the ICD DLL. On a valid hit, it sets `VK_DRIVER_FILES` to that single manifest so `vulkan-1.dll` skips probing secondary GPUs. (Pre-pinning the ICD DLL via `LoadLibraryW` was tested and rejected: holding the Windows Loader Lock during `LoadLibraryW` stalled concurrent worker thread startup and measured ~3 ms slower overall than letting `vulkan-1.dll` load the single filtered manifest directly.)
 - After the device opens, if the run was cold (or if the opened adapter does not match the cached `(backend, vendor, device)`), a background thread records or invalidates `gpu-startup.json`. Any driver update, GPU change, power-preference change, or manifest change invalidates the cache automatically and self-heals on the next launch.
+- NVIDIA's driver opens every file in its shared shader cache (`%LOCALAPPDATA%\NVIDIA\GLCache`) each time a Vulkan instance is created, and every program on the PC adds to that folder. `entry::keep_driver_shaders_in` therefore creates `driver-shaders` in the cache folder it is given and points `__GL_SHADER_DISK_CACHE_PATH` and Mesa's `MESA_SHADER_CACHE_DIR` at it. The app calls it once its own folders are known, with its cache folder (on Linux only when a data folder was chosen, because Mesa keeps a cache of its own); an agent session and the commands that draw (`mcp`, `render`, `export`, `dev widgets`) call it with the agent's shared cache folder. A variable that is already set keeps its value, and if the folder cannot be written neither is set, so the driver keeps its shared cache. The folder is created and written to first because the driver never creates it, and without a folder it can write to it caches nothing and compiles its shaders again on every run. With 8,190 shared files, creating the instance alone fell from 653 to 43 ms. The driver trims the folder to 1 GiB by itself; after opening the map it holds 2.5 MB. The first map load with an empty folder takes about 0.15 s longer, once, because the driver compiles those shaders again. AMD's driver ignores the variable; Intel's was not tested.
+- Creating the instance on its own thread before the window exists was tried twice and gained nothing (577 against 576 ms). What is left on the frame thread is almost all driver work, one step after another: about 46% creates the instance, and about 25% is Direct3D files that NVIDIA loads to show Vulkan pictures in a window.
 
 ### 3. Persistent `scene-render` pipeline cache
 
@@ -69,13 +71,20 @@ Run `python tools/dev.py startup-bench --bin <path-to-release-battleplan.exe> --
 relaunch_ms = 400
 ```
 
-Measured on the quiet Windows reference machine (RTX 5090 + Radeon iGPU, default environment without `WGPU_BACKEND`, release build, 5 normal-relaunch runs and 3 truly-cold runs per scenario):
+Measured on the quiet Windows reference machine when this ADR was written, before the driver's own shader folder (RTX 5090 + Radeon iGPU, default environment without `WGPU_BACKEND`, release build, 5 normal-relaunch runs and 3 truly-cold runs per scenario):
 
 | Scenario | Before (med / worst) | After truly cold (med / worst) | After normal relaunch (med / worst) |
 | --- | ---: | ---: | ---: |
 | Empty library (first frame) | 2,008.1 / 2,338.8 ms | 381.9 / 425.0 ms | 344.7 / 353.8 ms |
 | Library with Spain (first frame) | 1,964.6 / 2,095.5 ms | 374.8 / 383.1 ms | 346.3 / 351.8 ms |
 | Relaunch to Spain Analytics (first frame) | 1,884.4 / 2,171.8 ms | 398.5 / 404.6 ms | 365.0 / 374.6 ms |
+
+Measured on the same model of graphics card in December 2026, with other programs using most of the processor and 8,190 files in the driver's shared cache (release build, a real window, a library holding Spain, 5 launches of each build in turn). These are not comparable with the table above, and today's code has not been measured on a quiet machine:
+
+| Median / worst | Shared shader cache | Own shader folder |
+| --- | ---: | ---: |
+| Window visible | 1,259 / 1,283 ms | 576 / 3,334 ms |
+| Processor time until then | 1,359 ms | 688 ms |
 
 The benchmark gates on median `<= 400 ms` across both truly-cold and normal-relaunch runs (worst individual cold runs can vary with OS/driver jitter). With full Frame 1 widget readiness (Spain Analytics across all 10 built-in pages plus the synthetic 193-widget `relaunch_all_widgets` page, verified at `frames = 1`, `pending = 0`), the entire CPU data pipeline (`open` → `countries` → `prewarm: tables` + `prewarm: windows` + `art`) finishes overlapped behind GPU initialisation on standard desktop viewports (`1280×720`), leaving `open: ready` within `< 1 ms` of `library: ready` and painting every visible widget on Frame 1 with zero pop-in.
 
