@@ -2527,6 +2527,10 @@ mod source {
             self.content.lacking()
         }
 
+        fn read_failed(&self) -> bool {
+            self.content.read_failed()
+        }
+
         fn watch(&self) {
             self.content.watch();
         }

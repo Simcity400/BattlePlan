@@ -89,11 +89,7 @@ pub fn write_verified_blob(dir: &Path, prefix: &str, key_bytes: &[u8], payload: 
     out.extend_from_slice(&compressed);
     let path = blob_path(dir, prefix, &digest);
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-        let marker = parent.join(CACHE_MARKER);
-        if !marker.exists() {
-            let _ = fs::write(&marker, CACHE_VERSION);
-        }
+        let _ = mark(parent);
         touch_used(parent);
     }
     let tmp = temp_path_for(&path);
@@ -172,14 +168,16 @@ fn is_hex_fingerprint(name: &str) -> bool {
 
 pub type Lacking = [u8; 32];
 
-pub fn this_run() -> Lacking {
-    static RUN: std::sync::OnceLock<Lacking> = std::sync::OnceLock::new();
-    *RUN.get_or_init(|| {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(&std::process::id().to_le_bytes());
-        hasher.update(&SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
-        *hasher.finalize().as_bytes()
-    })
+static ONCE: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+
+pub fn once(file: &RecordingFile) -> Lacking {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(&std::process::id().to_le_bytes());
+    hasher.update(&TMP_SEQ.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+    hasher.update(&SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+    let once = *hasher.finalize().as_bytes();
+    ONCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(recording_fingerprint(file, Some(&once)));
+    once
 }
 
 pub fn recording_fingerprint(file: &RecordingFile, lacking: Option<&Lacking>) -> String {
@@ -212,12 +210,30 @@ pub fn recording_dir(file: &RecordingFile, lacking: Option<&Lacking>) -> PathBuf
     recording_dir_in(&cache_root(), file, lacking)
 }
 
-pub fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
+pub fn shorter_lived(file: &RecordingFile, one: PathBuf, other: PathBuf) -> PathBuf {
+    let name = |folder: &Path| folder.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let is_once = ONCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(&name(&other));
+    if is_once || name(&one) == recording_fingerprint(file, None) { other } else { one }
+}
+
+pub fn dir_told(reader: &Reader, dir: &Path, facts: &dataset::Facts) -> PathBuf {
+    let (Some(lacking), Some(file)) = (facts.definitions.lacking(), reader.file()) else { return dir.to_owned() };
+    let told = shorter_lived(file, dir.to_owned(), dir.with_file_name(recording_fingerprint(file, Some(&lacking))));
+    let _ = mark(&told);
+    told
+}
+
+fn mark(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let marker = dir.join(CACHE_MARKER);
     if !marker.exists() {
         let _ = fs::write(&marker, CACHE_VERSION);
     }
+    Ok(())
+}
+
+pub fn mark_and_lock_dir(dir: &Path) -> io::Result<ActiveCacheGuard> {
+    mark(dir)?;
     let lock_path = dir.join(ACTIVE_LOCK);
     let lock = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&lock_path)?;
     lock.lock_shared()?;
@@ -630,7 +646,7 @@ fn remove_owned_cache_dir(dir: &Path) -> bool {
     fs::remove_dir(dir).is_ok()
 }
 
-pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
+pub fn evict_lru(root: &Path, keep: &[String], max_bytes: u64) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -688,7 +704,7 @@ pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
         if total <= max_bytes {
             break;
         }
-        if name == keep_fingerprint || has_tmp {
+        if keep.contains(&name) || has_tmp {
             continue;
         }
         if remove_owned_cache_dir(&path) {

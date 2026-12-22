@@ -325,6 +325,10 @@ impl Content {
         }
     }
 
+    pub(crate) fn read_failed(&self) -> bool {
+        matches!(self.current_mounted().opened.get(), Some(Ok(opened)) if opened.content.layers.read_failed())
+    }
+
     pub(crate) fn watch(&self) {
         let mounted = self.current_mounted();
         let Some(Ok(opened)) = mounted.opened.get() else { return };
@@ -344,7 +348,7 @@ impl Content {
             Some(Ok(opened)) => {
                 let layers = &opened.content.layers;
                 let looking = mounted.first_look.get().and_then(Option::as_ref).is_some_and(|(armed, look)| !look.is_finished() && !layers.folders_may_have_changed_since(armed));
-                opened.content.as_recorded().is_ok() && (looking || layers.admit_generation().is_ok())
+                !layers.read_failed() && opened.content.as_recorded().is_ok() && (looking || layers.admit_generation().is_ok())
             }
         }
     }

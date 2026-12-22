@@ -195,6 +195,7 @@ pub(super) struct Graph {
     loading: Arc<AtomicBool>,
     scoped: Arc<AtomicBool>,
     pub stale: Arc<AtomicBool>,
+    unreadable: Arc<AtomicBool>,
     pub snapshots: Arc<Mutex<BTreeMap<std::path::PathBuf, super::generation::Snapshot>>>,
     users: Arc<Mutex<usize>>,
 }
@@ -213,6 +214,7 @@ impl Default for Graph {
             loading: Arc::clone(&current.loading),
             scoped: Arc::clone(&current.scoped),
             stale: Arc::clone(&current.stale),
+            unreadable: Arc::clone(&current.unreadable),
             snapshots: Arc::clone(&current.snapshots),
             users: Arc::clone(&current.users),
         })
@@ -268,6 +270,7 @@ impl Graph {
             loading: Arc::new(AtomicBool::new(false)),
             scoped: Arc::new(AtomicBool::new(false)),
             stale: Arc::new(AtomicBool::new(false)),
+            unreadable: Arc::new(AtomicBool::new(false)),
             snapshots: Arc::default(),
             users: Arc::default(),
         }
@@ -756,6 +759,10 @@ impl Graph {
         ))
     }
 
+    pub(super) fn read_failed(&self) -> bool {
+        self.unreadable.load(Ordering::Acquire) || self.stale.load(Ordering::Acquire)
+    }
+
     pub(super) fn validate(&self, force: bool) -> io::Result<()> {
         let result = self.changes.validate(force || self.has_unwatched_roots(), || {
             self.witnesses.validate()?;
@@ -789,8 +796,14 @@ impl Graph {
         let _building = Building(&node.building);
         node.builds.fetch_add(1, Ordering::Relaxed);
         let (value, reads, diagnostics) = build(node);
-        if value.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::NotFound && !crate::is_content_error(error)) {
+        if let Err(error) = &value
+            && error.kind() != io::ErrorKind::NotFound
+            && !crate::is_content_error(error)
+        {
             FAILED.fetch_add(1, Ordering::Relaxed);
+            if !matches!(error.kind(), io::ErrorKind::InvalidData | io::ErrorKind::Interrupted | io::ErrorKind::Unsupported) {
+                self.unreadable.store(true, Ordering::Release);
+            }
         }
         let content = content_digest(&node.key, &reads);
         let metadata = Arc::new(Metadata {

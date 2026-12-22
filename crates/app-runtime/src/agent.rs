@@ -501,9 +501,10 @@ fn prepare_data(request: &Request, ctx: &Ctx<'_>, session: Option<&crate::publis
 }
 
 fn return_reader(key: ReaderKey, mut opened: data::reader::Opened) {
-    if opened.damage.is_some() {
+    if opened.damage.is_some() || opened.incomplete {
         return;
     }
+    opened.reading.watch();
     opened.reading.cancel = None;
     let mut readers = READERS.lock().unwrap_or_else(PoisonError::into_inner);
     readers.held.insert(0, (key, opened));
@@ -517,7 +518,6 @@ fn data_run(request: &Request, ctx: &Ctx<'_>, reply_bytes: usize, protection: Op
             Some(out) => export_data(request, ctx, &mut prepared, out, protection),
             None => read_data(request, ctx, &mut prepared, reply_bytes),
         };
-        prepared.opened.reading.watch();
         return_reader(prepared.key, prepared.opened);
         result.map_err(|failure| if ctx.cancel.load(Ordering::Acquire) { cancelled() } else { failure })
     });

@@ -890,6 +890,10 @@ pub trait DefinitionSource: Send + Sync {
         None
     }
 
+    fn read_failed(&self) -> bool {
+        false
+    }
+
     fn watch(&self) {}
 
     fn is_as_read(&self) -> bool {
@@ -1373,6 +1377,10 @@ impl Definitions {
             Backing::Unavailable(reason) => Some(*blake3::hash(reason.as_bytes()).as_bytes()),
             Backing::Source(source) => source.lacking(),
         }
+    }
+
+    pub fn read_failed(&self) -> bool {
+        self.source().is_ok_and(DefinitionSource::read_failed)
     }
 
     pub fn watch(&self) {

@@ -569,6 +569,7 @@ pub enum Done {
     GameSettings { asked: (PathBuf, Option<PathBuf>), result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
     VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
+    Levels { role: Role, content_gen: u64, revision: String, levels: app_state::speeds::MapLevels },
     Countries { scope: CountryScope, picker: bool, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
     ChromeArt { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
     HeaderShield { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
@@ -1156,6 +1157,7 @@ pub struct Shell {
     export_preview_gen: u64,
     export_preview_render_ms: Option<f64>,
     paused_analytics: bool,
+    content_changed: std::collections::BTreeSet<Role>,
     backdrop_pixels: Vec<crate::theme_file::Pixels>,
     main_rect: Option<scene_marks::Rect>,
     map_still: Option<MapStillHeld>,
@@ -2614,8 +2616,14 @@ impl Shell {
     }
 
     fn ask_groups(&mut self, role: Role) {
+        if self.groups_of(role).is_none() {
+            self.read_groups(role);
+        }
+    }
+
+    fn read_groups(&mut self, role: Role) {
         let Some((reader, branch)) = self.groups_source(role).map(|(reader, branch)| (Arc::clone(reader), branch)) else { return };
-        if self.groups_of(role).is_some() || !self.groups_asked.insert((role, branch)) {
+        if !self.groups_asked.insert((role, branch)) {
             return;
         }
         let content_gen = reader.content_generation();
@@ -3741,7 +3749,7 @@ impl Shell {
         let (branch, extent, player) = (branch.id, branch.extent, branch.player_slot);
         let reader = self.readers.get(&role)?;
         let cached = reader.cached_countries(branch);
-        if cached.is_none() {
+        if reader.current_countries(branch).is_none() {
             let scope = CountryScope::at(role, reader, branch, hour);
             self.ask_countries(scope, Arc::clone(reader), false);
         }
@@ -6847,7 +6855,11 @@ impl Shell {
         let outgoing = self.readers.insert(role, Arc::clone(&new_reader));
         self.rebind_reader_caches(role, outgoing.as_ref(), &new_reader);
         self.readers_rev = self.readers_rev.wrapping_add(1);
-        let retried = self.dashboard.refresh_not_up_to_date_for(role, ready_groups);
+        let retried = if self.content_changed.contains(&role) {
+            self.dashboard.renew_for(role, ready_groups)
+        } else {
+            self.dashboard.refresh_not_up_to_date_for(role, ready_groups)
+        };
         self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, Some(ready_groups));
         if retried || ready_groups.contains("map.engaged") {
             self.redraw = true;
@@ -6935,6 +6947,42 @@ impl Shell {
         self.redraw = true;
     }
 
+    fn content_changed(&mut self) {
+        let open: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
+        self.groups_asked.clear();
+        for (role, reader) in open {
+            reader.reload_content();
+            if let Some(Campaign::Open { recording, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
+                let (recording, reader, content_gen) = (recording.clone(), Arc::clone(&reader), reader.content_generation());
+                let (revision, failed) = (recording.revision.clone(), recording.revision.clone());
+                self.pool.run(
+                    move || Done::Levels { role, content_gen, revision, levels: crate::io::map_levels(reader.native(), &recording) },
+                    move |why| Done::Levels { role, content_gen, revision: failed, levels: app_state::speeds::MapLevels::Missing(why) },
+                );
+            }
+            if !reader.native().holds_complete_analytics() {
+                self.content_changed.insert(role);
+                self.queue_analytics_refresh(role, &reader, false);
+            }
+            if self.groups.contains_key(&role) {
+                self.read_groups(role);
+            }
+            self.dashboard.renew(role);
+        }
+        self.readers_rev = self.readers_rev.wrapping_add(1);
+        self.countries_failed.clear();
+        self.countries_asked.clear();
+        self.picker_countries = None;
+        self.presets_loaded = None;
+        self.presets_asked = None;
+        self.prewarmed.clear();
+        self.tab_prewarm.reset(None);
+        self.details.forget();
+        self.battles.forget();
+        self.art.retry();
+        self.redraw = true;
+    }
+
     fn start_next_refresh(&mut self) {
         if !self.cancelled_refreshes.is_empty() || self.analytics_refreshes.values().any(|entry| matches!(entry.work, RefreshWork::Running(_))) {
             return;
@@ -6998,6 +7046,8 @@ impl Shell {
             Ok(Ok((updated, _))) if updated.origin != current.origin => Ok(Err(recorder_forms::recorded::Views::NotUpdated(io::CHANGED_WHILE_OPENING.to_owned()))),
             result => result,
         };
+        let interrupted = result.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted);
+        let content_changed = !interrupted && self.content_changed.remove(&role);
         match result {
             Ok(Ok((new_recording, new_reader))) => {
                 dashboard_base::stamps::first("analytics: current");
@@ -7011,7 +7061,11 @@ impl Shell {
                 self.drain(queue);
                 if stale.is_none() {
                     self.dashboard.set_analytics_updating(role, None);
-                    self.dashboard.refresh_not_up_to_date(role);
+                    if content_changed {
+                        self.dashboard.renew(role);
+                    } else {
+                        self.dashboard.refresh_not_up_to_date(role);
+                    }
                     self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, None);
                     self.redraw = true;
                 }
@@ -7083,6 +7137,7 @@ impl Shell {
                     match reader.native().views() {
                         recorder_forms::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
                         recorder_forms::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                        _ if self.content_changed.contains(&role) => self.queue_analytics_refresh(role, &reader, false),
                         _ => {}
                     }
                 }

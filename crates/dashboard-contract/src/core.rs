@@ -933,6 +933,22 @@ impl Engine {
         cleared
     }
 
+    pub fn renew(&mut self, source: SourceId) -> bool {
+        let at = self.index(source).unwrap_or_else(|| panic!("source {source} is not live"));
+        let source = &mut self.sources[at];
+        if source.answers.is_empty() && source.asked.is_empty() && source.stale.is_empty() {
+            return false;
+        }
+        for answered in &mut source.answers {
+            crate::retire::drop_bg(std::mem::replace(&mut answered.answer, Answer::Retried));
+        }
+        source.asked.clear();
+        source.stale.clear();
+        source.restretch();
+        self.publish();
+        true
+    }
+
     pub fn retry_not_up_to_date(&mut self, source: SourceId) -> bool {
         let at = self.index(source).unwrap_or_else(|| panic!("source {source} is not live"));
         let source = &mut self.sources[at];

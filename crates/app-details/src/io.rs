@@ -62,7 +62,7 @@ pub struct Reader {
     path: std::sync::RwLock<PathBuf>,
     identity: Vec<u8>,
     pub choices: std::collections::BTreeMap<u64, u64>,
-    countries: Mutex<Option<(u64, BranchCountries)>>,
+    countries: Mutex<Option<(u64, u64, BranchCountries)>>,
     idea_presets: Mutex<Option<(u64, Vec<app_state::layout::PresetEntry>)>>,
     feed_counts: Mutex<std::collections::BTreeMap<u64, Result<Option<Arc<[(Arc<str>, u64)]>>, String>>>,
     content_generation: AtomicU64,
@@ -96,7 +96,7 @@ impl Reader {
 
     pub fn reload_content(&self) {
         self.content_generation.fetch_add(1, Ordering::AcqRel);
-        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.forget_failed_countries();
         *self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.feed_counts.lock().unwrap_or_else(PoisonError::into_inner).clear();
         self.native.reload_content();
@@ -137,18 +137,31 @@ impl Reader {
 
     pub fn forget_failed_countries(&self) {
         let mut held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
-        if held.as_ref().is_some_and(|(_, countries)| countries.table.is_err()) {
+        if held.as_ref().is_some_and(|(_, _, countries)| countries.table.is_err()) {
             *held = None;
         }
     }
 
+    fn keep<T>(&self, content: u64, held: &Mutex<T>, keep: impl FnOnce(&mut T)) {
+        let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.content_generation() == content {
+            keep(&mut held);
+        }
+    }
+
+    pub fn current_countries(&self, branch: u64) -> Option<BranchCountries> {
+        let held = self.countries.lock().unwrap_or_else(PoisonError::into_inner);
+        held.as_ref().filter(|(at, content, _)| *at == branch && *content == self.content_generation()).map(|(_, _, countries)| countries.clone())
+    }
+
     pub fn cached_countries(&self, branch: u64) -> Option<BranchCountries> {
-        self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|(held, _)| *held == branch).map(|(_, countries)| countries.clone())
+        self.countries.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|(held, ..)| *held == branch).map(|(_, _, countries)| countries.clone())
     }
 
     pub fn countries(&self, branch: u64) -> Result<Arc<crate::header::Countries>, String> {
         off_frame();
-        if let Some(countries) = self.cached_countries(branch) {
+        let content = self.content_generation();
+        if let Some(countries) = self.current_countries(branch) {
             return countries.table;
         }
         if let Some(cached) = self.native.cached_branch_header(branch) {
@@ -156,7 +169,7 @@ impl Reader {
                 let countries = crate::header::Countries::of_tenures(&cached.tenures, Arc::new(cached.identities.clone()))?;
                 Ok(Arc::new(countries.with_ownership(&cached.without_states)))
             });
-            *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start: cached.game_start }));
+            self.keep(content, &self.countries, |held| *held = Some((branch, content, BranchCountries { table: table.clone(), game_start: cached.game_start })));
             return table;
         }
         let failed_before = recording_facts::failed_reads();
@@ -179,7 +192,8 @@ impl Reader {
             let map_levels = app_state::speeds::MapLevels::from_define(
                 facts.definitions.define_numbers(app_state::speeds::GAME_SPEEDS.0, app_state::speeds::GAME_SPEEDS.1),
             );
-            if facts.definitions.lacking().is_none() && recording_facts::failed_reads() == failed_before {
+            let whole = facts.definitions.lacking().is_none() && !facts.definitions.read_failed() && recording_facts::failed_reads() == failed_before;
+            if whole && self.content_generation() == content {
                 self.native.save_branch_header(
                     branch,
                     crate::header_cache::CachedBranchHeader {
@@ -192,12 +206,12 @@ impl Reader {
                 );
             }
         }
-        *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start }));
+        self.keep(content, &self.countries, |held| *held = Some((branch, content, BranchCountries { table: table.clone(), game_start })));
         table
     }
 
     pub fn game_start(&self, branch: u64) -> Option<i32> {
-        if let Some(countries) = self.cached_countries(branch) {
+        if let Some(countries) = self.current_countries(branch) {
             return countries.game_start;
         }
         self.native.live(branch).ok().and_then(|live| campaign_start(&live))
@@ -218,6 +232,7 @@ impl Reader {
 
     pub fn idea_presets(&self, branch: u64) -> Vec<app_state::layout::PresetEntry> {
         off_frame();
+        let content = self.content_generation();
         if let Some((held, presets)) = self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).as_ref()
             && *held == branch
         {
@@ -228,7 +243,7 @@ impl Reader {
             .facts(branch)
             .map(|facts| self.native.scoped(|| dashboard_base::stamps::span("catalogue: idea presets", || crate::presets::idea_category_presets(&facts.definitions, &facts.names))))
             .unwrap_or_default();
-        *self.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, presets.clone()));
+        self.keep(content, &self.idea_presets, |held| *held = Some((branch, presets.clone())));
         presets
     }
 
@@ -258,6 +273,7 @@ impl Reader {
 
     pub fn feed_kind_counts(&self, branch: u64) -> Result<Option<Arc<[(Arc<str>, u64)]>>, String> {
         off_frame();
+        let content = self.content_generation();
         if let Some(counts) = self.cached_feed_kind_counts(branch) {
             return counts;
         }
@@ -283,10 +299,7 @@ impl Reader {
                 })?;
             Ok(rows.map(|rows| native_politics::feed_view::count_occurrences(span.first(), rows.iter())))
         })();
-        self.feed_counts
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(branch, result.clone());
+        self.keep(content, &self.feed_counts, |held| drop(held.insert(branch, result.clone())));
         result
     }
 }
@@ -421,11 +434,13 @@ pub fn refresh_analytics(
     match reader.native().refresh_analytics(path, reader.id.clone(), joins, control, on_waiting)? {
         Ok((opened, _)) => {
             let (recording, refreshed) = wrap_opened(path, opened);
-            *refreshed.countries.lock().unwrap_or_else(PoisonError::into_inner) =
-                reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            *refreshed.idea_presets.lock().unwrap_or_else(PoisonError::into_inner) =
-                reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            Ok(Ok((recording, refreshed)))
+            let kept = Reader {
+                content_generation: AtomicU64::new(reader.content_generation()),
+                countries: Mutex::new(reader.countries.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+                idea_presets: Mutex::new(reader.idea_presets.lock().unwrap_or_else(PoisonError::into_inner).clone()),
+                ..refreshed
+            };
+            Ok(Ok((recording, kept)))
         }
         Err(views) => Ok(Err(views)),
     }

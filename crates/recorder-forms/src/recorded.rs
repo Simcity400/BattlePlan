@@ -117,7 +117,7 @@ fn open_saved(path: &Path, threads: Threads, views: Option<Views>, cache_root: O
     let root = cache_root.map_or_else(local_cache::cache_root, Path::to_owned);
     let (recorded, newest) = Recorded::open_revision(path, Which::Saved, threads, |primary| local_cache::load_overlays_in(&root, primary, lacking))?;
     let views = views.unwrap_or_else(|| classify_views(path, &recorded, newest.revision, newest.damaged_roots));
-    Ok(Viewed { recorded, views, lacking: lacking.first().copied() })
+    Ok(Viewed { recorded, views, lacking: lacking.last().copied() })
 }
 
 fn classify_views(path: &Path, recorded: &Recorded, newest: Revision, damaged_roots: usize) -> Views {

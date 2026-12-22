@@ -258,12 +258,17 @@ impl Native {
         groups: &[String],
     ) -> Option<Self> {
         let Viewed { recorded: updated, views, .. } = recorder_forms::recorded::attach_overlay_path_for_groups(self.recorded(), shard_path, groups)?;
+        let shard_in = shard_path.parent()?.to_owned();
+        let forms = Some(match self.forms.clone() {
+            Some(held) => recorder_forms::local_cache::shorter_lived(updated.reader().file()?, held, shard_in),
+            None => shard_in,
+        });
         let tables = recording_facts::Scope::of(updated.reader());
         let mut next_lives = HashMap::new();
         for (&branch, held) in self.lives.lock().unwrap_or_else(PoisonError::into_inner).iter() {
             if let Ok((old_live, facts)) = held {
                 let line = old_live.reader().line().clone();
-                let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()).keeping_rows_of(old_live.reader()));
+                let on = Arc::new(OnReader::new(updated.reader().clone(), line, facts.clone()).keeping_rows_of(old_live.reader()).keeping_rows_in(forms.clone()));
                 next_lives.insert(
                     branch,
                     Ok((Arc::new(Live::on_reader(on, catalogue::dataset, catalogue::recorded_series)), facts.clone())),
@@ -295,7 +300,7 @@ impl Native {
             memberships: Mutex::new(memberships),
             map: Mutex::new(map),
             commands,
-            forms: shard_path.parent().map(Path::to_owned),
+            forms,
             header_cache: Mutex::new(self.header_cache.lock().unwrap_or_else(PoisonError::into_inner).clone()),
         })
     }

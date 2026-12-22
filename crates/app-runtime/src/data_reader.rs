@@ -181,6 +181,7 @@ impl Reads for Reading {
 }
 
 pub struct Opened {
+    pub(crate) incomplete: bool,
     pub reading: Reading,
     pub revision: recording_format::Revision,
     pub damage: Option<Warning>,
@@ -324,5 +325,5 @@ pub fn open(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, asked:
     });
     let on = Arc::new(OnReader::new(reader.clone(), line, facts).keeping_rows_in(forms_dir));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
-    Ok(Opened { reading: Reading { live, carried, read_from, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
+    Ok(Opened { incomplete: lacking.is_some(), reading: Reading { live, carried, read_from, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
 }

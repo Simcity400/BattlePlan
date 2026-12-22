@@ -634,6 +634,8 @@ fn get_or_build(
     if let Some(hit) = cache.entries.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
         return Ok(Arc::clone(hit));
     }
+    let cache_dir = cache_dir.map(|dir| crate::local_cache::dir_told(reader, dir, facts));
+    let cache_dir = cache_dir.as_deref();
     let file_name = cache_file_name(identity, line.id, registration, instance, facts);
     if let Some(disk) = load_disk_cache(cache_dir, &file_name) {
         cache.entries.lock().unwrap_or_else(PoisonError::into_inner).insert(key, Arc::clone(&disk));

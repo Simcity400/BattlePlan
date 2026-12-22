@@ -629,6 +629,11 @@ impl Page {
         }
     }
 
+    pub fn renew(&mut self, mut matches: impl FnMut(&dataset::Instance) -> bool) -> bool {
+        let sources: Vec<SourceId> = self.sources().filter_map(|(source, instance)| matches(instance).then_some(source)).collect();
+        sources.into_iter().fold(false, |renewed, source| self.engine.renew(source) || renewed)
+    }
+
     pub fn retry_not_up_to_date(&mut self) -> bool {
         self.retry_not_up_to_date_matching(|_| true)
     }

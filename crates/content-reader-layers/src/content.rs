@@ -3499,6 +3499,10 @@ impl ResolvedLayers {
     }
 
 
+    pub fn read_failed(&self) -> bool {
+        self.generation.read_failed()
+    }
+
     pub fn watch_folders(&self) -> FoldersSeen {
         self.generation.arm_watches();
         FoldersSeen(self.generation.changes.seen())
@@ -7169,7 +7173,7 @@ pub fn playback_shared(
         match existing {
             Lookup::Exact(shared) => {
                 if shared.layers.layers.iter().all(|l| l.art_unmounted.is_none())
-                    && shared.layers.generation_is_current()
+                    && !shared.layers.read_failed()
                     && shared.layers.admit_generation().is_ok()
                 {
                     return Ok(shared);
@@ -7181,7 +7185,7 @@ pub fn playback_shared(
             }
             Lookup::Sibling(sibling) => {
                 if sibling.layers.layers.iter().all(|l| l.art_unmounted.is_none())
-                    && sibling.layers.generation_is_current()
+                    && !sibling.layers.read_failed()
                     && sibling.layers.admit_generation().is_ok()
                 {
                     let mut forked_layers = sibling.layers.clone();

@@ -957,8 +957,9 @@ pub fn build_groups_to_cache(
     let on_shard_ready = options.on_shard_ready.as_ref();
 
     let unsettled: std::sync::OnceLock<crate::local_cache::ActiveCacheGuard> = std::sync::OnceLock::new();
+    let once: std::sync::OnceLock<crate::local_cache::Lacking> = std::sync::OnceLock::new();
     let unsettled_path = |names: &[String]| -> io::Result<PathBuf> {
-        let dir = crate::local_cache::recording_dir_in(&root, src, Some(&crate::local_cache::this_run()));
+        let dir = crate::local_cache::recording_dir_in(&root, src, Some(once.get_or_init(|| crate::local_cache::once(src))));
         if unsettled.get().is_none() {
             let _ = unsettled.set(crate::local_cache::mark_and_lock_dir(&dir)?);
         }
@@ -1011,7 +1012,9 @@ pub fn build_groups_to_cache(
             let _ = std::fs::remove_file(&tmp_path);
             return Err(err);
         }
-        let settled = facts.definitions.lacking() == options.lacking && (options.lacking.is_some() || recording_facts::failed_reads() == failed_before);
+        let settled = facts.definitions.lacking() == options.lacking
+            && !facts.definitions.read_failed()
+            && (options.lacking.is_some() || recording_facts::failed_reads() == failed_before);
         let final_path = if settled { final_path } else { unsettled_path(&names)? };
         crate::local_cache::publish_shard(&tmp_path, &final_path, src, &names)?;
         ready_paths.lock().unwrap_or_else(PoisonError::into_inner).push(final_path.clone());
@@ -1042,7 +1045,8 @@ pub fn build_groups_to_cache(
     check_cancelled(cancel)?;
     tracker.emit(built_groups, total_hours);
 
-    let keep = crate::local_cache::recording_fingerprint(src, options.lacking.as_ref());
+    let shown = [None, options.lacking.as_ref(), once.get()];
+    let keep = shown.map(|lacking| crate::local_cache::recording_fingerprint(src, lacking));
     crate::local_cache::evict_lru(&root, &keep, crate::local_cache::max_cache_bytes());
 
     let shard_paths = ready_paths.into_inner().unwrap_or_else(PoisonError::into_inner);
@@ -1052,7 +1056,7 @@ pub fn build_groups_to_cache(
         shard_paths,
         runs: ordered_runs.len(),
         total_hours,
-        unsettled: unsettled.get().map(|_| crate::local_cache::this_run()),
+        unsettled: once.get().copied(),
     })
 }
 

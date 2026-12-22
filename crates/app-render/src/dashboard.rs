@@ -99,6 +99,11 @@ enum Drawn {
 
 type Lists = (Vec<dashboard_engine::Placement>, Vec<dashboard_engine::Presentation>, Vec<dashboard_engine::TimeBind>);
 
+fn read_from(instance: &dataset::Instance, groups: &std::collections::BTreeSet<String>) -> bool {
+    recorder_forms::cache::group_for_instance(instance).is_some_and(|group| groups.contains(&group))
+        || (instance.name() == dataset::factions::STRENGTH && groups.contains(dataset::factions::FACTION_NAMES.name))
+}
+
 fn page_in<'a>(page: &'a mut Option<Page>, parts: &'a mut [Part], drawn: &Drawn) -> Option<(&'a mut Page, usize)> {
     match drawn {
         Drawn::Engine(index) => page.as_mut().map(|page| (page, *index)),
@@ -549,40 +554,43 @@ impl Dashboard {
     }
 
     pub fn refresh_not_up_to_date(&mut self, role: Role) -> bool {
-        self.refresh_not_up_to_date_matching(role, |_| true)
+        self.each_page(role, |page| page.retry_not_up_to_date_matching(|_| true))
+    }
+
+    pub fn renew(&mut self, role: Role) -> bool {
+        self.each_page(role, |page| page.renew(|_| true))
+    }
+
+    pub fn renew_for(&mut self, role: Role, ready_groups: &std::collections::BTreeSet<String>) -> bool {
+        self.each_page(role, |page| page.renew(|instance| read_from(instance, ready_groups)))
     }
 
     pub fn refresh_not_up_to_date_for(&mut self, role: Role, ready_groups: &std::collections::BTreeSet<String>) -> bool {
         if ready_groups.is_empty() {
             return false;
         }
-        self.refresh_not_up_to_date_matching(role, |instance| {
-            recorder_forms::cache::group_for_instance(instance)
-                .is_some_and(|group| ready_groups.contains(&group))
-                || (instance.name() == dataset::factions::STRENGTH
-                    && ready_groups.contains(dataset::factions::FACTION_NAMES.name))
-        })
+        self.each_page(role, |page| page.retry_not_up_to_date_matching(|instance| read_from(instance, ready_groups)))
     }
 
-    fn refresh_not_up_to_date_matching(&mut self, role: Role, mut matches: impl FnMut(&dataset::Instance) -> bool) -> bool {
+    fn each_page(&mut self, role: Role, mut ask: impl FnMut(&mut Page) -> bool) -> bool {
         let mut retried = false;
         if self.content.as_ref().is_some_and(|content| content.role == Some(role))
             && let Some(page) = &mut self.page
         {
-            retried |= page.retry_not_up_to_date_matching(&mut matches);
+            retried |= ask(page);
         }
         for part in &mut self.parts {
             if part.track.role == role {
-                retried |= part.page.retry_not_up_to_date_matching(&mut matches);
+                retried |= ask(&mut part.page);
             }
         }
         for parked in &mut self.parked {
             if parked.content.role == Some(role) {
-                retried |= parked.page.retry_not_up_to_date_matching(&mut matches);
+                retried |= ask(&mut parked.page);
             }
             for part in &mut parked.parts {
                 if part.track.role == role {
-                    retried |= part.page.retry_not_up_to_date_matching(&mut matches);
+                    retried |= ask(&mut part.page);
                 }
             }
         }
