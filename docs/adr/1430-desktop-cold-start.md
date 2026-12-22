@@ -29,7 +29,7 @@ On Windows, `app_runtime::gpu_startup::prepare_single_threaded` runs on the main
 
 ### 3. Persistent `scene-render` pipeline cache
 
-`viewer-gpu` requests `wgpu::Features::PIPELINE_CACHE` whenever the adapter advertises it. `Shell::prepare` reads `<cache>/scene-pipeline-cache.bin` off the GPU thread; `Shell::assemble` validates the binary envelope (`BPPCA001` magic + 32-byte `blake3` key over `(backend, device_type, vendor, device, driver, driver_info, texture_format, shader_digest)` where `shader_digest` hashes `scene_render::SHADER_SOURCES`) and passes the validated `wgpu::PipelineCache` (with `fallback: true`) into `scene_render::Renderer::new_with_cache`. On a cache miss, `get_data()` is written atomically on the background cache-writer thread, which is joined on shutdown.
+`viewer-gpu` requests `wgpu::Features::PIPELINE_CACHE` whenever the adapter advertises it. `Shell::prepare` reads `<cache>/scene-pipeline-cache.bin` off the GPU thread; `Shell::assemble` validates the binary envelope (`BPPCA001` magic + 32-byte `blake3` key over `(backend, device_type, vendor, device, driver, driver_info, texture_format, shader_digest)` where `shader_digest` hashes `scene_render::SHADER_SOURCES`) and passes the validated `wgpu::PipelineCache` (with `fallback: true`) into `scene_render::Renderer::new_with_cache`. On a cache miss, `get_data()` is written on a background thread to a temporary file that is then renamed. Closing does not wait for it: a write that is cut off leaves the cache as it was, and the next start writes it again.
 
 ### 4. Concurrent CPU preparation and background I/O DAG
 
