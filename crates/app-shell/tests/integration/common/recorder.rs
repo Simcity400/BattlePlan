@@ -120,7 +120,7 @@ impl Campaign {
     pub fn with_events(&self, path: &Path, hours: Range<i32>) {
         let mut frames: Vec<DecodedFrame> = hours.map(frame).collect();
         let last = frames.last_mut().expect("the campaign holds an hour");
-        last.tables[TableId::EventFeedHistory.index()] = TableView::Complete(TableRows::EventFeedHistory(vec![fired(last.hour)])).into();
+        last.tables[TableId::EventFeedHistory.index()] = TableView::Complete(TableRows::EventFeedHistory(vec![fired(last.hour, &[ACE_EVENT, PLAIN_EVENT])])).into();
         let mut records = dashboard_base::test_fixtures::records(1, frames);
         let Record::SessionStart(session) = &mut records[0] else {
             unreachable!("a capture's records start with its session")
@@ -152,8 +152,7 @@ impl Campaign {
     }
 }
 
-fn fired(hour: i32) -> EventFeedHistoryRow {
-    let tokens = [ACE_EVENT, PLAIN_EVENT];
+pub fn fired(hour: i32, tokens: &[&str]) -> EventFeedHistoryRow {
     let mut start = 0;
     let events: Vec<EventFeedEvent> = (1..)
         .zip(tokens)
