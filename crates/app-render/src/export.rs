@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use app_capture::capture::{PollMode, ReadbackPoll, ReadbackSlot, RenderTarget};
+use app_capture::capture::{unpack_rgba8, ReadbackSlot, RenderTarget, Rgba8Layout, FRAMES_IN_FLIGHT};
 use app_state::export::{Board, Job, Output, Phase, Progress, Target};
 use app_state::layout::{Catalogue, GridMetrics, Placement, PlacementId, TimeMode};
 use app_state::session::Role;
@@ -38,6 +38,7 @@ mod follow;
 mod limit;
 mod map;
 pub use map::FOLLOW_MARGIN;
+mod pipeline;
 mod spent;
 mod stamp;
 
@@ -630,7 +631,7 @@ pub enum Stage {
     Encode,
 }
 
-pub trait Watch {
+pub trait Watch: Send {
     fn note(&mut self, _line: &str) {}
     fn progress(&mut self, _progress: Progress) {}
     fn at(&mut self, _stage: Stage, _frame: u64) {}
@@ -1192,29 +1193,17 @@ fn wake() -> Arc<dyn Fn() + Send + Sync> {
     Arc::new(|| {})
 }
 
-fn poll<T>(slot: &mut ReadbackSlot, device: &wgpu::Device, control: &Control, mut take: impl FnMut(&mut ReadbackSlot, &wgpu::Device) -> Result<ReadbackPoll<T>, String>) -> Result<T, Stopped> {
-    loop {
-        if control.cancelled() {
-            return Err(Stopped::Cancelled);
-        }
-        match take(slot, device).map_err(Stopped::failed)? {
-            ReadbackPoll::Ready(done) => return Ok(done),
-            ReadbackPoll::Pending { .. } | ReadbackPoll::Cancelling { .. } => {}
-            ReadbackPoll::Idle => return Err(Stopped::failed("The frame's readback was never begun")),
-            ReadbackPoll::Cancelled { .. } | ReadbackPoll::Retired => return Err(Stopped::failed("The frame's readback was dropped")),
-        }
-    }
+fn unpacked(target: &RenderTarget, bytes: &[u8]) -> Result<Vec<u8>, Stopped> {
+    let mut rgba = Vec::new();
+    Rgba8Layout::checked(target.size()).and_then(|layout| unpack_rgba8(bytes, layout, target.format(), &mut rgba)).map_err(|error| Stopped::failed(format!("{error:?}")))?;
+    Ok(rgba)
 }
 
 fn rgba(painter: &mut Painter, device: &Device, key: FrameKey, control: &Control, watch: &mut dyn Watch) -> Result<Vec<u8>, Stopped> {
     let mut slot = ReadbackSlot::for_rgba8(&device.device, painter.target.size(), wake()).map_err(|error| Stopped::failed(format!("{error:?}")))?;
     control.spent.time(Part::Draw, || painter.draw(device, key, Some(&mut slot))).map_err(Stopped::failed)?;
     watch.at(Stage::Capture, key.frame_index);
-    let shot = control.spent.time(Part::Gpu, || poll(&mut slot, &device.device, control, |slot, device| slot.poll_shot(device, PollMode::Finite(POLL)).map_err(|error| format!("{error:?}"))))?;
-    if shot.frame != key {
-        return Err(Stopped::failed(OTHER_FRAME));
-    }
-    Ok(shot.shot.rgba)
+    pipeline::read(&mut slot, &device.device, control, key, |bytes| unpacked(&painter.target, bytes))
 }
 
 pub struct Previewed {
@@ -1391,6 +1380,7 @@ impl PreviewSession {
         work: Work,
         loaded: Option<map::Surface>,
     ) -> Result<Self, String> {
+        Spent::begin_load();
         let recipe = freeze(inputs, &reader)?;
         let frame_plan = plan(&recipe, &reader)?;
         let summary = output_summary(&recipe.inputs.job.config, &frame_plan);
@@ -1400,7 +1390,7 @@ impl PreviewSession {
             Media::Picture { .. } => 0.0,
         };
         let run = Run { recipe: &recipe, reader: &reader, device: &device, text: Arc::clone(&text), art: art.clone(), published: &published, worker: None, control, work };
-        let painter = Painter::new_with_usage(&run, &frame_plan, wgpu::TextureUsages::TEXTURE_BINDING, loaded)?;
+        let painter = control.spent.time(Part::Painter, || Painter::new_with_usage(&run, &frame_plan, wgpu::TextureUsages::TEXTURE_BINDING, loaded))?;
         let swap = RenderTarget::new(&device.device, recipe.size, device.format, wgpu::TextureUsages::TEXTURE_BINDING).map_err(|error| format!("{error:?}"))?;
         Ok(Self { key, generation: work.generation, recipe, plan: frame_plan, painter, swap, reader, device, text, art, published, counts, output_seconds })
     }
@@ -1441,9 +1431,10 @@ impl PreviewSession {
             control,
             work,
         };
-        self.painter.settle(&frame, &run, &mut Quiet).map_err(|stopped| stopped.why())?;
+        control.spent.time(Part::State, || self.painter.settle(&frame, &run, &mut Quiet)).map_err(|stopped| stopped.why())?;
         std::mem::swap(&mut self.painter.target, &mut self.swap);
-        self.painter.draw(&self.device, frame.key, None)?;
+        control.spent.time(Part::Draw, || self.painter.draw(&self.device, frame.key, None))?;
+        control.spent.told();
         let bands = match &self.painter.subject {
             Subject::Map(map, _) => map.follow.as_ref().and_then(|follow| follow.followed.as_ref()).map(follow::bands).unwrap_or_default(),
             Subject::Page(_) => Vec::new(),
@@ -1533,31 +1524,42 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
     let stage = MediaStage::create(run.published, destination).map_err(Stopped::failed)?;
     let scratch = (seam == Seam::PingPong || limit.is_some()).then(|| MediaStage::create(run.published, destination)).transpose().map_err(Stopped::failed)?;
     let mut source = scratch.as_ref().map(|stage| OpenOptions::new().read(true).write(true).open(stage.path())).transpose().map_err(fail)?;
-    let open = |size, encoding| Encoder::new(BufWriter::new(File::create(stage.path())?), size, fps, encoding);
+    let lanes = |size, encoding: LoopEncoding| admission::loop_lanes(&ask(run.recipe), encoding.lane_bytes(size));
+    let open = |size, encoding| Encoder::new(BufWriter::new(File::create(stage.path())?), size, fps, encoding, lanes(size, encoding));
     let mut writer = open(size, encoding).map_err(fail)?;
     let mut through = run.recipe.inputs.job.config.from;
     let mut drawn = 0;
     let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
     let spent = &run.control.spent;
-    let mut moving = None;
-    while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
-        spent.time(if drawn == 0 { Part::First } else { Part::State }, || painter.settle(&frame, run, watch))?;
-        let pixels = rgba(painter, run.device, frame.key, run.control, watch)?;
-        watch.accepted(&frame.key, &pixels);
-        run.control.check()?;
-        if let Some(source) = &mut source {
-            source.write_all(&pixels).map_err(fail)?;
-        }
-        spent.time(Part::Encode, || writer.push_rgba(&pixels, &run.control.stop)).map_err(fail)?;
-        drawn += 1;
-        moving.get_or_insert_with(std::time::Instant::now);
-        through = hour_of(&frame);
-        watch.progress(Progress { frame: drawn, frames, hour: through, phase: Phase::Rendering });
-    }
+    let device = &run.device.device;
+    let slots = (0..FRAMES_IN_FLIGHT).map(|_| ReadbackSlot::for_rgba8(device, size, wake())).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
+    let (padded, format) = (Rgba8Layout::checked(size).map_err(|error| Stopped::failed(format!("{error:?}")))?, painter.target.format());
+    pipeline::overlapped(
+        run,
+        painter,
+        &mut cursor,
+        (slots, &|_| true),
+        watch,
+        |painter, key, slot| painter.draw(run.device, key, Some(slot)),
+        |frame, slot, watch| {
+            let pixels = pipeline::read(slot, device, run.control, frame.key, |bytes| {
+                let mut rgba = Vec::new();
+                unpack_rgba8(bytes, padded, format, &mut rgba).map_err(|error| Stopped::failed(format!("{error:?}")))?;
+                Ok(rgba)
+            })?;
+            watch.accepted(&frame.key, &pixels);
+            run.control.check()?;
+            if let Some(source) = &mut source {
+                spent.time(Part::Kept, || source.write_all(&pixels)).map_err(fail)?;
+            }
+            spent.time(Part::Encode, || writer.push_rgba(Arc::new(pixels), &run.control.stop)).map_err(fail)?;
+            drawn += 1;
+            through = frame.hour;
+            watch.progress(Progress { frame: drawn, frames, hour: through, phase: Phase::Rendering });
+            Ok(())
+        },
+    )?;
     run.control.check()?;
-    if let Some(began) = moving {
-        spent.moved(u64::from(drawn) - 1, began.elapsed());
-    }
     if drawn != frames || drawn == 0 {
         return Err(Stopped::failed(format!("The loop rendered {drawn} of {frames} frames")));
     }
@@ -1668,38 +1670,32 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config,
     run.control.check()?;
     let mut sink = video_export::open_selected(&request, &selection, stage.path(), &run.control.encoder).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
     let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
-    let mut slot = ReadbackSlot::for_nv12(&run.device.device, size, wake()).map_err(|error| Stopped::failed(format!("{error:?}")))?;
-    let mut planes = Vec::new();
+    let device = &run.device.device;
+    let slots = (0..FRAMES_IN_FLIGHT).map(|_| ReadbackSlot::for_nv12(device, size, wake())).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let mut accepted = 0u64;
     let mut through = run.recipe.inputs.job.config.from;
     let mut cursor = plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
-    let mut moving = None;
-    let mut each = || -> Result<(), Stopped> {
-        while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
-            spent.time(if accepted == 0 { Part::First } else { Part::State }, || painter.settle(&frame, run, watch))?;
-            spent.time(Part::Draw, || {
-                painter.draw(run.device, frame.key, None)?;
-                let texture = painter.target.texture().clone();
-                converter.submit_readback(&run.device.device, &run.device.queue, &texture, &mut slot, frame.key).map_err(|error| format!("{error:?}"))
-            })
-            .map_err(Stopped::failed)?;
-            watch.at(Stage::Capture, frame.key.frame_index);
-            let captured = spent.time(Part::Gpu, || poll(&mut slot, &run.device.device, run.control, |slot, device| slot.poll_bytes_into(device, PollMode::Finite(POLL), &mut planes).map_err(|error| format!("{error:?}"))))?;
-            if captured.frame != frame.key {
-                return Err(Stopped::failed(OTHER_FRAME));
-            }
-            watch.accepted(&frame.key, &planes);
-            watch.at(Stage::Encode, frame.key.frame_index);
-            run.control.check()?;
-            spent.time(Part::Encode, || sink.push_video_nv12(&nv12_frame(&planes, converter.layout()))).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
+    let encoded = pipeline::overlapped(
+        run,
+        painter,
+        &mut cursor,
+        (slots, &|_| true),
+        watch,
+        |painter, key, slot| draw_nv12(painter, run.device, &converter, key, slot),
+        |frame, slot, watch| {
+            pipeline::read(slot, device, run.control, frame.key, |planes| {
+                watch.accepted(&frame.key, planes);
+                watch.at(Stage::Encode, frame.key.frame_index);
+                run.control.check()?;
+                spent.time(Part::Encode, || sink.push_video_nv12(&nv12_frame(planes, converter.layout()))).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))
+            })?;
             accepted += 1;
-            moving.get_or_insert_with(std::time::Instant::now);
-            through = hour_of(&frame);
+            through = frame.hour;
             watch.progress(Progress { frame: u32::try_from(accepted).unwrap_or(u32::MAX), frames, hour: through, phase: Phase::Rendering });
-        }
-        run.control.check()
-    };
-    match each() {
+            Ok(())
+        },
+    );
+    match encoded {
         Ok(()) => {}
         Err(Stopped::Cancelled) => {
             sink.abort();
@@ -1716,11 +1712,13 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config,
         }
     }
     watch.progress(Progress { frame: frames, frames, hour: through, phase: Phase::Finalising });
-    if let Some(began) = moving {
-        spent.moved(accepted.saturating_sub(1), began.elapsed());
-    }
     let finished = spent.time(Part::Finish, || sink.finish_cancellable(&run.control.stop)).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
     Ok(Encoded { stage, accepted, backend: finished.backend, selection })
+}
+
+fn draw_nv12(painter: &mut Painter, device: &Device, converter: &Nv12Converter, key: FrameKey, slot: &mut ReadbackSlot) -> Result<(), String> {
+    painter.draw(device, key, None)?;
+    converter.submit_readback(&device.device, &device.queue, painter.target.texture(), slot, key).map(drop).map_err(|error| format!("{error:?}"))
 }
 
 fn admitted_as_asked(recipe: &Recipe) -> Result<(), String> {
@@ -2093,6 +2091,7 @@ fn run_export_with_profile(
         ..Default::default()
     };
     let spent = &control.spent;
+    Spent::begin_load();
     let (recording, reader) = spent.time(Part::Open, || crate::io::open_watched_with(&args.recording, &args.joins, &opening, active))?;
     active()?;
     let named = match &args.target {

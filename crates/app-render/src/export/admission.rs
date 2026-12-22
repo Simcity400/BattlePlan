@@ -84,6 +84,12 @@ pub fn over(size: [u32; 2], media: ExportMedia, decision: &AdmissionDecision) ->
     ))
 }
 
+pub fn loop_lanes(ask: &Ask, each: u64) -> usize {
+    let held = estimate_export(ask.size, ExportMedia::Loop, ask.renderers, ask.map_bytes(ask.size)).limiting().map_or(0, |(_, bytes)| bytes);
+    let spare = EXPORT_MEMORY_BUDGET_BYTES.saturating_sub(EXPORT_HEADROOM_BYTES).saturating_sub(held);
+    usize::try_from(spare / each.max(1)).unwrap_or(usize::MAX).clamp(1, job_priority::usable_processors())
+}
+
 pub fn admit(ask: &Ask) -> Result<Admitted, String> {
     let mut fitting = Vec::new();
     let mut refused = Vec::new();

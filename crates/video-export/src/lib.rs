@@ -3,6 +3,7 @@ pub mod color;
 pub mod ffmpeg;
 pub mod follow;
 pub mod gif_loop;
+mod in_order;
 pub mod loops;
 #[cfg(windows)]
 pub mod mf;

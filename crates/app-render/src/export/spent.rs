@@ -14,15 +14,17 @@ pub enum Part {
     Probe,
     State,
     Waiting,
+    Slot,
     Draw,
     Gpu,
+    Kept,
     Encode,
     Finish,
     Publish,
 }
 
 impl Part {
-    const ALL: [Part; 13] = [Part::Open, Part::Device, Part::Art, Part::Painter, Part::First, Part::Probe, Part::State, Part::Waiting, Part::Draw, Part::Gpu, Part::Encode, Part::Finish, Part::Publish];
+    const ALL: [Part; 15] = [Part::Open, Part::Device, Part::Art, Part::Painter, Part::First, Part::Probe, Part::State, Part::Waiting, Part::Slot, Part::Draw, Part::Gpu, Part::Kept, Part::Encode, Part::Finish, Part::Publish];
 
     fn name(self) -> &'static str {
         match self {
@@ -34,13 +36,19 @@ impl Part {
             Part::Probe => "probe",
             Part::State => "state",
             Part::Waiting => "state-waiting",
+            Part::Slot => "slot-waiting",
             Part::Draw => "draw",
-            Part::Gpu => "gpu-and-copy",
+            Part::Gpu => "gpu-waiting",
+            Part::Kept => "frames-kept",
             Part::Encode => "encode",
             Part::Finish => "finish",
             Part::Publish => "publish",
         }
     }
+}
+
+fn asked() -> bool {
+    std::env::var_os(PROFILE_ENV).is_some_and(|on| !on.is_empty() && on != "0")
 }
 
 #[derive(Default)]
@@ -81,9 +89,19 @@ impl Spent {
         self.moving.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
     }
 
+    pub fn begin_load() {
+        if asked() {
+            viewer_runtime::load_record::begin(Instant::now());
+        }
+    }
+
     pub fn told(&self) {
-        if std::env::var_os(PROFILE_ENV).is_some_and(|on| !on.is_empty() && on != "0") {
-            eprintln!("export profile {self}");
+        if !asked() {
+            return;
+        }
+        eprintln!("export profile {self}");
+        for stage in viewer_runtime::load_record::take().0 {
+            eprintln!("export profile load {:.1} ms, from {:.1} ms on {}: {}", stage.wall_us / 1000.0, stage.start_us / 1000.0, stage.thread, stage.name);
         }
     }
 }

@@ -8,10 +8,10 @@ use video_export::loops::{Encoder, Encoding};
 use video_export::size_plan::{self, MB};
 use video_export::{mp4_boxes, EncodeRequest, Rate, VideoConfig, VideoSink};
 
-use super::{freeze, loop_encoding, plan, poll, rgba, wake, Fault, Media, Painter, Recipe, Run, Stopped, Watch, POLL};
+use super::{admission, ask, draw_nv12, freeze, loop_encoding, pipeline, plan, wake, Fault, Media, Painter, Recipe, Run, Stopped, Watch};
 use crate::export_nv12::{nv12_frame, Nv12Converter};
 use crate::publish::MediaStage;
-use app_capture::capture::{PollMode, ReadbackSlot};
+use app_capture::capture::{unpack_rgba8, ReadbackSlot, Rgba8Layout, FRAMES_IN_FLIGHT};
 
 pub(crate) const PROBE_EMPTY: &str = "The size probe drew no frames to measure";
 
@@ -79,8 +79,9 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
         Some(video_export::probe_encoders(&request, &check, &run.control.encoder).map_err(|refusal| run.control.faulted(Fault::Encoder, format!("{}: {refusal}", video_export::NO_CONSTANT_QUALITY)))?)
     };
     let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
-    let mut slot = ReadbackSlot::for_nv12(&run.device.device, size, wake()).map_err(|error| Stopped::failed(format!("{error:?}")))?;
-    let mut planes = Vec::new();
+    let device = &run.device.device;
+    let slots = (0..FRAMES_IN_FLIGHT).map(|_| if looped { ReadbackSlot::for_rgba8(device, size, wake()) } else { ReadbackSlot::for_nv12(device, size, wake()) }).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
+    let (padded, format) = (Rgba8Layout::checked(size).map_err(|error| Stopped::failed(format!("{error:?}")))?, painter.target.format());
     let pixels = f64::from(size[0]) * f64::from(size[1]);
     let (mut h264_bits, mut webp_bits, mut gif_bits, mut pixel_frames) = (0.0, 0.0, 0.0, 0.0);
     let mut sink: Option<Box<dyn VideoSink>> = None;
@@ -88,44 +89,41 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
     let mut cursor = frame_plan.video_cursor(run.work).map_err(|error| Stopped::failed(error.to_string()))?;
     let wanted: u64 = samples.iter().map(|window| window.end - window.start).sum();
     let mut drawn = 0u64;
-    let mut at = 0u64;
     let fail = |error: std::io::Error| run.control.stopped(error.to_string());
     let encoder = |error: std::io::Error| run.control.faulted(Fault::Encoder, error.to_string());
-    while let Some(frame) = cursor.next_if_active(&run.control.stop).map_err(|error| Stopped::failed(error.to_string()))? {
-        let index = at;
-        at += 1;
-        let Some(window) = samples.iter().find(|window| window.contains(&index)) else { continue };
-        painter.settle(&frame, &probing, watch)?;
+    let mut take = |frame: &pipeline::Drawn, slot: &mut ReadbackSlot, watch: &mut dyn Watch| -> Result<(), Stopped> {
+        let Some(window) = samples.iter().find(|window| window.contains(&frame.index)) else { return Ok(()) };
         if looped {
-            let pixels = rgba(&mut painter, run.device, frame.key, run.control, watch)?;
+            let pixels = pipeline::read(slot, device, run.control, frame.key, |bytes| {
+                let mut rgba = Vec::new();
+                unpack_rgba8(bytes, padded, format, &mut rgba).map_err(|error| Stopped::failed(format!("{error:?}")))?;
+                Ok(Arc::new(rgba))
+            })?;
             let (webp, gif) = match &mut loop_sample {
                 Some(writers) => writers,
                 None => {
                     let quality = export_plan::quality(config.quality);
                     let webp = Encoding::Webp { quality: video_export::webp_loop::quality(quality), frame_bytes: None };
                     let gif = Encoding::Gif { colours: size_plan::palette(quality) };
-                    let open = |encoding| Encoder::new(std::io::sink(), size, fps, encoding).map_err(fail);
+                    let lanes = admission::loop_lanes(&ask(&recipe), webp.lane_bytes(size) + gif.lane_bytes(size));
+                    let open = |encoding| Encoder::new(std::io::sink(), size, fps, encoding, lanes).map_err(fail);
                     loop_sample.insert((open(webp)?, open(gif)?))
                 }
             };
-            webp.push_rgba(&pixels, &run.control.stop).map_err(fail)?;
-            gif.push_rgba(&pixels, &run.control.stop).map_err(fail)?;
+            webp.push_rgba(Arc::clone(&pixels), &run.control.stop).map_err(fail)?;
+            gif.push_rgba(pixels, &run.control.stop).map_err(fail)?;
         } else {
-            painter.draw(run.device, frame.key, None).map_err(Stopped::failed)?;
-            let texture = painter.target.texture().clone();
-            converter.submit_readback(&run.device.device, &run.device.queue, &texture, &mut slot, frame.key).map_err(|error| Stopped::failed(format!("{error:?}")))?;
-            poll(&mut slot, &run.device.device, run.control, |slot, device| slot.poll_bytes_into(device, PollMode::Finite(POLL), &mut planes).map_err(|error| format!("{error:?}")))?;
-            if sink.is_none() {
-                let selected = selection.as_ref().ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
-                sink = Some(video_export::open_selected(&request, selected, &sample_path, &run.control.encoder).map_err(encoder)?);
-            }
-            if let Some(sink) = sink.as_mut() {
-                sink.push_video_nv12(&nv12_frame(&planes, converter.layout())).map_err(encoder)?;
-            }
+            pipeline::read(slot, device, run.control, frame.key, |planes| {
+                if sink.is_none() {
+                    let selected = selection.as_ref().ok_or_else(|| Stopped::failed(PROBE_EMPTY))?;
+                    sink = Some(video_export::open_selected(&request, selected, &sample_path, &run.control.encoder).map_err(encoder)?);
+                }
+                sink.as_mut().map_or(Ok(()), |sink| sink.push_video_nv12(&nv12_frame(planes, converter.layout()))).map_err(encoder)
+            })?;
         }
         drawn += 1;
-        watch.progress(Progress { frame: u32::try_from(drawn).unwrap_or(u32::MAX), frames: u32::try_from(wanted).unwrap_or(u32::MAX), hour: super::hour_of(&frame), phase: Phase::Preparing });
-        if index + 1 == window.end {
+        watch.progress(Progress { frame: u32::try_from(drawn).unwrap_or(u32::MAX), frames: u32::try_from(wanted).unwrap_or(u32::MAX), hour: frame.hour, phase: Phase::Preparing });
+        if frame.index + 1 == window.end {
             let frames = (window.end - window.start) as f64;
             pixel_frames += pixels * frames;
             if let Some(open) = sink.take() {
@@ -138,7 +136,10 @@ pub(super) fn need(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Need, Stopped
                 gif_bits += gif.finish(&run.control.stop).map_err(fail)? as f64 * 8.0;
             }
         }
-    }
+        Ok(())
+    };
+    let submit = |painter: &mut Painter, key, slot: &mut ReadbackSlot| if looped { painter.draw(run.device, key, Some(slot)) } else { draw_nv12(painter, run.device, &converter, key, slot) };
+    pipeline::overlapped(&probing, &mut painter, &mut cursor, (slots, &|index| samples.iter().any(|window| window.contains(&index))), watch, submit, &mut take)?;
     run.control.check()?;
     if pixel_frames <= 0.0 {
         return Err(Stopped::failed(PROBE_EMPTY));

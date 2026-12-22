@@ -14,6 +14,7 @@ pub(crate) const SCENE_RENDERER_4K_BYTES: u64 = 34_825_248;
 pub const RGBA8_4K_TIGHT_BYTES: u64 = 33_177_600;
 pub const NV12_4K_TIGHT_BYTES: u64 = 12_441_600;
 pub const STILL_4K_BASE_GPU_BYTES: u64 = 66_355_200;
+pub const FRAMES_IN_FLIGHT: u64 = 3;
 
 pub use video_export::{FrameKey, FrameKeyKind, Work};
 
@@ -1274,7 +1275,9 @@ pub(crate) fn at_size(bytes_4k: u64, size: [u32; 2]) -> u64 {
 }
 
 pub fn estimate_export(size: [u32; 2], media: ExportMedia, scene_renderers: u64, map_bytes: u64) -> AdmissionEstimate {
-    let (base_gpu, frames) = estimate_export_base_bytes(size, media.output()).map_or((u64::MAX, 0), |base| (base.total_gpu_bytes, base.host_shot_bytes.saturating_mul(2)));
+    let more = if media == ExportMedia::Picture { 0 } else { FRAMES_IN_FLIGHT - 1 };
+    let (base_gpu, frames) = estimate_export_base_bytes(size, media.output())
+        .map_or((u64::MAX, 0), |base| (base.total_gpu_bytes.saturating_add(base.readback_gpu_bytes.saturating_mul(more)), base.host_shot_bytes.saturating_mul(2)));
     let renderers = scene_renderers.saturating_mul(at_size(SCENE_RENDERER_4K_BYTES, size));
     AdmissionEstimate {
         phases: vec![PhaseEstimate {
