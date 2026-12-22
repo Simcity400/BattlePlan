@@ -1,5 +1,5 @@
 use viewer_scene_base::post::PostAssets;
-use content_reader_image::{IndexedImage, SharedRgba8Image as Rgba8Image, dds};
+use content_reader_image::IndexedImage;
 use std::sync::Arc;
 use viewer_gpu::camera::MapSize;
 
@@ -42,25 +42,25 @@ pub struct TerrainReader {
     pub decode: content_reader_image::native::Decode,
 }
 
-pub struct TerrainSources {
-    pub atlas: dds::Texture,
-    pub atlas_normal: dds::Texture,
-    pub colormap: dds::Texture,
-    pub city_lights: dds::Texture,
-    pub snow: dds::Texture,
-    pub mud_diffuse: dds::Texture,
-    pub mud_normal: dds::Texture,
-    pub colormap_water: dds::Texture,
-    pub underwater: dds::Texture,
-    pub lean1: dds::Texture,
-    pub lean2: dds::Texture,
-    pub water_specular: dds::Texture,
-    pub naval_dominance: dds::Texture,
-    pub reflection: dds::Texture,
-    pub ice_diffuse: dds::Texture,
-    pub ice_noise: dds::Texture,
-    pub fow_noise: dds::Texture,
-    pub world_normal: Rgba8Image,
+pub struct TerrainParts<T> {
+    pub atlas: T,
+    pub atlas_normal: T,
+    pub colormap: T,
+    pub city_lights: T,
+    pub snow: T,
+    pub mud_diffuse: T,
+    pub mud_normal: T,
+    pub colormap_water: T,
+    pub underwater: T,
+    pub lean1: T,
+    pub lean2: T,
+    pub water_specular: T,
+    pub naval_dominance: T,
+    pub reflection: T,
+    pub ice_diffuse: T,
+    pub ice_noise: T,
+    pub fow_noise: T,
+    pub height_normal: T,
     pub terrain_indices: content_reader_image::Bytes,
     pub atlas_of_palette: [u8; 256],
     pub padded_heights: Option<([u32; 2], Vec<u8>)>,

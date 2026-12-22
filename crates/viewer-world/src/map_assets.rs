@@ -2,7 +2,7 @@ use content_reader_layers::ResolvedLayers;
 use content_reader_key_names::terrain::{DefaultMap, TerrainDefinitions};
 use content_reader_image::native::Decode;
 use std::{io, sync::Arc};
-use crate::scene_content::{LoadMasks, MapAssets, SceneSources, TerrainReader, TerrainSources};
+use crate::scene_content::{LoadMasks, MapAssets, SceneSources, TerrainParts, TerrainReader};
 use content_reader_image::IndexedImage;
 use viewer_runtime::errors::invalid;
 use viewer_gpu::{
@@ -309,18 +309,29 @@ impl TerrainReader {
         })
     }
 
-    pub fn read(&self, heightmap: &IndexedImage) -> io::Result<(TerrainSources, Vec<String>)> {
+    pub fn read(&self, heightmap: &IndexedImage) -> io::Result<(TerrainParts<()>, Vec<String>)> {
+        self.read_into(heightmap, |_, _, _| Ok(()), |_| Ok(()))
+    }
+
+    pub fn read_into<T: Send>(
+        &self,
+        heightmap: &IndexedImage,
+        upload: impl Fn(&str, &content_reader_image::dds::Texture, ColorSpace) -> io::Result<T> + Sync,
+        upload_normals: impl FnOnce(&content_reader_image::SharedRgba8Image) -> io::Result<T> + Send,
+    ) -> io::Result<(TerrainParts<T>, Vec<String>)> {
         let mut warnings = Vec::new();
-        let sources = read_terrain_sources(self, heightmap, &mut warnings)?;
-        Ok((sources, warnings))
+        let parts = read_terrain_parts(self, heightmap, upload, upload_normals, &mut warnings)?;
+        Ok((parts, warnings))
     }
 }
 
-fn read_terrain_sources(
+fn read_terrain_parts<T: Send>(
     reader: &TerrainReader,
     heightmap: &IndexedImage,
+    upload: impl Fn(&str, &content_reader_image::dds::Texture, ColorSpace) -> io::Result<T> + Sync,
+    upload_normals: impl FnOnce(&content_reader_image::SharedRgba8Image) -> io::Result<T> + Send,
     warnings: &mut Vec<String>,
-) -> io::Result<TerrainSources> {
+) -> io::Result<TerrainParts<T>> {
     let TerrainReader { layers, quality, decode, .. } = reader;
     let (quality, decode) = (*quality, *decode);
     let load_tex = |name: &str, space: ColorSpace| -> io::Result<(MapTexture, Vec<String>)> {
@@ -342,26 +353,26 @@ fn read_terrain_sources(
         })?;
         Ok((loaded, local_warnings))
     };
-    let specs: [(String, ColorSpace); 17] = [
-        ("reflection.dds".into(), ColorSpace::Srgb),
-        (format!("atlas{quality}.dds"), ColorSpace::Srgb),
-        (format!("atlas_normal{quality}.dds"), ColorSpace::Linear),
-        ("colormap_rgb_cityemissivemask_a.dds".into(), ColorSpace::Srgb),
-        (format!("citylights_rgb_snowmask_a_{quality}.dds"), ColorSpace::Srgb),
-        ("snow_normal_rgb_diffuse_a.dds".into(), ColorSpace::Linear),
-        (format!("mud_diffuse_rgb_gloss_a_{quality}.dds"), ColorSpace::Srgb),
-        (format!("mud_normal_rgb_spec_a_{quality}.dds"), ColorSpace::Linear),
-        (format!("colormap_water_{quality}.dds"), ColorSpace::Srgb),
-        (format!("underwater_terrain_{quality}.dds"), ColorSpace::Srgb),
-        ("lean1.dds".into(), ColorSpace::Linear),
-        ("lean2.dds".into(), ColorSpace::Linear),
-        ("fow_rgb_waterspec_a.dds".into(), ColorSpace::Linear),
-        ("naval_dominance_fx.dds".into(), ColorSpace::Srgb),
-        ("ice_diffuse.dds".into(), ColorSpace::Linear),
-        (format!("ice_noise_{quality}.dds"), ColorSpace::Linear),
-        (format!("fow_noise_{quality}.dds"), ColorSpace::Linear),
+    let specs: [(&str, String, ColorSpace); 17] = [
+        ("ReflectionCubeMap", "reflection.dds".into(), ColorSpace::Srgb),
+        ("atlas0", format!("atlas{quality}.dds"), ColorSpace::Srgb),
+        ("atlas_normal0", format!("atlas_normal{quality}.dds"), ColorSpace::Linear),
+        ("TerrainColorTint", "colormap_rgb_cityemissivemask_a.dds".into(), ColorSpace::Srgb),
+        ("CityLightsAndSnowNoise", format!("citylights_rgb_snowmask_a_{quality}.dds"), ColorSpace::Srgb),
+        ("SnowTexture", "snow_normal_rgb_diffuse_a.dds".into(), ColorSpace::Linear),
+        ("MudDiffuseGloss", format!("mud_diffuse_rgb_gloss_a_{quality}.dds"), ColorSpace::Srgb),
+        ("MudNormalSpec", format!("mud_normal_rgb_spec_a_{quality}.dds"), ColorSpace::Linear),
+        ("colormap_water", format!("colormap_water_{quality}.dds"), ColorSpace::Srgb),
+        ("underwater_terrain", format!("underwater_terrain_{quality}.dds"), ColorSpace::Srgb),
+        ("LeanTexture1", "lean1.dds".into(), ColorSpace::Linear),
+        ("LeanTexture2", "lean2.dds".into(), ColorSpace::Linear),
+        ("SpecularMap", "fow_rgb_waterspec_a.dds".into(), ColorSpace::Linear),
+        ("naval dominance colors", "naval_dominance_fx.dds".into(), ColorSpace::Srgb),
+        ("IceDiffuse", "ice_diffuse.dds".into(), ColorSpace::Linear),
+        ("IceNoise", format!("ice_noise_{quality}.dds"), ColorSpace::Linear),
+        ("FOWNoise", format!("fow_noise_{quality}.dds"), ColorSpace::Linear),
     ];
-    let (padded_heights, world_normal, terrain_indices, loaded_tex) = std::thread::scope(|scope| -> io::Result<_> {
+    let (padded_heights, height_normal, terrain_indices, loaded_tex) = std::thread::scope(|scope| -> io::Result<_> {
         let h_heights = content_reader_layers::parallel::spawn(scope, || -> io::Result<_> {
             if reader.heightmap_is_default && !decode.force_pow2_textures {
                 Ok(None)
@@ -370,7 +381,7 @@ fn read_terrain_sources(
                 Ok(sampled_heights(&load_image_transient("map/heightmap.bmp", &read, decode)?, heightmap))
             }
         });
-        let h_normal = content_reader_layers::parallel::spawn(scope, || world_normal(layers, decode));
+        let h_normal = content_reader_layers::parallel::spawn(scope, || upload_normals(&world_normal(layers, decode)?));
         let h_ids = content_reader_layers::parallel::spawn(scope, || -> io::Result<_> {
             if let Some(indices) = &reader.terrain_indices {
                 return Ok(indices.clone());
@@ -382,8 +393,9 @@ fn read_terrain_sources(
             expect_size(&reader.terrain, terrain.width, terrain.height, [heightmap.width, heightmap.height])?;
             Ok(terrain.indices)
         });
-        let loaded_tex = content_reader_layers::parallel::map(&specs, |(name, space)| {
-            load_tex(name, *space)
+        let loaded_tex = content_reader_layers::parallel::map(&specs, |(label, name, space)| -> io::Result<_> {
+            let (loaded, warnings) = load_tex(name, *space)?;
+            Ok((upload(label, &loaded.texture, *space)?, !loaded.unbound && loaded.texture.faces == 1, warnings))
         });
         Ok((
             content_reader_layers::parallel::join(h_heights)?,
@@ -394,32 +406,31 @@ fn read_terrain_sources(
     })?;
     let mut iter = loaded_tex.into_iter();
     let mut tex_warnings = Vec::new();
-    let mut next_tex = || -> io::Result<MapTexture> {
-        let (tex, w) = iter.next().expect("17 terrain textures")?;
+    let mut next_tex = || -> io::Result<(T, bool)> {
+        let (tex, flat, w) = iter.next().expect("17 terrain textures")?;
         tex_warnings.extend(w);
-        Ok(tex)
+        Ok((tex, flat))
     };
-    let reflection = next_tex()?;
-    let reflection_2d = !reflection.unbound && reflection.texture.faces == 1;
-    let sources = TerrainSources {
-        reflection: reflection.texture,
-        atlas: next_tex()?.texture,
-        atlas_normal: next_tex()?.texture,
-        colormap: next_tex()?.texture,
-        city_lights: next_tex()?.texture,
-        snow: next_tex()?.texture,
-        mud_diffuse: next_tex()?.texture,
-        mud_normal: next_tex()?.texture,
-        colormap_water: next_tex()?.texture,
-        underwater: next_tex()?.texture,
-        lean1: next_tex()?.texture,
-        lean2: next_tex()?.texture,
-        water_specular: next_tex()?.texture,
-        naval_dominance: next_tex()?.texture,
-        ice_diffuse: next_tex()?.texture,
-        ice_noise: next_tex()?.texture,
-        fow_noise: next_tex()?.texture,
-        world_normal,
+    let (reflection, reflection_2d) = next_tex()?;
+    let parts = TerrainParts {
+        reflection,
+        atlas: next_tex()?.0,
+        atlas_normal: next_tex()?.0,
+        colormap: next_tex()?.0,
+        city_lights: next_tex()?.0,
+        snow: next_tex()?.0,
+        mud_diffuse: next_tex()?.0,
+        mud_normal: next_tex()?.0,
+        colormap_water: next_tex()?.0,
+        underwater: next_tex()?.0,
+        lean1: next_tex()?.0,
+        lean2: next_tex()?.0,
+        water_specular: next_tex()?.0,
+        naval_dominance: next_tex()?.0,
+        ice_diffuse: next_tex()?.0,
+        ice_noise: next_tex()?.0,
+        fow_noise: next_tex()?.0,
+        height_normal,
         terrain_indices,
         atlas_of_palette: reader.atlas_of_palette,
         padded_heights,
@@ -428,7 +439,7 @@ fn read_terrain_sources(
         warnings.push("1 2D reflection texture (map/terrain/reflection.dds): cube samples reproduce the native hardware GPU's zero result; native D3D11 software-driver results are device-dependent.".into());
     }
     warnings.extend(tex_warnings);
-    Ok(sources)
+    Ok(parts)
 }
 
 fn world_normal(

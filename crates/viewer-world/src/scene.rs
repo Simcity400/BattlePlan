@@ -1,6 +1,6 @@
 
 use shader_pipeline::gpu::stats::CountedPasses as _;
-use crate::scene_content::{MapAssets, TerrainSources};
+use crate::scene_content::{MapAssets, TerrainReader};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -62,7 +62,7 @@ use viewer_terrain::water::WaterPass;
 use viewer_gpu::{
     camera::Camera,
     frame::{DayNight, FrameConstants},
-    textures::{Bound, ColorSpace, data_texture, upload},
+    textures::{Bound, data_texture, upload},
 };
 use viewer_map_text::name_pass::NamePass;
 use viewer_scene_base::post::PostPass;
@@ -449,37 +449,36 @@ impl SceneTextures {
         &self.warnings
     }
 
-    pub fn new(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        assets: &MapAssets,
-        sources: &TerrainSources,
-        icon_textures: impl FnOnce() -> io::Result<Arc<IconTextures>>,
-    ) -> io::Result<Arc<Self>> {
-        Self::new_with_warnings(device, queue, &assets.heightmap, sources, Vec::new(), icon_textures)
-    }
-
-    pub fn new_with_warnings(
+    fn read(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         heights: &content_reader_image::IndexedImage,
-        sources: &TerrainSources,
-        warnings: Vec<String>,
+        reader: &TerrainReader,
         icon_textures: impl FnOnce() -> io::Result<Arc<IconTextures>>,
     ) -> io::Result<Arc<Self>> {
+        const HANDED_OVER_AT_ONCE: u32 = 1 << 21;
         check_textures(device)?;
-        let uploaded = |label: &str, texture: &content_reader_image::dds::Texture, space: ColorSpace| {
-            upload(device, queue, label, texture, space).map(Arc::new)
-        };
-        let fow_noise = uploaded("FOWNoise", &sources.fow_noise, ColorSpace::Linear)?;
-        let water_specular = uploaded("SpecularMap", &sources.water_specular, ColorSpace::Linear)?;
-        let height_normal = Arc::new(viewer_gpu::textures::normal_map_texture(
-            device,
-            queue,
-            "HeightNormal (world_normal.bmp)",
-            [sources.world_normal.width, sources.world_normal.height],
-            &sources.world_normal.pixels,
-        )?);
+        let (sources, warnings) = reader.read_into(
+            heights,
+            |label, texture, space| {
+                let bound = upload(device, queue, label, texture, space).map(Arc::new)?;
+                if texture.width * texture.height >= HANDED_OVER_AT_ONCE {
+                    queue.submit([]);
+                }
+                Ok(bound)
+            },
+            |normals| {
+                let bound = viewer_gpu::textures::normal_map_texture(
+                    device,
+                    queue,
+                    "HeightNormal (world_normal.bmp)",
+                    [normals.width, normals.height],
+                    &normals.pixels,
+                )?;
+                queue.submit([]);
+                Ok(Arc::new(bound))
+            },
+        )?;
         let (height_size, height_texels) = match &sources.padded_heights {
             Some((size, texels)) => (*size, texels.as_slice()),
             None => ([heights.width, heights.height], &heights.indices[..]),
@@ -499,6 +498,7 @@ impl SceneTextures {
             &sources.terrain_indices,
             &sources.atlas_of_palette,
         )?);
+        queue.submit([]);
         let hatch_heights = sources
             .padded_heights
             .is_some()
@@ -515,22 +515,22 @@ impl SceneTextures {
             .transpose()?
             .map(Arc::new);
         Ok(Arc::new(Self {
-            atlas: uploaded("atlas0", &sources.atlas, ColorSpace::Srgb)?,
-            atlas_normal: uploaded("atlas_normal0", &sources.atlas_normal, ColorSpace::Linear)?,
-            colormap: uploaded("TerrainColorTint", &sources.colormap, ColorSpace::Srgb)?,
-            city_lights: uploaded("CityLightsAndSnowNoise", &sources.city_lights, ColorSpace::Srgb)?,
-            snow: uploaded("SnowTexture", &sources.snow, ColorSpace::Linear)?,
-            mud_diffuse: uploaded("MudDiffuseGloss", &sources.mud_diffuse, ColorSpace::Srgb)?,
-            mud_normal: uploaded("MudNormalSpec", &sources.mud_normal, ColorSpace::Linear)?,
-            colormap_water: uploaded("colormap_water", &sources.colormap_water, ColorSpace::Srgb)?,
-            underwater: uploaded("underwater_terrain", &sources.underwater, ColorSpace::Srgb)?,
-            lean1: uploaded("LeanTexture1", &sources.lean1, ColorSpace::Linear)?,
-            lean2: uploaded("LeanTexture2", &sources.lean2, ColorSpace::Linear)?,
-            water_specular,
-            naval_dominance: uploaded("naval dominance colors", &sources.naval_dominance, ColorSpace::Srgb)?,
-            reflection: uploaded("ReflectionCubeMap", &sources.reflection, ColorSpace::Srgb)?,
-            ice_diffuse: uploaded("IceDiffuse", &sources.ice_diffuse, ColorSpace::Linear)?,
-            ice_noise: uploaded("IceNoise", &sources.ice_noise, ColorSpace::Linear)?,
+            atlas: sources.atlas,
+            atlas_normal: sources.atlas_normal,
+            colormap: sources.colormap,
+            city_lights: sources.city_lights,
+            snow: sources.snow,
+            mud_diffuse: sources.mud_diffuse,
+            mud_normal: sources.mud_normal,
+            colormap_water: sources.colormap_water,
+            underwater: sources.underwater,
+            lean1: sources.lean1,
+            lean2: sources.lean2,
+            water_specular: sources.water_specular,
+            naval_dominance: sources.naval_dominance,
+            reflection: sources.reflection,
+            ice_diffuse: sources.ice_diffuse,
+            ice_noise: sources.ice_noise,
             terrain_null: Arc::new(data_texture(
                 device,
                 queue,
@@ -539,8 +539,8 @@ impl SceneTextures {
                 wgpu::TextureFormat::Rgba8Unorm,
                 &[0; 4],
             )?),
-            fow_noise,
-            height_normal,
+            fow_noise: sources.fow_noise,
+            height_normal: sources.height_normal,
             heightmap,
             terrain_ids,
             hatch_heights,
@@ -679,8 +679,7 @@ impl TextureCache {
             Arc::new(rebound)
         } else {
             viewer_runtime::load_record::count("scene textures read", 1, 0);
-            let (sources, warnings) = reader.read(heightmap)?;
-            let made = SceneTextures::new_with_warnings(device, queue, heightmap, &sources, warnings, icons)?;
+            let made = SceneTextures::read(device, queue, heightmap, &reader, icons)?;
             viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
             made
         };
