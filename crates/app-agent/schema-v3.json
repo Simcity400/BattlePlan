@@ -11283,7 +11283,7 @@
             "additionalProperties": {
               "type": "string"
             },
-            "description": "ID=on or ID=off: whether that campaign is recorded when it loads",
+            "description": "ID=on or off, whether that campaign is recorded when it loads, and continue or new-file, what its next load records into: ID=on,new-file",
             "type": "object"
           },
           "set": {
@@ -11318,6 +11318,11 @@
           "class": "usage",
           "code": "setting.value",
           "meaning": "the setting can't take that value"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the tray app didn't start or answer in time"
         },
         {
           "class": "unavailable",
@@ -11395,6 +11400,13 @@
                 "campaign": {
                   "type": "string"
                 },
+                "nextLoad": {
+                  "enum": [
+                    "continue",
+                    "newFile"
+                  ],
+                  "type": "string"
+                },
                 "record": {
                   "anyOf": [
                     {
@@ -11408,7 +11420,8 @@
               },
               "required": [
                 "campaign",
-                "record"
+                "record",
+                "nextLoad"
               ],
               "type": "object"
             },

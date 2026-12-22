@@ -1,5 +1,19 @@
 use super::*;
 
+fn offered(shell: &mut Shell, event: &AppEvent) {
+    if shell.agent_file.is_some()
+        && let Outcome::Refused(refusal) = shell.app.clone().step(event.clone())
+    {
+        refused(shell, refusal.0);
+    }
+}
+
+fn refused(shell: &mut Shell, why: String) {
+    if let Some(file) = &mut shell.agent_file {
+        file.refused = Some(app_agent::Failure::failed("ui.fileRefused", why));
+    }
+}
+
 pub(super) fn apply(shell: &mut Shell, done: Done) {
     let mut queue = VecDeque::new();
     if matches!(done, Done::Chosen { .. } | Done::PickedRecording { .. } | Done::Picked { .. } | Done::InvalidGame | Done::EncoderPicked(_) | Done::ExportPicked { .. })
@@ -150,10 +164,18 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             }
             shell.pump();
         }
-        Done::Chosen { job: Some(job) } => shell.act(AppEvent::Files(FilesEvent::Start(job))),
+        Done::Chosen { job: Some(job) } => {
+            let start = AppEvent::Files(FilesEvent::Start(job));
+            offered(shell, &start);
+            if let Some(file) = &mut shell.agent_file {
+                file.job = true;
+            }
+            shell.act(start);
+        }
         Done::Chosen { job: None } => {}
         Done::PickedRecording { path: Some(path), replace_failed } => {
             shell.chrome.dismiss_archive();
+            offered(shell, &AppEvent::Open(path.clone()));
             shell.act(AppEvent::Open(path));
             if let Some((role, old)) = replace_failed
                 && matches!(shell.app.campaigns().slot(role).map(|slot| slot.state()), Some(Campaign::Failed { path, .. }) if path == &old)
@@ -213,7 +235,10 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             shell.dashboard.arrived(generation, deliveries);
         }
         Done::Skipped { generation, requests, .. } => shell.dashboard.skipped(generation, &requests),
-        Done::InvalidGame => shell.post(About::Fact(app_state::app::FOLDER_REFUSED.into()), dashboard_core::config::MISSING_GAME.into(), Dismissal::ByUser),
+        Done::InvalidGame => {
+            refused(shell, dashboard_core::config::MISSING_GAME.into());
+            shell.post(About::Fact(app_state::app::FOLDER_REFUSED.into()), dashboard_core::config::MISSING_GAME.into(), Dismissal::ByUser);
+        }
         Done::Picked { folder, path: Some(path) } => {
             if folder == crate::settings_page::Folder::Game {
                 let refused = About::Fact(app_state::app::FOLDER_REFUSED.into());
@@ -221,8 +246,9 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                     queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(refused)));
                 }
             }
-            let next = folder.with(shell.app.settings().value(), Some(path));
-            shell.step(AppEvent::Settings(next), &mut queue);
+            let next = AppEvent::Settings(folder.with(shell.app.settings().value(), Some(path)));
+            offered(shell, &next);
+            shell.step(next, &mut queue);
         }
         Done::Picked { path: None, .. } => {}
         Done::LastResortFonts => {
@@ -379,7 +405,11 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 shell.redraw = true;
             }
         }
-        Done::ExportPicked { token, path } => queue.push_back(AppEvent::Export(ExportEvent::Picked { token, path })),
+        Done::ExportPicked { token, path } => {
+            let picked = AppEvent::Export(ExportEvent::Picked { token, path });
+            offered(shell, &picked);
+            queue.push_back(picked);
+        }
         Done::BattleBackdrop { id, key, result } => match result {
             Ok(shot) => shell.backdrop_drawn(id, key, &shot),
             Err(why) => crate::missing::met("Battle backdrop", &why, None),
@@ -452,7 +482,9 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
         Done::EncoderPicked(Some(path)) => {
             let mut next = shell.app.settings().value().clone();
             next.export_backend = app_state::settings::ExportBackend::Ffmpeg(Some(path));
-            shell.step(AppEvent::Settings(next), &mut queue);
+            let next = AppEvent::Settings(next);
+            offered(shell, &next);
+            shell.step(next, &mut queue);
         }
         Done::EncoderPicked(None) => {}
         Done::ExportSummarized { key, summary } => {

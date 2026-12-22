@@ -1412,7 +1412,10 @@ impl Machine for Export {
             }
             (Exporting::Configuring { job, picking, .. }, ExportEvent::Picked { path: Some(path), .. }) => {
                 *picking = None;
-                let Ok(path) = destination_for(&path, job.config.output) else { return Outcome::none() };
+                let path = match destination_for(&path, job.config.output) {
+                    Ok(path) => path,
+                    Err(why) => return Outcome::Refused(why),
+                };
                 job.destination = Some(path);
                 let job = job.clone();
                 self.start(job)

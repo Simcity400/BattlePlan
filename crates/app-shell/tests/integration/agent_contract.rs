@@ -534,8 +534,8 @@ fn recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing() {
     let replied = move |command: &str| {
         let mut said = said.clone();
         match command {
-            "record stop" => said["discarded"] = json!(false),
-            "record settings" => said["campaigns"] = json!([{ "campaign": "old", "record": false }]),
+            "record finish" => said["discarded"] = json!(false),
+            "record settings" => said["campaigns"] = json!([{ "campaign": "old", "record": false, "nextLoad": "newFile" }]),
             _ => {}
         }
         said
@@ -558,7 +558,7 @@ fn recorder_commands_report_what_the_tray_app_says_or_that_it_says_nothing() {
     assert_eq!(started["recording"]["state"], "recording", "one command, no question: {started}");
     let saved = ok(&root, &["record", "stop", "--waiting", "old"]);
     assert_eq!(saved["waiting"][0]["session"], "s0");
-    let settings = ok(&root, &["record", "settings", "--set", "autoSave=on", "--campaign", "old=off"]);
+    let settings = ok(&root, &["record", "settings", "--set", "autoSave=on", "--campaign", "old=off,new-file"]);
     assert_eq!(settings["campaigns"][0]["record"], false);
     refused(&root, &["record", "status"], "recorder.unreachable");
     stand_in.join().unwrap();

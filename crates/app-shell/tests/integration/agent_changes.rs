@@ -116,6 +116,13 @@ fn a_widget_compares_another_campaign_and_goes_back_to_the_one_shown() {
     assert_eq!(app.run(&["app", "widget", "1"])["campaign"], Value::Null);
     let beside = app.run(&["app", "widget", "1", "--campaign", second.to_str().unwrap()]);
     assert_eq!(beside["campaign"].as_str().map(Path::new), Some(second.as_path()), "{beside}");
+    let near = root.command().current_dir(&root.path).args(["app", "widget", "2", "--campaign", "second.battleplan", "--session", "default"]).output().unwrap();
+    let near: Value = serde_json::from_slice(&near.stdout).unwrap();
+    assert_eq!(near["result"]["campaign"].as_str().map(Path::new), Some(second.as_path()), "a relative path is the caller's, not the session's: {near}");
+    let torn = root.path.join("torn.battleplan");
+    std::fs::write(&torn, "torn").unwrap();
+    app.refuse(&["app", "widget", "economy/1", "--campaign", torn.to_str().unwrap()], "recording.unreadable");
+    assert_eq!(app.run(&["app", "state", "--fields", "page"])["page"]["id"], "overview", "a refused comparison turns no page");
     assert_eq!(app.run(&["app", "state", "--fields", "recording"])["recording"]["path"].as_str().map(Path::new), Some(first.as_path()), "the page still shows the first");
     assert_eq!(app.run(&["app", "widget", "1", "--campaign", "shown"])["campaign"], Value::Null);
     app.refuse(&["app", "widget", "1", "--campaign", root.path.join("none.battleplan").to_str().unwrap()], "recording.notFound");
@@ -140,11 +147,14 @@ fn a_recording_is_renamed_and_its_flag_is_set() {
     {
         use std::os::windows::fs::OpenOptionsExt;
         let held = std::fs::File::options().read(true).share_mode(1).open(&numbered).unwrap();
-        app.refuse(&["recording", "edit", numbered.to_str().unwrap(), "--name", "Held"], "recording.notChanged");
+        app.refuse(&["recording", "edit", numbered.to_str().unwrap(), "--name", "Held", "--flag", "zzb"], "recording.notChanged");
         drop(held);
         assert!(numbered.is_file());
     }
-    app.refuse(&["recording", "edit", numbered.to_str().unwrap()], "args.missing");
+    assert_eq!(app.run(&["recording", "edit", numbered.to_str().unwrap(), "--name", "Last"])["flag"], "ZZA", "a rename that failed left the flag alone");
+    let last = root.path.join("Last.battleplan");
+    assert_eq!(app.run(&["recording", "edit", last.to_str().unwrap(), "--flag", "none"])["flag"], Value::Null);
+    app.refuse(&["recording", "edit", last.to_str().unwrap()], "args.missing");
 }
 
 #[test]
@@ -157,8 +167,11 @@ fn a_file_window_never_opens_and_takes_the_file_it_is_given() {
     assert!(needed["hint"].as_str().unwrap().contains("--file"), "{needed}");
     let bad = root.path.join("bad.json");
     std::fs::write(&bad, "{}").unwrap();
-    app.run(&["app", "click", "Import A Theme…"]);
     app.refuse(&["app", "click", "Choose A File…", "--file", bad.to_str().unwrap()], "ui.fileRefused");
+    app.run(&["app", "show", "settings:folders"]);
+    let game = app.run(&["app", "ui", "--limit", "0", "--match", "Choose…"])["nodes"][0]["ref"].as_str().unwrap().to_owned();
+    app.refuse(&["app", "click", &format!("ref:{game}"), "--file", root.path.to_str().unwrap()], "ui.fileRefused");
+    app.run(&["app", "show", "settings:appearance"]);
     let recording = root.recording();
     let (_, unused) = cli(&root, &["app", "click", "Appearance", "--file", recording.to_str().unwrap(), "--session", "default"]);
     assert_eq!(unused["warnings"][0]["code"], "ui.fileUnused", "{unused}");
@@ -176,7 +189,7 @@ fn the_map_is_framed_read_and_moved_by_hand() {
         ["x", "z", "height"].map(|side| camera[side].as_f64().unwrap_or_default())
     };
     let away = || session.ok(&["app", "map", "--move", "60,60,30"]);
-    for frame in ["province:1", "territory:ZZA", "front:ZZA", "unit:1", "province:1"] {
+    for frame in ["province:1", "province:4", "territory:ZZA", "front:ZZA", "unit:1", "province:1"] {
         away();
         let before = camera();
         assert_eq!(session.ok(&["app", "map", "--frame", frame])["framed"], frame);
@@ -187,14 +200,18 @@ fn the_map_is_framed_read_and_moved_by_hand() {
         assert_eq!(session.cli(&["app", "map", "--frame", frame]).1["error"]["code"], code, "{frame}");
         assert_eq!(camera(), before, "{frame} is refused, so the camera stays");
     }
+    let mode = || session.ok(&["app", "map", "--report"])["report"]["mode"].clone();
+    let before = mode();
+    assert_eq!(session.cli(&["app", "map", "--mode", "terrain", "--frame", "unit:999999"]).1["error"]["code"], "map.frameMissing");
+    assert_eq!(mode(), before, "a frame that is refused leaves the mode alone too");
     session.ok(&["app", "map", "--move", "16,16,60"]);
     let card = session.ok(&["app", "hover", "map:16,16"]);
     assert!(card["tooltip"]["title"].as_str().is_some_and(|title| !title.is_empty()), "the map's own card is read: {card}");
     session.ok(&["app", "map", "--move", "32,32,60"]);
     session.ok(&["app", "click", "map:32,32", "--hold", "ctrl"]);
     let [before, ..] = camera();
-    session.ok(&["app", "settings", "--set", "keys.map.pan-right=L"]);
-    session.ok(&["app", "key", "L", "--seconds", "0.5"]);
+    session.ok(&["app", "settings", "--set", "keys.map.pan-right=Shift+L"]);
+    session.ok(&["app", "key", "shift+L", "--seconds", "0.5"]);
     let [after, ..] = camera();
     assert!(after > before + 0.5, "holding a key keeps the map moving: {before} to {after}");
     session.ok(&["app", "map", "--move", "32,32,60"]);
@@ -208,6 +225,9 @@ fn the_map_is_framed_read_and_moved_by_hand() {
     for wrong in [&["--layout", "corner"][..], &["--slot", "overview/1"], &["--layout", "two-beside", "--slot", "overview/1"]] {
         assert_eq!(render(wrong)["error"]["code"], "options.invalid", "{wrong:?}");
     }
+    assert_eq!(render(&["--layout", "corner", "--slot", "overview/9999"])["error"]["code"], "target.invalid");
+    let page = [&["render", recording.to_str().unwrap(), "--target", "page:overview", "--preset", "1:1", "--slot", "overview/1", "--slot", "overview/9999", "--hour", "0", "--out", picture.to_str().unwrap()][..]].concat();
+    assert_eq!(session.cli(&page).1["error"]["code"], "target.invalid", "a widget asked for is never left out quietly");
     let made = render(&["--layout", "corner", "--corner", "bottom-left", "--slot", "overview/1"]);
     assert_eq!(made["ok"], true, "{made}");
     assert!(picture.is_file());

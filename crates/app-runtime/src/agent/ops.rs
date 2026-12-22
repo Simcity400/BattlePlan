@@ -417,6 +417,11 @@ impl Ground {
     }
 }
 
+enum Framing {
+    Province(u32),
+    Place(app_state::map::Place),
+}
+
 struct Settled {
     settled: bool,
     pictured: bool,
@@ -434,7 +439,6 @@ impl Operator<'_> {
         if self.cancel.load(Ordering::Acquire) {
             return Err(super::cancelled());
         }
-        self.frames.shell().agent_file.get_or_insert_default();
         self.frames.turn(dt, app, events).map_err(|why| Failure::failed("gpu.lost", why))?;
         if self.frames.view().agent_stop {
             return Err(super::window::stopped());
@@ -449,8 +453,7 @@ impl Operator<'_> {
         if held.is_none() {
             return act(self);
         }
-        self.turn(0.0, Vec::new(), vec![egui::Event::ModifiersChanged(held)])?;
-        let done = act(self);
+        let done = self.turn(0.0, Vec::new(), vec![egui::Event::ModifiersChanged(held)]).and_then(|()| act(self));
         self.let_go(egui::Event::ModifiersChanged(egui::Modifiers::NONE))?;
         done
     }
@@ -769,12 +772,22 @@ impl Operator<'_> {
         Ok(())
     }
 
-    fn file_given(&mut self) -> Result<(), Failure> {
-        let Some(file) = self.frames.shell().agent_file.replace(crate::shell::AgentFile::default()) else { return Ok(()) };
+    fn by_hand(&mut self, request: &Request, act: impl FnOnce(&mut Self) -> Result<(), Failure>) -> Result<(), Failure> {
+        let path = request.path("file");
+        let unwritable = path.as_deref().and_then(|path| super::unwritable(path, request.data.as_deref()));
+        let context = self.frames.view().chrome.context().clone();
+        let before = context.memory(Clone::clone);
+        self.frames.shell().agent_file = Some(crate::shell::AgentFile { path, unwritable, ..Default::default() });
+        let done = act(self).and_then(|()| self.turn(0.0, Vec::new(), Vec::new())).and_then(|()| self.file_used());
+        let headless = !self.frames.window();
+        let file = std::mem::replace(&mut self.frames.shell().agent_file, headless.then(Default::default)).unwrap_or_default();
+        done?;
         if let Some(refused) = file.refused {
             return Err(refused);
         }
         if file.asked && file.path.is_none() {
+            context.memory_mut(|memory| *memory = before);
+            self.run_for(0.2)?;
             return Err(Failure::usage("ui.needsFile", "That opens a file window, which an agent can't use.").hint("Give the file or folder with `app click TARGET --file PATH`."));
         }
         if let Some(path) = file.path.filter(|_| !file.asked) {
@@ -783,24 +796,59 @@ impl Operator<'_> {
         Ok(())
     }
 
-    fn file_taken(&mut self) -> Result<(), Failure> {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
+    fn file_used(&mut self) -> Result<(), Failure> {
+        use app_state::files::Files;
+        use app_state::session::Campaign;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
             let shell = self.frames.view();
-            let picking = shell.agent_file.as_ref().is_some_and(|file| file.asked && !file.taken);
-            if !picking && !matches!(shell.app.files().state(), app_state::files::Files::Busy { .. }) {
-                break;
+            let Some(file) = shell.agent_file.as_ref().filter(|file| file.asked) else { return Ok(()) };
+            let Some(path) = file.path.clone().filter(|_| file.refused.is_none()) else { return Ok(()) };
+            let slot = shell.app.campaigns().holding(&path).and_then(|role| shell.app.campaigns().slot(role));
+            let refused = shell.app.notices().about(&app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())).map(|notice| notice.text.clone());
+            let chosen = file.folder.is_none_or(|folder| folder.get(shell.app.settings().value()) == Some(&path));
+            let ended = match (shell.app.files().state(), slot.map(app_state::session::Slot::state)) {
+                _ if !file.taken => None,
+                (Files::Busy { .. }, _) if file.job => None,
+                (Files::Failed { why, .. }, _) if file.job => Some(Err(why.clone())),
+                (_, Some(Campaign::Opening { .. })) => None,
+                (_, Some(Campaign::Failed { why, .. })) => Some(Err(why.clone())),
+                _ if !chosen => refused.map(Err),
+                _ => Some(Ok(())),
+            };
+            match ended {
+                Some(Ok(())) => return Ok(()),
+                Some(Err(why)) => {
+                    if file.job {
+                        self.turn(0.0, vec![AppEvent::Files(app_state::files::FilesEvent::Dismiss)], Vec::new())?;
+                    }
+                    return Err(Failure::failed("ui.fileRefused", why));
+                }
+                None if Instant::now() >= deadline => return Err(Failure::timeout(format!("BattlePlan was still working with {} after a minute.", path.display()))),
+                None => {
+                    self.breathe();
+                    self.turn(0.0, Vec::new(), Vec::new())?;
+                }
             }
-            self.breathe();
-            self.turn(0.0, Vec::new(), Vec::new())?;
         }
-        self.turn(0.0, Vec::new(), Vec::new())?;
-        if let app_state::files::Files::Failed { why, .. } = self.frames.view().app.files().state() {
-            let refused = Failure::failed("ui.fileRefused", why.clone());
-            self.turn(0.0, vec![AppEvent::Files(app_state::files::FilesEvent::Dismiss)], Vec::new())?;
-            return Err(refused);
-        }
-        Ok(())
+    }
+
+    fn off_frame<T: Send + 'static>(&mut self, name: &str, job: impl FnOnce() -> Result<T, Failure> + Send + 'static) -> Result<T, Failure> {
+        let working = std::thread::Builder::new().name(format!("battleplan {name}")).stack_size(crate::window::FRAME_STACK).spawn(job).map_err(|error| Failure::internal(error.to_string()))?;
+        self.without_drawing(|this| {
+            while !working.is_finished() {
+                this.turn(0.0, Vec::new(), Vec::new())?;
+                this.breathe();
+            }
+            working.join().unwrap_or_else(|_| Err(Failure::internal(format!("The {name} stopped unexpectedly."))))
+        })
+    }
+
+    fn checked_to_open(&mut self, path: &PathBuf, asked: std::collections::BTreeMap<u64, u64>, branch: Option<i64>, hour: Option<i32>) -> Result<Option<u64>, Failure> {
+        let app = &self.frames.view().app;
+        let held = app.campaigns().holding(path).and_then(|role| app.campaigns().slot(role)?.joins().cloned());
+        let (ancestry, path) = (super::Ancestry { asked, held, notes: app.notes().value().clone() }, path.clone());
+        self.off_frame("open check", move || super::history_to_open(&path, ancestry, branch, hour))
     }
 
     fn steady(&mut self, request: &Request) -> Result<(), Failure> {
@@ -1094,56 +1142,41 @@ impl Operator<'_> {
         }
     }
 
-    fn frame_ground(&mut self, ground: Ground, text: &str) -> Result<(), Failure> {
+    fn resolved(&mut self, ground: Ground) -> Result<Framing, Failure> {
         let missing = |why: String| Failure::usage("map.frameMissing", why);
-        let provinces = match self.frames.view().map.follow_provinces() {
-            Some(Ok(provinces)) => provinces,
-            Some(Err(why)) => return Err(missing(why)),
+        let shell = self.frames.view();
+        let (follow, unit, tag) = match ground {
+            Ground::Province(id) if !shell.map.is_open() => return Err(Failure::usage("map.notOpen", format!("The map isn't open, so province {id} can't be framed."))),
+            Ground::Province(id) if shell.map.has_province(id) => return Ok(Framing::Province(id)),
+            Ground::Province(id) => return Err(missing(format!("The map has no province {id}."))),
+            Ground::Followed { follow, unit, tag } => (follow, unit, tag),
+        };
+        let provinces = match shell.map.follow_provinces() {
+            Some(provinces) => provinces.map_err(missing)?,
             None => return Err(Failure::usage("map.notOpen", self.map_closed().unwrap_or_else(|| "The map is still loading.".to_owned())).hint("`app wait --pictured` waits for it.")),
         };
-        if let Ground::Province(id) = ground {
-            if !provinces.bounds.contains_key(&id) {
-                return Err(missing(format!("The map has no province {id}.")));
-            }
-            self.frames.shell().map.focus(id);
-            return Ok(());
-        }
-        let Ground::Followed { follow, unit, tag } = ground else { return Err(Failure::internal(format!("{text} has no ground"))) };
-        let shell = self.frames.view();
         let (observer, slot) = shell.app.map_observer();
         let (country, country_slot) = match (tag, unit) {
             (_, Some(_)) => (None, None),
             (Some(tag), _) => (Some(tag), None),
             (None, None) => (observer.map(str::to_owned), slot),
         };
-        let camera = app_state::export::CameraSpec { follow, unit, country, country_slot, ..Default::default() };
-        if let Some(why) = (unit.is_none() && camera.country.is_none() && slot.is_none()).then_some("No country is chosen; name one, as in territory:GER.") {
-            return Err(missing(why.to_owned()));
+        if unit.is_none() && country.is_none() && country_slot.is_none() {
+            return Err(missing("No country is chosen; name one, as in territory:GER.".to_owned()));
         }
+        let camera = app_state::export::CameraSpec { follow, unit, country, country_slot, ..Default::default() };
         let (role, shown) = (shell.app.campaigns().shown_role(), shell.map.showing().and_then(|showing| showing.shown));
         let (Some(reader), Some((branch, hour, _))) = (role.and_then(|role| shell.readers.get(&role)).cloned(), shown) else {
             return Err(Failure::usage("map.notOpen", "The map isn't showing a recorded hour yet.").hint("`app wait --pictured` waits for it."));
         };
-        let reading = std::thread::Builder::new()
-            .name("battleplan framing".into())
-            .stack_size(crate::window::FRAME_STACK)
-            .spawn(move || crate::export::ground_of(&reader, branch, hour, &camera, &provinces))
-            .map_err(|error| Failure::internal(error.to_string()))?;
-        let (bounds, front) = self.without_drawing(|this| {
-            while !reading.is_finished() {
-                this.turn(0.0, Vec::new(), Vec::new())?;
-                this.breathe();
-            }
-            reading.join().map_err(|_| Failure::internal("The recording could not be read for the map."))?.map_err(missing)
-        })?;
+        let (bounds, front) = self.off_frame("framing", move || crate::export::ground_of(&reader, branch, hour, &camera, &provinces).map_err(missing))?;
         let shell = self.frames.view();
         let size = shell.central.size() * shell.pixels_per_point;
         let place = shell.map.fit_ground(bounds, [size.x as u32, size.y as u32], crate::export::FOLLOW_MARGIN).ok_or_else(|| Failure::usage("map.notOpen", "The map closed before it could be moved."))?;
-        self.frames.shell().map.place(place);
         if follow == app_state::export::FollowTarget::Front && !front {
             self.warnings.push(Warning::new("map.noFront", "That country has no front at this hour, so its territory is framed instead."));
         }
-        Ok(())
+        Ok(Framing::Place(place))
     }
 
     fn tooltip(&self) -> Value {
@@ -1185,24 +1218,7 @@ impl Operator<'_> {
                 let camera = request.str("camera").map(|text| triple(text, "--camera")).transpose()?.map(|[x, z, height]| app_state::map::Place { x, z, height });
                 let joins = super::joins(request)?;
                 let deadline = Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(60.0).max(1.0));
-                let branch = {
-                    let app = &self.frames.view().app;
-                    let held = app.campaigns().holding(&path).and_then(|role| app.campaigns().slot(role)?.joins().cloned());
-                    let ancestry = super::Ancestry { asked: joins.clone(), held, notes: app.notes().value().clone() };
-                    let (path, branch) = (path.clone(), request.int("branch"));
-                    let checking = std::thread::Builder::new()
-                        .name("battleplan open check".into())
-                        .stack_size(crate::window::FRAME_STACK)
-                        .spawn(move || super::history_to_open(&path, ancestry, branch, hour))
-                        .map_err(|error| Failure::internal(error.to_string()))?;
-                    self.without_drawing(|this| {
-                        while !checking.is_finished() {
-                            this.turn(0.0, Vec::new(), Vec::new())?;
-                            this.breathe();
-                        }
-                        checking.join().unwrap_or_else(|_| Err(Failure::internal("The recording could not be checked.")))
-                    })?
-                };
+                let branch = self.checked_to_open(&path, joins.clone(), request.int("branch"), hour)?;
                 self.frames.shell().guard_agent_open(path.clone(), super::refresh_guard(request, None));
                 let launch = app_state::app::Launch {
                     recording: path.clone(),
@@ -1311,6 +1327,11 @@ impl Operator<'_> {
                 if let Some((_, placed)) = self.page_and_number(text)? {
                     Self::option_changes(request, Some(&placed))?;
                 }
+                let beside = request.path("campaign").filter(|campaign| campaign.as_os_str() != "shown").map(data::recording_path).transpose()?;
+                if let Some(path) = &beside {
+                    self.checked_to_open(path, Default::default(), None, None)?;
+                    self.frames.shell().guard_agent_open(path.clone(), super::refresh_guard(request, None));
+                }
                 let (at, placement) = self.widget(text, allow_navigation)?;
                 let pages = self.frames.view().app.pages();
                 let page = pages.shown().clone();
@@ -1324,7 +1345,6 @@ impl Operator<'_> {
                 if let Some(zoom) = request.int("zoom") {
                     events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Zoom(u16::try_from(zoom.max(0)).unwrap_or(u16::MAX)))));
                 }
-                let beside = request.str("campaign").filter(|campaign| *campaign != "shown").map(|campaign| data::recording_path(campaign.into())).transpose()?;
                 if let Some(path) = &beside {
                     self.compare(placement, path, Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(60.0)))?;
                 } else if request.str("campaign").is_some() {
@@ -1376,6 +1396,7 @@ impl Operator<'_> {
                 if (moving || mode.is_some()) && !self.frames.view().map.is_open() && !self.frames.view().map.loading() {
                     return Err(Failure::usage("map.notOpen", "No recording's map is open.").hint("`app open FILE` first."));
                 }
+                let framing = frame.map(|(ground, text)| Ok::<_, Failure>((self.resolved(ground)?, text))).transpose()?;
                 if let Some(token) = mode {
                     self.choose_map_mode(request, token)?;
                     out.insert("mode".into(), json!(token));
@@ -1385,8 +1406,12 @@ impl Operator<'_> {
                     moved = Some(json!({ "x": x, "z": z, "height": height }));
                     self.frames.shell().map.place(app_state::map::Place { x, z, height });
                 }
-                if let Some((ground, text)) = frame {
-                    self.frame_ground(ground, text)?;
+                if let Some((framing, text)) = framing {
+                    let map = &mut self.frames.shell().map;
+                    match framing {
+                        Framing::Province(id) => drop(map.focus(id)),
+                        Framing::Place(place) => map.place(place),
+                    }
                     out.insert("framed".into(), json!(text));
                 }
                 if moving {
@@ -1438,17 +1463,11 @@ impl Operator<'_> {
                     self.warnings.push(Warning::new("ui.nothingThere", format!("No control is listed at {:.0},{:.0}, so this click may have reached nothing. `app ui` lists what takes a click.", at.x, at.y)));
                 }
                 let (button, held) = (button(request), held(request)?);
-                let file = request.path("file");
-                let unwritable = file.as_deref().and_then(|file| super::unwritable(file, request.data.as_deref()));
-                self.frames.shell().agent_file = Some(crate::shell::AgentFile { path: file, unwritable, ..Default::default() });
                 let mut events = vec![egui::Event::PointerMoved(at)];
                 for _ in 0..if request.flag("double") { 2 } else { 1 } {
                     events.extend([press(at, button, held, true), press(at, button, held, false)]);
                 }
-                self.holding(held, |this| this.turn(0.0, Vec::new(), events))?;
-                if self.frames.view().agent_file.as_ref().is_some_and(|file| file.asked && file.path.is_some()) {
-                    self.file_taken()?;
-                }
+                self.by_hand(request, |this| this.holding(held, |this| this.turn(0.0, Vec::new(), events)))?;
                 out.insert("target".into(), target.said);
             }
             "app key" => {
@@ -1458,12 +1477,19 @@ impl Operator<'_> {
                     events.extend(key_events(&combo)?);
                 }
                 let release = request.number("seconds").filter(|seconds| *seconds > 0.0).and_then(|seconds| Some((seconds, events.pop()?)));
-                self.turn(0.0, Vec::new(), events)?;
-                if let Some((seconds, release)) = release {
-                    let kept = self.run_for(seconds);
-                    self.let_go(release)?;
-                    kept?;
-                }
+                let held = match &release {
+                    Some((_, egui::Event::Key { modifiers, .. })) => *modifiers,
+                    _ => egui::Modifiers::NONE,
+                };
+                self.by_hand(request, |this| {
+                    this.holding(held, |this| {
+                        let pressed = this.turn(0.0, Vec::new(), events);
+                        let Some((seconds, release)) = release else { return pressed };
+                        let kept = pressed.and_then(|()| this.run_for(seconds));
+                        this.let_go(release)?;
+                        kept
+                    })
+                })?;
             }
             "app type" => {
                 self.hands_off()?;
@@ -1624,7 +1650,6 @@ impl App for Operator<'_> {
             "dev widgets-job" => super::widgets::job::run(self, request),
             _ => self.act(request),
         };
-        let result = result.and_then(|value| self.file_given().map(|()| value));
         if request.command.effect == app_agent::registry::Effect::DrivesApp {
             let fresh = self.frames.view().app.notices().shown().iter().filter(|notice| !noticed.contains(notice)).map(|notice| Warning::new("app.notice", notice.text.clone()));
             self.warnings.extend(fresh);

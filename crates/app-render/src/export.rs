@@ -2084,10 +2084,15 @@ fn run_export_with_profile(
     };
     let (recording, reader) = crate::io::open_watched_with(&args.recording, &args.joins, &opening, active)?;
     active()?;
-    if let Target::Page(page) | Target::Widget(page, _) = &args.target {
+    let named = match &args.target {
+        Target::Map => None,
+        Target::Page(page) => Some((page, None)),
+        Target::Widget(page, placement) => Some((page, Some(placement))),
+    };
+    for (page, placement) in named.into_iter().chain(args.slots.iter().map(|(page, placement, _)| (page, Some(placement)))) {
         let unknown = |why: String| Unfinished { fault: Fault::Target, why };
         let held = pages.placements_of(page).ok_or_else(|| unknown(format!("{NO_PAGE}: {}", page.0)))?;
-        if let Target::Widget(_, placement) = &args.target && !held.iter().any(|held| held.id == *placement) {
+        if let Some(placement) = placement && !held.iter().any(|held| held.id == *placement) {
             return Err(unknown(format!("{NO_PLACEMENT}: {}/{}", page.0, placement.0)));
         }
     }

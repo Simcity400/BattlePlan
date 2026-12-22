@@ -2776,6 +2776,10 @@ impl Viewer {
         furthest.into_iter().chain(pending).collect()
     }
 
+    pub(crate) fn has_province(&self, id: u32) -> bool {
+        self.document.as_ref().is_some_and(|document| document.province_geometry.centroid(id).is_some())
+    }
+
     pub(crate) fn card(&self) -> Option<(&str, bool)> {
         let text = self.card.as_deref()?;
         Some((text, self.combat.tooltip_whole() && !text.contains(viewer_counter_products::map::province_tooltips::READING)))

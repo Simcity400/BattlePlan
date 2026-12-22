@@ -187,7 +187,6 @@ pub fn answer(agents: &mut Agents, mut live: Live<'_>, call: Call) {
     let mut ctx = super::Ctx { progress: &progress, cancel: &call.cancel, local: Some(&mut operator), started: None };
     let reply = super::execute(&request, &mut ctx);
     agents.memory = operator.into_memory();
-    live.shell.agent_file = None;
     finish(&call, reply);
 }
 

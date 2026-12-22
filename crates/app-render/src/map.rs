@@ -252,6 +252,10 @@ impl MapView {
         self.held.as_ref()?.map.mode_shown()
     }
 
+    pub fn has_province(&self, id: u32) -> bool {
+        self.held.as_ref().is_some_and(|held| held.map.has_province(id))
+    }
+
     pub fn card(&self) -> Option<(Vec<String>, bool)> {
         self.held.as_ref()?.map.card()
     }

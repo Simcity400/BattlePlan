@@ -510,6 +510,8 @@ pub(crate) struct AgentFile {
     pub asked: bool,
     pub refused: Option<app_agent::Failure>,
     pub taken: bool,
+    pub job: bool,
+    pub folder: Option<crate::settings_page::Folder>,
 }
 
 enum Picker {
@@ -2935,6 +2937,10 @@ impl Shell {
     fn pick_folder(&mut self, folder: crate::settings_page::Folder) {
         let start = folder.get(self.app.settings().value()).cloned();
         let picker = self.picker(false);
+        if let Some(file) = &mut self.agent_file {
+            file.folder = Some(folder);
+            self.act(AppEvent::Notice(NoticeEvent::Dismiss(About::Fact(app_state::app::FOLDER_REFUSED.into()))));
+        }
         self.pool.run(move || {
             let game = folder == crate::settings_page::Folder::Game;
             let title = if game { dashboard_core::config::MISSING_GAME } else { folder.label() };

@@ -1506,10 +1506,17 @@ fn record(request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
         Err(failure) => return Reply::failed(failure),
     };
     let status = request.command.name == "record status";
+    let mut wire = request.wire();
+    if request.str("waiting").is_some() {
+        wire["command"] = json!("record finish");
+    }
     let asked = || {
-        bounded(&endpoint, request.wire(), reply_within(request).unwrap_or(WAIT), cancel).map(|reply| {
+        bounded(&endpoint, wire.clone(), reply_within(request).unwrap_or(WAIT), cancel).map(|reply| {
             let mut reply = from_wire(&reply, "recorder");
             reply.session = None;
+            if reply.result.as_ref().is_err_and(|failure| failure.code == "command.unknown") {
+                return Reply::failed(Failure::failed("recorder.refused", "The BattlePlan Recorder that is running is from an older build, which can't do this.").hint("Close it from the tray and start it again."));
+            }
             reply
         })
     };

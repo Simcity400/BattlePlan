@@ -227,9 +227,9 @@ impl Operator<'_> {
         &self.frames.view().app
     }
 
-    pub(super) fn carry_out(&mut self, events: Vec<AppEvent>) -> Result<(), Failure> {
+    fn tried(&self, events: &[AppEvent]) -> Result<State, Failure> {
         let mut trial = self.state_of().clone();
-        for event in &events {
+        for event in events {
             let why = match trial.step(event.clone()) {
                 Outcome::Refused(refusal) => refusal.0,
                 Outcome::Ignored(Ignored::NotNow) => "BattlePlan can't do that at the moment.".to_owned(),
@@ -237,6 +237,11 @@ impl Operator<'_> {
             };
             return Err(Failure::usage("app.refused", why));
         }
+        Ok(trial)
+    }
+
+    pub(super) fn carry_out(&mut self, events: Vec<AppEvent>) -> Result<(), Failure> {
+        self.tried(&events)?;
         for event in events {
             self.turn(0.0, vec![event], Vec::new())?;
         }
@@ -247,33 +252,19 @@ impl Operator<'_> {
         let asked = request.pairs("set");
         let current = self.state_of().settings().value().clone();
         let (next, maps) = changed(&current, &asked)?;
+        let folders = Settings { folders: next.folders.clone(), ..current.clone() };
         let mut events: Vec<AppEvent> = (next != current).then_some(AppEvent::Settings(next)).into_iter().collect();
         events.extend(maps.into_iter().map(AppEvent::MapChoice));
-        let meant = {
-            let mut trial = self.state_of().clone();
-            for event in &events {
-                trial.step(event.clone());
-            }
-            trial.settings().value().clone()
-        };
+        let meant: HashMap<String, String> = listed(self.tried(&events)?.settings().value()).into_iter().map(|setting| (setting.name, setting.value)).collect();
+        if folders != current {
+            let stale = AppEvent::Notice(app_state::notice::NoticeEvent::Dismiss(app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())));
+            self.turn(0.0, vec![stale], Vec::new())?;
+            self.carry_out(vec![AppEvent::Settings(folders)])?;
+            self.took(&asked, &meant, true)?;
+        }
         self.carry_out(events)?;
         let mut out = if asked.is_empty() { Map::new() } else { self.observed(request, Map::new())?.as_object().cloned().unwrap_or_default() };
-        let meant: HashMap<String, String> = listed(&meant).into_iter().map(|setting| (setting.name, setting.value)).collect();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let now = listed(self.state_of().settings().value());
-            let kept = asked.iter().find_map(|(name, text)| {
-                let setting = now.iter().find(|setting| setting.name == *name)?;
-                let wanted = if FOLDERS.contains(&name.as_str()) { text } else { meant.get(name)? };
-                (setting.value != *wanted).then(|| format!("BattlePlan kept {name} at {}.", setting.value))
-            });
-            let Some(why) = kept else { break };
-            if Instant::now() >= deadline {
-                return Err(Failure::usage("app.refused", why));
-            }
-            self.breathe();
-            self.turn(0.0, Vec::new(), Vec::new())?;
-        }
+        self.took(&asked, &meant, false)?;
         let now = self.state_of().settings().value();
         let needle = request.str("match").map(str::to_lowercase);
         let shown = listed(now).into_iter().filter(|setting| {
@@ -285,6 +276,25 @@ impl Operator<'_> {
         let pictured = self.pictured().0;
         out.entry("pictured").or_insert(json!(pictured));
         Ok(Value::Object(out))
+    }
+
+    fn took(&mut self, asked: &[(String, String)], meant: &HashMap<String, String>, folders: bool) -> Result<(), Failure> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let now = listed(self.state_of().settings().value());
+            let kept = asked.iter().filter(|(name, _)| !folders || FOLDERS.contains(&name.as_str())).find_map(|(name, text)| {
+                let setting = now.iter().find(|setting| setting.name == *name)?;
+                let wanted = if FOLDERS.contains(&name.as_str()) { text } else { meant.get(name)? };
+                (setting.value != *wanted).then(|| format!("BattlePlan kept {name} at {}.", setting.value))
+            });
+            let Some(kept) = kept else { return Ok(()) };
+            let refused = self.state_of().notices().about(&app_state::notice::About::Fact(app_state::app::FOLDER_REFUSED.into())).map(|notice| notice.text.clone());
+            if refused.is_some() || Instant::now() >= deadline {
+                return Err(Failure::usage("app.refused", refused.unwrap_or(kept)));
+            }
+            self.breathe();
+            self.turn(0.0, Vec::new(), Vec::new())?;
+        }
     }
 
     fn page_title(&self, id: &PageId) -> String {
@@ -411,11 +421,11 @@ impl Operator<'_> {
         let path = data::recording_path(request.path("recording").unwrap_or_default())?;
         let recording = app_details::native::campaign(&path).map_err(|error| data::open_failure(&path, &error.to_string(), data::Unopened::of_file(&path)))?;
         let (mut jobs, mut now) = (Vec::new(), path.clone());
+        if let Some(name) = request.str("name") {
+            jobs.push(Job::Rename { recording: recording.clone(), path, name: name.to_owned() });
+        }
         if let Some(tag) = request.str("flag") {
             jobs.push(Job::Flag { recording: recording.clone(), tag: (tag != "none").then(|| tag.to_uppercase()) });
-        }
-        if let Some(name) = request.str("name") {
-            jobs.push(Job::Rename { recording, path, name: name.to_owned() });
         }
         for job in jobs {
             self.carry_out(vec![AppEvent::Edits(EditsEvent::Do(job))])?;
@@ -438,6 +448,6 @@ impl Operator<'_> {
             self.warnings.extend(ended?.map(|why| Warning::new("recording.changedPartly", why)));
             now = self.state_of().edits().renamed().cloned().unwrap_or(now);
         }
-        Ok(json!({ "path": now, "name": now.file_stem().map(|stem| stem.to_string_lossy()), "flag": request.str("flag").map(str::to_uppercase) }))
+        Ok(json!({ "path": now, "name": now.file_stem().map(|stem| stem.to_string_lossy()), "flag": self.state_of().edits().flag(&recording) }))
     }
 }

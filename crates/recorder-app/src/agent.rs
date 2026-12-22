@@ -130,19 +130,25 @@ fn finish_waiting(host: &Host, wanted: &str, discard: bool, within: Duration) ->
     let before = host.recorder().snapshot().problem;
     if row["state"] != "saving" {
         crate::commands::act_on_waiting(host, session, campaign, discard).map_err(|fault| faulted(what, &fault))?;
+    } else if discard {
+        return Err(Failure::failed("recorder.refused", "It is already being saved, so it can't be discarded."));
     }
     let deadline = Instant::now() + within;
-    while waiting(host).iter().any(|held| held["session"] == row["session"] && held["campaign"] == row["campaign"]) {
+    loop {
+        let held = waiting(host).iter().any(|held| held["session"] == row["session"] && held["campaign"] == row["campaign"]);
         let snapshot = host.recorder().snapshot();
         if snapshot.problem != before && let Some(problem) = snapshot.problem.filter(Notice::failure) {
             return Err(Failure::failed("recorder.refused", format!("BattlePlan Recorder didn't {what}. {}{}", problem.title, problem.reason.map(|why| format!(": {why}")).unwrap_or_default())));
+        }
+        if !held {
+            break;
         }
         if Instant::now() >= deadline {
             return Err(Failure::timeout(format!("BattlePlan Recorder is still working on it after {} seconds.", within.as_secs())).hint("`record status` says when it has gone."));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    Ok(json!({ "recorder": "running", "discarded": discard && row["state"] != "saving", "waiting": waiting(host) }))
+    Ok(json!({ "recorder": "running", "discarded": discard, "waiting": waiting(host) }))
 }
 
 const SETTINGS: [&str; 7] = ["recordEveryCampaign", "autoSave", "showAfterSave", "startWithBattlePlan", "startWithWindows", "saveFolder", "gameUserFolder"];
@@ -156,9 +162,11 @@ fn switch(name: &str, value: &str) -> Result<bool, Failure> {
 }
 
 fn change_settings(host: &Host, args: &Value) -> Result<Reply, Failure> {
-    use crate::commands::{self, SettingsPatch};
+    use crate::commands::{self, CampaignPatch, SettingsPatch};
+    use replay_settings::recorder_settings::NextLoad;
     let pairs = |key: &str| args[key].as_object().into_iter().flatten().map(|(name, value)| (name.clone(), value.as_str().unwrap_or_default().to_owned())).collect::<Vec<_>>();
-    let (mut patch, mut folders, mut campaigns) = (SettingsPatch::default(), Vec::new(), Vec::new());
+    let (mut patch, mut folders) = (SettingsPatch::default(), Vec::new());
+    let refused = |fault: Fault| faulted("change its settings", &fault);
     for (name, value) in pairs("set") {
         let field = match name.as_str() {
             "recordEveryCampaign" => &mut patch.record_every_campaign,
@@ -167,6 +175,7 @@ fn change_settings(host: &Host, args: &Value) -> Result<Reply, Failure> {
             "startWithBattlePlan" => &mut patch.start_with_replay,
             "startWithWindows" => &mut patch.start_with_windows,
             "saveFolder" | "gameUserFolder" if !Path::new(&value).is_absolute() => return Err(Failure::usage("setting.value", format!("{name} is a full folder path, not {value:?}."))),
+            "gameUserFolder" if !Path::new(&value).is_dir() => return Err(Failure::usage("setting.value", format!("{value:?} isn't a folder that exists."))),
             "saveFolder" | "gameUserFolder" => {
                 folders.push((name == "gameUserFolder", PathBuf::from(value)));
                 continue;
@@ -176,23 +185,44 @@ fn change_settings(host: &Host, args: &Value) -> Result<Reply, Failure> {
         *field = Some(switch(&name, &value)?);
     }
     for (campaign, value) in pairs("campaign") {
-        campaigns.push((switch("A campaign's recording", &value)?, campaign));
+        commands::campaign_id(&campaign).map_err(|_| Failure::usage("setting.value", format!("{campaign:?} isn't a campaign id; `record status` and `record settings` list them.")))?;
+        let mut choice = CampaignPatch { campaign, record: None, next: None };
+        for word in value.split(',') {
+            match word.trim() {
+                "on" => choice.record = Some(true),
+                "off" => choice.record = Some(false),
+                "continue" => choice.next = Some(NextLoad::Continue),
+                "new-file" => choice.next = Some(NextLoad::NewFile),
+                other => return Err(Failure::usage("setting.value", format!("A campaign takes on or off, and continue or new-file, not {other:?}."))),
+            }
+        }
+        patch.campaigns.push(choice);
     }
-    let refused = |fault: Fault| faulted("change its settings", &fault);
+    let before = shared_folders().0;
     let mut warnings = Vec::new();
-    if patch != SettingsPatch::default() {
-        warnings.extend(commands::update_recorder_settings(host, patch).map_err(refused)?.warning);
-    }
-    for (user, folder) in folders {
-        let choose = if user { commands::choose_user_folder } else { commands::choose_recordings_folder };
-        warnings.extend(choose(host, &|_, _| Some(folder.clone())).map_err(refused)?.and_then(|view| view.warning));
-    }
-    for (record, campaign) in campaigns {
-        warnings.extend(commands::set_campaign_choice(host, &campaign, Some(record), None).map_err(refused)?.warning);
+    let mut change = || -> Result<(), Fault> {
+        for (user, folder) in &folders {
+            let choose = if *user { commands::choose_user_folder } else { commands::choose_recordings_folder };
+            warnings.extend(choose(host, &|_, _| Some(folder.clone()))?.and_then(|view| view.warning));
+        }
+        if patch != SettingsPatch::default() {
+            warnings.extend(commands::update_recorder_settings(host, patch.clone())?.warning);
+        }
+        Ok(())
+    };
+    if let Err(fault) = change() {
+        if !folders.is_empty() && let Ok(store) = replay_settings::shared_folders::Store::process() {
+            let _ = store.change(|shared| {
+                *shared = before;
+                Ok(())
+            });
+            host.recorder().settings_changed();
+        }
+        return Err(refused(fault));
     }
     crate::worker::settings_used(host);
     let chosen = RecorderSettings::load().map(|settings| settings.campaigns).unwrap_or_default();
-    let campaigns: Vec<Value> = chosen.iter().map(|(campaign, choice)| json!({ "campaign": campaign, "record": choice.record })).collect();
+    let campaigns: Vec<Value> = chosen.iter().map(|(campaign, choice)| json!({ "campaign": campaign, "record": choice.record, "nextLoad": choice.next })).collect();
     let reply = Reply::ok(json!({ "recorder": "running", "campaign": host.recorder().snapshot().campaign, "settings": settings(), "campaigns": campaigns }));
     Ok(warnings.into_iter().fold(reply, |reply, warning| reply.warn(app_agent::Warning::new("setting.unconfirmed", warning))))
 }
@@ -215,12 +245,10 @@ pub fn answer(host: &Host, request: &Value) -> Reply {
                 None => Reply::failed(Failure::timeout("Recording didn't begin in time; the game may not have a campaign loaded.").details(current_status())),
             }
         }
+        "record finish" => finish_waiting(host, request["args"]["waiting"].as_str().unwrap_or_default(), request["args"]["discard"].as_bool() == Some(true), seconds(60.0)).map_or_else(Reply::failed, Reply::ok),
         "record settings" => change_settings(host, &request["args"]).unwrap_or_else(Reply::failed),
         "record stop" => {
             let discard = request["args"]["discard"].as_bool() == Some(true);
-            if let Some(wanted) = request["args"]["waiting"].as_str() {
-                return finish_waiting(host, wanted, discard, seconds(60.0)).map_or_else(Reply::failed, Reply::ok);
-            }
             let snapshot = host.recorder().snapshot();
             let (Phase::Recording, Some(key)) = (snapshot.phase, snapshot.session_key) else {
                 return Reply::failed(Failure::unavailable("recorder.notRecording", "Nothing is being recorded."));
