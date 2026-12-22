@@ -302,7 +302,10 @@ impl<'a> Sorter<'a> {
     }
 }
 
-pub fn tie_order(store: &Store) -> Arc<[u32]> {
+fn tie_order(store: &Store, order: Order) -> Arc<[u32]> {
+    if !matches!(order, Order::Sorted) {
+        return Arc::default();
+    }
     let mut rows: Vec<usize> = (0..store.len()).collect();
     rows.sort_by(|&a, &b| compare_tie(name_of(store, a), store.key(a), name_of(store, b), store.key(b)));
     let mut at = vec![0u32; rows.len()];
@@ -331,14 +334,15 @@ pub fn is_open(store: &Store, row: usize, choices: &BTreeMap<RowKey, bool>) -> b
 }
 
 pub fn fresh(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<RowKey, bool>) -> Ordered {
-    build(model, effective_sort(model.spec(), sort), open, tie_order(&model.rows))
+    build(model, effective_sort(model.spec(), sort), open, tie_order(&model.rows, model.spec().order))
 }
 
 pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<RowKey, bool>, before: &TableModel, before_open: &BTreeMap<RowKey, bool>, mut o: Ordered) -> Ordered {
     let sort = effective_sort(model.spec(), sort);
     let (now, was) = (&model.rows, &before.rows);
     if o.sort != sort || open != before_open || model.spec != before.spec || !same_store(now, was) || now.columns() != was.columns() || now.len() != was.len() {
-        return build(model, sort, open, tie_order(now));
+        let named_alike = model.spec().order == before.spec().order && now.len() == was.len() && (0..now.len()).all(|i| now.key(i) == was.key(i) && name_of(now, i) == name_of(was, i));
+        return build(model, sort, open, if named_alike { std::mem::take(&mut o.ties) } else { tie_order(now, model.spec().order) });
     }
     if std::ptr::eq(model, before) {
         return o;
@@ -347,8 +351,9 @@ pub fn kept(model: &TableModel, sort: Option<(u16, Direction)>, open: &BTreeMap<
     let mut touched = Vec::new();
     for i in 0..now.len() {
         let (a, b) = (now.cells(i), was.cells(i));
-        if now.key(i) != was.key(i) || a.get(INFO) != b.get(INFO) {
-            return build(model, sort, open, tie_order(now));
+        let named_alike = now.key(i) == was.key(i) && name_of(now, i) == name_of(was, i);
+        if !named_alike || !now.info(i).sits_like(was.info(i)) {
+            return build(model, sort, open, tie_order(now, model.spec().order));
         }
         if let Some(c) = column {
             let cell = a.get(c).unwrap_or(&TableCell::Blank);
@@ -561,7 +566,7 @@ fn build(model: &TableModel, sort: Option<(u16, Direction)>, toggled: &BTreeMap<
 
     let unplaced = if spec.gaps.is_empty() { Vec::new() } else { place_gaps(model, &mut lines, &mut panes) };
 
-    let mut o = Ordered { sort, lines, at: vec![HIDDEN; n], panes, specials: Vec::new(), flat, keys: Vec::new(), ties: Arc::from([]), revealing, unplaced, unranked: None };
+    let mut o = Ordered { sort, lines, at: vec![HIDDEN; n], panes, specials: Vec::new(), flat, keys: Vec::new(), ties: Arc::default(), revealing, unplaced, unranked: None };
     o.reindex(0..o.lines.len());
     rank(&mut o, &sorter);
     o.keys = sorter.keys;

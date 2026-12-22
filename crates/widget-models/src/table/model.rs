@@ -484,6 +484,17 @@ pub struct Collect {
 }
 
 impl RowInfo {
+    pub fn sits_like(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.parent == other.parent
+            && (self.branch, self.open, self.group, self.pane, self.total) == (other.branch, other.open, other.group, other.pane, other.total)
+            && (self.live, self.hour, self.reveal, self.fold) == (other.live, other.hour, other.reveal, other.fold)
+    }
+
+    pub fn draws_like(&self, other: &Self) -> bool {
+        self.sits_like(other) && self.muted == other.muted && self.detail == other.detail && self.country == other.country && self.band == other.band && self.collect == other.collect
+    }
+
     pub fn named(name: TextValue) -> Self {
         Self {
             name,

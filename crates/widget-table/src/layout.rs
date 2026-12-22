@@ -981,6 +981,10 @@ fn scaled(model: &TableModel, c: &Col) -> bool {
     c.bars || matches!(model.look(c.column).kind, Kind::Track | Kind::Share | Kind::TwoWay | Kind::Shaded)
 }
 
+fn chosen_open(defaults: &BTreeMap<RowKey, bool>, chosen: &BTreeMap<RowKey, bool>) -> BTreeMap<RowKey, bool> {
+    defaults.iter().map(|(key, &open)| (key.clone(), chosen.get(key).copied().unwrap_or(open))).collect()
+}
+
 pub(crate) fn stacked_subjects(model: &TableModel, cx: &Ctx<'_>) -> bool {
     let subjects = model.spec().looks.iter().filter(|look| look.subject.is_some());
     subjects.clone().any(|look| look.bars) || subjects.count() > cx.styles.table.subject_inline_count as usize
@@ -1014,19 +1018,19 @@ pub fn layout(model: &TableModel, next: Option<&TableModel>, state: &TableState,
     } else {
         st.column_head_height
     };
-    let whole_fits = |m: &TableModel, body: Rect| {
-        let base = row_height(m, &state.choices, st);
-        let rows: f32 = (0..m.len()).map(|r| if m.rows.info(r).parent.is_some() { st.child_row_height } else { base }).sum();
+    let whole_fits = |body: Rect| {
+        let base = row_height(model, &state.choices, st);
+        let rows: f32 = (0..model.len()).map(|r| if model.rows.info(r).parent.is_some() { st.child_row_height } else { base }).sum();
         state.choices.opened && head_height + rows <= body.height()
     };
-    let opened = |m: &TableModel, families: &Families, open: &BTreeMap<RowKey, bool>, every: bool| -> BTreeMap<RowKey, bool> {
-        let (adds, draws) = (families.adding(m), families.drawing(m));
-        let folds = (0..m.len()).filter(|&r| matches!(m.rows.info(r).fold, Some(widget_models::table::Fold::More(_)))).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or(false)));
-        (0..m.len()).filter(|&r| m.rows.info(r).branch).map(|r| (m.rows.key(r).clone(), open.get(m.rows.key(r)).copied().unwrap_or((every && draws[r]) || adds[r]))).chain(folds).collect()
+    let opened = |every: bool| -> BTreeMap<RowKey, bool> {
+        let (adds, draws) = (families.adding(model), if every { families.drawing(model) } else { vec![false; model.len()] });
+        let folds = (0..model.len()).filter(|&r| matches!(model.rows.info(r).fold, Some(widget_models::table::Fold::More(_)))).map(|r| (model.rows.key(r).clone(), false));
+        (0..model.len()).filter(|&r| model.rows.info(r).branch).map(|r| (model.rows.key(r).clone(), draws[r] || adds[r])).chain(folds).collect()
     };
-    let defaults = (page || state.choices.opened).then(|| Arc::new(opened(model, &families, &BTreeMap::new(), whole_fits(model, body))));
-    let opened_now = defaults.as_ref().map(|defaults| defaults.iter().map(|(key, &open)| (key.clone(), state.open.get(key).copied().unwrap_or(open))).collect::<BTreeMap<RowKey, bool>>());
-    let opened_before = before.as_ref().filter(|b| page_of(b.body) || b.state.choices.opened).map(|b| opened(b.model, &Families::of(b.model), &b.state.open, whole_fits(b.model, b.body)));
+    let defaults = (page || state.choices.opened).then(|| Arc::new(opened(whole_fits(body))));
+    let opened_now = defaults.as_ref().map(|defaults| chosen_open(defaults, &state.open));
+    let opened_before = before.as_ref().zip(old.as_ref().and_then(|o| o.opened.as_ref())).map(|(b, defaults)| chosen_open(defaults, &b.state.open));
     let expanded: &BTreeMap<RowKey, bool> = if feed.is_some() { &shut } else { opened_now.as_ref().unwrap_or(&state.open) };
     let order = match (&before, old.as_mut()) {
         (Some(b), Some(o)) => order::kept(model, order::wanted(model, &state.sort), expanded, b.model, if feed.is_some() { &shut } else { opened_before.as_ref().unwrap_or(&b.state.open) }, std::mem::take(&mut o.order)),
@@ -1917,8 +1921,9 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
     };
     let prow = q.row.unwrap_or(row);
     let (now, before) = ((&model.rows, row), (&w.model.rows, prow));
-    let whole = unchanged(now, before, None);
-    if !whole && !unchanged(now, before, Some(&[INFO])) {
+    let titled = model.rows.key(row) == w.model.rows.key(prow) && model.rows.info(row).draws_like(w.model.rows.info(prow));
+    let whole = titled && model.rows.cells(row).get(INFO + 1..) == w.model.rows.cells(prow).get(INFO + 1..);
+    if !titled {
         row_own(g, &rcx, line, &mut p);
         for (ci, c) in g.fit.cols.iter().enumerate() {
             p.outs.push(cell_out(g, &rcx, line, ci, c));
@@ -1947,7 +1952,9 @@ fn place_line(g: &Step<'_, '_>, was: Option<&mut Was<'_>>, pane: &PaneGeo, line:
             }
         }
     }
-    q.stamp = row_stamp(now, before, q.stamp, context);
+    if !(whole && context) {
+        q.stamp = Stamp::fresh();
+    }
     q.line = line;
     q.top = top;
     q.held = false;
@@ -1979,14 +1986,6 @@ fn unchanged(now: (&Store, usize), before: (&Store, usize), columns: Option<&[us
             let (x, y) = (now.0.cells(now.1), before.0.cells(before.1));
             now.0.key(now.1) == before.0.key(before.1) && columns.map_or(x == y, |cs| cs.iter().all(|&c| x.get(c) == y.get(c)))
         }
-    }
-}
-
-fn row_stamp(now: (&Store, usize), before: (&Store, usize), kept: Stamp, context: bool) -> Stamp {
-    match (now.0, before.0) {
-        (Store::Keyed(a), Store::Keyed(b)) => stamp::row_stamp((a, now.1), Some(((b, before.1), kept)), None, context),
-        _ if context && unchanged(now, before, None) => kept,
-        _ => Stamp::fresh(),
     }
 }
 

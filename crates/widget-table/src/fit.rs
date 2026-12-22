@@ -1,8 +1,9 @@
 use scene_style::{TableStyle, TypeRole};
 use widget_core::Ctx;
-use widget_core::format::{Shared, format_shared, set_forms, shared_form, widest_sample};
+use widget_core::format::{Format, Shared, format_shared, format_shown, set_forms, shared_form, widest_sample};
+use widget_core::missing::BLANK_VALUE;
 use widget_core::value::Text;
-use widget_core::TextValue;
+use widget_core::{Fixed, TextValue, Value};
 
 use crate::cells::{ARROW, day_of};
 use crate::choices::Choices;
@@ -111,40 +112,45 @@ pub fn rank_width(model: &TableModel, choices: &Choices, cx: &Ctx<'_>) -> (f32, 
     }
 }
 
-fn widest_text_width(model: &TableModel, column: usize, rows: impl Iterator<Item = usize>, cx: &Ctx<'_>) -> f32 {
-    let st = &cx.styles.table;
-    let name = cx.ty(st.name_font);
-    let mut seen: widget_core::hash::HashSet<(std::mem::Discriminant<TableCell>, &str, &str, &str)> = widget_core::hash::HashSet::default();
-    let mut widest = 0.0f32;
-    for i in rows {
-        let cell = model.rows.cell(i, column);
-        let shown = match cell {
-            TableCell::Text(tv, note) => (std::mem::discriminant(cell), tv.text().map_or("", Text::as_str), note.as_ref().map_or("", Text::as_str), ""),
-            TableCell::Who(w) => (std::mem::discriminant(cell), w.name.text().map_or("", Text::as_str), w.note.as_ref().map_or("", Text::as_str), w.sub.as_ref().and_then(TextValue::text).map_or("", Text::as_str)),
-            TableCell::Status(s) => (std::mem::discriminant(cell), s.word.text().map_or("", Text::as_str), "", ""),
-            _ => continue,
-        };
-        if !seen.insert(shown) {
-            continue;
-        }
-        let w = match cell {
-            TableCell::Text(tv, note) => {
-                let main = tv.text().map(Text::as_str).map_or(0.0, |s| cx.text.width(s, &name));
-                let sub = note.as_ref().map_or(0.0, |s| cx.text.width(&format!(" \u{b7} {}", s.as_str()), &cx.ty(st.note_font)));
-                main + sub
-            }
-            TableCell::Who(w) => {
-                let main = w.name.text().map(Text::as_str).map_or(0.0, |s| cx.text.width(s, &name));
-                let note = w.note.as_ref().map_or(0.0, |s| st.bar_gap + cx.text.width(s.as_str(), &cx.ty(st.note_font)));
-                let under = w.sub.as_ref().and_then(TextValue::text).map_or(0.0, |s| cx.text.width(s.as_str(), &cx.ty(st.sub_font)));
-                (main + note).max(under)
-            }
-            TableCell::Status(s) => s.word.text().map(Text::as_str).map_or(0.0, |s| cx.text.width(s, &name)),
-            _ => 0.0,
-        };
-        widest = widest.max(w);
+#[derive(Default)]
+struct Texts {
+    said: String,
+    ends: Vec<usize>,
+}
+
+impl Texts {
+    fn push(&mut self, parts: &[&str]) {
+        self.said.extend(parts.iter().copied());
+        self.ends.push(self.said.len());
     }
-    widest
+
+    fn each(&self) -> impl Iterator<Item = &str> {
+        let mut from = 0;
+        self.ends.iter().map(move |&end| &self.said[std::mem::replace(&mut from, end)..end])
+    }
+}
+
+fn widest_text_width(model: &TableModel, column: usize, rows: impl Iterator<Item = usize> + Clone, cx: &Ctx<'_>) -> f32 {
+    let st = &cx.styles.table;
+    let (name, note) = (cx.ty(st.name_font), cx.ty(st.note_font));
+    let cells = rows.map(|row| model.rows.cell(row, column));
+    let main = |text: &TextValue| text.text().map_or(0.0, |text| cx.text.width(text.as_str(), &name));
+    let bare = cells.clone().filter_map(|cell| match cell {
+        TableCell::Text(text, None) => text.text(),
+        TableCell::Who(who) if who.note.is_none() => who.name.text(),
+        TableCell::Status(status) => status.word.text(),
+        _ => None,
+    });
+    let under = cells.clone().filter_map(|cell| match cell {
+        TableCell::Who(who) => who.sub.as_ref()?.text(),
+        _ => None,
+    });
+    let noted = cells.filter_map(|cell| match cell {
+        TableCell::Text(text, Some(beside)) => Some(main(text) + cx.text.width(&format!(" \u{b7} {}", beside.as_str()), &note)),
+        TableCell::Who(who) => who.note.as_ref().map(|beside| main(&who.name) + (st.bar_gap + cx.text.width(beside.as_str(), &note))),
+        _ => None,
+    });
+    noted.fold(cx.text.widest(bare.map(Text::as_str), &name).max(cx.text.widest(under.map(Text::as_str), &cx.ty(st.sub_font))), f32::max)
 }
 
 pub(crate) fn short_day(hour: i32) -> Option<String> {
@@ -152,35 +158,51 @@ pub(crate) fn short_day(hour: i32) -> Option<String> {
     Some(format!("{} {} {}", date.day, widget_core::date::short_month(date.month), widget_core::date::short_year(date.year)))
 }
 
-fn dates_width(model: &TableModel, column: usize, short: bool, cx: &Ctx<'_>) -> f32 {
+#[derive(Default)]
+struct Dates {
+    day: Option<u8>,
+    months: Vec<(u8, i32)>,
+    other: f32,
+}
+
+fn dates(model: &TableModel, column: usize, cx: &Ctx<'_>) -> Dates {
     let label = cx.ty(TypeRole::Label);
-    let (mut days, mut months, mut other) = (Vec::new(), Vec::new(), 0.0f32);
-    for i in 0..model.rows.len() {
-        let TableCell::Hour(v) = model.rows.cell(i, column) else { continue };
-        let Some(hour) = v.measured().and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
+    let (mut days, mut months, mut other, mut last): (Vec<u8>, Vec<(u8, i32)>, f32, Option<i32>) = (Vec::new(), Vec::new(), 0.0, None);
+    for row in 0..model.rows.len() {
+        let TableCell::Hour(value) = model.rows.cell(row, column) else { continue };
+        let Some(hour) = value.measured().and_then(|f| i32::try_from(f.trunc()).ok()) else { continue };
+        if last.replace(hour) == Some(hour) {
+            continue;
+        }
         match widget_core::date::game_date(hour) {
-            Some(d) => {
-                if !days.contains(&d.day) {
-                    days.push(d.day);
+            Some(date) => {
+                if !days.contains(&date.day) {
+                    days.push(date.day);
                 }
-                if !months.contains(&(d.month, d.year)) {
-                    months.push((d.month, d.year));
+                if !months.contains(&(date.month, date.year)) {
+                    months.push((date.month, date.year));
                 }
             }
-            None => other = other.max(day_of(v).map_or(0.0, |d| cx.text.width(&d, &label))),
+            None => other = other.max(day_of(value).map_or(0.0, |day| cx.text.width(&day, &label))),
         }
     }
-    let Some(day) = days.into_iter().max_by(|a, b| cx.text.width(&a.to_string(), &label).total_cmp(&cx.text.width(&b.to_string(), &label))) else { return other };
-    let widest = |(month, year): (u8, i32)| {
-        let date = widget_core::date::GameDate { year, month, day, hour: 0 };
+    let day = days.into_iter().map(|day| (cx.text.width(&day.to_string(), &label), day)).max_by(|(a, _), (b, _)| a.total_cmp(b)).map(|(_, day)| day);
+    Dates { day, months, other }
+}
+
+fn dates_width(held: &Dates, short: bool, cx: &Ctx<'_>) -> f32 {
+    let Some(day) = held.day else { return held.other };
+    let mut texts = Texts::default();
+    for &(month, year) in &held.months {
         let year = if short { widget_core::date::short_year(year) } else { year.to_string() };
-        cx.text.width(&format!("{} {} {year}", date.day, widget_core::date::short_month(month)), &label)
-    };
-    months.into_iter().map(widest).fold(other, f32::max)
+        texts.push(&[&format!("{day} {} {year}", widget_core::date::short_month(month))]);
+    }
+    cx.text.widest(texts.each(), &cx.ty(TypeRole::Label)).max(held.other)
 }
 
 fn first_word(name: &str) -> (&str, bool) {
-    widget_core::ctx::word_ends(name).first().map_or((name, false), |&end| (&name[..end], true))
+    let word = widget_core::ctx::first_word(name);
+    (word, word.len() < name.len())
 }
 
 fn plain_word(name: &str) -> (&str, bool) {
@@ -197,18 +219,17 @@ fn cell_name(model: &TableModel, row: usize, column: usize) -> Option<&str> {
 }
 
 fn least_name_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
+    let named = placed.iter().filter_map(|&row| cell_name(model, row, column));
     if model.spec().log.is_some() {
-        return least_name(model, column, placed, |_, name| first_word(name), cx);
+        return least_name(model, column, named.map(first_word), cx);
     }
-    let named: Vec<(usize, &str)> = placed.iter().filter_map(|&row| cell_name(model, row, column).map(|name| (row, name))).collect();
-    let ends: widget_core::hash::HashMap<usize, usize> = named.iter().map(|&(row, _)| row).zip(widget_core::ctx::unique_ends(named.iter().map(|&(_, name)| name))).collect();
-    least_name(model, column, placed, |row, name| {
-        let (first, cut) = first_word(name);
-        match ends.get(&row) {
-            Some(&end) if end > first.len() => (&name[..end], end < name.len()),
-            _ => (first, cut),
-        }
-    }, cx)
+    let named: Vec<&str> = named.collect();
+    let ends = widget_core::ctx::unique_ends(named.iter().copied());
+    let least = named.into_iter().zip(ends).map(|(name, end)| match first_word(name) {
+        (first, _) if end > first.len() => (&name[..end], end < name.len()),
+        first => first,
+    });
+    least_name(model, column, least, cx)
 }
 
 fn shortest_named_width(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
@@ -246,12 +267,13 @@ fn shortest_named_width(model: &TableModel, column: usize, placed: &[usize], cx:
     (who_art(model, st) + st.flag_gap + least + st.cell_pad_x + st.cell_pad_x).ceil()
 }
 
-fn least_name<'m>(model: &'m TableModel, column: usize, placed: &[usize], word: impl Fn(usize, &'m str) -> (&'m str, bool), cx: &Ctx<'_>) -> f32 {
+fn least_name<'m>(model: &TableModel, column: usize, words: impl Iterator<Item = (&'m str, bool)>, cx: &Ctx<'_>) -> f32 {
     let st = &cx.styles.table;
-    let name = |i: usize| cell_name(model, i, column).map(|t| word(i, t));
-    let font = cx.ty(st.name_font);
-    let drawn = |i: usize| name(i).map_or(0.0, |(w, cut)| if cut { cx.text.width(&format!("{w}\u{2026}"), &font) } else { cx.text.width(w, &font) });
-    let widest = placed.iter().map(|&i| drawn(i)).fold(0.0, f32::max);
+    let mut texts = Texts::default();
+    for (word, cut) in words {
+        texts.push(&[word, if cut { "\u{2026}" } else { "" }]);
+    }
+    let widest = cx.text.widest(texts.each(), &cx.ty(st.name_font));
     if widest <= 0.0 {
         return 0.0;
     }
@@ -366,26 +388,26 @@ pub(crate) fn named_flags_width<'a>(names: impl ExactSizeIterator<Item = &'a str
     each + (n - 1) as f32 * st.cell_pad_x + arrow
 }
 
-fn column_values(model: &TableModel, column: usize) -> impl Iterator<Item = widget_core::Fixed> + '_ {
+fn column_values(model: &TableModel, column: usize) -> impl Iterator<Item = Fixed> + '_ {
     let own = move |row: &usize| model.rows.cell(*row, column).figure().is_some_and(|f| f.format.is_some());
-    (0..model.rows.len()).filter(move |row| !own(row)).flat_map(move |row| model.rows.cell(row, column).shown_values().filter_map(widget_core::Value::measured))
+    (0..model.rows.len()).filter(move |row| !own(row)).flat_map(move |row| model.rows.cell(row, column).shown_values().filter_map(Value::measured))
 }
 
-fn own_form(model: &TableModel, (row, column): (usize, usize), format: &widget_core::Format) -> Shared {
+fn own_form(model: &TableModel, (row, column): (usize, usize), format: &Format) -> Shared {
     let same = |f: &&crate::model::Figure| f.format.as_ref() == Some(format);
     let across = (0..model.columns().len()).filter_map(|c| model.rows.cell(row, c).figure()).filter(same);
     let lone = across.clone().nth(1).is_none();
-    let decimals = !matches!(format, widget_core::Format::Date | widget_core::Format::ClockSeconds | widget_core::Format::Integer);
+    let decimals = !matches!(format, Format::Date | Format::ClockSeconds | Format::Integer);
     let down = (lone && decimals).then(|| (0..model.rows.len()).filter_map(move |r| model.rows.cell(r, column).figure()).filter(same)).into_iter().flatten();
-    let values: Vec<widget_core::Fixed> = across
+    let values: Vec<Fixed> = across
         .chain(down)
-        .flat_map(|f| [f.value.measured(), f.of.as_ref().and_then(widget_core::Value::measured)])
+        .flat_map(|f| [f.value.measured(), f.of.as_ref().and_then(Value::measured)])
         .flatten()
         .collect();
     set_forms(&values, format).first().copied().unwrap_or_else(|| shared_form(format, false))
 }
 
-pub(crate) fn drawn(model: &TableModel, (row, column): (usize, usize), text: &widget_core::format::Formatted, value: Option<&widget_core::Value>, form: &Shared) -> String {
+pub(crate) fn drawn(model: &TableModel, (row, column): (usize, usize), text: &widget_core::format::Formatted, value: Option<&Value>, form: &Shared) -> String {
     match model.rows.cell(row, column).figure().and_then(|f| f.format.as_ref()) {
         Some(own) => printed(text, value, own, &own_form(model, (row, column), own)),
         None => printed(text, value, &model.columns()[column].format, form),
@@ -394,23 +416,23 @@ pub(crate) fn drawn(model: &TableModel, (row, column): (usize, usize), text: &wi
 
 pub(crate) fn progress(model: &TableModel, column: usize) -> bool {
     let look = model.look(column);
-    look.kind == Kind::Figure && look.bars && model.columns()[column].format == widget_core::Format::Progress
+    look.kind == Kind::Figure && look.bars && model.columns()[column].format == Format::Progress
 }
 
 pub(crate) fn column_form(model: &TableModel, column: usize, compact: bool) -> Shared {
     shared_form(&model.columns()[column].format, compact)
 }
 
-pub(crate) fn printed(text: &widget_core::format::Formatted, value: Option<&widget_core::Value>, format: &widget_core::Format, form: &Shared) -> String {
+pub(crate) fn printed(text: &widget_core::format::Formatted, value: Option<&Value>, format: &Format, form: &Shared) -> String {
     match reshaped(text, value, format) {
         Some(v) => format_shared(v, format, form).unwrap_or_else(|_| text.drawn.clone()),
         None => text.drawn.clone(),
     }
 }
 
-fn reshaped(text: &widget_core::format::Formatted, value: Option<&widget_core::Value>, format: &widget_core::Format) -> Option<widget_core::Fixed> {
-    let plain = |v: &widget_core::Fixed| !text.look.is_missing() && widget_core::format::format_shown(*v, format).is_ok_and(|shown| shown == text.drawn);
-    value.and_then(widget_core::Value::measured).filter(plain)
+fn reshaped(text: &widget_core::format::Formatted, value: Option<&Value>, format: &Format) -> Option<Fixed> {
+    let plain = |v: &Fixed| !text.look.is_missing() && widget_core::format::format_shown(*v, format).is_ok_and(|shown| shown == text.drawn);
+    value.and_then(Value::measured).filter(plain)
 }
 
 pub(crate) fn compared(model: &TableModel, column: usize) -> std::ops::Range<usize> {
@@ -438,9 +460,9 @@ fn set_form(m: &Measures<'_, '_>, column: usize, compact: bool) -> Shared {
     forms.get(at).copied().unwrap_or_else(|| column_form(m.model, column, compact))
 }
 
-fn ladder(model: &TableModel, column: usize) -> Vec<Shared> {
-    let values: Vec<widget_core::Fixed> = compared(model, column).flat_map(|c| column_values(model, c)).collect();
-    set_forms(&values, &model.columns()[column].format)
+fn ladder(m: &Measures<'_, '_>, column: usize) -> Vec<Shared> {
+    let values: Vec<Fixed> = compared(m.model, column).flat_map(|c| m.values(c).to_vec()).collect();
+    set_forms(&values, &m.model.columns()[column].format)
 }
 
 fn fitted_form(m: &Measures<'_, '_>, column: usize, (room, compact): (f32, bool), was: Option<Shared>) -> Shared {
@@ -489,28 +511,44 @@ fn figure_font(strong: bool, cx: &Ctx<'_>) -> TypeRole {
     if strong { TypeRole::FigureStrong } else { cx.styles.table.figure_font }
 }
 
-struct Reading {
-    worded: bool,
-    drawn: String,
-    reshaped: Option<widget_core::Fixed>,
+#[derive(Default)]
+struct Readings {
+    figures: Vec<Fixed>,
+    drawn: Texts,
+    worded: Texts,
 }
 
-fn readings(model: &TableModel, column: usize, placed: &[usize]) -> Vec<Reading> {
+fn readings(model: &TableModel, column: usize, placed: &[usize]) -> Readings {
     let format = &model.columns()[column].format;
-    placed
-        .iter()
-        .filter_map(|&row| {
-            let facts = crate::facts::compose(model, row, column, None);
-            let item = facts.item(crate::facts::Field::Value)?;
-            let cell = model.rows.cell(row, column);
-            let own = cell.figure().and_then(|f| f.format.as_ref());
-            let (drawn, reshaped) = match own {
-                Some(own) => (printed(item.text(), item.value(), own, &own_form(model, (row, column), own)), None),
-                None => (item.text().drawn.clone(), reshaped(item.text(), item.value(), format)),
-            };
-            Some(Reading { worded: matches!(cell, TableCell::Text(..)), drawn, reshaped })
-        })
-        .collect()
+    let prints = !matches!(format, Format::Share | Format::Date);
+    let signs = matches!(model.look(column).kind, Kind::TwoWay | Kind::Shaded) && !matches!(format, Format::Number(number) if number.signed);
+    let mut out = Readings::default();
+    for &row in placed {
+        let cell = model.rows.cell(row, column);
+        let own = cell.figure().and_then(|f| f.format.as_ref());
+        if let (TableCell::Figure(figure), None, true) = (cell, own, prints) {
+            match (&figure.value, figure.value.measured()) {
+                (Value::NotApplicable(_), _) if BLANK_VALUE.is_empty() => continue,
+                (Value::Known(_) | Value::Zero, Some(value)) if !signs || value.is_negative() || value.is_zero() => {
+                    out.figures.push(value);
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let facts = crate::facts::compose(model, row, column, None);
+        let Some(item) = facts.item(crate::facts::Field::Value) else { continue };
+        if let Some(own) = own {
+            out.drawn.push(&[&printed(item.text(), item.value(), own, &own_form(model, (row, column), own))]);
+        } else if let Some(value) = reshaped(item.text(), item.value(), format) {
+            out.figures.push(value);
+        } else if matches!(cell, TableCell::Text(..)) {
+            out.worded.push(&[&item.text().drawn]);
+        } else {
+            out.drawn.push(&[&item.text().drawn]);
+        }
+    }
+    out
 }
 
 fn fraction_slot(m: &Measures<'_, '_>, column: usize) -> f32 {
@@ -529,23 +567,19 @@ fn fraction_slot(m: &Measures<'_, '_>, column: usize) -> f32 {
 }
 
 fn widest_note(model: &TableModel, column: usize, placed: &[usize], cx: &Ctx<'_>) -> f32 {
-    let note = cx.ty(cx.styles.table.note_font);
-    placed
-        .iter()
-        .filter_map(|&row| match model.rows.cell(row, column) {
-            TableCell::Figure(f) => f.note.as_ref().map(|n| cx.text.width(&format!(" {}", n.as_str()), &note)),
-            _ => None,
-        })
-        .fold(0.0, f32::max)
-        .ceil()
+    let mut texts = Texts::default();
+    for note in placed.iter().filter_map(|&row| model.rows.cell(row, column).figure()?.note.as_ref()) {
+        texts.push(&[" ", note.as_str()]);
+    }
+    cx.text.widest(texts.each(), &cx.ty(cx.styles.table.note_font)).ceil()
 }
 
 fn drawn_sample(m: &Measures<'_, '_>, column: usize, largest: usize) -> Option<String> {
     let model = m.model;
     let format = &model.columns()[column].format;
     let form = whole_form(m, column);
-    let mut values: Vec<widget_core::Fixed> = column_values(model, column).collect();
-    let magnitude = |v: &widget_core::Fixed| v.approx_f64().abs();
+    let mut values: Vec<Fixed> = m.values(column).to_vec();
+    let magnitude = |v: &Fixed| v.approx_f64().abs();
     if values.len() > largest && largest > 0 {
         values.select_nth_unstable_by(largest - 1, |a, b| magnitude(b).total_cmp(&magnitude(a)));
         values.truncate(largest);
@@ -568,7 +602,7 @@ pub(crate) fn head_label<'a>(model: &'a TableModel, column: usize, room: f32, cx
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Measure {
     AtRest,
     Drawn,
@@ -735,7 +769,16 @@ pub(crate) fn tree_offset(model: &TableModel, row: usize, cx: &Ctx<'_>) -> f32 {
 fn tree_lanes(model: &TableModel, (placed, shown): (&[usize], &[usize]), column: Option<usize>, cx: &Ctx<'_>) -> f32 {
     let Some(_) = column.filter(|_| treed(model, placed)) else { return 0.0 };
     let lane = cx.styles.table.tree_indent;
-    shown.iter().map(|&row| tree_offset(model, row, cx) + lane).fold(lane, f32::max)
+    let mut beside: Option<&widget_core::model::RowKey> = None;
+    let mut widest = lane;
+    for &row in shown {
+        let parent = model.rows.info(row).parent.as_ref();
+        if parent.is_some() && parent != beside {
+            widest = widest.max(tree_offset(model, row, cx) + lane);
+        }
+        beside = parent;
+    }
+    widest
 }
 
 fn give_way(sized: &mut [(usize, f32)], least: &[Option<f32>], over: f32) -> bool {
@@ -767,14 +810,18 @@ pub fn draws_bar(model: &TableModel, choices: &Choices, column: usize, sorted: O
 
 pub type Held = std::collections::BTreeMap<std::sync::Arc<str>, Shared>;
 
-type Memo<K, V> = std::cell::RefCell<widget_core::hash::HashMap<K, V>>;
+type Memo<K, V> = std::cell::RefCell<Vec<Vec<(K, V)>>>;
 
-fn memo<K: Eq + std::hash::Hash, V: Clone>(held: &Memo<K, V>, key: K, measure: impl FnOnce() -> V) -> V {
-    if let Some(found) = held.borrow().get(&key) {
+fn memo<K: PartialEq, V: Clone>(held: &Memo<K, V>, column: usize, key: K, measure: impl FnOnce() -> V) -> V {
+    if let Some((_, found)) = held.borrow().get(column).and_then(|column| column.iter().find(|(k, _)| *k == key)) {
         return found.clone();
     }
     let found = measure();
-    held.borrow_mut().insert(key, found.clone());
+    let mut held = held.borrow_mut();
+    if held.len() <= column {
+        held.resize_with(column + 1, Vec::new);
+    }
+    held[column].push((key, found.clone()));
     found
 }
 
@@ -783,26 +830,28 @@ struct Measures<'a, 'b> {
     cx: &'a Ctx<'b>,
     sorted: Option<usize>,
     placed: &'a [usize],
-    natural: Memo<(usize, bool, Measure, u32), f32>,
-    desired: Memo<usize, f32>,
-    flag_names: Memo<(usize, bool), f32>,
-    whole_names: Memo<(usize, bool, u32), f32>,
-    names: Memo<usize, f32>,
-    least_names: Memo<usize, f32>,
-    compact: Memo<(usize, Measure), f32>,
-    ladders: Memo<usize, std::rc::Rc<[Shared]>>,
-    readings: Memo<usize, std::rc::Rc<[Reading]>>,
-    figures: Memo<(usize, Shared, bool, bool), f32>,
-    texts: Memo<usize, f32>,
-    samples: Memo<usize, Option<String>>,
-    heads: Memo<usize, f32>,
-    dates: Memo<(usize, bool), f32>,
-    words: Memo<(usize, bool), f32>,
-    notes: Memo<usize, f32>,
+    natural: Memo<(bool, Measure, u32), f32>,
+    desired: Memo<(), f32>,
+    flag_names: Memo<bool, f32>,
+    whole_names: Memo<(bool, u32), f32>,
+    names: Memo<(), f32>,
+    least_names: Memo<(), f32>,
+    compact: Memo<Measure, f32>,
+    values: Memo<(), std::rc::Rc<[Fixed]>>,
+    ladders: Memo<(), std::rc::Rc<[Shared]>>,
+    readings: Memo<(), std::rc::Rc<Readings>>,
+    figures: Memo<(Shared, bool, bool), f32>,
+    texts: Memo<(), f32>,
+    samples: Memo<(), Option<String>>,
+    heads: Memo<(), f32>,
+    days: Memo<(), std::rc::Rc<Dates>>,
+    dates: Memo<bool, f32>,
+    words: Memo<bool, f32>,
+    notes: Memo<(), f32>,
     rooms: Memo<Room, f32>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Room {
     Cues,
     Actions,
@@ -823,12 +872,14 @@ impl<'a, 'b> Measures<'a, 'b> {
             names: Memo::default(),
             least_names: Memo::default(),
             compact: Memo::default(),
+            values: Memo::default(),
             ladders: Memo::default(),
             readings: Memo::default(),
             figures: Memo::default(),
             texts: Memo::default(),
             samples: Memo::default(),
             heads: Memo::default(),
+            days: Memo::default(),
             dates: Memo::default(),
             words: Memo::default(),
             notes: Memo::default(),
@@ -837,48 +888,54 @@ impl<'a, 'b> Measures<'a, 'b> {
     }
 
     fn natural_with(&self, c: usize, named: bool, measure: Measure, lane: f32) -> f32 {
-        memo(&self.natural, (c, named, measure, lane.to_bits()), || natural_with(self, c, named, measure, lane))
+        memo(&self.natural, c, (named, measure, lane.to_bits()), || natural_with(self, c, named, measure, lane))
     }
 
     fn desired_content(&self, c: usize) -> f32 {
-        memo(&self.desired, c, || desired_content(self, c))
+        memo(&self.desired, c, (), || desired_content(self, c))
     }
 
     fn flag_names_width(&self, c: usize, several: bool) -> f32 {
-        memo(&self.flag_names, (c, several), || flag_names_width(self.model, c, several, self.cx))
+        memo(&self.flag_names, c, several, || flag_names_width(self.model, c, several, self.cx))
     }
 
     fn whole_names_width(&self, c: usize, named: bool, lane: f32) -> f32 {
-        memo(&self.whole_names, (c, named, lane.to_bits()), || whole_names_width(self, c, named, lane))
+        memo(&self.whole_names, c, (named, lane.to_bits()), || whole_names_width(self, c, named, lane))
     }
 
     fn least_name_width(&self, c: usize) -> f32 {
-        memo(&self.least_names, c, || least_name_width(self.model, c, self.placed, self.cx))
+        memo(&self.least_names, c, (), || least_name_width(self.model, c, self.placed, self.cx))
     }
 
     fn name_width(&self, c: usize) -> f32 {
-        memo(&self.names, c, || least_name(self.model, c, self.placed, |_, name| (name, false), self.cx))
+        let named = || self.placed.iter().filter_map(|&row| cell_name(self.model, row, c));
+        memo(&self.names, c, (), || least_name(self.model, c, named().map(|name| (name, false)), self.cx))
     }
 
     fn compact_width(&self, c: usize, measure: Measure) -> f32 {
-        memo(&self.compact, (c, measure), || compact_width(self, c, measure))
+        memo(&self.compact, c, measure, || compact_width(self, c, measure))
+    }
+
+    fn values(&self, c: usize) -> std::rc::Rc<[Fixed]> {
+        memo(&self.values, c, (), || column_values(self.model, c).collect())
     }
 
     fn ladder(&self, c: usize) -> std::rc::Rc<[Shared]> {
-        memo(&self.ladders, c, || ladder(self.model, c).into())
+        memo(&self.ladders, c, (), || ladder(self, c).into())
     }
 
     fn widest_figure(&self, c: usize, form: &Shared, strong: bool, worded: bool) -> f32 {
-        memo(&self.figures, (c, *form, strong, worded), || {
-            let read = memo(&self.readings, c, || readings(self.model, c, self.placed).into());
-            let (format, font) = (&self.model.columns()[c].format, self.cx.ty(figure_font(strong, self.cx)));
-            read.iter()
-                .filter(|reading| worded || !reading.worded)
-                .map(|reading| match reading.reshaped.and_then(|v| format_shared(v, format, form).ok()) {
-                    Some(text) => self.cx.text.width(&text, &font),
-                    None => self.cx.text.width(&reading.drawn, &font),
-                })
-                .fold(0.0, f32::max)
+        memo(&self.figures, c, (*form, strong, worded), || {
+            let read = memo(&self.readings, c, (), || readings(self.model, c, self.placed).into());
+            let format = &self.model.columns()[c].format;
+            let mut figures = Texts::default();
+            for &value in &read.figures {
+                if let Ok(text) = format_shared(value, format, form).or_else(|_| format_shown(value, format)) {
+                    figures.push(&[&text]);
+                }
+            }
+            let words = worded.then(|| read.worded.each()).into_iter().flatten();
+            self.cx.text.widest(figures.each().chain(read.drawn.each()).chain(words), &self.cx.ty(figure_font(strong, self.cx)))
         })
     }
 
@@ -892,31 +949,35 @@ impl<'a, 'b> Measures<'a, 'b> {
     }
 
     fn widest_text(&self, c: usize) -> f32 {
-        memo(&self.texts, c, || widest_text_width(self.model, c, 0..self.model.rows.len(), self.cx))
+        memo(&self.texts, c, (), || widest_text_width(self.model, c, 0..self.model.rows.len(), self.cx))
     }
 
     fn sample(&self, c: usize) -> Option<String> {
-        memo(&self.samples, c, || drawn_sample(self, c, self.cx.styles.table.figure_sample_count as usize))
+        memo(&self.samples, c, (), || drawn_sample(self, c, self.cx.styles.table.figure_sample_count as usize))
     }
 
     fn least_head(&self, c: usize) -> f32 {
-        memo(&self.heads, c, || least_head(self.model, c, self.sorted, self.cx))
+        memo(&self.heads, c, (), || least_head(self.model, c, self.sorted, self.cx))
     }
 
     fn dates_width(&self, c: usize, short: bool) -> f32 {
-        memo(&self.dates, (c, short), || dates_width(self.model, c, short, self.cx))
+        memo(&self.dates, c, short, || {
+            let held = memo(&self.days, c, (), || std::rc::Rc::new(dates(self.model, c, self.cx)));
+            dates_width(&held, short, self.cx)
+        })
     }
 
     fn word_width(&self, c: usize, plain: bool) -> f32 {
-        memo(&self.words, (c, plain), || least_name(self.model, c, self.placed, |_, name| if plain { plain_word(name) } else { first_word(name) }, self.cx))
+        let named = || self.placed.iter().filter_map(|&row| cell_name(self.model, row, c));
+        memo(&self.words, c, plain, || least_name(self.model, c, named().map(if plain { plain_word } else { first_word }), self.cx))
     }
 
     fn widest_note(&self, c: usize) -> f32 {
-        memo(&self.notes, c, || widest_note(self.model, c, self.placed, self.cx))
+        memo(&self.notes, c, (), || widest_note(self.model, c, self.placed, self.cx))
     }
 
     fn room(&self, room: Room, measure: impl FnOnce() -> f32) -> f32 {
-        memo(&self.rooms, room, measure)
+        memo(&self.rooms, 0, room, measure)
     }
 }
 
