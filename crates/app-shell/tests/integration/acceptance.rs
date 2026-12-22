@@ -674,6 +674,47 @@ fn a_hidden_window_draws_nothing_pauses_and_resumes_on_its_own() {
 }
 
 #[test]
+fn a_graphics_driver_that_fails_while_a_picture_is_fetched_is_started_anew_and_only_twice_in_a_row_ends_the_window() {
+    use app_capture::present::{Acquired, SurfaceAction, SurfaceState};
+    use wgpu::CurrentSurfaceTexture::{Lost, Validation};
+    let then = |failure, window: &mut SurfaceState, device_lost| app_shell::window::fetched(failure, window, device_lost).1;
+    let mut window = SurfaceState::default();
+    for (failure, device_lost, next) in [(Validation, true, SurfaceAction::Skip), (Lost, false, SurfaceAction::Recreate), (Validation, true, SurfaceAction::Skip)] {
+        assert_eq!(then(failure, &mut window, device_lost), next, "the first failure since the last picture is recovered from");
+        assert_eq!(window.after(Acquired::Frame, false), SurfaceAction::Draw, "and a picture that works makes it forgotten");
+    }
+    assert_eq!(then(Validation, &mut window, true), SurfaceAction::Skip);
+    assert!(matches!(then(Validation, &mut window, true), SurfaceAction::End(_)), "a driver that fails again before any picture is not started anew for ever");
+    assert!(matches!(then(Validation, &mut SurfaceState::default(), false), SurfaceAction::End(_)), "a mistake of our own is not taken for a failed driver");
+}
+
+#[test]
+fn a_popped_out_map_stays_open_when_the_graphics_device_is_lost() {
+    app_shell::install();
+    let run = Run::new("popped-lost");
+    let recording = run.recording("campaign");
+    let script_path = run.dir.join("popped.json");
+    let steps = script([vec![
+        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
+        app(json!({ "Go": "Map" })), frames(10), app(json!({ "PopOut": "Open" })), frames(120), json!({ "snapshot": run.path("before.json") }),
+        json!("device-lost"), frames(60), json!({ "snapshot": run.path("after.json") }), app(json!({ "Leave": "Close" })), frames(2),
+    ]]);
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(battleplan());
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("640x400");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally: {}", said(&out));
+    for name in ["before.json", "after.json"] {
+        let popout = run.snapshot(name)["app"]["popout"].clone();
+        assert_eq!(popout["state"], "open", "{name}: {popout:#}");
+    }
+}
+
+#[test]
 fn a_device_lost_while_hidden_is_noticed_before_the_frame_is_skipped_and_the_window_is_rebuilt() {
     app_shell::install();
     let run = Run::new("lost");
