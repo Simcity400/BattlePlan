@@ -19,6 +19,7 @@ static WAITING: AlignedU32 = AlignedU32(AtomicU32::new(0));
 static WAITS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 static EXEMPT: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
 static WAIT_NS: AtomicU64 = AtomicU64::new(0);
+static LONGEST_WAIT_NS: AtomicU64 = AtomicU64::new(0);
 static HURRY: OnceLock<fn()> = OnceLock::new();
 thread_local!(static READER: Cell<bool> = const { Cell::new(false) });
 
@@ -122,10 +123,9 @@ fn wait_out(slot: usize) {
         };
     }
     WAITS[slot.min(SLOTS - 1)].fetch_add(1, Ordering::Relaxed);
-    WAIT_NS.fetch_add(
-        u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX),
-        Ordering::Relaxed,
-    );
+    let waited = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+    WAIT_NS.fetch_add(waited, Ordering::Relaxed);
+    LONGEST_WAIT_NS.fetch_max(waited, Ordering::Relaxed);
     WAITING.0.fetch_sub(1, Ordering::SeqCst);
 }
 
@@ -139,6 +139,10 @@ pub fn waits(slot: usize) -> u64 {
 
 pub fn wait_ns() -> u64 {
     WAIT_NS.load(Ordering::Relaxed)
+}
+
+pub fn longest_wait_ns() -> u64 {
+    LONGEST_WAIT_NS.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -176,6 +180,7 @@ mod tests {
         unsafe { end() };
         waiter.join().unwrap();
         assert_eq!(waits(WRITER), 1);
+        assert_eq!(longest_wait_ns(), wait_ns());
         drop(enter(Family::CommandBatch));
         assert_eq!(waits(WRITER), 1);
         // SAFETY: Isolated unit test exercising slot exemption and reader thread bypass.
