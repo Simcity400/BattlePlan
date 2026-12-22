@@ -48,6 +48,8 @@ factors! {
     OrganisationFactor = "navy_org_factor";
     MaximumOrganisation = "max_organisation";
     CrewLoss = "navy_casualty_on_hit";
+    ExperienceGain = "experience_gain_navy_unit";
+    ExperienceGainFactor = "experience_gain_navy_unit_factor";
     RetreatChance = "naval_retreat_chance";
     LaterRetreatChance = "naval_retreat_chance_after_initial_combat";
     EnemyRetreatChance = "naval_enemy_retreat_chance";

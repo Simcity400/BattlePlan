@@ -148,7 +148,6 @@ pub struct Ship {
     pub attack_bonus: i64,
     pub defence_bonus: i64,
     pub night_attack_bonus: i64,
-    pub night_defence_bonus: i64,
     pub speed_bonus: i64,
     pub fuel: i64,
     pub strength_ratio: i64,
@@ -162,6 +161,7 @@ pub struct Ship {
     pub offensive: bool,
     pub risk: Risk,
     pub convoy_raider: bool,
+    pub stance: usize,
 }
 
 impl Ship {
@@ -178,6 +178,9 @@ impl Ship {
     }
 
     pub fn maximum_organisation(&self, stats: &Stats, factors: &Factors) -> i64 {
+        if self.role == Role::Convoy {
+            return stats.organisation.max(100);
+        }
         let share = factors[Factor::OrganisationFactor] + factors[Factor::MaximumOrganisation] + SCALE;
         scaled(share, stats.organisation + factors[Factor::Organisation]).max(100)
     }
@@ -233,7 +236,6 @@ impl Ship {
         let bonus = self.role_bonus(factors, true)
             + factors[Factor::Defence]
             + self.defence_bonus
-            + scaled(self.night_defence_bonus, scene.darkness)
             + scene.pride_defence;
         scaled(bonus + SCALE, stats.armour).max(0)
     }

@@ -4,6 +4,7 @@ pub mod concealment;
 pub mod damage;
 pub mod dice;
 pub mod encounter;
+pub mod experience;
 pub mod factors;
 pub mod gunnery;
 pub mod operation;
