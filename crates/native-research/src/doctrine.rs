@@ -369,6 +369,8 @@ impl Doctrine {
         let Some(country) = holders.country(slot) else {
             if slot != dataset::fold::ZERO_COUNTRY && !holders.vacant(slot) {
                 self.unplaced_slots.insert(slot);
+            } else {
+                self.unplaced_slots.remove(&slot);
             }
             return;
         };

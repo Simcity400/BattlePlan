@@ -1162,7 +1162,7 @@ impl Fold for Spending {
         }
         if !changed.variants.is_empty() || !kinds_variants.is_empty() {
             let vset: HashSet<u64> = changed.variants.iter().chain(&kinds_variants).copied().collect();
-            for &(id, v, _) in self.held.keys() {
+            for &(id, v, _) in self.held.keys().chain(self.banked.keys()) {
                 if vset.contains(&v) {
                     dirty_ids.insert(id);
                 }
