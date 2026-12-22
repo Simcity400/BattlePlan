@@ -1,6 +1,7 @@
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
+    collections::BTreeSet,
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -14,6 +15,8 @@ const PERMANENT: u64 = 1 << 63;
 
 struct State {
     dirty: AtomicU64,
+    named: Mutex<BTreeSet<PathBuf>>,
+    unnamed: std::sync::atomic::AtomicBool,
     #[cfg(windows)]
     stopping: std::sync::atomic::AtomicBool,
 }
@@ -30,6 +33,18 @@ impl State {
     fn failed(&self) {
         self.dirty.fetch_or(PERMANENT, Ordering::Release);
     }
+
+    #[cfg(windows)]
+    fn told(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.named.lock().unwrap_or_else(|error| error.into_inner()).extend(paths);
+        self.changed();
+    }
+
+    #[cfg(windows)]
+    fn told_too_much(&self) {
+        self.unnamed.store(true, Ordering::Release);
+        self.changed();
+    }
 }
 
 pub(super) struct Changes {
@@ -45,6 +60,8 @@ impl Default for Changes {
         Self {
             state: Arc::new(State {
                 dirty: AtomicU64::new(if cfg!(windows) { 1 } else { PERMANENT }),
+                named: Mutex::default(),
+                unnamed: std::sync::atomic::AtomicBool::new(false),
                 #[cfg(windows)]
                 stopping: std::sync::atomic::AtomicBool::new(false),
             }),
@@ -143,6 +160,14 @@ impl Changes {
                     .compare_exchange(ticket, 0, Ordering::AcqRel, Ordering::Acquire);
         }
         Ok(())
+    }
+
+    pub(super) fn named(&self) -> BTreeSet<PathBuf> {
+        self.state.named.lock().unwrap_or_else(|error| error.into_inner()).clone()
+    }
+
+    pub(super) fn has_unnamed(&self) -> bool {
+        self.state.unnamed.load(Ordering::Acquire)
     }
 
     pub(super) fn seen(&self) -> u64 {

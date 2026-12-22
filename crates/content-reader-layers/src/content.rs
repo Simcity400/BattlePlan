@@ -3692,7 +3692,10 @@ impl ResolvedLayers {
             self.generation.inventory(&layer.inventory_witnesses);
             if layer.art_unmounted.is_none() {
                 match &layer.source {
-                    LayerSource::Folder(root) => self.generation.watch_root(root, true),
+                    LayerSource::Folder(root) => {
+                        self.generation.watch_root(root, true);
+                        self.generation.content_root(root);
+                    }
                     LayerSource::Archive(path) => {
                         if let Some(parent) = path.parent() {
                             self.generation.watch_root(parent, true);

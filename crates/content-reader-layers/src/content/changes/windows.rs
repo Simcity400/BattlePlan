@@ -15,7 +15,7 @@ use windows_sys::Win32::{
         FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
         FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME,
         FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SECURITY,
-        FILE_NOTIFY_CHANGE_SIZE,
+        FILE_NOTIFY_CHANGE_SIZE, FILE_NOTIFY_INFORMATION,
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReadDirectoryChangesW,
     },
     System::IO::{
@@ -76,11 +76,30 @@ impl Request {
         Ok(())
     }
 
+    fn names(&self, bytes: usize) -> Vec<std::ffi::OsString> {
+        use std::os::windows::ffi::OsStringExt;
+        let words: &[u32] = unsafe { &*self.buffer.get() };
+        let words = &words[..words.len().min(bytes.div_ceil(4))];
+        let mut names = Vec::new();
+        let mut at = 0;
+        while let Some(&[next, _, length]) = words.get(at..).and_then(|rest| rest.first_chunk::<3>()) {
+            let units = words[at + 3..].iter().flat_map(|word| [*word as u16, (*word >> 16) as u16]);
+            names.push(std::ffi::OsString::from_wide(&units.take(length as usize / 2).collect::<Vec<u16>>()));
+            if next == 0 {
+                break;
+            }
+            at += next as usize / 4;
+        }
+        names
+    }
 }
+
+const _: () = assert!(std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileName) == 12 && std::mem::offset_of!(FILE_NOTIFY_INFORMATION, FileNameLength) == 8);
 
 struct Subscription {
     request: Mutex<Request>,
     completed: Condvar,
+    root: PathBuf,
     subtree: bool,
 }
 
@@ -135,6 +154,7 @@ impl Owner {
                 pending: false,
             }),
             completed: Condvar::new(),
+            root: path.to_owned(),
             subtree,
         });
         let key = (&raw const *subscription) as usize;
@@ -214,11 +234,15 @@ fn run(port: &Port, state: &State) {
         if state.stopping.load(Ordering::Acquire) {
             continue;
         }
-        if ok == 0 || bytes == 0 {
+        if ok == 0 {
             state.failed();
             continue;
         }
-        state.changed();
+        if bytes == 0 {
+            state.told_too_much();
+        } else {
+            state.told(request.names(bytes as usize).into_iter().map(|name| subscription.root.join(name)));
+        }
         if request.arm(subscription.subtree).is_err() {
             state.failed();
         }

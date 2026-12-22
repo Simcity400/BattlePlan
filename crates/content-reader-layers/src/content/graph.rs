@@ -192,6 +192,7 @@ pub(super) struct Graph {
     arming_lock: Arc<Mutex<()>>,
     watches_ready: Arc<AtomicBool>,
     pub(super) inventories: Arc<Mutex<Vec<std::sync::Weak<super::generation::Witnesses>>>>,
+    roots: Arc<Mutex<BTreeSet<std::path::PathBuf>>>,
     loading: Arc<AtomicBool>,
     scoped: Arc<AtomicBool>,
     pub stale: Arc<AtomicBool>,
@@ -254,6 +255,7 @@ impl Graph {
             arming_lock: Arc::clone(&self.arming_lock),
             watches_ready: Arc::clone(&self.watches_ready),
             inventories: Arc::clone(&self.inventories),
+            roots: Arc::clone(&self.roots),
             loading: Arc::clone(&self.loading),
             scoped: Arc::clone(&self.scoped),
             stale: Arc::clone(&self.stale),
@@ -279,6 +281,7 @@ impl Graph {
             arming_lock: Arc::default(),
             watches_ready: Arc::new(AtomicBool::new(false)),
             inventories: Arc::default(),
+            roots: Arc::default(),
             loading: Arc::new(AtomicBool::new(false)),
             scoped: Arc::new(AtomicBool::new(false)),
             stale: Arc::new(AtomicBool::new(false)),
@@ -396,6 +399,26 @@ impl Graph {
             inventories.push(Arc::downgrade(inventory));
             self.changes.changed();
         }
+    }
+
+    pub(super) fn content_root(&self, root: &std::path::Path) {
+        self.roots.lock().unwrap_or_else(|error| error.into_inner()).insert(root.to_path_buf());
+    }
+
+    fn changed_content(&self) -> Option<std::path::PathBuf> {
+        let named = self.changes.named();
+        if named.is_empty() {
+            return None;
+        }
+        let real = |path: &std::path::Path| path.canonicalize().ok();
+        let roots: Vec<_> = self.roots.lock().unwrap_or_else(|error| error.into_inner()).iter().map(|root| (root.clone(), real(root))).collect();
+        named.into_iter().find(|path| {
+            let own = real(path);
+            roots.iter().any(|(root, real_root)| {
+                let below = path.strip_prefix(root).ok().or_else(|| own.as_deref()?.strip_prefix(real_root.as_deref()?).ok());
+                below.is_some_and(|relative| super::covered_path(relative.to_string_lossy().replace('\\', "/").as_bytes()))
+            })
+        })
     }
 
     pub(super) fn release(&self) {
@@ -783,6 +806,12 @@ impl Graph {
 
     pub(super) fn validate(&self, force: bool) -> io::Result<()> {
         let result = self.changes.validate(force || self.has_unwatched_roots(), || {
+            if self.changes.has_unnamed() {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "more content files changed than could be named"));
+            }
+            if let Some(path) = self.changed_content() {
+                return Err(super::generation::changed(&path));
+            }
             self.witnesses.validate()?;
             let inventories: Vec<_> = self
                 .inventories

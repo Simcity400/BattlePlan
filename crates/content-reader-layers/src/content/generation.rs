@@ -933,7 +933,7 @@ impl Witnesses {
 
 }
 
-fn changed(path: &Path) -> io::Error {
+pub(super) fn changed(path: &Path) -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
         format!(

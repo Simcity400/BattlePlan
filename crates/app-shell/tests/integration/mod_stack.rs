@@ -164,7 +164,7 @@ fn readings(reply: &Value) -> Value {
 }
 
 #[test]
-fn one_running_server_notices_a_mod_that_goes_and_comes_back() {
+fn one_running_server_with_warm_caches_notices_a_mod_that_goes_comes_back_and_is_edited() {
     app_shell::install();
     let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-server-{}", std::process::id())));
     let _ = std::fs::remove_dir_all(&root.0);
@@ -181,6 +181,9 @@ fn one_running_server_notices_a_mod_that_goes_and_comes_back() {
         asked.each_ref().map(|args| readings(&recorder::envelope(&recorder::command(&root.0).args(args).arg("--data").arg(&data).output().expect("the program starts"))))
     };
     common::save_folders(&root.0.join("elsewhere"), &game, &game.join("user"));
+    for args in &asked {
+        readings(&recorder::read(&root.0, args));
+    }
     let server = common::served::Served::start(recorder::command(&root.0));
     let served = || asked.each_ref().map(|args| readings(&server.ask(args)));
     let becomes = |before: &[Value; 2], wanted: &[Value; 2]| {
@@ -204,6 +207,19 @@ fn one_running_server_notices_a_mod_that_goes_and_comes_back() {
     becomes(&with_the_mod, &without_it);
     std::fs::rename(&removed, &installed).unwrap();
     becomes(&without_it, &with_the_mod);
+
+    if cfg!(windows) {
+        let defines = installed.join("common/defines/00_defines.lua");
+        let before = std::fs::read_to_string(&defines).unwrap();
+        let edited = before.replace("COMBAT_LOG_MAX_MONTHS = 7", "COMBAT_LOG_MAX_MONTHS = 5");
+        assert!(edited != before && edited.len() == before.len(), "one figure is another one of the same length");
+        std::fs::write(&defines, edited).unwrap();
+        let with_the_edit = on_its_own("with");
+        assert_ne!(with_the_edit, with_the_mod, "the figure is the mod's to say");
+        becomes(&with_the_mod, &with_the_edit);
+        std::fs::write(&defines, before).unwrap();
+        becomes(&with_the_edit, &with_the_mod);
+    }
 }
 
 const LOOKED_UP: [&str; 6] = ["politics.active-ideas", "politics.idea-names", "politics.focus", "research.technologies", "land.division-choices", "economy.trade-totals"];
