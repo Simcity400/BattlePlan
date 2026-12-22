@@ -438,6 +438,13 @@ impl Scenery<'_> {
     }
 }
 
+fn kind(group: &AirGroup, at: u32, content: &Content) -> u32 {
+    let database = &content.equipment;
+    let plane = group.equipment.as_deref().and_then(|name| database.named(name));
+    let family = plane.and_then(|plane| plane.archetype.or_else(|| database.equipment.iter().position(|held| held.name == plane.name)));
+    family.and_then(|family| u32::try_from(family).ok()).unwrap_or(u32::MAX - at)
+}
+
 fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option<usize>, stance: usize, scenery: &Scenery<'_>, country: &Factors) -> Wing {
     let percent = |value: i64, factor: Factor| (country[factor] + SCALE).wrapping_mul(value) / SCALE;
     let strike = |value: i64, factor: Factor, aboard: Factor| {
@@ -448,6 +455,7 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option
         name: group.name.clone(),
         design: at,
         country: nation,
+        kind: kind(group, at, scenery.content),
         planes,
         carrier,
         fighter: group.fighter,
