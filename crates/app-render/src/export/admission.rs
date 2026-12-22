@@ -84,6 +84,13 @@ pub fn over(size: [u32; 2], media: ExportMedia, decision: &AdmissionDecision) ->
     ))
 }
 
+pub fn fits_two_encoders(ask: &Ask) -> bool {
+    ask.media().into_iter().next().is_some_and(|media| {
+        let two = estimate_export(ask.size, media, ask.renderers, ask.map_bytes(ask.size)).phases.iter().map(|phase| phase.simultaneous_total().saturating_add(phase.children_private_bytes)).max();
+        two.is_some_and(|bytes| bytes.saturating_add(EXPORT_HEADROOM_BYTES) <= EXPORT_MEMORY_BUDGET_BYTES)
+    })
+}
+
 pub fn loop_lanes(ask: &Ask, each: u64) -> usize {
     let held = estimate_export(ask.size, ExportMedia::Loop, ask.renderers, ask.map_bytes(ask.size)).limiting().map_or(0, |(_, bytes)| bytes);
     let spare = EXPORT_MEMORY_BUDGET_BYTES.saturating_sub(EXPORT_HEADROOM_BYTES).saturating_sub(held);

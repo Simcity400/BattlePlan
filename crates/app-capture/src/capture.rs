@@ -747,17 +747,15 @@ pub(crate) fn unpack_rgba8(bytes: &[u8], layout: Rgba8Layout, format: wgpu::Text
     let row_bytes = layout.tight_row_bytes as usize;
     let stride = layout.bytes_per_row as usize;
     let bgra = matches!(format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
-    dst.clear();
     dst.resize(tight, 0);
     for (row_index, src_row) in bytes[..needed].chunks_exact(stride).take(layout.height as usize).enumerate() {
         let dst_row = &mut dst[row_index * row_bytes..(row_index + 1) * row_bytes];
         let src_pixels = &src_row[..row_bytes];
         if bgra {
             for (dst_px, src_px) in dst_row.chunks_exact_mut(4).zip(src_pixels.chunks_exact(4)) {
-                dst_px[0] = src_px[2];
-                dst_px[1] = src_px[1];
-                dst_px[2] = src_px[0];
-                dst_px[3] = u8::MAX;
+                let bgra = u32::from_le_bytes([src_px[0], src_px[1], src_px[2], src_px[3]]);
+                let rgba = 0xff00_0000 | (bgra & 0x0000_ff00) | ((bgra >> 16) & 0xff) | ((bgra & 0xff) << 16);
+                dst_px.copy_from_slice(&rgba.to_le_bytes());
             }
         } else {
             dst_row.copy_from_slice(src_pixels);

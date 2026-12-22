@@ -12,11 +12,13 @@ pub enum Part {
     Painter,
     First,
     Probe,
+    EncoderWait,
     State,
     Waiting,
     Slot,
     Draw,
     Gpu,
+    Unpack,
     Kept,
     Encode,
     Finish,
@@ -24,7 +26,7 @@ pub enum Part {
 }
 
 impl Part {
-    const ALL: [Part; 15] = [Part::Open, Part::Device, Part::Art, Part::Painter, Part::First, Part::Probe, Part::State, Part::Waiting, Part::Slot, Part::Draw, Part::Gpu, Part::Kept, Part::Encode, Part::Finish, Part::Publish];
+    const ALL: [Part; 17] = [Part::Open, Part::Device, Part::Art, Part::Painter, Part::First, Part::Probe, Part::EncoderWait, Part::State, Part::Waiting, Part::Slot, Part::Draw, Part::Gpu, Part::Unpack, Part::Kept, Part::Encode, Part::Finish, Part::Publish];
 
     fn name(self) -> &'static str {
         match self {
@@ -33,12 +35,14 @@ impl Part {
             Part::Art => "art",
             Part::Painter => "painter",
             Part::First => "first-state",
-            Part::Probe => "probe",
+            Part::Probe => "encoder-start",
+            Part::EncoderWait => "encoder-start-waiting",
             Part::State => "state",
             Part::Waiting => "state-waiting",
             Part::Slot => "slot-waiting",
             Part::Draw => "draw",
             Part::Gpu => "gpu-waiting",
+            Part::Unpack => "unpack",
             Part::Kept => "frames-kept",
             Part::Encode => "encode",
             Part::Finish => "finish",

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,10 +34,12 @@ pub mod dialog {
 }
 mod previews;
 mod admission;
+mod ahead;
 mod follow;
 mod limit;
 mod map;
 pub use map::FOLLOW_MARGIN;
+mod opening;
 mod pipeline;
 mod spent;
 mod stamp;
@@ -663,6 +665,8 @@ impl Watch for Told {
 pub struct Control {
     stop: Arc<AtomicBool>,
     encoder: EncoderControl,
+    test_encoder: EncoderControl,
+    started: Arc<Mutex<Option<Started>>>,
     spent: Arc<Spent>,
     reading: Arc<Mutex<Option<Generation>>>,
 }
@@ -670,10 +674,15 @@ pub struct Control {
 impl Control {
     pub fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
-        self.encoder.terminate();
+        self.close_encoders();
         if let Some(generation) = self.reading.lock().unwrap_or_else(PoisonError::into_inner).as_ref() {
             generation.move_to(u64::MAX);
         }
+    }
+
+    fn close_encoders(&self) {
+        self.encoder.terminate();
+        self.test_encoder.terminate();
     }
 
     pub fn cancelled(&self) -> bool {
@@ -897,6 +906,14 @@ impl Painter {
         Ok(())
     }
 
+    fn look_ahead(&mut self, frame: &PlannedFrame, coming: &VecDeque<PlannedFrame>) {
+        if let Subject::Page(page) | Subject::Map(_, Some(page)) = &mut self.subject
+            && !is_card(frame.key)
+        {
+            page.look_ahead(frame, coming);
+        }
+    }
+
     fn draw(&mut self, device: &Device, key: FrameKey, slot: Option<&mut ReadbackSlot>) -> Result<(), String> {
         let target = DrawTarget { texture: self.target.texture(), layout: self.layout, frame: key };
         let tokens = match &self.subject {
@@ -1043,6 +1060,8 @@ struct Page {
     loader: Option<Arc<dyn Loader>>,
     data: Option<(PathBuf, u32)>,
     live: Arc<Live>,
+    ahead: ahead::Ahead,
+    asked: Vec<Question>,
     header: app_state::export::Header,
 }
 
@@ -1103,17 +1122,22 @@ impl Page {
                 tiles.push(map::Surface::tile(run, key, body, &tokens, &styles)?);
             }
         }
-        Ok(Page { page, tiles, countries, renderer, tokens, styles, art, loader: run.art.clone(), data: run.recipe.inputs.data.clone().map(|data| (data, device.device.limits().max_texture_dimension_2d)), live, header })
+        Ok(Page { page, tiles, countries, renderer, tokens, styles, art, loader: run.art.clone(), data: run.recipe.inputs.data.clone().map(|data| (data, device.device.limits().max_texture_dimension_2d)), ahead: ahead::Ahead::new(Arc::clone(&live), run.work.generation), asked: Vec::new(), live, header })
     }
 
     fn ask(&mut self, questions: Vec<Question>, generation: u64, control: &Control) -> Result<(), Stopped> {
         if questions.is_empty() {
             return Ok(());
         }
-        let held = Generation::new(generation);
-        let replies: Vec<Reply> = control.read(&held, || self.live.ask(&questions, &held))?;
-        for (question, reply) in questions.iter().zip(replies) {
-            self.page.answer(question, reply).map_err(|rejected| Stopped::failed(format!("A reply did not fit its question: {rejected:?}")))?;
+        self.asked.extend(questions.iter().cloned());
+        let (mut answered, unanswered) = self.ahead.answered(questions, control)?;
+        if !unanswered.is_empty() {
+            let held = Generation::new(generation);
+            let replies: Vec<Reply> = control.read(&held, || self.live.ask(&unanswered, &held))?;
+            answered.extend(unanswered.into_iter().zip(replies));
+        }
+        for (question, reply) in answered {
+            self.page.answer(&question, reply).map_err(|rejected| Stopped::failed(format!("A reply did not fit its question: {rejected:?}")))?;
         }
         Ok(())
     }
@@ -1141,6 +1165,7 @@ impl Page {
         let (text, queue, control) = (&*run.text, &run.device.queue, run.control);
         watch.at(Stage::Read, frame.key.frame_index);
         control.check()?;
+        self.asked.clear();
         if let Some(countries) = &mut self.countries
             && countries.update(&run.recipe.inputs.catalogue, frame)
         {
@@ -1175,6 +1200,13 @@ impl Page {
                 }
             }
         }
+    }
+
+    fn look_ahead(&mut self, frame: &PlannedFrame, coming: &VecDeque<PlannedFrame>) {
+        if !self.asked.is_empty() {
+            self.ahead.learn(std::mem::take(&mut self.asked));
+        }
+        self.ahead.look(frame, coming);
     }
 
     fn layers<'a>(&'a mut self, passes: &mut DrawPasses<'a>, backdrop: bool) {
@@ -1494,10 +1526,22 @@ fn drawn(run: &Run<'_>, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     watch.progress(Progress { frame: 0, frames, hour: run.recipe.inputs.job.config.first_hour(), phase: Phase::Preparing });
     run.control.check()?;
     let admitted = admission::admit(&ask(run.recipe)).map_err(|why| run.control.stopped(why))?;
+    let config = video_config(run.recipe, &admitted);
+    let started = match (run.control.started.lock().unwrap_or_else(PoisonError::into_inner).take(), &config) {
+        (Some(started), Some(_)) => Some(started),
+        (_, Some(config)) => {
+            let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
+            Some(start_encoder(run.recipe, &admitted, config, stage, run.worker.as_ref(), run.control)?)
+        }
+        (_, None) => None,
+    };
     let mut painter = run.control.spent.time(Part::Painter, || Painter::new(run, &plan)).map_err(|why| run.control.stopped(why))?;
     match &run.recipe.media {
         Media::Picture { .. } => picture(run, &plan, &mut painter, watch),
-        Media::Video { quality, cap, .. } => video(run, &plan, &mut painter, (*quality, *cap), admitted, frames, watch),
+        Media::Video { cap, .. } => {
+            let (Some(config), Some(started)) = (config, started) else { return Err(Stopped::failed(EMPTY)) };
+            video(run, &plan, &mut painter, (config, *cap, admitted), started, frames, watch)
+        }
         Media::Loop { seam, encoding, schedule, limit, .. } => looped(run, &plan, &mut painter, (*seam, *encoding, schedule.fps, *limit), frames, watch),
     }
 }
@@ -1534,6 +1578,7 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
     let device = &run.device.device;
     let slots = (0..FRAMES_IN_FLIGHT).map(|_| ReadbackSlot::for_rgba8(device, size, wake())).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let (padded, format) = (Rgba8Layout::checked(size).map_err(|error| Stopped::failed(format!("{error:?}")))?, painter.target.format());
+    let mut buffers: Vec<Arc<Vec<u8>>> = Vec::new();
     pipeline::overlapped(
         run,
         painter,
@@ -1542,17 +1587,19 @@ fn looped(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (seam, encodin
         watch,
         |painter, key, slot| painter.draw(run.device, key, Some(slot)),
         |frame, slot, watch| {
-            let pixels = pipeline::read(slot, device, run.control, frame.key, |bytes| {
-                let mut rgba = Vec::new();
-                unpack_rgba8(bytes, padded, format, &mut rgba).map_err(|error| Stopped::failed(format!("{error:?}")))?;
-                Ok(rgba)
+            let free = buffers.iter().position(|buffer| Arc::strong_count(buffer) == 1);
+            let mut rgba = free.and_then(|at| Arc::into_inner(buffers.swap_remove(at))).unwrap_or_default();
+            pipeline::read(slot, device, run.control, frame.key, |bytes| {
+                spent.time(Part::Unpack, || unpack_rgba8(bytes, padded, format, &mut rgba)).map_err(|error| Stopped::failed(format!("{error:?}")))
             })?;
+            let pixels = Arc::new(rgba);
+            buffers.push(Arc::clone(&pixels));
             watch.accepted(&frame.key, &pixels);
             run.control.check()?;
             if let Some(source) = &mut source {
                 spent.time(Part::Kept, || source.write_all(&pixels)).map_err(fail)?;
             }
-            spent.time(Part::Encode, || writer.push_rgba(Arc::new(pixels), &run.control.stop)).map_err(fail)?;
+            spent.time(Part::Encode, || writer.push_rgba(pixels, &run.control.stop)).map_err(fail)?;
             drawn += 1;
             through = frame.hour;
             watch.progress(Progress { frame: drawn, frames, hour: through, phase: Phase::Rendering });
@@ -1650,6 +1697,26 @@ fn expectation(size: [u32; 2], fps: u32, frames: u64) -> mp4_boxes::MediaExpecta
     mp4_boxes::MediaExpectation { frames, fps, width: size[0], height: size[1], audio_frames: None, color: ColorSignal::BT709_LIMITED }
 }
 
+struct Started {
+    opening: opening::Opening,
+    stage: MediaStage,
+}
+
+fn start_encoder(recipe: &Recipe, admitted: &admission::Admitted, config: &VideoConfig, stage: MediaStage, worker: Option<&WorkerCommand>, control: &Control) -> Result<Started, Stopped> {
+    let request = EncodeRequest { video: config.clone(), audio: None, worker: worker.cloned() };
+    let opening = opening::Opening::begin(request, admitted.withheld.clone(), &stage, admission::fits_two_encoders(&ask(recipe)), control)?;
+    Ok(Started { opening, stage })
+}
+
+fn video_config(recipe: &Recipe, admitted: &admission::Admitted) -> Option<VideoConfig> {
+    let Media::Video { schedule, quality, cap, .. } = &recipe.media else { return None };
+    let mut config = VideoConfig::new(recipe.size, schedule.fps, *quality, admitted.backend.unwrap_or(recipe.inputs.backend), recipe.inputs.ffmpeg.clone());
+    if let Some(cap) = cap {
+        config.rate = video_export::Rate::Capped(cap.bps);
+    }
+    Some(config)
+}
+
 struct Encoded {
     stage: MediaStage,
     accepted: u64,
@@ -1657,18 +1724,12 @@ struct Encoded {
     selection: video_export::Selection,
 }
 
-fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config, withheld): (VideoConfig, &[(video_export::Backend, String)]), stage: MediaStage, frames: u32, watch: &mut dyn Watch) -> Result<Encoded, Stopped> {
+fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, fps: u32, started: Started, frames: u32, watch: &mut dyn Watch) -> Result<Encoded, Stopped> {
     let size = run.recipe.size;
-    let fps = config.fps;
-    let request = EncodeRequest { video: config, audio: None, worker: run.worker.clone() };
-    let probe = video_export::stage_sidecar(stage.path(), ".probe.mp4");
     let spent = &run.control.spent;
-    let selection = spent.time(Part::Probe, || video_export::probe_encoders(&request, &probe, &run.control.encoder)).map_err(|mut refusal| {
-        refusal.tried.extend_from_slice(withheld);
-        run.control.faulted(Fault::Encoder, refusal.to_string())
-    })?;
-    run.control.check()?;
-    let mut sink = video_export::open_selected(&request, &selection, stage.path(), &run.control.encoder).map_err(|error| run.control.faulted(Fault::Encoder, error.to_string()))?;
+    let Started { opening, stage } = started;
+    let mut opening = Some(opening);
+    let mut encoder: Option<opening::Opened> = None;
     let converter = Nv12Converter::new(&run.device.device, &run.device.queue, size, run.device.format).map_err(|error| Stopped::failed(format!("{error:?}")))?;
     let device = &run.device.device;
     let slots = (0..FRAMES_IN_FLIGHT).map(|_| ReadbackSlot::for_nv12(device, size, wake())).collect::<Result<Vec<_>, _>>().map_err(|error| Stopped::failed(format!("{error:?}")))?;
@@ -1683,6 +1744,10 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config,
         watch,
         |painter, key, slot| draw_nv12(painter, run.device, &converter, key, slot),
         |frame, slot, watch| {
+            if let Some(opening) = opening.take() {
+                encoder = Some(opening.wait()?);
+            }
+            let Some(opening::Opened { sink, .. }) = &mut encoder else { return Err(Stopped::failed(EMPTY)) };
             pipeline::read(slot, device, run.control, frame.key, |planes| {
                 watch.accepted(&frame.key, planes);
                 watch.at(Stage::Encode, frame.key.frame_index);
@@ -1695,6 +1760,8 @@ fn encode_video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (config,
             Ok(())
         },
     );
+    drop(opening);
+    let Some(opening::Opened { selection, sink }) = encoder else { return Err(encoded.err().unwrap_or_else(|| Stopped::failed(EMPTY))) };
     match encoded {
         Ok(()) => {}
         Err(Stopped::Cancelled) => {
@@ -1752,15 +1819,10 @@ fn file_bytes(path: &Path) -> Result<f64, Stopped> {
     std::fs::metadata(path).map(|meta| meta.len() as f64).map_err(|error| Stopped::failed(format!("{} could not be read: {error}", path.display())))
 }
 
-fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap): (video_export::Quality, Option<limit::Cap>), admitted: admission::Admitted, frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
+fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (mut config, cap, admitted): (VideoConfig, Option<limit::Cap>, admission::Admitted), started: Started, frames: u32, watch: &mut dyn Watch) -> Result<Finished, Stopped> {
     let size = run.recipe.size;
-    let fps = plan.summary().fps;
-    let mut config = VideoConfig::new(size, fps, quality, admitted.backend.unwrap_or(run.recipe.inputs.backend), run.recipe.inputs.ffmpeg.clone());
-    if let Some(cap) = cap {
-        config.rate = video_export::Rate::Capped(cap.bps);
-    }
-    let stage = MediaStage::create(run.published, &run.recipe.inputs.destination).map_err(Stopped::failed)?;
-    let mut encoded = encode_video(run, plan, painter, (config.clone(), &admitted.withheld), stage, frames, watch)?;
+    let fps = config.fps;
+    let mut encoded = encode_video(run, plan, painter, fps, started, frames, watch)?;
     let mut retried = None;
     if let Some(cap) = cap {
         let first = file_bytes(encoded.stage.path())?;
@@ -1772,7 +1834,8 @@ fn video(run: &Run<'_>, plan: &FramePlan, painter: &mut Painter, (quality, cap):
             watch.note(&format!("Retry: the first file was {}, over {}; encoding again on the software encoder at {:.2} Mbps", limit::megabytes(first), app_state::export::megabytes_label(cap.limit), again / 1e6));
             config.rate = video_export::Rate::Capped(again.round().max(1.0) as u32);
             config.software = true;
-            encoded = encode_video(run, plan, painter, (config, &admitted.withheld), encoded.stage, frames, watch)?;
+            let again = start_encoder(run.recipe, &admitted, &config, encoded.stage, run.worker.as_ref(), run.control)?;
+            encoded = encode_video(run, plan, painter, fps, again, frames, watch)?;
             if file_bytes(encoded.stage.path())? > cap.limit * video_export::size_plan::MB {
                 return Err(run.control.stopped(limit::video_over(cap.limit, size)));
             }
@@ -1821,31 +1884,49 @@ pub fn reveal(path: &Path) -> Result<(), String> {
 }
 
 pub trait Setup {
+    fn prepare(&mut self) {}
     fn device(&mut self) -> Result<Device, String>;
     fn worker(&mut self) -> Option<WorkerCommand>;
     fn text(&mut self) -> Arc<TextSystem>;
     fn art(&mut self, reader: &crate::io::Reader, settings: &Settings, cache: &Path) -> Option<Arc<dyn Loader>>;
 }
 
+#[derive(Default)]
 pub struct Machine {
     gpu: Option<crate::gpu::Gpu>,
+    opening: Option<std::thread::JoinHandle<Result<crate::gpu::Gpu, String>>>,
 }
 
 impl Machine {
     pub fn new() -> Self {
-        Machine { gpu: None }
+        Self::default()
     }
 }
 
-impl Default for Machine {
-    fn default() -> Self {
-        Self::new()
+impl Drop for Machine {
+    fn drop(&mut self) {
+        if let Some(opening) = self.opening.take() {
+            let _ = opening.join();
+        }
     }
+}
+
+fn open_gpu() -> Result<crate::gpu::Gpu, String> {
+    crate::gpu::Gpu::new(&viewer::embed::instance(), None, None)
 }
 
 impl Setup for Machine {
+    fn prepare(&mut self) {
+        if self.gpu.is_none() && self.opening.is_none() {
+            self.opening = std::thread::Builder::new().name("export graphics device".to_owned()).spawn(open_gpu).ok();
+        }
+    }
+
     fn device(&mut self) -> Result<Device, String> {
-        let gpu = crate::gpu::Gpu::new(&viewer::embed::instance(), None, None)?;
+        let gpu = match self.opening.take() {
+            Some(opening) => opening.join().map_err(|_| "The graphics device's start stopped unexpectedly".to_owned())??,
+            None => open_gpu()?,
+        };
         let device = Device::of(&gpu);
         self.gpu = Some(gpu);
         Ok(device)
@@ -2055,9 +2136,12 @@ fn command_with_control(args: &crate::args::Export, setup: &mut dyn Setup, watch
     };
     let game_dir = profile.settings.folders.game.clone().unwrap_or_default();
     let user_dir = profile.settings.folders.user.clone().unwrap_or_default();
-    content_reader_layers::with_install_dirs(game_dir, user_dir, || {
+    let exported = content_reader_layers::with_install_dirs(game_dir, user_dir, || {
         run_export_with_profile(args, setup, watch, control, standalone, profile, caller_folders, replaced_in_place)
-    })
+    });
+    let unused = control.started.lock().unwrap_or_else(PoisonError::into_inner).take();
+    drop(unused);
+    exported
 }
 
 #[expect(clippy::too_many_arguments, reason = "internal helper scoping install dirs around the export pipeline")]
@@ -2146,6 +2230,21 @@ fn run_export_with_profile(
     protection.open.push(args.recording.clone());
     published.set(protection);
     active()?;
+    setup.prepare();
+    let worker = match recipe.media {
+        Media::Video { .. } => setup.worker(),
+        Media::Picture { .. } | Media::Loop { .. } => None,
+    };
+    if recipe.inputs.job.config.size_limit.is_none() {
+        let admitted = admission::admit(&ask(&recipe))?;
+        if let Some(config) = video_config(&recipe, &admitted) {
+            let stage = MediaStage::create(&published, &recipe.inputs.destination)?;
+            let started = start_encoder(&recipe, &admitted, &config, stage, worker.as_ref(), control)?;
+            *control.started.lock().unwrap_or_else(PoisonError::into_inner) = Some(started);
+        }
+    }
+    let text = setup.text();
+    let art = spent.time(Part::Art, || setup.art(&reader, &settings, &cache));
     let device = spent.time(Part::Device, || setup.device()).map_err(|why| Unfinished::new(Fault::Gpu, why))?;
     let ground = app_state::look::main_ground(&app_state::look::chosen(&settings));
     let unshown = match &ground.backdrop {
@@ -2158,12 +2257,6 @@ fn run_export_with_profile(
         },
         _ => None,
     };
-    let worker = match recipe.media {
-        Media::Video { .. } => setup.worker(),
-        Media::Picture { .. } | Media::Loop { .. } => None,
-    };
-    let text = setup.text();
-    let art = spent.time(Part::Art, || setup.art(&reader, &settings, &cache));
     let job_run = Run { recipe: &recipe, reader: &reader, device: &device, text, art, published: &published, worker, control, work: Work { job: 1, generation: 1 } };
     let mut finished = run(&job_run, watch)?;
     spent.told();
