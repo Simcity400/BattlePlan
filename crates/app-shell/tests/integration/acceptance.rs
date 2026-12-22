@@ -64,6 +64,7 @@ impl Run {
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
         }
+        command.env_remove(recorder_forms::local_cache::FORM_CACHE_ENV);
         command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
         command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
         command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
@@ -7213,6 +7214,7 @@ fn a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_a
 const ORDINARY_EVENT: &str = "Grain Arrives";
 const ACE_EVENT: &str = "Sky Hawk Honoured";
 const HIDDEN_EVENT: &str = "Quiet Reckoning";
+const HIDDEN_TOKEN: &str = "zz_quiet.1";
 const FED_HOURS: i32 = 48;
 
 fn fed_recording(path: &Path) {
@@ -7222,7 +7224,7 @@ fn fed_recording(path: &Path) {
     let files = [
         ("localisation/english/zz_feed_l_english.yml", titles.as_str()),
         ("events/zz_feed.txt", "add_namespace = zz_feed\ncountry_event = {\n\tid = zz_feed.1\n\ttitle = zz_feed.1.t\n\tis_triggered_only = yes\n}\ncountry_event = {\n\tid = zz_feed.2\n\ttitle = zz_feed.2.t\n\tis_triggered_only = yes\n}\n"),
-        ("events/zz_quiet.txt", "add_namespace = zz_quiet\ncountry_event = {\n\tid = zz_quiet.1\n\ttitle = zz_quiet.1.t\n\thidden = yes\n\tis_triggered_only = yes\n\timmediate = {\n\t\tzz_effect_nobody_reads = { amount = 3 }\n\t}\n}\n"),
+        ("events/zz_quiet.txt", "add_namespace = zz_quiet\ncountry_event = {\n\tid = zz_quiet.1\n\ttitle = zz_quiet.1.t\n\thidden = yes\n\tis_triggered_only = yes\n\timmediate = {\n\t\tai_message = { amount = 3 }\n\t}\n}\n"),
         ("common/on_actions/zz_aces.txt", "on_actions = {\n\ton_ace_promoted = {\n\t\trandom_events = {\n\t\t\t100 = zz_feed.2\n\t\t}\n\t}\n}\n"),
     ];
     dashboard_base::test_fixtures::fixture_loads_with_files(path, b"event-feed", &[(0..FED_HOURS, 0)], &files, &|hour, frame| {
@@ -7238,31 +7240,39 @@ fn the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads
     app_shell::install();
     let catalogue = app_shell::catalogue::build();
     let feed = catalogue.pages.iter().find(|page| page.id.0 == "diplomacy").unwrap().placements.iter().find(|tile| tile.view.kind == "event-feed").unwrap().id.0;
+    let names = |text: &str, title: &str| text.contains(title) || (title == HIDDEN_EVENT && text.contains(HIDDEN_TOKEN));
     let mut wrong: Vec<String> = Vec::new();
     for first in ["command line", "app"] {
         let run = Run::new(&format!("feed-{}-first", first.replace(' ', "-")));
         let path = run.dir.join("campaign.battleplan");
         fed_recording(&path);
         let recording = path.to_string_lossy().into_owned();
-        let kept = run.data().join("BattlePlan").join("viewer").join("form-cache");
+        let kept = config(&run).join("viewer").join("form-cache");
         let derived = || -> Vec<PathBuf> {
             let folders = std::fs::read_dir(&kept).into_iter().flatten().flatten();
             folders.flat_map(|folder| std::fs::read_dir(folder.path()).into_iter().flatten().flatten()).map(|file| file.path()).filter(|file| file.extension().is_some_and(|kind| kind == "form")).collect()
         };
-        let told = |wrong: &mut Vec<String>, when: &str| {
+        let kinds = |cache: &Path, extra: &[&str]| -> Vec<Option<Value>> {
             let out = Command::new(battleplan())
                 .env("BATTLEPLAN_CLI_SHIM", "1")
                 .envs(platform::redirect(&run.dir.join("elsewhere"), &run.dir.join("elsewhere")))
-                .env(recorder_forms::local_cache::FORM_CACHE_ENV, &kept)
+                .env(recorder_forms::local_cache::FORM_CACHE_ENV, cache)
                 .args(["data", "read", &recording, "politics.feed", "--from", "0", "--to", &(FED_HOURS - 1).to_string(), "--limit", "0"])
+                .args(extra)
                 .output()
                 .unwrap();
             let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|why| panic!("the feed is read: {why}: {}", String::from_utf8_lossy(&out.stderr)));
-            let rows = reply["result"]["occurrences"].as_array().unwrap_or_else(|| panic!("the feed is a log: {reply:#}"));
-            let kind = |title: &str| rows.iter().find(|row| row["cells"][1] == title).map(|row| row["cells"][0].clone());
-            for (title, right) in [(ORDINARY_EVENT, Some("Country event")), (ACE_EVENT, Some("Air ace event")), (HIDDEN_EVENT, None)] {
-                let now = kind(title);
-                if now != right.map(|right| json!(right)) {
+            let result = &reply["result"];
+            let column = |key: &str| result["columns"].as_array().unwrap_or_else(|| panic!("the feed is a log: {reply:#}")).iter().position(|column| column["key"] == key).unwrap();
+            let (kind, event) = (column("kind"), column("event"));
+            let rows = result["occurrences"].as_array().unwrap();
+            [ORDINARY_EVENT, ACE_EVENT, HIDDEN_EVENT].map(|title| rows.iter().find(|row| names(&row["cells"][event].to_string(), title)).map(|row| row["cells"][kind].clone())).to_vec()
+        };
+        assert!(kinds(&run.dir.join("apart"), &["--show-hidden"])[2].is_some(), "the recording holds the hidden event");
+        let told = |wrong: &mut Vec<String>, when: &str| {
+            let right = [Some(json!("Country event")), Some(json!("Air ace event")), None];
+            for ((title, now), right) in [ORDINARY_EVENT, ACE_EVENT, HIDDEN_EVENT].into_iter().zip(kinds(&kept, &[])).zip(right) {
+                if now != right {
                     wrong.push(format!("{first} first, command line {when}: {title:?} is told as {now:?}, not {right:?}"));
                 }
             }
@@ -7278,7 +7288,7 @@ fn the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads
             for (name, listed) in [("aces.json", ACE_EVENT), ("countries.json", ORDINARY_EVENT)] {
                 let labels = labels(&run.snapshot(name));
                 for title in [ORDINARY_EVENT, ACE_EVENT, HIDDEN_EVENT] {
-                    let now = labels.iter().any(|label| label.contains(title));
+                    let now = labels.iter().any(|label| names(label, title));
                     if now != (title == listed) {
                         wrong.push(format!("{first} first, app {when}, {name}: {title:?} is {}", if now { "listed" } else { "missing" }));
                     }
