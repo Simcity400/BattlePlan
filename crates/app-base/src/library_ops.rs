@@ -31,9 +31,9 @@ pub fn recording_of(campaign: &str) -> RecordingId {
 
 pub type CampaignHeld = fn(&std::fs::File) -> std::io::Result<RecordingId>;
 
-pub fn run(job: &Job, settings: &Path, unanswered: &crate::unanswered::Unanswered, campaign_held: CampaignHeld) -> Result<Finished, String> {
+pub fn run(job: &Job, settings: &Path, answers: &crate::folder_answers::FolderAnswers, campaign_held: CampaignHeld) -> Result<Finished, String> {
     match job {
-        Job::Rename { recording, path, name } => unanswered.settled(path).and_then(|()| rename(path, name, recording, settings, campaign_held)).map(|(path, warning)| Finished { warning, flags: None, renamed: Some(path) }),
+        Job::Rename { recording, path, name } => answers.may_change(path).and_then(|()| rename(path, name, recording, settings, campaign_held)).map(|(path, warning)| Finished { warning, flags: None, renamed: Some(path) }),
         Job::Flag { recording, tag } => set_flag(recording, tag.as_deref(), settings).map(|(flags, warning)| Finished { warning, flags: Some(flags), renamed: None }),
     }
 }

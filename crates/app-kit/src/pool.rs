@@ -47,7 +47,7 @@ pub fn touched_on_frame() -> u64 {
 pub(crate) const PANICKED: &str = "a background job failed unexpectedly";
 pub(crate) const INJECTED: &str = "the script made this job fail";
 
-pub(crate) fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+pub fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
     let said = payload.downcast_ref::<&str>().map(|text| (*text).to_owned()).or_else(|| payload.downcast_ref::<String>().cloned()).unwrap_or_default();
     format!("{PANICKED}: {said}")
 }
@@ -214,7 +214,7 @@ impl<D: Send + 'static> Pool<D> {
 
     pub fn run_apart(&self, name: &str, task: impl FnOnce() -> Option<D> + Send + 'static) {
         let (finished, ringer, wake, sent) = (self.finished.clone(), self.ringer.clone(), Arc::clone(&self.wake), Arc::clone(&self.sent));
-        let _ = std::thread::Builder::new().name(name.to_owned()).spawn(move || {
+        let _ = std::thread::Builder::new().name(name.to_owned()).stack_size(FRAME_STACK).spawn(move || {
             let Some(done) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).ok().flatten() else { return };
             sent.fetch_add(1, Ordering::Release);
             if finished.send(Some(done)).is_ok() {

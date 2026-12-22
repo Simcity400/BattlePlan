@@ -3,6 +3,7 @@ use super::*;
 pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque<AppEvent>) {
     match effect {
         AppEffect::Campaign(role, CampaignEffect::Open { token, path, joins, revision }) => {
+            shell.ask_folders(true);
             let replace = match shell.replace_on_open.take() {
                 Some(from) => match shell.confine(&path, true) {
                     Ok(()) => Ok(Some(from)),
@@ -15,12 +16,13 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 && shell.prewarmed_art.is_none()
                 && shell.app.campaigns().shown_role().unwrap_or(Role(0)) == role)
                 .then(|| {
-                    let folders = shell.app.folders();
+                    let folders = shell.folders_in_reach();
                     Some((folders.game?, folders.user?, shell.folders.content_cache.clone(), shell.guard()))
                 })
                 .flatten();
             let control = shell.begin_opening(role, token);
-            shell.pool.run(move || {
+            let apart = shell.answers.holds_up(&path);
+            run_where(&mut shell.pool, apart, move || {
                 let cancelled = control.cancel.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire));
                 let result = if cancelled {
                     Err("The recording open was cancelled.".to_owned())
@@ -142,6 +144,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         }
         AppEffect::Map(surface, MapEffect::Create { token, generation, camera, showing, kept }) => {
             shell.lent = None;
+            shell.ask_folders(true);
             let folders = shell.map_folders();
             let holder = shell.readers.values().find(|reader| reader.holds(&showing.recording, &showing.revision, &showing.joins));
             let made = match holder.map(|reader| reader.map_source()).transpose() {
@@ -207,7 +210,10 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
                 Err(why) => (FilesEvent::NotDone { token, why }, None),
             }));
         }
-        AppEffect::Library(LibraryEffect::List { token, folder }) => shell.lists_run(token, folder),
+        AppEffect::Library(LibraryEffect::List { token, folder }) => {
+            shell.ask_folders(true);
+            shell.lists_run(token, folder);
+        }
         AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
             let (settings, answers) = (shell.folders.recorder_settings.clone(), shell.answers.clone());
             shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings, &answers, crate::native::campaign_held) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
@@ -225,8 +231,13 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             queue.push_back(AppEvent::Notice(NoticeEvent::Dismiss(About::Fact(FLAGS.into()))));
         }
         AppEffect::CheckFolders { token, folders } => {
-            let (roots, protection) = (shell.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, shell.app.session()));
-            shell.saves.run_named("chosen folder".to_owned(), move || Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) })), move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
+            shell.ask_folders(true);
+            let answers = shell.answers.clone();
+            let (roots, protection) = (shell.folders.roots.clone(), crate::publish::Protection::of(Vec::new(), &folders, shell.app.session()).knowing(&answers));
+            shell.saves.run_named("chosen folder".to_owned(), move || {
+                answers.settle(crate::folder_answers::ANSWERS_WITHIN, |folder| protection.folders.iter().chain(&protection.recordings).any(|chosen| chosen == folder));
+                Done::App(Box::new(AppEvent::FoldersChecked { token, refused: crate::publish::holding(&roots, &protection) }))
+            }, move |why| Done::App(Box::new(AppEvent::FoldersChecked { token, refused: Some(why) })));
         }
         AppEffect::Notes(SaveEffect::Write { token, document }) => shell.write(Doc::Notes, token, *document, None),
         AppEffect::Export(effect) => shell.export_effect(effect, queue),

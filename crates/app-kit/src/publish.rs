@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use same_file::Handle;
+use platform::network::{Identity, identity, over_network};
+
+use crate::folder_answers::FolderAnswers;
 
 pub const RECORDING_DESTINATION: &str = "BattlePlan never writes over a recording, the game install or the Paradox user folder";
 
@@ -19,6 +21,7 @@ pub struct Protection {
     pub folders: Vec<PathBuf>,
     pub recordings: Vec<PathBuf>,
     pub asked: Option<Box<Asked>>,
+    pub answers: FolderAnswers,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,12 +35,20 @@ impl Protection {
         let both = |pick: fn(&app_state::settings::Folders) -> &Option<PathBuf>| [pick(saved), pick(session)].into_iter().flatten().cloned().collect::<Vec<_>>();
         let mut folders = both(|folders| &folders.game);
         folders.extend(both(|folders| &folders.user));
-        Self { open, folders, recordings: both(|folders| &folders.recordings), asked: None }
+        Self { open, folders, recordings: both(|folders| &folders.recordings), ..Self::default() }
     }
 
     pub fn asking(self, asked: Option<&app_state::settings::Folders>, session: &app_state::settings::Folders, roots: &[PathBuf]) -> Self {
         let asked = asked.map(|asked| Box::new(Asked { protection: Self::of(Vec::new(), asked, session), roots: roots.to_vec() }));
         Self { asked, ..self }
+    }
+
+    pub fn knowing(mut self, answers: &FolderAnswers) -> Self {
+        self.answers = answers.clone();
+        if let Some(asked) = &mut self.asked {
+            asked.protection.answers = answers.clone();
+        }
+        self
     }
 
     pub fn guarded(&self) -> Vec<PathBuf> {
@@ -46,13 +57,21 @@ impl Protection {
     }
 
     pub fn can_refresh_in(&self, folder: &Path) -> bool {
-        std::fs::canonicalize(folder).is_ok_and(|resolved| !within(&resolved, &self.guarded()))
+        std::fs::canonicalize(folder).is_ok_and(|resolved| !self.guards(&resolved))
+    }
+
+    fn known(&self, path: &Path) -> Option<Identity> {
+        if over_network(path) { self.answers.identity(path) } else { identity(path).ok().flatten() }
+    }
+
+    fn guards(&self, path: &Path) -> bool {
+        let guarded = self.guarded();
+        guarded.iter().any(|folder| over_network(folder) && named_within(path, folder)) || inside_one(path, &guarded.iter().filter_map(|folder| self.known(folder)).collect::<Vec<_>>())
     }
 }
 
 #[derive(Default)]
 pub struct Published {
-    pub unanswered: crate::unanswered::Unanswered,
     protection: RwLock<Protection>,
     failing: AtomicU32,
     unconfirming: AtomicU32,
@@ -61,10 +80,6 @@ pub struct Published {
 pub type Shared = Arc<Published>;
 
 impl Published {
-    pub fn after(unanswered: crate::unanswered::Unanswered) -> Shared {
-        Arc::new(Self { unanswered, ..Self::default() })
-    }
-
     pub fn set(&self, protection: Protection) {
         let mut held = self.protection.write().unwrap_or_else(PoisonError::into_inner);
         if *held != protection {
@@ -99,8 +114,11 @@ pub fn nearest_existing(path: &Path) -> Option<PathBuf> {
 }
 
 pub fn within(path: &Path, folders: &[PathBuf]) -> bool {
-    let held: Vec<Handle> = folders.iter().filter_map(|folder| Handle::from_path(folder).ok()).collect();
-    !held.is_empty() && path.ancestors().any(|ancestor| Handle::from_path(ancestor).is_ok_and(|handle| held.contains(&handle)))
+    inside_one(path, &folders.iter().filter_map(|folder| identity(folder).ok().flatten()).collect::<Vec<_>>())
+}
+
+fn inside_one(path: &Path, folders: &[Identity]) -> bool {
+    !folders.is_empty() && path.ancestors().any(|ancestor| identity(ancestor).ok().flatten().is_some_and(|found| folders.contains(&found)))
 }
 
 fn strip_verbatim(path: &Path) -> PathBuf {
@@ -177,13 +195,13 @@ pub fn judge(protection: &Protection, destination: &Path) -> Result<(), String> 
     if is_recording_name(destination) {
         return refused();
     }
-    if let Ok(existing) = Handle::from_path(destination) {
-        if protection.open.iter().any(|open| Handle::from_path(open).is_ok_and(|handle| handle == existing)) {
-            return refused();
-        }
+    if let Ok(Some(existing)) = identity(destination)
+        && protection.open.iter().any(|open| protection.known(open) == Some(existing))
+    {
+        return refused();
     }
     match nearest_existing(destination) {
-        Some(ancestor) if within(&ancestor, &protection.guarded()) => refused(),
+        Some(ancestor) if protection.guards(&ancestor) => refused(),
         Some(_) => Ok(()),
         None => Err(format!("{} names no folder that exists, so it was not written.", destination.display())),
     }
@@ -194,14 +212,14 @@ pub fn named_within(path: &Path, folder: &Path) -> bool {
 }
 
 pub struct Own {
-    roots: Vec<(PathBuf, Vec<Handle>)>,
+    roots: Vec<(PathBuf, Vec<Identity>)>,
 }
 
 impl Own {
     pub fn of(roots: &[PathBuf]) -> Self {
         let above = |root: &PathBuf| {
             let resolved = std::fs::canonicalize(root).ok().or_else(|| nearest_existing(&root.join("_"))).unwrap_or_else(|| root.clone());
-            resolved.ancestors().filter_map(|ancestor| Handle::from_path(ancestor).ok()).collect()
+            resolved.ancestors().filter_map(|ancestor| identity(ancestor).ok().flatten()).collect()
         };
         Self { roots: roots.iter().map(|root| (root.clone(), above(root))).collect() }
     }
@@ -210,11 +228,12 @@ impl Own {
         self.roots.iter().find(|(root, _)| named_within(root, folder)).map(|(root, _)| inside(root))
     }
 
+    pub fn holding(&self, folder: Identity) -> Option<String> {
+        self.roots.iter().find(|(_, above)| above.contains(&folder)).map(|(root, _)| inside(root))
+    }
+
     pub fn inside(&self, folder: &Path) -> Option<String> {
-        self.named_inside(folder).or_else(|| {
-            let folder = Handle::from_path(folder).ok()?;
-            self.roots.iter().find(|(_, above)| above.contains(&folder)).map(|(root, _)| inside(root))
-        })
+        self.named_inside(folder).or_else(|| self.holding(identity(folder).ok().flatten()?))
     }
 }
 
@@ -224,7 +243,7 @@ fn inside(root: &Path) -> String {
 
 pub fn holding(roots: &[PathBuf], protection: &Protection) -> Option<String> {
     let own = Own::of(roots);
-    protection.folders.iter().chain(&protection.recordings).find_map(|folder| own.inside(folder))
+    protection.folders.iter().chain(&protection.recordings).find_map(|folder| own.named_inside(folder).or_else(|| own.holding(protection.known(folder)?)))
 }
 
 pub fn publish(published: &Published, destination: &Path, lock: Option<&Path>, stopped: &AtomicBool, write: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> Result<Option<String>, String> {

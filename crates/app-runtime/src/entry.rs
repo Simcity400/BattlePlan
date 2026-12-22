@@ -11,41 +11,40 @@ pub const WAITING: &str = "waiting for the BattlePlan already running on this da
 const CLOSING_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 static DRIVER_VARIABLES: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
 
-const GIVEN_ANSWERS_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum NetworkFolders {
     CheckedNow,
     CheckedLater,
 }
 
-fn given_inside(own: crate::publish::Own, folder: &std::path::Path) -> Result<crate::publish::Own, String> {
+fn given_inside(own: &crate::publish::Own, folder: &std::path::Path) -> Result<(), String> {
+    use crate::folder_answers::{ANSWERS_WITHIN, unanswered};
+    if let Some(why) = own.named_inside(folder) {
+        return Err(why);
+    }
     if !platform::network::over_network(folder) {
-        return own.inside(folder).map_or(Ok(own), Err);
+        return own.inside(folder).map_or(Ok(()), Err);
     }
     let (answered, answer) = std::sync::mpsc::channel();
     let asked = folder.to_owned();
     let check = std::thread::Builder::new()
         .name("battleplan folder check".into())
-        .spawn(move || {
-            let why = own.inside(&asked);
-            let _ = answered.send(());
-            why.map_or(Ok(own), Err)
-        })
+        .spawn(move || drop(answered.send(platform::network::identity(&asked))))
         .map_err(|error| error.to_string())?;
-    if answer.recv_timeout(GIVEN_ANSWERS_WITHIN) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
-        return Err(format!("{} does not answer. Connect its drive, or start BattlePlan without this folder.", folder.display()));
-    }
-    check.join().map_err(|_| "The folder check stopped unexpectedly.".to_owned())?
+    let Ok(Ok(found)) = answer.recv_timeout(ANSWERS_WITHIN) else {
+        return Err(format!("{} Connect its drive, or start BattlePlan without this folder.", unanswered(folder)));
+    };
+    check.join().map_err(|_| "The folder check stopped unexpectedly.".to_owned())?;
+    found.and_then(|found| own.holding(found)).map_or(Ok(()), Err)
 }
 
 fn disjoint(args: &Args, chosen: &platform::Folders, shared: &replay_settings::shared_folders::Store, network: NetworkFolders) -> Result<(Vec<std::path::PathBuf>, app_state::settings::Folders), String> {
     use app_state::settings::Folders;
     let config = chosen.config().map_err(|error| error.to_string())?;
     let roots = vec![chosen.cache().map_err(|error| error.to_string())?, chosen.data().map_err(|error| error.to_string())?, config.clone()];
-    let mut own = crate::publish::Own::of(&roots);
+    let own = crate::publish::Own::of(&roots);
     for given in [&args.game, &args.user, &args.library].into_iter().flatten() {
-        own = given_inside(own, given)?;
+        given_inside(&own, given)?;
     }
     let game = crate::io::read::<app_state::settings::Settings>(&crate::io::Documents::under(&config).settings).ok().flatten().and_then(|settings| settings.folders.game);
     let shared = shared.peek().unwrap_or_default();

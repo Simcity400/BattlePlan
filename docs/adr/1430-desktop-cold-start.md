@@ -47,10 +47,15 @@ On Windows, `app_runtime::gpu_startup::prepare_single_threaded` runs on the main
 
 ### 4a. A drive that does not answer holds up nothing else
 
-The app keeps its own data outside the game, Paradox user and recordings folders. Every local folder is checked for that before the first write. Windows takes about 21 seconds to give up on a network drive that is not there, so a saved folder on one is only compared by name before the start, and `app_kit::unanswered::Unanswered` opens it on a thread of its own:
+The app keeps its own data outside the game, Paradox user and recordings folders. Every local folder is checked for that before the first write. Windows takes about 21 seconds to give up on a network drive that is not there, so `app_kit::folder_answers::FolderAnswers` opens each folder on a network drive once, on a thread of its own, and keeps what it said. Everything else asks there instead of the drive:
 
-- Until it answers, no recording in it is renamed or upgraded. Reading goes on.
-- If it turns out to hold the app's data, it is set aside then, with the notice a local folder gets at the start.
+- **Before the start** such a folder is only compared by name. If it turns out to hold the app's data, it is set aside then, with the notice a local folder gets at the start.
+- **Until it answers, a game or Paradox user folder counts as not there.** When it answers, what came without it is read again.
+- **The window never waits for a drive.** Only the job that opens a campaign at the start gives these folders up to 300 ms, on a worker. A network drive that is there answers within milliseconds, and the wait spares it a second reading of the campaign's names, artwork and map; after 300 ms the campaign opens without them. The first picture waits for that job only when both folders are in reach.
+- **Listing, watching and opening** in a folder that has not answered run on a thread of their own, never on the shared workers, and the first picture does not wait for them.
+- **A save does not open it.** A destination is compared with its name, and with its identity once that is known. Before that, a file on a local drive may be written if the names do not overlap: a drive that does not answer is not in this computer.
+- **A recording in it is not renamed or upgraded** before it has answered.
+- **A failed look-up is no answer.** The folder is asked again when a campaign, the map or the list is opened, or when it is chosen again.
 - A folder given on the command line is refused if its drive has not answered after two seconds. Agent sessions check every folder before they go on.
 
 ### 5. Stat-validated library index cache
