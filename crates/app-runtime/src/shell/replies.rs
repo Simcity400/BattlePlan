@@ -207,6 +207,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
         Done::SharedFolders(seen) => shell.shared_folders_seen(*seen, &mut queue),
         Done::GameKeys { wanted, read } => {
             if shell.keybinds_asked.as_ref().is_some_and(|asked| Arc::ptr_eq(asked, &wanted)) {
+                shell.keybinds_asked = None;
                 shell.keybinds = Some(((*wanted).clone(), read));
                 shell.keys_cached = None;
                 shell.keys_pass();

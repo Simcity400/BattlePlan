@@ -80,14 +80,22 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
             if shell.dashboard.shown().is_some_and(|key| key.role == Some(role) && key.recording == recording) {
                 shell.dashboard.clear(&mut shell.renderer);
             }
-            shell.pool.run_apart("campaign released", || {
-                content_reader_layers::release_playback_caches();
-                shader_pipeline::artwork::release_caches();
-                recording::broadcast_workers(engine_heap::return_freed);
-                dashboard_engine::broadcast_workers(engine_heap::return_freed);
-                engine_heap::purge_all();
-                None
-            });
+            let releases = Arc::clone(&shell.campaign_releases);
+            if releases.fetch_add(1, std::sync::atomic::Ordering::AcqRel) == 0 {
+                shell.pool.run_apart("campaign released", move || {
+                    loop {
+                        let asked = releases.load(std::sync::atomic::Ordering::Acquire);
+                        content_reader_layers::release_playback_caches();
+                        shader_pipeline::artwork::release_caches();
+                        recording::broadcast_workers(engine_heap::return_freed);
+                        dashboard_engine::broadcast_workers(engine_heap::return_freed);
+                        engine_heap::purge_all();
+                        if releases.compare_exchange(asked, 0, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Relaxed).is_ok() {
+                            return None;
+                        }
+                    }
+                });
+            }
         }
         AppEffect::Campaign(role, CampaignEffect::Check { token, revision, paths }) => {
             shell.pool.run(move || {

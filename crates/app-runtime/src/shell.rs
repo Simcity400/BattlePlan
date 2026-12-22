@@ -1200,6 +1200,7 @@ pub struct Shell {
     diagnostics_visit: u64,
     keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
     keybinds_asked: Option<Arc<KeyFolders>>,
+    campaign_releases: Arc<std::sync::atomic::AtomicU64>,
     game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
     campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
     keys_cached: Option<(
@@ -3273,11 +3274,8 @@ impl Shell {
         dashboard_core::protocol::MapOptions { country: country.map(str::to_owned), country_slot, fog: false, picker_hidden: true, ..Default::default() }
     }
 
-    fn ask_keybinds(&mut self, wanted: &KeyFolders) {
-        if self.keybinds_asked.as_deref() == Some(wanted) {
-            return;
-        }
-        let asked = Arc::new(wanted.clone());
+    fn ask_keybinds(&mut self, wanted: KeyFolders) {
+        let asked = Arc::new(wanted);
         let failed = Arc::clone(&asked);
         self.keybinds_asked = Some(Arc::clone(&asked));
         self.pool.run(
@@ -3307,15 +3305,17 @@ impl Shell {
         }
         let campaign_owned = campaign.map(str::to_owned);
         let overrides_owned = overrides.clone();
-        if self.keybinds.as_ref().is_some_and(|(held, _)| *held == wanted) {
-            self.keybinds_asked = None;
-        } else if self.first_frame_drawn {
-            self.ask_keybinds(&wanted);
-        } else {
-            let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
-            self.keybinds = Some((wanted.clone(), read));
+        let of_wanted = |held: &KeyFolders| (&held.0, &held.1) == (&wanted.0, &wanted.1);
+        self.keybinds_asked = self.keybinds_asked.take().filter(|asked| of_wanted(asked));
+        if self.keybinds.as_ref().is_none_or(|(held, _)| *held != wanted) {
+            if !self.first_frame_drawn {
+                let read = crate::input::read_keybinds(wanted.0.as_deref(), wanted.1.as_deref());
+                self.keybinds = Some((wanted.clone(), read));
+            } else if self.keybinds_asked.is_none() {
+                self.ask_keybinds(wanted.clone());
+            }
         }
-        let installed = self.keybinds.as_ref().filter(|(held, _)| (&held.0, &held.1) == (&wanted.0, &wanted.1)).map(|(_, read)| read);
+        let installed = self.keybinds.as_ref().filter(|(held, _)| of_wanted(held)).map(|(_, read)| read);
         let read = self.map.game_buttons();
         let buttons = self.game_buttons.follow(campaign_owned.as_deref(), read);
         let layered = self.map.game_keybinds();

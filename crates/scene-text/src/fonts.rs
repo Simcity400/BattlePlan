@@ -356,7 +356,9 @@ impl Catalogue {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
             for id in db.faces().map(|face| face.id).collect::<Vec<_>>() {
-                Catalogue::shared(&mut db, id);
+                if Catalogue::shared(&mut db, id).is_none() {
+                    db.remove_face(id);
+                }
             }
             with_theme_faces(&mut db);
             Arc::new(Catalogue::over(db))

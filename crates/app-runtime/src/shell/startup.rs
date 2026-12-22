@@ -474,6 +474,7 @@ pub(super) fn assemble(
         diagnostics_visit: 0,
         keybinds: None,
         keybinds_asked: None,
+        campaign_releases: Arc::default(),
         game_buttons: crate::input::CampaignRead::default(),
         campaign_keybinds: crate::input::CampaignRead::default(),
         keys_cached: None,
