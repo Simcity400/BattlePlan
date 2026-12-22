@@ -272,6 +272,11 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             });
             shell.redraw = true;
         }
+        Done::FontsOpened(families) => {
+            shell.fonts_opened = families;
+            shell.restyle_key = None;
+            shell.redraw = true;
+        }
         Done::Fonts(catalogue) => {
             shell.installed = catalogue.map_or(Installed::Unasked, Installed::Ready);
             shell.redraw = true;

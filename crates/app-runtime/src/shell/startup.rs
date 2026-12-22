@@ -357,6 +357,7 @@ pub(super) fn assemble(
         gpu_timer,
         text,
         revision: app_capture::ctx_revision(mode, ppp),
+        fonts_opened: look.families.clone(),
         look,
         grid,
         unavailable,

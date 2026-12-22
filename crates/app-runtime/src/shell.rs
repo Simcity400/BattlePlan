@@ -547,6 +547,7 @@ pub enum Done {
     InvalidGame,
     Fonts(Option<Arc<scene_text::Catalogue>>),
     LastResortFonts,
+    FontsOpened(scene_text::Families),
     PickedRecording { path: Option<PathBuf>, replace_failed: Option<(Role, PathBuf)> },
     #[cfg(windows)]
     RecorderPanel(Result<(), String>),
@@ -1191,6 +1192,7 @@ pub struct Shell {
     diagnostics_visit: u64,
     keybinds: Option<(KeyFolders, crate::input::GameKeybinds)>,
     keybinds_asked: Option<KeyFolders>,
+    fonts_opened: scene_text::Families,
     game_buttons: crate::input::CampaignRead<crate::input::ButtonRead>,
     campaign_keybinds: crate::input::CampaignRead<crate::input::GameKeybinds>,
     keys_cached: Option<(
@@ -2158,6 +2160,24 @@ impl Shell {
         }
     }
 
+    fn fonts_opened(&mut self, families: &scene_text::Families) -> bool {
+        let bundled = scene_text::Catalogue::bundled_shared();
+        if self.fonts_opened == *families || families.iter().flatten().all(|name| bundled.family(name).is_some()) {
+            return true;
+        }
+        let (wanted, failed) = (families.clone(), families.clone());
+        self.pool.run(
+            move || {
+                crate::pool::off_frame();
+                let system = scene_text::Catalogue::system();
+                wanted.iter().flatten().for_each(|name| system.open(name));
+                Done::FontsOpened(wanted)
+            },
+            move |why| panicked("fonts", why, Done::FontsOpened(failed)),
+        );
+        false
+    }
+
     fn restyle(&mut self) {
         let key = (self.app.changes(), self.system_dark, self.system_reduced, self.system_glass, self.pixels_per_point.to_bits(), self.dev_theme_rev);
         if self.restyle_key == Some(key) {
@@ -2167,7 +2187,7 @@ impl Shell {
         let settings = self.previewed();
         self.renderer.set_tier(if crate::style::glass(&settings, self.system_glass) { scene_style::GlassTier::Full } else { scene_style::GlassTier::Solid });
         let look = crate::style::Look::of(&settings, (self.system_dark, self.system_reduced), self.pixels_per_point);
-        if self.look == look {
+        if self.look == look || (self.first_frame_drawn && !self.fonts_opened(&look.families)) {
             return;
         }
         self.draft_refused = match self.app.theme() {
