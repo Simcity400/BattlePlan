@@ -326,11 +326,35 @@ fn recording_branches(request: &Request, path: &Path, recorded: &replay::campaig
     Ok(json!({ "main": main, "branches": branches, "reasons": reasons.into_json() }))
 }
 
-pub(super) fn history_to_open(path: &Path, joins: &BTreeMap<u64, u64>, branch: Option<i64>, hour: Option<i32>) -> Result<Option<u64>, Failure> {
+pub(super) struct Ancestry {
+    pub asked: BTreeMap<u64, u64>,
+    pub held: Option<app_state::session::Joins>,
+    pub notes: app_state::session::CampaignNotes,
+}
+
+impl Ancestry {
+    fn of(self, recorded: &replay::campaign::recorded::Recorded) -> BTreeMap<u64, u64> {
+        use app_details::native::{campaign_of, origin};
+        if !self.asked.is_empty() {
+            return self.asked;
+        }
+        let numbers = |child: &str, parent: &str| Some((child.parse().ok()?, parent.parse().ok()?));
+        if let Some(held) = self.held {
+            return held.iter().filter_map(|(child, parent)| numbers(child, parent)).collect();
+        }
+        let Some(saved) = self.notes.of(&campaign_of(recorded)).filter(|saved| !saved.joins.is_empty()) else { return BTreeMap::new() };
+        let origin = origin(recorded);
+        let runs = &recorded.reader().branches().runs;
+        let own = saved.joins.iter().filter_map(|(key, parent)| numbers(key.strip_prefix(origin.as_str())?.strip_prefix(':')?, parent));
+        own.filter(|(child, parent)| data::reader::chosen(runs, &BTreeMap::from([(*child, *parent)])).is_ok()).collect()
+    }
+}
+
+pub(super) fn history_to_open(path: &Path, ancestry: Ancestry, branch: Option<i64>, hour: Option<i32>) -> Result<Option<u64>, Failure> {
     let viewed = recorder_forms::recorded::open_immediate(path, replay::campaign::recorded::Threads::bounded(), None).map_err(|error| data::open_failure(path, &error.to_string(), data::Unopened::of(&error)))?;
     let reader = viewed.recorded.reader();
     let runs = &reader.branches().runs;
-    let choices = data::reader::chosen(runs, joins).map_err(|why| Failure::usage("join.invalid", why).hint("`recording branches` lists the history numbers."))?;
+    let choices = data::reader::chosen(runs, &ancestry.of(&viewed.recorded)).map_err(|why| Failure::usage("join.invalid", why).hint("`recording branches` lists the history numbers."))?;
     let lines = data::reader::lines(reader, &choices).map_err(|why| data::open_failure(path, &why, data::Unopened::Unreadable))?;
     let asked = branch.map(|branch| u64::try_from(branch).unwrap_or(u64::MAX));
     let wanted = asked.or_else(|| hour.and_then(|_| data::reader::main_of(runs, &lines)));
@@ -933,6 +957,9 @@ fn reply_within(request: &Request) -> Option<Duration> {
 }
 
 fn bounded(endpoint: &str, wire: Value, within: Duration, cancel: &Arc<AtomicBool>) -> Result<Value, std::io::Error> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(std::io::Error::new(std::io::ErrorKind::Interrupted, "the caller cancelled the request"));
+    }
     let (sent, answer) = std::sync::mpsc::channel();
     let (endpoint, exchange, dropped) = (endpoint.to_owned(), Arc::new(AtomicBool::new(false)), Arc::clone(cancel));
     let stop = Arc::clone(&exchange);
@@ -1122,8 +1149,13 @@ impl Host {
         let deadline = Instant::now() + within;
         let pid = i32::try_from(self.pid).ok()?;
         loop {
-            // SAFETY: signal 0 only asks whether the process exists.
-            if unsafe { libc::kill(pid, 0) } != 0 {
+            let mut status = 0;
+            // SAFETY: `waitpid` only writes `status` and reaps a host this process started, which would otherwise linger as a zombie; signal 0 only asks whether another process's host exists.
+            let (reaped, exists) = unsafe { (libc::waitpid(pid, &raw mut status, libc::WNOHANG) == pid, libc::kill(pid, 0) == 0) };
+            if reaped {
+                return Some(libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status) as u32));
+            }
+            if !exists {
                 return Some(None);
             }
             if Instant::now() >= deadline {
@@ -1292,9 +1324,6 @@ fn session_start(request: &Request, ctx: &Ctx<'_>) -> Result<Value, Failure> {
     if !sessions::valid_id(id) {
         return Err(Failure::usage("session.idInvalid", format!("{id:?} isn't a session id: use [a-z0-9-], up to 32, and not `window`.")));
     }
-    if let Some(size) = request.str("size") {
-        ops::size_of(size)?;
-    }
     let agent = sessions::agent_dir()?;
     let _transition = session_transition(&agent, id)?;
     let record = launch_session(&agent, id, request, ctx.started, &[])?;
@@ -1419,9 +1448,6 @@ fn hold_for_cleanup(folder: &Path) -> Result<sessions::Held, Failure> {
 fn stop_sessions(agent: &Path, request: &Request, startup: Duration) -> Result<Value, Failure> {
     let all = sessions::list(agent);
     let wanted = request.list("id");
-    if wanted.is_empty() && !request.flag("all") {
-        return Err(Failure::usage("args.missing", "Name the sessions to stop, or pass --all."));
-    }
     let keep = request.flag("keep");
     let (mut stopped, mut kept, mut cleaned) = (Vec::new(), Vec::new(), Vec::new());
     for id in &wanted {
@@ -1485,7 +1511,7 @@ fn record(request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => match request.command.name {
             "record status" => Reply::ok(json!({ "recorder": "notRunning" })),
             "record stop" => Reply::failed(Failure::unavailable("recorder.notRunning", "BattlePlan Recorder isn't running, so nothing is being recorded.")),
-            _ => match start_recorder() {
+            _ => match start_recorder(cancel) {
                 Ok(()) => asked().unwrap_or_else(unanswered),
                 Err(failure) => Reply::failed(failure),
             },
@@ -1494,7 +1520,7 @@ fn record(request: &Request, cancel: &Arc<AtomicBool>) -> Reply {
     }
 }
 
-fn start_recorder() -> Result<(), Failure> {
+fn start_recorder(cancel: &AtomicBool) -> Result<(), Failure> {
     #[cfg(windows)]
     {
         let recorder = std::env::current_exe().map_err(|error| Failure::internal(error.to_string()))?.with_file_name(crate::recorder_launch::RECORDER);
@@ -1503,6 +1529,9 @@ fn start_recorder() -> Result<(), Failure> {
         let endpoint = recorder_endpoint()?;
         let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
+            if cancel.load(Ordering::Acquire) {
+                return Err(cancelled());
+            }
             if app_agent::channel::connect(&endpoint, Duration::ZERO).is_ok() {
                 return Ok(());
             }
@@ -1511,7 +1540,10 @@ fn start_recorder() -> Result<(), Failure> {
         Err(Failure::timeout("BattlePlan Recorder didn't open its control pipe within 20 seconds."))
     }
     #[cfg(not(windows))]
-    Err(Failure::unavailable("recorder.unreachable", "Recording runs on Windows, where the game runs."))
+    {
+        let _ = cancel;
+        Err(Failure::unavailable("recorder.unreachable", "Recording runs on Windows, where the game runs."))
+    }
 }
 
 pub struct Executor {

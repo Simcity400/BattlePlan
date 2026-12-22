@@ -59,7 +59,17 @@ fn program() -> Command {
 pub(crate) fn cli(root: &Dir, args: &[&str]) -> (Output, Value) {
     let output = root.command().args(args).output().expect("the program starts");
     let reply = serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{args:?} replies with one JSON envelope: {e}\n{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    declared(&reply);
     (output, reply)
+}
+
+pub(crate) fn declared(reply: &Value) {
+    let error = &reply["error"];
+    if let (Some(code), Some(command)) = (error["code"].as_str(), reply["command"].as_str().and_then(app_agent::registry::find)) {
+        let known = command.known_errors();
+        let (_, class, _) = known.iter().find(|(known, ..)| *known == code).unwrap_or_else(|| panic!("`{}` answers {code}, which its schema doesn't list: {reply}", command.name));
+        assert_eq!(error["class"], class.name(), "{code}'s class is the one its schema gives");
+    }
 }
 
 pub(crate) fn ok(root: &Dir, args: &[&str]) -> Value {
@@ -1307,6 +1317,18 @@ fn app_open_uses_the_requested_ancestry_and_rejects_invalid_joins_and_hours() {
     ok(&root, &["app", "open", file, "--session", "history"]);
     let opened = ok(&root, &["app", "open", file, "--session", "history", "--join", "2:0", "--branch", &branch]);
     assert_eq!(opened["recording"]["branch"], added["number"]);
+    let held = ok(&root, &["app", "open", file, "--session", "history", "--branch", &branch, "--hour", &added["end"]["hour"].to_string()]);
+    assert_eq!(held["recording"]["branch"], added["number"], "a recording that is open keeps the history chosen for it");
+    let profile = root.path.join("chosen");
+    let config = platform::Folders::under(&profile, &profile).config().unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let (recording, _) = app_shell::io::open(&path, &app_state::session::Joins::new()).unwrap();
+    let joins = [(format!("{}:2", recording.origin), "0".to_owned()), (format!("{}:1", recording.origin), "999".to_owned())].into();
+    let notes = app_state::session::CampaignNotes { campaigns: [(recording.id.clone(), app_state::session::Notes { joins, ..Default::default() })].into(), ..Default::default() };
+    std::fs::write(config.join("campaign-notes.json"), serde_json::to_vec(&app_state::document::Stored(notes)).unwrap()).unwrap();
+    ok(&root, &["session", "start", "saved", "--from-profile", "--data", profile.to_str().unwrap()]);
+    let saved = ok(&root, &["app", "open", file, "--session", "saved", "--branch", &branch]);
+    assert_eq!(saved["recording"]["branch"], added["number"], "a history choice the user saved is the one checked and opened");
     let other = root.path.join("other.battleplan");
     common::cached_fixture_recording(&other, b"agent-switch", 48);
     ok(&root, &["app", "open", other.to_str().unwrap(), "--session", "history", "--hour", "23"]);

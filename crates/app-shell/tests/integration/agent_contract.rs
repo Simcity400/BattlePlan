@@ -7,7 +7,7 @@ use std::time::Duration;
 use app_agent::registry;
 use serde_json::{Value, json};
 
-use crate::agent_cli::{Dir, cli, crash, dir, ok, state_only};
+use crate::agent_cli::{Dir, cli, crash, declared, dir, ok, state_only};
 use crate::common;
 
 const SOURCES: [&str; 6] = [
@@ -56,12 +56,6 @@ fn refused(root: &Dir, args: &[&str], code: &str) -> Value {
     assert_eq!(reply["error"]["code"], code, "{args:?}: {reply}");
     let class = app_agent::Class::of(reply["error"]["class"].as_str().unwrap()).unwrap();
     assert_eq!(output.status.code(), Some(i32::from(class.exit())), "{args:?} exits as its class says");
-    let command = reply["command"].as_str().unwrap();
-    if let Some(command) = registry::find(command) {
-        let known = command.known_errors();
-        let declared = known.iter().find(|(known, ..)| *known == code).unwrap_or_else(|| panic!("`{}` answers {code}, which its schema doesn't list", command.name));
-        assert_eq!(declared.1, class, "{code}'s class is the one its schema gives");
-    }
     reply["error"].clone()
 }
 
@@ -140,7 +134,10 @@ fn arguments_out_of_range_or_in_conflict_are_refused_before_anything_runs() {
         &["session", "start", "s", "--size", "99999x99999"],
         &["session", "start", "s", "--size", "wide"],
         &["app", "resize", "0x0"],
+        &["app", "resize", "99999x99999"],
         &["app", "resize", "800x600", "--scale", "-1"],
+        &["app", "playback", "--hours-per-second", "-5"],
+        &["app", "playback", "--hours-per-second", "1441"],
         &["app", "playback", "--play", "--pause"],
         &["app", "playback", "--speed", "9"],
         &["app", "widget", "1", "--expand", "--restore"],
@@ -155,7 +152,12 @@ fn arguments_out_of_range_or_in_conflict_are_refused_before_anything_runs() {
         refused(&root, args, "args.invalid");
     }
     refused(&root, &["data", "datasets", "--mach", "x"], "args.unknown");
-    refused(&root, &["data", "read", file], "args.missing");
+    for args in [&["data", "read", file][..], &["app", "wait", "--timeout", "5"], &["app", "drag", "at:10,10"], &["session", "stop"]] {
+        refused(&root, args, "args.missing");
+    }
+    let playback = registry::find("app playback").unwrap();
+    assert_eq!(playback.arg("hours-per-second").unwrap().range, registry::Range::Between(app_state::playback::SLOWEST, app_state::playback::FASTEST));
+    assert_eq!(playback.arg("speed").unwrap().range, registry::Range::Between(1.0, app_state::speeds::LEVELS as f64));
     let listed = ok(&root, &["session", "list"]);
     assert_eq!(listed["sessions"], json!([]), "a refused command starts no session and leaves no folder");
 }
@@ -175,8 +177,8 @@ fn the_library_and_a_recording_describe_themselves() {
     let info = ok(&root, &["recording", "info", file.to_str().unwrap()]);
     assert_eq!(info["branches"], 1);
     assert!(info["contentWithheld"].is_null(), "nothing is withheld from this recording: {info}");
-    let (_, one) = cli(&root, &["recording", "info", file.to_str().unwrap(), "--fields", "span"]);
-    assert_eq!(one["result"], json!({ "span": info["span"] }), "only the field asked for");
+    let one = ok(&root, &["recording", "info", file.to_str().unwrap(), "--fields", "span"]);
+    assert_eq!(one, json!({ "span": info["span"] }), "only the field asked for");
     refused(&root, &["library", "list", "--folder", root.path.join("nowhere").to_str().unwrap()], "library.unreadable");
     let empty = root.path.join("empty-profile");
     std::fs::create_dir_all(&empty).unwrap();
@@ -235,7 +237,7 @@ fn a_read_pages_sorts_and_filters_to_the_same_rows_and_names_keys_it_never_found
     let kept = read(&["--keys", &format!("{key},nowhere")]);
     assert_eq!(rows(&kept), all[..1]);
     assert_eq!(kept["unmatchedKeys"], json!(["nowhere"]), "a key that matched nothing is named, never read as empty");
-    assert!(read(&["--keys", key]).get("unmatchedKeys").is_none());
+    assert!(read(&["--keys", &format!("{key},{key}")]).get("unmatchedKeys").is_none(), "every key that matches a row is found, even one asked for twice");
     let csv = ok(&root, &["data", "read", file, "world.factories", "--hour", "30", "--format", "csv", "--keys", "nowhere"]);
     assert_eq!(csv["unmatchedKeys"], json!(["nowhere"]));
     ok(&root, &["data", "read", file, "world.factories", "--hour", "30", "--show-hidden"]);
@@ -387,16 +389,20 @@ fn pointer_and_key_commands_say_when_they_reach_nothing() {
     refuse(&["app", "type", "hello"], "ui.notFocused");
     refuse(&["app", "key", "ctrl+banana"], "key.unknown");
     run(&["app", "key", "Escape"]);
-    refuse(&["app", "playback", "--hours-per-second", "-5"], "speed.invalid");
+    run(&["app", "playback", "--hours-per-second", "24"]);
     refuse(&["app", "show", "page:nosuch"], "page.unknown");
     refuse(&["app", "show", "settings:nosuch"], "section.unknown");
     refuse(&["app", "widget", "9999"], "widget.unknown");
     refuse(&["app", "widget", "1", "--option", "nosuch=1"], "widget.option");
+    refuse(&["app", "widget", "economy/1", "--option", "nosuch=1"], "widget.option");
+    assert_eq!(run(&["app", "state", "--fields", "page"])["page"]["id"], "overview", "a refused change turns no page");
     refuse(&["app", "shot", "--region", "9000,0,5,5"], "region.invalid");
     refuse(&["app", "shot", "--popout"], "popout.none");
     refuse(&["app", "map", "--move", "1,2,3"], "map.notOpen");
     refuse(&["app", "wait", "--shown", "Never shown", "--timeout", "0"], "timeout");
-    refuse(&["app", "drag", "at:10,10"], "args.missing");
+    refuse(&["app", "drag", "at:200,300", "--by", "0,99999"], "ui.offScreen");
+    refuse(&["app", "drag", "at:200,300", "--to", "map:1,1"], "args.invalid");
+    refuse(&["app", "shot", "--target", "Scoreboard"], "ui.ambiguous");
     let (_, roles) = cli(&root, &["app", "ui", "--role", "nosuch", "--session", "default"]);
     assert_eq!(roles["warnings"][0]["code"], "ui.roleUnknown", "{roles}");
     let twice = run(&["app", "widget", "1", "--menu", "settings"]);
@@ -420,6 +426,7 @@ fn pointer_and_key_commands_say_when_they_reach_nothing() {
     run(&["app", "show", "map", "--timeout", "30"]);
     refuse(&["app", "wait", "--pictured", "--timeout", "3000"], "map.notOpen");
     refuse(&["app", "map", "--mode", "nosuch"], "map.notOpen");
+    refuse(&["app", "click", "map:100,100"], "map.notOpen");
     refuse(&["app", "map", "--frame", "front:1"], "map.frameUnsupported");
 }
 
@@ -440,12 +447,16 @@ fn a_click_on_bare_text_and_a_title_two_widgets_share_are_refused() {
         })
     }).expect("the About page has text that is not a control");
     refused(&root, &["app", "click", &format!("ref:{}", bare["ref"].as_str().unwrap()), "--session", "default"], "ui.notActionable");
+    let own = edges(bare);
+    let (_, by_point) = cli(&root, &["app", "click", &format!("at:{},{}", (own[0] + own[2]) / 2.0, (own[1] + own[3]) / 2.0), "--session", "default"]);
+    assert_eq!((&by_point["ok"], &by_point["warnings"][0]["code"]), (&json!(true), &json!("ui.nothingThere")), "a point may be drawn without a control, so it is clicked and said: {by_point}");
     run(&["app", "open", recording.to_str().unwrap(), "--hour", "20"]);
     let page = run(&["app", "show", "page:overview"]);
     let (first, second) = (&page["page"]["widgets"][0], &page["page"]["widgets"][1]);
     let title = first["title"].as_str().unwrap();
     run(&["app", "widget", &second["n"].to_string(), "--title", title]);
     refused(&root, &["app", "widget", title, "--session", "default"], "widget.ambiguous");
+    refused(&root, &["app", "shot", "--widget", title, "--session", "default"], "widget.ambiguous");
 }
 
 #[test]
@@ -648,6 +659,9 @@ fn every_mcp_tool_describes_every_argument_and_advises_in_its_own_words() {
         let error = format!("{} {}", reply["error"]["message"].as_str().unwrap(), reply["error"]["hint"].as_str().unwrap_or_default());
         assert!(!error.contains("--") && !error.contains("battleplan-cli"), "{error}");
     }
+    let contract = call("schema", json!({ "command": ["data_read", "recording_info", "app wait"] }));
+    let named: Vec<&str> = contract["result"]["commands"].as_array().unwrap().iter().map(|command| command["name"].as_str().unwrap()).collect();
+    assert_eq!(named, ["data read", "recording info", "app wait"], "a tool is found by the name MCP gives it: {contract}");
     let whole = call("data_datasets", json!({ "match": "fuel" }));
     assert_eq!(whole["ok"], true);
     let whole_number = call("library_list", json!({ "folder": root.path, "limit": 5.0 }));
@@ -726,6 +740,15 @@ fn a_cancelled_call_stops_and_is_not_answered_and_progress_comes_at_a_readable_r
     assert!(steps.is_sorted_by(|a, b| a < b), "progress only ever increases: {steps:?}");
     assert!(notes.len() < 24, "one note a tenth of a second at most, not one an hour read: {}", notes.len());
     client.close();
-    let (_, cancelled) = (0, "request.cancelled");
-    assert!(registry::find("data read").unwrap().known_errors().iter().any(|(code, ..)| *code == cancelled));
+    let wait = app_agent::Request::new(registry::find("app wait").unwrap(), json!({ "shown": "Never shown", "timeout": 60 }).as_object().unwrap().clone());
+    let pipe = app_agent::sessions::read(&root.path.join("agent/sessions/default")).unwrap().pipe;
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let reply = std::thread::scope(|scope| {
+        let asked = scope.spawn(|| app_agent::channel::ask_cancellable(&pipe, &wait.wire(), Duration::from_secs(5), &|_| {}, &cancel));
+        busy(&root, "default");
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        asked.join().unwrap().unwrap()
+    });
+    assert_eq!(reply["error"]["code"], "request.cancelled", "{reply}");
+    declared(&reply);
 }

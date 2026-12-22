@@ -100,6 +100,14 @@ pub struct Operator<'a> {
     pub frames: &'a mut dyn Frames,
     memory: Memory,
     cancel: Arc<AtomicBool>,
+    warnings: Vec<Warning>,
+}
+
+struct Target {
+    at: egui::Pos2,
+    said: Value,
+    named: Option<String>,
+    camera: Option<app_state::map::Place>,
 }
 
 impl<'a> Operator<'a> {
@@ -108,7 +116,7 @@ impl<'a> Operator<'a> {
     }
 
     pub fn with(frames: &'a mut dyn Frames, memory: Memory) -> Self {
-        Operator { frames, memory, cancel: Arc::default() }
+        Operator { frames, memory, cancel: Arc::default(), warnings: Vec::new() }
     }
 
     pub fn into_memory(self) -> Memory {
@@ -246,11 +254,8 @@ fn triple(text: &str, what: &str) -> Result<[f32; 3], Failure> {
 }
 
 pub(super) fn size_of(text: &str) -> Result<[u32; 2], Failure> {
-    let (w, h) = text.split_once('x').ok_or_else(|| Failure::usage("args.invalid", format!("A size is WxH, not {text:?}.")))?;
-    match (w.parse::<u32>(), h.parse::<u32>()) {
-        (Ok(w), Ok(h)) if w > 0 && h > 0 && w <= 7680 && h <= 4320 => Ok([w, h]),
-        _ => Err(Failure::usage("args.invalid", format!("A size is WxH in whole pixels up to 7680x4320, not {text:?}."))),
-    }
+    use app_agent::registry::LARGEST_FRAME;
+    app_agent::request::size_of(text, LARGEST_FRAME).ok_or_else(|| Failure::usage("args.invalid", format!("A size is WxH in whole pixels up to {}x{}, not {text:?}.", LARGEST_FRAME[0], LARGEST_FRAME[1])))
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -605,29 +610,46 @@ impl Operator<'_> {
         &self.memory.nodes
     }
 
-    fn target(&mut self, request: &Request, key: &str) -> Result<(egui::Pos2, Option<Value>), Failure> {
-        let text = request.str(key).ok_or_else(|| Failure::usage("args.missing", "A target is needed: a name, ref:eN, at:X,Y or map:X,Z."))?;
+    fn on_frame(&self, at: egui::Pos2, said: &str) -> Result<egui::Pos2, Failure> {
+        let [width, height] = self.logical();
+        if (0.0..width).contains(&at.x) && (0.0..height).contains(&at.y) {
+            return Ok(at);
+        }
+        Err(Failure::usage("ui.offScreen", format!("{said} is outside the frame, which is {width:.0} by {height:.0}.")))
+    }
+
+    fn target(&mut self, request: &Request, key: &str) -> Result<Target, Failure> {
+        let text = request.str(key).unwrap_or_default();
+        let [width, height] = self.logical();
         if let Some(at) = text.strip_prefix("at:") {
             let [x, y] = pair(at, "at:")?;
-            let [width, height] = self.logical();
-            if !(0.0..width).contains(&x) || !(0.0..height).contains(&y) {
-                return Err(Failure::usage("ui.offScreen", format!("{text} is outside the frame, which is {width:.0} by {height:.0}.")));
-            }
-            return Ok((egui::pos2(x, y), None));
+            let at = self.on_frame(egui::pos2(x, y), text)?;
+            return Ok(Target { at, said: json!({ "at": [x, y] }), named: None, camera: None });
         }
         if let Some(at) = text.strip_prefix("map:") {
-            let [x, z] = pair(at, "map:")?;
-            if self.frames.view().app.location() != Location::Map {
-                return Err(Failure::usage("map.notOpen", "The map isn't showing; `app show map` first."));
+            if key == "to" {
+                return Err(Failure::usage("args.invalid", "--to can't be a map: point, because reaching one moves the camera under the drag.").hint("Drag the map --by an offset, or move its camera with `app map --move`."));
             }
-            let height = self.frames.view().map.camera().map_or(600.0, |place| place.height);
-            self.frames.shell().map.place(app_state::map::Place { x, z, height });
-            self.turn(0.0, Vec::new(), Vec::new())?;
-            let size = self.logical();
-            return Ok((egui::pos2(size[0] / 2.0, size[1] / 2.0), Some(json!({ "map": [x, z], "cameraMoved": true }))));
+            let [x, z] = pair(at, "map:")?;
+            let shell = self.frames.view();
+            if shell.app.location() != Location::Map {
+                return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
+            }
+            if !shell.map.is_open() {
+                return Err(Failure::usage("map.notOpen", self.map_closed().unwrap_or_else(|| "The map is still loading.".to_owned())).hint("`app state --fields map` says what the map is doing."));
+            }
+            let camera = app_state::map::Place { x, z, height: shell.map.camera().map_or(600.0, |place| place.height) };
+            return Ok(Target { at: egui::pos2(width / 2.0, height / 2.0), said: json!({ "map": [x, z], "cameraMoved": true }), named: None, camera: Some(camera) });
         }
         let (at, node) = self.target_node(request, text)?;
-        Ok((node.rect.center(), Some(node.json(at))))
+        let seen = node.rect.intersect(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height)));
+        Ok(Target { at: seen.center(), said: node.json(at), named: Some(node.name.clone()), camera: None })
+    }
+
+    fn reach(&mut self, target: &Target) -> Result<(), Failure> {
+        let Some(place) = target.camera else { return Ok(()) };
+        self.frames.shell().map.place(place);
+        self.turn(0.0, Vec::new(), Vec::new())
     }
 
     fn target_node(&mut self, request: &Request, text: &str) -> Result<(usize, &Node), Failure> {
@@ -825,24 +847,26 @@ impl Operator<'_> {
         Ok(json!({ "path": path, "size": [shot.width, shot.height], "bytes": bytes.len(), "generation": self.memory.generation }))
     }
 
+    fn page_and_number(&self, text: &str) -> Result<Option<(app_state::layout::PageId, app_state::layout::Placement)>, Failure> {
+        let Some((page, number)) = text.rsplit_once('/') else { return Ok(None) };
+        let Ok(number) = number.parse::<u32>() else { return Ok(None) };
+        let page = app_state::layout::PageId(page.to_owned());
+        let placed = self.frames.view().app.pages().placements_of(&page).and_then(|all| all.iter().find(|placed| placed.id.0 == number)).cloned();
+        placed.map(|placed| Some((page, placed))).ok_or_else(|| Failure::usage("widget.unknown", format!("No widget is {text:?}.")))
+    }
+
     fn widget(&mut self, text: &str, allow_navigation: bool) -> Result<(usize, app_state::layout::PlacementId), Failure> {
-        let mut wanted = text;
-        if let Some((page, number)) = text.rsplit_once('/')
-            && let Ok(placement) = number.parse::<u32>()
-        {
-            let id = app_state::layout::PageId(page.to_owned());
+        let mut wanted = text.to_owned();
+        if let Some((id, placed)) = self.page_and_number(text)? {
             let app = &self.frames.view().app;
-            if !app.pages().placements_of(&id).is_some_and(|all| all.iter().any(|placed| placed.id.0 == placement)) {
-                return Err(Failure::usage("widget.unknown", format!("No widget is {text:?}.")));
-            }
             if allow_navigation && (app.location() != Location::Analytics || app.pages().shown() != &id) {
                 self.turn(0.0, vec![AppEvent::Go(Location::Analytics), AppEvent::Pages(app_state::pages::PagesEvent::Show(id.clone()))], Vec::new())?;
                 self.turn(0.0, Vec::new(), Vec::new())?;
             }
             if self.frames.view().app.pages().shown() != &id {
-                return Err(Failure::usage("widget.unknown", format!("Page {page:?} isn't showing.")).hint(format!("Run `app show page:{page}` first.")));
+                return Err(Failure::usage("widget.unknown", format!("Page {:?} isn't showing.", id.0)).hint(format!("Run `app show page:{}` first.", id.0)));
             }
-            wanted = number;
+            wanted = placed.id.0.to_string();
         }
         let shell = self.frames.view();
         if shell.app.location() != Location::Analytics || shell.dashboard.shown().is_none_or(|content| &content.page != shell.app.pages().shown()) {
@@ -858,6 +882,21 @@ impl Operator<'_> {
             [] => Err(Failure::usage("widget.unknown", format!("No widget on the shown page is {text:?}.")).hint("`app state --fields page` lists the widgets.").details(json!({ "widgets": widgets.iter().filter(|w| !w.hidden).map(|w| json!({ "n": w.placement.0, "title": w.title })).collect::<Vec<_>>() }))),
             _ => Err(Failure::usage("widget.ambiguous", format!("Several widgets are titled {text:?}; use the number."))),
         }
+    }
+
+    fn option_changes(request: &Request, placed: Option<&app_state::layout::Placement>) -> Result<Vec<app_state::layout::Change>, Failure> {
+        let refuse = |why: String| Failure::usage("widget.option", why);
+        request
+            .pairs("option")
+            .into_iter()
+            .map(|(option, text)| {
+                let placed = placed.ok_or_else(|| refuse("This widget takes no options.".to_owned()))?;
+                let view = crate::catalogue::find(&placed.view).ok_or_else(|| refuse("This widget's view isn't known.".to_owned()))?;
+                let spec = view.options.iter().find(|spec| spec.name == option).ok_or_else(|| refuse(format!("The widget has no option {option}.")).details(json!({ "options": view.options.iter().map(|spec| spec.name).collect::<Vec<_>>() })))?;
+                let value = Self::option_value(&spec.kind.plain(), &text).ok_or_else(|| refuse(format!("{option} can't be {text:?}.")).details(json!({ "choices": Self::choices_json(&spec.kind.plain()) })))?;
+                Ok(app_state::layout::Change::Option(option, value))
+            })
+            .collect()
     }
 
     fn option_value(kind: &views::OptionKind, text: &str) -> Option<app_state::layout::OptionValue> {
@@ -966,11 +1005,14 @@ impl Operator<'_> {
                 let joins = super::joins(request)?;
                 let deadline = Instant::now() + Duration::from_secs_f64(request.number("timeout").unwrap_or(60.0).max(1.0));
                 let branch = {
-                    let (path, joins, branch) = (path.clone(), joins.clone(), request.int("branch"));
+                    let app = &self.frames.view().app;
+                    let held = app.campaigns().holding(&path).and_then(|role| app.campaigns().slot(role)?.joins().cloned());
+                    let ancestry = super::Ancestry { asked: joins.clone(), held, notes: app.notes().value().clone() };
+                    let (path, branch) = (path.clone(), request.int("branch"));
                     let checking = std::thread::Builder::new()
                         .name("battleplan open check".into())
                         .stack_size(crate::window::FRAME_STACK)
-                        .spawn(move || super::history_to_open(&path, &joins, branch, hour))
+                        .spawn(move || super::history_to_open(&path, ancestry, branch, hour))
                         .map_err(|error| Failure::internal(error.to_string()))?;
                     self.without_drawing(|this| {
                         while !checking.is_finished() {
@@ -1024,11 +1066,10 @@ impl Operator<'_> {
                     events.push(AppEvent::Playback(PlaybackEvent::Seek(target as i32)));
                 }
                 if let Some(level) = request.int("speed") {
-                    let level = u8::try_from(level).ok().filter(|level| (1..=app_state::speeds::LEVELS as u8).contains(level)).ok_or_else(|| Failure::usage("speed.invalid", format!("{level} isn't a speed level: the app has levels 1 to {}.", app_state::speeds::LEVELS)).hint("Or give --hours-per-second."))?;
-                    events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Level(level)));
+                    events.push(AppEvent::Speeds(app_state::speeds::SpeedEvent::Level(u8::try_from(level).unwrap_or(u8::MAX))));
                 }
-                if let Some(rate) = request.number("hours-per-second").or_else(|| request.number("hoursPerSecond")) {
-                    let speed: app_state::playback::Speed = serde_json::from_value(json!({ "hours_per_second": rate })).map_err(|error| Failure::usage("speed.invalid", error.to_string()))?;
+                if let Some(rate) = request.number("hoursPerSecond") {
+                    let speed = app_state::playback::Speed::custom(rate).map_err(|why| Failure::usage("args.invalid", why))?;
                     events.push(AppEvent::Playback(PlaybackEvent::Speed(speed)));
                 }
                 if request.flag("play") {
@@ -1088,17 +1129,14 @@ impl Operator<'_> {
                 use app_state::frame::FramesEvent;
                 use app_state::layout::Change;
                 let allow_navigation = !self.frames.window() || request.command.changes_the_app(&request.args);
-                let (at, placement) = self.widget(request.str("widget").unwrap_or_default(), allow_navigation)?;
-                let page = self.frames.view().app.pages().shown().clone();
-                let mut events = Vec::new();
-                let placed = self.frames.view().app.pages().placement(placement).cloned();
-                for (option, text) in request.pairs("option") {
-                    let placed = placed.as_ref().ok_or_else(|| Failure::usage("widget.option", "This widget takes no options."))?;
-                    let view = crate::catalogue::find(&placed.view).ok_or_else(|| Failure::usage("widget.option", "This widget's view isn't known."))?;
-                    let spec = view.options.iter().find(|spec| spec.name == option).ok_or_else(|| Failure::usage("widget.option", format!("The widget has no option {option}.")).details(json!({ "options": view.options.iter().map(|spec| spec.name).collect::<Vec<_>>() })))?;
-                    let value = Self::option_value(&spec.kind.plain(), &text).ok_or_else(|| Failure::usage("widget.option", format!("{option} can't be {text:?}.")).details(json!({ "choices": Self::choices_json(&spec.kind.plain()) })))?;
-                    events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Option(option, value))));
+                let text = request.str("widget").unwrap_or_default();
+                if let Some((_, placed)) = self.page_and_number(text)? {
+                    Self::option_changes(request, Some(&placed))?;
                 }
+                let (at, placement) = self.widget(text, allow_navigation)?;
+                let pages = self.frames.view().app.pages();
+                let page = pages.shown().clone();
+                let mut events: Vec<AppEvent> = Self::option_changes(request, pages.placement(placement))?.into_iter().map(|change| AppEvent::Frames(FramesEvent::Set(placement, change))).collect();
                 if let Some(title) = request.str("title") {
                     events.push(AppEvent::Frames(FramesEvent::Set(placement, Change::Title(Some(title.to_owned())))));
                 }
@@ -1191,8 +1229,9 @@ impl Operator<'_> {
             }
             "app hover" => {
                 self.steady(request)?;
-                let (at, node) = self.target(request, "target")?;
-                self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at)])?;
+                let target = self.target(request, "target")?;
+                self.reach(&target)?;
+                self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(target.at)])?;
                 let frames = (HOVER_SECONDS * 20.0) as usize;
                 for _ in 0..frames {
                     self.turn(0.05, Vec::new(), Vec::new())?;
@@ -1200,16 +1239,19 @@ impl Operator<'_> {
                         break;
                     }
                 }
-                out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [at.x, at.y] })));
+                out.insert("target".into(), target.said);
                 out.insert("tooltip".into(), self.tooltip());
             }
             "app click" => {
                 self.steady(request)?;
-                let (at, node) = self.target(request, "target")?;
-                if let Some(name) = node.as_ref().and_then(|node| node["name"].as_str())
-                    && !self.memory.nodes.iter().any(|node| node.visible && !node.actions.is_empty() && node.rect.contains(at))
-                {
-                    return Err(Failure::usage("ui.notActionable", format!("{name:?} takes no click.")).hint("`app ui` lists each node's actions."));
+                let target = self.target(request, "target")?;
+                self.reach(&target)?;
+                let at = target.at;
+                if !self.listing().iter().any(|node| node.visible && node.rect.contains(at) && node.actions.iter().any(|action| action == "click" || action == "focus")) {
+                    if let Some(name) = target.named {
+                        return Err(Failure::usage("ui.notActionable", format!("{name:?} takes no click.")).hint("`app ui` lists each node's actions."));
+                    }
+                    self.warnings.push(Warning::new("ui.nothingThere", format!("No control is listed at {:.0},{:.0}, so this click may have reached nothing. `app ui` lists what takes a click.", at.x, at.y)));
                 }
                 let button = if request.str("button") == Some("secondary") { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
                 let mut events = crate::script::click(at, button);
@@ -1217,7 +1259,7 @@ impl Operator<'_> {
                     events.extend(crate::script::click(at, button));
                 }
                 self.turn(0.0, Vec::new(), events)?;
-                out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [at.x, at.y] })));
+                out.insert("target".into(), target.said);
             }
             "app key" => {
                 self.hands_off()?;
@@ -1236,35 +1278,36 @@ impl Operator<'_> {
             }
             "app scroll" => {
                 self.steady(request)?;
-                let (at, node) = self.target(request, "target")?;
+                let target = self.target(request, "target")?;
+                self.reach(&target)?;
                 let unit = match request.str("unit") {
                     Some("point") => egui::MouseWheelUnit::Point,
                     Some("page") => egui::MouseWheelUnit::Page,
                     _ => egui::MouseWheelUnit::Line,
                 };
                 let delta = egui::vec2(request.number("dx").unwrap_or(0.0) as f32, request.number("by").unwrap_or(0.0) as f32);
-                self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(at), egui::Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE }])?;
-                out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [at.x, at.y] })));
+                self.turn(0.0, Vec::new(), vec![egui::Event::PointerMoved(target.at), egui::Event::MouseWheel { unit, delta, phase: egui::TouchPhase::Move, modifiers: egui::Modifiers::NONE }])?;
+                out.insert("target".into(), target.said);
             }
             "app drag" => {
                 self.steady(request)?;
-                let (from, node) = self.target(request, "target")?;
-                let to = match (request.str("to"), request.str("by")) {
-                    (Some(_), _) => self.target(request, "to")?.0,
-                    (None, Some(by)) => {
+                let from = self.target(request, "target")?;
+                let to = match request.str("by") {
+                    Some(by) => {
                         let [dx, dy] = pair(by, "--by")?;
-                        from + egui::vec2(dx, dy)
+                        self.on_frame(from.at + egui::vec2(dx, dy), &format!("A drag by {by} from there"))?
                     }
-                    (None, None) => return Err(Failure::usage("args.missing", "`app drag` needs --to or --by.")),
+                    None => self.target(request, "to")?.at,
                 };
-                drag(from, to, |step| match step {
+                self.reach(&from)?;
+                drag(from.at, to, |step| match step {
                     DragStep::Frame(dt, events) => self.turn(dt, Vec::new(), events),
                     DragStep::Cancel => {
                         self.frames.shell().cancel_agent_drag();
                         Ok(())
                     }
                 })?;
-                out.insert("target".into(), node.unwrap_or_else(|| json!({ "at": [from.x, from.y] })));
+                out.insert("target".into(), from.said);
             }
             "app resize" => {
                 if self.frames.window() {
@@ -1307,7 +1350,7 @@ impl Operator<'_> {
                 (Some(name), _, _) => this.listing().iter().any(|node| node.visible && node.name == name),
                 (_, Some(name), _) => !this.listing().iter().any(|node| node.name == name),
                 (_, _, true) => this.pictured().0,
-                _ => return Err(Failure::usage("args.missing", "`app wait` needs --shown, --gone, --pictured or --seconds.")),
+                _ => return Err(Failure::internal("`app wait` was asked for nothing")),
             };
             if met {
                 return Ok(json!({ "met": true, "waitedSeconds": started.elapsed().as_secs_f64() }));
@@ -1390,6 +1433,7 @@ impl App for Operator<'_> {
             Err(failure) => Reply::failed(failure),
         };
         reply.session = Some(self.frames.session());
+        reply.warnings.append(&mut self.warnings);
         reply.warnings.extend(unheld);
         if name == "app hover" && self.frames.view().app.location() == Location::Map && reply.result.as_ref().is_ok_and(|value| value["tooltip"].is_null()) {
             reply = reply.warn(Warning::new("map.tooltipNotRead", "The map's own hover card isn't readable yet; `app shot` shows it."));

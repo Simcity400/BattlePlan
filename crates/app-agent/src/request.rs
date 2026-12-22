@@ -155,6 +155,12 @@ fn topic(words: &[String]) -> Option<Topic> {
     group_commands(first).first().map(|command| Topic::Group(command.words()[0]))
 }
 
+pub fn size_of(text: &str, largest: [u32; 2]) -> Option<[u32; 2]> {
+    let (width, height) = text.split_once('x')?;
+    let side = |side: &str, largest: u32| Some(side).filter(|side| side.bytes().all(|byte| byte.is_ascii_digit()))?.parse().ok().filter(|side| (1..=largest).contains(side));
+    Some([side(width, largest[0])?, side(height, largest[1])?])
+}
+
 fn typed(command: &Command, arg: &Arg, text: &str, cwd: &Path) -> Result<Value, Failure> {
     let bad = |what: &str| Failure::usage("args.invalid", format!("--{} takes {what}, not {text:?}.", arg.name)).hint(format!("Run `battleplan-cli {} --help`.", command.name));
     Ok(match arg.kind {
@@ -163,10 +169,9 @@ fn typed(command: &Command, arg: &Arg, text: &str, cwd: &Path) -> Result<Value, 
         }
         Kind::Text | Kind::When | Kind::Rest => Value::String(text.to_owned()),
         Kind::Path => Value::String(absolute(Path::new(text), cwd).display().to_string()),
-        Kind::Size => {
-            let whole = |side: &str| side.bytes().all(|byte| byte.is_ascii_digit()) && side.parse::<u32>().is_ok_and(|side| side > 0);
-            if !text.split_once('x').is_some_and(|(w, h)| whole(w) && whole(h)) {
-                return Err(bad("WxH in whole pixels, such as 1920x1080"));
+        Kind::Size(largest) => {
+            if size_of(text, largest).is_none() {
+                return Err(bad(&if largest == registry::LARGEST_FRAME { format!("WxH in whole pixels up to {}x{}", largest[0], largest[1]) } else { "WxH in whole pixels, such as 1920x1080".to_owned() }));
             }
             Value::String(text.to_owned())
         }
@@ -343,10 +348,14 @@ pub fn check(command: &Command, args: &Map<String, Value>) -> Result<(), Failure
             return Err(Failure::usage("args.invalid", format!("{} takes {}, not {number}.", shown(arg), arg.range.words())));
         }
     }
+    let names = |all: &[&str]| all.iter().filter_map(|name| command.arg(name)).map(shown).collect::<Vec<_>>();
+    let needed = command.needs_one_of();
+    if !needed.is_empty() && !needed.iter().any(|name| given(args, name)) {
+        return Err(Failure::usage("args.missing", format!("`{}` needs one of {}.", command.name, names(needed).join(", "))).hint(format!("Example: `battleplan-cli {}`.", command.example)));
+    }
     for choices in command.exclusive() {
         let both: Vec<&str> = choices.iter().copied().filter(|name| given(args, name)).collect();
         if both.len() > 1 {
-            let names = |all: &[&str]| all.iter().filter_map(|name| command.arg(name)).map(shown).collect::<Vec<_>>();
             return Err(Failure::usage("args.invalid", format!("{} can't be used together.", names(&both).join(" and "))).hint(format!("Give one of {}.", names(choices).join(", "))));
         }
     }
@@ -437,7 +446,7 @@ pub fn from_json(command: &'static Command, given: &Map<String, Value>, cwd: &Pa
 fn arg_schema(arg: &Arg) -> Value {
     let mut base = match arg.kind {
         Kind::Text | Kind::Path | Kind::Rest => json!({ "type": "string" }),
-        Kind::Size => json!({ "type": "string", "pattern": "^[0-9]+x[0-9]+$" }),
+        Kind::Size(_) => json!({ "type": "string", "pattern": "^[0-9]+x[0-9]+$" }),
         Kind::When => json!({ "type": ["string", "integer"] }),
         Kind::Int => json!({ "type": "integer" }),
         Kind::Number => json!({ "type": "number" }),
@@ -483,6 +492,9 @@ pub fn entry(command: &Command) -> Value {
     if !command.exclusive().is_empty() {
         entry["exclusive"] = command.exclusive().iter().map(|names| names.iter().map(|name| camel(name)).collect::<Vec<_>>()).collect::<Vec<_>>().into();
     }
+    if !command.needs_one_of().is_empty() {
+        entry["needsOneOf"] = json!(command.needs_one_of().iter().map(|name| camel(name)).collect::<Vec<_>>());
+    }
     if !command.notes.is_empty() {
         entry["notes"] = json!(command.notes);
     }
@@ -504,6 +516,7 @@ pub fn document(build: &str, only: &[&Command]) -> Value {
 }
 
 pub fn resolve_schema_names(words: &[String]) -> Result<Vec<&'static Command>, Failure> {
+    let words: Vec<String> = words.iter().map(|word| registry::COMMANDS.iter().find(|command| command.tool() == *word).map_or_else(|| word.clone(), |command| command.name.to_owned())).collect();
     let mut out = Vec::new();
     let mut at = 0;
     while at < words.len() {
@@ -540,7 +553,7 @@ fn usage_line(command: &Command) -> String {
 fn value_name(arg: &Arg) -> &'static str {
     match arg.kind {
         Kind::Path => "PATH",
-        Kind::Size => "WxH",
+        Kind::Size(_) => "WxH",
         Kind::When => "WHEN",
         Kind::Int => "N",
         Kind::Number => "X",

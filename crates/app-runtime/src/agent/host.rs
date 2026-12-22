@@ -74,6 +74,7 @@ fn log_crashes() {
     use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
     use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
     use windows_sys::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW, GetModuleHandleExW};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 
     unsafe extern "system" fn crashed(info: *const EXCEPTION_POINTERS) -> i32 {
         let mut text = [0_u8; 1024];
@@ -91,9 +92,14 @@ fn log_crashes() {
             }
             let _ = write!(out, "+{:#x}", (address as usize).wrapping_sub(module as usize));
             if record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2 {
-                let _ = write!(out, ", {} {:#x}", if record.ExceptionInformation[0] == 0 { "reading" } else { "writing" }, record.ExceptionInformation[1]);
+                let doing = match record.ExceptionInformation[0] {
+                    0 => "reading",
+                    8 => "running",
+                    _ => "writing",
+                };
+                let _ = write!(out, ", {doing} {:#x}", record.ExceptionInformation[1]);
             }
-            let _ = writeln!(out, " (thread {:?})", std::thread::current().name().unwrap_or("unnamed"));
+            let _ = writeln!(out, " (thread {})", GetCurrentThreadId());
             let length = out.position() as u32;
             let mut written = 0;
             WriteFile(GetStdHandle(STD_ERROR_HANDLE), text.as_ptr(), length, &raw mut written, std::ptr::null_mut());

@@ -1161,6 +1161,12 @@
                 "name": {
                   "type": "string"
                 },
+                "needsOneOf": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "notes": {
                   "type": "string"
                 },
@@ -1408,6 +1414,16 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
         },
         {
           "class": "failed",
@@ -1684,23 +1700,7 @@
             ]
           }
         },
-        "required": [
-          "path",
-          "bytes",
-          "format",
-          "revision",
-          "campaign",
-          "game",
-          "modStack",
-          "dlc",
-          "captureMode",
-          "sessions",
-          "span",
-          "branches",
-          "mainBranch",
-          "contentVerified",
-          "analytics"
-        ],
+        "required": [],
         "type": "object"
       },
       "summary": "Describes one recording: format, campaign, game build, mod stack, DLC, sessions, recorded span and whether its analytics are up to date.",
@@ -1762,6 +1762,16 @@
           "class": "usage",
           "code": "join.invalid",
           "meaning": "--join takes CHILD:PARENT history numbers"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
         },
         {
           "class": "failed",
@@ -2509,6 +2519,16 @@
           "meaning": "the recording could not be read"
         },
         {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -3046,6 +3066,16 @@
           "meaning": "the recording could not be read"
         },
         {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -3314,6 +3344,11 @@
       "errors": [
         {
           "class": "usage",
+          "code": "join.invalid",
+          "meaning": "--join takes CHILD:PARENT history numbers"
+        },
+        {
+          "class": "usage",
           "code": "target.invalid",
           "meaning": "--target takes map, page:PAGE or widget:PAGE/N"
         },
@@ -3391,6 +3426,16 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
         },
         {
           "class": "failed",
@@ -3706,6 +3751,11 @@
       "errors": [
         {
           "class": "usage",
+          "code": "join.invalid",
+          "meaning": "--join takes CHILD:PARENT history numbers"
+        },
+        {
+          "class": "usage",
           "code": "target.invalid",
           "meaning": "--target takes map, page:PAGE or widget:PAGE/N"
         },
@@ -3783,6 +3833,16 @@
           "class": "failed",
           "code": "recording.unreadable",
           "meaning": "the recording could not be read"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
         },
         {
           "class": "failed",
@@ -3980,7 +4040,7 @@
             "type": "string"
           },
           "size": {
-            "description": "WxH frame size (default 1500x950)",
+            "description": "WxH frame size, up to 7680x4320 (default 1500x950)",
             "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           }
@@ -4149,6 +4209,11 @@
       },
       "effect": "read",
       "errors": [
+        {
+          "class": "failed",
+          "code": "agent.folder",
+          "meaning": "BattlePlan's agent folder can't be used"
+        },
         {
           "class": "usage",
           "code": "args.missing",
@@ -4355,6 +4420,10 @@
         ]
       ],
       "name": "session stop",
+      "needsOneOf": [
+        "id",
+        "all"
+      ],
       "positional": [
         "id"
       ],
@@ -4483,6 +4552,31 @@
           "meaning": "the recording could not be read"
         },
         {
+          "class": "usage",
+          "code": "join.invalid",
+          "meaning": "--join requires a valid CHILD:PARENT history choice"
+        },
+        {
+          "class": "usage",
+          "code": "branch.unknown",
+          "meaning": "no such history"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -4543,39 +4637,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "join.invalid",
-          "meaning": "--join requires a valid CHILD:PARENT history choice"
-        },
-        {
-          "class": "usage",
-          "code": "branch.unknown",
-          "meaning": "no such history"
-        },
-        {
-          "class": "usage",
-          "code": "hour.outside",
-          "meaning": "the hour is outside the history"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -4716,7 +4790,9 @@
         "additionalProperties": false,
         "properties": {
           "hoursPerSecond": {
-            "description": "a custom speed in game hours a second",
+            "description": "a custom speed in game hours a second, from 0.25 to 1440",
+            "maximum": 1440.0,
+            "minimum": 0.25,
             "type": "number"
           },
           "noSettle": {
@@ -4776,6 +4852,26 @@
       },
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "usage",
+          "code": "app.noRecording",
+          "meaning": "no recording is open; `app open` one"
+        },
+        {
+          "class": "usage",
+          "code": "hour.outside",
+          "meaning": "the hour is outside the history"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
         {
           "class": "failed",
           "code": "session.ended",
@@ -4837,39 +4933,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "app.noRecording",
-          "meaning": "no recording is open; `app open` one"
-        },
-        {
-          "class": "usage",
-          "code": "hour.outside",
-          "meaning": "the hour is outside the history"
-        },
-        {
-          "class": "usage",
-          "code": "speed.invalid",
-          "meaning": "the app has no such speed"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -5092,6 +5168,26 @@
       "effect": "drives-app",
       "errors": [
         {
+          "class": "usage",
+          "code": "page.unknown",
+          "meaning": "no page has that id or title"
+        },
+        {
+          "class": "usage",
+          "code": "section.unknown",
+          "meaning": "Settings has no such section"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -5152,34 +5248,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "page.unknown",
-          "meaning": "no page has that id or title"
-        },
-        {
-          "class": "usage",
-          "code": "section.unknown",
-          "meaning": "Settings has no such section"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -5383,6 +5464,31 @@
       "effect": "drives-app",
       "errors": [
         {
+          "class": "usage",
+          "code": "widget.unknown",
+          "meaning": "no widget matches"
+        },
+        {
+          "class": "usage",
+          "code": "widget.ambiguous",
+          "meaning": "several widgets have that title"
+        },
+        {
+          "class": "usage",
+          "code": "widget.option",
+          "meaning": "the widget has no such option or choice"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -5443,39 +5549,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "widget.unknown",
-          "meaning": "no widget matches"
-        },
-        {
-          "class": "usage",
-          "code": "widget.ambiguous",
-          "meaning": "several widgets have that title"
-        },
-        {
-          "class": "usage",
-          "code": "widget.option",
-          "meaning": "the widget has no such option or choice"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -5747,6 +5833,36 @@
       "effect": "drives-app",
       "errors": [
         {
+          "class": "usage",
+          "code": "map.notOpen",
+          "meaning": "the map isn't showing; `app show map`"
+        },
+        {
+          "class": "usage",
+          "code": "map.frameUnsupported",
+          "meaning": "only province:ID can be framed; fronts, territory and units come with the export Follow camera"
+        },
+        {
+          "class": "usage",
+          "code": "map.modeUnknown",
+          "meaning": "the map lists no such mode; details.modes lists the ones it has"
+        },
+        {
+          "class": "usage",
+          "code": "map.modeUnavailable",
+          "meaning": "the map can't show that mode for this recording; the message says why"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the map's layers didn't show the chosen mode in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -5807,39 +5923,14 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "map.notOpen",
-          "meaning": "the map isn't showing; `app show map`"
-        },
-        {
-          "class": "usage",
-          "code": "map.frameUnsupported",
-          "meaning": "only province:ID can be framed; fronts, territory and units come with the export Follow camera"
-        },
-        {
-          "class": "usage",
-          "code": "map.modeUnknown",
-          "meaning": "the map lists no such mode; details.modes lists the ones it has"
-        },
-        {
-          "class": "usage",
-          "code": "map.modeUnavailable",
-          "meaning": "the map can't show that mode for this recording; the message says why"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the map's layers didn't show the chosen mode in time"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -6332,7 +6423,7 @@
         {
           "class": "usage",
           "code": "map.notOpen",
-          "meaning": "a map: target needs the map showing; `app show map`"
+          "meaning": "a map: target needs the map open and showing; `app show map`"
         },
         {
           "class": "usage",
@@ -6353,6 +6444,16 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
         },
         {
           "class": "failed",
@@ -6421,18 +6522,13 @@
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -6652,7 +6748,7 @@
         {
           "class": "usage",
           "code": "map.notOpen",
-          "meaning": "a map: target needs the map showing; `app show map`"
+          "meaning": "a map: target needs the map open and showing; `app show map`"
         },
         {
           "class": "usage",
@@ -6673,6 +6769,21 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "usage",
+          "code": "ui.notActionable",
+          "meaning": "the node takes no click"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
         },
         {
           "class": "failed",
@@ -6735,29 +6846,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "ui.notActionable",
-          "meaning": "the node takes no click"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -6902,6 +7003,26 @@
       "effect": "drives-app",
       "errors": [
         {
+          "class": "usage",
+          "code": "key.unknown",
+          "meaning": "no key has that name"
+        },
+        {
+          "class": "busy",
+          "code": "window.userActive",
+          "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -6962,34 +7083,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "key.unknown",
-          "meaning": "no key has that name"
-        },
-        {
-          "class": "busy",
-          "code": "window.userActive",
-          "meaning": "the user used the window in the last 2 seconds"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -7127,6 +7233,26 @@
       "effect": "drives-app",
       "errors": [
         {
+          "class": "usage",
+          "code": "ui.notFocused",
+          "meaning": "no text field has the focus"
+        },
+        {
+          "class": "busy",
+          "code": "window.userActive",
+          "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -7187,34 +7313,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "ui.notFocused",
-          "meaning": "no text field has the focus"
-        },
-        {
-          "class": "busy",
-          "code": "window.userActive",
-          "meaning": "the user used the window in the last 2 seconds"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -7386,7 +7497,7 @@
         {
           "class": "usage",
           "code": "map.notOpen",
-          "meaning": "a map: target needs the map showing; `app show map`"
+          "meaning": "a map: target needs the map open and showing; `app show map`"
         },
         {
           "class": "usage",
@@ -7407,6 +7518,16 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
         },
         {
           "class": "failed",
@@ -7475,18 +7596,13 @@
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -7625,7 +7741,7 @@
             "type": "number"
           },
           "to": {
-            "description": "where to drop: a target as for TARGET",
+            "description": "where to drop: an exact accessible name, ref:eN or at:X,Y",
             "type": "string"
           },
           "ui": {
@@ -7652,7 +7768,7 @@
         {
           "class": "usage",
           "code": "map.notOpen",
-          "meaning": "a map: target needs the map showing; `app show map`"
+          "meaning": "a map: target needs the map open and showing; `app show map`"
         },
         {
           "class": "usage",
@@ -7673,6 +7789,16 @@
           "class": "busy",
           "code": "window.userActive",
           "meaning": "the user used the window in the last 2 seconds"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
         },
         {
           "class": "failed",
@@ -7741,18 +7867,13 @@
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -7804,6 +7925,10 @@
         ]
       ],
       "name": "app drag",
+      "needsOneOf": [
+        "to",
+        "by"
+      ],
       "positional": [
         "target"
       ],
@@ -7897,6 +8022,21 @@
       "effect": "read",
       "errors": [
         {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the condition wasn't met in time"
+        },
+        {
+          "class": "usage",
+          "code": "map.notOpen",
+          "meaning": "the map can't open, so it can never be pictured; the message says why"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -7957,24 +8097,14 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the condition wasn't met in time"
-        },
-        {
-          "class": "usage",
-          "code": "map.notOpen",
-          "meaning": "the map can't open, so it can never be pictured; the message says why"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
@@ -8032,6 +8162,12 @@
         ]
       ],
       "name": "app wait",
+      "needsOneOf": [
+        "shown",
+        "gone",
+        "pictured",
+        "seconds"
+      ],
       "positional": [],
       "result": {
         "properties": {
@@ -8065,7 +8201,7 @@
             "type": "string"
           },
           "size": {
-            "description": "WxH in whole pixels",
+            "description": "WxH in whole pixels, up to 7680x4320",
             "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           }
@@ -8077,6 +8213,21 @@
       },
       "effect": "drives-app",
       "errors": [
+        {
+          "class": "refused",
+          "code": "window.resizeRefused",
+          "meaning": "the user owns the window's size"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
         {
           "class": "failed",
           "code": "session.ended",
@@ -8138,29 +8289,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "refused",
-          "code": "window.resizeRefused",
-          "meaning": "the user owns the window's size"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -8254,6 +8395,16 @@
       "effect": "read",
       "errors": [
         {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -8320,18 +8471,13 @@
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -8429,6 +8575,21 @@
       "effect": "read",
       "errors": [
         {
+          "class": "usage",
+          "code": "ui.notFound",
+          "meaning": "nothing has the --within name"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -8489,29 +8650,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "ui.notFound",
-          "meaning": "nothing has the --within name"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -8604,6 +8755,56 @@
       "effect": "read",
       "errors": [
         {
+          "class": "usage",
+          "code": "ui.notFound",
+          "meaning": "nothing has that name"
+        },
+        {
+          "class": "usage",
+          "code": "ui.stale",
+          "meaning": "the ref is from an older UI generation; run `app ui` again"
+        },
+        {
+          "class": "usage",
+          "code": "ui.ambiguous",
+          "meaning": "several nodes have that name; use a ref"
+        },
+        {
+          "class": "usage",
+          "code": "widget.unknown",
+          "meaning": "no widget matches"
+        },
+        {
+          "class": "usage",
+          "code": "widget.ambiguous",
+          "meaning": "several widgets have that title"
+        },
+        {
+          "class": "usage",
+          "code": "region.invalid",
+          "meaning": "the region isn't inside the frame"
+        },
+        {
+          "class": "usage",
+          "code": "popout.none",
+          "meaning": "no pop-out map is open"
+        },
+        {
+          "class": "refused",
+          "code": "window.popoutUnsupported",
+          "meaning": "only headless sessions can capture a pop-out"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the session didn't answer in time"
+        },
+        {
+          "class": "failed",
+          "code": "session.failedToStart",
+          "meaning": "the headless session couldn't start; details name its log"
+        },
+        {
           "class": "failed",
           "code": "session.ended",
           "meaning": "the session stopped while it ran this command; what it had open is gone, and details name its log"
@@ -8664,54 +8865,19 @@
           "meaning": "the user pressed Stop on the Agent chip; don't retry"
         },
         {
-          "class": "usage",
-          "code": "ui.notFound",
-          "meaning": "nothing has that name"
-        },
-        {
-          "class": "usage",
-          "code": "ui.stale",
-          "meaning": "the ref is from an older UI generation; run `app ui` again"
-        },
-        {
-          "class": "usage",
-          "code": "widget.unknown",
-          "meaning": "no widget matches"
-        },
-        {
-          "class": "usage",
-          "code": "region.invalid",
-          "meaning": "the region isn't inside the frame"
-        },
-        {
-          "class": "usage",
-          "code": "popout.none",
-          "meaning": "no pop-out map is open"
-        },
-        {
-          "class": "refused",
-          "code": "window.popoutUnsupported",
-          "meaning": "only headless sessions can capture a pop-out"
-        },
-        {
           "class": "failed",
           "code": "gpu.lost",
           "meaning": "the graphics device stopped answering"
         },
         {
           "class": "failed",
-          "code": "session.failedToStart",
-          "meaning": "the headless session couldn't start; details name its log"
+          "code": "gpu.unavailable",
+          "meaning": "the headless session found no graphics adapter it could use"
         },
         {
           "class": "failed",
           "code": "write.failed",
           "meaning": "a picture or snapshot could not be written to the session's folder"
-        },
-        {
-          "class": "timeout",
-          "code": "timeout",
-          "meaning": "the app didn't answer in time"
         },
         {
           "class": "usage",
@@ -9486,6 +9652,11 @@
           "class": "failed",
           "code": "recorder.refused",
           "meaning": "the tray app refused; the message gives its words"
+        },
+        {
+          "class": "timeout",
+          "code": "timeout",
+          "meaning": "the recording didn't stop in time"
         },
         {
           "class": "unavailable",
@@ -11244,7 +11415,7 @@
             "type": "array"
           },
           "size": {
-            "description": "WxH frame (default 1920x1080); pages grow taller until every widget shows",
+            "description": "WxH frame, up to 7680x4320 (default 1920x1080); pages grow taller until every widget shows",
             "pattern": "^[0-9]+x[0-9]+$",
             "type": "string"
           },

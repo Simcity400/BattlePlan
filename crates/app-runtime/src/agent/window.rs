@@ -102,7 +102,7 @@ pub struct Live<'a> {
     pub shoot: &'a mut Shoot<'a>,
     pub size: [u32; 2],
     pub scale: f32,
-    pub user_active: bool,
+    pub user_active: &'a dyn Fn() -> bool,
     pub lease: bool,
 }
 
@@ -152,7 +152,7 @@ impl Frames for Live<'_> {
     }
 
     fn user_active(&self) -> bool {
-        self.user_active
+        (self.user_active)()
     }
 
     fn lease(&self) -> bool {

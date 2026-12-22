@@ -48,7 +48,7 @@ pub enum Kind {
     Choice(&'static [&'static str]),
     List,
     ListOf(&'static [&'static str]),
-    Size,
+    Size([u32; 2]),
     Pairs,
     Rest,
 }
@@ -254,8 +254,20 @@ impl Command {
         }
     }
 
+    pub fn needs_one_of(&self) -> &'static [&'static str] {
+        match self.name {
+            "app drag" => &["to", "by"],
+            "app wait" => &["shown", "gone", "pictured", "seconds"],
+            "session stop" => &["id", "all"],
+            _ => &[],
+        }
+    }
+
     pub fn known_errors(&self) -> Vec<(&'static str, Class, &'static str)> {
         let mut all = self.errors.to_vec();
+        if self.runs != Runs::Here {
+            all.extend_from_slice(&SESSION_ERRORS);
+        }
         if self.runs == Runs::App {
             all.extend_from_slice(&APP_ERRORS);
         }
@@ -296,6 +308,8 @@ pub const GLOBAL: [Arg; 6] = [
     Arg::flag("schema-version", Kind::Int, "the schema version the caller expects; another is refused by name"),
 ];
 
+pub const LARGEST_FRAME: [u32; 2] = [7680, 4320];
+const ANY_SIZE: [u32; 2] = [u32::MAX; 2];
 const SECONDS: Range = Range::Between(0.0, 3600.0);
 const SESSION: Arg = Arg::flag("session", Kind::Text, "where to run: window, or a session id (default: the window when open, else the headless session default)");
 const SESSION_WARM: Arg = Arg::flag("session", Kind::Text, "run inside this running session, where readers and the GPU are warm");
@@ -342,13 +356,13 @@ fn reading_args(paged: bool) -> Vec<Arg> {
 
 fn picture_args() -> Vec<Arg> {
     vec![
-        Arg::flag("size", Kind::Size, "WxH output size, up to 3840x2160 (default 1920x1080)"),
+        Arg::flag("size", Kind::Size(ANY_SIZE), "WxH output size, up to 3840x2160 (default 1920x1080)"),
         Arg::flag("date-stamp", Kind::Choice(&["on", "off"]), "the corner date stamp (default on)"),
         Arg::switch("follow-pinned", "make time-pinned widgets follow the export hour"),
         Arg::flag("preset", Kind::Choice(&["view", "16:9", "9:16", "1:1"]), "the output shape"),
         Arg::flag("interface-scale", Kind::Text, "auto, or 75, 125, 150 or 200 percent of Auto"),
         Arg::flag("camera", Kind::Text, "map only: X,Z,HEIGHT camera"),
-        Arg::flag("viewport", Kind::Size, "map only: WxH view the crop is drawn on"),
+        Arg::flag("viewport", Kind::Size(ANY_SIZE), "map only: WxH view the crop is drawn on"),
         Arg::flag("crop", Kind::Text, "map only: X,Y,W,H as fractions of that view"),
         BRANCH,
         JOIN,
@@ -515,11 +529,10 @@ pub const COMMON_ERRORS: [(&str, Class, &str); 7] = [
     ("internal", Class::Failed, "BattlePlan itself went wrong; the message says how"),
 ];
 
-const APP_ERRORS: [(&str, Class, &str); 4] = [
+const APP_ERRORS: [(&str, Class, &str); 3] = [
     ("gpu.lost", Class::Failed, "the graphics device stopped answering"),
-    ("session.failedToStart", Class::Failed, "the headless session couldn't start; details name its log"),
+    ("gpu.unavailable", Class::Failed, "the headless session found no graphics adapter it could use"),
     ("write.failed", Class::Failed, "a picture or snapshot could not be written to the session's folder"),
-    ("timeout", Class::Timeout, "the app didn't answer in time"),
 ];
 
 const RECORDER_ERRORS: [(&str, Class, &str); 2] = [
@@ -535,7 +548,9 @@ const RECORDING_ERRORS: [(&str, Class, &str); 5] = [
     ("recording.unreadable", Class::Failed, "the recording could not be read"),
 ];
 
-const SESSION_ERRORS: [(&str, Class, &str); 12] = [
+const SESSION_ERRORS: [(&str, Class, &str); 14] = [
+    ("timeout", Class::Timeout, "the session didn't answer in time"),
+    ("session.failedToStart", Class::Failed, "the headless session couldn't start; details name its log"),
     ("session.ended", Class::Failed, "the session stopped while it ran this command; what it had open is gone, and details name its log"),
     ("session.pipe", Class::Failed, "the session's pipe has no name on this account"),
     ("agent.folder", Class::Failed, "BattlePlan's agent folder can't be used"),
@@ -571,8 +586,7 @@ const PATH_ERRORS: [(&str, Class, &str); 5] = [
 
 const UI_ERRORS: [(&str, Class, &str); 6] = [
     ("ui.offScreen", Class::Usage, "the point is outside the frame"),
-    ("map.notOpen", Class::Usage, "a map: target needs the map showing; `app show map`"),
-
+    ("map.notOpen", Class::Usage, "a map: target needs the map open and showing; `app show map`"),
     ("ui.notFound", Class::Usage, "nothing has that accessible name; the nearest names are in details"),
     ("ui.ambiguous", Class::Usage, "several nodes have that name; narrow with --role or --within, or use a ref"),
     ("ui.stale", Class::Usage, "the ref is from an older UI generation; run `app ui` again"),
@@ -594,7 +608,8 @@ const DATA_ERRORS: [(&str, Class, &str); 11] = [
     ("facts.notGiven", Class::Failed, "the recording was written without a fact this read needs"),
 ];
 
-const EXPORT_ERRORS: [(&str, Class, &str); 6] = [
+const EXPORT_ERRORS: [(&str, Class, &str); 7] = [
+    ("join.invalid", Class::Usage, "--join takes CHILD:PARENT history numbers"),
     ("target.invalid", Class::Usage, "--target takes map, page:PAGE or widget:PAGE/N"),
     ("options.invalid", Class::Usage, "an option has a value it can't take, or two options conflict"),
     ("hour.outside", Class::Usage, "the hour is outside the history read"),
@@ -642,7 +657,7 @@ fn widgets() -> Command {
             Arg::flag("widget", Kind::Text, "only this widget: PAGE/N or its exact title").repeated(),
             Arg::flag("scheme", Kind::Choice(&["dark", "light"]), "colour schemes (default dark, light); the first pictures every state").repeated(),
             Arg::flag("state", Kind::Choice(WIDGET_STATES), "states pictured (default all)").repeated(),
-            Arg::flag("size", Kind::Size, "WxH frame (default 1920x1080); pages grow taller until every widget shows"),
+            Arg::flag("size", Kind::Size(LARGEST_FRAME), "WxH frame, up to 7680x4320 (default 1920x1080); pages grow taller until every widget shows"),
             Arg::flag("scale", Kind::Number, "pixels per point (default 1)").within(Range::Above(0.0)),
             Arg::flag("parallel", Kind::Int, "headless sessions at once (default 6)").within(Range::AtLeast(1.0)),
             BRANCH,
@@ -692,7 +707,7 @@ fn widgets_job() -> Command {
         args: vec![Arg::flag("plan", Kind::Text, "the job, as `dev widgets` writes it").required(), SESSION],
         actions: &[],
         result: any,
-        errors: errors!(SESSION_ERRORS),
+        errors: &[],
         notes: "",
         example: "dev widgets-job --plan {} --session widgets-1",
     }
@@ -744,7 +759,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             result: || obj(&[
                 ("schemaVersion", int()), ("build", s()), ("exitCodes?", json!({ "type": "object" })), ("cellStates?", strings()), ("effects?", json!({ "type": "object" })), ("globalArgs?", json!({ "type": "object" })), ("$defs?", json!({ "type": "object" })),
                 ("commands", arr(obj(&[
-                    ("name", s()), ("summary", s()), ("effect", s()), ("args", json!({ "type": "object" })), ("positional", strings()), ("exclusive?", arr(strings())), ("result", json!({ "type": "object" })),
+                    ("name", s()), ("summary", s()), ("effect", s()), ("args", json!({ "type": "object" })), ("positional", strings()), ("exclusive?", arr(strings())), ("needsOneOf?", strings()), ("result", json!({ "type": "object" })),
                     ("errors", arr(obj(&[("code", s()), ("class", s()), ("meaning", s())]))), ("notes?", s()), ("example", strings()), ("unstable", boolean()),
                 ]))),
             ]),
@@ -774,13 +789,13 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: vec![RECORDING, Arg::flag("fields", Kind::List, "only these top-level fields"), SESSION_WARM],
             actions: &[],
             result: || obj(&[
-                ("path", s()), ("bytes", int()), ("format", int()), ("revision", int()), ("campaign", obj(&[("id", s())])),
-                ("game", obj(&[("build", s()), ("language", s())])), ("modStack", arr(obj(&[("id", s()), ("name", s()), ("version", s())]))),
-                ("dlc", strings()), ("captureMode", s()), ("sessions", arr(obj(&[("id", int()), ("build", s())]))),
-                ("span", opt(obj(&[("first", time()), ("last", time())]))), ("branches", int()), ("mainBranch", opt(int())), ("contentVerified", boolean()), ("contentWithheld?", opt(s())),
-                ("analytics", obj(&[("state", one_of(&["current", "updating", "stale", "thisSessionOnly", "stillRecording", "notUpdated"])), ("staleGroups?", int()), ("totalGroups?", int()), ("reason?", s()), ("error?", s())])),
+                ("path?", s()), ("bytes?", int()), ("format?", int()), ("revision?", int()), ("campaign?", obj(&[("id", s())])),
+                ("game?", obj(&[("build", s()), ("language", s())])), ("modStack?", arr(obj(&[("id", s()), ("name", s()), ("version", s())]))),
+                ("dlc?", strings()), ("captureMode?", s()), ("sessions?", arr(obj(&[("id", int()), ("build", s())]))),
+                ("span?", opt(obj(&[("first", time()), ("last", time())]))), ("branches?", int()), ("mainBranch?", opt(int())), ("contentVerified?", boolean()), ("contentWithheld?", opt(s())),
+                ("analytics?", obj(&[("state", one_of(&["current", "updating", "stale", "thisSessionOnly", "stillRecording", "notUpdated"])), ("staleGroups?", int()), ("totalGroups?", int()), ("reason?", s()), ("error?", s())])),
             ]),
-            errors: errors!(RECORDING_ERRORS, SESSION_ERRORS),
+            errors: &RECORDING_ERRORS,
             notes: "With --fields the reply holds only the fields asked for.",
             example: "recording info spain.battleplan",
         },
@@ -801,7 +816,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ]))),
                 ("reasons", strings()),
             ]),
-            errors: errors!(RECORDING_ERRORS, [("join.invalid", Class::Usage, "--join takes CHILD:PARENT history numbers")], SESSION_ERRORS),
+            errors: errors!(RECORDING_ERRORS, [("join.invalid", Class::Usage, "--join takes CHILD:PARENT history numbers")]),
             notes: "A branch's number is what --branch takes everywhere; a join's child and candidate runs are what --join CHILD:PARENT takes.",
             example: "recording branches spain.battleplan",
         },
@@ -853,7 +868,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ]),
                 obj(&[("format", s()), ("csv", s()), ("unmatchedKeys?", strings())]),
             ]}),
-            errors: errors!(DATA_ERRORS, [("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS, SESSION_ERRORS),
+            errors: errors!(DATA_ERRORS, [("session.replyTooLarge", Class::Failed, "the session reply exceeds 256 MiB; use smaller pages or data export")], RECORDING_ERRORS),
             notes: "Tables and series: readings[].rows are [key, name, ...cells] in the order of columns. Logs: occurrences born in the hours asked, as known at the last; `hidden` counts the ones in this page left out because the game never shows them (--show-hidden includes them). Histories: runs open at any hour asked.\nA recorded value is a bare number or string; anything else names why: {\"notRecorded\":i} {\"partial\":v,\"reason\":i} {\"atLeast\":v,\"reason\":i} {\"notApplicable\":i} {\"pending\":i}, where i indexes reasons. A list cell is an array of text values, each a string or one of those states. A missing value is never 0 or blank.\nFor the whole result in a file, use `data export`.",
             example: "data read spain.battleplan land.army --hour 1939.9.1 --columns manpower --sort manpower --desc --limit 10",
         },
@@ -870,7 +885,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             },
             actions: &[],
             result: || obj(&[("path", s()), ("bytes", int()), ("readings", int()), ("rows", int()), ("format", s()), ("unmatchedKeys?", strings())]),
-            errors: errors!(DATA_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
+            errors: errors!(DATA_ERRORS, PATH_ERRORS, RECORDING_ERRORS),
             notes: "The file holds the same JSON as `data read` without a limit, or CSV with a state column.",
             example: "data export spain.battleplan world.countries --from 1936.1.1.12 --to 1937.1.1 --every 24 --out countries.csv",
         },
@@ -894,7 +909,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             },
             actions: &[],
             result: || obj(&[("path", s()), ("bytes", int()), ("size", arr(int())), ("at", time()), ("target", s()), ("backend?", s())]),
-            errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
+            errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS),
             notes: "Pages come from --data's saved pages, or from the session's pages with --session.",
             example: "render spain.battleplan --target map --hour 1939.9.1 --out map.png",
         },
@@ -930,7 +945,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             },
             actions: &[],
             result: || obj(&[("path", s()), ("bytes", int()), ("format", s()), ("frames", int()), ("fps", int()), ("size", arr(int())), ("from", time()), ("to", time()), ("backend?", s())]),
-            errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS, SESSION_ERRORS),
+            errors: errors!(EXPORT_ERRORS, PATH_ERRORS, RECORDING_ERRORS),
             notes: "Long exports take minutes: run them in the background, or raise your tool timeout. `export-video` is now `export`.",
             example: "export spain.battleplan --target map --from 1936.1.1.12 --to 1939.9.1 --out campaign.mp4",
         },
@@ -943,7 +958,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: vec![
                 Arg::spot("id", Kind::Text, "the session id, [a-z0-9-] up to 32 (default `default`)").optional(),
                 Arg::switch("from-profile", "copy --data's settings, pages and notes into the session once; nothing is copied back"),
-                Arg::flag("size", Kind::Size, "WxH frame size (default 1500x950)"),
+                Arg::flag("size", Kind::Size(LARGEST_FRAME), "WxH frame size, up to 7680x4320 (default 1500x950)"),
                 Arg::flag("scale", Kind::Number, "pixels per point (default 1)").within(Range::Above(0.0)),
                 Arg::flag("scheme", Kind::Choice(&["light", "dark"]), "colour scheme"),
                 Arg::flag("idle", Kind::Int, "minutes without a request before it exits (default 15; 0 never)").within(Range::AtLeast(0.0)),
@@ -974,7 +989,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ("sessions", arr(obj(&[("id", s()), ("pid", int()), ("state", s()), ("idleMinutes", int()), ("build", s()), ("folder", s()), ("started?", s()), ("busy?", boolean()), ("log?", s())]))),
                 ("window", obj(&[("open", boolean()), ("lease?", boolean())])),
             ]),
-            errors: &[],
+            errors: &[("agent.folder", Class::Failed, "BattlePlan's agent folder can't be used")],
             notes: "",
             example: "session list",
         },
@@ -1000,7 +1015,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![RECORDING, BRANCH, Arg::flag("hour", Kind::When, "open at this game hour or date"), Arg::flag("camera", Kind::Text, "X,Z,HEIGHT map camera"), JOIN, Arg::switch("launch", "with --session window: start battleplan.exe when no window is open")]),
             actions: &[],
             result: || settled(vec![("recording", obj(&[("path", s()), ("name", s()), ("branch", int()), ("first", time()), ("last", time())])), ("playhead", opt(time()))]),
-            errors: errors!(RECORDING_ERRORS, SESSION_ERRORS, [("join.invalid", Class::Usage, "--join requires a valid CHILD:PARENT history choice"), ("branch.unknown", Class::Usage, "no such history"), ("hour.outside", Class::Usage, "the hour is outside the history")]),
+            errors: errors!(RECORDING_ERRORS, [("join.invalid", Class::Usage, "--join requires a valid CHILD:PARENT history choice"), ("branch.unknown", Class::Usage, "no such history"), ("hour.outside", Class::Usage, "the hour is outside the history")]),
             notes: "",
             example: "app open spain.battleplan --hour 1939.9.1",
         },
@@ -1016,11 +1031,11 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 Arg::switch("play", "start playing"),
                 Arg::switch("pause", "pause"),
                 Arg::flag("speed", Kind::Int, "a speed level from 1 to 5, as the app's speed buttons number them").within(Range::Between(1.0, 5.0)),
-                Arg::flag("hours-per-second", Kind::Number, "a custom speed in game hours a second"),
+                Arg::flag("hours-per-second", Kind::Number, "a custom speed in game hours a second, from 0.25 to 1440").within(Range::Between(0.25, 1440.0)),
             ]),
             actions: &["seek", "step", "play", "pause", "speed", "hours-per-second"],
             result: || settled(vec![("playhead", opt(time())), ("playing", boolean()), ("speed", obj(&[("level", opt(int())), ("hoursPerSecond", num())])), ("branch", opt(int())), ("span", opt(obj(&[("first", time()), ("last", time())])))]),
-            errors: errors!(SESSION_ERRORS, [("app.noRecording", Class::Usage, "no recording is open; `app open` one"), ("hour.outside", Class::Usage, "the hour is outside the history"), ("speed.invalid", Class::Usage, "the app has no such speed")]),
+            errors: &[("app.noRecording", Class::Usage, "no recording is open; `app open` one"), ("hour.outside", Class::Usage, "the hour is outside the history")],
             notes: "In a headless session time stands still between commands: --play starts playback and `app wait --seconds S` lets S seconds run.",
             example: "app playback --seek 1939.9.1 --play --speed 3",
         },
@@ -1033,7 +1048,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![Arg::spot("place", Kind::Text, "map, analytics, page:PAGE or settings[:SECTION]")]),
             actions: &[],
             result: || settled(vec![("location", s()), ("page?", opt(reference("Page")))]),
-            errors: errors!(SESSION_ERRORS, [("page.unknown", Class::Usage, "no page has that id or title"), ("section.unknown", Class::Usage, "Settings has no such section")]),
+            errors: &[("page.unknown", Class::Usage, "no page has that id or title"), ("section.unknown", Class::Usage, "Settings has no such section")],
             notes: "",
             example: "app show page:economy",
         },
@@ -1058,7 +1073,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             ]),
             actions: &["option", "title", "no-title", "zoom", "expand", "restore", "menu", "reset", "undo"],
             result: || settled(vec![("page", s()), ("n", int()), ("title", s()), ("view", s()), ("body", s()), ("says?", s()), ("reason?", s()), ("control?", s()), ("expanded", boolean()), ("menu", opt(s())), ("options", arr(obj(&[("name", s()), ("label?", s()), ("value", any()), ("choices", strings())]))), ("values?", arr(obj(&[("role", s()), ("name", s()), ("hour", opt(int())), ("value", opt(s()))])))]),
-            errors: errors!(SESSION_ERRORS, [("widget.unknown", Class::Usage, "no widget matches"), ("widget.ambiguous", Class::Usage, "several widgets have that title"), ("widget.option", Class::Usage, "the widget has no such option or choice")]),
+            errors: &[("widget.unknown", Class::Usage, "no widget matches"), ("widget.ambiguous", Class::Usage, "several widgets have that title"), ("widget.option", Class::Usage, "the widget has no such option or choice")],
             notes: "To drill into a row, click it: `app click` with the row's name from `app ui`.",
             example: "app widget 3 --option metric=manpower",
         },
@@ -1103,13 +1118,13 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                     ),
                 ])
             },
-            errors: errors!(SESSION_ERRORS, [
+            errors: &[
                 ("map.notOpen", Class::Usage, "the map isn't showing; `app show map`"),
                 ("map.frameUnsupported", Class::Usage, "only province:ID can be framed; fronts, territory and units come with the export Follow camera"),
                 ("map.modeUnknown", Class::Usage, "the map lists no such mode; details.modes lists the ones it has"),
                 ("map.modeUnavailable", Class::Usage, "the map can't show that mode for this recording; the message says why"),
                 ("timeout", Class::Timeout, "the map's layers didn't show the chosen mode in time"),
-            ]),
+            ],
             notes: "`camera` is null while the map fits the whole world, as it opens; after a move or frame it is where the camera is. `report` is null until the map has read the recording; read it as the map's final picture only once `loaded` is true, and `waiting` says what the map is still waiting on, `side` what its layers' side is waiting on, layer by layer. Its `province` is the one at the camera's centre, with the owner and controller country ids its political layer was given for the hour on screen; outside the default mode that layer stands down, so they are null and `painted` says what the mode's fill gives the province instead.",
             example: "app map --mode terrain --report",
         },
@@ -1122,7 +1137,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![TARGET, ROLE, WITHIN]),
             actions: &[],
             result: || settled(vec![("target", reference("Target")), ("tooltip", opt(obj(&[("title", s()), ("at?", opt(time())), ("rows", arr(obj(&[("label", s()), ("value", s())])))])))]),
-            errors: errors!(UI_ERRORS, SESSION_ERRORS),
+            errors: &UI_ERRORS,
             notes: "A widget's hover card comes back as the lines it shows, each value the text it prints (`data read` gives typed values and reasons); a control has no card, and its accessible name and value (from `app ui`) say what it is.",
             example: "app hover \"Manpower\" --role chart",
         },
@@ -1135,7 +1150,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![TARGET, Arg::flag("button", Kind::Choice(&["primary", "secondary"]), "which button (default primary)"), Arg::switch("double", "double-click"), ROLE, WITHIN]),
             actions: &[],
             result: || settled(vec![("target", reference("Target"))]),
-            errors: errors!(UI_ERRORS, SESSION_ERRORS, [("ui.notActionable", Class::Usage, "the node takes no click")]),
+            errors: errors!(UI_ERRORS, [("ui.notActionable", Class::Usage, "the node takes no click")]),
             notes: "",
             example: "app click \"Play\"",
         },
@@ -1148,7 +1163,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![Arg::spot("combo", Kind::Text, "a key or combination; several are pressed in turn").repeated()]),
             actions: &[],
             result: || settled(vec![]),
-            errors: errors!(SESSION_ERRORS, [("key.unknown", Class::Usage, "no key has that name"), ("window.userActive", Class::Busy, "the user used the window in the last 2 seconds")]),
+            errors: &[("key.unknown", Class::Usage, "no key has that name"), ("window.userActive", Class::Busy, "the user used the window in the last 2 seconds")],
             notes: "",
             example: "app key Escape",
         },
@@ -1161,7 +1176,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![Arg::spot("text", Kind::Text, "the text")]),
             actions: &[],
             result: || settled(vec![]),
-            errors: errors!(SESSION_ERRORS, [("ui.notFocused", Class::Usage, "no text field has the focus"), ("window.userActive", Class::Busy, "the user used the window in the last 2 seconds")]),
+            errors: &[("ui.notFocused", Class::Usage, "no text field has the focus"), ("window.userActive", Class::Busy, "the user used the window in the last 2 seconds")],
             notes: "Focus a field first with `app click`.",
             example: "app type \"Spain\"",
         },
@@ -1174,7 +1189,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: act(vec![TARGET, Arg::flag("by", Kind::Number, "vertical amount (negative scrolls down)").required(), Arg::flag("dx", Kind::Number, "horizontal amount"), Arg::flag("unit", Kind::Choice(&["point", "line", "page"]), "the amount's unit (default line)"), ROLE, WITHIN]),
             actions: &[],
             result: || settled(vec![("target?", reference("Target"))]),
-            errors: errors!(UI_ERRORS, SESSION_ERRORS),
+            errors: &UI_ERRORS,
             notes: "",
             example: "app scroll map:2800,1200 --by -3",
         },
@@ -1184,10 +1199,10 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             summary: "Drags from a UI node or point to another, or by an offset.",
             effect: Effect::DrivesApp,
             runs: Runs::App,
-            args: act(vec![TARGET, Arg::flag("to", Kind::Text, "where to drop: a target as for TARGET"), Arg::flag("by", Kind::Text, "DX,DY offset in logical pixels"), ROLE, WITHIN]),
+            args: act(vec![TARGET, Arg::flag("to", Kind::Text, "where to drop: an exact accessible name, ref:eN or at:X,Y"), Arg::flag("by", Kind::Text, "DX,DY offset in logical pixels"), ROLE, WITHIN]),
             actions: &[],
             result: || settled(vec![("target?", reference("Target"))]),
-            errors: errors!(UI_ERRORS, SESSION_ERRORS),
+            errors: &UI_ERRORS,
             notes: "",
             example: "app drag \"Timeline\" --by 200,0",
         },
@@ -1207,7 +1222,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             ],
             actions: &[],
             result: || obj(&[("met", boolean()), ("waitedSeconds", num())]),
-            errors: errors!(SESSION_ERRORS, [("timeout", Class::Timeout, "the condition wasn't met in time"), ("map.notOpen", Class::Usage, "the map can't open, so it can never be pictured; the message says why")]),
+            errors: &[("timeout", Class::Timeout, "the condition wasn't met in time"), ("map.notOpen", Class::Usage, "the map can't open, so it can never be pictured; the message says why")],
             notes: "",
             example: "app wait --shown \"Economy\"",
         },
@@ -1217,10 +1232,10 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             summary: "Resizes a headless session's frame.",
             effect: Effect::DrivesApp,
             runs: Runs::App,
-            args: vec![Arg::spot("size", Kind::Size, "WxH in whole pixels"), Arg::flag("scale", Kind::Number, "pixels per point").within(Range::Above(0.0)), SESSION],
+            args: vec![Arg::spot("size", Kind::Size(LARGEST_FRAME), "WxH in whole pixels, up to 7680x4320"), Arg::flag("scale", Kind::Number, "pixels per point").within(Range::Above(0.0)), SESSION],
             actions: &[],
             result: || obj(&[("size", arr(int())), ("scale", num())]),
-            errors: errors!(SESSION_ERRORS, [("window.resizeRefused", Class::Refused, "the user owns the window's size")]),
+            errors: &[("window.resizeRefused", Class::Refused, "the user owns the window's size")],
             notes: "",
             example: "app resize 1920x1080",
         },
@@ -1233,7 +1248,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: vec![Arg::flag("fields", Kind::List, "only these top-level fields"), Arg::switch("debug", "write the full, unstable debug snapshot to the session folder and reply with its path"), SESSION],
             actions: &[],
             result: || reference("State"),
-            errors: errors!(SESSION_ERRORS),
+            errors: &[],
             notes: "With --fields the reply holds only the fields asked for.",
             example: "app state --fields playhead,page",
         },
@@ -1246,7 +1261,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             args: vec![Arg::flag("within", Kind::Text, "only nodes inside this one"), ROLE, Arg::flag("match", Kind::Text, "only names or values containing this"), Arg::flag("depth", Kind::Int, "only nodes this deep or shallower").within(Range::AtLeast(0.0)), Arg::switch("all", "include nodes off screen"), LIMIT, AFTER, SESSION],
             actions: &[],
             result: || reference("Ui"),
-            errors: errors!(SESSION_ERRORS, [("ui.notFound", Class::Usage, "nothing has the --within name")]),
+            errors: &[("ui.notFound", Class::Usage, "nothing has the --within name")],
             notes: "A ref (e12) is valid until the generation changes.",
             example: "app ui --match Play",
         },
@@ -1267,7 +1282,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
             ],
             actions: &[],
             result: || reference("Shot"),
-            errors: errors!(SESSION_ERRORS, [("ui.notFound", Class::Usage, "nothing has that name"), ("ui.stale", Class::Usage, "the ref is from an older UI generation; run `app ui` again"), ("widget.unknown", Class::Usage, "no widget matches"), ("region.invalid", Class::Usage, "the region isn't inside the frame"), ("popout.none", Class::Usage, "no pop-out map is open"), ("window.popoutUnsupported", Class::Refused, "only headless sessions can capture a pop-out")]),
+            errors: &[("ui.notFound", Class::Usage, "nothing has that name"), ("ui.stale", Class::Usage, "the ref is from an older UI generation; run `app ui` again"), ("ui.ambiguous", Class::Usage, "several nodes have that name; use a ref"), ("widget.unknown", Class::Usage, "no widget matches"), ("widget.ambiguous", Class::Usage, "several widgets have that title"), ("region.invalid", Class::Usage, "the region isn't inside the frame"), ("popout.none", Class::Usage, "no pop-out map is open"), ("window.popoutUnsupported", Class::Refused, "only headless sessions can capture a pop-out")],
             notes: "It draws the app's own frame offscreen: never a screen capture.",
             example: "app shot --max-edge 1024",
         },
@@ -1314,6 +1329,7 @@ pub static COMMANDS: LazyLock<Vec<Command>> = LazyLock::new(|| {
                 ("recorder.notRunning", Class::Unavailable, "the tray app isn't running"),
                 ("recorder.notRecording", Class::Unavailable, "nothing is being recorded"),
                 ("recorder.refused", Class::Failed, "the tray app refused; the message gives its words"),
+                ("timeout", Class::Timeout, "the recording didn't stop in time"),
             ],
             notes: "",
             example: "record stop",

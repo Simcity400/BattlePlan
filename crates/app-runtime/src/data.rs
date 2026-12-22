@@ -363,9 +363,9 @@ impl Ask {
     }
 
     fn keeps_key(&self, key: &str) -> bool {
-        let held = self.keys.iter().position(|wanted| key == wanted || key.strip_prefix(wanted.as_str()).is_some_and(|rest| rest.starts_with('#') || rest.starts_with(':')));
-        self.found.borrow_mut().extend(held);
-        self.keys.is_empty() || held.is_some()
+        let held: Vec<usize> = self.keys.iter().enumerate().filter(|(_, wanted)| key == *wanted || key.strip_prefix(wanted.as_str()).is_some_and(|rest| rest.starts_with('#') || rest.starts_with(':'))).map(|(at, _)| at).collect();
+        self.found.borrow_mut().extend(&held);
+        self.keys.is_empty() || !held.is_empty()
     }
 
     fn unmatched(&self, cut: bool) -> Vec<String> {

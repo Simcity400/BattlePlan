@@ -182,6 +182,11 @@ fn opened(case: &Case) {
     let report = session.loaded(0, case.refusals);
     let (_, unknown) = session.cli(&["app", "map", "--mode", "nosuch"]);
     assert_eq!(unknown["error"]["code"], "map.modeUnknown", "{unknown}");
+    let camera = || session.ok(&["app", "state", "--fields", "map"])["map"]["camera"].clone();
+    let before = camera();
+    let (_, off) = session.cli(&["app", "drag", "map:50,50", "--by", "0,99999"]);
+    assert_eq!(off["error"]["code"], "ui.offScreen", "{off}");
+    assert_eq!(camera(), before, "a drag that is refused leaves the map's camera where it was");
     let state = session.ok(&["app", "state", "--fields", "map"]);
     assert!(state["map"]["failed"].is_null(), "The map loaded and then failed: {:#}\nThe session's log ends:\n{}", state["map"], session.log_tail());
     unpanicked(&session);
