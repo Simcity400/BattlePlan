@@ -708,10 +708,12 @@ fn a_popped_out_map_stays_open_when_the_graphics_device_is_lost() {
     }
     let out = command.output().unwrap();
     assert!(out.status.success(), "BattlePlan goes on with a new device and closes normally: {}", said(&out));
-    for name in ["before.json", "after.json"] {
-        let popout = run.snapshot(name)["app"]["popout"].clone();
-        assert_eq!(popout["state"], "open", "{name}: {popout:#}");
-    }
+    let losses = ["before.json", "after.json"].map(|name| {
+        let seen = run.snapshot(name);
+        assert_eq!(seen["app"]["popout"]["state"], "open", "{name}: {:#}", seen["app"]["popout"]);
+        seen["frames"]["deviceLosses"].as_u64().unwrap()
+    });
+    assert_eq!(losses[1], losses[0] + 1, "the device really was lost while the map was popped out");
 }
 
 #[test]

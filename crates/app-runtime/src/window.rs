@@ -340,6 +340,15 @@ fn remake_popout(held: &mut Popped, instance: &wgpu::Instance, gpu: &Gpu) -> Res
     held.surface = instance.create_surface(held.drawable.clone()).map_err(|error| error.to_string())?;
     configure_popout(&held.surface, gpu, held.state.size)?;
     held.configured = held.state.size;
+    started_anew(gpu, &mut held.lost).map_err(|why| format!("{}: {why}", crate::map::POPOUT_STOPPED))
+}
+
+fn started_anew(gpu: &Gpu, state: &mut SurfaceState) -> Result<(), &'static str> {
+    if gpu.lost().is_some()
+        && let SurfaceAction::End(why) = state.after(Acquired::Validation, true)
+    {
+        return Err(why);
+    }
     Ok(())
 }
 
@@ -1013,7 +1022,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
         let carried = !pending.events.is_empty() || popped.as_ref().is_some_and(|held| !held.events.is_empty());
         if !carried {
             let answered = answer_arrived(&mut arrived, &mut shell);
-            let waiting = (!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle;
+            let waiting = shell.gpu().lost().is_none() && ((!state.visible() && !popped.as_ref().is_some_and(|held| held.state.visible())) || turned == Turn::Idle);
             let longest = shell.next_due().into_iter().chain((driver.wait > 0.0 || !driver.actions.is_empty()).then_some(driver.wait.max(0.0))).fold(LONGEST_WAIT, f64::min);
             let timeout = if !waiting || answered {
                 Duration::ZERO
@@ -1173,6 +1182,7 @@ fn frames(drawable: Drawable, prepared_gpu: crate::gpu_startup::PreparedGpu, inp
                 surface = next_instance.create_surface(drawable.clone()).map_err(|error| error.to_string())?;
                 configure(&surface, shell.gpu(), state.size, shell.vsync())?;
                 configured = (state.size, shell.vsync());
+                started_anew(shell.gpu(), &mut lost).map_err(|why| format!("The window can’t be drawn any more: {why}"))?;
                 if let Some(held) = popped.as_mut()
                     && let Err(why) = remake_popout(held, &next_instance, shell.gpu())
                 {
@@ -1341,14 +1351,17 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
     } else {
         (SurfaceAction::Draw, None)
     };
-    let end = crate::input::turn_end(&held.events);
-    let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, maximised: held.window.is_maximized(), events: held.events.drain(..end).collect() };
-    let out = shell.popout_turn(frame, texture.as_ref().map(|texture| &texture.texture));
-    if let Some(texture) = texture
-        && out.drawn
-    {
-        held.window.pre_present_notify();
-        shell.gpu().queue().present(texture);
+    let mut out = crate::popout::PopOutOutput::default();
+    if shell.gpu().lost().is_none() {
+        let end = crate::input::turn_end(&held.events);
+        let frame = crate::popout::PopOutFrame { size: held.state.size, pixels_per_point: held.scale, focused: held.focused, visible, maximised: held.window.is_maximized(), events: held.events.drain(..end).collect() };
+        out = shell.popout_turn(frame, texture.as_ref().map(|texture| &texture.texture));
+        if let Some(texture) = texture
+            && out.drawn
+        {
+            held.window.pre_present_notify();
+            shell.gpu().queue().present(texture);
+        }
     }
     match action {
         SurfaceAction::Draw | SurfaceAction::Skip => {}
