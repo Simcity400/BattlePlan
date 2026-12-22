@@ -20,7 +20,7 @@ pub use generated::*;
 pub use library::{BackdropStyle, BuiltInTheme, Corners, Overrides, PanelStyle, Pattern, ThemeFonts, ThemeHalf, ThemeKind, ThemeStyle};
 pub use glass::{Backdrop, Bevel, Ellipse, FloatingSurface, Frost, GlassRecipe, GlassTier, LensFace, LensHover, LensSpecular, LiquidGlass, Material, Refraction, ShadowLayer, Veil};
 pub use motion::{CubicBezier, Easing, Follower, Motion, Spring, glide_step, list_glide_step, scroll_drift_eps, scroll_eps, scroll_tau};
-pub use palette::{Palette, Ramp, RampKind, SERIES_SLOTS, Vision, delta_e, series_apart};
+pub use palette::{Palette, Ramp, RampKind, SERIES_SLOTS, Seen, Vision, delta_e};
 pub use scale::{ByDensity, Density, Scale, ScaleError};
 pub use theme::{FloorTarget, Mode, Theme, ThemeError, ThemeInputs};
 pub use tokens::{PROBE, PROBE_ALTERNATE, Partner, Tokens};

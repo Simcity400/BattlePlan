@@ -765,6 +765,74 @@ fn in_full_screen_the_map_window_s_frame_holds_only_the_map_while_the_controls_p
 }
 
 #[test]
+fn a_detail_window_covers_the_card_that_stands_where_the_map_is_missing() {
+    app_shell::install();
+    let run = Run::new("card-below-window");
+    let recording = run.recording("campaign");
+    let (game, user) = (run.path("no-game"), run.path("no-user"));
+    let folders = ["--game", game.as_str(), "--user", user.as_str()];
+    let rest = || vec![frames(2), json!("settle"), frames(60)];
+    let known = run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], rest()]), &folders);
+    let campaign = &known["app"]["campaigns"][0];
+    let open = app(json!({ "Details": { "Open": {
+        "endpoint": app_shell::details::reader::FACTION,
+        "subject": "faction#1",
+        "title": "Faction",
+        "from": "Chrome",
+        "source": null,
+        "size": [700.0, 160.0],
+        "fit": "Centred",
+        "shown": { "recording": campaign["recording"], "revision": known["map"]["given"]["revision"], "branch": campaign["branch"] },
+        "hour": extent(&known).0,
+        "stamp": 0,
+        "parent": null,
+        "pauses": false,
+    } } }));
+    const ASIDE: f64 = 200.0;
+    const DITHER: u8 = 2;
+    let seen = |name: &str| vec![json!({ "snapshot": run.path(&format!("{name}.json")) }), json!({ "shot": run.path(&format!("{name}.png")) })];
+    let card = |name: &str, window: u64| {
+        script([
+            rest(),
+            seen(name),
+            vec![open.clone()],
+            rest(),
+            seen(&format!("{name}-over")),
+            vec![app(json!({ "Details": { "Drag": { "id": window, "dx": 0.0, "dy": ASIDE } } }))],
+            rest(),
+            seen(&format!("{name}-aside")),
+            vec![app(json!({ "Details": "Escape" }))],
+        ])
+        .as_array()
+        .unwrap()
+        .clone()
+    };
+    run.play(script([opened(&recording), vec![app(json!({ "Go": "Map" }))], card("failed", 1), vec![app(json!({ "PopOut": "Open" }))], card("popped", 2)]), &folders);
+    let window = |name: &str, down: f64| {
+        let snapshot = run.snapshot(&format!("{name}.json"));
+        let mut dialog = snapshot["accessibility"].as_array().unwrap().iter().find(|node| node["role"] == "Dialog").unwrap_or_else(|| panic!("a detail window is open in {name}")).clone();
+        for side in [1, 3] {
+            dialog["bounds"][side] = json!(dialog["bounds"][side].as_f64().unwrap() + down);
+        }
+        pixel_bounds(&snapshot, &dialog).map(|side| side.round() as usize)
+    };
+    let picture = |name: &str, [x0, y0, x1, y1]: [usize; 4]| -> Vec<[u8; 4]> {
+        let shot = app_capture::Shot::read_png(&run.dir.join(format!("{name}.png"))).unwrap();
+        let inside = 6;
+        (y0 + inside..y1 - inside).flat_map(|y| (x0 + inside..x1 - inside).map(move |x| (y, x))).map(|(y, x)| shot.rgba[(y * shot.width as usize + x) * 4..][..4].try_into().unwrap()).collect()
+    };
+    for card in ["failed", "popped"] {
+        let name = format!("{card}-over");
+        let (over, aside) = (window(&name, 0.0), window(&name, ASIDE));
+        let under = picture(card, over);
+        assert!(under.iter().any(|pixel| *pixel != under[0]), "a part of the card lies where the window opens");
+        let (over, aside) = (picture(&name, over), picture(&format!("{card}-aside"), aside));
+        let furthest = over.iter().flatten().zip(aside.iter().flatten()).map(|(over, aside)| over.abs_diff(*aside)).max();
+        assert!(over.len() == aside.len() && furthest <= Some(DITHER), "the window looks the same over the {card} map's card and beside it, not {furthest:?} apart");
+    }
+}
+
+#[test]
 fn the_one_map_moves_into_the_pop_out_and_a_map_tile_and_every_other_place_reads_as_a_plate_with_one_control() {
     app_shell::install();
     use app_shell::map::{BRING_BACK, IN_POPOUT, IN_TILE, SHOW_HERE};

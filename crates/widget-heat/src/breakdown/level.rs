@@ -1,5 +1,5 @@
 use widget_core::Resolve;
-use std::collections::HashMap;
+use widget_core::hash::HashMap;
 
 use scene_style::BreakdownStyle;
 use widget_core::model::{Cell, Paint, RowKey, Table};
@@ -42,12 +42,12 @@ impl Rules {
     }
 }
 
-pub fn shades(base: Colour, rules: Rules, tokens: &scene_style::Tokens) -> Vec<scene_marks::Color> {
+pub fn shades(base: Colour, other: scene_style::Srgb8, tokens: &scene_style::Tokens) -> Vec<scene_marks::Color> {
     let srgb = |c: scene_marks::Color| scene_style::Srgb8::new(c.r(), c.g(), c.b());
     let from = match base {
         Colour::Recorded(c) => srgb(Paint::Recorded(c).resolve(tokens)),
         Colour::Slot(s) => srgb(Paint::Series(s).resolve(tokens)),
-        Colour::Other => rules.other,
+        Colour::Other => other,
         Colour::Hatch => return Vec::new(),
     };
     tokens.marks.steps_beside(from).into_iter().map(|c| scene_marks::Color::rgba(c.r, c.g, c.b, u8::MAX)).collect()
@@ -580,7 +580,7 @@ pub fn level(m: &BreakdownModel, tree: &Tree, path: &[Step], memory: &Memory<'_>
     reserve(t, &palette, &mut book, &mut held);
     remembered(t, &palette, memory, &mut book, &mut held);
     fresh(t, &palette, &mut book, &mut held);
-    let steps_of = |colour: Colour| shades(colour, rules, room.tokens).len();
+    let steps_of = |colour: Colour| shades(colour, rules.other, room.tokens).len();
     let colour_at = |i: usize| if kind_of(t, i) == Kind::Rest { Colour::Other } else { colour_of(t, i, &held) };
     let dominant = cut.shown.iter().chain(&cut.rest).copied().find(|&i| {
         let s = share(amount(&value_of(t, i)), base);
@@ -736,7 +736,7 @@ pub fn distinguish(t: &Table, parts: &mut [Shown]) {
     }
     let most = quals.iter().map(Vec::len).max().unwrap_or(0);
     for depth in 0..most {
-        let mut by: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by: HashMap<String, Vec<usize>> = HashMap::default();
         for (at, p) in parts.iter().enumerate() {
             by.entry(p.name.clone()).or_default().push(at);
         }

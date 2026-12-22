@@ -3158,11 +3158,12 @@ impl Shell {
         }
         self.game_asked = Some(asked.clone());
         let failed = asked.clone();
+        let cache = self.folders.content_cache.clone();
         self.pool.run(
             move || {
                 let (user, game) = (&asked.0, asked.1.as_deref());
-                let result = content_reader_settings::map_settings::read_installed(user, game).map_err(|error| error.to_string());
-                Done::GameSettings { map_scale: viewer::embed::game_map_scale(user, game), result, asked }
+                let result = content_reader_settings::map_settings::read_installed(user, game, &cache).map_err(|error| error.to_string());
+                Done::GameSettings { map_scale: viewer::embed::game_map_scale(user, game, &cache), result, asked }
             },
             move |why| Done::GameSettings { asked: failed, result: Err(why.clone()), map_scale: (1.0, Some(why)) },
         );

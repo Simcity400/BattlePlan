@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use widget_data::hash::{HashSet, HashSetExt};
 use std::fmt;
 use std::sync::Arc;
 

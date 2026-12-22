@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+use widget_data::hash::HashMap;
 use widget_data::missing::Missing;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use dataset::{Descriptor, State};
 use widget_data::model::{Cell, Paint, RowKey, Table};
@@ -234,12 +235,58 @@ pub struct Labels {
     state: Option<Arc<State>>,
     country_colours: Option<crate::CountryColours>,
     why: Option<Missing>,
-    slots: HashMap<u64, usize>,
-    many: HashMap<u64, Vec<usize>>,
+    held: Arc<Seats>,
     source: Option<&'static str>,
     kind: Kind,
-    tenancy: Option<Arc<Tenancy>>,
     or: Option<Box<Labels>>,
+}
+
+#[derive(Debug, Default)]
+struct Seats {
+    slots: HashMap<u64, usize>,
+    many: HashMap<u64, Vec<usize>>,
+    tenancy: Option<Tenancy>,
+}
+
+static SEATS: Mutex<Vec<(Weak<State>, Arc<Seats>)>> = Mutex::new(Vec::new());
+
+impl Seats {
+    fn of(state: &Arc<State>) -> Arc<Seats> {
+        let found = |all: &[(Weak<State>, Arc<Seats>)]| all.iter().find(|(of, _)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(state))).map(|(_, seats)| Arc::clone(seats));
+        if let Some(seats) = found(&SEATS.lock().unwrap_or_else(PoisonError::into_inner)) {
+            return seats;
+        }
+        let read = Arc::new(Seats::read(&state.table));
+        let mut all = SEATS.lock().unwrap_or_else(PoisonError::into_inner);
+        let (kept, gone) = std::mem::take(&mut *all).into_iter().partition(|(of, _)| of.strong_count() > 0);
+        *all = kept;
+        let seats = found(&all).unwrap_or_else(|| {
+            all.push((Arc::downgrade(state), Arc::clone(&read)));
+            read
+        });
+        drop(all);
+        drop::<Vec<_>>(gone);
+        seats
+    }
+
+    fn read(table: &Table) -> Seats {
+        let Some(tenancy) = Tenancy::read(table) else {
+            let slots = table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
+            return Seats { slots, ..Seats::default() };
+        };
+        let mut slots: HashMap<u64, usize> = HashMap::default();
+        let mut many: HashMap<u64, Vec<usize>> = HashMap::default();
+        for stint in tenancy.stints.iter().filter(|s| s.last.is_none()) {
+            if let Some(held) = many.get_mut(&stint.slot) {
+                held.push(stint.row);
+            } else if let Some(was) = slots.remove(&stint.slot) {
+                many.insert(stint.slot, vec![was, stint.row]);
+            } else {
+                slots.insert(stint.slot, stint.row);
+            }
+        }
+        Seats { slots, many, tenancy: Some(tenancy) }
+    }
 }
 
 type Look = (TextValue, Option<Paint>, Option<Art>);
@@ -283,7 +330,7 @@ impl Labels {
     pub fn factions(members: &Arc<State>) -> Labels {
         let table = &members.table;
         let Some(faction) = table.column(dataset::factions::FACTION.key) else { return Labels::default() };
-        let mut slots = HashMap::new();
+        let mut slots = HashMap::default();
         if members.missing.is_none() {
             for row in 0..table.len() {
                 if let Cell::Text(TextValue::Known(key)) = table.cell(row, faction)
@@ -293,7 +340,7 @@ impl Labels {
                 }
             }
         }
-        Labels { state: Some(Arc::clone(members)), slots, source: Some(dataset::factions::FACTIONS.name), ..Labels::default() }
+        Labels { state: Some(Arc::clone(members)), held: Arc::new(Seats { slots, ..Seats::default() }), source: Some(dataset::factions::FACTIONS.name), ..Labels::default() }
     }
 
     pub fn or_else(self, fallback: Labels) -> Labels {
@@ -304,30 +351,17 @@ impl Labels {
         if let Some(why) = &state.missing {
             return Labels { why: Some(why.clone()), ..Labels::default() };
         }
-        if let Some(tenancy) = Tenancy::read(&state.table) {
-            let mut slots: HashMap<u64, usize> = HashMap::new();
-            let mut many: HashMap<u64, Vec<usize>> = HashMap::new();
-            for stint in tenancy.stints.iter().filter(|s| s.last.is_none()) {
-                if let Some(held) = many.get_mut(&stint.slot) {
-                    held.push(stint.row);
-                } else if let Some(was) = slots.remove(&stint.slot) {
-                    many.insert(stint.slot, vec![was, stint.row]);
-                } else {
-                    slots.insert(stint.slot, stint.row);
-                }
-            }
-            return Labels { state: Some(Arc::clone(state)), slots, many, kind: Kind::Holders, tenancy: Some(Arc::new(tenancy)), ..Labels::default() };
-        }
-        let slots = state.table.rows().iter().enumerate().filter_map(|(at, row)| Some((slot_of(&row.key)?, at))).collect();
-        Labels { state: Some(Arc::clone(state)), slots, ..Labels::default() }
+        let held = Seats::of(state);
+        let kind = if held.tenancy.is_some() { Kind::Holders } else { Kind::Other };
+        Labels { state: Some(Arc::clone(state)), held, kind, ..Labels::default() }
     }
 
     pub fn tenancy(&self) -> Option<&Tenancy> {
-        self.tenancy.as_deref()
+        self.held.tenancy.as_ref()
     }
 
     pub(crate) fn countries_only(&self) -> bool {
-        self.kind == Kind::Countries && self.tenancy.is_none()
+        self.kind == Kind::Countries && self.held.tenancy.is_none()
     }
 
     pub(crate) fn why(&self) -> Option<&Missing> {
@@ -373,32 +407,32 @@ impl Labels {
     }
 
     pub fn looks(&self) -> Vec<(String, String, Option<Arc<str>>)> {
-        self.slots.values().filter_map(|&row| {
+        self.held.slots.values().filter_map(|&row| {
             let (name, _, art) = self.cells(row);
             Some((self.tag_of(row), name.text()?.as_str().to_owned(), art.map(|art| art.handle)))
         }).collect()
     }
 
     pub fn name_ranks(&self) -> Vec<(i64, u32)> {
-        let mut named: Vec<(String, u64)> = self.slots.iter().filter_map(|(&slot, &row)| Some((self.cells(row).0.text()?.as_str().to_lowercase(), slot))).collect();
+        let mut named: Vec<(String, u64)> = self.held.slots.iter().filter_map(|(&slot, &row)| Some((self.cells(row).0.text()?.as_str().to_lowercase(), slot))).collect();
         named.sort_unstable();
         named.into_iter().enumerate().filter_map(|(rank, (_, slot))| Some((i64::try_from(slot).ok()?, u32::try_from(rank).ok()?))).collect()
     }
 
     pub fn shared(&self, slot: u64) -> bool {
-        self.many.contains_key(&slot)
+        self.held.many.contains_key(&slot)
     }
 
     pub fn vacant(&self, slot: u64) -> bool {
-        matches!(self.kind, Kind::Countries | Kind::Holders) && self.why.is_none() && self.state.is_some() && !self.slots.contains_key(&slot) && !self.many.contains_key(&slot)
+        matches!(self.kind, Kind::Countries | Kind::Holders) && self.why.is_none() && self.state.is_some() && !self.held.slots.contains_key(&slot) && !self.held.many.contains_key(&slot)
     }
 
     pub fn who(&self, key: u64) -> (TextValue, Option<Paint>, Option<Art>) {
-        if self.many.contains_key(&key) {
+        if self.held.many.contains_key(&key) {
             let why = reason("Two countries share this place at this hour, so its name and colour cannot be given to one of them");
             return (TextValue::NotRecorded(why), None, None);
         }
-        match (self.slots.get(&key), &self.or) {
+        match (self.held.slots.get(&key), &self.or) {
             (Some(&row), _) if self.state.is_some() => self.cells(row),
             (_, Some(fallback)) => fallback.who(key),
             _ => (self.unheld(), None, None),
@@ -465,21 +499,21 @@ impl Labels {
     }
 
     pub fn row_key(&self, key: u64) -> Option<String> {
-        if self.many.contains_key(&key) {
+        if self.held.many.contains_key(&key) {
             return Some(format!("#{key}"));
         }
-        let row = *self.slots.get(&key)?;
-        if self.tenancy.is_some() {
+        let row = *self.held.slots.get(&key)?;
+        if self.held.tenancy.is_some() {
             return Some(format!("{}#{key}", self.tag_of(row)));
         }
         self.state.as_ref()?.table.rows().get(row).map(|r| r.key.as_str().to_owned())
     }
 
     pub fn tag(&self, key: u64) -> Option<String> {
-        if self.kind == Kind::Other || self.many.contains_key(&key) {
+        if self.kind == Kind::Other || self.held.many.contains_key(&key) {
             return None;
         }
-        let row = *self.slots.get(&key)?;
+        let row = *self.held.slots.get(&key)?;
         let state = self.state.as_ref()?;
         let t = &state.table;
         let col = t.column(dataset::TAG.key)?;

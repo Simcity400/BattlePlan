@@ -184,6 +184,8 @@ pub struct Chrome {
     seen: crate::kept::Seen,
     work: crate::kept::Work,
     primitives: Vec<egui::ClippedPrimitive>,
+    base: usize,
+    base_painted: bool,
     screen: Option<egui_wgpu::ScreenDescriptor>,
     fresh: bool,
     textures: egui::TexturesDelta,
@@ -243,6 +245,8 @@ impl Chrome {
             seen: Default::default(),
             work: Default::default(),
             primitives: Vec::new(),
+            base: 0,
+            base_painted: false,
             screen: None,
             fresh: false,
             textures: Default::default(),
@@ -604,6 +608,7 @@ impl Chrome {
         let mut page_moving = false;
         let mut page_moved = false;
         let eps = scene_style::scroll_eps(pixels_per_point * zoom);
+        let mut base_shapes = 0;
         let output = self.ctx.run_ui(raw, |ui| {
             let app = shown.app;
             if moving {
@@ -740,6 +745,7 @@ impl Chrome {
             self.previews = crate::add_widgets::previews(&ctx, &kit, &self.menus, shown.map_still);
             crate::menu::host::cover(&ctx, &kit, &self.menus);
             crate::menu::modal::after_frame(&ctx);
+            base_shapes = crate::kept::base_shapes(&ctx);
         });
         self.model = Some(model);
         self.spotlight = crate::menu::host::spotted(&self.ctx);
@@ -786,14 +792,25 @@ impl Chrome {
         let ppp = output.pixels_per_point;
         let repaint = output.viewport_output.get(&egui::ViewportId::ROOT).map(|root| root.repaint_delay).filter(|delay| *delay < std::time::Duration::MAX).map(|delay| delay.as_secs_f64());
         let animated = crate::kept::has_animated(&self.ctx);
-        let kept_pieces = match crate::kept::split(&self.ctx, shapes) {
+        let kept_pieces = match crate::kept::split(&self.ctx, shapes, base_shapes) {
             Ok(split) => {
                 let mut primitives = Vec::new();
                 let mut pieces = Vec::new();
                 let now = crate::kept::Now::of(shown.app.sample(), self.time);
-                let mut statics = split.statics.into_iter();
+                let mut statics = split.statics.into_iter().enumerate();
+                let mut lay = |primitives: &mut Vec<egui::ClippedPrimitive>, (at, mut shapes): (usize, Vec<egui::epaint::ClippedShape>)| {
+                    if at == split.base.0 {
+                        let above = shapes.split_off(split.base.1);
+                        primitives.extend(self.ctx.tessellate(shapes, ppp));
+                        self.base = primitives.len();
+                        shapes = above;
+                    }
+                    primitives.extend(self.ctx.tessellate(shapes, ppp));
+                };
                 for (piece, clip, drawn_shapes) in split.pieces {
-                    primitives.extend(self.ctx.tessellate(statics.next().unwrap_or_default(), ppp));
+                    if let Some(part) = statics.next() {
+                        lay(&mut primitives, part);
+                    }
                     let start = primitives.len();
                     primitives.extend(self.ctx.tessellate(drawn_shapes.iter().cloned().map(|shape| egui::epaint::ClippedShape { clip_rect: clip, shape }).collect(), ppp));
                     let drawn = piece.draw(&self.ctx, now);
@@ -805,25 +822,30 @@ impl Chrome {
                     }
                     pieces.push(crate::kept::KeptPiece { piece, clip, shapes: drawn_shapes, range: start..primitives.len(), node: drawn.node });
                 }
-                for rest in statics {
-                    primitives.extend(self.ctx.tessellate(rest, ppp));
+                for part in statics {
+                    lay(&mut primitives, part);
                 }
-                Some((primitives, pieces))
+                Some((primitives, pieces, split.base.0))
             }
-            Err(all) => {
-                self.primitives = self.ctx.tessellate(all, ppp);
+            Err((mut below, base)) => {
+                let above = below.split_off(base);
+                self.primitives = self.ctx.tessellate(below, ppp);
+                self.base = self.primitives.len();
+                self.primitives.extend(self.ctx.tessellate(above, ppp));
                 None
             }
         };
         self.textures.append(output.textures_delta);
         self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: ppp });
         self.fresh = true;
-        if let Some((primitives, pieces)) = kept_pieces {
+        if let Some((primitives, pieces, base_pieces)) = kept_pieces {
             if keepable {
                 self.primitives.clear();
                 self.kept = Some(crate::kept::Kept {
                     inputs: crate::kept::Inputs::of(shown, frame),
                     primitives,
+                    base: self.base,
+                    base_pieces,
                     pieces,
                     nodes,
                     region,
@@ -911,6 +933,7 @@ impl Chrome {
         });
         self.kept = None;
         self.primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+        self.base = 0;
         self.textures.append(output.textures_delta);
         self.screen = Some(egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point: output.pixels_per_point });
         self.fresh = true;
@@ -932,10 +955,29 @@ impl Chrome {
     }
 
     pub fn render(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
-        if std::mem::take(&mut self.fresh)
-            && let Some(screen) = &self.screen
-        {
-            let primitives = self.kept.as_ref().map_or(&self.primitives, |kept| &kept.primitives);
+        if self.fresh {
+            self.paint(encoder, target, false);
+            self.fresh = false;
+            self.base_painted = false;
+        }
+        for id in self.textures.free.drain() {
+            self.renderer.free_texture(&id);
+        }
+    }
+
+    pub fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        if self.fresh {
+            self.paint(encoder, target, true);
+            self.base_painted = true;
+        }
+    }
+
+    fn paint(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, base_only: bool) {
+        if let Some(screen) = &self.screen {
+            let (primitives, base) = match self.kept.as_mut() {
+                Some(kept) => (&mut kept.primitives, kept.base),
+                None => (&mut self.primitives, self.base),
+            };
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("chrome"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -949,10 +991,18 @@ impl Chrome {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.renderer.render(&mut pass.forget_lifetime(), primitives, screen);
-        }
-        for id in self.textures.free.drain() {
-            self.renderer.free_texture(&id);
+            let mut pass = pass.forget_lifetime();
+            if base_only {
+                self.renderer.render(&mut pass, &primitives[..base], screen);
+            } else if self.base_painted {
+                let clips: Vec<egui::Rect> = primitives[..base].iter_mut().map(|primitive| std::mem::replace(&mut primitive.clip_rect, egui::Rect::ZERO)).collect();
+                self.renderer.render(&mut pass, primitives, screen);
+                for (primitive, clip) in primitives.iter_mut().zip(clips) {
+                    primitive.clip_rect = clip;
+                }
+            } else {
+                self.renderer.render(&mut pass, primitives, screen);
+            }
         }
     }
 }
@@ -979,6 +1029,10 @@ impl app_base::draw_pass::PreparedPass for Chrome {
         _clip: Option<app_base::draw_pass::PixelClip>,
     ) {
         Chrome::render(self, encoder, target);
+    }
+
+    fn render_base(&mut self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        Chrome::render_base(self, encoder, target);
     }
 }
 

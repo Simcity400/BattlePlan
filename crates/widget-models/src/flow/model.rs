@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use widget_data::hash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use std::fmt;
 use std::sync::Arc;
 
@@ -331,7 +331,7 @@ fn cheap(of: Of, t: &Table, d: &TableDelta) -> bool {
 }
 
 fn admits_cells(of: Of, t: &Table, d: &TableDelta) -> Result<(), BuildError> {
-    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::new();
+    let mut changed: HashMap<&RowKey, Vec<(usize, &Cell)>> = HashMap::default();
     for (k, c, cell) in &d.cells {
         if let Ok(c) = usize::try_from(*c) {
             changed.entry(k).or_default().push((c, cell));
