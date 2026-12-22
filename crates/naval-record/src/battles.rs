@@ -1,13 +1,12 @@
 use crate::fleets::unmeasured;
-use crate::hour::{self, Held};
+use crate::hour::{self, Held, rows};
 use crate::ships::{Afloat, nations};
 use crate::{NavalBattleKey, Notes, Read, Source, commander, conditions};
 use naval_setup::setup::{Attacker, Conditions, Setup, Side};
 use recording::{At, Generation, HourRows, Refusal, TableId};
 use replay_data::rows::{
-    NavalBattleRow, NavalCombatParticipantRow, NavalCombatShipRow, NavalResultObservationRow, Recorded, TableId as Table, TableSchema, tables,
+    NavalBattleRow, NavalCombatParticipantRow, NavalCombatShipRow, NavalResultObservationRow, Recorded, TableId as Table, tables,
 };
-use replay_frame::frame::Tables;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
@@ -30,10 +29,6 @@ pub struct BattleChoice {
     pub ships: [u32; 2],
     pub sunk: [u32; 2],
     pub convoys: bool,
-}
-
-fn rows<T: TableSchema>(read: &HourRows) -> &[T::Row] {
-    read.frame().rows::<T>(u64::MAX).map(|rows| rows.as_slice()).unwrap_or_default()
 }
 
 fn counted(value: &Recorded<u32>, otherwise: u32, whole: &mut bool) -> u32 {
@@ -200,8 +195,7 @@ impl Member {
     }
 }
 
-fn joining(source: &Source<'_>, combat: u64, hour: i32) -> Result<Vec<Member>, Refusal> {
-    let last = last_hour(source, combat, hour)?;
+fn joining(source: &Source<'_>, combat: u64, hour: i32, last: i32) -> Result<Vec<Member>, Refusal> {
     let mut hours: BTreeMap<i32, BTreeSet<u128>> = BTreeMap::new();
     for (key, lived) in spans(source, Table::NavalCombatParticipants, hour..=last)? {
         let first = lived.iter().map(|&(from, _)| from).min().filter(|&from| from > hour);
@@ -286,8 +280,12 @@ pub fn battle(source: &Source<'_>, id: &NavalBattleKey, hour: i32) -> Read<Setup
         notes.add("This battle was not being fought at this hour.");
         return notes.with(Setup::default());
     };
-    let conditions = Conditions { attacker: Attacker::Own, ..conditions::read(&held, combat, row.province, &mut notes) };
-    let later = joining(source, combat, hour).unwrap_or_else(|refusal| {
+    let mut conditions = Conditions { attacker: Attacker::Own, ..conditions::read(&held, combat, row.province, &mut notes) };
+    let last = last_hour(source, combat, hour);
+    if let Ok(last) = last {
+        conditions.weather_changes = conditions::weather_changes(source, &conditions, hour, hour + 1..=last, &mut notes);
+    }
+    let later = last.and_then(|last| joining(source, combat, hour, last)).unwrap_or_else(|refusal| {
         notes.add(format!("Ships that joined this battle later are left out. {}", hour::unread(&refusal)));
         Vec::new()
     });

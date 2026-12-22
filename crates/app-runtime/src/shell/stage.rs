@@ -201,7 +201,7 @@ fn staged(title: String, setup: &Setup, report: &Report, hour: usize, pictures: 
         title,
         terrain: conditions.terrain.clone(),
         night: held.night,
-        weather: conditions.weather.modifier().into_iter().chain(arctic).map(str::to_owned).collect(),
+        weather: conditions.weather_at(held.hour).modifier().into_iter().chain(arctic).map(str::to_owned).collect(),
         balance: percent(held.balance),
         sides: [0, 1].map(|at: usize| side(setup, report, &held.sides[at], at, pictures, catalogue)),
     })

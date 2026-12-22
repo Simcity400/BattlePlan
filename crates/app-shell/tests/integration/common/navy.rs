@@ -33,6 +33,8 @@ pub const BATTLE_SHIPS: [u32; 2] = [3, 2];
 pub const JOINS_AFTER: i32 = SEEN_AFTER + LINES_UP;
 pub const RECORDED_EXPERIENCE: i64 = SCALE / 4;
 pub const RAID_CONVOYS: u32 = 4;
+pub const RAIN_AFTER: [i32; 2] = [4, 7];
+pub const RAIDER_NAME: &str = "Bex Roost";
 
 const HOURS: i32 = 24;
 const CAMPAIGN: &str = "7b3f6e20-8d4c-4f9b-a012-4e5f6a7b8c3d";
@@ -956,7 +958,7 @@ const FLEET: [Afloat; 5] = [
     Afloat { ship: 25, side: 1, variant: PICKET, name: "Bex Heron" },
 ];
 const LATE: u64 = 23;
-const RAIDER: Afloat = Afloat { ship: 26, side: 1, variant: PERCH, name: "Bex Roost" };
+const RAIDER: Afloat = Afloat { ship: 26, side: 1, variant: PERCH, name: RAIDER_NAME };
 const RAIDERS: u64 = 13;
 const DECK: u64 = 51;
 const WINGS: [u64; 3] = [71, 72, 73];
@@ -991,7 +993,7 @@ fn campaign(hour: i32) -> Vec<TableRows> {
         TableRows::Campaign(vec![CampaignRow { id: CAMPAIGN.as_bytes().to_vec(), start: Default::default() }]),
         TableRows::Clock(vec![ClockRow { hour, unit: Some(hour), ..Default::default() }]),
         TableRows::LocalPlayer(vec![LocalPlayerRow { country: own, observer_country: 0 }]),
-        TableRows::WeatherRegions(vec![WeatherRegionRow { id: 1, ..Default::default() }, WeatherRegionRow { id: 2, ..Default::default() }]),
+        TableRows::WeatherRegions([1, 2].map(|id| WeatherRegionRow { id, heavy_rain: u8::from((RAIN_AFTER[0]..RAIN_AFTER[1]).contains(&(hour - BATTLE_FROM))), ..Default::default() }).to_vec()),
         TableRows::Provinces(vec![province(1, 1, own), province(2, 1, own), province(3, 2, rival), province(SEA, 0, 0)]),
         TableRows::States(vec![state(1, own), state(2, rival)]),
         TableRows::LexicalTokens(TOKENS.iter().map(|name| LexicalTokenRow { token: token(name), literal: name.as_bytes().to_vec() }).collect()),

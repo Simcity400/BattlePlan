@@ -21,7 +21,7 @@ use game_naval::ship::{Ship, Stat, Stats};
 use game_naval::targeting::Role;
 use naval_setup::report::Origin;
 use naval_setup::setup::{
-    self, AirGroup, Attacker, Boldness, Commander, Conditions, Design, Edit, Group, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce,
+    self, AirGroup, Attacker, Boldness, Commander, Conditions, Design, Edit, Group, Mission, Nation, Reach, RepairPriority, Setup, Side, TaskForce, Weather,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -478,6 +478,7 @@ fn wing(group: &AirGroup, (nation, at): (u32, u32), planes: i32, carrier: Option
 
 struct Deck {
     ship: usize,
+    name: String,
     size: i64,
     stance: usize,
 }
@@ -489,8 +490,8 @@ struct Aloft {
 
 fn launch(groups: &[AirGroup], nation: u32, decks: &[Deck], scenery: &Scenery<'_>, country: &Factors) -> Aloft {
     let room: i64 = decks.iter().map(|deck| deck.size).sum();
-    let aboard: i64 = groups.iter().filter(|group| group.carrier).map(|group| i64::from(group.planes)).sum();
     let mut held = Aloft { wings: Vec::new(), aboard: BTreeMap::new() };
+    let (mut flying, mut chosen) = (Vec::new(), false);
     for (group, at) in groups.iter().zip(0..).filter(|(group, _)| !group.patrol) {
         let who = (nation, at);
         if !group.carrier {
@@ -498,22 +499,33 @@ fn launch(groups: &[AirGroup], nation: u32, decks: &[Deck], scenery: &Scenery<'_
             continue;
         }
         let mut left = i64::from(group.planes);
+        if let Some(deck) = group.aboard.as_ref().and_then(|ship| decks.iter().find(|deck| deck.name == *ship)) {
+            chosen = true;
+            flying.push((group, who, deck, left));
+            continue;
+        }
         let mut space = room;
         for deck in decks {
             let share = if space > 0 { left * deck.size / space } else { 0 };
             left -= share;
             space -= deck.size;
-            if share > 0 {
-                let mut flown = wing(group, who, i32::try_from(share).unwrap_or(0), Some(deck.ship), deck.stance, scenery, country);
-                if aboard > room {
-                    let over = (aboard - room) * SCALE / room;
-                    let harsh = (country[Factor::CarrierCapacityPenalty] + SCALE) * scenery.crowding / SCALE;
-                    flown.crowding = if over > 90_000 { 0 } else { (SCALE - harsh * over / SCALE).clamp(0, SCALE) };
-                }
-                *held.aboard.entry(deck.ship).or_default() += share;
-                held.wings.push(flown);
-            }
+            flying.push((group, who, deck, share));
         }
+    }
+    flying.retain(|(.., planes)| *planes > 0);
+    for (_, _, deck, planes) in &flying {
+        *held.aboard.entry(deck.ship).or_default() += planes;
+    }
+    let all: i64 = held.aboard.values().sum();
+    for (group, who, deck, planes) in flying {
+        let mut flown = wing(group, who, i32::try_from(planes).unwrap_or(0), Some(deck.ship), deck.stance, scenery, country);
+        let (aboard, room) = if chosen { (held.aboard[&deck.ship], deck.size) } else { (all, room) };
+        if aboard > room {
+            let over = (aboard - room) * SCALE / room.max(1);
+            let harsh = (country[Factor::CarrierCapacityPenalty] + SCALE) * scenery.crowding / SCALE;
+            flown.crowding = if over > 90_000 { 0 } else { (SCALE - harsh * over / SCALE).clamp(0, SCALE) };
+        }
+        held.wings.push(flown);
     }
     held
 }
@@ -539,6 +551,7 @@ struct Crewed<'a> {
     adjusted: Adjusted,
     speed_bonus: i64,
     designed: Stats,
+    exposure: i64,
     sources: Vec<Source>,
     edited: BTreeSet<String>,
 }
@@ -576,9 +589,9 @@ impl Command<'_> {
         let mut factors = self.country;
         factors.add(&self.leading);
         let weather_index = stat_index(b"naval_weather_penalty_factor").map_err(io::Error::other)?;
-        let exposure = weather_index.and_then(|index| composed.stats.get(index)).copied().unwrap_or(SCALE);
+        let exposure = weather_index.and_then(|index| composed.stats.get(index)).copied().unwrap_or(SCALE) - SCALE + self.exposed();
         let mut weather = Factors::default();
-        weather.add_scaled(&scenery.weather, exposure - SCALE + self.exposed());
+        weather.add_scaled(&scenery.weather, exposure);
         let mut mines = Factors::default();
         mines.add_scaled(&content.fixed("naval_mines_effect"), self.mines);
         let sea = scenery.sea(kind);
@@ -605,7 +618,7 @@ impl Command<'_> {
         }
         let designed = stats;
         let edited = edited(&setup.edits, (self.at, &self.nation.tag, &design.name), &mut factors, &mut stats);
-        Ok(Ok(Crewed { kind, stats, factors, adjusted, speed_bonus: sea.movement, designed, sources, edited }))
+        Ok(Ok(Crewed { kind, stats, factors, adjusted, speed_bonus: sea.movement, designed, exposure, sources, edited }))
     }
 
     fn exposed(&self) -> i64 {
@@ -621,14 +634,13 @@ impl Command<'_> {
         }
         (0..group.count)
             .map(|number| {
-                let name = usize::try_from(number).ok().and_then(|at| group.names.get(at)).filter(|name| !name.trim().is_empty()).cloned();
                 let pride = group.pride && number == 0;
                 let mut factors = crewed.factors;
                 if pride {
                     factors.add(&content.fixed("pride_of_the_fleet"));
                 }
                 Ship {
-                    name: name.unwrap_or_else(|| format!("{} {}", design.name, number + 1)),
+                    name: group.ship_name(&design.name, number),
                     design: u32::try_from(group.design).unwrap_or(0),
                     country,
                     role: crewed.kind.role,
@@ -652,6 +664,7 @@ impl Command<'_> {
                     risk: risk(task_force.risk),
                     convoy_raider: task_force.mission == Mission::ConvoyRaiding,
                     stance: usize::from(task_force.stance),
+                    exposure: crewed.exposure,
                 }
             })
             .collect()
@@ -739,7 +752,7 @@ fn side(scenery: &Scenery<'_>, at: usize, problems: &mut Vec<String>) -> io::Res
                 for ship in commanded.ships(scenery, task_force, group, &crewed, u32::try_from(index).unwrap_or(0)) {
                     if ship.role == Role::Carrier && ship.stats.carrier_size > 0 {
                         let size = ship.stats.carrier_size / SCALE * scenery.deck;
-                        decks.push(Deck { ship: force.ships.len(), size, stance: usize::from(task_force.stance) });
+                        decks.push(Deck { ship: force.ships.len(), name: ship.name.clone(), size, stance: usize::from(task_force.stance) });
                     }
                     seas.push(sea);
                     force.ships.push(ship);
@@ -837,6 +850,7 @@ fn convoys(
             risk: Risk::Low,
             convoy_raider: false,
             stance: 0,
+            exposure: SCALE,
         });
         berths.push(None);
     }
@@ -850,6 +864,19 @@ fn convoys(
         speed: stats.speed,
     });
     Ok(())
+}
+
+fn weather_changes(content: &Content, conditions: &Conditions) -> Vec<(i32, Factors)> {
+    let of = |weather: Weather| weather.modifier().map(|name| content.fixed(name)).unwrap_or_default();
+    let start = of(conditions.weather);
+    let mut changes: Vec<(i32, Factors)> = Vec::with_capacity(conditions.weather_changes.len());
+    for &(after, weather) in &conditions.weather_changes {
+        let mut change = of(weather);
+        change.add_scaled(&start, -SCALE);
+        changes.push((after, change));
+    }
+    changes.sort_by_key(|(after, _)| *after);
+    changes
 }
 
 pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
@@ -892,6 +919,7 @@ pub fn assemble(content: &Content, setup: &Setup) -> io::Result<Assembled> {
         night: content.fixed("night"),
         screening_bonus: content.fixed("screening_bonus"),
         rear_screening_bonus: content.fixed("capital_screening_bonus"),
+        weather_changes: weather_changes(content, conditions),
         crews: scenery.crews,
     };
     Ok(Assembled {

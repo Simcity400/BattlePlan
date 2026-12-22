@@ -78,6 +78,10 @@ pub fn unread(refusal: &Refusal) -> String {
     }
 }
 
+pub fn rows<T: TableSchema>(read: &HourRows) -> &[T::Row] {
+    read.frame().rows::<T>(u64::MAX).map(|rows| rows.as_slice()).unwrap_or_default()
+}
+
 pub struct Held<'a> {
     pub source: Source<'a>,
     pub hour: i32,
@@ -99,7 +103,7 @@ impl<'a> Held<'a> {
     }
 
     pub fn rows<T: TableSchema>(&self) -> &[T::Row] {
-        self.rows.frame().rows::<T>(u64::MAX).map(|rows| rows.as_slice()).unwrap_or_default()
+        rows::<T>(&self.rows)
     }
 
     pub fn whole<T: TableSchema>(&self) -> bool {

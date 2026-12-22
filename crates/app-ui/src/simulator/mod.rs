@@ -50,6 +50,8 @@ pub const OPEN_SETTINGS: &str = "Open Folder Settings";
 pub const LOAD: &str = "Open";
 pub const DELETE: &str = "Delete";
 pub const RECORDED_BATTLES: &str = "Recorded Battles";
+pub const FLEET_BATTLES: &str = "Fleet Battles";
+pub const ALL_BATTLES: &str = "All Battles";
 pub const BACK: &str = "Back To The Battle";
 pub const NO_BATTLES: &str = "This recording has no naval battles.";
 
@@ -219,7 +221,8 @@ fn progress(m: &mut Menu<'_>, desk: &mut Desk<'_>) {
 fn battles(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
     let id = Id::new("simulator battles");
     let trigger = tool(m, named, id.with("trigger"), Icon::History, RECORDED_BATTLES, true);
-    parts::dropped(m, id, &trigger, RECORDED_BATTLES, |m| {
+    let width = m.kit.c.simulator_battles_width;
+    parts::dropped(m, id, &trigger, (RECORDED_BATTLES, width), |m| {
         desk.list();
         let Some(recorded) = desk.sim.recorded() else {
             parts::spinner(m);
@@ -228,9 +231,20 @@ fn battles(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
         if recorded.battles.is_empty() {
             m.note(NO_BATTLES);
         }
+        let fleets: Vec<usize> = (0..recorded.battles.len()).filter(|&at| recorded.battles[at].ships.iter().all(|ships| *ships > 0)).collect();
+        let (ctx, every) = (m.ctx(), id.with("every"));
+        let mut all = fleets.is_empty() || ctx.data(|data| data.get_temp::<bool>(every)).unwrap_or_default();
+        if !fleets.is_empty()
+            && let Some(at) = parts::segments(m, id.with("kind"), &Segments::new(RECORDED_BATTLES, &[FLEET_BATTLES, ALL_BATTLES], Some(usize::from(all))))
+        {
+            all = at > 0;
+            ctx.data_mut(|data| data.insert_temp(every, all));
+        }
         let row_height = m.kit.c.simulator_row_height;
         let most = m.kit.c.picker_height;
-        m.list(id.with("list"), recorded.battles.len(), row_height, most, |m, at| {
+        let count = if all { recorded.battles.len() } else { fleets.len() };
+        m.list(id.with(("list", all)), count, row_height, most, |m, row| {
+            let at = if all { row } else { fleets[row] };
             let held = &recorded.battles[at];
             let names = [0, 1].map(|side: usize| held.sides[side].iter().map(|tag| desk.country(tag)).collect::<Vec<_>>().join(", "));
             let style = Style { size: taffy::Size { width: auto(), height: length(row_height) }, padding: build::pad(m.kit.menu.pad_x, 0.0), ..build::row(m.kit.menu.gap) };
@@ -239,7 +253,11 @@ fn battles(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
                 m.boxed(build::grow(build::column(0.0)), |m| {
                     m.label(&format!("{} against {}", names[0], names[1]), TypeRole::Body, m.kit.c.overlay_ink, false);
                     let date = widget_core::date::format_date_time(held.start_hour);
-                    parts::quiet_label(m, &format!("{} · {date} · {} ships, {} sunk", held.region, held.ships.iter().sum::<u32>(), held.sunk.iter().sum::<u32>()));
+                    parts::quiet_label(m, &format!("{} · {date}", held.region));
+                });
+                m.boxed(Style { align_items: AlignItems::FLEX_END, flex_shrink: 0.0, ..build::column(0.0) }, |m| {
+                    m.label(&format!("{} ships", wording::count(held.ships.iter().sum())), TypeRole::Body, m.kit.c.overlay_ink, false);
+                    parts::quiet_label(m, &format!("{} sunk", wording::count(held.sunk.iter().sum())));
                 });
             });
             chrome_controls::access::button(&response, &format!("{} against {}, {}", names[0], names[1], held.region), Availability::Open);
@@ -258,7 +276,8 @@ fn saved(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
     if trigger.clicked() {
         m.ctx().data_mut(|data| data.remove::<String>(name_id));
     }
-    parts::dropped(m, id, &trigger, SAVED, |m| {
+    let width = m.kit.c.simulator_side_width;
+    parts::dropped(m, id, &trigger, (SAVED, width), |m| {
         let ctx = m.ctx();
         let mut name = ctx.data(|data| data.get_temp::<String>(name_id)).unwrap_or_else(|| desk.setup.name.clone());
         m.row(m.kit.c.button_gap, |m| {
@@ -297,7 +316,8 @@ fn saved(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
 fn share(m: &mut Menu<'_>, desk: &mut Desk<'_>, named: bool) {
     let id = Id::new("simulator share");
     let trigger = tool(m, named, id.with("trigger"), Icon::Upload, SHARE, true);
-    parts::dropped(m, id, &trigger, SHARE, |m| {
+    let width = m.kit.c.simulator_side_width;
+    parts::dropped(m, id, &trigger, (SHARE, width), |m| {
         if m.item(&kit_ui::MenuItem::new(COPY_BATTLE).icon(Icon::Copy)).clicked() {
             desk.send(SimulatorEvent::ShareBattle);
             m.scope.close();

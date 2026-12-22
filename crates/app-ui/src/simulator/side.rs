@@ -189,7 +189,8 @@ fn fleet(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize) {
         m.icon(Icon::ChevronDown, m.kit.menu.icon, c.quiet_ink, false);
     });
     chrome_controls::access::button(&trigger, &format!("{CHANGE_FLEET}: {name}"), Availability::Open);
-    parts::dropped(m, id, &trigger, CHANGE_FLEET, |m| choose(m, desk, side, id));
+    let width = m.kit.c.simulator_side_width;
+    parts::dropped(m, id, &trigger, (CHANGE_FLEET, width), |m| choose(m, desk, side, id));
 }
 
 fn recorded_fleets(m: &mut Menu<'_>, desk: &mut Desk<'_>, side: usize, id: Id, ally: bool) {

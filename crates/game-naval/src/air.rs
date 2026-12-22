@@ -1,6 +1,6 @@
 use crate::battle::{Battle, Cause, Member};
 use crate::damage::Blow;
-use crate::factors::Factor;
+use crate::factors::{Factor, Factors};
 use crate::gunnery::Hit;
 use crate::rules::Rules;
 use crate::ship::Ship;
@@ -70,6 +70,8 @@ pub struct Air<'a> {
     attacker: usize,
     hours: i32,
     darkness: i64,
+    traffic_change: i64,
+    strike_change: i64,
     planes: [Vec<i32>; 2],
     flights: [Vec<Flight>; 2],
     joined: [i32; 2],
@@ -81,7 +83,7 @@ impl<'a> Air<'a> {
     pub fn new(rules: &'a Rules, wings: &'a Wings, phase: i32, attacker: usize) -> Self {
         let planes = [0, 1].map(|side: usize| wings.sides[side].iter().map(|wing| wing.planes).collect());
         let flights = [0, 1].map(|side: usize| flights(&wings.sides[side]));
-        Self { rules, wings, phase, attacker, hours: 0, darkness: 0, planes, flights, joined: [0; 2], searched: [0; 2], lost: [0; 2] }
+        Self { rules, wings, phase, attacker, hours: 0, darkness: 0, traffic_change: 0, strike_change: 0, planes, flights, joined: [0; 2], searched: [0; 2], lost: [0; 2] }
     }
 
     pub fn planes(&self, side: usize) -> impl Iterator<Item = i32> + '_ {
@@ -162,7 +164,7 @@ impl<'a> Air<'a> {
         if wing.fighter {
             base += member.now[Factor::FighterSortieEfficiency];
         }
-        let weather = (SCALE + wing.weather).clamp(0, SCALE);
+        let weather = (SCALE + wing.weather + self.traffic_change).clamp(0, SCALE);
         let night = (SCALE + scaled(wing.night, self.darkness)).clamp(0, SCALE);
         let flown = scaled(night, scaled(weather, scaled(base, wing.crowding))).max(0);
         scaled(ratio(member.hull.organisation, member.hull.maximum_organisation), flown).max(0)
@@ -193,9 +195,10 @@ impl<'a> Air<'a> {
         if count > 0 { sum / count } else { 0 }
     }
 
-    pub(crate) fn tick(&mut self, hours: i32, darkness: i64) {
+    pub(crate) fn tick(&mut self, hours: i32, darkness: i64, weather: Option<&Factors>) {
         self.hours = hours;
         self.darkness = darkness;
+        (self.traffic_change, self.strike_change) = weather.map_or((0, 0), |change| (change[Factor::CarrierTraffic], change[Factor::NavalStrike]));
     }
 
     pub(crate) fn grounded(&mut self, side: usize, ship: usize) {
@@ -352,7 +355,7 @@ impl Battle<'_> {
         let rules = self.rules();
         let flight = &self.air.flights[side][at];
         let mean = |value: fn(&Wing) -> i64| self.air.mean(side, &flight.wings, value);
-        let clear = SCALE + mean(|wing| wing.strike_weather) + scaled(mean(|wing| wing.strike_night), self.air.darkness);
+        let clear = SCALE + mean(|wing| wing.strike_weather) + self.air.strike_change + scaled(mean(|wing| wing.strike_night), self.air.darkness);
         let (attack, targeting, carrier) = (mean(|wing| wing.strike_attack), scaled(mean(|wing| wing.strike_targeting), clear), flight.carrier);
         let attack = if carrier.is_some() { scaled(attack, rules.carrier_strike) } else { attack };
         let aim = scaled(targeting, rules.strike_amount).clamp(0, SCALE);

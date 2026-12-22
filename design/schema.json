@@ -2304,6 +2304,7 @@
    "simulatorBigShipWidth",
    "simulatorBigShipHeight",
    "simulatorEmptyIconSize",
+   "simulatorBattlesWidth",
    "simulatorOwnMark",
    "simulatorRivalMark",
    "settingsNavWidth",

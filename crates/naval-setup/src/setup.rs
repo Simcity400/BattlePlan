@@ -98,6 +98,13 @@ pub struct Group {
     pub pride: bool,
 }
 
+impl Group {
+    pub fn ship_name(&self, design: &str, number: u32) -> String {
+        let own = usize::try_from(number).ok().and_then(|at| self.names.get(at)).filter(|name| !name.trim().is_empty());
+        own.cloned().unwrap_or_else(|| format!("{design} {}", number + 1))
+    }
+}
+
 const fn whole() -> i64 {
     SCALE
 }
@@ -180,6 +187,8 @@ pub struct AirGroup {
     pub submarine_detection: i64,
     #[serde(default)]
     pub equipment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aboard: Option<String>,
     pub strike_attack: i64,
     pub strike_targeting: i64,
     pub air_attack: i64,
@@ -277,6 +286,8 @@ pub struct Conditions {
     pub region: Option<u32>,
     #[serde(default)]
     pub weather: Weather,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub weather_changes: Vec<(i32, Weather)>,
     #[serde(default)]
     pub arctic_water: bool,
     #[serde(default = "opening_year")]
@@ -310,12 +321,20 @@ const fn opening_year() -> i32 {
     1936
 }
 
+impl Conditions {
+    pub fn weather_at(&self, hours: i32) -> Weather {
+        let changed = self.weather_changes.iter().filter(|(after, _)| *after <= hours).max_by_key(|(after, _)| *after);
+        changed.map_or(self.weather, |(_, weather)| *weather)
+    }
+}
+
 impl Default for Conditions {
     fn default() -> Self {
         Self {
             terrain: "ocean".into(),
             region: None,
             weather: Weather::Clear,
+            weather_changes: Vec::new(),
             arctic_water: false,
             year: opening_year(),
             month: 5,

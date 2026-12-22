@@ -3011,6 +3011,7 @@
   "simulatorBigShipWidth": 168,
   "simulatorBigShipHeight": 60,
   "simulatorEmptyIconSize": 40,
+  "simulatorBattlesWidth": 400,
   "simulatorOwnMark": "accent",
   "simulatorRivalMark": "state-caution",
   "settingsNavWidth": 232,

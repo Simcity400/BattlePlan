@@ -162,6 +162,7 @@ pub struct Ship {
     pub risk: Risk,
     pub convoy_raider: bool,
     pub stance: usize,
+    pub exposure: i64,
 }
 
 impl Ship {

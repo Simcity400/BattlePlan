@@ -9,7 +9,7 @@ use naval_setup::SCALE;
 use naval_setup::setup::AirGroup;
 use recorded_content::RecordedStack;
 use replay_data::rows::{AIR_MENU_FIGHTER_FLAGS, Recorded, VariantDefinitionRow, VariantStatsRow, tables};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const STATS: [&str; 8] = [
@@ -67,7 +67,7 @@ impl Works {
 }
 
 pub fn flown(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Notes) -> BTreeMap<u32, Vec<AirGroup>> {
-    let decks: BTreeSet<u64> = ships.iter().filter_map(|ship| deck(held, ship.id)).collect();
+    let decks: BTreeMap<u64, Option<&String>> = ships.iter().filter_map(|ship| Some((deck(held, ship.id)?, ship.name.as_ref()))).collect();
     let mut flown: BTreeMap<u32, Vec<AirGroup>> = BTreeMap::new();
     if decks.is_empty() && landed.is_empty() {
         return flown;
@@ -77,8 +77,8 @@ pub fn flown(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Note
     let mut built: BTreeMap<u64, Option<AirGroup>> = BTreeMap::new();
     let equipment = held.noted::<tables::WingEquipment>("the planes in each air wing", notes);
     for wing in held.noted::<tables::AirWings>("air wings", notes) {
-        let carrier = decks.contains(&wing.air_base);
-        if wing.planes <= 0 || !(carrier || landed.contains(&wing.id)) {
+        let deck = decks.get(&wing.air_base);
+        if wing.planes <= 0 || !(deck.is_some() || landed.contains(&wing.id)) {
             continue;
         }
         let Some(slot) = held.slot(wing.owner) else {
@@ -118,7 +118,8 @@ pub fn flown(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Note
                 name: name.unwrap_or_else(|| "Unnamed air wing".into()),
                 planes: if flying.len() == 1 { wing.planes } else { i32::try_from(row.amount_raw / SCALE).unwrap_or(i32::MAX) },
                 fighter,
-                carrier,
+                carrier: deck.is_some(),
+                aboard: deck.copied().flatten().cloned(),
                 patrol: false,
                 surface_detection,
                 submarine_detection,

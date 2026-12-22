@@ -165,7 +165,17 @@ fn advisors_and_country_spirits_count_from_a_start_and_from_a_recording() {
     let from = |bonus: &str, source: &str| terms.iter().filter(|term| term["key"] == bonus).flat_map(|term| term["sources"].as_array().unwrap()).find(|held| held[1] == source).map(|held| held[2].clone());
     assert_eq!(from("naval_damage_factor", navy::HARBOUR_MASTER), Some(json!(11_000)), "the advisor's trait counts in battle: {terms:#?}");
     assert_eq!(from("naval_hit_chance", navy::SEA_SPIRIT), Some(json!(15_000)), "the country's spirit counts in battle: {terms:#?}");
-    assert_eq!(from("naval_detection", "zz_deeps"), Some(json!(-3_000)), "what a sea does to every ship counts for this one: {terms:#?}");
+}
+
+#[test]
+fn what_a_sea_does_to_every_ship_counts_for_each_of_them() {
+    let bench = Bench::new("sim-sea");
+    let report = bench.run("sea", &versus(&[(BATTLESHIP, 1), (DESTROYER, 1)], &[(CRUISER, 1)]));
+    for class in classes(&report, 0) {
+        let terms = class["terms"].as_array().unwrap();
+        let detection = terms.iter().find(|term| term["key"] == "naval_detection").unwrap_or_else(|| panic!("the sea changes detection: {terms:#?}"));
+        assert!(detection["sources"].as_array().unwrap().iter().any(|held| held[1] == "zz_deeps" && held[2] == -3_000), "{}: {detection:#}", class["name"]);
+    }
 }
 
 #[test]
@@ -185,16 +195,21 @@ fn crews_learn_while_they_fight() {
 #[test]
 fn small_wings_strike_together_and_bad_weather_spoils_their_aim() {
     let bench = Bench::new("sim-strikes");
-    let struck = |name: &str, wings: usize, weather: &str| {
+    let struck = |name: &str, wings: usize, weather: Value, aboard: Option<&str>| {
         let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
-        let wing = json!({ "name": "Kite", "planes": 60 / wings, "fighter": false, "carrier": true, "equipment": "zz_kite_1", "strike_attack": 20 * SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE });
+        let wing = json!({ "name": "Kite", "aboard": aboard, "planes": 60 / wings, "fighter": false, "carrier": true, "equipment": "zz_kite_1", "strike_attack": 20 * SCALE, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": 10 * SCALE, "agility": 30 * SCALE, "speed": 300 * SCALE });
         battle["sides"][0]["nations"][0]["planes"] = json!(vec![wing; wings]);
-        battle["conditions"]["weather"] = json!(weather);
+        battle["conditions"].as_object_mut().unwrap().extend(weather.as_object().unwrap().clone());
         number(&bench.run(name, &battle)["sides"][0]["dealt"][4])
     };
-    let [whole, split, soaked] = [("whole", 1, "Clear"), ("split", 6, "Clear"), ("soaked", 1, "HeavyRain")].map(|(name, wings, weather)| struck(name, wings, weather));
+    let (clear, rain) = (json!({}), json!({ "weather": "HeavyRain" }));
+    let [whole, split, soaked] = [("whole", 1, &clear), ("split", 6, &clear), ("soaked", 1, &rain)].map(|(name, wings, weather)| struck(name, wings, weather.clone(), None));
     assert!(whole > 0.0 && (split / whole - 1.0).abs() < 0.25, "six wings of ten planes hit as hard as one of sixty: {split} against {whole}");
     assert!(soaked < whole * 0.6, "heavy rain spoils their aim: {soaked} against {whole}");
+    let caught = struck("caught", 1, json!({ "weather_changes": [[0, "HeavyRain"]] }), None);
+    assert!((caught / soaked - 1.0).abs() < 0.1, "rain that comes later is as bad from then on: {caught} against {soaked}");
+    let crowded = struck("crowded", 1, clear, Some("Perch 1"));
+    assert!(crowded < whole * 0.9, "planes put on one carrier crowd it: {crowded} against {whole}");
 }
 
 #[test]
@@ -757,6 +772,8 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!((battles[0]["startHour"].as_i64(), battles[0]["endHour"].as_i64()), (Some(navy::BATTLE_FROM.into()), Some(navy::BATTLE_TO.into())));
     let setup = bench.sim("setup", &["battle 0"])["held"]["Battle"].clone();
     assert_eq!(setup["conditions"]["attacker"], "Own", "the recorded attacker attacks");
+    let [rain, clears] = navy::RAIN_AFTER;
+    assert_eq!((&setup["conditions"]["weather"], &setup["conditions"]["weather_changes"]), (&json!("Clear"), &json!([[rain, "HeavyRain"], [clears, "Clear"]])), "the weather changes when it did");
     let forces = setup["sides"][0]["nations"][0]["forces"].as_array().unwrap();
     let joins: Vec<_> = forces.iter().map(|force| (force["arrives"].as_i64().unwrap(), force["ships"].as_array().unwrap().iter().map(|group| group["count"].as_u64().unwrap()).sum::<u64>())).collect();
     assert_eq!(joins, [(0, 2), (navy::JOINS_AFTER.into(), 1)], "a ship that joined later joins at the hour it did: {forces:#?}");
@@ -779,6 +796,8 @@ fn a_recorded_raid_keeps_the_convoys_country_and_the_carriers_planes() {
     let setup = bench.sim("setup", &["battle 1"])["held"]["Battle"].clone();
     let convoy = &setup["sides"][1];
     assert_eq!((&convoy["convoys"], &convoy["nations"][0]["tag"]), (&json!(navy::RAID_CONVOYS), &json!(OWN)), "convoys without an escort still have their country: {convoy:#}");
+    let wings = setup["sides"][0]["nations"][0]["planes"].as_array().unwrap();
+    assert!(wings.len() == 3 && wings.iter().all(|wing| wing["aboard"] == navy::RAIDER_NAME), "each wing is on the carrier it flew from: {wings:#?}");
     let report = bench.sim("run", &["battle 1"])["report"].clone();
     assert_eq!(report["problems"], json!([]));
     assert!(number(&report["sides"][0]["dealt"][4]) > 0.0, "the recorded planes strike: {:#}", report["sides"][0]["dealt"]);
