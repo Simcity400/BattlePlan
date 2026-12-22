@@ -3083,6 +3083,9 @@ impl Scene {
     pub fn settle_builds(&mut self, settled: bool) {
         self.settled_builds = settled;
         self.sprite_pass.defer_builds(!settled);
+    }
+
+    pub fn settle_growth(&mut self, settled: bool) {
         self.building_history.settle(settled);
     }
 

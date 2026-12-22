@@ -568,7 +568,7 @@ pub struct Viewer {
     camera: Option<Placement>,
     camera_manual: bool,
     settled_poses: bool,
-    settled_capture: bool,
+    settled_capture: (bool, bool),
     held_view: Option<HeldView>,
     zoom: Motion,
     camera_mode: CameraMode,
@@ -1274,7 +1274,7 @@ impl Viewer {
             combat: combat::Window::default(),
             camera: options.camera,
             camera_manual: options.camera.is_some(),
-            settled_capture: false,
+            settled_capture: (false, false),
             settled_poses: false,
             held_view: None,
             zoom: Motion::default(),
@@ -5928,17 +5928,20 @@ impl Viewer {
         laps.lap("panel_camera");
         drop(_other_cost);
         let _other_cost = replay_frame::cpu::scope("frame.movers", Some("other"));
+        let for_export = self.for_export();
         let scene = self.scene.as_mut().expect("created above");
         let saving = self.options.window_dump
             || self
                 .capture
                 .as_ref()
                 .is_some_and(|capture| capture.remaining == 0);
-        if saving != self.settled_capture {
-            scene.settle_builds(saving);
-            self.settled_capture = saving;
+        let whole = saving || for_export;
+        if (whole, saving) != self.settled_capture {
+            scene.settle_builds(whole);
+            scene.settle_growth(saving);
+            self.settled_capture = (whole, saving);
         }
-        let stopped = saving
+        let stopped = whole
             || (!self.playing
                 && !self.zoom_moving
                 && self.mode_transition.is_none()
