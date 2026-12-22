@@ -59,7 +59,7 @@ $contentFolders = @{
     'map-cache' = @{ Children = @{
         '(?!stacks$)[\w-]+' = @{ Files = $cutOff; MapEntries = '.*\.bin' }
         'stacks' = @{ Children = @{ '[a-f0-9]{16}' = @{
-            Children = @{ 'recorded|installed-([a-f0-9]{16}|none)' = @{ Children = $savedMapData } }
+            Children = @{ 'recorded|installed-([a-f0-9]{16}|none)' = @{ Files = '\.in-use'; Children = $savedMapData } }
         } } }
     } }
 }

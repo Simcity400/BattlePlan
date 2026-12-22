@@ -14,7 +14,7 @@ use std::{
 use serde::{Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"BPCACHE\x01";
-const HEADER_LEN: usize = 8 + 4 + 32 + 32;
+pub(crate) const HEADER_LEN: usize = 8 + 4 + 32 + 32;
 pub(crate) const CACHE_ROOT: &str = "map-cache";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -130,6 +130,11 @@ pub(crate) fn verify_frame(bytes: &[u8], version: u32, key: Digest) -> Option<&[
 }
 
 const WITNESSED_MAGIC: [u8; 8] = *b"BPCACHE\x02";
+
+pub(crate) fn entry_version(header: &[u8]) -> Option<u32> {
+    let header = header.get(..HEADER_LEN)?;
+    [MAGIC, WITNESSED_MAGIC].iter().any(|magic| header.starts_with(magic)).then(|| u32::from_le_bytes([header[8], header[9], header[10], header[11]]))
+}
 
 #[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
 #[serde(transparent)]
@@ -437,7 +442,7 @@ enum WriteJob {
 
 type Framed = (Vec<u8>, Vec<u8>);
 
-fn run_on_writer(work: impl FnOnce() + Send + 'static) {
+pub(crate) fn run_on_writer(work: impl FnOnce() + Send + 'static) {
     send_write_job(WriteJob::Run(Box::new(work)));
 }
 

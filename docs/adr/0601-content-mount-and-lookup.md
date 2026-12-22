@@ -40,9 +40,15 @@ Only NTFS and ReFS on this computer are known to move a folder's dates when a fi
 
 What is saved from the game's and mods' files has two names: the recorded stack (the pack's fingerprint, and the layers as they were loaded and as far as the recording proves them) and the installed files (every layer's content, or that the game is missing). A recording's stack never changes and comes back each time it is opened, so campaigns with different versions of one mod each keep their own folder, and campaigns with the same one share it. "Not installed" is a state of its own, because the command line reads recordings without the game's folder. What a recording settles on its own, such as its packed text, lies beside those states. Layers of no recording, such as the recorder's own, keep one replaceable place.
 
-BattlePlan removes none of it yet: states for files that were installed before an update, data of recordings that no longer exist and what the layout before this one left all stay. The uninstaller removes them. In a stack's folder it takes a file only when both its name and its first bytes say it is ours, whatever the folder it lies in is called, because many readers name those folders. It takes a folder only once it is empty, and passes by every link it meets on the way down. Borders are read again when the picture's quality changes, and are traced again if they are gone.
+Installed files change with a game or mod update and do not come back. So once a map has loaded, what was saved for other installed files of the same stack goes, and so do entries of an older format beside a newer one of the same name. A load that failed or was cancelled removes nothing, and neither does a reader without the game. What a recording settles on its own stays. Data of recordings that no longer exist and what the layout before this one left stay for now.
 
-[Folders](../../crates/content-reader-layers/src/saved.rs)
+Every program that has a recording's content open holds a shared lock on a small file in the folder for its installed files, and only what can be locked alone is removed. The system gives a lock back when its program ends, however it ends. Where a drive has no locks, nothing is removed. A program that cannot get its lock runs without it; if another then removes what it uses, that is worked out again, because everything here can be.
+
+Only a regular file goes whose name and first bytes say it is ours, at the depth where we write, looked at and removed one after another, and a folder only once it is empty. Nothing goes if the cache folder or a folder on the way is a junction or symbolic link. Another program could swap a file between the look and the removal; nobody else writes here, so that is accepted.
+
+The uninstaller follows the same rule. In a stack's folder it takes a file only when both its name and its first bytes say it is ours, whatever the folder it lies in is called, because many readers name those folders. It takes a folder only once it is empty, and passes by every link it meets on the way down. Borders are read again when the picture's quality changes, and are traced again if they are gone.
+
+[Folders and clean-up](../../crates/content-reader-layers/src/saved.rs)
 
 ## Resolve and verify the same archive member the game would open
 

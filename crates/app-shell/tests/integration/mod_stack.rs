@@ -815,6 +815,173 @@ fn campaigns_with_other_versions_of_a_mod_each_keep_their_saved_data() {
     assert_eq!(settled(&nowhere), settled(&game), "what the recording settles on its own has one place, with the game and without it");
 }
 
+const FOREIGN: &[u8] = b"original";
+
+fn put(file: PathBuf, bytes: &[u8]) -> PathBuf {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    file
+}
+
+fn ours(version: u32) -> Vec<u8> {
+    content_reader_layers::disk_cache::encode_frame(version, content_reader_layers::disk_cache::Digest::of([7; 32]), b"data")
+}
+
+fn saved_once(content: &content_reader_layers::content::ResolvedContent) -> PathBuf {
+    let layers = &content.layers;
+    let place = layers.saved().unwrap().entry("derived", "map_regions");
+    let key = content_reader_layers::disk_cache::Digest::of(layers.context_digest());
+    content_reader_layers::disk_cache::load_or_build_serde(Some(place.clone()), &layers.standing(), 1, key, || Ok(String::new())).unwrap();
+    place
+}
+
+#[test]
+fn what_was_saved_for_files_from_before_an_update_goes_once_nobody_uses_it_and_nothing_else_does() {
+    let tidied = |content: &content_reader_layers::content::ResolvedContent| {
+        let place = saved_once(content);
+        content.layers.saved().unwrap().tidy_after_load();
+        content_reader_layers::disk_cache::flush_async();
+        place
+    };
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-outdated-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let campaign = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let open = campaign.mount();
+    let before = tidied(&open);
+    let state = before.parent().unwrap().parent().unwrap().to_owned();
+    let foreign = [
+        put(state.join("derived/own.bin"), FOREIGN), put(state.join("derived/.tmp.001.002"), &ours(1)), put(state.join("derived/.tmp.1.2"), FOREIGN), put(state.join("derived/deeper/map.bin"), &ours(1)),
+        put(state.join("own.txt"), FOREIGN), put(state.parent().unwrap().join("own.txt"), FOREIGN), put(state.with_file_name("installed-mine").join("derived/map.bin"), &ours(1)),
+    ];
+    let left_behind = put(state.join("derived/.tmp.1.3"), &ours(1)[..20]);
+
+    let_the_file_clock_move_on(&root.0);
+    std::fs::write(root.0.join("game").join(MOD_IDEAS), "ideas = { zz_b = { } }").unwrap();
+    let updated = campaign.mount();
+    let after = tidied(&updated);
+    assert_ne!(before, after);
+    assert!(before.exists(), "a map that is still open keeps its files");
+    drop(open);
+    let away = tidied(&campaign.mount_from(&root.0.join("nowhere")));
+    assert!(before.exists() && after.exists(), "a reader without the game removes nothing");
+    assert_eq!(tidied(&updated), after);
+    assert!(!before.exists() && !left_behind.exists(), "nobody uses it any more");
+    assert!(after.exists() && away.exists());
+    for file in &foreign {
+        assert!(file.exists(), "{} is not ours to remove", file.display());
+    }
+
+    let current = after.parent().unwrap();
+    let [older, newer, other] = [("roster-0000000000000001.bin", 1), ("roster-0000000000000002.bin", 2), ("roster-0000000000000003.bin", 2)].map(|(name, version)| put(current.join(name), &ours(version)));
+    dated(&older, std::fs::metadata(&newer).unwrap().modified().unwrap() - std::time::Duration::from_secs(60));
+    tidied(&updated);
+    assert!(!older.exists() && newer.exists() && other.exists(), "of one name, only what has an older format goes");
+}
+
+#[test]
+fn nothing_is_removed_where_a_link_leads_elsewhere() {
+    let root = Folder(std::env::temp_dir().join(format!("bp-mod-stack-links-{}", std::process::id())));
+    let files = mod_files(&root.0);
+    let campaign = Installed::new(&root.0, &files.each_ref().map(|(file, text)| (*file, text.as_str())), |_| {});
+    let current = campaign.mount();
+    let state = saved_once(&current).parent().unwrap().parent().unwrap().to_owned();
+    content_reader_layers::disk_cache::flush_async();
+    drop(current);
+    let outdated = state.with_file_name("installed-0123456789abcdef");
+    let levels = [outdated.join("derived"), outdated.clone(), state.parent().unwrap().to_owned(), campaign.options.cache_dir.join("map-cache"), campaign.options.cache_dir.clone()];
+    for (round, link) in levels.iter().enumerate() {
+        let through = put(outdated.join("derived").join("map_regions.bin"), &ours(1));
+        let elsewhere = root.0.join(format!("elsewhere-{round}"));
+        std::fs::rename(link, &elsewhere).unwrap();
+        crate::acceptance::link_folder(link, &elsewhere);
+        campaign.mount().layers.saved().unwrap().tidy_after_load();
+        content_reader_layers::disk_cache::flush_async();
+        assert!(through.exists(), "a link at {}", link.display());
+        #[cfg(windows)]
+        std::fs::remove_dir(link).unwrap();
+        #[cfg(not(windows))]
+        std::fs::remove_file(link).unwrap();
+        std::fs::rename(&elsewhere, link).unwrap();
+    }
+    campaign.mount().layers.saved().unwrap().tidy_after_load();
+    content_reader_layers::disk_cache::flush_async();
+    assert!(!outdated.exists(), "without a link it goes");
+}
+
+#[test]
+fn after_a_game_update_the_map_loads_and_one_state_is_left_which_a_second_campaign_finds() {
+    use crate::common::map::{Session, world};
+
+    fn below(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() { below(&path, found) } else { found.push(path) }
+        }
+    }
+    let session = Session::new("map-after-an-update");
+    let saved = || {
+        let mut found = Vec::new();
+        below(&session.folder, &mut found);
+        let mut states = BTreeMap::<PathBuf, BTreeMap<PathBuf, std::time::SystemTime>>::new();
+        for file in found.into_iter().filter(|file| file.extension() == Some(OsStr::new("bin"))) {
+            if let Some(state) = file.ancestors().find(|folder| folder.file_name().is_some_and(|name| name.to_string_lossy().starts_with("installed-"))) {
+                let written = std::fs::metadata(&file).unwrap().modified().unwrap();
+                states.entry(state.to_owned()).or_default().insert(file.clone(), written);
+            }
+        }
+        states
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        for _ in 0..60 {
+            if done() {
+                return;
+            }
+            session.ok(&["app", "wait", "--seconds", "1"]);
+        }
+        panic!("{what}: {:#?}\n{}", saved(), session.log_tail());
+    };
+    let has_roster = |files: &BTreeMap<PathBuf, std::time::SystemTime>| files.keys().any(|file| file.parent().is_some_and(|folder| folder.ends_with("mesh")));
+    let stop = || session.ok(&["session", "stop", "--all"]);
+    let (first, second) = (session.folder.join("first.battleplan"), session.folder.join("second.battleplan"));
+    let game = world(&first);
+    std::fs::copy(&first, &second).unwrap();
+
+    session.open(&game, &first);
+    session.loaded(0, &[]);
+    until("the first load saves", &|| saved().values().any(has_roster));
+    stop();
+    let before = saved();
+    let [(old, _)] = &before.iter().collect::<Vec<_>>()[..] else { panic!("one state is saved: {before:#?}") };
+
+    let (shaders, away) = (game.game_dir.join("gfx").join("FX"), session.folder.join("shaders-away"));
+    std::fs::rename(&shaders, &away).unwrap();
+    session.open(&game, &first);
+    session.refused();
+    stop();
+    assert_eq!(saved().get(*old), before.get(*old), "a load that fails removes nothing");
+    std::fs::rename(&away, &shaders).unwrap();
+
+    std::fs::write(game.game_dir.join("gfx").join("interface").join("zz_new_with_the_update.dds"), "an update's new picture").unwrap();
+    session.open(&game, &first);
+    session.loaded(0, &[]);
+    until("the state from before the update goes", &|| !old.exists());
+    until("the map's data is saved for the files installed now", &|| saved().values().any(has_roster));
+    stop();
+    let updated = saved();
+    assert_eq!(updated.len(), 1, "one state is left: {updated:#?}");
+
+    session.open(&game, &second);
+    session.loaded(0, &[]);
+    stop();
+    let now = saved();
+    assert_eq!(now.len(), 1, "the second campaign has the same mods, so the same state: {now:#?}");
+    for (state, files) in &updated {
+        for (file, written) in files {
+            assert_eq!(now[state].get(file), Some(written), "the second campaign finds {} and does not write it again", file.display());
+        }
+    }
+}
+
 #[test]
 fn layers_of_no_recording_keep_one_file_that_the_next_one_replaces() {
     const NAMES: &str = "mods/zz/localisation/english/zz_l_english.yml";

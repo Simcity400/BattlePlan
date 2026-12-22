@@ -1847,6 +1847,9 @@ impl Document {
                 visual_revision_now(options, opening.recorded().identity(), visual_mods)
             },
         )?;
+        if let Some(saved) = document.content.scene_textures.layers().saved() {
+            saved.tidy_after_load();
+        }
         document.content.behind_the_picture(|held| {
             let Some(content) = held.upgrade() else { return };
             let _sources = crate::perf_log::StartupSpan::new("source_release");
