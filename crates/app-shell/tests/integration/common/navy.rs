@@ -6,7 +6,8 @@ use replay_capture_spool::spool::Record;
 use replay_data::cadence::is_refresh;
 use replay_data::rows::{
     AdvisorModifierCache, AdvisorRoleRow, AirBaseRow, AirWingRow, CachedModifier, CampaignRow, CharacterPortrait, CharacterPortraitRow, CharacterRow, ClockRow, DynamicModifierRow, FleetRow, HiredAdvisorRow, LexicalTokenRow,
-    LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow, NavalCombatSideDetails, PORTRAIT_LARGE, UnitLeaderRow,
+    LocalPlayerRow, ModifierDefinitionRow, NavalCombatDetailsRow, NavalCombatResultDetailsRow, NavalCombatSideDetails, NavalResultShip, NavalResultSideDetails, NavalResultSourceRow,
+    PORTRAIT_LARGE, UnitLeaderRow,
     NavalCombatParticipantRow, NavalCombatRow, NavalCombatShipRow, ProvinceRow, Recorded, ResearchTechnologyRow, ShipCounterInputs, ShipModelRow,
     ShipRow, StateRow, TableId, TableRows, TaskForceCounterInputRow, TaskForceRow, TechnologyDefinitionRow, VariantDefinitionRow, VariantModuleRow,
     WeatherRegionRow, WingEquipmentRow,
@@ -33,6 +34,7 @@ pub const BATTLE_SHIPS: [u32; 2] = [3, 2];
 pub const JOINS_AFTER: i32 = SEEN_AFTER + LINES_UP;
 pub const RECORDED_EXPERIENCE: i64 = SCALE / 4;
 pub const RAID_CONVOYS: u32 = 4;
+pub const SUNK_AT_THE_END: [u32; 2] = [0, 1];
 pub const RAIN_AFTER: [i32; 2] = [4, 7];
 pub const RAIDER_NAME: &str = "Bex Roost";
 pub const ADMIRAL_NAME: &str = "Aldo Marsk";
@@ -47,6 +49,7 @@ const COMBAT: u64 = 90;
 const SEEN_AFTER: i32 = 3;
 const LINES_UP: i32 = 2;
 const RAID: u64 = 91;
+const OUTCOME: u64 = 95;
 const RAID_FROM: i32 = 16;
 const RAID_TO: i32 = 21;
 const FULL: i64 = SCALE;
@@ -964,6 +967,7 @@ const FLEET: [Afloat; 5] = [
     Afloat { ship: 25, side: 1, variant: PICKET, name: "Bex Heron" },
 ];
 const LATE: u64 = 23;
+const LAST_SUNK: u64 = 25;
 const RAIDER: Afloat = Afloat { ship: 26, side: 1, variant: PERCH, name: RAIDER_NAME };
 const RAIDERS: u64 = 13;
 const DECK: u64 = 51;
@@ -1092,6 +1096,17 @@ fn campaign(hour: i32) -> Vec<TableRows> {
             .to_vec(),
         ),
     ];
+    if hour > BATTLE_TO {
+        let fate = |held: &Afloat| if held.ship == LAST_SUNK { b"Zed Hammer".to_vec() } else { Vec::new() };
+        let side = |side: u8| NavalResultSideDetails {
+            ships: FLEET.iter().filter(|held| held.side == side).map(|held| NavalResultShip { member: held.ship, owner: owner(side), name: held.name.as_bytes().to_vec(), sunk_by: fate(held), variant: held.variant, ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        rows.extend([
+            TableRows::NavalResultSources(vec![NavalResultSourceRow { id: 1, game_hour: BATTLE_TO, result: OUTCOME, combat: COMBAT, merged: false, transient: false, combat_created_hour: Some(BATTLE_FROM) }]),
+            TableRows::NavalCombatResultDetails(vec![NavalCombatResultDetailsRow { result: OUTCOME, sides: [side(0), side(1)] }]),
+        ]);
+    }
     if (RAID_FROM..=RAID_TO).contains(&hour) {
         let raider = NavalCombatParticipantRow { combat: RAID, side: 0, battle_slot: 0, ship: RAIDER.ship, owner: rival, state: ENGAGED };
         let convoys = (0..RAID_CONVOYS).map(|battle_slot| NavalCombatParticipantRow { combat: RAID, side: 1, battle_slot, ship: 0, owner: own, state: ENGAGED });
