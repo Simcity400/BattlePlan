@@ -490,8 +490,8 @@ impl Chrome {
             nodes.extend(playhead.moved(timeline));
         }
         work.nodes = u32::try_from(nodes.len()).unwrap_or(u32::MAX);
-        let accesskit_update = (!nodes.is_empty()).then(|| egui::accesskit::TreeUpdate { nodes, tree: None, tree_id: egui::accesskit::TreeId::ROOT, focus: held.focus });
-        if let Some(update) = &accesskit_update {
+        let mut accesskit_update = (!nodes.is_empty()).then(|| egui::accesskit::TreeUpdate { nodes, tree: None, tree_id: egui::accesskit::TreeId::ROOT, focus: held.focus });
+        if let Some(update) = &mut accesskit_update {
             mirror.apply(update);
         }
         *fresh = true;

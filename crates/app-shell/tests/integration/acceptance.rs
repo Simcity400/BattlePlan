@@ -7602,3 +7602,22 @@ fn a_frame_thread_that_panics_ends_with_its_reason() {
     assert_eq!(app_shell::window::ended(|| Err("no device".to_owned())).as_deref(), Some("no device"));
     assert_eq!(app_shell::window::ended(|| Ok(())), None);
 }
+
+#[test]
+fn focus_is_never_told_to_a_screen_reader_for_an_element_it_was_not_told_about() {
+    app_shell::install();
+    use egui::accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+    let (window, button, gone) = (NodeId(1), NodeId(2), NodeId(3));
+    let mut root = Node::new(Role::Window);
+    root.set_children(vec![button]);
+    let mut mirror = app_shell::kept::Mirror::default();
+    let told = |mirror: &mut app_shell::kept::Mirror, nodes, tree, focus| {
+        let mut update = TreeUpdate { nodes, tree, tree_id: TreeId::ROOT, focus };
+        mirror.apply(&mut update);
+        update.focus
+    };
+    assert_eq!(told(&mut mirror, vec![(window, root.clone()), (button, Node::new(Role::Button))], Some(Tree::new(window)), button), button);
+    assert_eq!(told(&mut mirror, vec![(button, Node::new(Role::Button))], None, gone), window, "focus asked for before its control exists");
+    root.set_children(Vec::new());
+    assert_eq!(told(&mut mirror, vec![(window, root)], None, button), window, "focus left on a control that has gone");
+}
