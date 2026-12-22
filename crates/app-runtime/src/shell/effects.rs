@@ -209,7 +209,7 @@ pub(super) fn execute(shell: &mut Shell, effect: AppEffect, queue: &mut VecDeque
         AppEffect::Library(LibraryEffect::List { token, folder }) => shell.lists_run(token, folder),
         AppEffect::Edits(app_state::library::EditsEffect::Run { token, job }) => {
             let settings = shell.folders.recorder_settings.clone();
-            shell.pool.run(move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
+            shell.saves.run_named(job.named().to_owned(), move || Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: crate::library_controls::run(&job, &settings) }))), move |why| Done::App(Box::new(AppEvent::Edits(app_state::library::EditsEvent::Done { token, result: Err(why) }))));
         }
         AppEffect::Layouts(SaveEffect::Write { token, document }) => shell.write(Doc::Layouts, token, *document, None),
         AppEffect::Settings(SaveEffect::Write { token, document }) => {

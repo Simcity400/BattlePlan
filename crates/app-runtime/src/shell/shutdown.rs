@@ -3,14 +3,8 @@ use super::*;
 pub(super) fn finish(shell: &mut Shell) -> Result<(), String> {
     use app_state::snapshot::Request;
     shell.cancel_opening();
-    shell.join_analytics_refreshes();
+    shell.cancel_all_analytics_refreshes();
     shell.previews.close();
-    if let Some(mut worker) = shell.export_preview_worker.take() {
-        worker.shutdown();
-        for done in worker.finished() {
-            shell.held.push(Done::ExportPreviewed { token: done.token, result: done.result, render_ms: done.render_ms });
-        }
-    }
     let unfinished = match shell.app.leaving() {
         app_state::leaving::Leaving::Going { unfinished, .. } => unfinished.unfinished(),
         _ => String::new(),
@@ -23,20 +17,18 @@ pub(super) fn finish(shell: &mut Shell) -> Result<(), String> {
     }
     shell.lane.hold(false);
     loop {
-        while shell.pool.in_flight() > 0 {
-            match shell.pool.wait_until(deadline) {
-                Some(done) => shell.held.push(done),
-                None => break,
-            }
+        while let Some(done) = shell.saves.wait_until(deadline) {
+            shell.held.push(done);
         }
         shell.replies();
         shell.pump();
         let left: Vec<_> = shell.app.snapshot().awaiting.into_iter().filter(|awaited| matches!(awaited.request, Request::Settings | Request::Layouts | Request::Notes | Request::Files)).collect();
-        if left.is_empty() && shell.pool.in_flight() == 0 && shell.held.is_empty() {
+        let saving = shell.saves.in_flight() > 0;
+        if left.is_empty() && !saving {
             break;
         }
-        if shell.pool.in_flight() > 0 && std::time::Instant::now() >= deadline || shell.pool.in_flight() == 0 && shell.held.is_empty() {
-            let doing = shell.pool.doing();
+        if saving && std::time::Instant::now() >= deadline || !saving && shell.held.is_empty() {
+            let doing = shell.saves.doing();
             failures.push(format!("{NOT_SETTLED}: waiting for {left:?}; still running: {}", if doing.is_empty() { "nothing".to_owned() } else { doing.join(", ") }));
             break;
         }

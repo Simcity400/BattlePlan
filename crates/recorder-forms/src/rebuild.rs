@@ -856,6 +856,7 @@ pub fn build_groups_to_cache(
 
     let cache_dir = crate::local_cache::recording_dir_in(&root, src);
     let _active_guard = crate::local_cache::mark_and_lock_dir(&cache_dir)?;
+    crate::local_cache::remove_left_behind(&cache_dir);
     crate::local_cache::touch_used(&cache_dir);
 
     let stale = stale_for_groups(remaining.clone());

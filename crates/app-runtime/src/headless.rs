@@ -468,7 +468,7 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
     let finished = shell.end(std::mem::take(&mut app), std::mem::take(&mut events));
     let shot = run.shot.map_or(Ok(()), |path| driver.shot(&shell).and_then(|shot| output_shot(&shell, &shot, path)));
     let snapshot = run.snapshot.map_or(Ok(()), |path| output_snapshot(&shell, path));
-    shell.shutdown();
+    shell.leave();
     let failures: Vec<String> = [played, finished, shot, snapshot].into_iter().filter_map(Result::err).collect();
     if failures.is_empty() { Ok(()) } else { Err(failures.join("; ")) }
 }

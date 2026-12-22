@@ -249,6 +249,21 @@ pub fn temp_path_for(final_path: &Path) -> PathBuf {
     final_path.with_file_name(format!("{file_name}.{pid}.{seq}.tmp"))
 }
 
+fn left_behind(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str()?.strip_suffix(".tmp")?.rsplit('.').nth(1)?.parse().ok())
+        .is_some_and(platform::meter::ended)
+}
+
+pub fn remove_left_behind(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if left_behind(&path) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 pub fn publish_shard(
     tmp_path: &Path,
     final_path: &Path,
@@ -604,7 +619,7 @@ fn remove_owned_cache_dir(dir: &Path) -> bool {
         let Ok(meta) = fs::symlink_metadata(&path) else {
             return false;
         };
-        if !meta.is_file() || !is_known_cache_file(&path) {
+        if !meta.is_file() || !is_known_cache_file(&path) && !left_behind(&path) {
             return false;
         }
         if path.file_name().and_then(|n| n.to_str()) != Some(ACTIVE_LOCK) {
@@ -643,7 +658,7 @@ pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
             continue;
         }
         let mut size = 0u64;
-        let mut has_tmp = false;
+        let mut being_written = false;
         let mut touched = fs::metadata(path.join(USED_MARKER))
             .and_then(|m| m.modified())
             .or_else(|_| meta.modified())
@@ -654,8 +669,8 @@ pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
                 if let Ok(fmeta) = fs::symlink_metadata(&fpath)
                     && fmeta.is_file()
                 {
-                    if fpath.extension().and_then(|e| e.to_str()) == Some("tmp") {
-                        has_tmp = true;
+                    if fpath.extension().and_then(|e| e.to_str()) == Some("tmp") && !left_behind(&fpath) {
+                        being_written = true;
                     }
                     size = size.saturating_add(fmeta.len());
                     if let Ok(m) = fmeta.modified()
@@ -667,17 +682,17 @@ pub fn evict_lru(root: &Path, keep_fingerprint: &str, max_bytes: u64) {
             }
         }
         total = total.saturating_add(size);
-        dirs.push((path, name, touched, size, has_tmp));
+        dirs.push((path, name, touched, size, being_written));
     }
     if total <= max_bytes {
         return;
     }
     dirs.sort_by_key(|(_, _, touched, _, _)| *touched);
-    for (path, name, _, size, has_tmp) in dirs {
+    for (path, name, _, size, being_written) in dirs {
         if total <= max_bytes {
             break;
         }
-        if name == keep_fingerprint || has_tmp {
+        if name == keep_fingerprint || being_written {
             continue;
         }
         if remove_owned_cache_dir(&path) {

@@ -105,10 +105,11 @@ pub(super) fn prepare(
     let wake_pool = Arc::clone(&wake);
     let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 6);
     let measuring: Arc<dyn scene_marks::TextMeasure + Send + Sync> = text.clone();
-    let (projector, mut pool) = dashboard_base::stamps::span("startup: pools", || {
+    let (projector, mut pool, saves) = dashboard_base::stamps::span("startup: pools", || {
         let projector = dashboard_engine::projector(crate::dashboard::projection_threads(), Arc::clone(&wake)).map_err(|error| error.to_string())?;
+        let saves = Pool::new(SAVES_AT_ONCE, Arc::clone(&wake_pool)).map_err(|error| error.to_string())?;
         let pool = Pool::new(threads, wake_pool).map_err(|error| error.to_string())?;
-        Ok::<_, String>((projector, pool))
+        Ok::<_, String>((projector, pool, saves))
     })?;
     let mut opening = BTreeMap::new();
     let mut lists = 0u64;
@@ -121,6 +122,7 @@ pub(super) fn prepare(
     recording_facts::set_cache_dir(folders.content_cache.clone());
     recorder_forms::local_cache::set_cache_root(folders.content_cache.join("form-cache"));
     content_reader_layers::set_hash_cache_dir(folders.content_cache.clone());
+    content_reader_layers::disk_cache::clear_after_ended_programs(platform::meter::ended);
     content_reader_layers::set_install_dirs(
         effective_folders.game.clone().unwrap_or_default(),
         effective_folders.user.clone().unwrap_or_default(),
@@ -237,6 +239,7 @@ pub(super) fn prepare(
         text,
         dashboard,
         pool,
+        saves,
         opening,
         lists,
         startup_listing,
@@ -273,6 +276,7 @@ pub(super) fn assemble(
         text,
         dashboard,
         pool,
+        saves,
         opening,
         lists,
         startup_listing,
@@ -332,11 +336,11 @@ pub(super) fn assemble(
         None
     };
     let gpu_to_record = prepared_gpu.filter(|prep| crate::gpu_startup::needs_record(prep, &adapter_info));
-    let cache_writer = if pipeline_to_save.is_some() || gpu_to_record.is_some() {
+    if pipeline_to_save.is_some() || gpu_to_record.is_some() {
         let cache_dir = pipeline_cache_dir(&folders.data);
         let format = gpu.format;
         let info = adapter_info;
-        std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("battleplan cache".into())
             .spawn(move || {
                 viewer_runtime::worker_priority::background_priority();
@@ -346,11 +350,8 @@ pub(super) fn assemble(
                 if let Some(data) = pipeline_to_save {
                     crate::gpu_startup::save_pipeline_cache(&cache_dir, &info, format, shader_digest, &data);
                 }
-            })
-            .ok()
-    } else {
-        None
-    };
+            });
+    }
     shader_pipeline::artwork::share_device(gpu.device().clone(), gpu.queue().clone());
     recording::set_spare_cap(1 << 20);
     chrome.measure_with(Arc::clone(&text) as Arc<dyn scene_marks::TextMeasure + Send + Sync>);
@@ -373,6 +374,7 @@ pub(super) fn assemble(
         map,
         dashboard,
         pool,
+        saves,
         held: Vec::new(),
         readers: BTreeMap::new(),
         folders,
@@ -454,6 +456,7 @@ pub(super) fn assemble(
         encoders: None,
         dispatched: Vec::new(),
         held_pool: None,
+        held_saves: None,
         finish_budget: std::time::Duration::from_secs(FINISH_SECONDS),
         answer_wait: None,
         first_frame_drawn: false,
@@ -556,7 +559,6 @@ pub(super) fn assemble(
         leader_pressed: None,
         gpu_recycle: GpuRecycle::default(),
         last_trim: std::time::Instant::now(),
-        cache_writer,
         keep_shared_caches: false,
         exit: false,
         gpu,

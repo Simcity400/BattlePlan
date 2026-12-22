@@ -437,4 +437,16 @@ mod os {
 
 }
 
+#[cfg(windows)]
+const NO_SUCH_PROCESS: u32 = windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
+#[cfg(target_os = "linux")]
+const NO_SUCH_PROCESS: i32 = libc::ESRCH;
+
+pub fn ended(pid: u32) -> bool {
+    match ProcessHandle::from_pid(pid) {
+        Ok(process) => !process.is_alive(),
+        Err(error) => error.raw_os_error() == Some(NO_SUCH_PROCESS as i32),
+    }
+}
+
 pub use os::{ProcessHandle, anchor, available_physical_memory, memory, precise_thread_ns, process_cpu_ns, thread_cpu_ns};
