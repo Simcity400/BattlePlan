@@ -7411,6 +7411,84 @@ fn a_recording_asked_for_during_the_closing_question_opens_whatever_the_answer_i
 }
 
 #[test]
+fn the_tree_a_new_reader_is_given_is_whole_after_a_pass_that_left_out_what_had_not_changed() {
+    use egui::accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+    let [root, region, widget, button, gone] = [1, 2, 3, 4, 5].map(NodeId);
+    let node = |children: &[NodeId]| {
+        let mut node = Node::new(Role::GenericContainer);
+        node.set_children(children.to_vec());
+        node
+    };
+    let update = |nodes, focus| TreeUpdate { nodes, tree: Some(Tree::new(root)), tree_id: TreeId::ROOT, focus };
+    let mut mirror = app_shell::kept::Mirror::default();
+    assert!(mirror.whole().is_none(), "nothing is given before the first frame");
+    mirror.apply(&mut update(vec![(root, node(&[region])), (region, node(&[widget])), (widget, node(&[button])), (button, node(&[]))], button));
+    mirror.apply(&mut update(vec![(root, node(&[region])), (region, node(&[widget]))], gone));
+    let whole = mirror.whole().unwrap();
+    let given: Vec<NodeId> = whole.nodes.iter().map(|(id, _)| *id).collect();
+    assert_eq!(given, [root, region, widget, button], "everything on screen is given, once");
+    assert_eq!((whole.tree.map(|tree| tree.root), whole.focus), (Some(root), root), "with its root, and a focus that is part of it");
+}
+
+#[cfg(windows)]
+fn read_like_a_screen_reader(process: u32) -> usize {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SMTO_BLOCK, SendMessageTimeoutW, WM_GETOBJECT};
+    struct Reading {
+        process: u32,
+        answered: usize,
+    }
+    unsafe extern "system" fn each(window: HWND, reading: LPARAM) -> i32 {
+        const WHOLE_WINDOW: LPARAM = -25;
+        // SAFETY: the parameter is the Reading that outlives EnumWindows, no other thread touches it, and the calls only read the window.
+        unsafe {
+            let reading = &mut *(reading as *mut Reading);
+            let mut owner = 0;
+            GetWindowThreadProcessId(window, &raw mut owner);
+            if owner == reading.process && IsWindowVisible(window) != 0 {
+                let mut answer = 0;
+                SendMessageTimeoutW(window, WM_GETOBJECT, 0, WHOLE_WINDOW, SMTO_BLOCK, 10_000, &raw mut answer);
+                reading.answered += usize::from(answer != 0);
+            }
+        }
+        1
+    }
+    let mut reading = Reading { process, answered: 0 };
+    // SAFETY: the callback matches the signature, and the Reading lives until EnumWindows returns.
+    unsafe { EnumWindows(Some(each), (&raw mut reading) as LPARAM) };
+    reading.answered
+}
+
+#[cfg(windows)]
+#[test]
+fn a_program_that_starts_reading_the_window_during_playback_does_not_end_battleplan() {
+    app_shell::install();
+    use std::io::{BufRead, Write};
+    let run = Run::new("window-reader");
+    let recording = run.recording("campaign");
+    let script_path = run.dir.join("reading.json");
+    let steps = script([vec![
+        json!({ "scratch": run.dir.to_string_lossy() }), frames(2), app(json!({ "Open": recording })), json!({ "until": { "label": app_shell::chrome::REPLAY, "frames": 600 } }),
+        app(json!({ "Go": "Analytics" })), app(json!({ "Playback": "Toggle" })), frames(4), json!({ "say": "playing" }), json!("wait-input"), frames(30), app(json!({ "Leave": "Close" })), frames(2),
+    ]]);
+    std::fs::write(&script_path, serde_json::to_vec(&steps).unwrap()).unwrap();
+    let elsewhere = run.dir.join("elsewhere");
+    let mut command = Command::new(battleplan());
+    command.arg("--data").arg(run.data()).arg("--script").arg(&script_path).arg("--size").arg("1280x800");
+    for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
+        command.env(name, &elsewhere);
+    }
+    let mut window = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    let mut said = std::io::BufReader::new(window.stdout.take().unwrap()).lines().map_while(Result::ok);
+    assert!(said.any(|line| line == "playing"), "the campaign plays");
+    let answered = read_like_a_screen_reader(window.id());
+    writeln!(window.stdin.take().unwrap()).unwrap();
+    let ended = window.wait_with_output().unwrap();
+    assert_eq!(answered, 1, "the window answers a program that reads it");
+    assert!(ended.status.success(), "BattlePlan goes on and closes normally: {:?} {}", ended.status, spoken(&ended.stderr));
+}
+
+#[test]
 fn a_profile_held_without_an_endpoint_refuses_by_name() {
     app_shell::install();
     let run = CommandLine::new("held");

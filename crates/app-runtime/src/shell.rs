@@ -1548,6 +1548,10 @@ impl Shell {
         self.trace = true;
     }
 
+    pub fn whole_tree(&self) -> Option<egui::accesskit::TreeUpdate> {
+        self.chrome.whole_tree()
+    }
+
     pub fn find_node_id(&self, label: &str) -> Option<egui::accesskit::NodeId> {
         self.chrome.find_id(label)
     }
