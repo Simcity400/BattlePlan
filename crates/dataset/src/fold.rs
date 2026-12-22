@@ -1044,6 +1044,10 @@ impl Holders {
         self.countries.contains_key(&slot).then_some(slot)
     }
 
+    pub fn shows(&self, slot: u32, only: Option<&str>) -> bool {
+        only.is_none_or(|prefix| self.country(slot).is_some_and(|country| country.key.as_str().starts_with(prefix) || prefix.strip_suffix('#') == Some(country.key.as_str())))
+    }
+
     pub fn vacant(&self, slot: u32) -> bool {
         self.holding.held(slot) && !self.countries.contains_key(&slot)
     }

@@ -16,7 +16,7 @@ pub const SHOW_ALL: OptionSpec = OptionSpec { name: "all", label: "Show All Equi
 
 const OPTIONS: &[OptionSpec] = &[COUNTRY, SHOW_ALL];
 const SHIP_OPTIONS: &[OptionSpec] = &[COUNTRY, OptionSpec { label: "Show All Ships", kind: OptionKind::Toggle { default: true }, ..SHOW_ALL }];
-const READS: &[Read] = &[Read { dataset: &DESIGNS, params: &[] }];
+const READS: &[Read] = &[Read { dataset: &DESIGNS, params: &[("rows", views::Param::Owned(COUNTRY.name))] }];
 const CHOOSE: &str = "Choose a country to see its designs.";
 const MISSING: &str = "Equipment designs were not recorded";
 const ABSENT: &str = "The recording holds no reading for this design at this hour.";
