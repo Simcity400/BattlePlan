@@ -14,7 +14,6 @@ use crate::data;
 use crate::shell::Shell;
 
 pub(crate) const HOVER_SECONDS: f64 = 1.0;
-pub(crate) const USER_QUIET: Duration = Duration::from_secs(2);
 
 pub trait Frames {
     fn shell(&mut self) -> &mut Shell;

@@ -920,44 +920,6 @@ impl Default for LaidIcons {
 }
 
 impl LaidIcons {
-    pub(crate) fn resource_icons_by(&self) -> MadeBy {
-        self.resource_icons_by
-    }
-
-    pub(crate) fn occupation_icons_by(&self) -> MadeBy {
-        self.occupation_icons_by
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the camera, view and layer product")]
-    pub(crate) fn replace_resource_icons(
-        &mut self,
-        hour: &impl IconHost,
-        camera: Camera,
-        viewport: [u32; 2],
-        ui_scale: f32,
-        visibility: viewer_foundation::mode_visibility::Visibility,
-        icons: &viewer_map_icons::resource_icons::HourIcons,
-        version: u64,
-    ) {
-        self.resource_icons = hour.lay_resource_icons(camera, viewport, ui_scale, visibility, icons);
-        self.resource_icons_by = MadeBy::Layer(version);
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the camera, viewing country, mode and layer product")]
-    pub(crate) fn replace_occupation_icons(
-        &mut self,
-        hour: &impl IconHost,
-        camera: Camera,
-        viewport: [u32; 2],
-        ui_scale: f32,
-        mode: Option<viewer_map_icons::occupation_icons::Mode>,
-        country: u32,
-        marks: &viewer_map_icons::occupation_icons::Marks,
-        version: u64,
-    ) {
-        self.occupation_icons = hour.lay_occupation_icons(camera, viewport, ui_scale, mode, country, marks);
-        self.occupation_icons_by = MadeBy::Layer(version);
-    }
 }
 
 impl IconHost for Hour<'_> {
@@ -1473,23 +1435,6 @@ impl PreparedOverlay {
                 )
             },
         )
-    }
-
-    pub(crate) fn resource_icons_by(&self) -> MadeBy {
-        self.laid_icons.resource_icons_by()
-    }
-
-    pub(crate) fn occupation_icons_by(&self) -> MadeBy {
-        self.laid_icons.occupation_icons_by()
-    }
-
-    pub(crate) fn replace_resource_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, icons: &viewer_map_icons::resource_icons::HourIcons, version: u64) {
-        self.laid_icons.replace_resource_icons(hour, camera, viewport, ui_scale, self.counter_view.visibility, icons, version);
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "the camera, the viewing country and the layer's product")]
-    pub(crate) fn replace_occupation_icons(&mut self, hour: &impl IconHost, camera: Camera, viewport: [u32; 2], ui_scale: f32, country: u32, marks: &viewer_map_icons::occupation_icons::Marks, version: u64) {
-        self.laid_icons.replace_occupation_icons(hour, camera, viewport, ui_scale, self.counter_view.occupation, country, marks, version);
     }
 
     pub(crate) fn counter_view(&self) -> &CounterView {

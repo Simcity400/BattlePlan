@@ -161,7 +161,6 @@ mod native {
 
 #[cfg(windows)]
 pub use native::affinity;
-pub(crate) use native::exclude_from_capture;
 
 #[cfg(windows)]
 fn hwnd_of(window: &Winit) -> Option<isize> {
@@ -174,7 +173,6 @@ fn hwnd_of(window: &Winit) -> Option<isize> {
 
 pub(crate) struct OverlayWindow {
     pub window: Arc<Winit>,
-    pub excluded: Result<(), String>,
     at: [i32; 2],
     #[cfg(windows)]
     dib: Option<native::Dib>,
@@ -196,21 +194,16 @@ impl OverlayWindow {
         };
         let window = Arc::new(event_loop.create_window(attributes).map_err(|error| error.to_string())?);
         #[cfg(windows)]
-        let excluded = {
+        {
             let hwnd = hwnd_of(&window).ok_or("the full-screen controls have no Win32 window")?;
             native::layered(hwnd);
-            let excluded = native::exclude_from_capture(hwnd);
-            if let Err(why) = &excluded {
-                log_refusal(why);
+            if let Err(why) = native::exclude_from_capture(hwnd) {
+                log_refusal(&why);
             }
-            excluded
-        };
-        #[cfg(not(windows))]
-        let excluded = Err("capture exclusion is a Windows feature".to_owned());
+        }
         window.set_visible(true);
         Ok(Self {
             window,
-            excluded,
             at: [at.x, at.y],
             #[cfg(windows)]
             dib: None,

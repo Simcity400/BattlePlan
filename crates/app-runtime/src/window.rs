@@ -1306,7 +1306,7 @@ fn popout_turn(shell: &mut Shell, held: &mut Popped, instance: &wgpu::Instance, 
     Ok(())
 }
 
-pub fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Step>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
+pub(crate) fn run(title: String, size: [u32; 2], prepared_gpu: crate::gpu_startup::PreparedGpu, wake: Arc<DeferredWake>, build: Build, script: Vec<crate::script::Step>, arrivals: Option<crate::instance::Arrivals>) -> Result<(), String> {
     let event_loop = EventLoop::<Back>::with_user_event().build().map_err(|error| error.to_string())?;
     let failed = Arc::new(Mutex::new(None));
     let close = Arc::new(crate::update_host::CloseCoordinator::interactive());

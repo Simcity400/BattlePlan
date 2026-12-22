@@ -41,9 +41,7 @@ pub use map::FOLLOW_MARGIN;
 mod stamp;
 
 pub use previews::{Preview, PreviewTask, PreviewWorker, Previews};
-pub(crate) use previews::PreviewDone;
 pub use map::MAP;
-pub(crate) use map::{MAP_STALLED, QUIET_TURNS};
 
 pub use app_base::export_meta::{CANCELLED, CROP_MAP_ONLY, NO_AUDIO_SOURCE, NO_MAP_AUDIO, grid, refused};
 pub const STUCK: &str = "The export page kept waiting with nothing left to ask";

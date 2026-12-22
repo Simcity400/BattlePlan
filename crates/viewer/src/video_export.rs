@@ -198,15 +198,6 @@ pub(crate) struct ExportProgress {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct PartialVideo {
-    pub staged_path: PathBuf,
-    pub frames: u64,
-    pub through_hour: Hour,
-    pub duration_seconds: f64,
-    pub backend: String,
-}
-
-#[derive(Clone, Debug)]
 pub(crate) enum MapVideoOutcome {
     Completed {
         staged_path: PathBuf,
@@ -218,8 +209,7 @@ pub(crate) enum MapVideoOutcome {
     Cancelled,
     Failed {
         error: String,
-        campaign_hour: Option<Hour>,
-        partial: Option<PartialVideo>,
+        partial: Option<PathBuf>,
     },
 }
 
@@ -870,7 +860,6 @@ impl VideoSession {
                         *outcome.lock().unwrap_or_else(|e| e.into_inner()) =
                             Some(MapVideoOutcome::Failed {
                                 error: msg.clone(),
-                                campaign_hour: self.last_recorded_hour,
                                 partial: None,
                             });
                         Err(msg)
@@ -892,9 +881,6 @@ impl VideoSession {
     }
 
     pub(crate) fn finish_render_failure(&mut self, error: String) {
-        let fps = self.fps();
-        let from_hour = self.cursor.schedule().summary.from_hour;
-        let last_recorded_hour = self.last_recorded_hour;
         match &mut self.mode {
             VideoMode::Encode {
                 sink,
@@ -927,13 +913,7 @@ impl VideoSession {
                                         cancelled = true;
                                         None
                                     } else if playable {
-                                        Some(PartialVideo {
-                                            staged_path: finished.path,
-                                            frames: finished.frames,
-                                            through_hour: last_recorded_hour.unwrap_or(from_hour),
-                                            duration_seconds: finished.frames as f64 / f64::from(fps),
-                                            backend: finished.backend,
-                                        })
+                                        Some(finished.path)
                                     } else {
                                         let _ = std::fs::remove_file(&finished.path);
                                         None
@@ -965,7 +945,6 @@ impl VideoSession {
                 } else {
                     MapVideoOutcome::Failed {
                         error,
-                        campaign_hour: last_recorded_hour,
                         partial,
                     }
                 });
@@ -1003,7 +982,6 @@ pub(crate) fn run_map_video_export(
             let _ = std::fs::remove_file(&staged_path);
             MapVideoOutcome::Failed {
                 error,
-                campaign_hour: None,
                 partial: None,
             }
         }
@@ -1470,9 +1448,9 @@ fn run_cli(args: &[std::ffi::OsString], open: crate::OpenCampaign) -> io::Result
             Ok(())
         }
         MapVideoOutcome::Cancelled => Err(io::Error::new(io::ErrorKind::Interrupted, "Export cancelled")),
-        MapVideoOutcome::Failed { error, partial, .. } => {
+        MapVideoOutcome::Failed { error, partial } => {
             if let Some(partial) = partial {
-                let _ = std::fs::remove_file(partial.staged_path);
+                let _ = std::fs::remove_file(partial);
             }
             let _ = std::fs::remove_file(&staged);
             Err(io::Error::other(error))
