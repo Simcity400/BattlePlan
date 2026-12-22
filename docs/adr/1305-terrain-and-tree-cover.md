@@ -36,7 +36,7 @@ The game's shaders work out both country-colour layers (nine texture reads each)
 
 The edit must leave every pixel identical. Each function is recognised by a hash of its text, and the repository holds only the edit, never the game's text. A function that a mod or a later game version changed runs as written, and so does a shader whose edited form does not compile. The log names the function once, because a game update that turns the gain off is otherwise invisible.
 
-On an integrated AMD GPU with two RDNA2 compute units, at 1920x1080 over the front of December 1941, the frame's GPU time fell from 32.6 to 29.1 ms.
+On an integrated AMD GPU with two RDNA2 compute units, at 1920x1080 over the front of December 1941, the frame's GPU time fell from 33.6 to 29.5 ms, and with the whole world in view from 54.7 to 45.9 ms.
 
 These were measured on the same GPU and rejected, so they need no second try without a new idea:
 
