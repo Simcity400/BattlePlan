@@ -204,8 +204,20 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 }
             }
         }
-        Done::Written { doc, token, destination, result } => {
+        Done::SharedFolders(seen) => shell.shared_folders_seen(*seen, &mut queue),
+        Done::GameKeys { wanted, read } => {
+            if shell.keybinds_asked.as_ref().is_some_and(|asked| Arc::ptr_eq(asked, &wanted)) {
+                shell.keybinds_asked = None;
+                shell.keybinds = Some(((*wanted).clone(), read));
+                shell.keys_cached = None;
+                shell.keys_pass();
+            }
+        }
+        Done::Written { doc, token, destination, result, shared } => {
             shell.lane.done(&destination);
+            if let Some(written) = shared {
+                shell.folders_shared(written);
+            }
             let about = About::Fact(format!("{UNCONFIRMED} {}", doc.name()));
             match &result {
                 Ok(Some(warning)) => {
@@ -259,6 +271,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                     chrome.refont(&families);
                 }
             });
+            shell.restyle_key = None;
             shell.redraw = true;
         }
         Done::Fonts(catalogue) => {
@@ -468,7 +481,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
                 shell.exporting = None;
             }
             match result {
-                Ok(finished) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes: file_bytes(&finished.path), output: finished.path, warnings: finished.warnings, size: Some(finished.size) })),
+                Ok((finished, bytes)) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes, output: finished.path, warnings: finished.warnings, size: Some(finished.size) })),
                 Err((why, held)) => {
                     let partial = held.as_ref().map(|held| held.through());
                     shell.export_held = held.map(|held| (token, held));
@@ -477,7 +490,7 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
             }
         }
         Done::ExportPartial { token, result } => match result {
-            Ok(saved) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes: file_bytes(&saved.path), output: saved.path, warnings: saved.warning.into_iter().collect(), size: None })),
+            Ok((saved, bytes)) => queue.push_back(AppEvent::Export(ExportEvent::Finished { token, bytes, output: saved.path, warnings: saved.warning.into_iter().collect(), size: None })),
             Err(why) => queue.push_back(AppEvent::Export(ExportEvent::NotFinished { token, why, partial: None })),
         },
         Done::ExportProbed(note) => shell.export_encoder = Some(note),
@@ -539,8 +552,4 @@ pub(super) fn apply(shell: &mut Shell, done: Done) {
         },
     }
     shell.drain(queue);
-}
-
-fn file_bytes(path: &std::path::Path) -> Option<u64> {
-    std::fs::metadata(path).ok().map(|held| held.len())
 }

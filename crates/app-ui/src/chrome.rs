@@ -314,9 +314,7 @@ impl Chrome {
         self.laid_key = None;
         self.static_planes = None;
         let catalogue = if families.iter().any(Option::is_some) {
-            let bundled = scene_text::Catalogue::bundled_shared();
-            let all_bundled = families.iter().flatten().all(|name| bundled.family(name).is_some());
-            Some(if all_bundled { bundled } else { scene_text::Catalogue::system() })
+            Some(if scene_text::Catalogue::bundles(families) { scene_text::Catalogue::bundled_shared() } else { scene_text::Catalogue::system() })
         } else {
             None
         };

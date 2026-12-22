@@ -355,13 +355,23 @@ impl Catalogue {
         Arc::clone(SYSTEM.get_or_init(|| {
             let mut db = fontdb::Database::new();
             db.load_system_fonts();
+            for id in db.faces().map(|face| face.id).collect::<Vec<_>>() {
+                if Catalogue::shared(&mut db, id).is_none() {
+                    db.remove_face(id);
+                }
+            }
             with_theme_faces(&mut db);
             Arc::new(Catalogue::over(db))
         }))
     }
 
-    pub(crate) fn system_ready() -> Option<Arc<Catalogue>> {
+    pub fn system_ready() -> Option<Arc<Catalogue>> {
         SYSTEM.get().cloned()
+    }
+
+    pub fn bundles(families: &crate::Families) -> bool {
+        let bundled = Self::bundled_shared();
+        families.iter().flatten().all(|name| bundled.family(name).is_some())
     }
 
     #[cfg(windows)]

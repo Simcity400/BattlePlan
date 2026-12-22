@@ -920,6 +920,44 @@ impl Default for LaidIcons {
 }
 
 impl LaidIcons {
+    pub(crate) fn resource_icons_by(&self) -> MadeBy {
+        self.resource_icons_by
+    }
+
+    pub(crate) fn occupation_icons_by(&self) -> MadeBy {
+        self.occupation_icons_by
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the camera, view and layer product")]
+    pub(crate) fn replace_resource_icons(
+        &mut self,
+        hour: &impl IconHost,
+        camera: Camera,
+        viewport: [u32; 2],
+        ui_scale: f32,
+        visibility: viewer_foundation::mode_visibility::Visibility,
+        icons: &viewer_map_icons::resource_icons::HourIcons,
+        version: u64,
+    ) {
+        self.resource_icons = hour.lay_resource_icons(camera, viewport, ui_scale, visibility, icons);
+        self.resource_icons_by = MadeBy::Layer(version);
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the camera, viewing country, mode and layer product")]
+    pub(crate) fn replace_occupation_icons(
+        &mut self,
+        hour: &impl IconHost,
+        camera: Camera,
+        viewport: [u32; 2],
+        ui_scale: f32,
+        mode: Option<viewer_map_icons::occupation_icons::Mode>,
+        country: u32,
+        marks: &viewer_map_icons::occupation_icons::Marks,
+        version: u64,
+    ) {
+        self.occupation_icons = hour.lay_occupation_icons(camera, viewport, ui_scale, mode, country, marks);
+        self.occupation_icons_by = MadeBy::Layer(version);
+    }
 }
 
 impl IconHost for Hour<'_> {
