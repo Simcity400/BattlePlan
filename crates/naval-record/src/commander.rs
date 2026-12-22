@@ -18,7 +18,7 @@ fn described(held: &Held<'_>, row: &UnitLeaderRow, notes: &mut Notes) -> Command
     let portrait = portraits
         .and_then(|row| portrait_entry(&row.portraits, portrait_category(KIND_NAVY), PORTRAIT_LARGE))
         .filter(|entry| entry.is_set != 0)
-        .and_then(|entry| text(&entry.identity));
+        .and_then(|entry| text(&entry.identity).map(|identity| dataset::art::portrait(entry.kind, &identity, "").handle.to_string()));
     let [attack, defence, maneuvering, coordination] = row.components;
     let traits = held.noted::<tables::UnitLeaderTraits>("admiral traits", notes);
     Commander {

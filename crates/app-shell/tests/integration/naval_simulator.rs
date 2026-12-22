@@ -772,6 +772,8 @@ fn a_recorded_battle_can_be_chosen_and_fought_again() {
     assert_eq!((battles[0]["startHour"].as_i64(), battles[0]["endHour"].as_i64()), (Some(navy::BATTLE_FROM.into()), Some(navy::BATTLE_TO.into())));
     let setup = bench.sim("setup", &["battle 0"])["held"]["Battle"].clone();
     assert_eq!(setup["conditions"]["attacker"], "Own", "the recorded attacker attacks");
+    let admiral = &setup["sides"][0]["commander"];
+    assert!(admiral["name"] == navy::ADMIRAL_NAME && admiral["portrait"].as_str().is_some_and(|art| art.ends_with(&format!("/0/{}", navy::ADMIRAL_PORTRAIT))), "the recorded admiral commands, with a portrait the page can draw: {admiral:#}");
     let [rain, clears] = navy::RAIN_AFTER;
     assert_eq!((&setup["conditions"]["weather"], &setup["conditions"]["weather_changes"]), (&json!("Clear"), &json!([[rain, "HeavyRain"], [clears, "Clear"]])), "the weather changes when it did");
     let forces = setup["sides"][0]["nations"][0]["forces"].as_array().unwrap();
