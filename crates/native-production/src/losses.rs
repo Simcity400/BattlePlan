@@ -108,12 +108,12 @@ const INPUTS: [Input; 22] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &LOSSES,
     inputs: &INPUTS,
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Total, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["factory", "category", "category-key"])),
-    seed: Seed::BranchStart,
+    stored: Stored::Nothing,
+    seed: Seed::RunCarried,
     series: false,
     open: |instance, facts| {
         let mode = Mode::of(instance.params.get(SOURCE.name).unwrap_or(SOURCE.default));
-        fold::lent(Losses::new(mode, Arc::clone(&facts.names), Arc::clone(&facts.definitions)), facts, DATASET.inputs)
+        fold::lent(Losses::new(mode, Arc::clone(&facts.names), Arc::clone(&facts.definitions), instance.rows().map(str::to_owned)), facts, DATASET.inputs)
     },
 };
 
@@ -644,6 +644,8 @@ pub struct Losses {
     pruned: bool,
     value_at: usize,
     ic_at: usize,
+    only_prefix: Option<String>,
+    carried_seeded: bool,
 }
 
 fn convoy_category(definitions: &Definitions, types: &[NameKey]) -> Option<Result<Option<Category>, String>> {
@@ -665,7 +667,7 @@ fn convoy_category(definitions: &Definitions, types: &[NameKey]) -> Option<Resul
 }
 
 impl Losses {
-    fn new(mode: Mode, names: Arc<Names>, definitions: Arc<Definitions>) -> Self {
+    fn new(mode: Mode, names: Arc<Names>, definitions: Arc<Definitions>, only_prefix: Option<String>) -> Self {
         let palette = Arc::new(CategoryPalette::new(&names));
         Self {
             mode,
@@ -717,6 +719,8 @@ impl Losses {
             pruned: false,
             value_at: COLUMNS.iter().position(|column| column.key == parts::VALUE).expect("production.losses has a value column"),
             ic_at: COLUMNS.iter().position(|column| column.key == IC.key).expect("production.losses has an IC column"),
+            only_prefix,
+            carried_seeded: false,
         }
     }
 
@@ -1518,7 +1522,14 @@ impl Losses {
                 }
             }
         }
+        let holders = at.holders();
         for slot in slots {
+            if let Some(ref prefix) = self.only_prefix {
+                let matched = holders.country(slot).is_some_and(|c| c.key.as_str().starts_with(prefix.as_str()));
+                if !matched {
+                    continue;
+                }
+            }
             self.build(at, ctx, slot);
         }
     }
@@ -1848,7 +1859,13 @@ impl Losses {
 impl Fold for Losses {
     fn hour(&mut self, at: &Hour<'_>) {
         if at.fresh {
-            self.reset();
+            if self.carried_seeded {
+                self.recount(at.hour);
+                self.whole = true;
+                self.clear_shown = true;
+            } else {
+                self.reset();
+            }
         }
         if std::mem::take(&mut self.imported) {
             self.recount(at.hour);
@@ -1997,6 +2014,16 @@ impl Fold for Losses {
         true
     }
 
+    fn next_wake(&self) -> Option<i32> {
+        if self.imported || self.whole || self.refused {
+            return Some(i32::MIN);
+        }
+        match (self.pending.first().map(|&(h, ..)| h), self.wakes.first().map(|&(h, _)| h)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     fn joined(&mut self, seam: dataset::fold::Seam) {
         let short = self.uncounted.restarted(seam, self.loss_bank.is_stale() || self.ship_bank.is_stale());
         self.loss_bank.joined(short);
@@ -2130,6 +2157,7 @@ impl Fold for Losses {
         }
         self.records = Records::default();
         self.imported = true;
+        self.carried_seeded = true;
         Ok(())
     }
 
@@ -2179,5 +2207,34 @@ impl Fold for Losses {
         self.used.shrink_to_fit();
         self.token_uses.shrink_to_fit();
         self.token_used.shrink_to_fit();
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        self.wakes.is_empty() && self.pending.is_empty()
+    }
+
+    fn sparse_run_tables(&self) -> &'static [TableId] {
+        &[TableId::ShipLosses, TableId::EquipmentLossCoverage, TableId::VariantStats, TableId::Campaign]
+    }
+
+    fn sparse_hour(&mut self, at: &Hour<'_>) {
+        let mut dirty = Dirty::default();
+        self.ingest_ships(at, &mut dirty);
+        self.reveal(at.hour, &mut dirty);
+        if !dirty.slots.is_empty() {
+            self.mirror_ships();
+        }
+        self.ingest_coverage(at, &mut dirty);
+        self.costs.read_build_costs_only(at, BUILD_COSTS);
+        self.carried_seeded = true;
+    }
+
+    fn reset_for_run(&mut self) {
+        self.reset();
+        self.carried_seeded = true;
     }
 }

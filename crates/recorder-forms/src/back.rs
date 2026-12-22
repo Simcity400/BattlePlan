@@ -45,7 +45,8 @@ pub fn route(registration: Registration) -> Route {
             Some(why) => Route::Unwritten(why),
             None => Route::Form(decl),
         },
-        None if matches!(registration.seed(), Seed::Hour | Seed::HourBefore) => Route::Rows,
+        None if matches!(registration.seed(), Seed::Hour | Seed::HourBefore | Seed::RunCarried) => Route::Rows,
+        None if registration.name() == native_land::detail::land_battle::BATTLE_DETAILS.name || crate::monthly::is_monthly(registration.name()) => Route::Rows,
         None => Route::Unwritten("the recorder writes no form for this dataset"),
     }
 }
@@ -226,6 +227,23 @@ fn set_slot(slots: &mut Vec<u32>, ordinal: u32, slot: u32) {
     slots[at] = slot;
 }
 
+pub(crate) fn apply_move_cell(store: &mut Store, index: usize, column: usize, kind: Stored, slot: u32, cell: &Cell<'_>) -> io::Result<()> {
+    let value = match cell {
+        Cell::Absent => match kind {
+            Stored::OptionalI32 | Stored::OptionalU32 | Stored::OptionalI64 | Stored::OptionalU64 => Value::Missing,
+            Stored::Bytes => Value::Text(store.intern(b"")?),
+            Stored::U32List | Stored::U64List | Stored::Opaque => Value::List(&[]),
+            _ => Value::Number(0),
+        },
+        _ => match stored(store, kind, cell)? {
+            Some(value) => value,
+            None => return Ok(()),
+        },
+    };
+    store.table(index)?.put_value(slot, column, value)?;
+    Ok(())
+}
+
 fn put(store: &mut Store, index: usize, column: usize, kind: Stored, slot: u32, cell: &Cell<'_>, work: &mut Work) -> io::Result<()> {
     let Some(value) = stored(store, kind, cell)? else { return Ok(()) };
     store.table(index)?.put_value(slot, column, value)?;
@@ -250,14 +268,14 @@ fn put_changed(store: &mut Store, index: usize, column: usize, kind: Stored, slo
     put(store, index, column, kind, slot, cell, work)
 }
 
-fn sampled_of(read: &Took<'_>) -> Option<i32> {
+pub(crate) fn sampled_of(read: &Took<'_>) -> Option<i32> {
     match read {
         Ok(Read::Table(rowed)) => rowed.sampled,
         _ => None,
     }
 }
 
-fn status_of(store: &mut Store, read: &Took<'_>) -> io::Result<Status> {
+pub(crate) fn status_of(store: &mut Store, read: &Took<'_>) -> io::Result<Status> {
     Ok(match read {
         Err(reason) => Status::Unavailable { reason: store.intern(reason.as_bytes())? },
         Ok(held) => match held.standing() {
@@ -284,7 +302,7 @@ fn cached_store_kinds() -> &'static [Vec<Stored>] {
     KINDS.get_or_init(recording_writer::spec::store_kinds)
 }
 
-struct DirectRead<'a, 'r> {
+pub(crate) struct DirectRead<'a, 'r> {
     table: RecordedTable,
     declared: &'a [usize],
     col_map: Vec<u16>,
@@ -296,7 +314,7 @@ struct DirectRead<'a, 'r> {
 }
 
 impl<'a, 'r> DirectRead<'a, 'r> {
-    fn new(table: RecordedTable, declared: &'a [usize], read: &'a Took<'r>) -> Self {
+    pub(crate) fn new(table: RecordedTable, declared: &'a [usize], read: &'a Took<'r>) -> Self {
         let kinds = &cached_store_kinds()[table.index()];
         let max_col = declared.iter().copied().max().map_or(0, |c| c + 1);
         let mut col_map = vec![u16::MAX; max_col];
@@ -516,13 +534,13 @@ impl Followed {
     }
 
     pub fn pure_snapshot(&self) -> bool {
-        matches!(self.registration, Registration::Chain(ds) if ds.seed == Seed::Hour)
+        matches!(self.registration, Registration::Chain(ds) if matches!(ds.seed, Seed::Hour | Seed::RunCarried))
             && matches!(&self.fold, Folding::Chain(fold) if fold.fault().is_none() && fold.pure_snapshot())
     }
 
     pub fn watched_columns(&self) -> Option<(Vec<(TableId, u64)>, bool)> {
         let Registration::Chain(ds) = self.registration else { return None };
-        if ds.seed != Seed::Hour {
+        if !matches!(ds.seed, Seed::Hour | Seed::RunCarried) {
             return None;
         }
         let mut watched: Vec<(TableId, u64)> = Vec::new();
@@ -626,9 +644,34 @@ impl Followed {
         Ok(())
     }
 
-    fn build(registration: Registration, instance: Instance, facts: &Facts, (revision, run): (Revision, RunId), hour: i32, read: &[Took<'_>], work: &mut Work) -> io::Result<Followed> {
-        let fold = Folding::open(registration, &instance, facts);
+    fn build(
+        registration: Registration,
+        instance: Instance,
+        facts: &Facts,
+        (revision, run): (Revision, RunId),
+        hour: i32,
+        read: &[Took<'_>],
+        carry: Option<&[(u128, Vec<u8>)]>,
+        sparse_ctx: Option<(&Reader, &crate::run_carry::RunCarryContext<'_>, &Generation)>,
+        work: &mut Work,
+    ) -> Result<Followed, Refusal> {
+        let mut fold = Folding::open(registration, &instance, facts);
+        if let Some(records) = carry {
+            fold.import_kept(records).map_err(|e| refused(NOT_ASSEMBLED, e))?;
+        }
+        let sparse_tables = fold.sparse_run_tables();
+        if !sparse_tables.is_empty()
+            && let Some((reader, ctx, generation)) = sparse_ctx
+            && let Some(stretch) = ctx.line.stretches.iter().find(|s| s.run == run)
+        {
+            if carry.is_some() {
+                fold.reset_for_run();
+            }
+            let mut sparse_driver = Driver::new(&[registration], facts);
+            crate::run_carry::feed_run_sparse(reader, ctx.line, &mut sparse_driver, &mut fold, sparse_tables, stretch.first, hour, true, generation)?;
+        }
         Followed::build_with((fold, true), registration, instance, facts, (revision, run), hour, read, work)
+            .map_err(|e| refused(NOT_ASSEMBLED, format!("the hour {hour} could not be assembled from its rows: {e}")))
     }
 
     #[expect(clippy::too_many_arguments, reason = "the fold it begins from and whether its first hour begins a run, the dataset it folds, the facts, where it reads, the hour, its rows and the work it counts")]
@@ -636,7 +679,7 @@ impl Followed {
         let driver = Driver::new(&[registration], facts);
         let tables = driver.tables().len();
         let is_direct = fresh
-            && matches!(registration, Registration::Chain(ds) if ds.seed == Seed::Hour)
+            && matches!(registration, Registration::Chain(ds) if matches!(ds.seed, Seed::Hour | Seed::RunCarried))
             && matches!(&fold, Folding::Chain(f) if f.direct_snapshot())
             && !driver.tables().iter().any(|(table, ..)| LOGS.contains(table));
         if is_direct {
@@ -727,7 +770,7 @@ impl Followed {
                 Err(error) => return Err(refused(NOT_ASSEMBLED, format!("the hour {before} could not be stepped to: {error}"))),
             }
         }
-        let built = Followed::build(registration, instance, facts, (revision, run), before, read, work).map_err(|error| refused(NOT_ASSEMBLED, format!("the hour {before} could not be assembled from its rows: {error}")))?;
+        let built = Followed::build(registration, instance, facts, (revision, run), before, read, None, None, work)?;
         Ok((built, true))
     }
 
@@ -974,16 +1017,17 @@ impl<'r> Rows<'r> {
                     Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
                     Registration::Stream(dataset) => dataset.kind != Kind::Series,
                 };
-                let forward_only = registration.seed() != Seed::Hour;
+                let sparse_carried = kept.as_ref().is_some_and(|k| !k.fold.sparse_run_tables().is_empty());
+                let forward_only = !matches!(registration.seed(), Seed::Hour | Seed::RunCarried) || sparse_carried;
                 let same = kept.as_ref().filter(|kept| kept.revision == at.revision && kept.run == run);
                 let way = match same {
                     Some(kept) if kept.hour == hour => Way::Reuse,
-                    Some(kept) if kept.store.is_none() && !needs_before => Way::Step { from: kept.hour },
+                    Some(kept) if kept.store.is_none() && !needs_before && (!sparse_carried || hour > kept.hour) => Way::Step { from: kept.hour },
                     Some(kept) if kept.steppable && (!forward_only || hour > kept.hour) && (!needs_before || before.is_some()) && (!needs_before || Some(kept.built) != before) => Way::Step { from: kept.hour },
                     _ => Way::Fresh,
                 };
                 let kept = match way {
-                    Way::Fresh => kept.filter(|kept| kept.revision == at.revision && kept.store.is_none() && !needs_before),
+                    Way::Fresh => kept.filter(|kept| kept.revision == at.revision && kept.store.is_none() && !needs_before && registration.seed() != Seed::RunCarried),
                     Way::Reuse | Way::Step { .. } => kept,
                 };
                 let tables = match &kept {
@@ -1126,11 +1170,23 @@ pub struct ReadyRows<'r> {
 
 impl<'r> ReadyRows<'r> {
     pub fn run(self, reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, facts: &Facts, work: &mut Work) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
+        self.run_with(reader, generation, deadline, facts, None, work)
+    }
+
+    pub fn run_with(
+        self,
+        reader: &'r Reader,
+        generation: &Generation,
+        deadline: Option<Instant>,
+        facts: &Facts,
+        carries: Option<&crate::run_carry::RunCarryContext<'_>>,
+        work: &mut Work,
+    ) -> Result<Vec<Followed>, (Refusal, Vec<Followed>)> {
         let ReadyRows { jobs, revision, line, run, before, hour } = self;
         let made = reader.spread(jobs, |(plan, read)| {
             let mut spent = Work::default();
             let Plan { registration, instance, kept, way, .. } = plan;
-            let made = Rows::made(reader, generation, deadline, facts, (revision, line, run, before, hour), (registration, instance, kept, way), &read, &mut spent);
+            let made = Rows::made(reader, generation, deadline, facts, carries, (revision, line, run, before, hour), (registration, instance, kept, way), &read, &mut spent);
             if let Ok(ref followed) = made {
                 if let Folding::Chain(fold) = &followed.fold
                     && fold.fault().is_none()
@@ -1160,38 +1216,59 @@ impl<'r> ReadyRows<'r> {
 
 impl<'r> Rows<'r> {
 
-    #[expect(clippy::too_many_arguments, reason = "the reader, generation and deadline a step that cannot be taken rebuilds with, the facts, the hours, the dataset and its kept state, the hour's read and the work it counts")]
+    #[expect(clippy::too_many_arguments, reason = "the reader, generation and deadline a step that cannot be taken rebuilds with, the facts, the carries, the hours, the dataset and its kept state, the hour's read and the work it counts")]
     fn made(
         reader: &'r Reader,
         generation: &Generation,
         deadline: Option<Instant>,
         facts: &Facts,
+        carries: Option<&crate::run_carry::RunCarryContext<'_>>,
         (revision, line, run, before, hour): (Revision, recording::LineId, RunId, Option<i32>, i32),
         (registration, instance, kept, way): (Registration, Instance, Option<Followed>, Way),
         read: &[Took<'_>],
         work: &mut Work,
     ) -> Result<Followed, Refusal> {
         let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {hour} could not be assembled from its rows: {error}"));
+        let build_fresh = |work: &mut Work| -> Result<Followed, Refusal> {
+            let carry = if registration.seed() == Seed::RunCarried
+                && let Some(ctx) = carries
+            {
+                crate::run_carry::carry_for(reader, ctx, facts, registration, &instance, run, generation)?
+            } else {
+                None
+            };
+            let sparse_ctx = carries.map(|ctx| (reader, ctx, generation));
+            Followed::build(registration, instance.clone(), facts, (revision, run), hour, read, carry.as_deref().map(Vec::as_slice), sparse_ctx, work)
+        };
         Ok(match (way, kept) {
             (Way::Reuse, Some(kept)) => {
                 work.reused += 1;
                 kept
             }
-            (Way::Step { .. }, Some(mut kept)) => match kept.step_to(hour, read, false, work).map_err(assembled)? {
-                true => kept,
-                false => {
-                    let needs_before = match registration {
-                        Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
-                        Registration::Stream(dataset) => dataset.kind != Kind::Series,
-                    };
-                    if !needs_before || before.is_none() {
-                        Followed::build(registration, instance, facts, (revision, run), hour, read, work).map_err(assembled)?
-                    } else {
-                        let at = |hour: i32| At { revision, line, hour };
-                        Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), read, work)?
+            (Way::Step { .. }, Some(mut kept)) => {
+                let sparse_tables = kept.fold.sparse_run_tables();
+                if !sparse_tables.is_empty() && hour > kept.hour
+                    && let Some(ctx) = carries
+                {
+                    let prev_hour = kept.hour;
+                    crate::run_carry::feed_run_sparse(reader, ctx.line, &mut kept.driver, &mut kept.fold, sparse_tables, prev_hour + 1, hour, false, generation)?;
+                }
+                match kept.step_to(hour, read, false, work).map_err(assembled)? {
+                    true => kept,
+                    false => {
+                        let needs_before = match registration {
+                            Registration::Chain(dataset) => dataset.seed == Seed::HourBefore,
+                            Registration::Stream(dataset) => dataset.kind != Kind::Series,
+                        };
+                        if !needs_before || before.is_none() {
+                            build_fresh(work)?
+                        } else {
+                            let at = |hour: i32| At { revision, line, hour };
+                            Rows::rebuilt(reader, generation, deadline, (registration, instance), facts, (run, before.map(at), at(hour)), read, work)?
+                        }
                     }
                 }
-            },
+            }
             (Way::Fresh, Some(mut kept)) => {
                 if kept.store.is_none() {
                     kept.run = run;
@@ -1200,14 +1277,13 @@ impl<'r> Rows<'r> {
                 kept.fill_hour(hour, read, false, work).map_err(assembled)?;
                 kept
             }
-            _ => Followed::build(registration, instance, facts, (revision, run), hour, read, work).map_err(assembled)?,
+            _ => build_fresh(work)?,
         })
     }
 
     fn rebuilt(reader: &'r Reader, generation: &Generation, deadline: Option<Instant>, (registration, instance): (Registration, Instance), facts: &Facts, (run, before, hour): (RunId, Option<At>, At), read: &[Took<'_>], work: &mut Work) -> Result<Followed, Refusal> {
         let Some(before) = before else {
-            let assembled = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", hour.hour));
-            return Followed::build(registration, instance, facts, (hour.revision, run), hour.hour, read, work).map_err(assembled);
+            return Followed::build(registration, instance, facts, (hour.revision, run), hour.hour, read, None, None, work);
         };
         let tables = Driver::new(&[registration], facts).tables().to_vec();
         let mut batch = reader.batch(generation);
@@ -1217,9 +1293,8 @@ impl<'r> Rows<'r> {
         work.batches += 1;
         work.tables_read += tables.len() as u64;
         let before_read = took(&mut answers, asks)?;
-        let assembled_before = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", before.hour));
         let assembled_hour = |error: io::Error| refused(NOT_ASSEMBLED, format!("the hour {} could not be assembled from its rows: {error}", hour.hour));
-        let mut followed = Followed::build(registration, instance, facts, (hour.revision, run), before.hour, &before_read, work).map_err(assembled_before)?;
+        let mut followed = Followed::build(registration, instance, facts, (hour.revision, run), before.hour, &before_read, None, None, work)?;
         followed.fill_hour(hour.hour, read, false, work).map_err(assembled_hour)?;
         Ok(followed)
     }

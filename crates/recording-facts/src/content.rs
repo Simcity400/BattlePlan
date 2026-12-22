@@ -337,8 +337,15 @@ impl Content {
         let mounted = self.mounted();
         mounted.localisation.get_or_init(|| {
             let opened = self.opened_in(&mounted)?;
+            let dir = cache_dir();
             let result = executable_tables::scope(opened.tables, || {
-                localisation::read_shared(&opened.content.layers, self.language(), localisation::read_packed)
+                localisation::read_shared(&opened.content.layers, self.language(), |layers, language| {
+                    if dir.as_os_str().is_empty() {
+                        localisation::read_packed(layers, language)
+                    } else {
+                        localisation::read_cached(layers, language, &dir).and_then(Localisation::packed)
+                    }
+                })
             })
             .map_err(|error| format!("The recording's localisation is unreadable: {error}"));
             self.release_if_unheld(&opened.content.layers);

@@ -201,7 +201,7 @@ impl Opened {
 fn required_groups(instance: &Instance) -> std::collections::BTreeSet<String> {
     let mut groups = std::collections::BTreeSet::new();
     let needs_own = match instance.descriptor.shape {
-        dataset::Shape::History | dataset::Shape::Log => recorder_forms::decl::written_of(instance.name()).is_some(),
+        dataset::Shape::History | dataset::Shape::Log => true,
         dataset::Shape::Table | dataset::Shape::Series => crate::details::reading::registered(instance.name())
             .is_some_and(|registration| matches!(back::route(registration), Route::Form(_))),
     };
@@ -307,7 +307,11 @@ pub fn open_for(path: &Path, branch: Option<u64>, joins: &BTreeMap<u64, u64>, sh
         facts.identities = Arc::new(identities);
         asked
     });
-    let on = Arc::new(OnReader::new(reader.clone(), line, facts));
+    let forms_dir = recorded.reader().primary_file().map(|p| match control.cache_root.as_deref() {
+        Some(root) => recorder_forms::local_cache::recording_dir_in(root, p.recording_file()),
+        None => recorder_forms::local_cache::recording_dir(p.recording_file()),
+    });
+    let on = Arc::new(OnReader::new(reader.clone(), line, facts).keeping_rows_in(forms_dir));
     let live = Live::on_reader(on, crate::details::reading::registered, catalogue::recorded_series);
     Ok(Opened { reading: Reading { live, identities_asked, cancel: None }, revision: recorded.revision(), damage: damage_warning(&recorded), branch: number, span, stale_groups })
 }

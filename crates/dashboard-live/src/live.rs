@@ -159,7 +159,7 @@ impl Live {
     }
 
     pub fn apart(&self) -> Self {
-        Self::on_reader(Arc::new(OnReader::new(self.on.reader().clone(), self.on.line().clone(), self.on.facts().clone())), self.registered, self.series)
+        Self::on_reader(Arc::new(OnReader::new(self.on.reader().clone(), self.on.line().clone(), self.on.facts().clone()).keeping_rows_of(&self.on)), self.registered, self.series)
     }
 
     pub fn reader(&self) -> &Arc<OnReader> {
@@ -336,6 +336,21 @@ impl Live {
                         self.put_stock(ask.instance.clone(), shift, stock);
                         charted
                     }
+                    Windowed::SeriesRows(registration, warmup) => {
+                        let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);
+                        let mut stock = self.take_stock(&ask.instance, shift, span.first());
+                        let mut source = crate::reader_windows::FromSeriesRows { on, registration, instance: &ask.instance, span, warmup, generation, expected: started };
+                        let charted = match crate::windows::chart(&mut source, &ask.instance, &ask.scope, ask.at.hour, &mut stock, &going) {
+                            Ok(Some(charted)) => Ok(charted),
+                            Ok(None) => Err(Refusal::Cancelled),
+                            Err(why) => Err(refused(UNREADABLE, why)),
+                        };
+                        self.put_stock(ask.instance.clone(), shift, stock);
+                        charted
+                    }
+                    Windowed::BattleDetails(registration) => guarded_window(&ask.instance, ask.at.hour, || {
+                        crate::reader_windows::battle_details_log(on, registration, &ask.instance, &ask.scope, ask.at.hour, generation, span)
+                    }),
                     Windowed::Form(registration) => {
                         let (form, name) = crate::reader_windows::series_form(on, registration, &ask.instance)?;
                         let (_, _, shift) = crate::windows::shape(span, &ask.scope, ask.at.hour);

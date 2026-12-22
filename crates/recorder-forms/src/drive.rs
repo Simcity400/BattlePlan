@@ -178,6 +178,12 @@ impl Folding {
         }
     }
 
+    pub(crate) fn set_series_only(&mut self) {
+        if let Folding::Chain(fold) = self {
+            fold.series_only();
+        }
+    }
+
     pub(crate) fn is_frozen(&self) -> bool {
         matches!(self, Folding::Frozen { .. })
     }
@@ -260,11 +266,36 @@ impl Folding {
         Ok(())
     }
 
+    pub(crate) fn sparse_run_tables(&self) -> &'static [replay_data::rows::TableId] {
+        match self {
+            Folding::Chain(fold) => fold.sparse_run_tables(),
+            Folding::Stream(_) | Folding::Frozen { .. } | Folding::Off => &[],
+        }
+    }
+
+    pub(crate) fn sparse_hour(&mut self, at: &Hour<'_>) {
+        if let Folding::Chain(fold) = self {
+            fold.sparse_hour(at);
+        }
+    }
+
+    pub(crate) fn reset_for_run(&mut self) {
+        if let Folding::Chain(fold) = self {
+            fold.reset_for_run();
+        }
+    }
+
     pub(crate) fn hour(&mut self, at: &Hour<'_>) {
         match self {
             Folding::Chain(fold) => fold.hour(at),
             Folding::Stream(stream) => stream.hour(at),
             Folding::Frozen { .. } | Folding::Off => {}
+        }
+    }
+
+    pub(crate) fn advance_constant_hours(&mut self, hours: u32) {
+        if let Folding::Chain(fold) = self {
+            fold.advance_constant_hours(hours);
         }
     }
 
@@ -663,16 +694,36 @@ impl Driver {
     }
 
     pub(crate) fn hour_direct(&mut self, hour: i32, direct: &[&dyn dataset::source::DirectTable], folds: &mut [&mut Folding]) {
-        self.holders.gap();
+        self.hour_direct_fresh(hour, true, direct, folds);
+    }
+
+    pub(crate) fn hour_direct_fresh(&mut self, hour: i32, fresh: bool, direct: &[&dyn dataset::source::DirectTable], folds: &mut [&mut Folding]) {
+        if fresh {
+            self.holders.gap();
+        }
         let tick = observation_tick();
         if let Some(map) = self.holder_tables {
-            let at = Hour::direct(hour, direct, &map).projecting_with_masks(&self.holder_fields, &self.holder_field_masks);
+            let at = Hour::direct(hour, direct, &map).with_fresh(fresh).projecting_with_masks(&self.holder_fields, &self.holder_field_masks);
             self.holders.update(&at.input(0), &at.input(1), hour, &self.identities);
         }
         for ((((fold, map), fields), masks), &lends) in folds.iter_mut().zip(&self.maps).zip(&self.fields).zip(&self.field_masks).zip(&self.lends) {
-            let at = Hour::direct(hour, direct, map).at_tick(tick).projecting_with_masks(fields, masks);
+            let at = Hour::direct(hour, direct, map).with_fresh(fresh).at_tick(tick).projecting_with_masks(fields, masks);
             let at = if lends { at.lending(&self.holders) } else { at };
             fold.hour(&at);
+        }
+    }
+
+    pub(crate) fn hour_direct_sparse(&mut self, hour: i32, fresh: bool, direct: &[&dyn dataset::source::DirectTable], fold: &mut Folding) {
+        let tick = observation_tick();
+        if let (Some(map), Some(fields), Some(masks), Some(&lends)) = (
+            self.maps.first(),
+            self.fields.first(),
+            self.field_masks.first(),
+            self.lends.first(),
+        ) {
+            let at = Hour::direct(hour, direct, map).with_fresh(fresh).at_tick(tick).projecting_with_masks(fields, masks);
+            let at = if lends { at.lending(&self.holders) } else { at };
+            fold.sparse_hour(&at);
         }
     }
 

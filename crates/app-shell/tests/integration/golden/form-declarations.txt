@@ -1,54 +1,41 @@
 air.aces Points, carry None, serves Hours, display country aircraft killer
 air.bombing Total, carry None, serves Hours
 air.bombing-totals Points, carry None, serves Hours
-air.force-parts Series, carry Local, serves Windows
 air.losses Points, carry None, serves Hours
-air.superiority Series, carry Local, serves Windows
-air.superiority-sides Series, carry Local, serves Windows
-diplomacy.autonomy Total, carry Local, serves Windows
 diplomacy.civil-wars Spans, carry Local, serves Windows
 diplomacy.pacts Spans, carry Local, serves Windows
 diplomacy.peace-log Log, carry Concatenate, serves Windows, display winner loser terms
 diplomacy.subjects Spans, carry Local, serves Windows
-economy.fuel-branches Total, carry Local, serves Windows
 economy.licence-totals Points, carry None, serves Hours
 economy.market-ledger Log, carry None, serves Hours, display equipment
-economy.resource-series Total, carry Local, serves Windows
 economy.trade-totals Points, carry None, serves Hours
 intelligence.agency-upgrades Points, carry None, serves Hours
 intelligence.decryption Points, carry None, serves Hours
 intelligence.operations-log Log, carry None, serves Hours, display operation outcome
 intelligence.raid-log Log, carry None, serves Hours, display raid-type place
 intelligence.raids Total, carry None, serves Hours
-land.army Series, carry Local, serves Windows
-land.battle-details Log, carry Concatenate, serves Hours, display place terrain
 land.battle-links Log, carry Concatenate, serves Hours
 land.battles-log Log, carry None, serves Hours, display place province
 land.division-choices Log, carry None, serves Hours, display template level-name awards
 land.division-log Counts, carry Local, serves Windows
-land.equipment-losses-months Points, carry None, serves Hours
 land.leader-career Points, carry None, serves Hours, display rank
 land.leader-choices Log, carry None, serves Hours
 land.leader-command-names Log, carry Union, serves Hours
 land.leader-commands Spans, carry None, serves Hours
-land.losses-month-totals Points, carry None, serves Hours
 land.losses-months Total, carry None, serves Hours
 land.service-record Log, carry None, serves Hours, display title place
 naval.battle-details Log, carry Concatenate, serves Hours, display place
 naval.battle-links Log, carry Concatenate, serves Hours
 naval.battles-log Log, carry None, serves Hours, display battle
-naval.convoys Series, carry Local, serves Windows
 naval.losses Points, carry None, serves Hours
 naval.refit-history Points, carry None, serves Hours, display factory category category-key type from to
 naval.sinkings-log Log, carry None, serves Hours, display ship class sea_zone cause
 naval.sunk-classes Total, carry None, serves Hours
-naval.supremacy Series, carry Local, serves Windows
 players.apm Total, carry Local, serves Hours, walked: Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them
 players.clock Total, carry None, serves Hours, walked: The campaign clock is read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of it
 players.clock-changes Total, carry None, serves Hours, walked: Pause and speed changes are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them
 players.player-apm Total, carry Local, serves Hours, walked: Player actions are read from the recording's command packets when asked: the recorder keeps each packet as it arrives, often after the hour it describes was written, so it writes no form of them
 politics.active-ideas Spans, carry None, serves Hours, display category slot description
-politics.command-power Total, carry Local, serves Windows
 politics.decisions Log, carry Concatenate, serves Hours, display decision category place token price
 politics.event-choices Log, carry None, serves Hours, display event option description letter token
 politics.feed Log, carry Concatenate, serves Hours, display date event
@@ -56,24 +43,15 @@ politics.focus Points, carry None, serves Hours
 politics.government-changes Log, carry Local, serves Hours
 politics.idea-names Log, carry Union, serves Hours, display category slot description
 politics.ideas Spans, carry Local, serves Windows
-politics.parties Series, carry Local, serves Windows
-politics.power-balance Series, carry Local, serves Windows
 politics.power-spending Total, carry None, serves Hours
 politics.ruling-party Spans, carry Local, serves Windows
 production.civilian-use Points, carry None, serves Hours
 production.construction Points, carry None, serves Hours
 production.construction-log Log, carry None, serves Hours, display building place
 production.conversions Points, carry None, serves Hours, display factory category category-key type from to
-production.lines Points, carry None, serves Hours, display factory category category-key
-production.losses Total, carry None, serves Hours, display factory category category-key
 production.produced Total, carry None, serves Hours
-production.produced-models Points, carry None, serves Hours, display type-name factory category category-key type-key reworks
-production.produced-types Points, carry None, serves Hours, display factory category category-key type-key
 production.repairs Total, carry None, serves Hours, display factory category category-key
-production.spending Points, carry None, serves Hours, display factory category category-key reworks
-production.spending-month-totals Points, carry None, serves Hours
 production.spending-months Total, carry None, serves Hours
-production.stockpile Series, carry Local, serves Windows
 production.type-names Log, carry Union, serves Hours
 research.history Spans, carry Local, serves Windows
 research.project-history Spans, carry Local, serves Windows
@@ -88,8 +66,6 @@ wars.faction-history Spans, carry Local, serves Windows
 wars.faction-names Log, carry None, serves Hours, display faction-name
 wars.faction-rules Spans, carry None, serves Hours, display subtitle
 wars.faction-strength Total, carry Local, serves Windows
-wars.occupation-reserve Total, carry Local, serves Windows
-wars.occupiers Total, carry Local, serves Windows
 wars.participants Spans, carry None, serves Hours
 wars.scoreboard Points, carry None, serves Hours
 wars.territory-transfers Total, carry None, serves Hours
@@ -97,6 +73,3 @@ wars.war-labels Log, carry None, serves Hours, display label
 world.factories Series, carry Local, serves Windows
 world.tension Total, carry Local, serves Windows
 world.threat-events Log, carry Concatenate, serves Hours
-world.weather Series, carry Local, serves Windows
-world.weather-modifiers Series, carry Local, serves Windows
-world.weather-temperature Series, carry Local, serves Windows

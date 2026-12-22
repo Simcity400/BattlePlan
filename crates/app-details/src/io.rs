@@ -151,15 +151,44 @@ impl Reader {
         if let Some(countries) = self.cached_countries(branch) {
             return countries.table;
         }
+        if let Some(cached) = self.native.cached_branch_header(branch) {
+            let table = dashboard_base::stamps::span("header: countries", || {
+                let countries = crate::header::Countries::of_tenures(&cached.tenures, Arc::new(cached.identities.clone()))?;
+                Ok(Arc::new(countries.with_ownership(&cached.without_states)))
+            });
+            *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start: cached.game_start }));
+            return table;
+        }
         let live = self.native.live(branch);
         let game_start = live.as_ref().ok().and_then(|live| campaign_start(live));
+        let mut computed_without_states = None;
+        let mut computed_facts = None;
         let table = live.and_then(|live| self.native.scoped(|| dashboard_base::stamps::span("header: countries", || {
             let on = live.reader();
             let facts = on.facts();
             let countries = crate::header::Countries::of_tenures(&facts.tenures, Arc::clone(&facts.identities))?;
             let without_states = recording_facts::tenures::without_states(on.reader(), on.line());
+            computed_without_states = Some(without_states.clone());
+            computed_facts = Some(facts.clone());
             Ok(Arc::new(countries.with_ownership(&without_states)))
         })));
+        if table.is_ok()
+            && let (Some(without_states), Some(facts)) = (computed_without_states, computed_facts)
+        {
+            let map_levels = app_state::speeds::MapLevels::from_define(
+                facts.definitions.define_numbers(app_state::speeds::GAME_SPEEDS.0, app_state::speeds::GAME_SPEEDS.1),
+            );
+            self.native.save_branch_header(
+                branch,
+                crate::header_cache::CachedBranchHeader {
+                    map_levels,
+                    game_start,
+                    tenures: (*facts.tenures).clone(),
+                    identities: (*facts.identities).clone(),
+                    without_states,
+                },
+            );
+        }
         *self.countries.lock().unwrap_or_else(PoisonError::into_inner) = Some((branch, BranchCountries { table: table.clone(), game_start }));
         table
     }
@@ -469,6 +498,9 @@ fn open_native_with(
 pub fn map_levels(native: &crate::native::Native, recording: &Recording) -> app_state::speeds::MapLevels {
     use app_state::speeds::{GAME_SPEEDS, MapLevels};
     let Some(branch) = app_state::session::default_branch(&recording.branches) else { return MapLevels::Missing(NO_HISTORY.to_owned()) };
+    if let Some(cached) = native.cached_branch_header(branch.id) {
+        return cached.map_levels.clone();
+    }
     MapLevels::from_define(native.facts(branch.id).and_then(|facts| facts.definitions.define_numbers(GAME_SPEEDS.0, GAME_SPEEDS.1)))
 }
 

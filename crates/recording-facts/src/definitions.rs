@@ -2343,11 +2343,7 @@ mod source {
 
         fn event_hidden(&self, token: &str) -> Result<bool, String> {
             self.withheld_key(super::EVENTS, token)?;
-            let hidden = self.decoded().event_hidden(&*self.content, token)?;
-            if !hidden {
-                self.found(super::EVENTS, self.decoded().event(&*self.content, token))?;
-            }
-            Ok(hidden)
+            self.decoded().event_hidden(&*self.content, token)
         }
 
         fn ace_event(&self, token: &str) -> Result<bool, String> {

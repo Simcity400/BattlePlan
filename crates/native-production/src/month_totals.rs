@@ -47,7 +47,7 @@ pub static MONTH_TOTALS: Descriptor = Descriptor {
 pub static DATASET: Dataset = Dataset {
     descriptor: &MONTH_TOTALS,
     inputs: INPUTS,
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours)),
+    stored: Stored::Nothing,
     seed: Seed::BranchStart,
     series: false,
     open: |instance, facts| Box::new(MonthTotals::new(Scope::of(instance), Start::new(&facts.definitions))),
@@ -387,6 +387,10 @@ impl Fold for MonthTotals {
 
     fn state(&self) -> std::sync::Arc<dataset::State> {
         std::sync::Arc::new(Fold::shown(self).clone())
+    }
+
+    fn advance_constant_hours(&mut self, hours: u32) {
+        self.counting.repeat_repairs(hours);
     }
 
     fn export(&self, out: &mut dyn FnMut(u128, &[u8])) -> bool {

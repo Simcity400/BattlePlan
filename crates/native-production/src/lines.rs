@@ -91,10 +91,10 @@ const INPUTS: [Input; 18] = [
 pub static DATASET: Dataset = Dataset {
     descriptor: &LINES,
     inputs: &INPUTS,
-    stored: Stored::Form(dataset::form::Form::new(dataset::form::Shape::Points, dataset::form::Carry::None, dataset::form::Served::Hours).display(&["factory", "category", "category-key"])),
-    seed: Seed::BranchStart,
+    stored: Stored::Nothing,
+    seed: Seed::RunCarried,
     series: false,
-    open: |_, facts| fold::lent(ProductionLines::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted)), facts, DATASET.inputs),
+    open: |instance, facts| fold::lent(ProductionLines::new(Arc::clone(&facts.names), Arc::clone(&facts.definitions), Arc::clone(&facts.scripted), instance.rows().map(str::to_owned)), facts, DATASET.inputs),
 };
 
 pub const MISSED_AT_LOAD: &str = "Units delivered in hours the recording missed at a load are not counted";
@@ -277,10 +277,11 @@ pub struct ProductionLines {
     line_rows: HashMap<u64, LineRow>,
     emitted: HashMap<u64, (u32, RowKey)>,
     unplaced: BTreeSet<u64>,
+    only_prefix: Option<String>,
 }
 
 impl ProductionLines {
-    fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>) -> Self {
+    fn new(names: Arc<Names>, definitions: Arc<Definitions>, scripted: Arc<Scripted>, only_prefix: Option<String>) -> Self {
         Self {
             start: Start::new(&definitions),
             scripted,
@@ -306,6 +307,7 @@ impl ProductionLines {
             line_rows: HashMap::new(),
             emitted: HashMap::new(),
             unplaced: BTreeSet::new(),
+            only_prefix,
         }
     }
 
@@ -513,16 +515,22 @@ impl ProductionLines {
             let row = self.read_line_row(&lines, slot_row);
             self.line_rows.insert(handle, row);
         }
-        let ended: Vec<u64> = self.banked.iter().map(|(&handle, _)| handle).filter(|handle| !self.line_rows.contains_key(handle)).collect();
-        for handle in ended {
-            self.banked.remove(&handle);
-        }
         let mut by_key: BTreeMap<(u32, u64), (RowKey, Vec<Cell>, NameKey)> = BTreeMap::new();
         self.unplaced.clear();
         self.emitted.clear();
         let lost = self.missed.then(|| self.uncounted.reason().unwrap_or_else(|| MISSED_AT_LOAD.to_owned()));
         let entries: Vec<(u64, LineRow)> = self.line_rows.iter().map(|(&h, &r)| (h, r)).collect();
         for (handle, row) in entries {
+            if let Some(ref prefix) = self.only_prefix {
+                match self.designs.slot(at, row.country).ok().and_then(|s| holders.country(s)) {
+                    Some(country) if !country.key.as_str().starts_with(prefix.as_str()) => continue,
+                    None => {
+                        self.unplaced.insert(handle);
+                        continue;
+                    }
+                    Some(_) => {}
+                }
+            }
             let summary_now = by_line.get(&handle).copied();
             match self.build_line(at, handle, row, output_refusal.as_deref(), summary_now, lost.as_deref()) {
                 Some((country_slot, row_key, cells, name_key)) => {
@@ -864,5 +872,17 @@ impl Fold for ProductionLines {
 
     fn keys_mut(&mut self) -> Option<&mut Keyed> {
         Some(&mut self.keyed)
+    }
+
+    fn next_wake(&self) -> Option<i32> {
+        None
+    }
+
+    fn direct_snapshot(&self) -> bool {
+        true
+    }
+
+    fn pure_snapshot(&self) -> bool {
+        true
     }
 }
