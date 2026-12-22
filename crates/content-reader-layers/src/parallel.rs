@@ -9,15 +9,6 @@ pub fn map<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<
     map_entering(items, || caller.clone().enter(), work)
 }
 
-pub(crate) fn map_with_limit<T: Sync, R: Send>(
-    items: &[T],
-    max_workers: usize,
-    work: impl Fn(&T) -> R + Sync,
-) -> Vec<R> {
-    let caller = job_priority::Caller::current();
-    map_entering_with_limit(items, max_workers, || caller.clone().enter(), work)
-}
-
 pub fn map_entering<T: Sync, R: Send>(
     items: &[T],
     enter: impl Fn() + Sync,

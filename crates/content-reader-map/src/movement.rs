@@ -1,7 +1,7 @@
 
 pub mod adjacency;
 pub(crate) mod bitmap;
-mod geometry;
+pub(crate) mod geometry;
 pub(crate) mod records;
 pub mod terrain;
 
@@ -12,30 +12,22 @@ use std::{
 
 use self::{
     bitmap::NativeBitmap,
-    geometry::{Crossing, Raster},
+    geometry::Crossing,
     records::{Kind, Provinces},
     terrain::TerrainDatabase,
 };
 use content_reader_layers::ResolvedLayers;
 use content_reader_define_values::Defines;
 use content_reader_parser::fields::invalid;
+use crate::raster::{ProvinceRuns, Stretches};
 
 pub fn raster_neighbours(
     width: usize,
     height: usize,
     top_down: &[u32],
 ) -> io::Result<Vec<Vec<u32>>> {
-    if width == 0 || width.checked_mul(height) != Some(top_down.len()) {
-        return Err(invalid("the province raster does not match its dimensions"));
-    }
-    let bottom_up: Vec<u32> = top_down
-        .chunks_exact(width)
-        .rev()
-        .flatten()
-        .copied()
-        .collect();
-    let count = bottom_up.iter().max().map_or(1, |&id| id as usize + 1);
-    adjacency::raster(width, height, &bottom_up, count)
+    let runs = ProvinceRuns::of(width, height, top_down)?;
+    Ok(runs.neighbours(runs.largest() as usize + 1))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -201,82 +193,62 @@ impl MovementMap {
     fn derive(
         provinces: &Provinces,
         database: &TerrainDatabase<'_>,
-        terrain_bitmap: &NativeBitmap,
-        rivers: &Rivers,
+        terrain_bitmap: &NativeBitmap<'_>,
+        rivers: &Rivers<'_>,
         authored: &[u8],
     ) -> io::Result<Self> {
-        let (width, height) = (provinces.width, provinces.height);
-        let mut lists = adjacency::raster(width, height, &provinces.ids, provinces.count)?;
+        let raster = &provinces.raster;
+        let (width, height) = (raster.runs.width, raster.runs.height);
+        let mut lists = raster.neighbours().to_vec();
         let terrain = province_terrain(provinces, &lists, database);
         let mut kinds = HashMap::new();
         adjacency::append_authored(&mut lists, &mut kinds, authored)?;
-        let raster = Raster {
-            width,
-            height,
-            ids: &provinces.ids,
-        };
-        let anchors = geometry::anchors(&raster, provinces.count);
-        let land = |id: u32| provinces.kind(id) == Kind::Land;
-        let crossings = geometry::crossings(&raster, &lists, &anchors, land)?;
-        type PairInputs = (Result<i64, String>, Result<u8, String>);
-        let mut unique_pairs: Vec<(u32, u32)> = Vec::new();
-        for (source, targets) in lists.iter().enumerate() {
-            for &target in targets {
-                unique_pairs.push((target.min(source as u32), target.max(source as u32)));
-            }
-        }
-        unique_pairs.sort_unstable();
-        unique_pairs.dedup();
-        let eval_pair = |pair: (u32, u32)| -> ((u32, u32), PairInputs) {
-            let authored_kind = kinds.get(&pair).map_or(0, |&(kind, _)| kind);
-            let points = geometry::route_points(
-                anchors[pair.0 as usize],
-                anchors[pair.1 as usize],
-                crossings[&pair].point,
-                width,
-                height,
-            )
-            .map_err(|error| error.to_string());
-            let kind = if authored_kind == 0 && land(pair.0) && land(pair.1) {
-                points.as_ref().map_err(Clone::clone).and_then(|points| {
-                    rivers.first_crossing(points).map(|kind| kind.unwrap_or(0))
-                })
+        let anchors = raster.anchors();
+        let pixels = raster.runs.pixels();
+        let costs = database.costs();
+        let mut pairs: Vec<Pair> = lists
+            .iter()
+            .enumerate()
+            .flat_map(|(source, targets)| targets.iter().map(move |&target| (source as u32, target)))
+            .filter(|(source, target)| source <= target)
+            .map(Pair::of)
+            .collect();
+        pairs.sort_unstable_by_key(|pair| pair.provinces);
+        pairs.dedup_by_key(|pair| pair.provinces);
+        let mut points = Vec::new();
+        let mut stretches = Stretches::default();
+        for pair in &mut pairs {
+            let (source, target) = pair.provinces;
+            let (a, b) = (anchors[source as usize], anchors[target as usize]);
+            let border = if source == target {
+                self_border(&pixels, width, source, &mut stretches)
+            } else {
+                raster.crossing(source, target)
+            };
+            let (land_a, land_b) = (provinces.kind(source) == Kind::Land, provinces.kind(target) == Kind::Land);
+            pair.crossing = Crossing {
+                point: border.unwrap_or_else(|| geometry::midpoint(a, b, width as i32)),
+                no_midpoint: land_a != land_b || (land_a && joined(&pixels, width, a, b, pair.provinces)),
+            };
+            let authored_kind = kinds.get(&pair.provinces).map_or(0, |&(kind, _)| kind);
+            let routed = geometry::route_points(a, b, pair.crossing.point, width, height, &mut points)
+                .map_err(|error| error.to_string());
+            pair.kind = if authored_kind == 0 && land_a && land_b {
+                routed.clone().and_then(|()| rivers.first_crossing(&points).map(|kind| kind.unwrap_or(0)))
             } else {
                 Ok(authored_kind)
             };
-            let distance = points
-                .and_then(|points| native_distance(&points, width, terrain_bitmap, database))
-                .and_then(|distance| kind.as_ref().map(|_| distance).map_err(Clone::clone));
-            (pair, (distance, kind))
-        };
-        let pairs: HashMap<(u32, u32), PairInputs> = if unique_pairs.len() >= 128 {
-            let threads = std::thread::available_parallelism()
-                .map_or(1, usize::from)
-                .min(12)
-                .min(unique_pairs.len());
-            let chunk_size = unique_pairs.len().div_ceil(threads);
-            let eval = &eval_pair;
-            let entries: Vec<((u32, u32), PairInputs)> = std::thread::scope(|scope| {
-                let mut handles = Vec::new();
-                for chunk in unique_pairs.chunks(chunk_size) {
-                    handles.push(scope.spawn(move || chunk.iter().copied().map(eval).collect::<Vec<_>>()));
-                }
-                handles
-                    .into_iter()
-                    .flat_map(|handle| handle.join().expect("movement pair worker panicked"))
-                    .collect()
-            });
-            entries.into_iter().collect()
-        } else {
-            unique_pairs.into_iter().map(eval_pair).collect()
-        };
+            pair.distance = routed
+                .and_then(|()| native_distance(&points, width, terrain_bitmap, &costs))
+                .and_then(|distance| pair.kind.as_ref().map(|_| distance).map_err(Clone::clone));
+        }
         let unavailable = pairs
             .iter()
-            .filter_map(|(&pair, (distance, _))| Some((pair, distance.as_ref().err()?.clone())))
+            .filter_map(|pair| Some((pair.provinces, pair.distance.as_ref().err()?.clone())))
             .collect();
         let unavailable_kinds = pairs
             .iter()
-            .filter_map(|(&pair, (_, kind))| Some((pair, kind.as_ref().err()?.clone())))
+            .filter_map(|pair| Some((pair.provinces, pair.kind.as_ref().err()?.clone())))
             .collect();
         let edges = lists
             .iter()
@@ -286,14 +258,15 @@ impl MovementMap {
                     .iter()
                     .map(|&target| {
                         let pair = (target.min(source as u32), target.max(source as u32));
-                        let (distance, kind) = &pairs[&pair];
+                        let at = pairs.binary_search_by_key(&pair, |pair| pair.provinces).expect("every listed pair is derived");
+                        let found = &pairs[at];
                         Edge {
-                            distance: distance.as_ref().ok().copied(),
-                            kind: kind.as_ref().ok().copied(),
+                            distance: found.distance.as_ref().ok().copied(),
+                            kind: found.kind.as_ref().ok().copied(),
                             sea_through: kinds.get(&pair).and_then(|&(kind, through)| {
                                 (kind == crate::adjacencies::SEA_CROSSING).then_some(through)
                             }),
-                            crossing: crossings[&pair],
+                            crossing: found.crossing,
                         }
                     })
                     .collect()
@@ -423,6 +396,54 @@ pub struct NeighbourRecord {
 }
 
 
+struct Pair {
+    provinces: (u32, u32),
+    crossing: Crossing,
+    distance: Result<i64, String>,
+    kind: Result<u8, String>,
+}
+
+impl Pair {
+    fn of(provinces: (u32, u32)) -> Self {
+        Self { provinces, crossing: Crossing { point: [0, 0], no_midpoint: false }, distance: Ok(0), kind: Ok(0) }
+    }
+}
+
+fn at(pixels: &[u16], width: usize, [x, y]: [i32; 2]) -> u32 {
+    if x < 0 || y < 0 || x as usize >= width {
+        return 0;
+    }
+    pixels.get(y as usize * width + x as usize).map_or(0, |&id| u32::from(id))
+}
+
+fn joined(pixels: &[u16], width: usize, a: [i32; 2], b: [i32; 2], (source, target): (u32, u32)) -> bool {
+    let height = pixels.len() / width;
+    let side = width as i32;
+    let mut inside = true;
+    geometry::native_line(a, geometry::unwrap_towards(a, b, side), width + height, |[x, y]| {
+        let id = at(pixels, width, [x.wrapping_add(side) % side, y]);
+        inside = id == source || id == target;
+        inside
+    });
+    inside
+}
+
+fn self_border(pixels: &[u16], width: usize, id: u32, stretches: &mut Stretches) -> Option<[i32; 2]> {
+    let side = width as i32;
+    let border: Vec<[i32; 2]> = pixels
+        .iter()
+        .enumerate()
+        .filter(|&(_, &held)| u32::from(held) == id)
+        .map(|(index, _)| [(index % width) as i32, (index / width) as i32])
+        .filter(|&[x, y]| {
+            [[x, y - 1], [(x + side - 1) % side, y], [(x + 1) % side, y], [x, y + 1]]
+                .into_iter()
+                .any(|point| at(pixels, width, point) == id)
+        })
+        .collect();
+    (!border.is_empty()).then(|| stretches.middle(&border))
+}
+
 fn province_terrain(
     provinces: &Provinces,
     raster_lists: &[Vec<u32>],
@@ -431,9 +452,12 @@ fn province_terrain(
     let mut terrain: Vec<Option<ProvinceTerrain>> = provinces
         .rows
         .iter()
-        .map(|row| {
-            let row = row.as_ref()?;
-            let flags = match (row.kind, row.coastal) {
+        .enumerate()
+        .map(|(id, row)| {
+            if id == 0 {
+                return None;
+            }
+            let flags = match (provinces.kind(id as u32), row.coastal) {
                 (Kind::Land, _) => 1 | 4,
                 (Kind::Lake, coastal) => 2 | if coastal { 8 } else { 0 },
                 (Kind::Sea, coastal) => {
@@ -472,19 +496,11 @@ fn province_terrain(
     terrain
 }
 
-fn native_distance_scale(sum: i64) -> i64 {
-    if (sum as u64).wrapping_add(0x7fff_ffff_ffff_fffe) <= 0xffff_ffff_ffff_fffc {
-        sum.wrapping_mul(100_000) / 300_000
-    } else {
-        0xffff_ffff
-    }
-}
-
 fn native_distance(
     points: &[[i32; 2]],
     width: usize,
-    bitmap: &NativeBitmap,
-    database: &TerrainDatabase<'_>,
+    bitmap: &NativeBitmap<'_>,
+    costs: &[i64; 256],
 ) -> Result<i64, String> {
     let width = width as i32;
     let mut sum = 0_i64;
@@ -500,20 +516,20 @@ fn native_distance(
                 .byte(x as usize, y as usize)
                 .map_err(|error| error.to_string())?
         };
-        sum = sum.wrapping_add(database.cost(index));
+        sum = sum.wrapping_add(costs[usize::from(index)]);
     }
-    Ok(native_distance_scale(sum))
+    Ok(geometry::native_distance_scale(sum))
 }
 
-struct Rivers {
-    bitmap: NativeBitmap,
+struct Rivers<'a> {
+    bitmap: NativeBitmap<'a>,
     small_start: i32,
     small_stop: i32,
     large_stop: i32,
 }
 
-impl Rivers {
-    fn read(bytes: &[u8], defines: &Defines, provinces: &Provinces) -> io::Result<Self> {
+impl<'a> Rivers<'a> {
+    fn read(bytes: &'a [u8], defines: &Defines, provinces: &Provinces) -> io::Result<Self> {
         let bitmap = NativeBitmap::decode(bytes)?;
         if bitmap.bits != 8 {
             return Err(invalid(format!(
@@ -521,10 +537,11 @@ impl Rivers {
                 bitmap.bits
             )));
         }
-        if (bitmap.width, bitmap.height) != (provinces.width, provinces.height) {
+        let runs = &provinces.raster.runs;
+        if (bitmap.width, bitmap.height) != (runs.width, runs.height) {
             return Err(invalid(format!(
                 "the {}x{} river bitmap does not match the {}x{} province bitmap",
-                bitmap.width, bitmap.height, provinces.width, provinces.height
+                bitmap.width, bitmap.height, runs.width, runs.height
             )));
         }
         Ok(Self {

@@ -5,7 +5,9 @@ usage="usage: tools/ci-setup.sh start LINUX_SETUP_FLAG | finish
 Installs the Rust toolchain and tools/linux-setup.sh's packages on a hosted Linux runner in the
 background, so that a later step (restoring a cache) runs meanwhile.
 start: begins the installs, or does nothing when an earlier step began them.
-finish: waits for them, prints what they printed and fails if either failed."
+finish: waits for them, prints what they printed and fails if either failed.
+Between the two, run no Rust command and no pip: pip runs rustc --version, which starts a second
+install of a toolchain that is not there yet, and pip stops that process after half a second."
 
 folder="${RUNNER_TEMP:?tools/ci-setup.sh runs on a hosted runner}/ci-setup"
 

@@ -201,6 +201,19 @@ impl Workers {
         )
     }
 
+    pub fn map_mut<T: Send, R: Send>(&self, items: &mut [T], work: impl Fn(&mut T) -> R + Sync) -> Vec<R> {
+        let slots: Vec<Mutex<(&mut T, Option<R>)>> = items.iter_mut().map(|item| Mutex::new((item, None))).collect();
+        self.run(slots.len(), &|at| {
+            let mut slot = slots[at].lock().unwrap_or_else(|e| e.into_inner());
+            let (item, made) = &mut *slot;
+            *made = Some(work(item));
+        });
+        slots
+            .into_iter()
+            .map(|slot| slot.into_inner().unwrap_or_else(|e| e.into_inner()).1.expect("the run finished every item"))
+            .collect()
+    }
+
     pub fn run(&self, count: usize, task: &(dyn Fn(usize) + Sync)) {
         self.run_beside(count, task, None);
     }

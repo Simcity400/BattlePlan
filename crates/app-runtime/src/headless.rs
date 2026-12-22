@@ -355,6 +355,19 @@ pub fn run(mut shell: Shell, run: &Run<'_>, instance: &wgpu::Instance) -> Result
                     driver.turn(&mut shell, 1.0 / 60.0, &mut app, &mut events)?;
                 }
             }
+            Some(Step::RestUntil { label, seconds }) => {
+                let began = std::time::Instant::now();
+                let mut last = began;
+                while shell.find(&label).is_none() {
+                    if (last - began).as_secs_f64() > seconds {
+                        return Err(format!("“{label}” did not appear within {seconds} seconds of rest."));
+                    }
+                    std::thread::sleep(WAIT_FRAME);
+                    let now = std::time::Instant::now();
+                    driver.turn(&mut shell, (now - last).as_secs_f64(), &mut app, &mut events)?;
+                    last = now;
+                }
+            }
             Some(Step::Resize(size)) => driver.resize(&shell, size),
             Some(Step::Frames { count, dt }) => {
                 for _ in 0..count {

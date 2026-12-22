@@ -24,7 +24,7 @@ pub(super) fn prepare(
             }
             (SharedKnown::of(&folders.shared, read), None)
         }
-        Err(error) => (SharedKnown { recordings: Some(folders.shared.default_recordings.clone()), ..SharedKnown::default() }, Some(format!("Folders Unreadable: BattlePlan uses the default folders until the shared folder settings can be read. {error}"))),
+        Err(error) => (SharedKnown::unread(&folders.shared), Some(format!("Folders Unreadable: BattlePlan uses the default folders until the shared folder settings can be read. {error}"))),
     };
     let shared_folders = shared_known.folders();
     match &mut settings_restored {
@@ -98,6 +98,9 @@ pub(super) fn prepare(
     let text = shared_text.unwrap_or_else(|| Arc::new(dashboard_base::stamps::span("fonts: text system", text_system)));
     if look.families.iter().any(Option::is_some) {
         text.choose(look.families.clone());
+        if !scene_text::Catalogue::bundles(&look.families) {
+            dashboard_base::stamps::span("fonts: installed", scene_text::Catalogue::system);
+        }
     }
     let _ = dashboard_base::stamps::span("fonts: tabular primary", scene_text::tabular_primary_font);
     let wake_pool = Arc::clone(&wake);
@@ -473,6 +476,8 @@ pub(super) fn assemble(
         diagnostics_shown: false,
         diagnostics_visit: 0,
         keybinds: None,
+        keybinds_asked: None,
+        campaign_releases: Arc::default(),
         game_buttons: crate::input::CampaignRead::default(),
         campaign_keybinds: crate::input::CampaignRead::default(),
         keys_cached: None,

@@ -255,6 +255,14 @@ struct ComposeBatch<S: Stage> {
     cancel: Arc<AtomicBool>,
 }
 
+fn step_workers() -> &'static viewer_runtime::parallel::Workers {
+    static WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
+    WORKERS.get_or_init(|| {
+        let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 12);
+        viewer_runtime::builder_pool::Pool::new(threads).map(|pool| viewer_runtime::parallel::Workers::new(Arc::new(pool))).unwrap_or_default()
+    })
+}
+
 trait Drain: Send + Sync {
     fn drain(&self);
 }
@@ -1636,8 +1644,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                     let views_store = &mut self.views;
                     let post_mirrors = &mirrors_arc;
                     let mut run_roots = || -> Vec<RootOut<P>> {
-                        viewer_runtime::parallel::map_slice_mut(&mut jobs, 1, |_, slice| {
-                            let (at, mut layer, settling, bound, skip_apply, mut offered) = slice[0].take().expect("job");
+                        step_workers().map_mut(&mut jobs, |job| {
+                            let (at, mut layer, settling, bound, skip_apply, mut offered) = job.take().expect("job");
                             let empty_upstream: &[Box<dyn Draw<P>>] = &[];
                             let upstream = Upstream::new(&empty_upstream);
                             let timed = layer.timed();
@@ -1701,7 +1709,7 @@ impl<P: PlaybackProducts> MapSide<P> {
                         })
                     };
                     let results = if let Some((hour, branch, epoch)) = post_args {
-                        let (_, res) = viewer_runtime::parallel::join(
+                        let (_, res) = step_workers().join(
                             || {
                                 let _views = replay_frame::cpu::scope("side.views", Some("other"));
                                 views_store.post(post_mirrors, hour, branch, epoch, sought_now);
@@ -1798,8 +1806,8 @@ impl<P: PlaybackProducts> MapSide<P> {
                             let applied_ref = &applied;
                             let applied_now_val = self.applied;
                             let vision_joined = joins[vision_at];
-                            let results: Vec<RootOut<P>> = viewer_runtime::parallel::map_slice_mut(&mut jobs, 1, |_, slice| {
-                                let (at, mut layer, settling, bound, skip_apply, mut offered) = slice[0].take().expect("job");
+                            let results: Vec<RootOut<P>> = step_workers().map_mut(&mut jobs, |job| {
+                                let (at, mut layer, settling, bound, skip_apply, mut offered) = job.take().expect("job");
                                 let empty_upstream: &[Box<dyn Draw<P>>] = &[];
                                 let upstream = Upstream::with_vision(&empty_upstream, vision_ref);
                                 let timed = layer.timed();

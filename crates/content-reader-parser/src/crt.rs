@@ -137,7 +137,38 @@ fn starts_with_word(text: &[u8], word: &[u8]) -> bool {
     text.len() >= word.len() && text[..word.len()].eq_ignore_ascii_case(word)
 }
 
+pub fn plain_f32(text: &[u8]) -> Option<(f32, usize)> {
+    const TENS: [f32; 11] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10];
+    let negative = text.first() == Some(&b'-');
+    let start = usize::from(negative);
+    let (mut value, mut point, mut at) = (0_u32, None, start);
+    while let Some(&byte) = text.get(at) {
+        match byte {
+            b'0'..=b'9' => {
+                value = value * 10 + u32::from(byte - b'0');
+                if value >= 1 << 24 {
+                    return None;
+                }
+            }
+            b'.' if point.is_none() => point = Some(at),
+            _ => break,
+        }
+        at += 1;
+    }
+    let decimals = point.map_or(0, |point| at - point - 1);
+    if at - start == usize::from(point.is_some()) {
+        return None;
+    }
+    let value = value as f32 / *TENS.get(decimals)?;
+    Some((if negative { -value } else { value }, at))
+}
+
 pub fn scan_f32(text: &[u8]) -> Option<f32> {
+    if let Some((value, end)) = plain_f32(text)
+        && !matches!(text.get(end), Some(b'e' | b'E' | b'x' | b'X'))
+    {
+        return Some(value);
+    }
     let (negative, rest) = sign(trim(crate::parser::c_string(text)));
     let signed = |value: f32| if negative { -value } else { value };
     match rest.first() {

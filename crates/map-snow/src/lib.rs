@@ -369,59 +369,73 @@ impl SnowCells {
         let mut entries: Vec<(u32, u8, u8)> = Vec::new();
         let mut perm = Vec::with_capacity(count);
         offsets.push(0);
-        for cell_z in 0..height {
-            for cell_x in 0..width {
-                let start = entries.len();
-                let mut perm_pixels = 0u8;
-                for step_z in 0..SNOW_MUD_BLOCK {
-                    let world_z = cell_z * SNOW_MUD_BLOCK + step_z;
-                    for step_x in 0..SNOW_MUD_BLOCK {
-                        let column = cell_x * SNOW_MUD_BLOCK + step_x;
-                        let row = image.height - 1 - world_z;
-                        let at = row as usize * image.width as usize + column as usize;
-                        let province = image.ids[at];
-                        let snow = u8::from(!perm_snow[at]);
-                        perm_pixels += u8::from(perm_snow[at]);
-                        match entries[start..]
-                            .iter_mut()
-                            .find(|(id, _, _)| *id == province)
-                        {
-                            Some(entry) => {
-                                entry.1 += snow;
-                                entry.2 += 1;
+        const SIDE: usize = SNOW_MUD_BLOCK as usize;
+        let across = image.width as usize;
+        for cell_z in 0..height as usize {
+            let lowest = image.height as usize - 1 - cell_z * SIDE;
+            let ids: [&[u32]; SIDE] = std::array::from_fn(|step| &image.ids[(lowest - step) * across..][..across]);
+            let snows: [&[bool]; SIDE] = std::array::from_fn(|step| &perm_snow[(lowest - step) * across..][..across]);
+            for column in (0..width as usize * SIDE).step_by(SIDE) {
+                let columns = column..column + SIDE;
+                let (first, bare) = (ids[0][column], [false; SIDE]);
+                if ids.iter().all(|row| row[columns.clone()] == [first; SIDE])
+                    && snows.iter().all(|row| row[columns.clone()] == bare)
+                {
+                    let pixels = (SIDE * SIDE) as u8;
+                    entries.push((first, pixels, pixels));
+                    perm.push(0);
+                } else {
+                    let start = entries.len();
+                    let mut perm_pixels = 0u8;
+                    for (ids, snows) in ids.iter().zip(&snows) {
+                        for (&province, &permanent) in ids[columns.clone()].iter().zip(&snows[columns.clone()]) {
+                            perm_pixels += u8::from(permanent);
+                            let snow = u8::from(!permanent);
+                            match entries[start..].iter_mut().find(|(id, _, _)| *id == province) {
+                                Some(entry) => {
+                                    entry.1 += snow;
+                                    entry.2 += 1;
+                                }
+                                None => entries.push((province, snow, 1)),
                             }
-                            None => entries.push((province, snow, 1)),
                         }
                     }
+                    perm.push(perm_pixels);
                 }
-                perm.push(perm_pixels);
                 offsets.push(u32::try_from(entries.len()).map_err(|_| invalid("snow entries overflow"))?);
             }
         }
         entries.shrink_to_fit();
-        let mut by_province: std::collections::BTreeMap<u32, Vec<u32>> = Default::default();
-        for cell in 0..count {
-            let start = offsets[cell] as usize;
-            let end = offsets[cell + 1] as usize;
-            for &(province, _, _) in &entries[start..end] {
-                by_province.entry(province).or_default().push(cell as u32);
+        let largest = largest_province(map);
+        let mut ends = vec![0u32; largest as usize + 1];
+        for &(province, _, _) in &entries {
+            ends[province as usize] += 1;
+        }
+        let mut province_keys = Vec::new();
+        let mut province_ends = Vec::new();
+        let mut total = 0u32;
+        for (province, end) in (0..).zip(&mut ends) {
+            let cells = std::mem::replace(end, total);
+            if cells != 0 {
+                total += cells;
+                province_keys.push(province);
+                province_ends.push(total);
             }
         }
-        let mut province_keys = Vec::with_capacity(by_province.len());
-        let mut province_ends = Vec::with_capacity(by_province.len());
-        let total_cells: usize = by_province.values().map(Vec::len).sum();
-        let mut province_cells = Vec::with_capacity(total_cells);
-        for (province, cells) in by_province {
-            province_keys.push(province);
-            province_cells.extend(cells);
-            province_ends.push(u32::try_from(province_cells.len()).map_err(|_| invalid("snow cells overflow"))?);
+        let mut province_cells = vec![0u32; entries.len()];
+        for (cell, span) in (0..).zip(offsets.windows(2)) {
+            for &(province, _, _) in &entries[span[0] as usize..span[1] as usize] {
+                let at = &mut ends[province as usize];
+                province_cells[*at as usize] = cell;
+                *at += 1;
+            }
         }
         Ok(Self(map_display_data::retained::Retained::new(
             SnowComposition {
                 province_keys,
                 province_ends,
                 province_cells,
-                largest: largest_province(map),
+                largest,
                 width,
                 height,
                 offsets,
@@ -528,14 +542,8 @@ pub fn permanent_mask(
     definitions: &content_reader_key_names::terrain::TerrainDefinitions,
     terrain: &content_reader_image::IndexedImage,
 ) -> Vec<bool> {
-    terrain
-        .indices
-        .iter()
-        .map(|index| {
-            definitions
-                .palette
-                .get(index)
-                .is_some_and(|kind| kind.perm_snow)
-        })
-        .collect()
+    let permanent: [bool; 256] = std::array::from_fn(|index| {
+        definitions.palette.get(&(index as u8)).is_some_and(|kind| kind.perm_snow)
+    });
+    terrain.indices.iter().map(|&index| permanent[usize::from(index)]).collect()
 }

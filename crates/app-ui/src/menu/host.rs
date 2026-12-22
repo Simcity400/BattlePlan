@@ -209,7 +209,7 @@ fn beside_corner(clip: egui::Rect, cover: egui::Rect, radius: f32) -> bool {
     })
 }
 
-pub fn cover(ctx: &egui::Context, kit: &Kit, shown: &[Sheet]) {
+pub fn cover(ctx: &egui::Context, kit: &Kit, shown: &[Sheet], page_beneath: bool) {
     if shown.is_empty() {
         return;
     }
@@ -223,11 +223,11 @@ pub fn cover(ctx: &egui::Context, kit: &Kit, shown: &[Sheet]) {
             }
             let keep = 1.0 - scrim * sheet.opacity;
             let over = super::egui_rect(sheet.rect());
-            let dim = sheet.scrim.is_some();
             let radius = sheet.radius.map_or(0.0, |role| kit.tokens.radius.get(role));
             let above: Vec<egui::LayerId> = shown[at..].iter().map(|later| later.layer).collect();
             for layer in layers.iter().filter(|layer| layer.order <= sheet.layer.order && !above.contains(layer)) {
                 let Some(list) = graphics.get_mut(*layer) else { continue };
+                let dim = sheet.scrim.is_some() && !(page_beneath && layer.order == egui::Order::Background);
                 let clips: Vec<egui::Rect> = list.all_entries().map(|clipped| if beside_corner(clipped.clip_rect, over, radius) { clipped.clip_rect } else { uncovered(clipped.clip_rect, clipped.shape.visual_bounding_rect(), over) }).collect();
                 for (index, clip) in clips.into_iter().enumerate() {
                     list.mutate_shape(egui::layers::ShapeIdx(index), |clipped| {
