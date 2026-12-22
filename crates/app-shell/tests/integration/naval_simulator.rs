@@ -563,6 +563,8 @@ fn every_ship_and_plane_in_the_battle_window_faces_the_enemy_until_it_leaves() {
     use viewer_game_windows::facts::{Art, Asked, Facts, View, Window};
     use viewer_window_host::naval_battle::{Column, Figures, Planes, Ships, Shown, Side};
 
+    const FRAME: usize = 20;
+
     let folder = std::env::temp_dir().join(format!("battleplan-sim-facing-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let game = navy::world(&folder, "sim-facing", Vec::new()).game;
@@ -593,13 +595,13 @@ fn every_ship_and_plane_in_the_battle_window_faces_the_enemy_until_it_leaves() {
     let (view, cancel) = (View { scale: 1.0, ..View::default() }, std::sync::atomic::AtomicBool::new(false));
     let window = viewer_game_windows::naval_battle::NAVAL_BATTLE.compose(&Default::default(), &art, &facts, &view, &cancel).unwrap_or_else(|why| panic!("the window is laid out: {why}"));
     let middle = window.logical_size[0] as f32 / 2.0;
-    let halves: Vec<_> = window.batch.quads.iter().map(|quad| (quad.rect[0] < middle, quad.uv[0], quad.uv[2])).filter(|(_, from, to)| *from == 0.5 || *to == 0.5).collect();
+    let drawn: Vec<(f32, f32, f32)> = window.batch.quads.iter().filter_map(|quad| quad.exact.as_ref()).filter_map(|exact| Some((exact.corners[0][0], exact.native.as_ref()?))).filter(|(_, picture)| picture.path.ends_with("icon")).map(|(x, picture)| (x, picture.constants[FRAME], picture.constants[FRAME + 2])).collect();
     let rightward = |left: bool| {
-        let held: Vec<bool> = halves.iter().filter(|(on, ..)| *on == left).map(|(_, from, _)| *from == 0.5).collect();
+        let held: Vec<bool> = drawn.iter().filter(|(x, from, next)| (*x < middle) == left && (next - from - 0.5).abs() < 0.01).map(|(_, from, _)| *from > 0.25).collect();
         (held.iter().filter(|right| **right).count(), held.len())
     };
-    assert_eq!(rightward(true), (4, 5), "on the left all but the one leaving face right: {halves:?}");
-    assert_eq!(rightward(false), (1, 5), "on the right only the one leaving faces right: {halves:?}");
+    assert_eq!(rightward(true), (4, 5), "on the left all but the one leaving face right: {middle} {drawn:?}");
+    assert_eq!(rightward(false), (1, 5), "on the right only the one leaving faces right: {drawn:?}");
     let _ = std::fs::remove_dir_all(&folder);
 }
 
