@@ -563,7 +563,14 @@ impl Viewer {
                 self.scene_part_refusals.push(format!("Map {} not drawn: {error}", part.name()));
             }
             Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Disconnected) => self.scene_parts = None,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.scene_parts = None;
+                let unmade: Vec<_> = scene.pending_parts().collect();
+                for part in unmade {
+                    scene.refuse(part);
+                    self.scene_part_refusals.push(format!("Map {} not drawn: the work on it ended early", part.name()));
+                }
+            }
         }
     }
 

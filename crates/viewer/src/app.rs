@@ -881,7 +881,7 @@ pub(crate) fn load_scene_in_order(
 fn arrived(trains: &viewer_world::scene::ComingTrains) -> std::io::Result<Option<viewer_world::scene::MadeTrains>> {
     use std::sync::mpsc::RecvTimeoutError;
     loop {
-        match trains.recv_timeout(std::time::Duration::from_millis(20)) {
+        match trains.made.recv_timeout(std::time::Duration::from_millis(20)) {
             Ok(made) => return Ok(Some(made)),
             Err(RecvTimeoutError::Disconnected) => return Ok(None),
             Err(RecvTimeoutError::Timeout) => content_reader_layers::stop::check()?,
@@ -8548,6 +8548,7 @@ impl Viewer {
         let dropper = self.dropper.take();
         let worker_pool = self.worker_pool.take();
         let shared_pool = self.shared_pool.take();
+        let late_work = document.as_ref().map(|document| document.content.late_work());
         Box::new(move || {
             drop(scene_build);
             trees_work.shutdown();
@@ -8569,6 +8570,9 @@ impl Viewer {
             ));
             if let Some(parts) = scene_parts {
                 parts.shutdown();
+            }
+            if let Some(late_work) = late_work {
+                late_work.finish_if_stopped();
             }
             if let Some(loading) = loading {
                 loading.shutdown();

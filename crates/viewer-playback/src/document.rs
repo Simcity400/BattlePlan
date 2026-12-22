@@ -202,15 +202,15 @@ fn deferred_load<T: 'static>(tables: Option<engine_executable::executable_tables
 }
 
 fn eager_deferred_load<T: Send + Sync + 'static>(
-    eager: bool,
+    (eager, late): (bool, &viewer_world::late_work::LateWorkOwner),
     tables: Option<engine_executable::executable_tables::Tables>,
     stage: &'static str,
     load: impl FnOnce() -> T + Send + 'static,
 ) -> viewer_runtime::deferred::Deferred<T> {
     if eager {
-        let stop = content_reader_layers::stop::current();
+        let late = late.work();
         viewer_runtime::deferred::Deferred::spawn(stage, content_reader_layers::content::carry_generation(move || {
-            let _entered = stop.as_ref().map(content_reader_layers::stop::Stop::enter);
+            let _entered = late.enter();
             engine_executable::executable_tables::scope(tables, || {
                 let _stage = viewer_runtime::load_record::stage(stage);
                 load()
@@ -304,7 +304,7 @@ pub struct Content {
     prebuilt_scene: std::sync::Mutex<
         Option<std::sync::mpsc::Receiver<io::Result<viewer_world::scene::PrebuiltScene>>>,
     >,
-    scene_prebuild: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
+    late: viewer_world::late_work::LateWorkOwner,
     scene: SceneContent,
     pub counters: Arc<CounterContent>,
     pub combat: Arc<combat::Content>,
@@ -1627,6 +1627,10 @@ impl Content {
         Some(Arc::clone(&self.audio_content))
     }
 
+    pub fn late_work(&self) -> viewer_world::late_work::LateWork {
+        self.late.work()
+    }
+
     pub fn release_loading(&self) {
         self.loading.finish();
         self.scene_textures.release_loading_caches();
@@ -1652,19 +1656,21 @@ impl Content {
         }
         self.behind_the_picture(|held| {
             let Some(content) = held.upgrade() else { return };
-            let prebuild = lock(&content.scene_prebuild).take();
+            let (late, audio) = (content.late.work(), content.audio.clone());
             drop(content);
-            if let Some(prebuild) = prebuild {
-                let _ = prebuild.join();
-            }
+            let sounds = (!audio.is_ready()).then(|| {
+                std::thread::Builder::new().name("map audio".into()).spawn(move || {
+                    let _ = audio.get();
+                })
+            });
+            late.finish();
             let Some(content) = held.upgrade() else { return };
             content.release_loading();
             content.border_meshes.release_vertices();
             content.river_mesh.release();
-            let audio = content.audio.clone();
             drop(content);
-            if !audio.is_ready() {
-                let _ = audio.get();
+            if let Some(Ok(sounds)) = sounds {
+                let _ = sounds.join();
                 if let Some(content) = held.upgrade() {
                     content.release_loading();
                 }
@@ -2227,11 +2233,12 @@ impl Document {
             let eager_trains = trains_first && prebuild_gpu.as_ref().is_some_and(|p| p.graphics.supply_trains());
             let eager_rails = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.rails());
             let eager_weather = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.weather);
+            let late = viewer_world::late_work::LateWorkOwner::default();
             let trains = {
                 let d_layers = content.layers.clone();
                 let d_defines = Arc::clone(&defines);
                 let d_art = Arc::clone(&art_defines);
-                eager_deferred_load(eager_trains, tables, "deferred.trains", move || {
+                eager_deferred_load((eager_trains, &late), tables, "deferred.trains", move || {
                     d_layers.artwork("supply trains", |stack| {
                         let defs = if stack.shows_visual_mods() { &d_art } else { &d_defines };
                         let mut warnings = Vec::new();
@@ -2243,7 +2250,7 @@ impl Document {
             let rail_assets = {
                 let d_layers = content.layers.clone();
                 let map_size = [map.width, map.height];
-                eager_deferred_load(eager_rails, tables, "deferred.rail_assets", move || {
+                eager_deferred_load((eager_rails, &late), tables, "deferred.rail_assets", move || {
                     d_layers.artwork("railways", |stack| RailAssets::load(stack, map_size, decode))
                 })
             };
@@ -2253,7 +2260,7 @@ impl Document {
                 let d_art = Arc::clone(&art_defines);
                 let d_map = Arc::clone(&map);
                 let d_regions = Arc::clone(&regions);
-                eager_deferred_load(eager_weather, tables, "deferred.weather", move || {
+                eager_deferred_load((eager_weather, &late), tables, "deferred.weather", move || {
                     let region_provinces =
                         viewer_weather_effects::weather_effects::RegionProvinces::new(
                             &d_regions,
@@ -2904,7 +2911,7 @@ impl Document {
             });
             content_reader_layers::stop::check()?;
             let products_stage = viewer_runtime::load_record::stage("products");
-            let mut scene_prebuild = None;
+            let mut prebuilt_scene = None;
             let h_scene_textures = {
                 let h_bitmaps = h_bitmaps.clone();
                 let default_map = &default_map;
@@ -2971,9 +2978,11 @@ impl Document {
                     trains_first,
                 };
                 let (hand_over, prebuilt) = std::sync::mpsc::sync_channel(1);
-                if let Ok(handle) = std::thread::Builder::new()
+                let work = late.work();
+                if let Ok(thread) = std::thread::Builder::new()
                     .name("map scene prebuild".into())
-                    .spawn(move || {
+                    .spawn(content_reader_layers::content::carry_generation(move || {
+                        let _entered = work.enter();
                         engine_executable::executable_tables::scope(tables, || {
                             viewer_world::scene::PrebuiltScene::build(
                                 prebuild.device,
@@ -2985,14 +2994,16 @@ impl Document {
                                 &pre_regions,
                                 &field,
                                 &pre_political,
+                                &work,
                                 |scene| {
                                     let _ = hand_over.send(scene);
                                 },
                             );
                         })
-                    })
+                    }))
                 {
-                    scene_prebuild = Some((prebuilt, handle));
+                    late.work().run_by(thread);
+                    prebuilt_scene = Some(prebuilt);
                 }
             }
             dag.run()?;
@@ -3797,7 +3808,6 @@ impl Document {
                 });
                 std::fs::write(path, serde_json::to_vec(&counts).map_err(io::Error::other)?)?;
             }
-            let (prebuilt_scene, scene_prebuild) = scene_prebuild.unzip();
             let content = Content {
                 scene: SceneContent {
                     tables,
@@ -3823,7 +3833,7 @@ impl Document {
                 loading,
                 first_frame_reported: std::sync::atomic::AtomicBool::new(false),
                 prebuilt_scene: std::sync::Mutex::new(prebuilt_scene),
-                scene_prebuild: std::sync::Mutex::new(scene_prebuild),
+                late,
                 resource_icons,
                 adjacency_icons,
                 trade_routes,

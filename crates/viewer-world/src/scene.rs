@@ -551,7 +551,18 @@ impl SceneTextures {
 }
 
 #[derive(Clone)]
-pub struct TextureCache(Arc<std::sync::Mutex<Uploads>>);
+pub struct TextureCache(Arc<Cached>);
+
+struct Cached {
+    uploads: std::sync::Mutex<Uploads>,
+    terrain: std::sync::Mutex<()>,
+}
+
+impl Cached {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Uploads> {
+        self.uploads.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 struct DeviceUpload {
     device: wgpu::Device,
@@ -607,20 +618,22 @@ impl Uploads {
 
 impl TextureCache {
     pub fn new(reader: crate::scene_content::TerrainReader) -> Self {
-        Self(Arc::new(std::sync::Mutex::new(Uploads {
-            reader,
-            icon_sources: None,
-            entries: Vec::new(),
-        })))
+        Self(Arc::new(Cached {
+            uploads: std::sync::Mutex::new(Uploads {
+                reader,
+                icon_sources: None,
+                entries: Vec::new(),
+            }),
+            terrain: std::sync::Mutex::new(()),
+        }))
     }
 
     pub fn give_icons(&self, images: Vec<viewer_gpu::textures::GuiSource>) {
-        self.0.lock().unwrap_or_else(|error| error.into_inner()).icon_sources = Some(images.into());
+        self.0.lock().icon_sources = Some(images.into());
     }
 
     pub fn layers(&self) -> Arc<content_reader_layers::ResolvedLayers> {
-        let uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        Arc::clone(&uploads.reader.layers)
+        Arc::clone(&self.0.lock().reader.layers)
     }
 
     pub fn release_loading_caches(&self) {
@@ -628,7 +641,7 @@ impl TextureCache {
     }
 
     pub fn uploaded_icons(&self, device: &wgpu::Device) -> Option<Arc<IconTextures>> {
-        let uploads = match self.0.try_lock() {
+        let uploads = match self.0.uploads.try_lock() {
             Ok(uploads) => uploads,
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return None,
@@ -641,8 +654,7 @@ impl TextureCache {
     }
 
     pub fn icons(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<Arc<IconTextures>> {
-        let mut uploads = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        uploads.icons_for(device, queue)
+        self.0.lock().icons_for(device, queue)
     }
 
     pub fn warm(
@@ -661,9 +673,9 @@ impl TextureCache {
         heightmap: &content_reader_image::IndexedImage,
         icons: impl FnOnce() -> io::Result<Arc<IconTextures>>,
     ) -> io::Result<Arc<SceneTextures>> {
-        let lock = || self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let _turn = self.0.terrain.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let (shared, reader) = {
-            let mut uploads = lock();
+            let mut uploads = self.0.lock();
             uploads.prune();
             let shared = uploads.entries.iter().find(|entry| &entry.device == device).and_then(|entry| entry.terrain.upgrade());
             (shared, uploads.reader.clone())
@@ -683,7 +695,7 @@ impl TextureCache {
             viewer_runtime::load_record::count("scene textures uploaded", 1, 0);
             made
         };
-        let mut uploads = lock();
+        let mut uploads = self.0.lock();
         uploads.reader.terrain_indices = None;
         let entry = uploads.entry_mut(device);
         entry.icons = Arc::downgrade(&made.icon_textures);
@@ -794,7 +806,17 @@ pub struct PrebuiltScene {
 }
 
 pub type MadeTrains = (ModelPass, Arc<viewer_rail::trains::TrainAssets>);
-pub type ComingTrains = std::sync::mpsc::Receiver<MadeTrains>;
+
+pub struct ComingTrains {
+    pub made: std::sync::mpsc::Receiver<MadeTrains>,
+    work: crate::late_work::LateWork,
+}
+
+impl Drop for ComingTrains {
+    fn drop(&mut self) {
+        self.work.unwanted();
+    }
+}
 
 pub struct IconParts {
     pub effects: Vec<Arc<shader_pipeline::library::Effect>>,
@@ -833,6 +855,7 @@ impl PrebuiltScene {
         strategic_regions: &BTreeMap<u32, content_reader_regions::regions::StrategicRegion>,
         field: &viewer_gpu::gradient_math::FieldDefines,
         political_cache: &viewer_map_modes::political_gpu::Cache,
+        work: &crate::late_work::LateWork,
         hand_over: impl FnOnce(io::Result<Self>),
     ) {
         let mut channels = channels;
@@ -841,16 +864,22 @@ impl PrebuiltScene {
         let mut make_trains = channels.trains.take().map(|deferred| {
             let device = device.clone();
             move || {
+                if work.stopped() {
+                    return;
+                }
                 let _s = viewer_runtime::load_record::stage("prebuild.trains");
                 let Ok(assets) = deferred.try_load().map(Arc::clone) else { return };
+                if work.stopped() {
+                    return;
+                }
                 let mut pass = ModelPass::new(&assets.library, "supply trains");
-                if pass.make_all_resident(&device, queue).is_ok() {
+                if pass.make_all_resident(&device, queue).is_ok() && !work.stopped() {
                     pass.warm_pipelines(&device, [map.width, map.height], samples);
                     let _ = made.send((pass, assets));
                 }
             }
         });
-        let trains = make_trains.is_some().then_some(coming);
+        let trains = make_trains.is_some().then(|| ComingTrains { made: coming, work: work.clone() });
         std::thread::scope(|scope| {
             if channels.trains_first && let Some(make) = make_trains.take() {
                 content_reader_layers::parallel::spawn(scope, make);
@@ -860,6 +889,7 @@ impl PrebuiltScene {
             hand_over(scene.map(|scene| Self { trains, ..scene }));
         });
         if let Some(make) = make_trains {
+            crate::late_work::wait_while_held();
             make();
         }
     }
@@ -1246,7 +1276,7 @@ impl Scene {
         let pre_railways = prebuilt.as_mut().and_then(|p| p.railways.take());
         let pre_weather = prebuilt.as_mut().and_then(|p| p.weather_effects.take());
         let coming_trains = prebuilt.as_mut().and_then(|p| p.trains.take());
-        let pre_trains = coming_trains.as_ref().and_then(|trains| trains.try_recv().ok());
+        let pre_trains = coming_trains.as_ref().and_then(|trains| trains.made.try_recv().ok());
         let coming_trains = coming_trains.filter(|_| pre_trains.is_none());
         let pre_names = prebuilt
             .as_mut()
