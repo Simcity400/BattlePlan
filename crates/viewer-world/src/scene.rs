@@ -889,7 +889,7 @@ impl PrebuiltScene {
             hand_over(scene.map(|scene| Self { trains, ..scene }));
         });
         if let Some(make) = make_trains {
-            crate::late_work::wait_while_held();
+            work.wait_while_held();
             make();
         }
     }
