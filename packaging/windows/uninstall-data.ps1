@@ -62,6 +62,11 @@ $desktopFolders = @{
     'shader-cache' = @{ Children = @{
         'v[12]' = @{ Files = '[a-f0-9]{64}\.bin|\.tmp\.\d+\.\d+' }
     } }
+    'driver-shaders' = @{ Children = @{
+        'GLCache' = @{ Children = @{ '[a-f0-9]{32}' = @{ Children = @{
+            '[a-f0-9]{16}' = @{ Files = '[a-f0-9]{16}\.(bin|toc)' }
+        } } } }
+    } }
 }
 
 Clear-Folder (Join-Path $Local 'BattlePlan') @{
