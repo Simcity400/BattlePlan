@@ -641,7 +641,7 @@ impl Operator<'_> {
                 return Err(Failure::usage("map.notOpen", "The map isn't showing.").hint("`app show map` first."));
             }
             if !map_on_page(shell) {
-                let why = if shell.map.is_open() { "The map is popped out, so it isn't on this page.".to_owned() } else { self.map_closed().unwrap_or_else(|| "The map is still loading.".to_owned()) };
+                let why = if shell.map.is_open() { "The map is open in another window, so it isn't on this page.".to_owned() } else { self.map_closed().unwrap_or_else(|| "The map is still loading.".to_owned()) };
                 return Err(Failure::usage("map.notOpen", why).hint("`app state --fields map` says what the map is doing."));
             }
             let camera = app_state::map::Place { x, z, height: shell.map.camera().map_or(600.0, |place| place.height) };
