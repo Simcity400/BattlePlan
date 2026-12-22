@@ -1559,8 +1559,17 @@ impl PendingValue {
     }
 }
 
+const ALIVE: usize = 0;
+
 const KEPT_PENDING_CELLS: usize = 64;
 const KEPT_PENDING_BYTES: usize = 4096;
+
+#[derive(Debug, Default)]
+pub struct Staging {
+    cells: Vec<Vec<(Ordinal, PendingValue)>>,
+    bytes: Vec<Vec<u8>>,
+}
+
 const SNAPSHOT_FLUSH_BYTES: usize = 256 << 10;
 const PART_FLUSH_BYTES: usize = 2 * SNAPSHOT_FLUSH_BYTES;
 
@@ -2447,10 +2456,31 @@ impl ColumnWriter {
     }
 
     #[inline]
-    fn stage_cell(&mut self, cell: Cell<'_>) -> PendingValue {
+    fn stage(&mut self, ordinal: Ordinal, staged: PendingValue, staging: &mut Staging) {
+        let held = self.pending.len();
+        if held == self.pending.capacity()
+            && held >= KEPT_PENDING_CELLS / 2
+            && let Some(mut roomier) = staging.cells.pop_if(|cells| cells.capacity() > held)
+        {
+            roomier.append(&mut self.pending);
+            self.pending = roomier;
+        }
+        self.pending.push((ordinal, staged));
+    }
+
+    #[inline]
+    fn stage_cell(&mut self, cell: Cell<'_>, staging: &mut Staging) -> PendingValue {
         match cell {
             Cell::Value(Value::Number(v)) => PendingValue::Number(v),
             Cell::Value(Value::Bytes(src)) => {
+                let needed = self.pending_bytes.len() + src.len();
+                if needed > self.pending_bytes.capacity()
+                    && needed >= KEPT_PENDING_BYTES / 2
+                    && let Some(mut roomier) = staging.bytes.pop_if(|bytes| bytes.capacity() >= needed)
+                {
+                    roomier.append(&mut self.pending_bytes);
+                    self.pending_bytes = roomier;
+                }
                 let off = u32::try_from(self.pending_bytes.len()).expect("pending bytes fit u32");
                 let len = u32::try_from(src.len()).expect("cell bytes fit u32");
                 self.pending_bytes.extend_from_slice(src);
@@ -2462,7 +2492,7 @@ impl ColumnWriter {
         }
     }
 
-    fn set(&mut self, ordinal: Ordinal, cell: Cell<'_>) -> bool {
+    fn set(&mut self, ordinal: Ordinal, cell: Cell<'_>, staging: &mut Staging) -> bool {
         let cell = crate::cell::fit(self.kind, cell);
         let fits = match cell {
             Cell::Value(Value::Number(_)) => self.kind == ColumnKind::Number,
@@ -2483,8 +2513,8 @@ impl ColumnWriter {
             if !deferred_chunk && cell == self.current(ordinal) {
                 return false;
             }
-            let staged = self.stage_cell(cell);
-            self.pending.push((ordinal, staged));
+            let staged = self.stage_cell(cell, staging);
+            self.stage(ordinal, staged, staging);
             self.pending_max = ordinal;
             self.pending_sorted = true;
             return true;
@@ -2497,7 +2527,7 @@ impl ColumnWriter {
             {
                 self.pending_bytes.truncate(off as usize);
             }
-            let staged = self.stage_cell(cell);
+            let staged = self.stage_cell(cell, staging);
             self.pending.last_mut().expect("non-empty pending").1 = staged;
             return true;
         }
@@ -2505,14 +2535,14 @@ impl ColumnWriter {
             if !deferred_chunk && cell == self.current(ordinal) {
                 return false;
             }
-            let staged = self.stage_cell(cell);
-            self.pending.push((ordinal, staged));
+            let staged = self.stage_cell(cell, staging);
+            self.stage(ordinal, staged, staging);
             self.pending_max = ordinal;
             return true;
         }
         self.pending_sorted = false;
-        let staged = self.stage_cell(cell);
-        self.pending.push((ordinal, staged));
+        let staged = self.stage_cell(cell, staging);
+        self.stage(ordinal, staged, staging);
         true
     }
 
@@ -2631,7 +2661,7 @@ impl ColumnWriter {
         builder.finish()
     }
 
-    fn apply(&mut self, hour: Hour, keys: usize) {
+    fn apply(&mut self, hour: Hour, keys: usize, staging: &mut Staging) {
         if self.pending.is_empty() {
             return;
         }
@@ -2748,28 +2778,17 @@ impl ColumnWriter {
                 dense.last_hour = hour;
             }
         }
-        let applied = pending.len();
-        let applied_bytes = pending_bytes.len();
-        if self.open.is_none() {
-            pending = Vec::new();
-            pending_bytes = Vec::new();
-        } else {
-            pending.clear();
-            if pending.capacity() > 64 && pending.capacity() > applied.saturating_mul(4).max(64) {
-                pending.shrink_to(applied.saturating_mul(2).max(16));
-            }
-            pending_bytes.clear();
-            if pending_bytes.capacity() > 4096 && pending_bytes.capacity() > applied_bytes.saturating_mul(4).max(4096) {
-                pending_bytes.shrink_to(applied_bytes.saturating_mul(2).max(256));
-            }
-        }
         pending.clear();
         pending_bytes.clear();
         if pending.capacity() < KEPT_PENDING_CELLS {
             self.pending = pending;
+        } else {
+            staging.cells.push(pending);
         }
         if pending_bytes.capacity() < KEPT_PENDING_BYTES {
             self.pending_bytes = pending_bytes;
+        } else {
+            staging.bytes.push(pending_bytes);
         }
     }
 
@@ -3166,6 +3185,7 @@ pub struct StateTable {
     hours_dirty_since_commit: u16,
     ended_hour: Option<Hour>,
     trimmed_at: Option<Hour>,
+    staging: Staging,
 }
 
 impl StateTable {
@@ -3213,6 +3233,7 @@ impl StateTable {
             hours_dirty_since_commit: 0,
             ended_hour: None,
             trimmed_at: None,
+            staging: Staging::default(),
         }
     }
 
@@ -3428,7 +3449,7 @@ impl StateTable {
                 Field::Read => Cell::number(0),
                 _ => Cell::Unrecorded,
             };
-            if self.columns[at].set(ordinal, cell) {
+            if self.columns[at].set(ordinal, cell, &mut self.staging) {
                 self.mark_col_dirty(at);
             }
         }
@@ -3444,7 +3465,7 @@ impl StateTable {
         self.mark(ordinal, BORN);
         self.births.push(ordinal);
         if let Some(read_col) = self.read
-            && self.columns[read_col].set(ordinal, Cell::number(0))
+            && self.columns[read_col].set(ordinal, Cell::number(0), &mut self.staging)
         {
             self.mark_col_dirty(read_col);
         }
@@ -3460,7 +3481,7 @@ impl StateTable {
             if !col.is_chunk_frozen(ordinal) && col.pending.is_empty() && col.is_absent(ordinal) {
                 continue;
             }
-            if col.set(ordinal, Cell::Absent) {
+            if col.set(ordinal, Cell::Absent, &mut self.staging) {
                 self.mark_col_dirty(at);
             }
         }
@@ -3473,21 +3494,33 @@ impl StateTable {
             .copied()
             .flatten()
             .unwrap_or_else(|| panic!("field {field} is not declared for {:?}", self.spec.table));
-        if self.columns[column].set(ordinal, cell) {
+        if self.columns[column].set(ordinal, cell, &mut self.staging) {
             self.mark_col_dirty(column);
         }
     }
 
+    pub fn lend(&mut self, staging: Staging) {
+        self.staging = staging;
+    }
+
+    pub fn apply_staged(&mut self, hour: Hour) -> Staging {
+        let keys = self.keys.len();
+        for &column in self.dirty_cols.iter().filter(|&&column| column != ALIVE) {
+            self.columns[column].apply(hour, keys, &mut self.staging);
+        }
+        std::mem::take(&mut self.staging)
+    }
+
     pub fn read(&mut self, ordinal: Ordinal, read: bool) {
         let column = self.read.unwrap_or_else(|| panic!("{:?} is not declared truncatable", self.spec.table));
-        if self.columns[column].set(ordinal, Cell::number(i64::from(read))) {
+        if self.columns[column].set(ordinal, Cell::number(i64::from(read)), &mut self.staging) {
             self.mark_col_dirty(column);
         }
     }
 
     pub fn slot(&mut self, ordinal: Ordinal, slot: u32) {
         let column = self.slot.unwrap_or_else(|| panic!("{:?} is not declared with a row slot", self.spec.table));
-        if self.columns[column].set(ordinal, Cell::number(i64::from(slot))) {
+        if self.columns[column].set(ordinal, Cell::number(i64::from(slot)), &mut self.staging) {
             self.mark_col_dirty(column);
         }
     }
@@ -3569,9 +3602,9 @@ impl StateTable {
         let birth_len = births.len();
         for ordinal in births.drain(..) {
             if self.fate_of(ordinal) == BORN
-                && self.columns[0].set(ordinal, Cell::number(birth.alive_value(run_first)))
+                && self.columns[ALIVE].set(ordinal, Cell::number(birth.alive_value(run_first)), &mut self.staging)
             {
-                self.mark_col_dirty(0);
+                self.mark_col_dirty(ALIVE);
             }
         }
         if hour == first {
@@ -3630,7 +3663,7 @@ impl StateTable {
             let live = self.live();
             for col in self.dirty_cols.drain(..) {
                 self.col_dirty[col] = false;
-                self.columns[col].apply(hour, keys);
+                self.columns[col].apply(hour, keys, &mut self.staging);
                 if let Some(piece) = self.columns[col].settle(hour, live, keys) {
                     out.push(Pending::Epoch { table: self.index, column: col as u32, piece });
                 }
@@ -3646,7 +3679,7 @@ impl StateTable {
             return;
         }
         for &col in &self.dirty_cols {
-            self.columns[col].apply(hour, keys);
+            self.columns[col].apply(hour, keys, &mut self.staging);
         }
         let live = self.live();
         let mut next_settle = Hour::MAX;
@@ -3681,7 +3714,7 @@ impl StateTable {
             let held = &mut dir.columns[at];
             if let Some(open) = &mut column.open && open.written < last {
                 if !open.run.discard_last_hour(last, column.kind)? {
-                    column.apply(last, keys);
+                    column.apply(last, keys, &mut self.staging);
                     continue;
                 }
                 if let Some(piece) = column.close(last - 1) {
@@ -3699,7 +3732,7 @@ impl StateTable {
             if let Some(entry) = held.recent.last_mut().filter(|entry| entry.last == last) {
                 close_before_last_hour(entry, sink, codec)?;
             }
-            column.apply(last, keys);
+            column.apply(last, keys, &mut self.staging);
             column.open_at(last, keys);
         }
         Ok(())
@@ -3772,6 +3805,7 @@ impl StateTable {
             return;
         }
         self.trimmed_at = current_hour;
+        self.staging = Staging::default();
         self.keys.shrink_if_excess();
         let lookups = self.lookups_since_commit;
         let hours_dirty = self.hours_dirty_since_commit;
@@ -3792,6 +3826,7 @@ impl StateTable {
 
     fn spill_for_batch(&mut self, dir: &TableDir, through: Hour, keep_hot: bool) {
         self.trimmed_at = Some(through);
+        self.staging = Staging::default();
         self.keys.shrink_if_excess();
         self.lookups_since_commit = 0;
         self.hours_dirty_since_commit = 0;
@@ -5022,7 +5057,7 @@ impl<S: Sink> FileWriter<S> {
                             let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
                             let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                             table.col_dirty[col] = false;
-                            table.columns[col].apply(hour, keys);
+                            table.columns[col].apply(hour, keys, &mut table.staging);
                             let piece = table.columns[col].settle(hour, live, keys);
                             let col_next = table.columns[col].next_settle_hour(live);
                             table.col_next_settle[col] = col_next;
@@ -5039,7 +5074,7 @@ impl<S: Sink> FileWriter<S> {
                     let _l = engine_allocation::labels::enter(engine_allocation::labels::owner("fw_end_hour"), engine_allocation::labels::Kind::Seal);
                     let TableWriter::State(table) = &mut self.runs[at].tables[tidx] else { unreachable!() };
                     for &col in &table.dirty_cols {
-                        table.columns[col].apply(hour, keys);
+                        table.columns[col].apply(hour, keys, &mut table.staging);
                     }
                     (table.columns.len(), table.live())
                 };
