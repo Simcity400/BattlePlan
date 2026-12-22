@@ -383,43 +383,51 @@ fn a_range_reads_what_each_hour_alone_reads_when_only_the_stats_of_a_design_chan
     use replay_data::rows::{Recorded, TableId, TableRows, VariantDefinitionRow, VariantDesignState, VariantStatEntry, VariantStatsRow};
     use replay_frame::frame::TableView;
 
+    const DESIGNS: u64 = 200;
+    const CAPITAL_SHIP: u64 = 0x40;
+    const SPEEDS: [i64; 2] = [20, 25];
+    const SHIP: &str = "ZZA#7/1";
+
     let _readers = common::recording_readers();
     let folder = sweep_root().join("design-stats");
     std::fs::create_dir_all(&folder).expect("the test folder is made");
     let path = folder.join("designs.battleplan");
     dashboard_base::test_fixtures::fixture_loads_with(&path, dashboard_base::test_fixtures::CAMPAIGN, &[(0..6, 0)], &|hour, frame| {
-        let stats = VariantStatsRow::cache_stats_for(VariantStatsRow::BASE_STAT_COUNT).map(|index| VariantStatEntry { index, value: 100_000 });
-        let stat_cache = if hour < 3 { Vec::new() } else { stats.collect() };
-        let design = VariantDefinitionRow {
-            id: 1,
+        let speed = SPEEDS[usize::from(hour >= 3)];
+        let stat_cache: Vec<_> = VariantStatsRow::cache_stats_for(VariantStatsRow::BASE_STAT_COUNT).map(|index| VariantStatEntry { index, value: if index == 33 { speed * 100_000 } else { 100_000 } }).collect();
+        let still = std::sync::Arc::new(VariantDesignState::default());
+        let designs = (1..=DESIGNS).map(|id| VariantDefinitionRow {
+            id,
             equipment_token: 10,
             creator_link: 701,
             origin_link: 701,
+            classifier_flags: if id == 1 { CAPITAL_SHIP } else { 0 },
             display_name: b"Striders".to_vec(),
-            design: Recorded::Value(std::sync::Arc::new(VariantDesignState { stat_cache, ..Default::default() })),
+            design: Recorded::Value(if id == 1 { std::sync::Arc::new(VariantDesignState { stat_cache: stat_cache.clone(), ..Default::default() }) } else { std::sync::Arc::clone(&still) }),
             ..Default::default()
-        };
+        });
         for (table, rows) in [
-            (TableId::VariantDefinitions, TableRows::VariantDefinitions(vec![design])),
-            (TableId::VariantStats, TableRows::VariantStats(vec![VariantStatsRow { variant: 1, ..Default::default() }])),
+            (TableId::VariantDefinitions, TableRows::VariantDefinitions(designs.collect())),
+            (TableId::VariantStats, TableRows::VariantStats((1..=DESIGNS).map(|variant| VariantStatsRow { variant, ..Default::default() }).collect())),
         ] {
             frame.tables[table.index()] = TableView::Complete(rows).into();
             frame.metrics.table_ns[table.index()] = 1;
         }
     });
-    let read = |dataset: &str, hours: &[&str]| -> Vec<Value> {
-        let asked = ["data", "read"].map(OsStr::new).into_iter().chain([path.as_os_str(), OsStr::new(dataset)]).chain(hours.iter().map(OsStr::new)).chain(["--limit", "0"].map(OsStr::new));
-        let reply = envelope(&cli(asked));
-        assert_eq!(reply["ok"], true, "{dataset} is read at {hours:?}: {reply}");
+    let read = |dataset: &str, asked: &[&str]| -> Vec<Value> {
+        let reply = envelope(&cli(["data", "read"].map(OsStr::new).into_iter().chain([path.as_os_str(), OsStr::new(dataset)]).chain(asked.iter().map(OsStr::new)).chain(["--limit", "0"].map(OsStr::new))));
+        assert_eq!(reply["ok"], true, "{dataset} is read with {asked:?}: {reply}");
         let result = &reply["result"];
         result["readings"].as_array().expect("a table's readings").iter().map(|reading| spelled_out(&reading["rows"], &result["reasons"])).collect()
     };
-    for dataset in ["production.design-stats", "production.designs"] {
-        let alone: Vec<Value> = ["1", "2", "3", "4"].iter().flat_map(|hour| read(dataset, &["--hour", hour])).collect();
-        if dataset == "production.design-stats" {
-            assert_ne!(alone[0], alone[3], "the stats of the design changed between the hours");
-        }
-        assert_eq!(read(dataset, &["--from", "1", "--to", "4"]), alone, "{dataset} over a range");
+    let every_design = read("production.designs", &["--hour", "1", "--columns", "speed"]).remove(0);
+    assert_eq!(every_design.as_array().map(Vec::len), usize::try_from(DESIGNS).ok(), "every design is shown");
+    let speeds = ["1", "4"].map(|hour| read("production.designs", &["--hour", hour, "--keys", SHIP, "--columns", "speed"])[0][0][2].clone());
+    assert_eq!(speeds, SPEEDS.map(Value::from), "the ship's speed at each hour alone");
+    for dataset in ["production.designs", "production.design-stats"] {
+        let alone = ["1", "2", "3", "4"].map(|hour| read(dataset, &["--hour", hour, "--keys", SHIP]).remove(0));
+        assert_ne!(alone[0], alone[3], "{dataset} shows the stats that changed");
+        assert_eq!(read(dataset, &["--from", "1", "--to", "4", "--keys", SHIP]), alone, "{dataset} over a range");
     }
     let _ = std::fs::remove_dir_all(&folder);
 }
