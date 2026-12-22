@@ -6776,7 +6776,6 @@ impl Shell {
     }
 
     fn sync_dashboard_analytics_updating(&mut self, shown_role: Role) {
-        self.sync_analytics_order();
         let updating = self.analytics_updating_for(shown_role);
         self.dashboard.set_analytics_updating(shown_role, updating);
         let compared: Vec<Role> = self.dashboard.shown().map(|content| content.compared.iter().map(|track| track.role).collect()).unwrap_or_default();
@@ -6985,7 +6984,6 @@ impl Shell {
         };
         let wake_done = Arc::clone(&self.wake);
         let pending = Box::new(move || {
-            job_priority::background_thread();
             let result = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
             if content_changed && let Ok(Ok((_, reader))) = &result {
                 let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
@@ -7517,6 +7515,7 @@ impl Shell {
                 self.redraw = true;
             }
         }
+        self.sync_analytics_order();
         let mut finished_refreshes = Vec::new();
         let mut updated_roles = Vec::new();
         let mut ready_shards: Vec<(Role, String, Arc<Reader>, std::collections::BTreeSet<String>)> = Vec::new();

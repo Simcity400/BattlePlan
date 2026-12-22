@@ -2171,9 +2171,6 @@ impl TaskQueue {
             if self.has_room(&mut state) {
                 let first = state.pending.iter().position(|task| task.makes_any(&wanted));
                 state.active += 1;
-                if self.wanted.is_some() {
-                    if first.is_some() { job_priority::background_thread() } else { job_priority::lowest_thread() }
-                }
                 let next = first.unwrap_or(0);
                 if first.is_some() && state.pending[next].forms.len() > 1 {
                     tracker.work_total.fetch_add(tracker.hours_total, Ordering::Relaxed);
