@@ -103,6 +103,9 @@ fn replace(source: &Original, path: &Path, packed: &Path, kept: &fs::Metadata, g
         File::options().write(true).open(packed)?.set_modified(modified)?;
     }
     let _refresh = refresh_lock::acquire(path, None, || {})?;
+    if !go() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
     let _writer = file::open_for_writing(File::options().read(true).write(true), path)?;
     if !source.still_same(path) {
         return Err(io::Error::new(io::ErrorKind::ResourceBusy, "the recording changed while it was being tightened"));

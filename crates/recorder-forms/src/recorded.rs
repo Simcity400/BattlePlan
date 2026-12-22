@@ -149,9 +149,13 @@ fn refresh_path(folder: &Path) -> PathBuf {
     folder.join(format!(".battleplan.{}.{seq}.refresh.tmp", std::process::id()))
 }
 
+fn holds_what(opened: &Recorded, src: &RecordingFile) -> bool {
+    opened.reader().file().is_some_and(|file| file.identity() == src.identity())
+}
+
 fn facts_for_rebuild(src: &RecordingFile, opened: Option<&Recorded>) -> io::Result<rebuild::Facts> {
     let name = recording_facts::SESSION_FACTS;
-    let pack = if let Some(current) = opened.filter(|current| current.revision() == src.revision()) {
+    let pack = if let Some(current) = opened.filter(|current| holds_what(current, src)) {
         current.reader().facts().slice(name)
     } else if let Some((format, read, offset, length)) = src.fact_extent(name)? {
         Some((format, recording::FactSlice::File { read, offset, length }))
@@ -211,7 +215,7 @@ fn refresh_locked(path: &Path, control: &OpenControl, opened: Option<&Recorded>)
     };
     let src = &source.file;
     if let Some(opened) = opened
-        && src.revision() != opened.revision()
+        && !holds_what(opened, src)
     {
         return Ok(RefreshOutcome::Kept(Views::NotUpdated(CHANGED_WHILE_UPDATING.to_owned())));
     }

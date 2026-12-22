@@ -143,6 +143,8 @@ fn a_collector_that_died_mid_hour_leaves_a_torn_spool_that_dev_finalize_recovers
 
 #[test]
 fn a_recording_tightened_after_play_answers_as_it_did_before() {
+    use recorder_forms::recorded::{OpenControl, Refreshed};
+    use replay::campaign::recorded::Threads;
     use replay::campaign::tighten::{Outcome, tighten};
 
     app_shell::install();
@@ -158,6 +160,17 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     assert_eq!(stopped.kind(), std::io::ErrorKind::Interrupted);
     assert_eq!(std::fs::read(&recording).unwrap(), bytes, "stopping leaves the recording as it was");
 
+    let mut groups = recorder_forms::cache::all_group_names().into_iter();
+    let mut derive = |opened: Option<&Recorded>| {
+        let control = OpenControl { wanted_groups: Some(groups.by_ref().take(1).collect()), cache_root: Some(root.0.join("open-cache")), ..OpenControl::default() };
+        match recorder_forms::recorded::refresh(&recording, Threads::Global, &control, || {}, opened).unwrap() {
+            Refreshed::Updated { viewed, .. } => viewed.recorded,
+            Refreshed::Kept(views) => panic!("the open campaign's analytics were not derived: {views:?}"),
+        }
+    };
+    let open = derive(None);
+    assert_eq!(open.reader().overlay_files().len(), 1);
+
     let outcome = tighten(&recording, &mut || true).unwrap_or_else(|why| panic!("the recording could not be tightened: {why}"));
     let Outcome::Done { before, after } = outcome else { panic!("a finished recording is tightened, not {outcome:?}") };
     assert_eq!(before, bytes.len() as u64);
@@ -166,6 +179,10 @@ fn a_recording_tightened_after_play_answers_as_it_did_before() {
     assert_eq!(tighten(&recording, &mut || true).unwrap(), Outcome::Already);
     let beside: Vec<_> = std::fs::read_dir(root.recordings()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(beside.len(), 1, "nothing is left beside the recording: {beside:?}");
+
+    let reopened = open.reader().reopen_with(std::sync::Arc::new(std::fs::File::open(&recording).unwrap()), Threads::Global).unwrap();
+    assert_eq!(reopened.overlay_files().len(), 1, "a campaign that was open keeps the analytics it had");
+    assert_eq!(derive(Some(&open)).reader().overlay_files().len(), 2, "and derives the rest from the tightened recording");
 
     let actual = recovery::answers(&root.0, &recording, &datasets, (0, HOURS - 1));
     assert!(recovery::valued(&expected) >= LEAST_VALUED);
