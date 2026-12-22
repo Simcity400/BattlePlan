@@ -658,6 +658,121 @@ fn dictionary_backed_bytes_snapshots_keep_independent_rows_across_edits_and_seek
     }
 }
 
+struct Started(std::process::Child);
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn a_process_named_as_the_game(root: &Folder) -> Started {
+    let game = root.0.join("game").join("hoi4.exe");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows names its folder")).join("System32");
+    std::fs::copy(system.join("PING.EXE"), &game).unwrap();
+    Started(std::process::Command::new(&game).args(["-n", "600", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap())
+}
+
+fn a_recorder_whose_collector_cannot_load(root: &Folder, collector: usize) -> (Started, std::io::BufReader<std::io::PipeReader>) {
+    let beside = root.0.join("recorder");
+    std::fs::create_dir_all(&beside).unwrap();
+    let built = std::env::var_os("BATTLEPLAN_RECORDER_DIR").filter(|folder| !folder.is_empty()).map_or_else(|| Path::new(&common::battleplan()).parent().unwrap().to_path_buf(), PathBuf::from);
+    std::fs::copy(built.join("battleplan-recorder.exe"), beside.join("battleplan-recorder.exe")).unwrap();
+    std::fs::write(beside.join("collector.dll"), vec![7; collector]).unwrap();
+    let (said, says) = std::io::pipe().unwrap();
+    let mut command = recorder::command(&root.0);
+    command
+        .args(["dev", "record", "--once", "--out"])
+        .arg(root.recordings())
+        .arg("--user-dir")
+        .arg(root.0.join("game").join("user"))
+        .env("BATTLEPLAN_RECORDER_DIR", &beside)
+        .env("BATTLEPLAN_CACHE", root.0.join("cache"))
+        .stdout(says.try_clone().unwrap())
+        .stderr(says);
+    (Started(command.spawn().unwrap()), std::io::BufReader::new(said))
+}
+
+fn said_until(said: &mut impl std::io::BufRead, wanted: &str) -> String {
+    let mut all = String::new();
+    loop {
+        let from = all.len();
+        assert_ne!(said.read_line(&mut all).unwrap(), 0, "the recorder ended before it said {wanted:?}:\n{all}");
+        if all[from..].contains(wanted) {
+            return all.split_off(from);
+        }
+    }
+}
+
+#[test]
+fn a_recording_that_cannot_start_saves_the_hours_of_an_earlier_try_keeps_trying_and_leaves_nothing_behind() {
+    const COLLECTOR: usize = 8 << 20;
+    app_shell::install();
+    let root = Folder::new("keeps-trying");
+    let output = root.recordings();
+    let campaign = recorder::Campaign::new(&root.0);
+    let mut game = a_process_named_as_the_game(&root);
+    let process = recorder_platform::windows::Process::open(game.0.id(), false).unwrap();
+    let earlier = campaign.spool_in(&output, 0..HOURS, true, (process.pid, process.start_time));
+    std::fs::write(earlier.join("bin").join("collector.dll"), b"no longer in the game").unwrap();
+
+    let (mut recorder, mut said) = a_recorder_whose_collector_cannot_load(&root, COLLECTOR);
+    said_until(&mut said, "Verifying game");
+    assert!(earlier.join("completed.json").is_file(), "the earlier try is ended before the next one goes on");
+    let saved = recorder_replay::replay_io::locate(&output, recorder::CAMPAIGN).unwrap_or_else(|why| panic!("{why}")).expect("the earlier try's hours are in a recording");
+    let span = {
+        let _serial = common::recording_readers();
+        Recorded::open_newest(&saved).expect("the earlier try's recording opens").hour_span()
+    };
+    assert_eq!(span, Some((0, HOURS - 1)), "every hour of the earlier try is kept");
+
+    for (tried, wait) in ["in 5 s", "in 10 s", "in 20 s"].into_iter().enumerate() {
+        let line = said_until(&mut said, "Trying again");
+        assert!(line.contains(wait) && line.contains("collector module is absent"), "try {tried} failed after the collector was copied, and says when the next one comes: {line}");
+        let tries: Vec<PathBuf> = std::fs::read_dir(output.join("sessions")).unwrap().map(|entry| entry.unwrap().path()).filter(|folder| *folder != earlier).collect();
+        assert_eq!(tries.len(), tried + 1, "each try had a session of its own: {tries:?}");
+        let left: u64 = tries.iter().flat_map(|folder| common::files_in(folder)).map(|file| file.metadata().unwrap().len()).sum();
+        assert!(left < COLLECTOR as u64 / 100, "{} failed tries left {left} bytes behind", tried + 1);
+    }
+
+    game.0.kill().unwrap();
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut said, &mut rest).unwrap();
+    assert!(!recorder.0.wait().unwrap().success(), "a recorder that recorded nothing of its one game says so: {rest}");
+    assert!(!rest.contains("Trying again"), "nothing is tried once the game has ended: {rest}");
+}
+
+#[test]
+fn a_second_copy_of_a_module_is_never_taken_for_the_one_in_use() {
+    use windows_sys::Win32::{
+        Foundation::FreeLibrary,
+        System::LibraryLoader::{LOAD_LIBRARY_AS_IMAGE_RESOURCE, LoadLibraryExW, LoadLibraryW},
+    };
+    const NAME: &str = "bp-mapped-twice.dll";
+    let root = Folder::new("mapped-twice");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows names its folder")).join("System32");
+    let copy = |folder: &str| {
+        let folder = root.0.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(system.join("version.dll"), folder.join(NAME)).unwrap();
+        folder.join(NAME).to_str().unwrap().encode_utf16().chain([0]).collect::<Vec<_>>()
+    };
+    let (used, resource) = (copy("used"), copy("resource"));
+    let this = recorder_platform::windows::Process::open(std::process::id(), false).unwrap();
+    assert!(this.module_as_here(NAME, 0).is_err(), "nothing of that name is loaded yet");
+    let used = unsafe { LoadLibraryW(used.as_ptr()) };
+    let here = used as usize;
+    assert_eq!(this.module_as_here(NAME, 0), Ok(here), "the only one of that name is the one in use");
+    let resource = unsafe { LoadLibraryExW(resource.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_AS_IMAGE_RESOURCE) };
+    assert!(!used.is_null() && !resource.is_null());
+    assert_eq!(this.images().unwrap().iter().filter(|image| image.path.file_name().is_some_and(|name| name == NAME)).count(), 2, "both copies are mapped");
+    assert_eq!(this.module_as_here(NAME, here), Ok(here));
+    assert!(this.module_as_here(NAME, here ^ 0x10000).is_err(), "with two of them and neither where it is known to be, none is taken");
+    unsafe { FreeLibrary(resource) };
+    unsafe { FreeLibrary(used) };
+}
+
 #[test]
 fn the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_pause() {
     use recorder_platform::windows::Process;
@@ -673,15 +788,8 @@ fn the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_
             }
         }
     }
-    struct StandIn(std::process::Child);
-    impl Drop for StandIn {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
     let executable = std::env::current_exe().unwrap();
-    let mut stand_in = StandIn(
+    let mut stand_in = Started(
         std::process::Command::new(&executable)
             .args(["--exact", "recording_lifecycle::the_recorder_finds_a_module_in_a_process_that_loads_and_frees_others_without_pause", "--nocapture"])
             .env(STAND_IN, "1")

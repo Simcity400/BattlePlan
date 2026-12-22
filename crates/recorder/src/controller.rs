@@ -254,14 +254,6 @@ impl Backoff {
         self.at.is_some()
     }
 
-    pub fn take_due(&mut self) -> bool {
-        let due = self.due();
-        if due {
-            self.at = None;
-        }
-        due
-    }
-
     pub fn again(&mut self) -> Duration {
         self.wait = (self.wait * 2).clamp(Self::FIRST, self.longest);
         self.at = Some(Instant::now() + self.wait);

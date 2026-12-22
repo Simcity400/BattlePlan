@@ -326,7 +326,9 @@ impl Process {
 
     pub fn image_base(&self) -> Result<usize, String> {
         const IMAGE_BASE_ADDRESS: usize = 0x10;
+        // SAFETY: the structure holds integers and pointers, for which zero is a value.
         let mut information: PROCESS_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open, and the call writes at most the size passed into the local.
         let status = unsafe {
             NtQueryInformationProcess(
                 self.handle.0,
@@ -339,11 +341,16 @@ impl Process {
         if status != 0 {
             return Err(format!("the game's own module could not be located (status {status:#x})"));
         }
+        let block = information.PebBaseAddress as usize;
+        if block == 0 {
+            return Err("the game has no process block yet".into());
+        }
         let (mut base, mut read) = (0_usize, 0);
+        // SAFETY: the address is only read in the other process, where the call checks it; it writes at most one usize into the local.
         if unsafe {
             ReadProcessMemory(
                 self.handle.0,
-                (information.PebBaseAddress as usize + IMAGE_BASE_ADDRESS) as *const c_void,
+                block.wrapping_add(IMAGE_BASE_ADDRESS) as *const c_void,
                 ptr::from_mut(&mut base).cast(),
                 size_of::<usize>(),
                 &raw mut read,
@@ -353,11 +360,17 @@ impl Process {
         {
             return Err(io::Error::last_os_error().to_string());
         }
-        Ok(base)
+        if self.image_at(base)? {
+            Ok(base)
+        } else {
+            Err("the game's process block names no module of the game".into())
+        }
     }
 
     fn region(&self, address: usize) -> Result<Option<MEMORY_BASIC_INFORMATION>, String> {
+        // SAFETY: the structure holds integers and pointers, for which zero is a value.
         let mut region: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: the address is only looked up in the other process; the call writes at most the size passed into the local.
         if unsafe {
             VirtualQueryEx(
                 self.handle.0,
@@ -369,14 +382,16 @@ impl Process {
         {
             return Ok(Some(region));
         }
+        // SAFETY: the call reads this thread's own error.
         match unsafe { GetLastError() } {
             ERROR_INVALID_PARAMETER => Ok(None),
             error => Err(io::Error::from_raw_os_error(error as i32).to_string()),
         }
     }
 
-    fn mapped_file(&self, base: usize) -> Option<PathBuf> {
+    fn mapped_file(&self, base: usize) -> io::Result<PathBuf> {
         let mut name = vec![0; 32768];
+        // SAFETY: the address is only looked up in the other process; the call writes at most the length passed into the buffer.
         let len = unsafe {
             GetMappedFileNameW(
                 self.handle.0,
@@ -385,11 +400,18 @@ impl Process {
                 name.len() as u32,
             )
         } as usize;
-        (len != 0).then(|| {
-            let mut path = OsString::from(r"\\?\GLOBALROOT");
-            path.push(OsString::from_wide(&name[..len]));
-            PathBuf::from(path)
-        })
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut path = OsString::from(r"\\?\GLOBALROOT");
+        path.push(OsString::from_wide(&name[..len]));
+        Ok(PathBuf::from(path))
+    }
+
+    fn image_at(&self, base: usize) -> Result<bool, String> {
+        Ok(self
+            .region(base)?
+            .is_some_and(|region| region.Type == MEM_IMAGE && region.AllocationBase as usize == base))
     }
 
     pub fn images(&self) -> Result<Vec<Module>, String> {
@@ -397,15 +419,34 @@ impl Process {
         let mut address = 0;
         while let Some(region) = self.region(address)? {
             let base = region.AllocationBase as usize;
-            if region.Type == MEM_IMAGE
-                && found.last().is_none_or(|image| image.base != base)
-                && let Some(path) = self.mapped_file(base)
-            {
-                found.push(Module { base, path });
+            if region.Type == MEM_IMAGE && found.last().is_none_or(|image| image.base != base) {
+                match self.mapped_file(base) {
+                    Ok(path) => found.push(Module { base, path }),
+                    Err(error) if self.image_at(base)? => {
+                        return Err(format!("the module at {base:#x} in the game can't be named: {error}"));
+                    }
+                    Err(_) => {}
+                }
             }
-            address = region.BaseAddress as usize + region.RegionSize;
+            address = (region.BaseAddress as usize)
+                .checked_add(region.RegionSize)
+                .filter(|next| *next > address)
+                .ok_or("the game's address space could not be read to its end")?;
         }
         Ok(found)
+    }
+
+    pub fn module_as_here(&self, name: &str, here: usize) -> Result<usize, String> {
+        let named = |image: &Module| {
+            image.path.file_name().is_some_and(|mapped| mapped.to_string_lossy().eq_ignore_ascii_case(name))
+        };
+        let bases: Vec<usize> = self.images()?.iter().filter(|image| named(image)).map(|image| image.base).collect();
+        match bases.as_slice() {
+            [] => Err(format!("{name} is not mapped in the game")),
+            [base] => Ok(*base),
+            several if several.contains(&here) => Ok(here),
+            several => Err(format!("{name} is mapped {} times in the game, and it is unclear which one is in use", several.len())),
+        }
     }
 
     pub fn has_module(&self, path: &Path) -> Result<bool, String> {
@@ -480,17 +521,8 @@ impl Process {
                 .file_name()
                 .ok_or("loader owner has no name")?
                 .to_string_lossy();
-            let remote_owner = self
-                .images()?
-                .into_iter()
-                .find(|m| {
-                    m.path
-                        .file_name()
-                        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&owner_name))
-                })
-                .ok_or("loader owner is not mapped in game")?;
-            let remote_loader = remote_owner
-                .base
+            let remote_loader = self
+                .module_as_here(&owner_name, owner as usize)?
                 .checked_add(
                     (loader as usize)
                         .checked_sub(owner as usize)

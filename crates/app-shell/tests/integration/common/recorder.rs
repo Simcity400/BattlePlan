@@ -170,12 +170,23 @@ impl Campaign {
 
     #[cfg(windows)]
     pub fn spool(&self, output: &Path, hours: Range<i32>, finished: bool) -> std::path::PathBuf {
+        self.spool_in(output, hours, finished, (1, 1))
+    }
+
+    #[cfg(windows)]
+    pub fn spool_in(&self, output: &Path, hours: Range<i32>, finished: bool, (process, started): (u32, u64)) -> std::path::PathBuf {
         let session = output.join("sessions").join("session-1");
-        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[self.records(hours)], finished).expect("the collector's journal is written");
+        let mut records = self.records(hours);
+        let Record::SessionStart(own) = &mut records[0] else {
+            unreachable!("a capture's records start with its session")
+        };
+        (own.process_id, own.process_start_time) = (process, started);
+        replay_live::fixtures::write_journal(&session.join(CAMPAIGN), 0, CAMPAIGN.as_bytes(), &[records], finished).expect("the collector's journal is written");
         let facts = replay::campaign::encode_session_facts(&self.identity, &self.pack).expect("the session's game facts encode");
         std::fs::write(session.join(replay::campaign::SESSION_FACTS_FILE), facts).unwrap();
         let mut start = dashboard_base::test_fixtures::session(1);
         start.identity = self.identity.clone();
+        (start.process_id, start.process_start_time) = (process, started);
         let mut encoded = Vec::new();
         replay_recording::identity::IdentityCodec::encode(&start, &mut encoded).expect("the session start encodes");
         std::fs::create_dir_all(session.join("bin")).unwrap();

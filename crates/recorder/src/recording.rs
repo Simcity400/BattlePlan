@@ -1820,6 +1820,7 @@ fn record(options: Options) -> Result<(), String> {
     }
     let mut several_named = None;
     let mut attempts = crate::controller::Backoff::attaching();
+    let mut failed: Option<((u32, u64), String)> = None;
     loop {
         if CONSOLE.quitting() {
             return Ok(());
@@ -1827,6 +1828,9 @@ fn record(options: Options) -> Result<(), String> {
         let game = match discover_game()? {
             Discovery::One(game) => game,
             Discovery::None => {
+                if let Some((_, error)) = failed.take_if(|_| options.once) {
+                    return Err(error);
+                }
                 several_named = None;
                 std::thread::sleep(Duration::from_secs(2));
                 continue;
@@ -1841,49 +1845,57 @@ fn record(options: Options) -> Result<(), String> {
             }
         };
         several_named = None;
-        let Some(process) = Process::open_selected(&game, true)? else {
-            continue;
+        let this = (game.pid, game.start_time);
+        if failed.take_if(|(tried, _)| *tried != this).is_some() {
+            attempts.rest();
+        }
+        let process = match Process::open_selected(&game, true) {
+            Ok(None) => continue,
+            Ok(Some(process)) => Ok(process),
+            Err(error) => Err(error),
         };
         let Some(control) = CONSOLE.next_capture() else {
             return Ok(());
         };
         let started = std::cell::Cell::new(false);
-        let outcome = capture(process, &cli_capture(&options, &user), control, &|stage| match stage {
-            Stage::Recording { .. } => started.set(true),
-            Stage::Unloading(observation) => {
-                if let Err(error) = observation.finish() {
-                    eprintln!("Collector warning: {error}");
+        let outcome = process.and_then(|process| {
+            capture(process, &cli_capture(&options, &user), control, &|stage| match stage {
+                Stage::Recording { .. } => started.set(true),
+                Stage::Unloading(observation) => {
+                    if let Err(error) = observation.finish() {
+                        eprintln!("Collector warning: {error}");
+                    }
                 }
-            }
-            _ => {}
+                _ => {}
+            })
         });
-        let outcome = match outcome {
+        match outcome {
+            Ok(outcome) => {
+                attempts.rest();
+                failed = None;
+                if outcome.detach_requested || options.once || CONSOLE.quitting() {
+                    return Ok(());
+                }
+                println!("Waiting for the next game process.");
+            }
             Err(error) if crate::controller::tries_again(&error, started.get()) => {
+                for error in end_abandoned_sessions(&options.output).errors {
+                    eprintln!("The try that failed could not be ended: {error}");
+                }
                 eprintln!(
                     "Nothing is being recorded yet: {error}. Trying again in {} s while the game runs.",
                     attempts.again().as_secs()
                 );
-                while !attempts.take_due() {
+                failed = Some((this, error));
+                while windows::game_present(game.pid, game.start_time).unwrap_or(true) && !attempts.due() {
                     if CONSOLE.quitting() {
-                        return Err(error);
-                    }
-                    if !windows::game_present(game.pid, game.start_time)? {
-                        if options.once {
-                            return Err(error);
-                        }
-                        break;
+                        return Err(failed.take().map(|(_, error)| error).unwrap_or_default());
                     }
                     std::thread::sleep(Duration::from_millis(250));
                 }
-                continue;
             }
-            outcome => outcome?,
-        };
-        attempts.rest();
-        if outcome.detach_requested || options.once || CONSOLE.quitting() {
-            return Ok(());
+            Err(error) => return Err(error),
         }
-        println!("Waiting for the next game process.");
     }
 }
 
@@ -1967,6 +1979,22 @@ impl Drop for DetachOnDrop {
     fn drop(&mut self) {
         let _ = fs::write(&self.cancel, b"cancelled\n");
         let _ = self.event.set();
+    }
+}
+
+struct Preparing(Option<PathBuf>);
+
+impl Preparing {
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Preparing {
+    fn drop(&mut self) {
+        if let Some(directory) = &self.0 {
+            let _ = fs::remove_dir_all(directory);
+        }
     }
 }
 
@@ -2210,7 +2238,7 @@ pub(crate) fn capture(
         process.start_time,
         || loaded_collectors(&process),
         &build,
-        recorder_alive,
+        |pid, start_time| (pid, start_time) != recorder && recorder_alive(pid, start_time),
     )?;
     let game_dir = process
         .path
@@ -2254,7 +2282,7 @@ pub(crate) fn capture(
     let taken_target = taken.as_ref().map(|(orphan, _)| orphan.target.clone());
     let target: &Path = taken_target.as_deref().unwrap_or(target);
     if !taking_over {
-        recover_before_attachment(output, target)?;
+        recover_before_attachment(output, target, (pid, process.start_time))?;
     }
     prepare_destination(target, taken.as_ref().map(|(orphan, _)| orphan.directory.as_path()))?;
     let gather_options = GatherOptions {
@@ -2352,6 +2380,7 @@ pub(crate) fn capture(
                 .join("sessions")
                 .join(format!("{}-{nonce}", process.start_time));
             let bin = directory.join("bin");
+            let prepared = Preparing(Some(directory.clone()));
             fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
             let dll = bin.join("collector.dll");
             fs::copy(&collector_source, &dll)
@@ -2415,6 +2444,7 @@ pub(crate) fn capture(
             };
             let config = fault_config(config, alloc_fault);
             write_json(&bin.join("collector.json"), &config)?;
+            prepared.done();
             (directory, session, events, config, game_facts)
         }
     };
@@ -4982,9 +5012,17 @@ pub fn session_folders(output: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn recover_before_attachment(output: &Path, target: &Path) -> Result<(), String> {
-    for error in end_abandoned_sessions(output).errors {
+fn recover_before_attachment(output: &Path, target: &Path, game: (u32, u64)) -> Result<(), String> {
+    let pass = end_sessions(output, Some(game));
+    for error in &pass.errors {
         eprintln!("An earlier session could not be ended: {error}");
+    }
+    for session in &pass.unsettled {
+        let of_this_game = collector_config(session)
+            .is_ok_and(|(_, session)| (session.process_id, session.process_start_time) == game);
+        if of_this_game && replay_io::written_campaigns(session).map_or(true, |written| !written.is_empty()) {
+            return Err(failure_text(session, "its hours from this game are saved before more are recorded, and that isn't done yet"));
+        }
     }
     for session in session_folders(output) {
         if replay_io::noted_discards(&session)?.is_empty() {
@@ -5009,16 +5047,20 @@ fn prepare_destination(target: &Path, session: Option<&Path>) -> Result<(), Stri
 }
 
 pub fn end_abandoned_sessions(output: &Path) -> AbandonedPass {
+    end_sessions(output, None)
+}
+
+fn end_sessions(output: &Path, claimed: Option<(u32, u64)>) -> AbandonedPass {
     register_installed_content(None, None, None);
     let mut pass = AbandonedPass::default();
     for session in session_folders(output) {
-        match end_abandoned(output, &session) {
+        match end_abandoned(output, &session, claimed) {
             Ok(Abandoned::Settled) => {}
-            Ok(Abandoned::Busy) => pass.retry = true,
+            Ok(Abandoned::Busy) => pass.unsettled.push(session),
             Ok(Abandoned::Refused(why)) => pass.errors.push(failure_text(&session, why)),
             Err(error) => {
-                pass.retry = true;
                 pass.errors.push(failure_text(&session, error));
+                pass.unsettled.push(session);
             }
         }
     }
@@ -5028,7 +5070,7 @@ pub fn end_abandoned_sessions(output: &Path) -> AbandonedPass {
 #[derive(Debug, Default)]
 pub struct AbandonedPass {
     pub errors: Vec<String>,
-    pub retry: bool,
+    pub unsettled: Vec<PathBuf>,
 }
 
 enum Abandoned {
@@ -5037,7 +5079,7 @@ enum Abandoned {
     Refused(String),
 }
 
-fn end_abandoned(output: &Path, directory: &Path) -> Result<Abandoned, String> {
+fn end_abandoned(output: &Path, directory: &Path, claimed: Option<(u32, u64)>) -> Result<Abandoned, String> {
     let completed = directory.join("completed.json");
     let record = completed
         .is_file()
@@ -5060,13 +5102,17 @@ fn end_abandoned(output: &Path, directory: &Path) -> Result<Abandoned, String> {
         return Ok(Abandoned::Settled);
     }
     let (config, session) = collector_config(directory)?;
-    let Some(_claim) =
+    let ours = claimed == Some((session.process_id, session.process_start_time));
+    let claim = if ours {
+        None
+    } else {
         windows::Claim::take(&game_claim(session.process_id, session.process_start_time))?
-    else {
-        return Ok(Abandoned::Settled);
     };
-    let Some(presence) = collector_gone(directory, &session)? else {
+    if !ours && claim.is_none() {
         return Ok(Abandoned::Settled);
+    }
+    let Some(presence) = collector_gone(directory, &session)? else {
+        return Ok(if ours { Abandoned::Busy } else { Abandoned::Settled });
     };
     if unload_pending || cleanup_pending {
         return UnloadObservation {
@@ -5103,7 +5149,7 @@ fn end_session(
     let Some(_lock) = try_exclusive_file(&target.join("finalize.lock"))? else {
         return Ok(Abandoned::Busy);
     };
-    let _completion = completion_lock(directory)?;
+    let completion = completion_lock(directory)?;
     if directory.join("completed.json").is_file() {
         return Ok(Abandoned::Settled);
     }
@@ -5202,13 +5248,17 @@ fn end_session(
     });
     note_restarts(directory, &mut completed);
     let nothing_recorded = completed["nothing_recorded"] == true;
-    let collector_gone = presence.collector_loaded == Some(false);
-    publish_completion(directory, &target, completed, presence)?;
-    if nothing_recorded && collector_gone {
-        let _ = fs::remove_file(directory.join("bin/collector.dll"));
+    let discarding = nothing_recorded && presence.collector_loaded == Some(false);
+    if discarding {
+        completed["cleanup_pending"] = json!(true);
     }
+    publish_completion(directory, &target, completed, presence)?;
     let _ = fs::remove_file(directory.join(WAITING_FILE));
     remove_active(&output.join("active.json"), directory)?;
+    drop(completion);
+    if discarding {
+        discard_session(directory)?;
+    }
     Ok(Abandoned::Settled)
 }
 

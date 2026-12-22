@@ -54,6 +54,8 @@ struct Inner {
     result: bool,
     sticky: Option<Notice>,
     trying: bool,
+    loaded: Option<(String, i64)>,
+    stop_asked: Option<Option<(String, i64)>>,
     panel_open: bool,
     seen: bool,
     hours: u64,
@@ -190,6 +192,13 @@ impl Inner {
             .flatten()
     }
 
+    fn stop_trying(&mut self) {
+        self.trying = false;
+        self.sticky = None;
+        self.snapshot.trying = false;
+        self.snapshot.problem = None;
+    }
+
     fn ask(&mut self, session: u64, quitting: bool) -> panel::Prompt {
         let prompt = self.prompts.ask(session, quitting);
         if quitting {
@@ -239,7 +248,9 @@ impl Inner {
         }
         if std::mem::take(&mut self.seen) {
             self.result = false;
-            self.sticky = None;
+            if !self.trying {
+                self.sticky = None;
+            }
         }
         !dismissed && self.prompts.pending(self.live_session()).is_some()
     }
@@ -772,16 +783,22 @@ impl Recorder {
             return;
         }
         inner.record_requested = true;
+        inner.stop_asked = None;
         drop(inner);
         self.wake.notify_all();
     }
 
     pub(crate) fn stop_trying(&self, app: &Host) {
         self.update(app, |inner| {
-            inner.trying = false;
-            inner.sticky = None;
-            inner.snapshot.trying = false;
-            inner.snapshot.problem = None;
+            if !inner.trying {
+                return;
+            }
+            inner.record_requested = false;
+            inner.stop_asked = Some(inner.loaded.clone());
+            inner.stop_trying();
+            if inner.capturing {
+                self.control.stop(Stop::Save(None));
+            }
         });
         self.wake.notify_all();
     }
@@ -963,8 +980,7 @@ impl Recorder {
         let mut ended_abandoned = false;
         let mut abandoned_retry = Backoff::up_to(Duration::from_secs(300));
         let mut attach = Backoff::attaching();
-        let mut attach_pressed = false;
-        let mut attach_load = None;
+        let mut attach_pressed: Option<Option<String>> = None;
         let mut present = Present::default();
         let mut tightening = Tightening::default();
         loop {
@@ -1021,6 +1037,7 @@ impl Recorder {
                     game = None;
                     attach.rest();
                     self.update(app, |inner| {
+                        inner.stop_asked = None;
                         if std::mem::take(&mut inner.trying)
                             && let Some(notice) = &mut inner.sticky
                             && notice.is(crate::fault::Problem::NotConnected)
@@ -1056,15 +1073,15 @@ impl Recorder {
                 ),
                 Ok(Discovery::One(selected)) => {
                     let start = selected.start_time;
+                    if let Some(stopped) = self.lock().stop_asked.take() {
+                        attach.rest();
+                        held = Some(Held { start, stopped: Some(stopped) });
+                    }
                     if manual || held.as_ref().is_some_and(|held| held.start != start) {
                         held = None;
                         attach.rest();
                     }
-                    if attach.waiting() && !self.lock().trying {
-                        attach.rest();
-                        held = Some(Held { start, stopped: Some(attach_load.take()) });
-                    }
-                    let again = attach.take_due();
+                    let again = attach.due();
                     if again {
                         held = None;
                     }
@@ -1088,8 +1105,11 @@ impl Recorder {
                     if handover.as_ref().is_some_and(|(game, _)| *game != start) {
                         handover = None;
                     }
+                    let pressed = attach_pressed.as_ref().is_some_and(|pressed| {
+                        pressed.is_none() || pressed.as_ref() == loaded.as_ref().map(|loaded| &loaded.campaign)
+                    });
                     let manual = manual
-                        || again && attach_pressed
+                        || again && pressed
                         || loaded.as_ref().is_some_and(|loaded| {
                             handover
                                 .take_if(|(_, campaign)| *campaign == loaded.campaign)
@@ -1108,28 +1128,28 @@ impl Recorder {
                         Some(loaded) => settings.records_campaign(&loaded.campaign),
                         None => settings.record_every_campaign,
                     };
-                    if (again || attach.waiting()) && !wanted && !attach_pressed {
+                    let between = attach_pressed.is_some() && loaded.is_none();
+                    if attach.waiting() && !wanted && !pressed && !between {
                         attach.rest();
                         held = None;
-                        self.stop_trying(app);
+                        self.update(app, Inner::stop_trying);
                     }
                     if held.is_none() && (manual || wanted) {
                         let started = loaded
                             .as_ref()
                             .map(|loaded| (loaded.campaign.clone(), loaded.load));
-                        let ended = self.capture(app, selected, &shelves, manual, again, loaded, probe);
-                        let trying = ended.hold == Some(Hold::Attach);
-                        if trying {
+                        let ended = self.capture(app, selected, &shelves, manual, loaded, probe);
+                        if ended.hold == Some(Hold::Attach) {
+                            ended_abandoned = false;
                             attach.again();
-                            attach_pressed = manual;
-                            attach_load.clone_from(&started);
+                            attach_pressed = manual.then(|| started.as_ref().map(|(campaign, _)| campaign.clone()));
                         } else {
                             attach.rest();
+                            self.update(app, |inner| {
+                                inner.trying = false;
+                                inner.snapshot.trying = false;
+                            });
                         }
-                        self.update(app, |inner| {
-                            inner.trying = trying;
-                            inner.snapshot.trying = trying;
-                        });
                         held = ended.hold.map(|hold| match hold {
                             Hold::Game | Hold::Attach => Held::game(start),
                             Hold::Load => Held {
@@ -1168,7 +1188,7 @@ impl Recorder {
                 for error in pass.errors {
                     eprintln!("An earlier session could not be ended: {error}");
                 }
-                retry |= pass.retry;
+                retry |= !pass.unsettled.is_empty();
             }
             retry
         })?;
@@ -1210,6 +1230,7 @@ impl Recorder {
         let mut flag_request = None;
         self.update(app, |inner| {
             inner.game_running = game_running;
+            inner.loaded = loaded.map(|loaded| (loaded.campaign.clone(), loaded.load));
             let automatic = shelves.settings.record_every_campaign;
             if inner.result {
                 inner.snapshot.automatic = automatic;
@@ -1289,7 +1310,6 @@ impl Recorder {
         selected: GameProcess,
         shelves: &Shelves,
         manual: bool,
-        again: bool,
         loaded: Option<LoadedCampaign>,
         probe: Option<&Probe>,
     ) -> Ended {
@@ -1303,10 +1323,13 @@ impl Recorder {
             return Ended::again();
         };
         self.update(app, |inner| {
-            inner.capturing = true;
+            inner.capturing = inner.stop_asked.is_none();
             inner.record_requested = false;
         });
-        receipt.carry(|| self.capture_admitted(app, game, shelves, manual, again, loaded, probe))
+        if !self.lock().capturing {
+            return Ended::again();
+        }
+        receipt.carry(|| self.capture_admitted(app, game, shelves, manual, loaded, probe))
     }
 
     fn capture_admitted(
@@ -1315,7 +1338,6 @@ impl Recorder {
         game: controller::OpenedGame,
         shelves: &Shelves,
         manual: bool,
-        again: bool,
         loaded: Option<LoadedCampaign>,
         probe: Option<&Probe>,
     ) -> Ended {
@@ -1361,9 +1383,10 @@ impl Recorder {
         self.update(app, |inner| {
             inner.game_running = true;
             inner.result = false;
-            if !again {
+            if !inner.trying {
                 inner.sticky = None;
             }
+            inner.loaded = opening.as_ref().map(|(loaded, ..)| (loaded.campaign.clone(), loaded.load));
             inner.seen = false;
             inner.hours = 0;
             inner.earlier = None;
@@ -1734,18 +1757,23 @@ impl Recorder {
     fn fail(&self, app: &Host, error: &str, started: bool) -> Ended {
         eprintln!("Recording: {error}");
         let problem = words::trouble(controller::trouble(error, started), error);
+        let ended = Ended::failed(error, started);
         recordings_changed(app);
         self.update(app, |inner| {
+            let stopped = inner.stop_asked.is_some() && !started;
+            let problem = (!stopped).then_some(problem);
             inner.capturing = false;
             inner.session = None;
             inner.set_aside.clear();
-            inner.sticky = Some(problem.clone());
+            inner.sticky.clone_from(&problem);
+            inner.trying = ended.hold == Some(Hold::Attach) && !stopped;
             let snapshot = &mut inner.snapshot;
             snapshot.phase = Phase::NotRecording;
             snapshot.stopping = false;
-            snapshot.problem = Some(problem);
+            snapshot.problem = problem;
+            snapshot.trying = inner.trying;
         });
-        Ended::failed(error, started)
+        ended
     }
 }
 
