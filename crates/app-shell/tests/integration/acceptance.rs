@@ -64,6 +64,7 @@ impl Run {
         for (name, _) in platform::redirect(&elsewhere, &elsewhere) {
             command.env(name, &elsewhere);
         }
+        command.env_remove(recorder_forms::local_cache::FORM_CACHE_ENV);
         command.env("BATTLEPLAN_BUNDLED_FONTS", "1");
         command.env("BATTLEPLAN_TEST_SHADER_CACHE", std::env::temp_dir().join("battleplan-test-shaders"));
         command.env("BATTLEPLAN_HEADLESS_NO_DRAW", "1");
@@ -7324,4 +7325,104 @@ fn a_widget_that_shows_one_country_s_rows_asks_its_dataset_for_those_rows_only_a
     );
     assert_eq!(asked(&run.snapshot("one.json")), [rows(&countries[0])], "every view of production lines on the page asks for the rows of the country it follows, and none for the whole table");
     assert_eq!(asked(&end), [rows(&countries[1])], "and for the other country's rows once that one is followed");
+}
+
+const ORDINARY_EVENT: &str = "Grain Arrives";
+const ACE_EVENT: &str = "Sky Hawk Honoured";
+const HIDDEN_EVENT: &str = "Quiet Reckoning";
+const HIDDEN_TOKEN: &str = "zz_quiet.1";
+const FED_HOURS: i32 = 48;
+
+fn fed_recording(path: &Path) {
+    use replay_data::rows::{TableId, TableRows};
+    use replay_frame::frame::TableView;
+    let titles = format!("\u{feff}l_english:\n zz_feed.1.t:0 \"{ORDINARY_EVENT}\"\n zz_feed.2.t:0 \"{ACE_EVENT}\"\n zz_quiet.1.t:0 \"{HIDDEN_EVENT}\"\n");
+    let files = [
+        ("localisation/english/zz_feed_l_english.yml", titles.as_str()),
+        ("events/zz_feed.txt", "add_namespace = zz_feed\ncountry_event = {\n\tid = zz_feed.1\n\ttitle = zz_feed.1.t\n\tis_triggered_only = yes\n}\ncountry_event = {\n\tid = zz_feed.2\n\ttitle = zz_feed.2.t\n\tis_triggered_only = yes\n}\n"),
+        ("events/zz_quiet.txt", "add_namespace = zz_quiet\ncountry_event = {\n\tid = zz_quiet.1\n\ttitle = zz_quiet.1.t\n\thidden = yes\n\tis_triggered_only = yes\n\timmediate = {\n\t\tai_message = { amount = 3 }\n\t}\n}\n"),
+        ("common/on_actions/zz_aces.txt", "on_actions = {\n\ton_ace_promoted = {\n\t\trandom_events = {\n\t\t\t100 = zz_feed.2\n\t\t}\n\t}\n}\n"),
+    ];
+    dashboard_base::test_fixtures::fixture_loads_with_files(path, b"event-feed", &[(0..FED_HOURS, 0)], &files, &|hour, frame| {
+        if hour == FED_HOURS - 1 {
+            let fired = common::recorder::fired(hour, &["zz_feed.1", "zz_feed.2", "zz_quiet.1"]);
+            frame.tables[TableId::EventFeedHistory.index()] = TableView::Complete(TableRows::EventFeedHistory(vec![fired])).into();
+            frame.metrics.table_ns[TableId::EventFeedHistory.index()] = 1;
+        }
+    });
+}
+
+#[test]
+fn the_event_feed_files_ace_events_apart_and_lists_no_hidden_event_whoever_reads_it_first() {
+    app_shell::install();
+    let catalogue = app_shell::catalogue::build();
+    let feed = catalogue.pages.iter().find(|page| page.id.0 == "diplomacy").unwrap().placements.iter().find(|tile| tile.view.kind == "event-feed").unwrap().id.0;
+    let names = |text: &str, title: &str| text.contains(title) || (title == HIDDEN_EVENT && text.contains(HIDDEN_TOKEN));
+    let mut wrong: Vec<String> = Vec::new();
+    for first in ["command line", "app"] {
+        let run = Run::new(&format!("feed-{}-first", first.replace(' ', "-")));
+        let path = run.dir.join("campaign.battleplan");
+        fed_recording(&path);
+        let recording = path.to_string_lossy().into_owned();
+        let kept = config(&run).join("viewer").join("form-cache");
+        let derived = || -> Vec<PathBuf> {
+            let folders = std::fs::read_dir(&kept).into_iter().flatten().flatten();
+            folders.flat_map(|folder| std::fs::read_dir(folder.path()).into_iter().flatten().flatten()).map(|file| file.path()).filter(|file| file.extension().is_some_and(|kind| kind == "form")).collect()
+        };
+        let kinds = |cache: &Path, extra: &[&str]| -> Vec<Option<Value>> {
+            let out = Command::new(battleplan())
+                .env("BATTLEPLAN_CLI_SHIM", "1")
+                .envs(platform::redirect(&run.dir.join("elsewhere"), &run.dir.join("elsewhere")))
+                .env(recorder_forms::local_cache::FORM_CACHE_ENV, cache)
+                .args(["data", "read", &recording, "politics.feed", "--from", "0", "--to", &(FED_HOURS - 1).to_string(), "--limit", "0"])
+                .args(extra)
+                .output()
+                .unwrap();
+            let reply: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|why| panic!("the feed is read: {why}: {}", String::from_utf8_lossy(&out.stderr)));
+            let result = &reply["result"];
+            let column = |key: &str| result["columns"].as_array().unwrap_or_else(|| panic!("the feed is a log: {reply:#}")).iter().position(|column| column["key"] == key).unwrap();
+            let (kind, event) = (column("kind"), column("event"));
+            let rows = result["occurrences"].as_array().unwrap();
+            [ORDINARY_EVENT, ACE_EVENT, HIDDEN_EVENT].map(|title| rows.iter().find(|row| names(&row["cells"][event].to_string(), title)).map(|row| row["cells"][kind].clone())).to_vec()
+        };
+        assert!(kinds(&run.dir.join("apart"), &["--show-hidden"])[2].is_some(), "the recording holds the hidden event");
+        let told = |wrong: &mut Vec<String>, when: &str| {
+            let right = [Some(json!("Country event")), Some(json!("Air ace event")), None];
+            for ((title, now), right) in [ORDINARY_EVENT, ACE_EVENT, HIDDEN_EVENT].into_iter().zip(kinds(&kept, &[])).zip(right) {
+                if now != right {
+                    wrong.push(format!("{first} first, command line {when}: {title:?} is told as {now:?}, not {right:?}"));
+                }
+            }
+        };
+        let shown = |wrong: &mut Vec<String>, when: &str| {
+            let only = |ace: bool, name: &str| {
+                let switch = |kind: &str, on: bool| app(json!({ "Frames": { "Set": [feed, { "Option": [kind, { "Toggle": on }] }] } }));
+                vec![switch(views::table::kinds::AIR_ACE_EVENTS, ace), switch(views::table::kinds::COUNTRY_EVENTS, !ace), frames(2), json!("settle"), frames(2), json!("settle"), frames(2), json!({ "snapshot": run.path(name) })]
+            };
+            let page = vec![app(json!({ "Pages": { "Show": "diplomacy" } })), frames(2), json!("settle"), frames(2), json!("settle"), frames(2)];
+            run.play(script([opened(&recording), page, only(true, "aces.json"), only(false, "countries.json")]), &["--size", "1920x1080"]);
+            assert!(!derived().is_empty(), "the app keeps what it works out in {}", kept.display());
+            for (name, listed) in [("aces.json", ACE_EVENT), ("countries.json", ORDINARY_EVENT)] {
+                let labels = labels(&run.snapshot(name));
+                for title in [ORDINARY_EVENT, ACE_EVENT, HIDDEN_EVENT] {
+                    let now = labels.iter().any(|label| names(label, title));
+                    if now != (title == listed) {
+                        wrong.push(format!("{first} first, app {when}, {name}: {title:?} is {}", if now { "listed" } else { "missing" }));
+                    }
+                }
+            }
+        };
+        if first == "app" {
+            shown(&mut wrong, "at first");
+            told(&mut wrong, "after it");
+        } else {
+            told(&mut wrong, "at first");
+            shown(&mut wrong, "after it");
+        }
+        for file in derived() {
+            std::fs::remove_file(file).unwrap();
+        }
+        shown(&mut wrong, "once the results are worked out again");
+    }
+    assert!(wrong.is_empty(), "{} answers are wrong:\n{}", wrong.len(), wrong.join("\n"));
 }

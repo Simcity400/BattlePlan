@@ -1,10 +1,26 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
 use super::*;
 use native_politics::feed::{self, column};
 use native_politics::feed_view::{FeedEntry, FeedIndex, NEWS_KIND, kind_of};
+
+const LIST_VERSION: u32 = 2;
+const EVENTS_CHECKED: usize = 64;
+
+struct Seen {
+    entry: FeedEntry,
+    event: Option<Arc<str>>,
+    certain: bool,
+}
+
+impl Seen {
+    fn new(source: usize, kind: &'static str, hour: i32, (actor, target): (Option<u64>, Option<u64>), event: Option<Arc<str>>, certain: bool) -> Self {
+        let dispatch = event.clone().filter(|_| kind == NEWS_KIND);
+        Self { entry: FeedEntry::from_parts(source, kind, hour, actor, target, dispatch), event, certain }
+    }
+}
 
 pub(super) struct Read<'a> {
     pub(super) reader: &'a Reader,
@@ -61,7 +77,7 @@ impl Read<'_> {
             return Ok(Vec::new());
         }
         if ask.sift.is_plain() {
-            return self.scan_entries(pieces, ask.filter.as_ref());
+            return Ok(self.shown(self.seen(pieces, ask.filter.as_ref())?));
         }
         let mut fresh = Vec::new();
         self.scan(pieces, |source, _, row, cells| {
@@ -76,7 +92,22 @@ impl Read<'_> {
         Ok(fresh)
     }
 
-    fn scan_entries(&self, pieces: Vec<Piece>, filter: Option<&dataset::log::Filter>) -> Result<Vec<FeedEntry>, Refusal> {
+    fn hides(&self, event: &str) -> bool {
+        self.form.facts.definitions.event_hidden(event)
+    }
+
+    fn shown(&self, seen: Vec<Seen>) -> Vec<FeedEntry> {
+        if self.form.facts.show_hidden {
+            return seen.into_iter().map(|seen| seen.entry).collect();
+        }
+        let events: BTreeSet<Arc<str>> = seen.iter().filter_map(|seen| seen.event.clone()).collect();
+        let events: Vec<Arc<str>> = events.into_iter().collect();
+        let chunks: Vec<&[Arc<str>]> = events.chunks(EVENTS_CHECKED).collect();
+        let hidden: HashSet<&str> = self.reader.spread(chunks, |chunk| chunk.iter().map(|event| &**event).filter(|event| self.hides(event)).collect::<Vec<_>>()).into_iter().flatten().collect();
+        seen.into_iter().filter(|seen| seen.event.as_deref().is_none_or(|event| !hidden.contains(event))).map(|seen| seen.entry).collect()
+    }
+
+    fn seen(&self, pieces: Vec<Piece>, filter: Option<&dataset::log::Filter>) -> Result<Vec<Seen>, Refusal> {
         if pieces.is_empty() {
             return Ok(Vec::new());
         }
@@ -120,12 +151,12 @@ impl Read<'_> {
             }
             chunks.push((base, held));
         }
-        let parse_chunk = |(base, held): (usize, LogAt)| -> Result<Vec<FeedEntry>, Refusal> {
+        let parse_chunk = |(base, held): (usize, LogAt)| -> Result<Vec<Seen>, Refusal> {
             let mut local = Vec::with_capacity(held.rows.len());
             for i in 0..held.rows.len() {
                 let (row, cells) = held.row(i).ok_or_else(|| damaged(self.form.name, "a feed row with no cells"))?;
-                if let Some(entry) = feed_entry_fast(self.form, base + i, row, cells, filter)? && entry.is_event_since(self.start_hour()) {
-                    local.push(entry);
+                if let Some(seen) = feed_entry_fast(self.form, base + i, row, cells, filter)? && seen.entry.is_event_since(self.start_hour()) {
+                    local.push(seen);
                 }
             }
             Ok(local)
@@ -258,7 +289,9 @@ impl Read<'_> {
         };
         for (&(source, _, _), held) in wanted.iter().zip(&read) {
             let replacement = match held.row(0) {
-                Some((row, cells)) if ask.sift.is_plain() => feed_entry_fast(self.form, source, row, cells, ask.filter.as_ref())?,
+                Some((row, cells)) if ask.sift.is_plain() => feed_entry_fast(self.form, source, row, cells, ask.filter.as_ref())?
+                    .filter(|seen| self.form.facts.show_hidden || seen.event.as_deref().is_none_or(|event| !self.hides(event)))
+                    .map(|seen| seen.entry),
                 Some((row, cells)) if !self.form.hidden(cells)? => {
                     let o = self.form.occurrence(row, cells, self.hour, false)?;
                     if o.matches(ask.filter.as_ref()) && self.form.admits(&ask.sift, row, cells, self.hour, &o)? { FeedEntry::of(source, &o) } else { None }
@@ -298,7 +331,7 @@ fn feed_entry_fast(
     row: &recording::LogRow,
     cells: &[Cell<'static>],
     filter: Option<&dataset::log::Filter>,
-) -> Result<Option<FeedEntry>, Refusal> {
+) -> Result<Option<Seen>, Refusal> {
     if let Some(filter) = filter {
         let idx = index_of(cells.get(usize::from(INDEX)).and_then(bytes).ok_or_else(|| damaged(form.name, "an occurrence with no index"))?)
             .map_err(|why| damaged(form.name, format!("{why:?}")))?;
@@ -321,24 +354,15 @@ fn feed_entry_fast(
         return Ok(None);
     };
     let name_key = form.name_key(cells, FIRST_CELL)?;
-    if let Some(ref nk) = name_key
-        && !form.facts.show_hidden
-        && feed::hidden(&form.facts, nk)
-    {
-        return Ok(None);
-    }
     let hour = name_key
         .as_ref()
         .and_then(|nk| feed::date_of(&form.facts, nk))
         .unwrap_or(row.born);
     let actor = cell_slot(form, cells, column::ACTOR)?;
     let target = cell_slot(form, cells, column::TARGET)?;
-    let dispatch = if kind == NEWS_KIND {
-        name_key.as_ref().and_then(feed::news_dispatch_token).map(Arc::from)
-    } else {
-        None
-    };
-    Ok(Some(FeedEntry::from_parts(source, kind, hour, actor, target, dispatch)))
+    let event = name_key.as_ref().and_then(feed::news_dispatch_token).map(Arc::from);
+    let certain = matches!(&kind_cell, widget_data::model::Cell::Text(TextValue::Known(_)));
+    Ok(Some(Seen::new(source, kind, hour, (actor, target), event, certain)))
 }
 
 fn coalesced_pieces(births: &[(Stretch, Range<u64>)], wanted: &BTreeMap<usize, u64>) -> Vec<Piece> {
@@ -371,6 +395,14 @@ fn feed_cache_key(
 ) -> Vec<u8> {
     let rev = crate::local_cache::reader_identity(reader);
     let mut key = Vec::with_capacity(96 + line.stretches.len() * 12 + births.len() * 28 + form.name.len());
+    key.extend_from_slice(&LIST_VERSION.to_le_bytes());
+    key.extend_from_slice(&form.descriptor.version.to_le_bytes());
+    let derived = reader.overlay_files().iter().map(|held| held.recording_file());
+    for made in derived.filter(|file| file.root().forms.iter().any(|held| held.name.starts_with(form.name))).map(|file| file.revision()) {
+        key.extend_from_slice(&made.number.to_le_bytes());
+        key.extend_from_slice(&made.length.to_le_bytes());
+        key.extend_from_slice(&made.root);
+    }
     key.extend_from_slice(&rev.number.to_le_bytes());
     key.extend_from_slice(&rev.length.to_le_bytes());
     key.extend_from_slice(&rev.root);
@@ -385,8 +417,6 @@ fn feed_cache_key(
     key.extend_from_slice(form.name.as_bytes());
     key.extend_from_slice(&form.index.0.to_le_bytes());
     key.extend_from_slice(&hour.to_le_bytes());
-    key.push(u8::from(form.facts.definitions.has_source()));
-    key.push(u8::from(form.facts.show_hidden));
     key.extend_from_slice(&(births.len() as u32).to_le_bytes());
     for (stretch, range) in births {
         key.extend_from_slice(&stretch.run.0.to_le_bytes());
@@ -409,40 +439,40 @@ fn feed_cache_key(
     key
 }
 
-fn encode_feed_entries(entries: &[FeedEntry]) -> Option<Vec<u8>> {
+fn encode_seen(seen: &[Seen]) -> Option<Vec<u8>> {
     let mut kinds: Vec<&str> = Vec::new();
-    let mut kind_ids: std::collections::HashMap<&str, u8> = std::collections::HashMap::new();
-    let mut dispatches: Vec<&str> = Vec::new();
-    let mut dispatch_ids: std::collections::HashMap<&str, u32> = std::collections::HashMap::new();
-    for entry in entries {
-        let (_, kind, _, _, _, dispatch) = entry.parts();
+    let mut kind_ids: HashMap<&str, u8> = HashMap::new();
+    let mut events: Vec<&str> = Vec::new();
+    let mut event_ids: HashMap<&str, u32> = HashMap::new();
+    for held in seen {
+        let (_, kind, ..) = held.entry.parts();
         if !kind_ids.contains_key(kind) {
             let id = u8::try_from(kinds.len()).ok()?;
             kinds.push(kind);
             kind_ids.insert(kind, id);
         }
-        if let Some(d) = dispatch
-            && !dispatch_ids.contains_key(d)
+        if let Some(event) = held.event.as_deref()
+            && !event_ids.contains_key(event)
         {
-            let id = u32::try_from(dispatches.len()).ok()?;
-            dispatches.push(d);
-            dispatch_ids.insert(d, id);
+            let id = u32::try_from(events.len()).ok()?;
+            events.push(event);
+            event_ids.insert(event, id);
         }
     }
-    let mut out = Vec::with_capacity(64 + entries.len() * 24);
+    let mut out = Vec::with_capacity(64 + seen.len() * 24);
     out.push(u8::try_from(kinds.len()).ok()?);
     for kind in &kinds {
         out.extend_from_slice(&u32::try_from(kind.len()).ok()?.to_le_bytes());
         out.extend_from_slice(kind.as_bytes());
     }
-    out.extend_from_slice(&u32::try_from(dispatches.len()).ok()?.to_le_bytes());
-    for d in &dispatches {
-        out.extend_from_slice(&u32::try_from(d.len()).ok()?.to_le_bytes());
-        out.extend_from_slice(d.as_bytes());
+    out.extend_from_slice(&u32::try_from(events.len()).ok()?.to_le_bytes());
+    for event in &events {
+        out.extend_from_slice(&u32::try_from(event.len()).ok()?.to_le_bytes());
+        out.extend_from_slice(event.as_bytes());
     }
-    out.extend_from_slice(&u32::try_from(entries.len()).ok()?.to_le_bytes());
-    for entry in entries {
-        let (source, kind, hour, actor, target, dispatch) = entry.parts();
+    out.extend_from_slice(&u32::try_from(seen.len()).ok()?.to_le_bytes());
+    for held in seen {
+        let (source, kind, hour, actor, target, _) = held.entry.parts();
         out.extend_from_slice(&u32::try_from(source).ok()?.to_le_bytes());
         out.push(kind_ids[kind]);
         out.extend_from_slice(&hour.to_le_bytes());
@@ -453,7 +483,7 @@ fn encode_feed_entries(entries: &[FeedEntry]) -> Option<Vec<u8>> {
         if target.is_some() {
             flags |= 2;
         }
-        if dispatch.is_some() {
+        if held.event.is_some() {
             flags |= 4;
         }
         out.push(flags);
@@ -463,14 +493,14 @@ fn encode_feed_entries(entries: &[FeedEntry]) -> Option<Vec<u8>> {
         if let Some(target) = target {
             out.extend_from_slice(&target.to_le_bytes());
         }
-        if let Some(dispatch) = dispatch {
-            out.extend_from_slice(&dispatch_ids[dispatch].to_le_bytes());
+        if let Some(event) = held.event.as_deref() {
+            out.extend_from_slice(&event_ids[event].to_le_bytes());
         }
     }
     Some(out)
 }
 
-fn decode_feed_entries(bytes: &[u8]) -> Option<Vec<FeedEntry>> {
+fn decode_seen(bytes: &[u8]) -> Option<Vec<Seen>> {
     let mut pos = 0usize;
     let take = |pos: &mut usize, len: usize| -> Option<&[u8]> {
         let end = pos.checked_add(len)?;
@@ -488,15 +518,15 @@ fn decode_feed_entries(bytes: &[u8]) -> Option<Vec<FeedEntry>> {
         let text = std::str::from_utf8(take(&mut pos, len)?).ok()?;
         kinds.push(kind_of(text)?);
     }
-    let dispatch_count = usize::try_from(take_u32(&mut pos)?).ok()?;
-    let mut dispatches: Vec<Arc<str>> = Vec::with_capacity(dispatch_count.min(bytes.len() / 4));
-    for _ in 0..dispatch_count {
+    let event_count = usize::try_from(take_u32(&mut pos)?).ok()?;
+    let mut events: Vec<Arc<str>> = Vec::with_capacity(event_count.min(bytes.len() / 4));
+    for _ in 0..event_count {
         let len = usize::try_from(take_u32(&mut pos)?).ok()?;
         let text = std::str::from_utf8(take(&mut pos, len)?).ok()?;
-        dispatches.push(Arc::from(text));
+        events.push(Arc::from(text));
     }
     let count = usize::try_from(take_u32(&mut pos)?).ok()?;
-    let mut entries = Vec::with_capacity(count.min((bytes.len().saturating_sub(pos)) / 10));
+    let mut seen = Vec::with_capacity(count.min((bytes.len().saturating_sub(pos)) / 10));
     for _ in 0..count {
         let source = usize::try_from(take_u32(&mut pos)?).ok()?;
         let kind = *kinds.get(usize::from(take(&mut pos, 1)?[0]))?;
@@ -512,15 +542,15 @@ fn decode_feed_entries(bytes: &[u8]) -> Option<Vec<FeedEntry>> {
         } else {
             None
         };
-        let dispatch = if flags & 4 != 0 {
+        let event = if flags & 4 != 0 {
             let id = usize::try_from(take_u32(&mut pos)?).ok()?;
-            Some(Arc::clone(dispatches.get(id)?))
+            Some(Arc::clone(events.get(id)?))
         } else {
             None
         };
-        entries.push(FeedEntry::from_parts(source, kind, hour, actor, target, dispatch));
+        seen.push(Seen::new(source, kind, hour, (actor, target), event, true));
     }
-    (pos == bytes.len()).then_some(entries)
+    (pos == bytes.len()).then_some(seen)
 }
 
 pub fn feed_page(
@@ -655,25 +685,27 @@ pub fn feed_page_cached(
             }
         }
     } else {
-        let cache_key = ask
-            .sift
-            .is_plain()
-            .then(|| cache_dir.map(|dir| (dir, feed_cache_key(reader, line, form, hour, &births, ask.filter.as_ref()))))
-            .flatten();
-        if let Some((dir, ref key)) = cache_key
-            && let Some(raw) = crate::local_cache::read_verified_blob(dir, "feed", key)
-            && let Some(entries) = decode_feed_entries(&raw)
-        {
-            Arc::new(FeedIndex::new(entries, enabled))
-        } else {
-            let fresh = read.scan_entries_for_ask(pieces(&births, 0, u64::MAX), ask)?;
-            if let Some((dir, key)) = cache_key
-                && let Some(encoded) = encode_feed_entries(&fresh)
-            {
-                crate::local_cache::write_verified_blob(dir, "feed", &key, &encoded);
+        let all = pieces(&births, 0, u64::MAX);
+        let entries = match cache_dir.filter(|_| ask.sift.is_plain()) {
+            None => read.scan_entries_for_ask(all, ask)?,
+            Some(dir) => {
+                let key = feed_cache_key(reader, line, form, hour, &births, ask.filter.as_ref());
+                let seen = match crate::local_cache::read_verified_blob(dir, "feed", &key).and_then(|raw| decode_seen(&raw)) {
+                    Some(seen) => seen,
+                    None => {
+                        let seen = read.seen(all, ask.filter.as_ref())?;
+                        if seen.iter().all(|seen| seen.certain)
+                            && let Some(encoded) = encode_seen(&seen)
+                        {
+                            crate::local_cache::write_verified_blob(dir, "feed", &key, &encoded);
+                        }
+                        seen
+                    }
+                };
+                read.shown(seen)
             }
-            Arc::new(FeedIndex::new(fresh, enabled))
-        }
+        };
+        Arc::new(FeedIndex::new(entries, enabled))
     };
     if next_high.as_ref().is_none_or(|(hi_hour, ..)| hour >= *hi_hour) {
         let entries_arc = index.entries_arc().unwrap_or_else(|| Arc::new(index.entries_slice().to_vec()));

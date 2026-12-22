@@ -833,11 +833,14 @@ impl FromReader<'_> {
     }
 }
 
+const SHUT_VERSION: u32 = 2;
+
 fn shut_cache_key(on: &OnReader, instance: &Instance, version: u32, shift: u32, buckets: &Range<i64>) -> Vec<u8> {
     let rev = recorder_forms::local_cache::reader_identity(on.reader());
     let line = on.line();
     let name = instance.to_string();
     let mut key = Vec::with_capacity(96 + line.stretches.len() * 12 + name.len());
+    key.extend_from_slice(&SHUT_VERSION.to_le_bytes());
     key.extend_from_slice(&rev.number.to_le_bytes());
     key.extend_from_slice(&rev.length.to_le_bytes());
     key.extend_from_slice(&rev.root);
@@ -854,7 +857,7 @@ fn shut_cache_key(on: &OnReader, instance: &Instance, version: u32, shift: u32, 
     key.extend_from_slice(&shift.to_le_bytes());
     key.extend_from_slice(&buckets.start.to_le_bytes());
     key.extend_from_slice(&buckets.end.to_le_bytes());
-    key.push(u8::from(on.facts().definitions.has_source()));
+    key.extend_from_slice(&recording_facts::content_told(on.facts()));
     key.push(u8::from(on.facts().show_hidden));
     key
 }
@@ -936,9 +939,11 @@ impl Buckets for FromReader<'_> {
             return Ok(None);
         }
         let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.cells.instance))?;
+        let range = buckets.clone();
         let coverage = coverages_of(&timeline, span, shift, buckets);
         let shut = ShutChunks { chunks, coverage };
         if let Some((dir, key)) = cache_key
+            && key == shut_cache_key(self.on, &self.cells.instance, self.cells.series.descriptor.version, shift, &range)
             && let Some(encoded) = encode_shut_chunks(&shut)
         {
             recorder_forms::local_cache::write_verified_blob(dir, "shut", &key, &encoded);
@@ -1559,9 +1564,11 @@ impl Buckets for FromSeriesRows<'_> {
             return Ok(None);
         }
         let chunks = chart_read::closed_chunks_of(span, from, &timeline, shift, buckets.clone(), true).map_err(|why| format!("{} could not be read: {why}", self.instance))?;
+        let range = buckets.clone();
         let coverage = coverages_of(&timeline, span, shift, buckets);
         let shut = ShutChunks { chunks, coverage };
         if let Some((dir, key)) = cache_key
+            && key == shut_cache_key(self.on, self.instance, recorder_forms::version_of_dataset(self.registration), shift, &range)
             && let Some(encoded) = encode_shut_chunks(&shut)
         {
             recorder_forms::local_cache::write_verified_blob(dir, "shut", &key, &encoded);
