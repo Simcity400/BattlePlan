@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::Arc;
 
@@ -53,7 +53,9 @@ const TOO_LARGE: &str = "The sum is too large to show";
 
 pub(crate) type Id = (u32, u64, u64, u64);
 
-pub(crate) const VALUE_AT: usize = 6;
+const VALUE_AT: usize = 6;
+
+pub(crate) type Path = [u64; 2];
 
 pub(crate) fn known_text(text: &str) -> TextValue {
     Text::new(text).map_or_else(|_| TextValue::NotRecorded(reason("This text is blank in the recording")), TextValue::Known)
@@ -398,10 +400,10 @@ impl Tree {
         }
     }
 
-    pub(crate) fn shift(&mut self, path: &[u64], was: &Value, now: &Value) -> bool {
+    pub(crate) fn shift(&mut self, path: Path, was: &Value, now: &Value) -> bool {
         let mut level = &mut self.tops;
-        for code in path {
-            let Some(branch) = level.get_mut(code).filter(|branch| branch.sum.total.is_some()) else { return false };
+        for code in path.into_iter().filter(|&code| code != 0) {
+            let Some(branch) = level.get_mut(&code).filter(|branch| branch.sum.total.is_some()) else { return false };
             if !branch.sum.shift(was, now) {
                 return false;
             }
@@ -410,13 +412,21 @@ impl Tree {
         self.whole.shift(was, now)
     }
 
-    pub(crate) fn value_at(&self, path: &[u64]) -> Option<Value> {
-        let (last, above) = path.split_last()?;
-        let mut level = &self.tops;
-        for code in above {
-            level = &level.get(code)?.kids;
+    pub(crate) fn show_figures(&self, shown: &mut Shown<Id>, slot: u32, paths: &BTreeSet<Path>) {
+        if paths.is_empty() {
+            return;
         }
-        level.get(last).map(|branch| branch.sum.value())
+        shown.set_cell((slot, 0, 0, 0), VALUE_AT, Cell::Value(self.whole.value()));
+        let mut last = 0;
+        for &[top, mid] in paths {
+            let Some(branch) = self.tops.get(&top) else { continue };
+            if std::mem::replace(&mut last, top) != top {
+                shown.set_cell((slot, top, 0, 0), VALUE_AT, Cell::Value(branch.sum.value()));
+            }
+            if let Some(leaf) = branch.kids.get(&mid) {
+                shown.set_cell((slot, top, mid, 0), VALUE_AT, Cell::Value(leaf.sum.value()));
+            }
+        }
     }
 
     pub(crate) fn unpriced(&self) -> &'static str {

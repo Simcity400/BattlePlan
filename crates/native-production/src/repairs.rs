@@ -8,11 +8,11 @@ use dataset::handover::{self, Kept};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, parts};
 use dataset::rows::{Population, reason};
 use replay_data::rows::{DockyardRepairRateRow, TableId};
-use widget_data::model::{Cell, CodecError, Reader, Writer};
+use widget_data::model::{CodecError, Reader, Writer};
 use widget_data::{Bound, Fixed, Value};
 
 use crate::spending::{DEFINITIONS, DEFINITIONS_INPUT, FIRST, Kinds, LEXICAL, LINKS, NOT_RECORDED, design_part, stirred};
-use crate::tree::{self, Id, Part, Tree, Whole, not_recorded};
+use crate::tree::{self, Id, Part, Path, Tree, Whole, not_recorded};
 
 const REPAIRED: ColumnSpec = ColumnSpec::new(parts::VALUE, CellKind::Value, "Dockyard IC spent on repairs since the branch began, across loads: each recorded hour's repair rate (DockyardRepairRates.rate) summed over the hours, so a twenty-fourth of a daily rate per hour")
     .label("Used")
@@ -99,13 +99,13 @@ type Added = (u32, Option<u64>, i128);
 
 struct Laid {
     tree: Tree,
-    designs: HashMap<u64, (i128, [u64; 2])>,
+    designs: HashMap<u64, (i128, Path)>,
     unattributed: i128,
     gap: Option<String>,
     incomplete: bool,
 }
 
-const UNATTRIBUTED: [u64; 1] = [1];
+const UNATTRIBUTED: u64 = 1;
 
 fn qualified(gap: Option<&str>, incomplete: bool, value: Value, split: bool) -> Value {
     match (gap.or((split && incomplete).then_some(SPLIT_INCOMPLETE)), value) {
@@ -115,28 +115,18 @@ fn qualified(gap: Option<&str>, incomplete: bool, value: Value, split: bool) -> 
 }
 
 impl Laid {
-    fn path(&self, design: Option<u64>) -> Option<&[u64]> {
-        match design {
-            Some(design) => self.designs.get(&design).map(|(_, path)| path.as_slice()),
-            None => Some(&UNATTRIBUTED),
-        }
-    }
-
-    fn add(&mut self, design: Option<u64>, rate: i128) -> bool {
+    fn add(&mut self, design: Option<u64>, rate: i128) -> Option<Path> {
         let (raw, path) = match design {
-            Some(design) => match self.designs.get_mut(&design) {
-                Some((raw, path)) => (raw, path.as_slice()),
-                None => return false,
-            },
-            None => (&mut self.unattributed, UNATTRIBUTED.as_slice()),
+            Some(design) => self.designs.get_mut(&design).map(|(raw, path)| (raw, *path))?,
+            None => (&mut self.unattributed, [UNATTRIBUTED, 0]),
         };
         let was = *raw;
         *raw += rate;
         if was == 0 || *raw == 0 {
-            return false;
+            return None;
         }
         let value = |raw| qualified(self.gap.as_deref(), self.incomplete, repair_ic(raw), design.is_some());
-        self.tree.shift(path, &value(was), &value(*raw))
+        self.tree.shift(path, &value(was), &value(*raw)).then_some(path)
     }
 }
 
@@ -317,34 +307,25 @@ impl Repairs {
     }
 
     fn raise(&mut self, dirty_slots: &mut BTreeSet<u32>) {
-        let mut raised: BTreeSet<Id> = BTreeSet::new();
+        let mut raised: BTreeMap<u32, BTreeSet<Path>> = BTreeMap::new();
         for (id, design, rate) in std::mem::take(&mut self.added) {
             for &slot in self.id_slots.get(&id).into_iter().flatten() {
                 if dirty_slots.contains(&slot) {
                     continue;
                 }
-                let path = self.laid.get_mut(&slot).and_then(|laid| laid.add(design, rate).then(|| laid.path(design))?);
-                let Some(path) = path else {
-                    dirty_slots.insert(slot);
-                    continue;
-                };
-                raised.insert((slot, 0, 0, 0));
-                raised.insert((slot, path[0], 0, 0));
-                if let Some(&part) = path.get(1) {
-                    raised.insert((slot, path[0], part, 0));
+                match self.laid.get_mut(&slot).and_then(|laid| laid.add(design, rate)) {
+                    Some(path) => {
+                        raised.entry(slot).or_default().insert(path);
+                    }
+                    None => {
+                        dirty_slots.insert(slot);
+                    }
                 }
             }
         }
-        for id in raised {
-            let (slot, kind, part, _) = id;
-            let Some(laid) = self.laid.get(&slot).filter(|_| !dirty_slots.contains(&slot)) else { continue };
-            let value = match (kind, part) {
-                (0, _) => Some(laid.tree.whole().value()),
-                (kind, 0) => laid.tree.value_at(&[kind]),
-                (kind, part) => laid.tree.value_at(&[kind, part]),
-            };
-            if let Some(value) = value {
-                self.shown.set_cell(id, tree::VALUE_AT, Cell::Value(value));
+        for (slot, paths) in raised.into_iter().filter(|(slot, _)| !dirty_slots.contains(slot)) {
+            if let Some(laid) = self.laid.get(&slot) {
+                laid.tree.show_figures(&mut self.shown, slot, &paths);
             }
         }
     }
@@ -393,7 +374,7 @@ impl Repairs {
             tree.add(&[kind, part], &qualified(repair_ic(raw), true));
         }
         if unattributed != 0 {
-            tree.add(&[Part::named(UNATTRIBUTED[0], "~unattributed", "Unattributed", None)], &qualified(repair_ic(unattributed), false));
+            tree.add(&[Part::named(UNATTRIBUTED, "~unattributed", "Unattributed", None)], &qualified(repair_ic(unattributed), false));
         }
         let whole = match &gap {
             Some(why) if tree.is_empty() => Whole { value: not_recorded(why), composition: Some(why.clone()) },
