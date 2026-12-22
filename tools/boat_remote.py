@@ -284,7 +284,7 @@ def recorder_command(args):
     return boat_xwin.cargo_command('artifacts', [*ci.RECORDER_BUILD[1:], *profile])
 
 
-def run_job(mode, args, artifacts, result):
+def run_job(mode, args, artifacts, result, recorder):
     command = boat_xwin.cargo_command(mode, args)
     if mode == 'headless':
         command = ['cargo', 'run', '--release', '-p', 'app-shell', '--bin', 'battleplan', '--',
@@ -295,7 +295,7 @@ def run_job(mode, args, artifacts, result):
         if ci.stage_shader_compiler([HEADLESS_TARGET / 'release'], log, root=SRC):
             raise RuntimeError(log.read_text(errors='replace'))
     runtime = boat_xwin.rust_runtime(SRC) if mode == 'artifacts' else []
-    recorder = recorder_command(args) if mode == 'test' else None
+    recorder = recorder_command(args) if mode == 'test' and recorder == 'build' else None
     events = []
     outputs = []
     for command in filter(None, (recorder, command)):
@@ -386,7 +386,7 @@ elif mode == 'outcome':
         sys.exit(1)
     print(path.read_text())
 elif mode in {'clippy', 'build', 'artifacts', 'test', 'headless'}:
-    token, job, source, *args = sys.argv[2:]
+    token, job, source, recorder, *args = sys.argv[2:]
     with (ROOT / 'running.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if not owned(token):
@@ -407,7 +407,7 @@ elif mode in {'clippy', 'build', 'artifacts', 'test', 'headless'}:
             import ci
             prepare(mode)
             with tempfile.TemporaryDirectory(dir=ROOT) as scratch:
-                code, outputs = run_job(mode, args, Path(scratch), result)
+                code, outputs = run_job(mode, args, Path(scratch), result, recorder)
                 if not code and outputs:
                     if len({path.name for path in outputs}) != len(set(outputs)):
                         raise RuntimeError('The selected Cargo targets produce duplicate artifact names')

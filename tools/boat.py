@@ -19,6 +19,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 import uuid
 import zlib
 
@@ -553,6 +554,8 @@ def test_environment(base, worktree, folder, program, binaries):
                 env["CARGO_BIN_EXE_" + binary["name"]] = str(folder / binary["executable"])
     if any(binary["package"] == "recorder-app" for binary in binaries):
         env.setdefault(ci.RECORDER_DIR_ENV, str(folder))
+    for name, value in tomllib.loads((worktree / ".cargo/config.toml").read_text(encoding="utf-8")).get("env", {}).items():
+        env.setdefault(name, value)
     path = next((key for key in base if key.upper() == "PATH"), "PATH")
     env[path] = os.pathsep.join(filter(None, [str(folder), base.get(path)]))
     return env
@@ -822,6 +825,7 @@ def run(argv):
     if mode == "headless" and cargo[1] not in manifest:
         raise Refused("the headless script must be a Git-visible source file in this worktree")
     size = "large" if mode in {"build", "headless"} else "default"
+    recorder = "named" if ci.RECORDER_DIR_ENV in os.environ else "build"
     passed = set()
     full = []
     phases = {}
@@ -853,7 +857,7 @@ def run(argv):
                 phases["sync"] = round(time.monotonic() - mark, 2)
                 mark = time.monotonic()
                 claimed = False
-                cargo_exit, job = remote(vmid, "artifacts" if mode == "build" and out else mode, token, source, *cargo)
+                cargo_exit, job = remote(vmid, "artifacts" if mode == "build" and out else mode, token, source, recorder, *cargo)
                 phases["run"] = round(time.monotonic() - mark, 2)
                 if cargo_exit == NO_ROOM:
                     passed.add(vmid)

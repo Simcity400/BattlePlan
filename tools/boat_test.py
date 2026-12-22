@@ -146,6 +146,12 @@ class WindowsCommands(unittest.TestCase):
             with self.subTest(base=base, binaries=binaries):
                 self.assertEqual(bt.test_environment(base, self.ROOT, folder, program, binaries).get(bt.ci.RECORDER_DIR_ENV), expected)
 
+    def test_returned_tests_keep_the_stack_cargo_gives_them_unless_the_caller_set_one(self):
+        program = {"package": {"name": "app-shell", "version": "0.1.0", "manifest": "crates/app-shell/Cargo.toml", "env": []}, "kind": ["test"]}
+        for base, expected in [({}, "33554432"), ({"RUST_MIN_STACK": "1"}, "1")]:
+            with self.subTest(base=base):
+                self.assertEqual(bt.test_environment(base, self.ROOT, Path("delivered"), program, [])["RUST_MIN_STACK"], expected)
+
 
 class Pool(unittest.TestCase):
     def test_a_free_live_sandbox_saves_a_start_even_when_the_lanes_own_one_is_stopped(self):
