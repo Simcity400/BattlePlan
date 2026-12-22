@@ -8,7 +8,8 @@ use dataset::keyed::{Keyed, NameKey, Named};
 use dataset::parts::{NAME, PAINT, PARENT, PART};
 use dataset::rows::{Population, reason};
 use dataset::{Cadence, CellKind, ColumnSpec, Descriptor, Names, Shape, Shown, State};
-use views::totals::{self, SINCE, Spec, Totals};
+use dataset::totals::{SINCE, Spec, Totals};
+use views::totals;
 use replay_data::rows::{
     CONSTRUCTION_BUILDING, CONSTRUCTION_RAILWAY, CONSTRUCTION_RAILWAY_GUN_REPAIR, CivilianFactorySinks, ModifierBreakdownNode, TableId,
 };
@@ -168,6 +169,10 @@ pub fn named(facts: &Facts, _: &str, key: Option<&NameKey>, _: i32) -> Option<Na
 
 type Id = (u32, u64);
 
+fn row_key((slot, code): Id) -> RowKey {
+    RowKey::new(format!("?>{slot}>{code}"))
+}
+
 pub struct CivilianUse {
     names: Arc<Names>,
     definitions: Arc<Definitions>,
@@ -181,7 +186,6 @@ pub struct CivilianUse {
     emitted: HashMap<u32, Vec<Id>>,
     shown: Shown<Id>,
     keyed: Keyed,
-    pruned: bool,
     refused: Option<String>,
 }
 
@@ -235,7 +239,6 @@ impl CivilianUse {
             emitted: HashMap::new(),
             shown: Shown::new(columns()),
             keyed: Keyed::default(),
-            pruned: false,
             refused: None,
         }
     }
@@ -374,13 +377,17 @@ impl CivilianUse {
         civilian_output(&self.speed, mods, row, self.output_fields, "country")
     }
 
+    fn drop_row(&mut self, id: Id) {
+        self.shown.remove(id);
+        self.keyed.forget(&row_key(id));
+    }
+
     fn emit_slot(&mut self, slot: u32, holders: &fold::Holders, lexical: &In<'_>, mods: &In<'_>) {
         let old = self.emitted.remove(&slot).unwrap_or_default();
         let reading = holders.holding().ids_of_slot(slot).find_map(|id| self.readings.get(&id).map(|reading| (id, reading)));
         let (Some((id, reading)), Some(_)) = (reading, holders.country(slot)) else {
-            self.pruned |= !old.is_empty();
             for id in old {
-                self.shown.remove(id);
+                self.drop_row(id);
             }
             return;
         };
@@ -390,7 +397,7 @@ impl CivilianUse {
         for row in rows {
             let id = (slot, row.code);
             let [name, paint] = row.name.as_ref().and_then(|key| name_cells(&self.names, &self.definitions, key)).unwrap_or([Cell::Empty, Cell::Empty]);
-            let row_key = RowKey::new(format!("?>{slot}>{}", row.code));
+            let row_key = row_key(id);
             if let Some(key) = &row.name {
                 self.keyed.set(&row_key, key.clone());
             }
@@ -411,21 +418,10 @@ impl CivilianUse {
         }
         for id in old {
             if !ids.contains(&id) {
-                self.shown.remove(id);
-                self.pruned = true;
+                self.drop_row(id);
             }
         }
         self.emitted.insert(slot, ids);
-    }
-}
-
-impl CivilianUse {
-    fn settle_keys(&mut self) {
-        if std::mem::take(&mut self.pruned) {
-            let table = &self.shown.shown().table;
-            self.keyed.retain(|row| table.position(&RowKey::from(row)).is_some());
-        }
-        self.keyed.settle();
     }
 }
 
@@ -496,15 +492,13 @@ impl Fold for CivilianUse {
     }
 
     fn take(&mut self, out: &mut Vec<u8>) -> bool {
-        let taken = self.shown.take(out);
-        self.settle_keys();
-        taken
+        self.keyed.settle();
+        self.shown.take(out)
     }
 
     fn settle(&mut self) -> bool {
-        let settled = self.shown.settle();
-        self.settle_keys();
-        settled
+        self.keyed.settle();
+        self.shown.settle()
     }
 
     fn keys(&self) -> Option<&Keyed> {
@@ -523,25 +517,9 @@ impl Fold for CivilianUse {
         &mut self.shown
     }
 
-    fn shown_view(&self) -> dataset::ShownView<'_> {
-        dataset::ShownView::full(Fold::shown(self))
-    }
-
     fn take_changed(&mut self, out: &mut dataset::Changed) -> bool {
-        let mut bytes = Vec::new();
-        if !Fold::take(self, &mut bytes) {
-            return false;
-        }
-        match dataset::changed(&bytes, Fold::shown_view(self).columns().len()) {
-            Ok(changed) => {
-                *out = changed;
-                true
-            }
-            Err(_) => {
-                *out = dataset::Changed { reset: true, ..dataset::Changed::default() };
-                true
-            }
-        }
+        self.keyed.settle();
+        self.shown.take_changed(out)
     }
 }
 
