@@ -7,7 +7,7 @@ use replay_data::{rows::NavalCombatDetailsRow, rows::NavalCombatShipRow, rows::t
 use replay_frame::frame::Tables;
 use std::{collections::BTreeMap, io};
 
-const CENSUS_FIELDS: u64 = replay_data::rows::mask::<NavalCombatShipRow>(&[
+pub const CENSUS_FIELDS: u64 = replay_data::rows::mask::<NavalCombatShipRow>(&[
     "ship",
     "member_source",
     "group_index",

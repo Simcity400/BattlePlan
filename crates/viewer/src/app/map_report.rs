@@ -47,6 +47,10 @@ impl Viewer {
         self.live_map().and_then(|side| side.mode_on_screen()).map(|shown| shown.token())
     }
 
+    pub(crate) fn land_battles(&self) -> Option<viewer_playback::side::LandBattles> {
+        self.live_map().and_then(|side| side.products().land_battles)
+    }
+
     pub(crate) fn map_report(&self) -> Option<Report> {
         let document = self.document.as_ref()?;
         let side = self.live_map();

@@ -549,40 +549,47 @@ impl Dashboard {
     }
 
     pub fn refresh_not_up_to_date(&mut self, role: Role) -> bool {
-        self.refresh_not_up_to_date_matching(role, |_| true)
+        self.each_page(role, |page| page.retry_not_up_to_date_matching(|_| true))
+    }
+
+    pub fn renew(&mut self, role: Role) {
+        self.each_page(role, |page| {
+            page.renew();
+            true
+        });
     }
 
     pub fn refresh_not_up_to_date_for(&mut self, role: Role, ready_groups: &std::collections::BTreeSet<String>) -> bool {
         if ready_groups.is_empty() {
             return false;
         }
-        self.refresh_not_up_to_date_matching(role, |instance| {
+        self.each_page(role, |page| page.retry_not_up_to_date_matching(|instance| {
             recorder_forms::cache::group_for_instance(instance)
                 .is_some_and(|group| ready_groups.contains(&group))
                 || (instance.name() == dataset::factions::STRENGTH
                     && ready_groups.contains(dataset::factions::FACTION_NAMES.name))
-        })
+        }))
     }
 
-    fn refresh_not_up_to_date_matching(&mut self, role: Role, mut matches: impl FnMut(&dataset::Instance) -> bool) -> bool {
+    fn each_page(&mut self, role: Role, mut ask: impl FnMut(&mut Page) -> bool) -> bool {
         let mut retried = false;
         if self.content.as_ref().is_some_and(|content| content.role == Some(role))
             && let Some(page) = &mut self.page
         {
-            retried |= page.retry_not_up_to_date_matching(&mut matches);
+            retried |= ask(page);
         }
         for part in &mut self.parts {
             if part.track.role == role {
-                retried |= part.page.retry_not_up_to_date_matching(&mut matches);
+                retried |= ask(&mut part.page);
             }
         }
         for parked in &mut self.parked {
             if parked.content.role == Some(role) {
-                retried |= parked.page.retry_not_up_to_date_matching(&mut matches);
+                retried |= ask(&mut parked.page);
             }
             for part in &mut parked.parts {
                 if part.track.role == role {
-                    retried |= part.page.retry_not_up_to_date_matching(&mut matches);
+                    retried |= ask(&mut part.page);
                 }
             }
         }

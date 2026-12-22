@@ -142,9 +142,14 @@ struct GpuRecycle {
     retiring: Vec<std::thread::JoinHandle<()>>,
     windows: Vec<Arc<viewer_window_host::Service>>,
     leaving: Vec<std::sync::Weak<viewer_window_host::Service>>,
+    ending: Arc<()>,
 }
 
 impl GpuRecycle {
+    fn maps_ending(&self) -> usize {
+        Arc::strong_count(&self.ending) - 1
+    }
+
     fn start(&mut self, teardown: Box<dyn FnOnce() + Send>, gpu: &Gpu, cache_path: PathBuf, wake: Arc<dyn Fn() + Send + Sync>) {
         if self.pending.is_some() {
             self.run_teardown(teardown);
@@ -153,11 +158,13 @@ impl GpuRecycle {
         let instance = gpu.instance().clone();
         let format = gpu.format;
         let (tx, rx) = std::sync::mpsc::channel();
+        let ending = Arc::clone(&self.ending);
         if std::thread::Builder::new()
             .name("battleplan gpu recycle".into())
             .spawn(move || {
                 viewer_runtime::worker_priority::background_priority();
                 teardown();
+                drop(ending);
                 content_reader_layers::release_playback_caches();
                 content_reader_layers::disk_cache::flush_async();
                 shader_pipeline::artwork::release_caches();
@@ -177,9 +184,11 @@ impl GpuRecycle {
 
     fn run_teardown(&mut self, teardown: Box<dyn FnOnce() + Send>) {
         self.retiring.retain(|handle| !handle.is_finished());
+        let ending = Arc::clone(&self.ending);
         if let Ok(handle) = std::thread::Builder::new().name("battleplan map teardown".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
             teardown();
+            drop(ending);
             content_reader_layers::release_playback_caches();
             content_reader_layers::disk_cache::flush_async();
             shader_pipeline::artwork::release_caches();
@@ -225,8 +234,12 @@ impl GpuRecycle {
         let windows = std::mem::take(&mut self.windows);
         self.leaving.retain(|service| service.strong_count() > 0);
         self.leaving.extend(windows.iter().map(Arc::downgrade));
+        let earlier = std::mem::take(&mut self.retiring);
         if let Ok(handle) = std::thread::Builder::new().name("battleplan gpu retire".into()).spawn(move || {
             viewer_runtime::worker_priority::background_priority();
+            for handle in earlier {
+                let _ = handle.join();
+            }
             if !windows.iter().all(|service| service.close()) {
                 return;
             }
@@ -555,6 +568,7 @@ pub enum Done {
     GameSettings { asked: (PathBuf, Option<PathBuf>), result: Result<dashboard_core::map_settings::Game, String>, map_scale: (f32, Option<String>) },
     VisualMods { folders: crate::map_mods::Folders, asked: u64, result: Result<Vec<content_reader_layers::content::visual::InstalledMod>, String> },
     Header { role: Role, event: app_state::country::HeaderEvent },
+    Levels { role: Role, content_gen: u64, revision: String, levels: app_state::speeds::MapLevels },
     Countries { scope: CountryScope, picker: bool, result: Result<(Arc<[crate::header::Country]>, (i32, i32)), String> },
     ChromeArt { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
     HeaderShield { source: u64, art: Arc<str>, size: scene_marks::ArtSize, result: Result<dashboard_base::flags::Image, String> },
@@ -1143,6 +1157,7 @@ pub struct Shell {
     export_preview_gen: u64,
     export_preview_render_ms: Option<f64>,
     paused_analytics: bool,
+    content_changed: std::collections::BTreeSet<Role>,
     backdrop_pixels: Vec<crate::theme_file::Pixels>,
     main_rect: Option<scene_marks::Rect>,
     map_still: Option<MapStillHeld>,
@@ -1204,7 +1219,7 @@ pub struct Shell {
     countries_failed: BTreeMap<Role, (CountryScope, String)>,
     countries_asked: BTreeMap<Role, CountryScope>,
     picker_countries: Option<(CountryScope, Arc<[crate::header::Country]>)>,
-    pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, crate::groups::Held)>,
+    pub(crate) groups: BTreeMap<Role, (std::sync::Weak<io::Reader>, u64, u64, crate::groups::Held)>,
     groups_asked: std::collections::BTreeSet<(Role, u64)>,
     choice_rows: HeldChoices,
     export_rows: HeldChoices,
@@ -1715,6 +1730,7 @@ impl Shell {
         }
         self.clear_export_texture();
         self.export_shot = None;
+        viewer::embed::hold_late_parts(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }
@@ -1977,6 +1993,10 @@ impl Shell {
         self.gpu_recycle.retire(old, old_instance, prev_shared);
     }
 
+    pub fn maps_ending(&self) -> usize {
+        self.gpu_recycle.maps_ending()
+    }
+
     pub fn wait_gpu_retire(&mut self) {
         self.gpu_recycle.wait_retire();
     }
@@ -1993,6 +2013,9 @@ impl Shell {
         self.lent = None;
         self.popout_chrome = None;
         let stopped = self.map.lose_device();
+        for teardown in self.map.take_teardowns() {
+            self.gpu_recycle.run_teardown(teardown);
+        }
         self.post(About::Fact(DEVICE.into()), format!("The graphics device was lost ({why}); the window was rebuilt."), Dismissal::ByUser);
         if let Some(token) = stopped {
             let place = self.app.map_place().unwrap_or(MapSurface::Page);
@@ -2610,7 +2633,8 @@ impl Shell {
 
     fn ask_groups(&mut self, role: Role) {
         let Some((reader, branch)) = self.groups_source(role).map(|(reader, branch)| (Arc::clone(reader), branch)) else { return };
-        if self.groups_of(role).is_some() || !self.groups_asked.insert((role, branch)) {
+        let current = self.groups_of(role).is_some() && self.groups.get(&role).is_some_and(|(_, content_gen, ..)| *content_gen == reader.content_generation());
+        if current || !self.groups_asked.insert((role, branch)) {
             return;
         }
         let content_gen = reader.content_generation();
@@ -2620,7 +2644,7 @@ impl Shell {
 
     pub(crate) fn groups_of(&self, role: Role) -> Option<&crate::groups::Held> {
         let (reader, branch) = self.groups_source(role)?;
-        self.groups.get(&role).filter(|(held, at, _)| held.ptr_eq(&Arc::downgrade(reader)) && *at == branch).map(|(_, _, groups)| groups)
+        self.groups.get(&role).filter(|(held, _, at, _)| held.ptr_eq(&Arc::downgrade(reader)) && *at == branch).map(|(.., groups)| groups)
     }
 
     fn group_hour(&self, reads: app_state::layout::Reads, time: app_state::layout::TimeMode) -> Option<i32> {
@@ -3758,7 +3782,7 @@ impl Shell {
         let (branch, extent, player) = (branch.id, branch.extent, branch.player_slot);
         let reader = self.readers.get(&role)?;
         let cached = reader.cached_countries(branch);
-        if cached.is_none() {
+        if reader.current_countries(branch).is_none() {
             let scope = CountryScope::at(role, reader, branch, hour);
             self.ask_countries(scope, Arc::clone(reader), false);
         }
@@ -6819,21 +6843,11 @@ impl Shell {
     ) {
         let engaged_arrived = ready_groups.is_some_and(|groups| groups.contains("map.engaged"))
             || (outgoing.is_none_or(|old| !Self::reader_has_engaged(old)) && Self::reader_has_engaged(new_reader));
-        if !engaged_arrived {
-            return;
-        }
-        self.map.end_parked();
-        for teardown in self.map.take_teardowns() {
-            self.gpu_recycle.run_teardown(teardown);
-        }
-        if let Some(surface) = self.app.map_place()
-            && (self.map.is_open() || self.map.loading())
-            && self.app.map().showing().is_some_and(|showing| {
-                new_reader.holds(&showing.recording, &showing.revision, &showing.joins)
-            })
-        {
-            self.drain([AppEvent::Map(surface, MapEvent::Retry)].into());
-            self.redraw = true;
+        if engaged_arrived {
+            self.map.take_engaged(
+                |showing| new_reader.holds(&showing.recording, &showing.revision, &showing.joins),
+                || new_reader.map_source().ok().map(|(on, _)| on),
+            );
         }
     }
 
@@ -6860,7 +6874,7 @@ impl Shell {
         {
             scope.reader = new_weak.clone();
         }
-        if let Some((held, _, _)) = self.groups.get_mut(&role)
+        if let Some((held, ..)) = self.groups.get_mut(&role)
             && held.ptr_eq(&old_weak)
         {
             *held = new_weak;
@@ -6900,6 +6914,7 @@ impl Shell {
         let Campaign::Open { recording, joins, .. } = slot.state() else { return };
         let (path, joins, from_revision) = (reader.path(), joins.clone(), recording.revision.clone());
         let priority_groups = self.priority_groups_for(role);
+        let content_changed = self.content_changed.contains(&role);
         let reader = Arc::clone(reader);
         let live_reader = Arc::new(std::sync::Mutex::new(Arc::clone(&reader)));
         let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6914,7 +6929,7 @@ impl Shell {
         let tx_shard = tx.clone();
         let cancel_shard = Arc::clone(&cancel);
         let going = recording::Generation::new(0);
-        let going_shard = going.clone();
+        let (going_shard, going_rows) = (going.clone(), going.clone());
         let shard_reader = Arc::clone(&live_reader);
         let on_shard_ready = Arc::new(move |shard_path: PathBuf, groups: Vec<String>| {
             if cancel_shard.load(std::sync::atomic::Ordering::Acquire) {
@@ -6954,7 +6969,7 @@ impl Shell {
                 published.now().can_refresh_in(folder) && caller.as_ref().is_none_or(|allow| allow(folder))
             })),
             priority_groups,
-            on_shard_ready: Some(on_shard_ready),
+            on_shard_ready: (!content_changed).then_some(on_shard_ready),
             cache_root: Some(self.folders.content_cache.join("form-cache")),
             ..Default::default()
         };
@@ -6963,7 +6978,12 @@ impl Shell {
             let result = job_priority::confined(|| {
                 job_priority::background_thread();
                 job_priority::lowest_thread();
-                io::refresh_analytics(&path, &reader, &joins, &control, on_waiting)
+                let refreshed = io::refresh_analytics(&path, &reader, &joins, &control, content_changed, on_waiting);
+                if content_changed && let Ok(Ok((_, reader))) = &refreshed {
+                    let by_rows: Vec<String> = recorder_forms::cache::all_group_names().into_iter().filter(|name| catalogue::read_by_rows(name.split('?').next().unwrap_or(name))).collect();
+                    reader.native().keep_rows(&by_rows, &going_rows);
+                }
+                refreshed
             });
             let _ = tx.send(RefreshSignal::Done(Box::new(result)));
             (wake_done)();
@@ -6973,6 +6993,47 @@ impl Shell {
         let updating = self.analytics_updating_for(role);
         self.dashboard.set_analytics_updating(role, updating);
         self.redraw = true;
+    }
+
+    fn content_changed(&mut self, held: &(PathBuf, PathBuf)) {
+        let open: Vec<(Role, Arc<Reader>)> = self.readers.iter().map(|(&role, reader)| (role, Arc::clone(reader))).collect();
+        self.groups_asked.clear();
+        self.countries_failed.clear();
+        self.countries_asked.clear();
+        for (role, reader) in open {
+            if !reader.native().holds_complete_analytics() {
+                reader.native().hold_content(held);
+                self.content_changed.insert(role);
+                self.queue_analytics_refresh(role, &reader, false);
+                continue;
+            }
+            reader.reload_content();
+            if let Some(Campaign::Open { recording, .. }) = self.app.campaigns().slot(role).map(app_state::session::Slot::state) {
+                let (recording, reader, content_gen) = (recording.clone(), Arc::clone(&reader), reader.content_generation());
+                let (revision, failed) = (recording.revision.clone(), recording.revision.clone());
+                self.pool.run(
+                    move || Done::Levels { role, content_gen, revision, levels: crate::io::map_levels(reader.native(), &recording) },
+                    move |why| Done::Levels { role, content_gen, revision: failed, levels: app_state::speeds::MapLevels::Missing(why) },
+                );
+            }
+            self.show_content(role);
+        }
+        self.readers_rev = self.readers_rev.wrapping_add(1);
+        self.art.retry();
+        self.redraw = true;
+    }
+
+    fn show_content(&mut self, role: Role) {
+        self.picker_countries = None;
+        self.presets_loaded = None;
+        self.presets_asked = None;
+        self.prewarmed.remove(&role);
+        self.tab_prewarm.reset(None);
+        self.details.forget();
+        self.battles.forget();
+        self.leaders.renew();
+        self.reader_windows.renew();
+        self.dashboard.renew(role);
     }
 
     fn start_next_refresh(&mut self) {
@@ -7038,6 +7099,8 @@ impl Shell {
             Ok(Ok((updated, _))) if updated.origin != current.origin => Ok(Err(recorder_forms::recorded::Views::NotUpdated(io::CHANGED_WHILE_OPENING.to_owned()))),
             result => result,
         };
+        let interrupted = result.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::Interrupted);
+        let content_changed = !interrupted && self.content_changed.remove(&role);
         match result {
             Ok(Ok((new_recording, new_reader))) => {
                 dashboard_base::stamps::first("analytics: current");
@@ -7051,7 +7114,16 @@ impl Shell {
                 self.drain(queue);
                 if stale.is_none() {
                     self.dashboard.set_analytics_updating(role, None);
-                    self.dashboard.refresh_not_up_to_date(role);
+                    if content_changed {
+                        if let Some((_, content_gen, branch, groups)) = self.groups.get_mut(&role)
+                            && let Some(read) = new_reader.native().cached_memberships(*branch)
+                        {
+                            (*content_gen, *groups) = (new_reader.content_generation(), read);
+                        }
+                        self.show_content(role);
+                    } else {
+                        self.dashboard.refresh_not_up_to_date(role);
+                    }
                     self.refresh_map_if_engaged_ready(outgoing.as_ref(), &new_reader, None);
                     self.redraw = true;
                 }
@@ -7123,6 +7195,7 @@ impl Shell {
                     match reader.native().views() {
                         recorder_forms::recorded::Views::Stale { .. } => self.queue_analytics_refresh(role, &reader, false),
                         recorder_forms::recorded::Views::Updating => self.queue_analytics_refresh(role, &reader, true),
+                        _ if self.content_changed.contains(&role) => self.queue_analytics_refresh(role, &reader, false),
                         _ => {}
                     }
                 }

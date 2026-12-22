@@ -258,8 +258,10 @@ struct ComposeBatch<S: Stage> {
 fn step_workers() -> &'static viewer_runtime::parallel::Workers {
     static WORKERS: std::sync::OnceLock<viewer_runtime::parallel::Workers> = std::sync::OnceLock::new();
     WORKERS.get_or_init(|| {
-        let threads = viewer_runtime::parallel::usable_processors().saturating_sub(1).clamp(1, 12);
-        viewer_runtime::builder_pool::Pool::new(threads).map(|pool| viewer_runtime::parallel::Workers::new(Arc::new(pool))).unwrap_or_default()
+        match viewer_runtime::parallel::usable_processors().saturating_sub(1).min(12) {
+            0 => viewer_runtime::parallel::Workers::default(),
+            helpers => viewer_runtime::builder_pool::Pool::new(helpers).map(|pool| viewer_runtime::parallel::Workers::new(Arc::new(pool))).unwrap_or_default(),
+        }
     })
 }
 
@@ -805,7 +807,7 @@ impl<'a> LayerParts<'a> {
     }
 
     fn engaged(&self) -> Option<Arc<viewer_engagements::engagement_history::History>> {
-        self.layers.get::<crate::engagements::Engagements>().and_then(crate::engagements::Engagements::history).map(Arc::clone)
+        self.layers.get::<crate::engagements::Engagements>().map(|marks| Arc::clone(marks.history()))
     }
 }
 
@@ -973,7 +975,7 @@ impl<P: PlaybackProducts> MapSide<P> {
     }
 
 
-    pub fn on_reader(clock: Arc<feed::ReaderClock>, tables: at_hour::HourTables, branch: replay_data::BranchId, engaged: Option<engaged_form::EngagedForm>, mut layers: Vec<Box<dyn Draw<P>>>, view: View, orders_policy: OrdersPolicy) -> io::Result<Self> {
+    pub fn on_reader(clock: Arc<feed::ReaderClock>, tables: at_hour::HourTables, branch: replay_data::BranchId, history: Arc<viewer_engagements::engagement_history::History>, mut layers: Vec<Box<dyn Draw<P>>>, view: View, orders_policy: OrdersPolicy) -> io::Result<Self> {
         let views = views::Store::reading(tables.reading());
         for layer in &mut layers {
             let before = views.reader_count();
@@ -988,7 +990,7 @@ impl<P: PlaybackProducts> MapSide<P> {
             let mut tables = tables;
             let mut mirrors = Arc::default();
             tables.lend(&mut mirrors);
-            let mut feed = feed::ReaderFeed::new(clock, tables, branch, engaged);
+            let mut feed = feed::ReaderFeed::new(clock, tables, branch, history);
             feed.declare(&mut mirrors, declared);
             Ok((Box::new(feed), mirrors))
         })?;
@@ -1142,6 +1144,10 @@ impl<P: PlaybackProducts> MapSide<P> {
 
     pub fn view_shown(&self) -> &View {
         &self.view_shown
+    }
+
+    pub fn take_engaged(&mut self, reader: &recording::Reader, line: &recording::Line) {
+        self.feed.take_engaged(reader, line);
     }
 
     pub fn first_picture_shown(&mut self) -> bool {
