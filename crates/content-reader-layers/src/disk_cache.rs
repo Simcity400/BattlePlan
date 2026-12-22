@@ -1,9 +1,10 @@
 use std::{
+    collections::HashSet,
     fs, io,
     io::{Read, Seek, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -17,6 +18,8 @@ const HEADER_LEN: usize = 8 + 4 + 32 + 32;
 const CACHE_ROOT: &str = "map-cache";
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static CLEARED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Mutex::default);
+static ENDED: OnceLock<fn(u32) -> bool> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Digest(pub [u8; 32]);
@@ -254,11 +257,29 @@ pub fn copy_verified(path: &Path, version: u32, key: Digest, out: &mut dyn Write
     Ok((hasher.finalize().as_bytes() == &header[44..]).then_some(copied))
 }
 
+pub fn clear_after_ended_programs(ended: fn(u32) -> bool) {
+    let _ = ENDED.set(ended);
+}
+
+fn clear_left_behind(folder: &Path) {
+    let Some(ended) = ENDED.get() else { return };
+    if !CLEARED.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_owned()) {
+        return;
+    }
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let program = entry.file_name().to_str().and_then(|name| name.strip_prefix(".tmp.")?.split('.').next()?.parse().ok());
+        if program.is_some_and(ended) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn write_atomic_with(path: &Path, load: Option<&Staged>, fill: impl FnOnce(&mut fs::File) -> io::Result<()>) -> io::Result<()> {
     let Some(parent) = path.parent() else {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "cache path has no parent"));
     };
     fs::create_dir_all(parent)?;
+    clear_left_behind(parent);
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".tmp.{}.{seq}", std::process::id()));
     let mut file = fs::File::create(&tmp)?;

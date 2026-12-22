@@ -770,6 +770,7 @@ pub fn build_groups_to_cache(
 
     let cache_dir = crate::local_cache::recording_dir_in(&root, src, options.lacking.as_ref());
     let _active_guard = crate::local_cache::mark_and_lock_dir(&cache_dir)?;
+    crate::local_cache::remove_left_behind(&cache_dir);
     crate::local_cache::touch_used(&cache_dir);
 
     let stale = stale_for_groups(remaining.clone());
@@ -843,9 +844,8 @@ pub fn build_groups_to_cache(
             }
             let _ = std::fs::remove_file(&final_path);
         }
-        let tmp_path = crate::local_cache::temp_path_for(&final_path);
+        let (tmp_path, file) = crate::local_cache::create_temp_for(&final_path)?;
         let written = (|| -> io::Result<FileSink> {
-            let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&tmp_path)?;
             let mut writer = FileWriter::create(DeferredSyncSink(FileSink::new(file)?))?;
             if let Some(codec) = options.codec {
                 writer = writer.with_codec(codec);
