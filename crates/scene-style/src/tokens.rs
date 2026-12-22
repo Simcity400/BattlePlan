@@ -52,6 +52,24 @@ pub struct Partner {
     pub marks: MarkGround,
 }
 
+struct Sizes {
+    stroke: Strokes,
+    radius: Radii,
+    design_blur: Blurs,
+    blur: Blurs,
+    elevation: Elevations,
+    lens: LiquidGlass,
+}
+
+impl Sizes {
+    fn at(scale: Scale, mode: Mode, appearance: &Appearance, colour: &ColourRoles) -> Self {
+        let design_blur = Blurs::at(scale);
+        let elevation = Elevations::at(mode, scale, colour);
+        let lens = LiquidGlass::resolve(crate::live::get().map_or(&LENS, |live| &live.lens), mode, scale, colour, &elevation);
+        Self { stroke: Strokes::at(scale), radius: appearance.radii(scale), design_blur, blur: appearance.blurs(design_blur), elevation, lens }
+    }
+}
+
 impl Partner {
     fn of(mode: Mode, appearance: &Appearance) -> Self {
         let theme = Theme::built_in(mode.other());
@@ -66,31 +84,16 @@ impl Tokens {
     }
 
     pub fn resolve(theme: &Theme, scale: Scale) -> Self {
-        Self::resolved(theme, scale, None)
-    }
-
-    pub fn rescaled(&self, theme: &Theme, scale: Scale) -> Self {
-        Self::resolved(theme, scale, Some(self))
-    }
-
-    fn resolved(theme: &Theme, scale: Scale, same_theme: Option<&Self>) -> Self {
         let appearance = *theme.appearance();
-        let stroke = Strokes::at(scale);
-        let radius = appearance.radii(scale);
-        let design_blur = Blurs::at(scale);
-        let blur = appearance.blurs(design_blur);
         let colour = appearance.panels.applied(theme.colour());
-        let elevation = Elevations::at(theme.mode(), scale, &colour);
+        let Sizes { stroke, radius, design_blur, blur, elevation, lens } = Sizes::at(scale, theme.mode(), &appearance, &colour);
         let inks = GLASS_LEGIBLE.map(|role| colour.get(role));
         let finish = glass_finish();
         let live = crate::live::get();
         let materials = GlassSurface::ALL.map(|surface| {
             let spec = surface.spec();
             let tint = colour.get(spec.tint);
-            let (window, legible) = match same_theme.map(|tokens| tokens.materials[surface as usize]) {
-                Some(held) => (held.window, held.legible),
-                None => legible_window(tint, &inks, GATE.text),
-            };
+            let (window, legible) = legible_window(tint, &inks, GATE.text);
             Material {
                 surface,
                 solid: spec.solid,
@@ -114,10 +117,7 @@ impl Tokens {
             let base = materials[surface as usize];
             let alpha = f32::from(appearance.opacity[kind as usize]) / 100.0;
             let tint = base.tint.with_alpha(alpha);
-            let (window, legible) = match same_theme.map(|tokens| tokens.floating_materials[kind as usize]) {
-                Some(held) => (held.window, held.legible && held.tint == tint),
-                None => legible_window(tint, &inks, GATE.text),
-            };
+            let (window, legible) = legible_window(tint, &inks, GATE.text);
             if !legible {
                 return base;
             }
@@ -155,10 +155,29 @@ impl Tokens {
             appearance,
             materials,
             floating_materials,
-            lens: LiquidGlass::resolve(live.map_or(&LENS, |live| &live.lens), theme.mode(), scale, &colour, &elevation),
+            lens,
             marks: MarkGround::on(ModeDesign::live(theme.mode()).gate, theme.mode(), |role| colour.get(role)),
             partner: Partner::of(theme.mode(), &appearance),
         }
+    }
+
+    pub fn rescaled(&self, scale: Scale) -> Self {
+        let Sizes { stroke, radius, design_blur, blur, elevation, lens } = Sizes::at(scale, self.mode, &self.appearance, &self.colour);
+        let materials = self.materials.map(|held| {
+            let spec = held.surface.spec();
+            Material { blur: blur.get(spec.blur), edge_width: stroke.get(glass_finish().edge_width), radius: radius.get(spec.radius), shadow: elevation.get(spec.elevation), ..held }
+        });
+        let floating_materials = FloatingSurface::ALL.map(|kind| {
+            let (surface, held) = (kind.surface(), self.floating_materials[kind as usize]);
+            let base = materials[surface as usize];
+            let alpha = f32::from(self.appearance.opacity[kind as usize]) / 100.0;
+            if !held.legible || held.tint != base.tint.with_alpha(alpha) {
+                return base;
+            }
+            let blur = if alpha == 1.0 { 0.0 } else { design_blur.get(surface.spec().blur) };
+            Material { tint: held.tint, flat_tint: held.flat_tint, blur, window: held.window, legible: held.legible, ..base }
+        });
+        Self { scale, space: Space::at(scale), grid: Grid::at(scale), focus_ring: FocusRing::at(scale, &stroke, &radius), radius, stroke, blur, elevation, materials, floating_materials, lens, ..self.clone() }.typed(self.typography)
     }
 
     pub fn typed(self, typography: Typography) -> Self {
