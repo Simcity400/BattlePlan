@@ -8,9 +8,25 @@ pub const NOT_A_RECORDING: &str = "This file is not a BattlePlan recording";
 
 pub const DEVELOPMENT_BUILD: &str = "This recording was made by a development build of BattlePlan and can't be opened";
 
+pub const OLDER_FORMATS: [(u32, &str); 2] = [
+    (1, "This recording was made with an older BattlePlan nightly. The last version that opens it is 0.1.1-nightly.20261216.5436"),
+    (5, "This recording was made with an older BattlePlan nightly. The last version that opens it is 0.1.1-nightly.20261217.5470"),
+];
+
+pub const OLDER_TEST_BUILD: &str = "This recording was made with an older BattlePlan test build that this version can't open";
+
+pub fn older_format(format: u32) -> &'static str {
+    OLDER_FORMATS.iter().find(|(shipped, _)| *shipped == format).map_or(OLDER_TEST_BUILD, |(_, text)| text)
+}
+
+pub fn is_older_format(why: &str) -> bool {
+    why == OLDER_TEST_BUILD || OLDER_FORMATS.iter().any(|(_, text)| *text == why)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
     DevelopmentBuild,
+    OlderFormat { format: u32 },
     NewerFormat { format: u32 },
     NotARecording,
     NoRevision,
@@ -24,6 +40,7 @@ impl Refused {
     pub fn name(&self) -> &'static str {
         match self {
             Refused::DevelopmentBuild => "development build recording",
+            Refused::OlderFormat { .. } => "older recording format",
             Refused::NewerFormat { .. } => "newer recording format",
             Refused::NotARecording => "not a recording",
             Refused::NoRevision => "no whole revision",
@@ -43,6 +60,7 @@ impl fmt::Display for Refused {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refused::DevelopmentBuild => out.write_str(DEVELOPMENT_BUILD),
+            Refused::OlderFormat { format } => out.write_str(older_format(*format)),
             Refused::NewerFormat { .. } => out.write_str(NEWER_FORMAT),
             Refused::NotARecording => out.write_str(NOT_A_RECORDING),
             Refused::NoRevision => out.write_str("The recording holds no whole revision: it was cut short before its first commit"),

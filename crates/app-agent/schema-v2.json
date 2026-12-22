@@ -903,7 +903,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording was made by a development build of BattlePlan"
+          "meaning": "the recording is in an older format this BattlePlan does not open"
         },
         {
           "class": "failed",
@@ -1186,7 +1186,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording was made by a development build of BattlePlan"
+          "meaning": "the recording is in an older format this BattlePlan does not open"
         },
         {
           "class": "failed",
@@ -1794,7 +1794,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording was made by a development build of BattlePlan"
+          "meaning": "the recording is in an older format this BattlePlan does not open"
         },
         {
           "class": "failed",
@@ -2194,7 +2194,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording was made by a development build of BattlePlan"
+          "meaning": "the recording is in an older format this BattlePlan does not open"
         },
         {
           "class": "failed",
@@ -2478,7 +2478,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording was made by a development build of BattlePlan"
+          "meaning": "the recording is in an older format this BattlePlan does not open"
         },
         {
           "class": "failed",
@@ -2823,7 +2823,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording was made by a development build of BattlePlan"
+          "meaning": "the recording is in an older format this BattlePlan does not open"
         },
         {
           "class": "failed",
@@ -3323,7 +3323,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording was made by a development build of BattlePlan"
+          "meaning": "the recording is in an older format this BattlePlan does not open"
         },
         {
           "class": "failed",
@@ -7461,7 +7461,7 @@
         {
           "class": "failed",
           "code": "recording.olderFormat",
-          "meaning": "the recording was made by a development build of BattlePlan"
+          "meaning": "the recording is in an older format this BattlePlan does not open"
         },
         {
           "class": "failed",

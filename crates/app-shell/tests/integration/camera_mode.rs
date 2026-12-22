@@ -963,7 +963,7 @@ fn full_screen_enters_from_its_button_and_f11_and_the_overlay_shows_at_the_top_e
     run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
     run_chrome_full(&mut chrome, &app, None, Vec::new(), true);
     let exit = button_id(&chrome, EXIT_FULL_SCREEN).expect("the top edge brings the overlay with Exit Full Screen");
-    for label in [app_shell::chrome::PLAY, app_shell::map_gear::MAP_SETTINGS, FLY, app_shell::chrome::UNMUTE] {
+    for label in [app_shell::chrome::REPLAY, app_shell::map_gear::MAP_SETTINGS, FLY, app_shell::chrome::UNMUTE] {
         assert!(button_id(&chrome, label).is_some(), "the overlay holds {label}");
     }
     assert!(chrome.tree().iter().any(|node| node.role == "Slider" && node.label.as_deref() == Some(app_shell::overlay::CAMPAIGN_TIMELINE)), "and the compact scrubber, a slider named Campaign Timeline");

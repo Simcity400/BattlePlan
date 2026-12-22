@@ -233,7 +233,7 @@ fn name(ctx: &egui::Context, model: &Model, laid: &Laid, ctl: Ctl, frame: &Frame
             n.role = Role::ComboBox;
             n.value = bar.history.clone();
         }),
-        Ctl::Play => Named::button(if bar.transport.as_ref().is_some_and(|t| t.playing) { crate::chrome::PAUSE } else { crate::chrome::PLAY }),
+        Ctl::Play => Named::button(bar.transport.as_ref().map_or(crate::chrome::PLAY, super::Transport::play_label)),
         Ctl::Steps => Named::button(SPEED_LEVELS).with(|n| {
             n.role = Role::Slider;
             if let Some(steps) = bar.transport.as_ref().filter(|t| t.open).map(|t| &t.steps) {

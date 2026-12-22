@@ -33,7 +33,7 @@ pub fn check(header: &[u8]) -> Result<u32, Refused> {
         return Err(Refused::NotARecording);
     }
     if format < MIN_FORMAT {
-        return Err(Refused::DevelopmentBuild);
+        return Err(Refused::OlderFormat { format });
     }
     if format > FORMAT {
         return Err(Refused::NewerFormat { format });
