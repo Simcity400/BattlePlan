@@ -253,6 +253,7 @@ pub struct ScenePrebuild {
     pub queue: wgpu::Queue,
     pub graphics: dashboard_core::protocol::MapGraphics,
     pub workers: viewer_runtime::parallel::Workers,
+    pub camera: Option<viewer_gpu::camera::Placement>,
 }
 
 type DeferredAudio = viewer_runtime::deferred::Deferred<Option<Arc<viewer_audio::Source>>>;
@@ -2220,7 +2221,10 @@ impl Document {
             let (frame_assets_tx, frame_assets_rx) = prebuild_active
                 .then(|| std::sync::mpsc::sync_channel(1))
                 .unzip();
-            let eager_trains = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.supply_trains());
+            let trains_first = prebuild_gpu.as_ref().and_then(|p| p.camera).is_some_and(|camera| {
+                camera.height < map_defines.railway_cutoff || !matches!(camera.pose, viewer_gpu::camera::Pose::Map)
+            });
+            let eager_trains = trains_first && prebuild_gpu.as_ref().is_some_and(|p| p.graphics.supply_trains());
             let eager_rails = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.rails());
             let eager_weather = prebuild_gpu.as_ref().is_some_and(|p| p.graphics.weather);
             let trains = {
@@ -2964,6 +2968,7 @@ impl Document {
                     rail_assets: prebuild.graphics.rails().then(|| rail_assets.clone()),
                     weather_effects: prebuild.graphics.weather.then(|| weather_effects.clone()),
                     trains: prebuild.graphics.supply_trains().then(|| trains.clone()),
+                    trains_first,
                 };
                 let (hand_over, prebuilt) = std::sync::mpsc::sync_channel(1);
                 if let Ok(handle) = std::thread::Builder::new()

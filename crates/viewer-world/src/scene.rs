@@ -814,6 +814,7 @@ pub struct PrebuildChannels {
     pub rail_assets: Option<viewer_runtime::deferred::Deferred<io::Result<RailAssets>>>,
     pub weather_effects: Option<viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_weather_effects::weather_effects::Assets>>>>,
     pub trains: Option<viewer_runtime::deferred::Deferred<io::Result<Arc<viewer_rail::trains::TrainAssets>>>>,
+    pub trains_first: bool,
 }
 
 impl PrebuiltScene {
@@ -837,22 +838,30 @@ impl PrebuiltScene {
         let mut channels = channels;
         let samples = graphics.samples;
         let (made, coming) = std::sync::mpsc::sync_channel(1);
-        std::thread::scope(|scope| {
-            let trains = channels.trains.take().map(|deferred| {
-                let device = device.clone();
-                content_reader_layers::parallel::spawn(scope, move || {
-                    let _s = viewer_runtime::load_record::stage("prebuild.trains");
-                    let Ok(assets) = deferred.try_load().map(Arc::clone) else { return };
-                    let mut pass = ModelPass::new(&assets.library, "supply trains");
-                    if pass.make_all_resident(&device, queue).is_ok() {
-                        pass.warm_pipelines(&device, [map.width, map.height], samples);
-                        let _ = made.send((pass, assets));
-                    }
-                });
-                coming
-            });
-            hand_over(Self::without_trains(device, queue, graphics, workers, channels, map, strategic_regions, field, political_cache).map(|scene| Self { trains, ..scene }));
+        let mut make_trains = channels.trains.take().map(|deferred| {
+            let device = device.clone();
+            move || {
+                let _s = viewer_runtime::load_record::stage("prebuild.trains");
+                let Ok(assets) = deferred.try_load().map(Arc::clone) else { return };
+                let mut pass = ModelPass::new(&assets.library, "supply trains");
+                if pass.make_all_resident(&device, queue).is_ok() {
+                    pass.warm_pipelines(&device, [map.width, map.height], samples);
+                    let _ = made.send((pass, assets));
+                }
+            }
         });
+        let trains = make_trains.is_some().then_some(coming);
+        std::thread::scope(|scope| {
+            if channels.trains_first && let Some(make) = make_trains.take() {
+                content_reader_layers::parallel::spawn(scope, make);
+            }
+            let scene = Self::without_trains(device, queue, graphics, workers, channels, map, strategic_regions, field, political_cache);
+            make_trains = make_trains.take().filter(|_| scene.is_ok());
+            hand_over(scene.map(|scene| Self { trains, ..scene }));
+        });
+        if let Some(make) = make_trains {
+            make();
+        }
     }
 
     #[expect(clippy::too_many_arguments, reason = "Overlapped GPU prebuild of textures, terrain, post, borders, rivers, orders, water, sky, frame, and political base.")]
@@ -881,6 +890,7 @@ impl PrebuiltScene {
             rail_assets,
             weather_effects,
             trains: _,
+            trains_first: _,
         } = channels;
         let assets_ready = viewer_runtime::deferred::Deferred::lazy(move || assets_rx.recv().ok());
         let textures_ready = viewer_runtime::deferred::Deferred::lazy(move || textures_rx.recv().ok());

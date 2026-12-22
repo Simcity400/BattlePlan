@@ -3331,6 +3331,7 @@ impl Viewer {
                     .shared_pool
                     .as_ref()
                     .map_or_else(Default::default, |pool| pool.workers()),
+                camera: self.camera.or(self.options.camera),
             }
         });
         let spawned = content_load::start(
