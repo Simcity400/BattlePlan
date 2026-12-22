@@ -395,16 +395,19 @@ fn host(options: &Options, keep: &Arc<AtomicBool>) -> Result<(), Unhosted> {
     let prepared_gpu = crate::gpu_startup::prepare_single_threaded(&folders.data);
     let woken = Woken::default();
     let (size, scale, wake) = (options.size, options.scale, woken.wake());
-    let preparing = std::thread::Builder::new()
-        .name("battleplan prep".into())
-        .stack_size(crate::window::FRAME_STACK)
-        .spawn(move || Shell::prepare(folders, &overrides, size, scale, wake))
-        .map_err(|error| error.to_string())?;
-    let gpu = Gpu::open_headless().map_err(|why| Unhosted { why, exit: NO_GPU })?;
+    let (prepared, gpu) = std::thread::scope(|scope| {
+        let preparing = std::thread::Builder::new()
+            .name("battleplan prep".into())
+            .stack_size(crate::window::FRAME_STACK)
+            .spawn_scoped(scope, move || Shell::prepare(folders, &overrides, size, scale, wake))
+            .map_err(|error| error.to_string())?;
+        let gpu = Gpu::open_headless().map_err(|why| Unhosted { why, exit: NO_GPU })?;
+        let prepared = preparing.join().map_err(|_| "The shell preparation stopped unexpectedly.".to_owned())??;
+        Ok::<_, Unhosted>((prepared, gpu))
+    })?;
     let info = gpu.map.adapter.get_info();
     let gpu_json = json!({ "adapter": info.name, "backend": format!("{:?}", info.backend).to_lowercase(), "software": info.device_type == wgpu::DeviceType::Cpu });
     let instance = gpu.instance().clone();
-    let prepared = preparing.join().map_err(|_| "The shell preparation stopped unexpectedly.".to_owned())??;
     let mut shell = Shell::assemble(prepared, gpu, Some(prepared_gpu), options.size, options.scale)?;
     shell.agent_file = Some(crate::shell::AgentFile::default());
     let driver = Driver::new(&shell, options.size, options.scale, woken, instance);
