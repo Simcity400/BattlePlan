@@ -509,7 +509,9 @@ fn expand_on(reader: &Reader, line: &Line, scripting: &Scripting, held: &mut Hel
                         *guard.entry(table).or_insert(0) |= mask;
                     }
                 }
-                if let Some(footprint) = inputs.footprint() {
+                if passes.pinned.is_empty()
+                    && let Some(footprint) = inputs.footprint()
+                {
                     let footprint_copy = footprint.to_vec();
                     let entry = CachedExpansion { inputs, result: result.clone() };
                     let entry_bytes = cache_entry_bytes(&cache_key, &entry);
