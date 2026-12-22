@@ -8,7 +8,7 @@ use recorded_content::RecordedStack;
 use replay_data::rows::{ShipRow, tables};
 use replay_derive::naval_mission_derive::fuel_fraction;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const BALANCED: u8 = 2;
 
@@ -152,10 +152,10 @@ fn force(held: &Held<'_>, id: u64, ships: &[&Afloat], designs: &BTreeMap<u64, us
     }
 }
 
-pub fn nations(held: &Held<'_>, ships: &[Afloat], landed: &[u64], notes: &mut Notes) -> Vec<Nation> {
+pub fn nations(held: &Held<'_>, ships: &[Afloat], convoys: &BTreeSet<u32>, landed: &[u64], notes: &mut Notes) -> Vec<Nation> {
     let flown = wings::flown(held, ships, landed, notes);
     let mut slots: Vec<u32> = Vec::new();
-    for slot in ships.iter().map(|ship| ship.slot).chain(flown.keys().copied()) {
+    for slot in ships.iter().map(|ship| ship.slot).chain(convoys.iter().copied()).chain(flown.keys().copied()) {
         if !slots.contains(&slot) {
             slots.push(slot);
         }

@@ -171,10 +171,11 @@ fn fighting(held: &Held<'_>, combat: u64, at: usize, notes: &mut Notes) -> Side 
     let members = held.rows::<tables::NavalCombatShips>();
     let crew = held.noted::<tables::NavalCombatParticipants>("who fought in this battle", notes);
     let crew = crew.iter().filter(|member| member.combat == combat && member.side == side && member.state & (SUNK | ESCAPED) == 0);
-    let (mut ships, mut convoys) = (Vec::new(), 0);
+    let (mut ships, mut convoys, mut owners) = (Vec::new(), 0, BTreeSet::new());
     for member in crew {
         if member.ship == 0 {
             convoys += 1;
+            owners.extend(held.slot(member.owner));
             continue;
         }
         let Some(mut ship) = held.row::<tables::Ships>(u128::from(member.ship)).and_then(|row| Afloat::of(held, row, notes)) else {
@@ -200,7 +201,7 @@ fn fighting(held: &Held<'_>, combat: u64, at: usize, notes: &mut Notes) -> Side 
     Side {
         commander: commander::read(held, details.map(|side| side.commander), notes),
         admirals: commander::roster(held, &ships.iter().map(|ship| ship.slot).collect(), notes),
-        nations: nations(held, &ships, &landed, notes),
+        nations: nations(held, &ships, &owners, &landed, notes),
         convoys,
         ..Side::default()
     }

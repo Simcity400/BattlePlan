@@ -112,7 +112,7 @@ pub fn side(source: &Source<'_>, hour: i32, ids: &[u64]) -> Read<Side> {
         notes.add("These task forces have different admirals, so the first task force's admiral commands.");
     }
     let commander = commander::read(&held, leaders.first().copied(), &mut notes);
-    let nations = nations(&held, &ships, &[], &mut notes);
+    let nations = nations(&held, &ships, &BTreeSet::new(), &[], &mut notes);
     let admirals = commander::roster(&held, &ships.iter().map(|ship| ship.slot).collect(), &mut notes);
     unmeasured(&mut notes);
     notes.with(Side { nations, commander, admirals, ..Side::default() })
