@@ -2372,6 +2372,7 @@ struct ColumnWriter {
     pending_bytes: Vec<u8>,
     pending_max: Ordinal,
     pending_sorted: bool,
+    expected: usize,
     open: Option<OpenEpoch>,
     held: u64,
     disk: Option<DiskReader>,
@@ -2397,6 +2398,7 @@ impl ColumnWriter {
             pending_bytes: Vec::new(),
             pending_max: 0,
             pending_sorted: true,
+            expected: 0,
             open: None,
             held: 0,
             disk: None,
@@ -2497,6 +2499,7 @@ impl ColumnWriter {
                 return false;
             }
             let staged = self.stage_cell(cell);
+            self.pending.reserve(std::mem::take(&mut self.expected).max(1));
             self.pending.push((ordinal, staged));
             self.pending_max = ordinal;
             self.pending_sorted = true;
@@ -3478,7 +3481,7 @@ impl StateTable {
 
     pub fn expect(&mut self, field: u16, cells: usize) {
         if let Some(column) = self.value_columns.get(usize::from(field)).copied().flatten() {
-            self.columns[column].pending.reserve(cells);
+            self.columns[column].expected = cells;
         }
     }
 
