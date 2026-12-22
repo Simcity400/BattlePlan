@@ -4,7 +4,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use engine_executable::executable_tables::{self, Tables, recorded};
+use engine_executable::executable_tables::{self, Installed, Tables, recorded};
 
 use super::generation::Stamp;
 use crate::disk_cache::{self, Digest, KeyHasher};
@@ -22,24 +22,23 @@ pub fn with_installed_tables<T>(game_dir: &Path, cache_dir: &Path, work: impl Fn
 
 fn installed(game_dir: &Path, cache_dir: &Path) -> io::Result<Tables> {
     static READ: Mutex<Vec<(Digest, Tables)>> = Mutex::new(Vec::new());
-    let Ok(key) = key(game_dir) else {
-        return executable_tables::installed(game_dir);
-    };
     let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, tables)) = read.iter().find(|(kept, _)| *kept == key) {
-        return Ok(tables);
+    let entry = disk_cache::entry_path(cache_dir, "executable", "installed-tables");
+    let key = key(game_dir).ok();
+    if let Some(key) = key {
+        if let Some((_, tables)) = read.iter().find(|(kept, _)| *kept == key) {
+            return Ok(tables);
+        }
+        if let Some(tables) = disk_cache::read_verified_with(&entry, VERSION, key, |bytes| executable_tables::initialize_recorded(bytes).ok()) {
+            read.push((key, tables));
+            return Ok(tables);
+        }
     }
-    let tables = disk_cache::load_or_build_bytes(
-        Some(cache_dir),
-        "executable",
-        "installed-tables",
-        VERSION,
-        key,
-        || executable_tables::installed(game_dir),
-        |tables| recorded::encode(tables),
-        |bytes| executable_tables::initialize_recorded(bytes).ok(),
-    )?;
-    read.push((key, tables));
+    let Installed { tables, read_whole } = executable_tables::installed(game_dir)?;
+    if let Some(key) = key.filter(|key| read_whole && self::key(game_dir).is_ok_and(|after| after == *key)) {
+        disk_cache::write_async(entry, disk_cache::encode_frame(VERSION, key, &recorded::encode(tables)));
+        read.push((key, tables));
+    }
     Ok(tables)
 }
 

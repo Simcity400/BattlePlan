@@ -230,10 +230,14 @@ const FOLDING: &str = "diacritic folding table";
 const CURSORS: &str = "map cursor registry";
 
 pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> ExecutableTables {
+    decode_with(identity, bytes, variables::documentation(game_dir))
+}
+
+fn decode_with(identity: ExecutableIdentity, bytes: Vec<u8>, documentation: io::Result<String>) -> ExecutableTables {
     let image = PeImage::parse(bytes).map_err(|error| Withheld::new("executable image", error));
     let Ok(image) = &image else {
         let withheld = image.as_ref().unwrap_err();
-        let variables = table(VARIABLES, || variables::VariableTables::decode(game_dir, &identity));
+        let variables = table(VARIABLES, || variables::VariableTables::decode(documentation, &identity));
         return ExecutableTables {
             identity,
             version: Err(withheld.requires("game version text")),
@@ -250,7 +254,7 @@ pub fn decode(identity: ExecutableIdentity, bytes: Vec<u8>, game_dir: &Path) -> 
     let table_identity = identity.clone();
     std::thread::scope(|scope| {
         let variables = scope.spawn(|| {
-            table(VARIABLES, || variables::VariableTables::decode(game_dir, &table_identity))
+            table(VARIABLES, || variables::VariableTables::decode(documentation, &table_identity))
         });
         let commands = scope.spawn(|| table(COMMANDS, || commands::CommandTables::decode(image)));
         let numeric = scope.spawn(|| table(NUMERIC, || numeric::NumericTables::decode(image)));
@@ -382,9 +386,17 @@ pub fn installed_files(game_dir: &Path) -> [PathBuf; 2] {
     [game_dir.join("hoi4.exe"), game_dir.join(variables::DOCUMENTATION_FILE)]
 }
 
-pub fn installed(game_dir: &Path) -> io::Result<Tables> {
+pub struct Installed {
+    pub tables: Tables,
+    pub read_whole: bool,
+}
+
+pub fn installed(game_dir: &Path) -> io::Result<Installed> {
     let bytes = fs::read(game_dir.join("hoi4.exe"))?;
-    Ok(register(decode(ExecutableIdentity::of(&bytes), bytes, game_dir)))
+    let documentation = variables::documentation(game_dir);
+    let read_whole = documentation.as_ref().err().is_none_or(|error| error.kind() == io::ErrorKind::NotFound);
+    let tables = register(decode_with(ExecutableIdentity::of(&bytes), bytes, documentation));
+    Ok(Installed { tables, read_whole })
 }
 
 pub fn initialize_recorded(bytes: &[u8]) -> io::Result<Tables> {
